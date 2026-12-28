@@ -6,7 +6,7 @@
 //!
 //! The answer is the script's, line for line: the step's commit, the one before (or nothing), the git dir and the top, then
 //! `git diff-tree -r -z --no-commit-id --name-status --root`; "" when nothing changed or there is nothing to step.
-use super::git::{self, Ran};
+use super::{exclusive, git::{self, Ran}};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -69,26 +69,25 @@ type Stamp = (u64, Option<std::time::SystemTime>);
 fn stamp(p: &str) -> Option<Stamp> { let m = std::fs::metadata(p).ok()?; Some((m.len(), m.modified().ok())) }
 fn list_hash(v: &[String]) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); v.hash(&mut h); h.finish() }
 
-/// One step at a time for each private index in this hub; step.sh's `mkdir` lock beside it keeps out a script running there too.
+/// One step at a time for each private index in this hub; step.sh's lock beside it keeps out a script running there too.
 fn local_lock(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     static L: std::sync::Mutex<Option<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
     let mut g = L.lock().unwrap_or_else(|e| e.into_inner());
     g.get_or_insert_with(Default::default).entry(idx.to_string()).or_default().clone()
 }
-/// step.sh's lock folder (`<git dir>/backplane-<name>.steps.lock`, our pid inside), removed when dropped. Taken over when its owner is
-/// gone or it is older than a step can take; given up after a minute, as the script does (the step is then left out).
-struct DirLock(PathBuf);
-impl Drop for DirLock { fn drop(&mut self) { if std::fs::read_to_string(self.0.join("pid")).ok().as_deref().map(str::trim) == Some(&std::process::id().to_string()) { let _ = std::fs::remove_dir_all(&self.0); } } }
-async fn dir_lock(p: PathBuf) -> Option<DirLock> {
+/// step.sh's lock file (`<git dir>/backplane-<name>.steps.lock`, our pid in it; a folder with a `pid` file from older versions), removed when
+/// dropped. Taken over when its owner is gone or it is older than a step can take; given up after a minute, as the script does (the step is
+/// then left out).
+struct StepLock(PathBuf);
+impl Drop for StepLock { fn drop(&mut self) { if owner(&self.0) == Some(std::process::id()) { let _ = std::fs::remove_file(&self.0); } } }
+fn owner(p: &Path) -> Option<u32> { std::fs::read_to_string(if p.is_dir() { p.join("pid") } else { p.to_path_buf() }).ok()?.trim().parse().ok() }
+/// Its process is gone (step.sh: `kill -0`; not on Windows, where a script's pid is an MSYS one no Windows call knows), or it is older than any
+/// step takes: its number is another's by now, or was never written. (A step of this hub's that still runs holds `local_lock` too.)
+fn dead(p: &Path) -> bool { exclusive::older(p, std::time::Duration::from_secs(600)) || owner(p).is_some_and(|o| !cfg!(windows) && !crate::plat::proc::alive(o)) }
+async fn step_lock(p: PathBuf) -> Option<StepLock> {
     for _ in 0..600 {
-        if std::fs::create_dir(&p).is_ok() { let _ = std::fs::write(p.join("pid"), std::process::id().to_string()); return Some(DirLock(p)) }
-        let owner: Option<u32> = std::fs::read_to_string(p.join("pid")).ok().and_then(|s| s.trim().parse().ok());
-        // this hub's own lock is a step still running (captures run on a task of their own, never dropped half way): waited for. Another
-        // owner's is taken over when that process is gone (step.sh: `kill -0`; not on Windows, where a script's pid is an MSYS one no
-        // Windows call knows), or when the lock is older than any step takes (also one left with no pid in it)
-        let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(600));
-        let gone = owner.is_some_and(|o| !cfg!(windows) && !crate::plat::proc::alive(o));
-        if owner != Some(std::process::id()) && (old || gone) { let _ = std::fs::remove_dir_all(&p); continue }
+        if exclusive::take(&p) { return Some(StepLock(p)) }
+        if exclusive::clear(&p, || dead(&p), || {}) { continue }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     None
@@ -128,7 +127,7 @@ pub async fn capture(cwd: &str, name: &str) -> Option<String> {
     let specs = specs_of(cached.iter().chain(others.iter()).map(String::as_str));
     if specs.is_empty() { return Some(String::new()) }
     let held = local_lock(&idx); let _held = held.lock().await;
-    let Some(_lock) = dir_lock(PathBuf::from(format!("{pd}/backplane-{name}.steps.lock"))).await else { return Some(String::new()) };
+    let Some(_lock) = step_lock(PathBuf::from(format!("{pd}/backplane-{name}.steps.lock"))).await else { return Some(String::new()) };
     let _ = std::fs::remove_file(format!("{idx}.lock"));
     let env: Vec<(&str, &str)> = safe.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain([("GIT_INDEX_FILE", idx.as_str())]).collect();
     // the tracked design files, ignored or not, into the step's index (`git ls-files | xargs git add -f`); not again while it holds them
@@ -166,6 +165,19 @@ fn same_dir(a: &str, b: &str) -> bool { matches!((std::fs::canonicalize(a), std:
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A lock a killed run left, its number another process's by now, or none written: in both forms, here and in the script.
+    #[cfg(unix)] #[tokio::test] async fn a_lock_left_behind_does_not_stop_the_steps() {
+        const STEP: &str = include_str!("scripts/step.sh");
+        let (_d, top) = crate::files::snapshot::tests::a_repo_git_warns_in("left-lock", &["b.kicad_pcb"]).await;
+        let lock = PathBuf::from(format!("{top}/.git/backplane-th.steps.lock")); let mut n = 0;
+        for script in [false, true] { for folder in [false, true] { for pid in [std::process::id().to_string(), String::new()] {
+            if folder { std::fs::create_dir(&lock).unwrap(); std::fs::write(lock.join("pid"), &pid).unwrap(); } else { std::fs::write(&lock, &pid).unwrap(); }
+            std::fs::File::open(&lock).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(700)).unwrap();
+            n += 1; std::fs::write(format!("{top}/b.kicad_pcb"), format!("{n}")).unwrap();
+            let out = if script { String::from_utf8(std::process::Command::new("sh").args(["-c", STEP, "sh", &top, "th", ""]).output().unwrap().stdout).unwrap() } else { capture(&top, "th").await.unwrap() };
+            assert!(out.contains("b.kicad_pcb"), "script {script}, folder {folder}, pid {pid:?}: {out}"); assert!(!lock.exists());
+        } } }
+    }
     /// None hands the step to the script, a second way of the same work.
     #[cfg(unix)] #[tokio::test] async fn a_warning_does_not_hand_a_step_to_the_script() {
         let (_d, top) = crate::files::snapshot::tests::a_repo_git_warns_in("warn-step", &["b.kicad_pcb"]).await;
