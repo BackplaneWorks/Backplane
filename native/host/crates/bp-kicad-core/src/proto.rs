@@ -262,6 +262,14 @@ pub fn decode_response(s: &Schema, bytes: &[u8]) -> Result<Reply, String> {
     let message = said(decode_message(&t, &value)?);
     Ok(Reply::Ok { ty: name, message, token })
 }
+thread_local! { static SKIP: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(vec![]) }; }
+/// `decode_response` without the fields named in `skip`, at any depth: a big board's footprints and filled zones are gigabytes as JSON,
+/// and a reader that wants their names alone never builds the rest.
+pub fn decode_response_without(s: &Schema, bytes: &[u8], skip: Vec<String>) -> Result<Reply, String> {
+    struct Clear; impl Drop for Clear { fn drop(&mut self) { SKIP.with(|k| k.borrow_mut().clear()) } }
+    let _clear = Clear; SKIP.with(|k| *k.borrow_mut() = skip);
+    decode_response(s, bytes)
+}
 /// `T.toObject(T.decode(bytes), TO)`.
 pub fn decode_message(t: &MessageDescriptor, bytes: &[u8]) -> Result<Value, String> {
     let m = DynamicMessage::decode(t.clone(), bytes).map_err(|e| e.to_string())?;
@@ -449,7 +457,7 @@ fn to_object(m: &DynamicMessage, q: usize) -> Result<Value, String> {
     let mut fields: Vec<FieldDescriptor> = m.descriptor().fields().collect(); fields.sort_by_key(|f| f.number());
     let mut d = Map::new();
     for f in fields {
-        if !m.has_field(&f) { continue }
+        if !m.has_field(&f) || SKIP.with(|k| k.borrow().iter().any(|n| n == f.name())) { continue }
         let v = m.get_field(&f); let k = f.kind();
         let out = match &*v {
             Pv::List(xs) => Value::Array(xs.iter().map(|x| value_to(&k, x, q)).collect::<Result<_, _>>()?),
@@ -607,6 +615,12 @@ mod tests {
             json!({"events":[{"seq":"3","type":"ET_SHOW_REQUESTED","frame":{"kind":"FK_PCB_3D","window":"77"}}],"next":"4"}));
         assert_eq!(rt("kiapi.backplane.embed.SetChrome", json!({"menubar":false})), json!({"menubar":false}));
         assert_eq!(rt("kiapi.backplane.embed.Close", json!({"mode":"CM_SAVE"})), json!({"mode":"CM_SAVE"}));
+    }
+    #[test] fn a_field_named_is_left_out_of_the_answer_and_only_of_that_one() {
+        let s = builtin(); let t = s.message("kiapi.common.commands.RunAction").unwrap();
+        let bytes = encode_message(&t, &json!({"action": "a.b.C"})).unwrap();
+        SKIP.with(|k| *k.borrow_mut() = vec!["action".into()]); assert_eq!(decode_message(&t, &bytes).unwrap(), json!({}));
+        SKIP.with(|k| k.borrow_mut().clear()); assert_eq!(decode_message(&t, &bytes).unwrap(), json!({"action": "a.b.C"}));
     }
     #[test] fn base64_round_trip() {
         let cases: [&[u8]; 6] = [b"", b"f", b"fo", b"foo", b"foob", &[0xfb, 0xff, 0xfe]];

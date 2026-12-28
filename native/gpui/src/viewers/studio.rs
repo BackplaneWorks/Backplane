@@ -639,6 +639,11 @@ fn pcb_key(key: &str) -> Option<&str> {
     (file.is_empty() || file.to_ascii_lowercase().ends_with(".kicad_pcb")).then_some(key)
 }
 
+/// The tile name `studio_view` is asked with for the Render panel of the dock. // i18n-ok: an id
+pub const DOCK: &str = "dock:render"; // i18n-ok: an id
+/// The panel shows the project's own board whatever page is open; the hub finds the file.
+fn dock_key(thread: &str) -> String { format!("render|{thread}|") } // i18n-ok: an id
+
 fn board_key(v: &Value) -> Option<&str> {
     let key = match v["open"].as_str()? {
         "3d" => v["key"].as_str()?,
@@ -857,7 +862,9 @@ impl Backplane {
             cx.notify();
             return;
         }
-        self.studio_leave_editor(cx);
+        // in a panel of its own the editor stays where it is
+        let docked = action != "png" && crate::screens::shell::render_docked(self);
+        if !docked { self.studio_leave_editor(cx); }
         let st = &mut self.screens.studio;
         match action {
             "next" => st.shot = (st.shot + 1) % SHOTS.len(),
@@ -874,6 +881,11 @@ impl Backplane {
                 st.still = false;
                 st.shot = 0;
             }
+        }
+        if docked {
+            if !st.thread.is_empty() { st.start(&self.tx); }
+            cx.notify();
+            return;
         }
         if !matches!(
             self.data["thread"]["viewer"]["open"].as_str(),
@@ -1083,13 +1095,16 @@ impl Backplane {
     }
 
     pub(crate) fn studio_sync(&mut self) {
+        let docked = crate::screens::shell::render_docked(self);
         let st = &self.screens.studio;
         if st.thread.is_empty() {
             return;
         }
         let th = &self.data["thread"];
         let v = &th["viewer"];
-        let active = if crate::screens::viewer::is_tiled(v) {
+        let active = if st.key.starts_with("render|") { // i18n-ok: an id
+            docked
+        } else if crate::screens::viewer::is_tiled(v) {
             v["tiles"].as_object().is_some_and(|tiles| {
                 tiles.iter().any(|(id, row)| {
                     row["kind"] == "3d" && self.screens.plots.tile_keys(id).first() == Some(&st.key)
@@ -1131,7 +1146,11 @@ impl Backplane {
             self.studio_close();
             return None;
         }
-        let key = if let Some(id) = tile {
+        let own;
+        let key = if tile == Some(DOCK) {
+            own = dock_key(attach::raw_id(th["id"].as_str()?));
+            own.as_str()
+        } else if let Some(id) = tile {
             pcb_key(self.screens.plots.tile_keys(id).first()?)?
         } else {
             board_key(v)?

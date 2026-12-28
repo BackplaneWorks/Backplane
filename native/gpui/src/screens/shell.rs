@@ -83,7 +83,7 @@ const ROUTE: &[Row] = &[("Track", "X", "pcb:pcbnew.InteractiveRouter.SingleTrack
 const INSPECT: &[Row] = &[("Run the checks", "", "ui:run-checks"), ("Next marker", "", "k:common.Checker.nextMarker"), ("Previous marker", "", "k:common.Checker.prevMarker"), ("-", "", ""), ("Design rules check window…", "", "pcb:pcbnew.DRCTool.runDRC"), ("Electrical rules check window…", "", "sch:eeschema.InspectionTool.runERC"), ("Clearance between two items", "", "pcb:pcbnew.InspectionTool.InspectClearance"), ("Board statistics…", "", "pcb:pcbnew.InspectionTool.ShowBoardStatistics"), ("Measure", "Ctrl+Shift+M", "pcb:common.Interactive.measureTool"), ("Net inspector", "", "pcb:pcbnew.Control.showNetInspector"), ("-", "", ""), ("Datasheet of the selection", "D", "k:common.Control.showDatasheet")]; // i18n-ok: drawn through trs
 const AGENT: &[Row] = &[("Ask about the selection", "", "ui:ask"), ("The thread", "", "ui:thread"), ("New thread", "", "ui:new-thread"), ("Projects and threads", "", "ui:projects"), ("-", "", ""), ("Jump or run a command…", "Ctrl+K", "ui:palette")]; // i18n-ok: drawn through trs
 const TOOLS: &[Row] = &[("Update the board from the schematic…", "F8", "pcb:common.Control.updatePcbFromSchematic"), ("Update the schematic from the board…", "", "sch:common.Control.updateSchematicFromPCB"), ("Annotate…", "", "sch:eeschema.EditorControl.annotate"), ("Assign footprints…", "", "sch:eeschema.EditorControl.assignFootprints"), ("-", "", ""), ("Symbol editor", "", "k:common.Control.showSymbolEditor"), ("Footprint editor", "", "k:common.Control.showFootprintEditor"), ("Symbol libraries…", "", "k:common.SuiteControl.showSymbolLibTable"), ("Footprint libraries…", "", "k:common.SuiteControl.showFootprintLibTable"), ("-", "", ""), ("KiCad preferences…", "Ctrl+,", "k:common.SuiteControl.openPreferences"), ("Backplane settings…", "", "ui:settings")]; // i18n-ok: drawn through trs
-const WINDOW: &[Row] = &[("Layers", "", "ui:dock:layers"), ("Outline", "", "ui:dock:outline"), ("Inspector", "", "ui:dock:inspector"), ("Agent", "", "ui:dock:thread"), ("Projects", "", "ui:dock:projects"), ("-", "", ""), ("Checks", "", "ui:dock:checks"), ("BOM", "", "ui:dock:bom"), ("Plan", "", "ui:dock:plan"), ("Fab", "", "ui:dock:fab"), ("Lifecycle", "", "ui:dock:life"), ("Terminal", "", "ui:dock:terminal"), ("-", "", ""), ("Theme", "", "ui:dock:theme"), ("-", "", ""), ("Layout: Workbench", "", "ui:lay:workbench"), ("Layout: Agent first", "", "ui:lay:agent"), ("Layout: Agent, like Classic", "", "ui:lay:classic"), ("Layout: Checks beside the board", "", "ui:lay:review"), ("Layout: Board only", "", "ui:lay:board"), ("-", "", ""), ("KiCad in its own window", "", "ui:popout"), ("Backplane's viewer", "", "ui:viewer"), ("-", "", ""), ("Classic interface", "", "ui:classic")]; // i18n-ok: drawn through trs
+const WINDOW: &[Row] = &[("Layers", "", "ui:dock:layers"), ("Outline", "", "ui:dock:outline"), ("Inspector", "", "ui:dock:inspector"), ("Render", "", "ui:dock:render"), ("Agent", "", "ui:dock:thread"), ("Projects", "", "ui:dock:projects"), ("-", "", ""), ("Checks", "", "ui:dock:checks"), ("BOM", "", "ui:dock:bom"), ("Plan", "", "ui:dock:plan"), ("Fab", "", "ui:dock:fab"), ("Lifecycle", "", "ui:dock:life"), ("Terminal", "", "ui:dock:terminal"), ("-", "", ""), ("Theme", "", "ui:dock:theme"), ("-", "", ""), ("Layout: Workbench", "", "ui:lay:workbench"), ("Layout: Agent first", "", "ui:lay:agent"), ("Layout: Agent, like Classic", "", "ui:lay:classic"), ("Layout: Checks beside the board", "", "ui:lay:review"), ("Layout: Board only", "", "ui:lay:board"), ("-", "", ""), ("KiCad in its own window", "", "ui:popout"), ("Backplane's viewer", "", "ui:viewer"), ("-", "", ""), ("Classic interface", "", "ui:classic")]; // i18n-ok: drawn through trs
 const VIEW3D: &[Row] = &[("From the top", "Z", "3d:3DViewer.Control.viewTop"), ("From the bottom", "Shift+Z", "3d:3DViewer.Control.viewBottom"), ("From the front", "Y", "3d:3DViewer.Control.viewFront"), ("From the back", "Shift+Y", "3d:3DViewer.Control.viewBack"), ("From the left", "Shift+X", "3d:3DViewer.Control.viewLeft"), ("From the right", "X", "3d:3DViewer.Control.viewRight"), ("-", "", ""), ("Home", "Home", "3d:3DViewer.Control.homeView"), ("Orthographic", "", "3d:3DViewer.Control.toggleOrtho"), ("Raytracing", "", "3d:3DViewer.Control.toggleRaytacing"), ("-", "", ""), ("Panels at the left", "", "ui:left"), ("Panels at the right", "", "ui:right"), ("Board only", "", "ui:canvas")]; // i18n-ok: drawn through trs
 
 /// The menus for the editor on show (`kind`: PCB, SCH, PCB_3D, or "" while the page is not KiCad's), each entry only where it can run.
@@ -100,7 +100,7 @@ pub fn menus(kind: &str) -> Vec<(&'static str, Vec<Row>)> {
 }
 /// Whether an entry's act can run with editor `kind` on show.
 pub fn runs_in(act: &str, kind: &str) -> bool {
-    match act.split(':').next().unwrap_or("") { "pcb" => kind == "PCB", "sch" => kind == "SCH", "3d" => kind == "PCB_3D", "k" => matches!(kind, "PCB" | "SCH"), "ui" => match act { "ui:popout" | "ui:viewer" | "ui:ask" => !kind.is_empty(), "ui:dock:layers" => kind == "PCB", "ui:dock:outline" | "ui:dock:inspector" => matches!(kind, "PCB" | "SCH"), _ => true }, _ => false } // i18n-ok: an id or a number
+    match act.split(':').next().unwrap_or("") { "pcb" => kind == "PCB", "sch" => kind == "SCH", "3d" => kind == "PCB_3D", "k" => matches!(kind, "PCB" | "SCH"), "ui" => match act { "ui:popout" | "ui:viewer" | "ui:ask" => !kind.is_empty(), "ui:dock:layers" | "ui:dock:render" => kind == "PCB", "ui:dock:outline" | "ui:dock:inspector" => matches!(kind, "PCB" | "SCH"), _ => true }, _ => false } // i18n-ok: an id or a number
 }
 
 /// The tool shelf: icon, name, hotkey, act, and what KiCad calls the tool while it runs ("" for one that is done at once). "" is a line.
@@ -275,10 +275,12 @@ pub fn frame(app: &mut Backplane, on: bool, kicad: bool, cx: &mut Context<Backpl
     // the parts of the document on show, read again when it was edited (at most once in two seconds)
     let st = app.screens.shell.state(); let k = st["kind"].as_str().unwrap_or("").to_string(); let e = st["edits"].as_u64().unwrap_or(0);
     let s = &mut app.screens.shell;
-    if matches!(k.as_str(), "PCB" | "SCH") && s.parts.get(&k).is_none_or(|(at, _)| *at != e) && s.parts_asked.as_ref().is_none_or(|(_, _, t)| t.elapsed() > Duration::from_secs(2)) { // i18n-ok: an id or a number
+    if matches!(k.as_str(), "PCB" | "SCH") && s.parts.get(&k).is_none_or(|(at, _)| *at != e) && s.parts_asked.as_ref().is_none_or(|(_, _, t)| t.elapsed() > PARTS_WAIT) { // i18n-ok: an id or a number
         s.parts_asked = Some((k.clone(), e, Instant::now())); tell(app, json!({"op": "parts", "frame": k}));
     }
 }
+/// The parts of a big board take a while to read: they are asked for again only when the answer is not coming, never on top of a read under way.
+const PARTS_WAIT: Duration = Duration::from_secs(60);
 /// The hub's answer to a `kicad.shell` request (kicad_reply).
 pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
     let s = &mut app.screens.shell;
@@ -291,7 +293,11 @@ pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) 
             s.tries = s.tries.saturating_add(1);
             if !coming || s.tries > 100 { if !s.plain { s.plain = true; s.error = why; } cx.notify(); return }
             s.asked_at = Instant::now().checked_sub(LEASE_EVERY - Duration::from_millis(400)); let me = cx.entity(); cx.spawn(async move |_, cx| { cx.background_executor().timer(Duration::from_millis(450)).await; let _ = me.update(cx, |_, cx| cx.notify()); }).detach(); }
-        else { s.error = crate::hub::rpc_error(reply); cx.notify(); }
+        else {
+            s.error = crate::hub::rpc_error(reply);
+            if let Some((_, _, t)) = &mut s.parts_asked && let Some(at) = Instant::now().checked_sub(PARTS_WAIT - Duration::from_secs(5)) { *t = (*t).min(at); }
+            cx.notify();
+        }
         return
     }
     let r = &reply["result"];
@@ -736,6 +742,8 @@ fn last_area(app: &Backplane) -> R { let (r, _) = app.screens.shell.area.get(); 
 fn change<T>(app: &mut Backplane, f: impl FnOnce(&mut Dock, &Plan, R, f32) -> T) -> T { let (p, a) = (app.screens.shell.plan.clone(), last_area(app)); let t = f(dock(app), &p, a, crate::scale::s()); keep(app); t }
 /// Whether a panel can be seen now.
 pub fn on_show(app: &Backplane, id: &str) -> bool { app.screens.shell.plan.body(id).is_some() }
+/// Whether the renderer has a panel of its own on show beside the board.
+pub fn render_docked(app: &Backplane) -> bool { app.screens.shell.there.contains("render") && on_show(app, "render") }
 /// The hub is told which of the design's panels is looked at, as in the Classic interface (its keys and an agent's links go by it).
 fn tell_open(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let st = app.screens.mgmt.state(); if st["open"] == id || !(id.is_empty() || st["panels"].as_array().is_some_and(|p| p.iter().any(|p| p["id"] == id))) { return }
@@ -830,7 +838,7 @@ pub fn docks(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
     // what there is now
     let ms = app.screens.mgmt.state(); let design: Vec<(String, String)> = ms["panels"].as_array().into_iter().flatten().map(|p| (crate::string(p, "id"), crate::string(p, "label"))).collect();
     let mut there: BTreeSet<String> = [PAGE, "projects", "thread", "terminal", "theme"].into_iter().map(str::to_string).collect(); // i18n-ok: ids
-    if k == "PCB" { there.insert("layers".into()); } if matches!(k.as_str(), "PCB" | "SCH") { there.extend(["outline".to_string(), "inspector".to_string()]); } // i18n-ok: ids
+    if k == "PCB" { there.insert("layers".into()); there.insert("render".into()); } if matches!(k.as_str(), "PCB" | "SCH") { there.extend(["outline".to_string(), "inspector".to_string()]); } // i18n-ok: ids
     for (id, _) in &design { there.insert(id.clone()); dock(app).meet(id); }
     app.screens.shell.there = there.clone(); let is = |t: &str| there.contains(t);
     // a design panel the hub was asked for elsewhere (a key, an agent's link) comes to the front, one shut there folds away
@@ -860,6 +868,7 @@ pub fn docks(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
         let body: Option<AnyElement> = if g.folded { None } else { match g.on.as_str() {
             PAGE | "thread" | "projects" => None, // i18n-ok: ids
             "theme" => Some(super::themes::panel(app, &l, cx)), "layers" => Some(layers(app, &l, cx)), "outline" => Some(outline(app, &l, cx)), "inspector" => Some(inspector(app, cx)),
+            "render" => Some(app.studio_view(Some(crate::viewers::studio::DOCK), window, cx).unwrap_or_else(|| crate::viewers::studio::retry(cx))), // i18n-ok: an id
             "terminal" => { let t = crate::screens::badge::from_machine(&app.data["thread"]["mark"], &crate::string(&app.data["thread"], "title")); app.screens.term.open.then(|| super::term::docked_view(cx, window, l.light, &app.local, &t, &app.screens.term)) }
             id => { let id = id.to_string(); Some(super::mgmt::panel_body(app, &id, l.light, cx)) }
         } };
@@ -942,7 +951,7 @@ pub fn docks(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
 /// A panel's mark and name.
 fn named(app: &Backplane, design: &[(String, String)], id: &str) -> (&'static str, String) {
     match id { // i18n-ok: ids
-        PAGE => ("circuit-board", shown_name(app)), "layers" => ("layers", trs("Layers")), "outline" => ("list-tree", trs("Outline")), "inspector" => ("sliders", trs("Inspector")), "projects" => ("folder", trs("Projects")), "terminal" => ("terminal", trs("Terminal")), "theme" => ("contrast", trs("Theme")), // i18n-ok: ids
+        PAGE => ("circuit-board", shown_name(app)), "layers" => ("layers", trs("Layers")), "outline" => ("list-tree", trs("Outline")), "inspector" => ("sliders", trs("Inspector")), "render" => ("box", trs("Render")), "projects" => ("folder", trs("Projects")), "terminal" => ("terminal", trs("Terminal")), "theme" => ("contrast", trs("Theme")), // i18n-ok: ids
         "thread" => ("message-square", trs("Agent")), // i18n-ok: an id
         _ => (match id { "checks" => "circle-check", "bom" => "table", "plan" => "square-pen", "fab" => "shopping-cart", _ => "clock" }, design.iter().find(|p| p.0 == id).map_or_else(String::new, |p| trs(&p.1))), // i18n-ok: ids
     }

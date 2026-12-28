@@ -19,6 +19,8 @@ const NOT_FORK: &str = "this KiCad cannot hand its menus over";
 const LEASE: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(450);
 const READ_MS: u64 = 2_500;
+/// A whole document's items: KiCad packs a board of 900 parts and its zones for seconds.
+const ITEMS_MS: u64 = 40_000;
 /// The board settings nothing announces (a layer hidden with KiCad's own hotkey) are read again this often.
 const SETTINGS: Duration = Duration::from_secs(2);
 const MAX_INFO: usize = 56 * 1024;
@@ -299,7 +301,9 @@ async fn parts(gui: &embed::GuiRoute, kind: &str) -> Result<Value, String> {
     let why = |o: Value| if o["status"] == "AS_BUSY" { "KiCad is busy".to_string() } else { o["error"].as_str().unwrap_or("KiCad has no such document open").to_string() };
     let sch = kind == "SCH";
     let doc = document(gui, if sch { "DOCTYPE_SCHEMATIC" } else { "DOCTYPE_PCB" }).await.map_err(why)?;
-    let get = |types: Value| read(gui, "kiapi.common.commands.GetItems", json!({"header": {"document": doc}, "types": types}));
+    // the names and the count are all that is shown: not the pads, the drawings and the filled copper of each
+    let get = |types: Value| { let msg = json!({"header": {"document": doc}, "types": types, "$without": ["definition", "filled_polygons", "outline"]}); async move {
+        let o = embed::gui_call_timeout(gui, "kiapi.common.commands.GetItems", msg, "", ITEMS_MS).await; if o["ok"] == true { Ok(o["message"].clone()) } else { Err(o) } } };
     let ps = get(json!([if sch { "KOT_SCH_SYMBOL" } else { "KOT_PCB_FOOTPRINT" }])).await.map_err(why)?;
     let mut o = json!({"kind": kind, "parts": ps["items"].as_array().into_iter().flatten().map(|v| item(v, false)).filter(|p| p["ref"].as_str().is_some_and(|r| !r.is_empty() && !r.starts_with('#'))).collect::<Vec<_>>()});
     if !sch {
