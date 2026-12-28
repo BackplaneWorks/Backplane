@@ -624,7 +624,13 @@ fn page_picks_from_slices(own: &[Ent], sent: &[Ent], before: u64, seq_at: u64, l
     PagePicks { display: None, picks, below, above, ids }
 }
 
-#[derive(Default)]
+static NEXT_SHARE_ROOTS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn next_share_roots_rev() -> u64 {
+    NEXT_SHARE_ROOTS_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Model {
     pub next_ord: u32,
     /// the log lines folded so far (every line counts, entries or not): where a checkpoint resumes
@@ -642,12 +648,37 @@ pub struct Model {
     /// Kept in exact sync across `TurnChanged`, `ThreadDeleted`, `ThreadCreated`, and checkpoint load.
     pub active_turns: HashSet<String>,
     pub projects: HashMap<String, ProjectMeta>,
+    /// Monotonic in-memory revision bumped only when a project root or thread worktree/deleted state
+    /// read by `files::share::refresh` changes (never serialized; zero checkpoint impact).
+    pub share_roots_rev: u64,
     /// Live setting deltas over `disk` (`Some(seq)` = set, `None` = removed). When `disk` is None, holds all settings.
     settings: BTreeMap<String, Option<u32>>,
     /// `MessageDeleted` lines not yet taken out of the indexes: (thread, message id, the delete's own log line). The index holds no ids, so the
     /// message's lines are found in the log (`settle`, right after the lines are applied: every caller that applies lines has the store). Never saved:
     /// a model with one waiting is not checkpointed.
     dead: Vec<(String, String, u32)>,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self {
+            next_ord: 0,
+            lines: 0,
+            disk: None,
+            all: Vec::new(),
+            folds: HashMap::new(),
+            own: HashMap::new(),
+            sent: HashMap::new(),
+            own_mat: HashSet::new(),
+            sent_mat: HashSet::new(),
+            threads: HashMap::new(),
+            active_turns: HashSet::new(),
+            projects: HashMap::new(),
+            share_roots_rev: next_share_roots_rev(),
+            settings: BTreeMap::new(),
+            dead: Vec::new(),
+        }
+    }
 }
 
 /// Snapshot of `Model` setting deltas + `Arc<DiskModel>` taken under a brief `model.read()` guard
@@ -1107,7 +1138,7 @@ impl Model {
             .map(|(k, _)| k.clone())
             .collect();
         Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
-            folds: meta.folds, threads: meta.threads, active_turns, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
+            folds: meta.folds, threads: meta.threads, active_turns, projects: meta.projects, share_roots_rev: next_share_roots_rev(), settings: BTreeMap::new(), dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -1126,12 +1157,44 @@ impl Model {
                 }
                 return;
             }
-            "ProjectCreated" => { self.projects.insert(t(&e.id), ProjectMeta { title: t(&e.title), root: t(&e.root), removed: false }); return }
-            "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&t(&e.id)) { p.removed = true } return }
-            "ThreadCreated" => { let th_id = t(&e.id); self.active_turns.remove(&th_id); self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: t(&e.worktree),
-                provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() }); return }
+            "ProjectCreated" => {
+                self.projects.insert(t(&e.id), ProjectMeta { title: t(&e.title), root: t(&e.root), removed: false });
+                self.share_roots_rev = next_share_roots_rev();
+                return;
+            }
+            "ProjectRemoved" => {
+                if let Some(p) = self.projects.get_mut(&t(&e.id)) {
+                    if !p.removed {
+                        p.removed = true;
+                        self.share_roots_rev = next_share_roots_rev();
+                    }
+                }
+                return;
+            }
+            "ThreadCreated" => {
+                let th_id = t(&e.id);
+                let wt = t(&e.worktree);
+                if !wt.is_empty() {
+                    self.share_roots_rev = next_share_roots_rev();
+                }
+                self.active_turns.remove(&th_id);
+                self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: wt,
+                    provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() });
+                return;
+            }
             "ThreadRenamed" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.title = t(&e.title) } return }
-            "ThreadProjectSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.project = t(&e.project); th.env = "local".into(); th.branch.clear(); th.worktree.clear(); } return }
+            "ThreadProjectSet" => {
+                if let Some(th) = self.threads.get_mut(&t(&e.id)) {
+                    th.project = t(&e.project);
+                    th.env = "local".into();
+                    th.branch.clear();
+                    if !th.worktree.is_empty() {
+                        th.worktree.clear();
+                        self.share_roots_rev = next_share_roots_rev();
+                    }
+                }
+                return;
+            }
             "TurnChanged" => {
                 let th_id = t(&e.thread);
                 if let Some(th) = self.threads.get_mut(&th_id) {
@@ -1148,13 +1211,26 @@ impl Model {
             }
             "PendingChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.pending = e.count.unwrap_or(0) } return }
             "SessionSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.session = t(&e.session) } return }
-            "WorktreeSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.branch = t(&e.branch); th.worktree = t(&e.worktree) } return }
+            "WorktreeSet" => {
+                if let Some(th) = self.threads.get_mut(&t(&e.id)) {
+                    let wt = t(&e.worktree);
+                    if th.worktree != wt {
+                        self.share_roots_rev = next_share_roots_rev();
+                    }
+                    th.branch = t(&e.branch);
+                    th.worktree = wt;
+                }
+                return;
+            }
             "ProviderSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.provider = t(&e.provider); th.model = t(&e.model) } return }
             // an archive is read as a settle (state/mod.rs says why): the thread stays listed
             "ThreadArchived" => return,
             "ThreadDeleted" => {
                 let th_id = t(&e.id);
                 if let Some(th) = self.threads.get_mut(&th_id) {
+                    if !th.deleted && !th.worktree.is_empty() {
+                        self.share_roots_rev = next_share_roots_rev();
+                    }
                     th.deleted = true;
                     self.active_turns.remove(&th_id);
                 }

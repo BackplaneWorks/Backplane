@@ -967,7 +967,12 @@ pub fn kicad_engine(st: &State) -> &'static str {
         _ => "auto",
     }
 }
-pub fn review_json(st: &State, thread: &str) -> Value { crate::agents::review_mode::bar(st.settings.get(&crate::agents::review_mode::review_key(thread)).map_or("", String::as_str)) }
+pub fn review_json(st: &State, thread: &str) -> Value {
+    let mut kbuf = String::with_capacity(10 + thread.len());
+    kbuf.push_str("review.ro.");
+    kbuf.push_str(thread);
+    crate::agents::review_mode::bar(st.settings.get(kbuf.as_str()).map_or("", String::as_str))
+}
 
 /// Sbox.asks: the secrets the agents asked for and the person has not answered: `(name, purpose, thread)`, oldest key first.
 pub fn secret_asks(st: &State) -> Vec<(String, String, String)> {
@@ -999,7 +1004,10 @@ pub fn thread_object(st: &State, hub: &str, thread: &str, params: &Value, draft:
 
 /// Mob.order: a buy thread's Order card, from its open asks, the quote on its way and the quote the hub keeps; null for any other thread.
 pub(crate) fn order_json(st: &State, thread: &str, running: bool) -> Value {
-    if st.settings.get(&format!("buy.{thread}")).map_or(true, |v| v.is_empty()) { return Value::Null }
+    let mut kbuf = String::with_capacity(14 + thread.len());
+    kbuf.push_str("buy.");
+    kbuf.push_str(thread);
+    if st.settings.get(kbuf.as_str()).map_or(true, |v| v.is_empty()) { return Value::Null }
     let mine = || st.ask_data.iter().filter(|a| a.1 == thread);
     let (asked, files) = (mine().any(|a| a.3.starts_with("order_ask")), mine().any(|a| a.3 == "order_quote"));
     let waiting = st.settings.get(&format!("order.wait.{thread}")).map_or(false, |v| !v.is_empty());
@@ -1507,7 +1515,7 @@ fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, proje
 fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &super::mailpush::Projects) -> Option<std::sync::Arc<CachedTimeline>> {
     let cur_rel_ver = md::links::rel_cache_version();
     let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
-    let idx = guard.iter().position(|e| {
+    let idx = guard.iter().rposition(|e| {
         lookup.matches(&e.key) && cached_timeline_valid(e, cur_rel_ver, st, projects)
     })?;
     let hit = std::sync::Arc::clone(&guard[idx]);
@@ -1927,6 +1935,91 @@ impl Drop for CachedSubLogGuard {
     fn drop(&mut self) {
         let prev = self.prev.take();
         CACHED_SUB_LOG.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+/// Immutable `shown.thread` key bundle (`state`, `tools` when unmodified, `menu`, `working`,
+/// `phase`, `permissions`, `picker`, `claude`, `planOnce`, `planMode`, `allowance`, `combo`)
+/// deferred via `Arc` so `present.timeline` avoids deep-cloning them and `delta::diff_with_snaps`
+/// skips them in O(1) when unchanged.
+#[derive(Clone)]
+pub(crate) struct DeferredThreadKeys {
+    pub id: u64,
+    pub map: std::sync::Arc<serde_json::Map<String, Value>>,
+    pub defer_tools: bool,
+}
+
+/// Optional deferred `shown.thread` static/cached subtrees captured by `DeferredThreadGuard`
+/// around `pr.view_presented(&params)` in `session/mod.rs` without changing `present/screen.rs`.
+#[derive(Clone, Default)]
+pub(crate) struct DeferredThreadParts {
+    pub keys: Option<DeferredThreadKeys>,
+    pub defer_commands: bool,
+}
+
+impl DeferredThreadParts {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_none() && !self.defer_commands
+    }
+}
+
+thread_local! {
+    static DEFERRED_THREAD_PARTS: std::cell::RefCell<Option<Option<DeferredThreadParts>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard enabling deferred `shown.thread` keys + static `commands` capture on the presenter thread.
+pub(crate) struct DeferredThreadGuard {
+    prev: Option<Option<DeferredThreadParts>>,
+}
+
+impl DeferredThreadGuard {
+    pub(crate) fn enter() -> Self {
+        let prev = DEFERRED_THREAD_PARTS.with(|c| c.borrow_mut().replace(None));
+        Self { prev }
+    }
+    pub(crate) fn take(self) -> Option<DeferredThreadParts> {
+        DEFERRED_THREAD_PARTS.with(|c| c.borrow_mut().as_mut().and_then(Option::take))
+    }
+}
+
+impl Drop for DeferredThreadGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        DEFERRED_THREAD_PARTS.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+#[inline]
+fn defer_thread_parts_active() -> bool {
+    DEFERRED_THREAD_PARTS.with(|c| c.borrow().is_some())
+}
+
+#[inline]
+fn record_deferred_thread_parts(parts: DeferredThreadParts) {
+    DEFERRED_THREAD_PARTS.with(|c| {
+        if let Some(slot) = c.borrow_mut().as_mut() {
+            *slot = Some(parts);
+        }
+    });
+}
+
+/// Hydrate deferred `shown.thread` `commands` and `keys` placeholders in place (preserving exact key order)
+/// for full-body and long-draft replies.
+pub(crate) fn hydrate_thread_parts_in_place(shown_map: &mut serde_json::Map<String, Value>, parts: &DeferredThreadParts) {
+    let Some(tm) = shown_map.get_mut("thread").and_then(Value::as_object_mut) else { return };
+    if parts.defer_commands && tm.get("commands").is_some_and(Value::is_null) {
+        tm.insert("commands".into(), crate::session::composer::words());
+    }
+    if let Some(tk) = &parts.keys {
+        for &k in super::keys::DEFERRED_KEYS_FIELDS {
+            if k == "tools" && !tk.defer_tools { continue; }
+            if tm.get(k).is_some_and(Value::is_null) {
+                if let Some(v) = tk.map.get(k) {
+                    tm.insert(k.into(), v.clone());
+                }
+            }
+        }
     }
 }
 
@@ -2501,7 +2594,9 @@ pub(super) fn thread_with_projects(
             }
         }
     };
-    let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, models_text, zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
+    let (keys_id, state_keys_arc, agents_pair) = super::keys::keys_with_defer_arc(st, thread, now_ms / 1000, &why, models_text, zone.as_ref()).ok_or_else(||state_keys_refusal(st,thread))?;
+    let deferred_picker_agents = if defer_picker_agents { Some(agents_pair.clone()) } else { None };
+    let defer_parts = defer_picker_agents && defer_thread_parts_active();
     // Keep only the non-overwritten static defaults in `STATIC_BASE_MAP` and borrow `STATIC_VIEWER_TEMPLATE`
     // to avoid cloning & immediately dropping 20+ overwritten keys (`menu`, `permissions`, `picker`, `tools`, `viewer`, ...).
     static STATIC_PARTS: std::sync::LazyLock<(serde_json::Map<String, Value>, Value)> = std::sync::LazyLock::new(|| {
@@ -2576,24 +2671,58 @@ pub(super) fn thread_with_projects(
     // Mob.chip: the attachments waiting in `@att:<thread>` and the file still uploading in `@att.up:<thread>`
     let drafts_obj = session.get("drafts").and_then(Value::as_object).filter(|m| !m.is_empty());
     let atts = if let Some(dm) = drafts_obj {
-        crate::session::composer::att_paths(dm.get(&format!("@att:{thread}")).and_then(Value::as_str).unwrap_or(""))
+        kbuf.clear();
+        kbuf.push_str("@att:");
+        kbuf.push_str(thread);
+        crate::session::composer::att_paths(dm.get(kbuf.as_str()).and_then(Value::as_str).unwrap_or(""))
     } else {
         Vec::new()
     };
     o.insert("attaching".into(), Value::Array(atts.iter().map(|p| chip(p)).collect()));
     // Rpl: the message being replied to, shown over the composer
-    let rid = drafts_obj.and_then(|dm| dm.get(&format!("@reply:{thread}")).and_then(Value::as_str)).unwrap_or("");
-    o.insert("replying".into(), if rid.is_empty() { Value::Null } else { json!({"id": rid, "text": drafts_obj.and_then(|dm| dm.get(&format!("@reply.q:{thread}")).and_then(Value::as_str)).unwrap_or("")}) });
-    o.insert("uploading".into(), json!(drafts_obj.and_then(|dm| dm.get(&format!("@att.up:{thread}")).and_then(Value::as_str)).unwrap_or("")));
+    let rid = drafts_obj.and_then(|dm| {
+        kbuf.clear();
+        kbuf.push_str("@reply:");
+        kbuf.push_str(thread);
+        dm.get(kbuf.as_str()).and_then(Value::as_str)
+    }).unwrap_or("");
+    o.insert("replying".into(), if rid.is_empty() { Value::Null } else {
+        let rq = drafts_obj.and_then(|dm| {
+            kbuf.clear();
+            kbuf.push_str("@reply.q:");
+            kbuf.push_str(thread);
+            dm.get(kbuf.as_str()).and_then(Value::as_str)
+        }).unwrap_or("");
+        json!({"id": rid, "text": rq})
+    });
+    let uploading = drafts_obj.and_then(|dm| {
+        kbuf.clear();
+        kbuf.push_str("@att.up:");
+        kbuf.push_str(thread);
+        dm.get(kbuf.as_str()).and_then(Value::as_str)
+    }).unwrap_or("");
+    o.insert("uploading".into(), json!(uploading));
     // the side question over the composer, the masked box, and the words a client must not draw as a message (Draft.preview)
     o.insert("btw".into(), crate::session::composer::btw_json(session, thread));
     o.insert("secretBox".into(), crate::session::composer::secret_box(session, thread, &t.title, &secret_asks(st)));
-    o.insert("commands".into(), crate::session::composer::words());
+    o.insert("commands".into(), if defer_parts { Value::Null } else { crate::session::composer::words() });
     // the reference popup (`@bot >thread %project #room`), from this hub's own state at the composer caret
     let caret = crate::session::composer::caret_of(session, thread, draft);
     let refs = Value::Array(crate::session::composer::mention::rows_at(st, thread, draft, caret));
     let mut c = crate::session::composer::fields_at(draft, caret, running, !atts.is_empty(), t.provider == "claude", &refs, lang).ok_or("composer.language")?;
-    for (k, v) in state_keys { o.insert(k, v); }
+    if defer_parts {
+        for k in state_keys_arc.keys() {
+            o.insert(k.clone(), Value::Null);
+        }
+    } else {
+        for (k, v) in state_keys_arc.iter() {
+            if k == "pickerAgents" && !defer_picker_agents {
+                o.insert(k.clone(), (*agents_pair.1).clone());
+            } else {
+                o.insert(k.clone(), v.clone());
+            }
+        }
+    }
     if caret != draft.len() { o.insert("draftCaret".into(), json!(caret)); }
     let mut asks = asks_json(st, thread, draft)?;
     for a in asks.iter_mut() {
@@ -2634,7 +2763,29 @@ pub(super) fn thread_with_projects(
     if let Some(q) = queue.as_array_mut() { for (i, r) in crate::session::composer::unsent_rows(thread).into_iter().enumerate() { q.insert(i, r) } }
     o.insert("queue".into(), queue); o.insert("queued".into(), queued);
     // Buy it heads the thread's tools: in the window's header, and the first of the phones' overflow menu, which lists them
-    if !is_chat { if let Some(b) = super::ready::header(st, thread, session) { if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) { t.insert(0, b) } } }
+    let mut defer_tools = defer_parts;
+    if !is_chat {
+        if let Some(b) = super::ready::header(st, thread, session) {
+            if defer_parts {
+                let mut tl = state_keys_arc.get("tools").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
+                if let Some(arr) = tl.as_array_mut() { arr.insert(0, b); }
+                o.insert("tools".into(), tl);
+                defer_tools = false;
+            } else if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) {
+                t.insert(0, b);
+            }
+        }
+    }
+    if defer_parts {
+        record_deferred_thread_parts(DeferredThreadParts {
+            keys: Some(DeferredThreadKeys {
+                id: keys_id,
+                map: state_keys_arc,
+                defer_tools,
+            }),
+            defer_commands: true,
+        });
+    }
     // the next prompt its agent predicted, the empty box's ghost text (present/suggest.rs); no key without one
     if let Some(s) = super::suggest::shown(st, thread) { o.insert("suggest".into(), json!(s)); }
     for k in ["draft", "skills", "send", "sendAct"] {
@@ -3328,6 +3479,74 @@ mod tests {
             cold_lp_ms / warm_lp_ms.max(0.001),
             cold_long_ms / split_long_ms.max(0.001),
         );
+    }
+
+    #[test]
+    fn timeline_cache_mru_and_deferred_parts_parity_and_bench() {
+        clear_timeline_cache_for_test();
+        crate::present::keys::clear_keys_cache_for_test();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Proj","root":"/home/user/p1","at":1}));
+        for i in 0..96usize {
+            let tid = format!("t-mru-{i:02}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("T{i}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-5-5","at":10 + i as u64}));
+        }
+        let hub_info = json!({
+            "models": json!({
+                "probed": true,
+                "claude": ["opus", "sonnet", "haiku", "claude-opus-5-5", "claude-sonnet-5-5"],
+                "about": {"claude": {"cli": "2.1.357", "labels": {"default": "Default", "opus": "Opus 5.5"}, "efforts": {"default": ["low", "medium", "high"]}}}
+            }).to_string()
+        });
+        let session = json!({"sel": "t-mru-95", "drafts": {}, "info": {}});
+        // Populate all 96 cache slots so t-mru-95 sits at the MRU back of the Vec
+        for i in 0..96usize {
+            let tid = format!("t-mru-{i:02}");
+            let rows = vec![
+                json!(["2", "2", format!("a{i}"), tid, "", "msg", "assistant", "", "Reply text", "2000"]),
+                json!(["1", "1", format!("u{i}"), tid, "", "msg", "user", "", "Hello", "1990"]),
+            ];
+            let p = json!({"page": {"thread": tid, "rows": rows, "pageSize": 2}, "now": 5000_000u64});
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", &tid, &p, &session, &hub_info, "", true, true).unwrap();
+        }
+        let target_rows = vec![
+            json!(["2", "2", "a95", "t-mru-95", "", "msg", "assistant", "", "Reply text", "2000"]),
+            json!(["1", "1", "u95", "t-mru-95", "", "msg", "user", "", "Hello", "1990"]),
+        ];
+        let p = json!({"page": {"thread": "t-mru-95", "rows": target_rows, "pageSize": 2}, "now": 5000_000u64});
+
+        // 1. Parity: DeferredThreadGuard + hydrate_thread_parts_in_place == unguarded (both without and with Buy it)
+        for buy_session in [
+            json!({"sel": "t-mru-95", "drafts": {}, "info": {}}),
+            json!({"sel": "t-mru-95", "drafts": {}, "info": {"fab.buy:t-mru-95": "Buy PCB", "fab.ready:t-mru-95": "Ready"}}),
+        ] {
+            let (plain, _, _, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-mru-95", &p, &buy_session, &hub_info, "", true, true).unwrap();
+            let guard = DeferredThreadGuard::enter();
+            let (deferred, _, _, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-mru-95", &p, &buy_session, &hub_info, "", true, true).unwrap();
+            let parts = guard.take().expect("DeferredThreadGuard must capture parts");
+            let mut shown = serde_json::Map::new();
+            shown.insert("thread".into(), deferred);
+            hydrate_thread_parts_in_place(&mut shown, &parts);
+            assert_eq!(serde_json::to_string(&shown["thread"]).unwrap(), serde_json::to_string(&plain).unwrap(), "deferred thread parity mismatch");
+        }
+
+        // 2. Benchmark: uncached keys + inline vs cached keys + DeferredThreadGuard on 96-entry MRU timeline cache hit
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            crate::present::keys::clear_keys_cache_for_test();
+            std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-mru-95", &p, &session, &hub_info, "", true, true).unwrap());
+        }
+        let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let guard = DeferredThreadGuard::enter();
+            let res = thread_object_checked_with_session_and_info_defer(&st, "h", "t-mru-95", &p, &session, &hub_info, "", true, true).unwrap();
+            let parts = guard.take();
+            std::hint::black_box((res, parts));
+        }
+        let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH present.timeline (96-entry cache hit): before={before_us:.1}us after={after_us:.1}us speedup={:.1}x", before_us / after_us.max(0.001));
     }
 }
 

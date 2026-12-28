@@ -8,11 +8,20 @@ use serde_json::{json, Value};
 
 fn set<'a>(st: &'a State, k: String) -> &'a str { st.settings.get(&k).map(String::as_str).unwrap_or("") }
 
+#[inline]
+fn set_buf<'a>(st: &'a State, buf: &mut String, pre: &str, suf: &str) -> &'a str {
+    buf.clear();
+    buf.push_str(pre);
+    buf.push_str(suf);
+    st.settings.get(buf.as_str()).map(String::as_str).unwrap_or("")
+}
+
 /// `{count: "3/7", head: "To-do 3/7", now: "the step in progress", rows: [{text, status}]}`, or null while the list is empty or hidden (a new turn of the agent hides a finished list: `todos.visible.<t>` is "0").
 pub fn todos(st: &State, thread: &str) -> Value {
     prof!("present.panels");
-    let raw = set(st, format!("todos.{thread}"));
-    if raw.is_empty() || raw == "[]" || set(st, format!("todos.visible.{thread}")) == "0" { return Value::Null }
+    let mut kbuf = String::with_capacity(16 + thread.len());
+    let raw = set_buf(st, &mut kbuf, "todos.", thread);
+    if raw.is_empty() || raw == "[]" || set_buf(st, &mut kbuf, "todos.visible.", thread) == "0" { return Value::Null }
     let list: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     let items: Vec<&Value> = list.as_array().into_iter().flatten().collect();
     if items.is_empty() { return Value::Null }
@@ -44,8 +53,10 @@ fn task_rows(st: &State, thread: &str, now: u64) -> Vec<Value> {
 /// A row of a thread's work the person may act on: `act` is what its button sends, with `value`; `label` the button's word.
 fn acting(title: String, kind: &str, state: &str, doing: String, act: &str, value: &str, label: &str) -> Value { json!({"title": title, "kind": kind, "state": state, "doing": doing, "act": act, "value": value, "label": label}) }
 /// Subs.watch.row: a job or a watch Backplane owns for the thread. Stop while it is at work and can still be stopped; a queued job's Stop takes it out of the queue.
-fn watch_rows(st: &State, thread: &str) -> Vec<Value> {
-    bg::lines(set(st, format!("watch.{thread}"))).iter().map(|l| {
+fn watch_rows_with_buf(st: &State, thread: &str, kbuf: &mut String) -> Vec<Value> {
+    let raw = set_buf(st, kbuf, "watch.", thread);
+    if raw.is_empty() { return Vec::new(); }
+    bg::lines(raw).iter().map(|l| {
         let ended = bg::ended(l); let doing = bg::doing(l);
         let word = if ended { doing.trim_start_matches(bg::ENDED).to_string() } else { doing };
         let stop = !ended && word != "cancelling" && word != "unknown";
@@ -155,9 +166,12 @@ pub fn subs(st: &State, thread: &str) -> Value { subs_at(st, thread, &Value::Nul
 /// `subs` with what the thread's subagent log says (`log`: `{host, calls: sub_log}`; null when it was not read): a subagent's row gets its `key` (the call
 /// that started it, for the client's open/shut choice), `meta`, `took`, `last` and its `detail` (the drill-down); `now` in seconds.
 pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
-    let text = set(st, format!("bg.{thread}"));
-    let lines = bg::lines(text);
-    let own: Vec<Value> = task_rows(st, thread, now).into_iter().chain(lock_rows(st, thread)).chain(watch_rows(st, thread)).collect();
+    let mut kbuf = String::with_capacity(8 + thread.len());
+    let text = set_buf(st, &mut kbuf, "bg.", thread);
+    let lines = if text.is_empty() { Vec::new() } else { bg::lines(text) };
+    let mut own = task_rows(st, thread, now);
+    own.extend(lock_rows(st, thread));
+    own.extend(watch_rows_with_buf(st, thread, &mut kbuf));
     if lines.is_empty() && own.is_empty() && !log["calls"].as_object().map_or(false, |c| !c.is_empty()) { return Value::Null }
     // Sub.fg: a foreground subagent (an Agent call that is not backgrounded) is at work while its turn runs and it has not answered
     let running = st.threads.get(thread).map_or(false, |t| t.turn == crate::state::Turn::Running);

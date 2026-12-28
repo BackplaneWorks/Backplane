@@ -66,12 +66,16 @@ fn say(text: &str) -> ActOut { ActOut { session_patch: json!({}), cmds: vec![jso
 fn compose(hub: &str, sel: &str, text: &str) -> Vec<Value> { vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text}), json!({"type": "compose", "thread": sel, "text": text})] }
 /// The composer's own commands, none of them ever a message: `(word, the Send button's label, what it does)`. The clients match a draft against these (`command_is`).
 use super::slash_args;
-/// The same table as data, for the phones (`hello.commands`) and the desktop (`thread.commands`).
-pub fn words() -> Value {
+/// Borrow the static composer command metadata without cloning.
+pub fn words_ref() -> &'static Value {
     static WORDS_JSON: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
         Value::Array(slash_args::OWN.iter().map(|s|s.metadata()).collect())
     });
-    WORDS_JSON.clone()
+    &WORDS_JSON
+}
+/// The same table as data, for the phones (`hello.commands`) and the desktop (`thread.commands`).
+pub fn words() -> Value {
+    words_ref().clone()
 }
 /// A draft read as one of the composer's commands, and what follows the word.
 #[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Spawn, Project(String) }

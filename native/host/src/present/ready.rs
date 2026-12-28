@@ -54,12 +54,25 @@ pub fn keep(res: &Value) -> Option<Value> {
 pub fn header(st: &State, thread: &str, session: &Value) -> Option<Value> {
     if st.settings.get("order.enabled").map_or(false, |v| v == "off") { return None }
     let t = st.threads.get(thread)?; if t.project.is_empty() { return None }
-    let info = |k: &str| s(&session["info"], &format!("{k}:{thread}")).to_string();
-    let (buy, line) = (info("fab.buy"), info("fab.ready"));
-    if buy.is_empty() || st.settings.get(&format!("buy.{thread}")).map_or(false, |v| !v.is_empty()) { return None }
-    let label = if info("fab.again") == "1" { "Buy again".to_string() } else { buy };
-    let lead = info("fab.lead").parse::<u64>().unwrap_or(0);
-    let warn = info("fab.warn");
+    let info_obj = session.get("info").and_then(Value::as_object).filter(|m| !m.is_empty())?;
+    let mut kbuf = String::with_capacity(12 + thread.len());
+    let info_s = |buf: &mut String, k: &str| -> &str {
+        buf.clear();
+        buf.push_str(k);
+        buf.push(':');
+        buf.push_str(thread);
+        info_obj.get(buf.as_str()).and_then(Value::as_str).unwrap_or("")
+    };
+    let buy = info_s(&mut kbuf, "fab.buy").to_string();
+    if buy.is_empty() { return None }
+    kbuf.clear();
+    kbuf.push_str("buy.");
+    kbuf.push_str(thread);
+    if st.settings.get(kbuf.as_str()).map_or(false, |v| !v.is_empty()) { return None }
+    let line = info_s(&mut kbuf, "fab.ready").to_string();
+    let label = if info_s(&mut kbuf, "fab.again") == "1" { "Buy again".to_string() } else { buy };
+    let lead = info_s(&mut kbuf, "fab.lead").parse::<u64>().unwrap_or(0);
+    let warn = info_s(&mut kbuf, "fab.warn").to_string();
     let mut tip = if line.is_empty() { "Ready to order".to_string() } else { line };
     if lead > 0 { tip.push_str(&format!(" · Est. {} {}", lead, if lead == 1 { "day" } else { "days" })); }
     if !warn.is_empty() { tip.push_str(&format!("\nWarning: {warn}")); }

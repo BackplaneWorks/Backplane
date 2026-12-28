@@ -86,6 +86,7 @@ struct Frozen {
     viewer_mech: Option<crate::presenter::DeferredViewerMech>,
     project_page: Option<(u64, Arc<Value>)>,
     window: Option<Arc<Value>>,
+    thread_parts: Option<crate::present::thread::DeferredThreadParts>,
 }
 
 type Freeze = std::sync::LazyLock<Option<Frozen>, Box<dyn FnOnce() -> Option<Frozen> + Send>>;
@@ -118,6 +119,27 @@ fn cached_arc_frame_bytes(id: u64, v: &Arc<Value>) -> usize {
     bytes
 }
 
+fn cached_arc_map_frame_bytes(id: u64, m: &Arc<Map<String, Value>>) -> usize {
+    const CAP: usize = 32;
+    static CACHE: std::sync::Mutex<([(usize, u64, usize); CAP], usize)> =
+        std::sync::Mutex::new(([(0, 0, 0); CAP], 0));
+    let ptr = Arc::as_ptr(m) as usize;
+    {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(_, _, bytes)) = g.0.iter().find(|&&(p, i, _)| p == ptr && i == id) {
+            return bytes;
+        }
+    }
+    let bytes: usize = 2 + m.iter().map(|(k, x)| k.len() + 3 + crate::hub::frame_bytes(x)).sum::<usize>();
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.0.iter().any(|&(p, i, _)| p == ptr && i == id) {
+        let slot = g.1 % CAP;
+        g.0[slot] = (ptr, id, bytes);
+        g.1 = g.1.wrapping_add(1);
+    }
+    bytes
+}
+
 impl SentPicture {
     fn freeze(self) -> Option<Frozen> {
         let bytes = crate::cbor::encode(&self.body);
@@ -132,6 +154,7 @@ impl SentPicture {
             viewer_mech: self.viewer_mech,
             project_page: self.project_page,
             window: self.window,
+            thread_parts: self.thread_parts,
         })
     }
 
@@ -147,6 +170,7 @@ impl SentPicture {
             viewer_mech: old.viewer_mech.clone(),
             project_page: old.project_page.clone(),
             window: old.window.clone(),
+            thread_parts: old.thread_parts.clone(),
         })
     }
 }
@@ -154,7 +178,7 @@ impl SentPicture {
 fn demote(old: Box<SentPicture>) -> Option<Picture> {
     // Charge once, before scheduling. Count even shared payloads against
     // each token so a detached revision cannot silently pin a large tree.
-    let private = crate::hub::frame_bytes(&old.body);
+    let (private, expanded) = crate::hub::frame_bytes_and_weight(&old.body);
     let bytes = private + 256
         + old.snap.as_ref().map_or(0, |s| s.bytes())
         + old.thread_entries.as_ref().map_or(0, |e| e.base.bytes() +
@@ -162,13 +186,13 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
         + old.picker_agents.as_ref().map_or(0, |(id, a)| cached_arc_frame_bytes(*id, a))
         + old.viewer_mech.as_ref().map_or(0, |m| cached_arc_frame_bytes(m.id, &m.value))
         + old.project_page.as_ref().map_or(0, |(id, p)| cached_arc_frame_bytes(*id, p))
-        + old.window.as_ref().map_or(0, |w| cached_arc_frame_bytes(Arc::as_ptr(w) as u64, w));
+        + old.window.as_ref().map_or(0, |w| cached_arc_frame_bytes(Arc::as_ptr(w) as u64, w))
+        + old.thread_parts.as_ref().and_then(|tp| tp.keys.as_ref()).map_or(0, |tk| cached_arc_map_frame_bytes(tk.id, &tk.map));
     if bytes > COLD_BODY_BYTES {
         crate::present::screen::drop_off_thread(old);
         return None;
     }
     if private <= 8192 {
-        let expanded = crate::json_budget::weight(&old.body);
         // A short serialized object can still have many tiny nodes.
         let charge = bytes - private + expanded;
         if expanded <= 32 << 10 && charge <= COLD_BODY_BYTES {
@@ -229,7 +253,7 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
     let mut sent = Vec::new();
     for i in 1..=16 {
         let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
-            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, window: None };
+            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, window: None, thread_parts: None };
         keep_sent(&mut sent, SentBody { token: i.to_string(), picture: Picture::Current(Box::new(picture)) }, "");
     }
     assert_eq!(sent.len(), SENT_KEEP);
@@ -249,7 +273,7 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     let reply = |c: &mut Conn, rev, token: &str, text: &str| {
         let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
         let result = json!({"remoteReady":true,"shown":{"text":text},"window":{"older":"cursor"}});
-        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None)
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None)
     };
     let large = "x".repeat(COLD_BODY_BYTES);
     assert_eq!(reply(&mut conn, 1, "", &large)["shown"]["text"], large);
@@ -259,6 +283,36 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     assert_eq!(full["shown"]["text"], "full");
     assert_eq!(full["window"]["older"], "cursor");
     assert_eq!(full["viewDelta"]["token"], "3");
+}
+
+#[test]
+fn frame_bytes_and_weight_matches_two_pass_and_is_faster() {
+    let sample = json!({
+        "shown": {
+            "thread": {
+                "id": "h|t1",
+                "title": "Bench thread",
+                "entries": (0..32).map(|i| json!({"id": format!("m{i}"), "kind": "assistant", "text": "hello world ".repeat(12), "blocks": [{"tag": "p", "kids": [{"text": "body"}]}]})).collect::<Vec<_>>(),
+                "commands": crate::session::composer::words(),
+            }
+        },
+        "session": {"sel": "t1", "drafts": {"t1": "draft text"}, "info": {"a": "1", "b": "2"}}
+    });
+    let (fb, wt) = crate::hub::frame_bytes_and_weight(&sample);
+    assert_eq!(fb, crate::hub::frame_bytes(&sample));
+    assert_eq!(wt, crate::json_budget::weight(&sample));
+    let iters = 500usize;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box((crate::hub::frame_bytes(&sample), crate::json_budget::weight(&sample)));
+    }
+    let two_pass_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(crate::hub::frame_bytes_and_weight(&sample));
+    }
+    let one_pass_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    eprintln!("BENCH demote.measure: two_pass={two_pass_us:.1}us one_pass={one_pass_us:.1}us speedup={:.2}x", two_pass_us / one_pass_us.max(0.001));
 }
 
 fn empty_window() -> Value { json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}) }
@@ -461,7 +515,7 @@ impl WindowPageKeyRef<'_> {
 
 fn window_page_cache_get(key: &WindowPageKeyRef<'_>) -> Option<Arc<CachedWindowPage>> {
     let mut g = WINDOW_PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let idx = g.iter().position(|e| key.matches(&e.key))?;
+    let idx = g.iter().rposition(|e| key.matches(&e.key))?;
     let last = g.len() - 1;
     if idx != last {
         let item = g.remove(idx);
@@ -522,7 +576,7 @@ static LATEST_CONTEXT_CACHE: std::sync::LazyLock<
 
 fn latest_context_cache_get(key: &LatestContextKeyRef<'_>) -> Option<Arc<Vec<crate::model::Row>>> {
     let mut g = LATEST_CONTEXT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let idx = g.iter().position(|(k, _)| key.matches(k))?;
+    let idx = g.iter().rposition(|(k, _)| key.matches(k))?;
     let last = g.len() - 1;
     if idx != last {
         let item = g.remove(idx);
@@ -1006,8 +1060,10 @@ impl Hub {
             match tokio::task::spawn_blocking(prof_carry!(move || {
                 let _page_guard = crate::present::thread::CachedPageGuard::set_source(cached_page_for_presenter);
                 let _sub_log_guard = crate::present::thread::CachedSubLogGuard::set(cached_sub_log_for_presenter);
+                let thread_parts_guard = crate::present::thread::DeferredThreadGuard::enter();
                 let mut originals = crate::retained::Originals::default();
                 let res = originals.run(|| { prof!("present.view"); rt.block_on(pr.view_presented(&params)) });
+                let thread_parts = thread_parts_guard.take();
                 drop(_sub_log_guard);
                 drop(_page_guard);
                 // Drop `params` (which holds `session` + `subLog`) off the RPC critical path.
@@ -1018,9 +1074,9 @@ impl Hub {
                     #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
                     drop(pending);
                 });
-                res.map(|presented| (presented, originals))
+                res.map(|presented| (presented, originals, thread_parts))
             })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
-        let (presented, mut originals) = match presented {
+        let (presented, mut originals, presented_thread_parts) = match presented {
             Ok(v) => v,
             Err(e) => {
                 let err_kind = p["target"]["kind"].as_str().unwrap_or("?");
@@ -1067,7 +1123,7 @@ impl Hub {
         } else {
             None
         };
-        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_window));
+        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_window, presented_thread_parts));
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -1750,6 +1806,7 @@ impl Hub {
         viewer_mech: Option<crate::presenter::DeferredViewerMech>,
         project_page: Option<(u64, std::sync::Arc<Value>)>,
         window: Option<std::sync::Arc<Value>>,
+        thread_parts: Option<crate::present::thread::DeferredThreadParts>,
     ) -> Value {
         prof!("view.delta");
         let offered = p["viewDelta"]["version"] == json!(1);
@@ -1775,6 +1832,9 @@ impl Hub {
                 }
                 if let Some((_, pp)) = project_page.as_ref() {
                     crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
+                }
+                if let Some(tp) = thread_parts.as_ref() {
+                    crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
                 }
             }
             return result;
@@ -1815,6 +1875,8 @@ impl Hub {
                 new_project_page: project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_window: old_s.window.as_deref(),
                 new_window: window.as_deref(),
+                old_thread_parts: old_s.thread_parts.as_ref(),
+                new_thread_parts: thread_parts.as_ref(),
             };
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
@@ -1825,7 +1887,7 @@ impl Hub {
             }
             None if crate::delta::draft_is_long(draft) => {
                 let hydrated;
-                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || window.is_some() {
+                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || window.is_some() || thread_parts.is_some() {
                     let mut b = body.clone();
                     if let (Some(w), Some(bo)) = (window.as_deref(), b.as_object_mut()) {
                         if bo.contains_key("window") {
@@ -1847,6 +1909,9 @@ impl Hub {
                         }
                         if let Some((_, pp)) = project_page.as_ref() {
                             crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
+                        }
+                        if let Some(tp) = thread_parts.as_ref() {
+                            crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
                         }
                     }
                     hydrated = b;
@@ -1882,6 +1947,9 @@ impl Hub {
                         if let Some((_, pp)) = project_page.as_ref() {
                             crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                         }
+                        if let Some(tp) = thread_parts.as_ref() {
+                            crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
+                        }
                     }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
                     o.insert("viewDelta".into(), Value::Object(meta));
@@ -1890,7 +1958,7 @@ impl Hub {
             }
         };
         keep_sent(&mut c.sent, SentBody { token, picture: Picture::Current(Box::new(SentPicture {
-            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, window
+            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, window, thread_parts
         })) }, base);
         out
     }
