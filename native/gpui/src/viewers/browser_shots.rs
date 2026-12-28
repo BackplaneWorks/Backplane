@@ -31,6 +31,7 @@ pub(super) struct Asks {
     acted: Mutex<Option<Instant>>,
     /// tickets: the last one given out, the newest one drawn. A lock of its own: the window's thread takes it, and nobody waits for the window while holding it
     pace: Mutex<(u64, u64)>, painted: Condvar,
+    #[cfg(test)] waiting: AtomicBool,
 }
 #[derive(Default)]
 struct St { /// the number of the newest picture shown, and the `cut` it belongs to
@@ -126,6 +127,7 @@ impl Asker {
         let from = Instant::now(); let mut end = from + Duration::from_millis(POLL_MS); let mut p = lock(&self.asks.pace); let mut apart = false;
         while (apart || p.1 < ticket) && self.wanted() && self.asks.cut.load(SeqCst) == cut {
             let Some(left) = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { return };
+            #[cfg(test)] self.asks.waiting.store(true, SeqCst);
             p = self.asks.painted.wait_timeout(p, left).unwrap_or_else(|e| e.into_inner()).0;
             if !apart && p.1 > ticket { apart = true; end = end.min(Instant::now() + from.elapsed()); }
         }
@@ -434,7 +436,11 @@ mod tests {
         // both questions' pictures wait for one draw: without the second wait both would ask again at once, and one of every two pictures would never be seen
         let (tx, _rx) = async_channel::bounded(2); let asks = Arc::<Asks>::default(); lock(&asks.pace).0 = 2;
         let a = super::Asker { base: String::new(), token: String::new(), owner: String::new(), name: String::new(), stop: Arc::default(), vis: Arc::new(AtomicBool::new(true)), asks: asks.clone(), tx };
-        let start = Instant::now(); let first = std::thread::spawn(move || { a.until_drawn(1, 0); Instant::now() });
+        let first = std::thread::spawn(move || { a.until_drawn(1, 0); Instant::now() });
+        // Wait until `first` has recorded `from` and entered `painted.wait_timeout` (releasing `pace`), so thread-spawn delay under load cannot shorten `from.elapsed()` below `before`.
+        while !asks.waiting.load(SeqCst) { std::thread::yield_now(); }
+        drop(lock(&asks.pace));
+        let start = Instant::now();
         std::thread::sleep(ms(100)); let (drawn, before) = (Instant::now(), start.elapsed()); asks.drawn(2);
         // only a lower limit, so late sleeps and a busy computer do no harm: half, as the thread may start late, and never more than what is left of POLL_MS
         let (again, least) = (first.join().unwrap().saturating_duration_since(drawn), (before / 2).min(ms(super::POLL_MS).saturating_sub(before) / 2));
