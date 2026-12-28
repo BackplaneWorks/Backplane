@@ -227,7 +227,7 @@ pub(crate) fn take_recorded_opens_containing(needle: &str) -> Vec<RecordedOpen> 
 }
 
 #[cfg(windows)]
-fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
+pub(super) fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
     let norm = normalize_win_path(path, crate::plat::dirs::home().as_deref());
     if norm.is_empty() {
         return Err("No such file: ".into());
