@@ -133,7 +133,7 @@ async fn uber_status_excluding(hub: &Arc<Hub>, exclude_bots: &HashSet<String>, e
         let (ents_snap, has_last_user) = {
             let m = hub.model().await;
             match m.threads.get(&uber_thread).filter(|th| !th.deleted) {
-                Some(th) => (Some(m.thread_ents_snap(&uber_thread, 0)), !th.last_user_msg.is_empty()),
+                Some(th) => (Some(m.page_ents_snap(&uber_thread, 0, 64)), !th.last_user_msg.is_empty()),
                 None => (None, false),
             }
         };

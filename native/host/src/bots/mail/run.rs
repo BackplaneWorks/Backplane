@@ -264,11 +264,11 @@ impl Bots {
                 }
             }
             let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
-            let th_snap = (!th.is_empty()).then(|| m.thread_ents_snap(&th, 0));
+            let th_snap = (!th.is_empty()).then(|| m.page_ents_snap(&th, 0, 32));
             let mut report_snaps = Vec::with_capacity(report.len());
             let mut live_report = std::collections::HashSet::new();
             for t in report {
-                report_snaps.push((t.clone(), m.thread_ents_snap(t, 0)));
+                report_snaps.push((t.clone(), m.page_ents_snap(t, 0, 32)));
                 if m.threads.get(t).is_some_and(|x| !x.deleted) { live_report.insert(t.clone()); }
             }
             (threads, roots, th_snap, report_snaps, live_report, running_or_failed)

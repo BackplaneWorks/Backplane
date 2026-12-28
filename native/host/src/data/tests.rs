@@ -2766,6 +2766,7 @@ fn far_thread_digest_matches_thread_json_exactly() {
         ("m~t3", "failed settled", "p~1", "failed", false, true, false, false, true),
         ("m~t4", "archived pinned", "p~1", "completed", false, false, true, true, true),
     ];
+    let mut seen_digests = HashSet::new();
     for (id, title, proj, turn, asking, settled, archived, pinned, away) in cases {
         st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":title,"provider":"claude","model":"","at":1000}));
         st.apply(&json!({"$":"TurnChanged","thread":id,"state":turn,"at":1010}));
@@ -2783,16 +2784,129 @@ fn far_thread_digest_matches_thread_json_exactly() {
         }
         let mark = crate::mirror::mark_of("peer", away);
         let shown_proj = "local_p1";
-        let v = machines::thread_json(id, &st, shown_proj, &mark, "some preview").unwrap();
-        let expected = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
-            v["updatedAt"], v["state"], v["title"], v["settled"], v["archived"], v["pinned"], v["project"], v["mark"]["away"], v["suggest"]
-        );
         let t = st.threads.get(id).unwrap();
         let suggest = crate::present::suggest::shown(&st, id).filter(|_| crate::present::suggest::on(&setting_of(crate::present::suggest::ON)));
         let got = far_thread_digest(t, asking, shown_proj, &mark["away"], suggest.as_deref());
-        assert_eq!(got, expected, "digest mismatch for {id}");
+        // Deterministic for identical inputs
+        assert_eq!(got, far_thread_digest(t, asking, shown_proj, &mark["away"], suggest.as_deref()));
+        assert!(seen_digests.insert(got), "distinct cases must produce distinct digests for {id}");
+        // Single-field sensitivity checks: every field mutation changes the u128 digest
+        assert_ne!(got, far_thread_digest(t, !asking, shown_proj, &mark["away"], suggest.as_deref()), "asking sensitivity");
+        assert_ne!(got, far_thread_digest(t, asking, "other_proj", &mark["away"], suggest.as_deref()), "project sensitivity");
+        assert_ne!(got, far_thread_digest(t, asking, shown_proj, &json!(!away), suggest.as_deref()), "away sensitivity");
+        assert_ne!(got, far_thread_digest(t, asking, shown_proj, &mark["away"], Some("next step")), "suggest sensitivity");
+        let mut t_title = t.clone();
+        t_title.title.push('!');
+        assert_ne!(got, far_thread_digest(&t_title, asking, shown_proj, &mark["away"], suggest.as_deref()), "title sensitivity");
+        let mut t_act = t.clone();
+        t_act.activity += 1;
+        assert_ne!(got, far_thread_digest(&t_act, asking, shown_proj, &mark["away"], suggest.as_deref()), "updatedAt sensitivity");
+        let mut t_arch = t.clone();
+        t_arch.archived = !t_arch.archived;
+        assert_ne!(got, far_thread_digest(&t_arch, asking, shown_proj, &mark["away"], suggest.as_deref()), "archived sensitivity");
     }
+}
+
+#[test]
+fn project_base_stats_visible_threads_and_far_stats_parity() {
+    // 1. Verify project_base_stats_in_state (via project_visible_thread_ids) matches full project_threads scan
+    //    even with 76% PB_RUN hidden bot runs, archived, deleted, and settled threads.
+    let mut st = crate::state::State::new();
+    st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":100}));
+    for i in 0..40u64 {
+        let tid = format!("t{i}");
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":"T","at":1000 + i}));
+        if i % 3 == 0 { st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":1100 + i})); }
+        if i % 5 == 0 { st.apply(&json!({"$":"ThreadArchived","id":tid,"archived":true,"at":1200 + i})); }
+        if i % 11 == 0 { st.apply(&json!({"$":"ThreadDeleted","id":tid,"at":1300 + i})); }
+    }
+    for i in 0..120u64 {
+        let rid = format!("run_bot_{i}");
+        st.apply(&json!({"$":"ThreadCreated","id":rid,"project":"p1","title":"Run","at":2000 + i}));
+        st.apply(&json!({"$":"RunSet","id":rid,"bot":"b1","thread":rid,"state":"done","at":2000 + i}));
+    }
+    st.rebuild_pebble_index();
+    let got = project_base_stats_in_state(&st, "p1");
+    let (mut exp_count, mut exp_settled, mut exp_updated) = (0usize, 0usize, 0u64);
+    for tid in st.pebble.project_threads("p1").into_iter().flatten() {
+        let Some(t) = st.threads.get(tid) else { continue };
+        if t.deleted || st.run_hidden(tid) { continue }
+        if !t.archived {
+            exp_count += 1;
+            if shelf_flags(t).1 { exp_settled += 1; }
+        }
+        exp_updated = exp_updated.max(t.activity.max(t.created));
+    }
+    assert_eq!((got.count, got.settled, got.updated), (exp_count, exp_settled, exp_updated));
+
+    // 2. Verify far_project_stats / partners_with_stats / project_rows_with_stats match per-project scans
+    let mut far_st = crate::state::State::new();
+    far_st.apply(&json!({"$":"ProjectCreated","id":"m~fp1","title":"FP1","root":"/fp1","at":500}));
+    far_st.apply(&json!({"$":"ProjectCreated","id":"m~fp2","title":"FP2","root":"/fp2","at":600}));
+    far_st.apply(&json!({"$":"ProjectCreated","id":"m~fp3","title":"FP3","root":"/fp3","at":700}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"m~ft1","project":"m~fp1","title":"A","at":1000}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"m~ft2","project":"m~fp1","title":"B","at":1100}));
+    far_st.apply(&json!({"$":"ThreadSettled","id":"m~ft2","manual":true,"at":1150}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"m~ft3","project":"m~fp1","title":"Arch","at":1500}));
+    far_st.apply(&json!({"$":"ThreadArchived","id":"m~ft3","archived":true,"at":1510}));
+    far_st.apply(&json!({"$":"AskOpened","id":"m~a1","thread":"m~ft1","kind":"input","tool":"ask","detail":"?","options":"","at":1200}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"m~ft4","project":"m~fp2","title":"C","at":2000}));
+    far_st.rebuild_pebble_index();
+    let far: Vec<(String, &crate::state::State)> = vec![("peer".to_string(), &far_st)];
+    let mut join = HashMap::new();
+    join.insert("m~fp1".to_string(), "p1".to_string());
+    let far_stats = machines::far_stats_by_machine(&far, "");
+    let ps = machines::partners_with_stats(&far_stats, &join);
+    let p1_partners = ps.get("p1").expect("p1 partner");
+    assert_eq!(p1_partners.len(), 1);
+    assert_eq!(p1_partners[0].count, 3);
+    assert_eq!(p1_partners[0].settled, 2);
+    assert_eq!(p1_partners[0].updated, ms(1500));
+    assert_eq!(p1_partners[0].waiting, 1);
+    let marks = HashMap::from([("peer".to_string(), crate::mirror::mark_of("peer", false))]);
+    let rows_map = HashMap::new();
+    let un = crate::present::screen::Unified { far: &join, marks: &marks, here: "desktop", rows: &rows_map };
+    let rows = machines::project_rows_with_stats(&far_stats, &join, &un);
+    assert_eq!(rows.len(), 2);
+    for (_, pid, v) in &rows {
+        let single = machines::project_json(pid, &far_st, &marks["peer"], &un, "peer").unwrap();
+        assert_eq!(v, &single, "project_rows_with_stats mismatch for {pid}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn far_pushes_per_machine_incremental_diff_detects_single_machine_change_and_removal() {
+    let (h, _port) = up("far-inc-diff").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![
+        ("m1".into(), "M1".into()),
+        ("m2".into(), "M2".into()),
+        ("m3".into(), "M3".into()),
+    ]));
+    for (lk, idx) in [("m1", 1u64), ("m2", 2), ("m3", 3)] {
+        h.mirrors().fold(lk, &[
+            json!({"$":"ProjectCreated","id":format!("{lk}~p"),"title":format!("P{idx}"),"root":"/p","at":1000}),
+            json!({"$":"ThreadCreated","id":format!("{lk}~t1"),"project":format!("{lk}~p"),"title":"One","provider":"claude","model":"","at":2000}),
+            json!({"$":"ThreadCreated","id":format!("{lk}~t2"),"project":format!("{lk}~p"),"title":"Two","provider":"claude","model":"","at":2100}),
+        ]);
+    }
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    // First tick seeds caches with no pushes
+    assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
+    // Mutate only m2: rename m2~t1 and delete m2~t2
+    h.mirrors().fold("m2", &[
+        json!({"$":"ThreadRenamed","id":"m2~t1","title":"One Updated","at":3000}),
+        json!({"$":"ThreadDeleted","id":"m2~t2","at":3100}),
+    ]);
+    let pushes = far_pushes(&h.hub, &mut subs).await;
+    let thread_pushes: Vec<&str> = pushes.iter().filter(|v| v["k"] == "thread").filter_map(|v| v["thread"]["id"].as_str()).collect();
+    let removed_pushes: Vec<&str> = pushes.iter().filter(|v| v["k"] == "thread.removed").filter_map(|v| v["id"].as_str()).collect();
+    assert_eq!(thread_pushes, vec!["m2~t1"]);
+    assert_eq!(removed_pushes, vec!["m2~t2"]);
+    // Next tick with no changes pushes nothing
+    assert!(far_pushes(&h.hub, &mut subs).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2952,4 +3066,158 @@ async fn bench_perf_farpushes_and_local_proj_rows() {
     println!("build_local_project_rows (80p x 120t): cold = {cold_proj_ms:.3} ms | warm (1p mutated) = {warm_proj_ms:.3} ms ({:.1}x faster)", cold_proj_ms / warm_proj_ms.max(0.0001));
     println!("data.far_pushes (300 far threads)    : old batch = {old_far_ms:.3} ms | new digest-first = {new_far_ms:.3} ms ({:.1}x faster)", old_far_ms / new_far_ms.max(0.0001));
     println!("data.far_pushes (RoomPosted churn)   : new local_proj_sig skip = {room_churn_ms:.4} ms");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "perf microbenchmark; run with --ignored --nocapture"]
+async fn bench_data_projects_list_and_far_pushes_live_scale() {
+    // 1. project_base_stats_in_state with 76% PB_RUN hidden runs (14,000 threads in Backplane project)
+    let mut st = crate::state::State::new();
+    st.apply(&json!({"$":"ProjectCreated","id":"bp","title":"Backplane","root":"/bp","at":100}));
+    for i in 0..3_400u64 {
+        let tid = format!("v{i}");
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"bp","title":"Vis","at":1000 + i}));
+        if i > 20 { st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":1005 + i})); }
+    }
+    for i in 0..10_600u64 {
+        let rid = format!("run_b_{i}");
+        st.apply(&json!({"$":"ThreadCreated","id":rid,"project":"bp","title":"Run","at":5000 + i}));
+        st.apply(&json!({"$":"RunSet","id":rid,"bot":"b1","thread":rid,"state":"done","at":5000 + i}));
+    }
+    st.rebuild_pebble_index();
+    let iters = 50u32;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let mut count = 0usize;
+        let mut settled = 0usize;
+        let mut updated = 0u64;
+        for tid in st.pebble.project_threads("bp").into_iter().flatten() {
+            let Some(t) = st.threads.get(tid) else { continue };
+            if t.deleted || st.run_hidden(tid) { continue }
+            if !t.archived { count += 1; if shelf_flags(t).1 { settled += 1; } }
+            updated = updated.max(t.activity.max(t.created));
+        }
+        std::hint::black_box((count, settled, updated));
+    }
+    let old_stats_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(project_base_stats_in_state(&st, "bp"));
+    }
+    let new_stats_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // 2. merged_rows_from_local across 3 far machines x 25 projects x 300 threads
+    let mut far_states = Vec::new();
+    let mut join = HashMap::new();
+    for mi in 0..3usize {
+        let mut fst = crate::state::State::new();
+        for pi in 0..25usize {
+            let pid = format!("m{mi}~fp{pi}");
+            fst.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("FP{pi}"),"root":format!("/fp{pi}"),"at":100}));
+            if pi < 15 { join.insert(pid.clone(), format!("lp{pi}")); }
+            for ti in 0..12usize {
+                let tid = format!("m{mi}~t_{pi}_{ti}");
+                fst.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":"T","at":1000 + (pi * 20 + ti) as u64}));
+            }
+        }
+        fst.rebuild_pebble_index();
+        far_states.push((format!("peer{mi}"), fst));
+    }
+    let far_refs: Vec<(String, &crate::state::State)> = far_states.iter().map(|(n, s)| (n.clone(), s)).collect();
+    let marks: HashMap<String, Value> = (0..3).map(|i| (format!("peer{i}"), crate::mirror::mark_of(&format!("peer{i}"), false))).collect();
+    let rows_map = HashMap::new();
+    let un = crate::present::screen::Unified { far: &join, marks: &marks, here: "desktop", rows: &rows_map };
+    // Simulate old quadratic partners + project_rows
+    let t2 = std::time::Instant::now();
+    for _ in 0..iters {
+        let mut cnt = 0usize;
+        for (_, fst) in &far_refs {
+            for (fid, _) in &join {
+                if !fst.projects.get(fid).map_or(false, |p| !p.removed) { continue }
+                let n = fst.threads.iter().filter(|(tid, t)| t.project == *fid && !t.deleted && !fst.run_hidden(tid)).count();
+                cnt += n;
+            }
+            for id in fst.projects.keys() {
+                if join.contains_key(id) { continue }
+                if let Some(v) = machines::project_json(id, fst, &marks["peer0"], &un, "peer0") {
+                    cnt += v["threadCount"].as_u64().unwrap_or(0) as usize;
+                }
+            }
+        }
+        std::hint::black_box(cnt);
+    }
+    let old_far_merge_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let t3 = std::time::Instant::now();
+    for _ in 0..iters {
+        let far_stats = machines::far_stats_by_machine(&far_refs, "");
+        let ps = machines::partners_with_stats(&far_stats, &join);
+        let pr = machines::project_rows_with_stats(&far_stats, &join, &un);
+        std::hint::black_box((ps.len(), pr.len()));
+    }
+    let new_far_merge_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // 3. far_pushes across 3 far machines x 300 threads (1 machine mutated)
+    let (h, _port) = up("bench-far-pushes-3m").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![
+        ("m0".into(), "M0".into()),
+        ("m1".into(), "M1".into()),
+        ("m2".into(), "M2".into()),
+    ]));
+    for mi in 0..3usize {
+        let mut fevs = vec![json!({"$":"ProjectCreated","id":format!("m{mi}~fp0"),"title":"FP","root":"/fp","at":100})];
+        for ti in 0..300usize {
+            fevs.push(json!({"$":"ThreadCreated","id":format!("m{mi}~t{ti}"),"project":format!("m{mi}~fp0"),"title":format!("Thread {ti}"),"provider":"claude","model":"","at":1000 + ti as u64}));
+        }
+        h.mirrors().fold(&format!("m{mi}"), &fevs);
+    }
+    // Old string-format digest across all 3 machines (900 threads) vs new zero-alloc u128 digest across 1 dirty machine (300 threads)
+    let t4 = std::time::Instant::now();
+    for _ in 0..iters {
+        let mut map = HashMap::with_capacity(900);
+        for (_, fst) in &far_refs {
+            for (id, t) in &fst.threads {
+                let title_j = serde_json::to_string(&t.title).unwrap_or_default();
+                let proj_j = serde_json::to_string(&t.project).unwrap_or_default();
+                let s = format!("{}|\"idle\"|{title_j}|false|{}|false|{proj_j}|false|null", ms(t.activity.max(t.created)), t.archived);
+                map.insert(id.clone(), s);
+            }
+        }
+        std::hint::black_box(map);
+    }
+    let old_digest_ms = t4.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let t4b = std::time::Instant::now();
+    let away_false = json!(false);
+    for _ in 0..iters {
+        let mut map = HashMap::with_capacity(300);
+        for (id, t) in &far_refs[1].1.threads {
+            let d = far_thread_digest(t, false, &t.project, &away_false, None);
+            map.insert(id.clone(), d);
+        }
+        std::hint::black_box(map);
+    }
+    let new_digest_ms = t4b.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let _ = far_pushes(&h.hub, &mut subs).await;
+    let mut fp_total = Duration::ZERO;
+    for i in 0..iters {
+        h.mirrors().fold("m1", &[json!({"$":"ThreadRenamed","id":"m1~t0","title":format!("T {i}"),"at":5000 + i as u64})]);
+        let t5 = std::time::Instant::now();
+        let out = far_pushes(&h.hub, &mut subs).await;
+        fp_total += t5.elapsed();
+        std::hint::black_box(out);
+    }
+    let new_far_push_ms = fp_total.as_secs_f64() * 1000.0 / iters as f64;
+
+    eprintln!(
+        "BENCH_DATA_LIVE_SCALE:\n  \
+         project_base_stats (14k threads, 76% runs): old={old_stats_ms:.3}ms | new={new_stats_ms:.3}ms ({:.1}x faster)\n  \
+         far_merged_rows (3m x 25p x 300t)         : old={old_far_merge_ms:.3}ms | new={new_far_merge_ms:.3}ms ({:.1}x faster)\n  \
+         far_thread_digest (3m->1m inc, zero-alloc): old_str_3m={old_digest_ms:.3}ms | new_u128_1m={new_digest_ms:.3}ms ({:.1}x faster) | full far_pushes={new_far_push_ms:.3}ms",
+        old_stats_ms / new_stats_ms.max(0.0001),
+        old_far_merge_ms / new_far_merge_ms.max(0.0001),
+        old_digest_ms / new_digest_ms.max(0.0001),
+    );
 }

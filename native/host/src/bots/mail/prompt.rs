@@ -106,7 +106,7 @@ impl Bots {
         if chat || private {
             let audit = triage_audit_from_settings(&settings, &owner);
             if private {
-                let snap = self.hub.model().await.thread_ents_snap(&owner_thread, 0);
+                let snap = self.hub.model().await.page_ents_snap(&owner_thread, 0, 32);
                 let recent = super::run::hydrate_recent_messages_async(self.hub.store.clone(), owner_thread.clone(), snap).await;
                 context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs, now);
             } else if !audit.trim().is_empty() {

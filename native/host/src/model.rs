@@ -1423,6 +1423,15 @@ impl Model {
         self.ents_snapshot(thread, before, usize::MAX)
     }
 
+    /// Bounded snapshot for callers that only run `resolve().page_picks(before, limit)`.
+    /// `page_picks` caps `limit` at 32 plus `LOOKAHEAD`, so keeping `2 * (limit.min(32) + LOOKAHEAD)`
+    /// entries per side guarantees identical `picks`, `ids`, `below`, and `above` without cloning
+    /// or reading full thread history.
+    pub(crate) fn page_ents_snap(&self, thread: &str, before: u64, limit: usize) -> ThreadEntsSnap {
+        let cap = limit.min(32);
+        self.ents_snapshot(thread, before, 2 * cap.saturating_add(LOOKAHEAD))
+    }
+
     /// The current conversation context always comes from the live tail,
     /// even when the display page itself precedes a history cursor.
     pub(crate) fn context_snap(&self, thread: &str, limit: usize) -> ThreadEntsSnap {
@@ -1868,6 +1877,130 @@ mod tests {
         let snap = loaded.tail_ents_snap("t1", 4);
         assert!(snap.own_disk.is_none());
         assert_eq!(snap.resolve(), loaded.tail_ents("t1", 4));
+    }
+    #[test] fn page_ents_snap_matches_thread_ents_snap_across_disk_ram_deletions_and_limits() {
+        let d = crate::plat::tmp::dir("model-page-ents-snap");
+        let p = d.join("events.jsonl");
+        let mut lines = Vec::new();
+        lines.push(r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":1}"#.to_string());
+        lines.push(r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"T2","at":2}"#.to_string());
+        // 160 disk entries mixing own messages, sent (reply) messages, and deletions.
+        for i in 0..160u32 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            lines.push(format!(
+                r#"{{"$":"MessagePosted","thread":"t1","msg":"m{i}","role":"{role}","text":"msg {i}","at":{}}}"#,
+                100 + i
+            ));
+            if i % 7 == 0 {
+                lines.push(format!(
+                    r#"{{"$":"MessagePosted","thread":"t2","msg":"s{i}","role":"assistant","text":"sent {i}","to":"t1","at":{}}}"#,
+                    100 + i
+                ));
+            }
+            if i % 19 == 3 {
+                lines.push(format!(r#"{{"$":"MessageDeleted","thread":"t1","msg":"m{i}","at":{}}}"#, 2000 + i));
+            }
+        }
+        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let s = Store::open(&p).unwrap();
+        let m = Model::build(&s).unwrap();
+        assert!(m.save(&s).unwrap());
+        let mut loaded = Model::load(&s).expect("loads disk-backed model");
+        assert!(loaded.disk.is_some());
+        // Append 80 live RAM entries (including deletions and sent entries) after checkpoint.
+        for i in 160..240u32 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let line = format!(
+                r#"{{"$":"MessagePosted","thread":"t1","msg":"m{i}","role":"{role}","text":"msg {i}","at":{}}}"#,
+                100 + i
+            );
+            s.append(&line).unwrap();
+            loaded.apply_line(s.len() as u32, &line);
+            if i % 9 == 0 {
+                let sline = format!(
+                    r#"{{"$":"MessagePosted","thread":"t2","msg":"s{i}","role":"assistant","text":"sent {i}","to":"t1","at":{}}}"#,
+                    100 + i
+                );
+                s.append(&sline).unwrap();
+                loaded.apply_line(s.len() as u32, &sline);
+            }
+            if i % 17 == 5 {
+                let dline = format!(r#"{{"$":"MessageDeleted","thread":"t1","msg":"m{i}","at":{}}}"#, 3000 + i);
+                s.append(&dline).unwrap();
+                loaded.apply_line(s.len() as u32, &dline);
+            }
+        }
+        let max_ord = loaded.next_ord as u64;
+        for before in [0, 1, 25, 80, 155, 185, 220, max_ord, max_ord + 10] {
+            for limit in [1, 16, 32, 48, 64, usize::MAX] {
+                let full = loaded.thread_ents_snap("t1", before).resolve().page_picks(before, limit);
+                let bounded = loaded.page_ents_snap("t1", before, limit).resolve().page_picks(before, limit);
+                assert_eq!(
+                    (bounded.picks, bounded.ids, bounded.below, bounded.above),
+                    (full.picks, full.ids, full.below, full.above),
+                    "mismatch for before={before} limit={limit}"
+                );
+            }
+        }
+    }
+    #[test]
+    #[ignore = "perf microbenchmark; run with --ignored --nocapture"]
+    fn bench_page_ents_snap_live_scale() {
+        let d = crate::plat::tmp::dir("model-bench-page-snap");
+        let p = d.join("events.jsonl");
+        let mut buf = String::with_capacity(2 * 1024 * 1024);
+        buf.push_str(r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Long","at":1}"#);
+        buf.push('\n');
+        for i in 0..15_000u32 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            buf.push_str(&format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m{i}\",\"role\":\"{role}\",\"text\":\"x\",\"at\":{}}}\n",
+                100 + i
+            ));
+        }
+        std::fs::write(&p, &buf).unwrap();
+        let s = Store::open(&p).unwrap();
+        let m = Model::build(&s).unwrap();
+        assert!(m.save(&s).unwrap());
+        let mut loaded = Model::load(&s).expect("loads disk-backed model");
+        for i in 15_000..20_000u32 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let line = format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m{i}\",\"role\":\"{role}\",\"text\":\"x\",\"at\":{}}}",
+                100 + i
+            );
+            s.append(&line).unwrap();
+            loaded.apply_line(s.len() as u32, &line);
+        }
+        let iters = 100u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let snap = loaded.thread_ents_snap("t1", 0);
+            std::hint::black_box(snap.resolve().page_picks(0, 32));
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let snap = loaded.page_ents_snap("t1", 0, 32);
+            std::hint::black_box(snap.resolve().page_picks(0, 32));
+        }
+        let new_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        // Also measure the lock-hold portion alone (snapshot without resolve).
+        let t2 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(loaded.thread_ents_snap("t1", 0));
+        }
+        let old_snap_us = t2.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+        let t3 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(loaded.page_ents_snap("t1", 0, 32));
+        }
+        let new_snap_us = t3.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+        eprintln!(
+            "BENCH_PAGE_ENTS_SNAP_20K (15k disk + 5k RAM):\n  snap+resolve+picks: old={old_ms:.3}ms | new={new_ms:.3}ms ({:.1}x faster)\n  lock-hold snap only: old={old_snap_us:.1}us | new={new_snap_us:.1}us ({:.1}x faster)",
+            old_ms / new_ms.max(0.0001),
+            old_snap_us / new_snap_us.max(0.01)
+        );
     }
     #[test] fn has_recent_message_deduplicates_persisted_ids_across_restart() {
         let d = crate::plat::tmp::dir("model-dedup");

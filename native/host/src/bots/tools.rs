@@ -712,19 +712,33 @@ impl Bots {
             }
         }
         if turn.is_none() || person.is_none() {
-            let ents_snap = { let m = self.hub.model().await; m.thread_ents_snap(thread, 0) };
+            const FAST_TAIL: usize = 128;
+            let ents_snap = { let m = self.hub.model().await; m.context_snap(thread, FAST_TAIL) };
             let resolved = ents_snap.resolve();
-            let first_ents = resolved.latest_context_ents(32);
-            if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &first_ents, true) {
+            let tail_ents = resolved.latest_context_ents(FAST_TAIL);
+            let first_len = tail_ents.len().min(32);
+            if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &tail_ents[..first_len], true) {
                 for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
                     if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
                     if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
                     if turn.is_some() && person.is_some() { break }
                 }
             }
-            if (turn.is_none() || person.is_none()) && first_ents.len() == 32 {
-                let all_ents = resolved.latest_context_ents(usize::MAX);
-                for chunk in all_ents.get(32..).unwrap_or(&[]).chunks(64) {
+            if (turn.is_none() || person.is_none()) && tail_ents.len() > 32 {
+                for chunk in tail_ents[32..].chunks(64) {
+                    let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, chunk, true) else { break };
+                    for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
+                        if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
+                        if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
+                        if turn.is_some() && person.is_some() { break }
+                    }
+                    if turn.is_some() && person.is_some() { break }
+                }
+            }
+            if (turn.is_none() || person.is_none()) && tail_ents.len() == FAST_TAIL {
+                let full_snap = { let m = self.hub.model().await; m.thread_ents_snap(thread, 0) };
+                let all_ents = full_snap.resolve().latest_context_ents(usize::MAX);
+                for chunk in all_ents.get(FAST_TAIL..).unwrap_or(&[]).chunks(64) {
                     let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, chunk, true) else { break };
                     for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
                         if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
@@ -754,7 +768,7 @@ impl Bots {
         if !ask.is_empty() && crate::data::ask_thread(&self.hub, ask).filter(|t| link.is_empty() || t == link).is_none() { return fail("Not sent: no such open approval on that thread.") }
         let th = &b.thread; let ((trigger, start), pid) = self.turn_of(th).await;
         let backend = {
-            let ents_snap = { let m = self.hub.model().await; m.thread_ents_snap(th, 0) };
+            let ents_snap = { let m = self.hub.model().await; m.page_ents_snap(th, 0, 48) };
             let picks = ents_snap.resolve().page_picks(0, 48);
             let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
             crate::present::thread::last_input_backend(&rows)
