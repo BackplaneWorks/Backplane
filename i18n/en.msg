@@ -2553,6 +2553,7 @@ gpui.c.system.needs.local = The schematic and the 3D assembly open in Backplane 
 gpui.c.system.far = Open Backplane on the computer that has this project to see its system.
 gpui.c.system.outside.file = This file is outside the project's folder, or cannot be opened, so it is not shown here.
 gpui.c.system.ondisk = Changed on disk: {file}. Press Cancel, then open the System page and choose which version to keep.
+gpui.c.system.newer = {file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.
 gpui.c.kicad.package.broken = The installed KiCad package could not be loaded: {why}
 gpui.c.kicad.full.screen = Full screen
 gpui.c.kicad.exit.full.screen = Exit full screen

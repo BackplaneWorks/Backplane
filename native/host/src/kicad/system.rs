@@ -26,7 +26,9 @@ pub struct Member { pub id: String, pub title: String, pub path: String, pub ful
 pub struct System { pub title: String, pub sch: String, pub asm: String,
     /// The schematic names an assembly that is not there.
     pub asm_missing: bool,
-    pub boards: Vec<Member>, pub unread: Vec<(String, Unread)> }
+    pub boards: Vec<Member>, pub unread: Vec<(String, Unread)>,
+    /// Files with parts that the editor does not know: it would leave them out of what it saves.
+    pub newer: Vec<String> }
 
 /// `rel` as a file in `base` names it: both kinds of slashes, absolute paths as they are, `..` taken out by its letters.
 fn at(base: &Path, rel: &str) -> PathBuf {
@@ -54,14 +56,33 @@ fn read<T>(p: &Path, kind: &str, take: impl FnOnce(&Sx) -> T) -> Result<T, Unrea
     if x.name() == kind { Ok(take(&x)) } else { Err(Unread::Other) }
 }
 
-struct Sheet { title: String, asm: String, modules: Vec<[String; 4]> }
-struct Assembly { title: String, sch: String, boards: Vec<[String; 3]> }
+/// The lists the editor writes back, by the list they stand in. It rewrites the whole file, so what is not here would be gone after a save.
+fn known(list: &str) -> &'static [&'static str] {
+    match list {
+        "kicad_mbsch" => &["version", "generator", "title", "assembly", "module", "connection"],
+        "module" => &["title", "project", "schematic", "pcb", "source_hash", "at", "size", "board_size", "entry"],
+        "entry" => &["value", "footprint", "side", "pcb_at", "pin"],
+        "connection" => &["label", "type", "from", "to", "cable_length", "wire_gauge", "pin_map"],
+        "pin_map" => &["from_net", "to_net", "system_net", "swapped"],
+        "kicad_mbasm" => &["version", "generator", "name", "schematic", "board_instance", "connector_mate"],
+        "board_instance" => &["module", "pcb", "fixed", "translation", "rotation"],
+        "connector_mate" => &["from", "to", "standoff", "offset", "flip", "rotate"],
+        _ => &[],
+    }
+}
+/// Whether the tree has a list the editor does not know. (An instance's `module` is a name, not the schematic's module: it holds no lists.)
+fn newer(x: &Sx) -> bool {
+    x.args().iter().any(|c| matches!(c, Sx::List(_)) && (!known(x.name()).contains(&c.name()) || newer(c)))
+}
+
+struct Sheet { newer: bool, title: String, asm: String, modules: Vec<[String; 4]> }
+struct Assembly { newer: bool, title: String, sch: String, boards: Vec<[String; 3]> }
 fn sheet(p: &Path) -> Result<Sheet, Unread> {
-    read(p, "kicad_mbsch", |x| Sheet { title: x.attr("title").into(), asm: x.attr("assembly").into(),
+    read(p, "kicad_mbsch", |x| Sheet { newer: newer(x), title: x.attr("title").into(), asm: x.attr("assembly").into(),
         modules: x.all("module").map(|m| [m.arg(0), m.attr("title"), m.attr("pcb"), m.attr("project")].map(str::to_owned)).collect() })
 }
 fn assembly(p: &Path) -> Result<Assembly, Unread> {
-    read(p, "kicad_mbasm", |x| Assembly { title: x.attr("name").into(), sch: x.attr("schematic").into(),
+    read(p, "kicad_mbasm", |x| Assembly { newer: newer(x), title: x.attr("name").into(), sch: x.attr("schematic").into(),
         boards: x.all("board_instance").map(|b| [b.arg(0), b.attr("module"), b.attr("pcb")].map(str::to_owned)).collect() })
 }
 
@@ -92,6 +113,7 @@ pub fn systems(root: &Path, files: &[String]) -> Vec<System> {
         match sheet(&p) {
             Err(why) => s.unread.push((f.clone(), why)),
             Ok(x) => {
+                if x.newer { s.newer.push(f.clone()) }
                 if !x.title.is_empty() { s.title = x.title }
                 for [id, title, pcb, pro] in &x.modules { s.boards.push(member(root, &base, id, title, pcb, pro)) }
                 if !x.asm.trim().is_empty() {
@@ -120,6 +142,7 @@ pub fn systems(root: &Path, files: &[String]) -> Vec<System> {
 /// What the assembly at `p` adds to `s`: how often each board is placed, and boards that the schematic does not have.
 fn join(root: &Path, p: &Path, s: &mut System) {
     let a = match assembly(p) { Ok(a) => a, Err(why) => { s.unread.push((shown(root, p), why)); return } };
+    if a.newer { s.newer.push(shown(root, p)) }
     if s.sch.is_empty() && !a.title.is_empty() { s.title = a.title }
     let base = p.parent().unwrap_or(root);
     for [id, module, pcb] in &a.boards {
@@ -136,7 +159,7 @@ pub fn wire(root: &Path, all: &[System]) -> serde_json::Value {
     use serde_json::json;
     // where the editor opens a system's own file from: "" for none, for one that is gone and for one outside the project's folder
     let file = |f: &str| { let p = at(root, f); if f.is_empty() || !p.is_file() || outside(root, &p) { String::new() } else { slashes(&p) } };
-    json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm, "sch_file": file(&s.sch), "asm_file": file(&s.asm), "asm_missing": s.asm_missing,
+    json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm, "sch_file": file(&s.sch), "asm_file": file(&s.asm), "asm_missing": s.asm_missing, "newer": s.newer,
         "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
         "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "rel": if b.missing || b.outside { String::new() } else { shown(root, Path::new(&b.full)) }, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
     })).collect::<Vec<_>>())
@@ -203,6 +226,17 @@ mod tests {
         std::fs::create_dir_all(d.0.join("p/folder.kicad_mbsch")).unwrap();
         let why: Vec<_> = d.systems().iter().flat_map(|s| s.unread.clone()).collect();
         assert_eq!(why, [("cut.kicad_mbsch".to_string(), Unread::Cut), ("empty.kicad_mbsch".into(), Unread::Other), ("other.kicad_mbasm".into(), Unread::Other)]);
+    }
+    #[test] fn a_file_with_parts_the_editor_does_not_know_is_told() {
+        let d = Dir::new("newer");
+        d.put("p/old.kicad_mbsch", SHEET); d.put("p/sys.kicad_mbasm", ASM);
+        d.put("p/deep.kicad_mbsch", r#"(kicad_mbsch (module "m" (pcb "b.kicad_pcb") (entry "J1" (pin "1" "a" "b" passive 0 0) (lock yes))))"#);
+        d.put("p/top.kicad_mbasm", r#"(kicad_mbasm (harness "h") (board_instance "b" (module "m") (pcb "b.kicad_pcb")))"#);
+        d.put("p/all.kicad_mbasm", r#"(kicad_mbasm (version 1) (generator "g") (name "n") (board_instance "b" (module "m") (pcb "b.kicad_pcb") (fixed yes) (translation 0 0 0) (rotation 0 0 0)) (connector_mate "c" (from "a" "J1") (to "b" "J1") (standoff 1) (offset 0 0) (flip no) (rotate 0)))"#);
+        let all = d.systems();
+        let mut n: Vec<_> = all.iter().flat_map(|s| s.newer.clone()).collect(); n.sort();
+        assert_eq!(n, ["deep.kicad_mbsch", "top.kicad_mbasm"]);
+        assert!(all.iter().find(|s| s.sch == "deep.kicad_mbsch").is_some_and(|s| s.boards.len() == 1 && s.unread.is_empty()), "its boards are listed all the same");
     }
     #[cfg(unix)]
     #[test] fn a_link_out_of_the_project_counts_as_outside() {
