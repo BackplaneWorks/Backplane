@@ -2,7 +2,7 @@
 
 ## Process
 
-Reuse the project's printer or service. If it isn't known and the person asked for a manufacturable part, ask whether it is printed in-house or ordered, and which process and material; with no answer after about 5 minutes, carry on with a service's published limits (SendCutSend's where it offers the process) and say so. Record it in the fab file (`kind: "3dp"`, `options.process`, `material`, `color`). Don't impose one nozzle, material or clearance on every machine.
+Reuse the project's printer or service. If it isn't known and the person asked for a manufacturable part, use a service's published limits (SendCutSend's where it offers the process) and say so. Record it in the fab file (`kind: "3dp"`, `options.process`, `material`, `color`). Don't impose one nozzle, material or clearance on every machine.
 
 - **In-house:** usable build volume, nozzle and line width, layer height, material and support options.
 - **Ordered:** for Backplane's fab use `fab_profile`. For another service, use its current published limits (minimum walls, holes, gaps, clearances, file rules) and record the source.

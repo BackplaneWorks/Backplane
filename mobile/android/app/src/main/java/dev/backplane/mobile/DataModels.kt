@@ -10,7 +10,11 @@ private fun <T> JSONArray?.list(f: (JSONObject) -> T): List<T> = if (this == nul
 
 data class DOption(val id: String, val label: String, val description: String = "", val authAction: String = "")
 data class DTool(val name: String, val summary: String, val state: String, val sub: String = "", val result: String = "") // sub: an Agent call's subagent (feature subview); result: a subagent's tool result
-data class DAsk(val id: String, val state: String, val question: String, val options: List<DOption>, val answered: String?, val kind: String = "", val revise: Boolean = false, val head: String = "", val multi: Boolean = false, val allowOther: Boolean = false, val authAction: String = "", val authServer: String = "") { val open get() = state == "open" }
+data class DAsk(val id: String, val state: String, val question: String, val options: List<DOption>, val answered: String?, val kind: String = "", val revise: Boolean = false, val head: String = "", val multi: Boolean = false, val allowOther: Boolean = false, val authAction: String = "", val authServer: String = "") {
+    val open get() = state == "open"
+    /** A question that can be closed with no answer (`ask.answer` with ""): a sign-in card has its own Cancel, an approval its Deny, a plan its Dismiss. */
+    val dismissable get() = open && kind == "input" && authServer.isEmpty()
+}
 data class DPlanMode(
     val phase: String = "off",
     val interaction: String = "default",

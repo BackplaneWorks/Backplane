@@ -1038,6 +1038,10 @@ button.bp-proj-quick:hover { color: var(--accent); }
 }
 .bp-ask-head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--dim); font-weight: 600; }
 .bp-ask-q { font-weight: 600; white-space: pre-wrap; }
+.bp-ask-top { display: flex; align-items: flex-start; gap: 8px; }
+.bp-ask-top > :first-child { flex: 1; min-width: 0; }
+.bp-ask-dismiss { flex: none; margin: -4px -6px -4px auto; padding: 4px 6px; background: none; border: 0; color: var(--dim); font-size: 11px; }
+.bp-ask-dismiss:hover { background: none; color: var(--text); }
 .bp-ask-opts { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .bp-ask-opt-btn {
   display: inline-flex;
@@ -1052,9 +1056,11 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-ask-opt-btn.selected { border-color: var(--input); background: var(--raise); }
 .bp-ask-opt-label { font-weight: 600; }
 .bp-ask-opt-desc { font-size: 11px; color: var(--dim); font-weight: 400; }
+.primary > .bp-ask-opt-desc { color: inherit; opacity: 0.85; }
 .bp-ask-other { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .bp-ask-other .bp-input { flex: 1 1 180px; min-width: 0; }
 .bp-ask-answered { font-size: 12px; color: var(--ok); }
+.bp-ask-answered.is-dismissed { color: var(--dim); }
 
 /* Markdown */
 .bp-md-p { margin: 0 0 8px; }

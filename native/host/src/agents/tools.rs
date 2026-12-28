@@ -635,6 +635,11 @@ impl Agents {
             let ans = answer.trim();
             let off_now = { let w = self.world().await; w.setting(&od::pick_key(ask)).to_string() };
             if let Some(i) = od::pick_toggle(ans) { self.commit_events(vec![json!({"$":"SettingSet","key":od::pick_key(ask),"value":od::pick_flip(&off_now, i),"at":now_s()})]).await; return Ok(()) }
+            if ans.is_empty() { // dismissed: nothing is ordered and nothing is said for the person
+                let pend = self.pending_ev(&th, 0, ask, now).await;
+                self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":"","at":now}), json!({"$":"SettingSet","key":od::pick_key(ask),"value":"","at":now}), pend]).await;
+                return Ok(())
+            }
             let items: Vec<&str> = a.options.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
             let added = if ans == "go" { "" } else { ans };
             let text = od::pick_answer(&items, &od::pick_off(&off_now), added);
@@ -721,8 +726,12 @@ impl Agents {
         } else if !th.is_empty() && (a.kind == "input" || a.kind == "approval") {
             ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":mcp::ans_line(&a.kind, &a.tool, &a.detail, answer),"at":now}))
         }
-        if a.wake && !answer.trim().is_empty() { // an agent's `ask_user`: the card closes and the thread wakes in one commit, or neither (Cmd::WakeRide)
-            let Some(spec) = super::ask::parse_stored(&a.options) else { return Err("the question cannot be read".into()) };
+        if a.wake { // an agent's `ask_user`: the card closes and the thread wakes in one commit, or neither (Cmd::WakeRide). Dismissed too: it is told to go on
+            let spec = match super::ask::parse_stored(&a.options) {
+                Some(s) => s,
+                None if answer.trim().is_empty() => Default::default(), // a card nobody can read can still be put away
+                None => return Err("the question cannot be read".into()),
+            };
             let text = format!("Result of {} (request {ask}): {}", a.tool, mcp::shaped(true, &super::ask::tool_result(&spec, answer)));
             ev.insert(0, json!({"$":"SettingSet","key":format!("ask.last.{th}"),"value":text,"at":now})); // first: a batch torn by a power cut leaves the card open, not the answer lost
             let (reply, rx) = tokio::sync::oneshot::channel();
@@ -743,7 +752,6 @@ impl Agents {
                 permit.send(super::Cmd::Answer { ask: ask.to_string(), answer: answer.to_string() });
             }
         }
-        if a.wake { self.task_end(&th, "completed").await } // dismissed: it wakes nobody, and a delegated task whose turn ended is over
         if a.tool == "order_quote" { crate::settings::order::answered(self, ask, &th, answer) } // the only thing that sends the files: the person's own Send
         Ok(())
     }

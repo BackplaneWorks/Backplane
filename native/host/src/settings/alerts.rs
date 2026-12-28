@@ -61,6 +61,8 @@ pub fn presence_state(desks: &[(u64, Look)], thread: &str, now: u64, timeout_s: 
 }
 /// Desk.seen over every desk.
 pub fn seen(desks: &[(u64, Look)], thread: &str, now: u64) -> bool { desks.iter().any(|(_, l)| l.sees(thread, now)) }
+/// Whether the person has a desk in front of them now, whatever it shows: a question then waits in its thread and the sidebar's mark, with no alert over the app.
+pub fn in_front(desks: &[(u64, Look)], now: u64) -> bool { desks.iter().any(|(_, l)| l.is_desk() && l.focused && now < l.at + WINDOW_S) }
 /// All threads currently viewed on any focused client within `WINDOW_S`.
 pub fn viewed(desks: &[(u64, Look)], now: u64) -> std::collections::HashSet<String> {
     desks.iter().filter(|(_, l)| l.focused && !l.thread.is_empty() && now < l.at + WINDOW_S).map(|(_, l)| l.thread.clone()).collect()
@@ -336,7 +338,7 @@ impl Observer for Alerts {
                 let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
                 let now = now_ms() / 1000;
                 let looks = desks.live(&hub);
-                let watched = holds(&kind) && seen(&looks, &thread, now);
+                let watched = holds(&kind) && seen(&looks, &thread, now) || kind == "ask" && in_front(&looks, now);
                 if !watched {
                     if let Some(c) = lead(&looks) {
                         let mut f = frame_target(&thread, &title, &text_body, &kind, &key, &ask, "", "", "");
@@ -388,6 +390,12 @@ mod tests {
         let f = recv_notify(&mut o2).await.expect("the desk used last gets the note");
         assert_eq!((f["thread"].as_str(), f["title"].as_str(), f["body"].as_str(), f["kind"].as_str(), f["key"].as_str()), (Some("t1"), Some("Bub"), Some("call mum"), Some("note"), Some("k7")));
         assert!(recv_notify(&mut o1).await.is_none(), "only one desk is told");
+        // a question never pops up while a desk is in front, whatever thread it shows; once none is, it does
+        hub.commit(&json!({"$":"SettingSet","key":"alert.t2","value":"ask\tq1\tm1\t1.2\t","at":3})).await.unwrap();
+        assert!(recv_notify(&mut o2).await.is_none() && recv_notify(&mut o1).await.is_none(), "a question over the app");
+        hub.request(&mut c1, &json!({"id":2,"m":"desk.look","p":{"thread":"t1","focused":false}})).await;
+        hub.commit(&json!({"$":"SettingSet","key":"alert.t2","value":"ask\tq2\tm1\t1.3\t","at":3})).await.unwrap();
+        let f = recv_notify(&mut o1).await.or(recv_notify(&mut o2).await).expect("nobody is at the app"); assert_eq!(f["kind"], "ask");
         // a record with no kind (the quiet memory) tells nobody
         hub.commit(&json!({"$":"SettingSet","key":"alert.t1","value":"\t\tm2\t1.3\t","at":4})).await.unwrap();
         assert!(recv_notify(&mut o2).await.is_none());

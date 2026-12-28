@@ -2,7 +2,7 @@
 
 ## Establish shop capabilities before modeling
 
-1. Reuse the project's selected machine shop. Otherwise, when the person asked for a manufacturable part, ask which shop will machine it: Backplane's fab (limits from the `fab_profile` tool, kind `cnc`), [SendCutSend](https://sendcutsend.com/services/cnc-machining/), another shop, or in-house. Don't block on the answer: with none after about 5 minutes, use SendCutSend's published limits and say so.
+1. Reuse the project's selected machine shop. Otherwise use [SendCutSend](https://sendcutsend.com/services/cnc-machining/)'s published limits and say so; when the person names Backplane's fab, take its limits from the `fab_profile` tool, kind `cnc`.
 2. Retrieve the shop's current official design and submission guidelines. Match capabilities to the selected process, material grade and condition, part size, and required finish. Record the shop, process and material in the part's fab file (`kind: "cnc"`) and name the limits' sources in your report.
 3. Identify critical fits, datums, mating faces, and dimensions that must survive finishing. Compare them with the shop's published capabilities. Resolve conflicts before modeling affected features. If a required limit is unknown, flag it and get agreement on provisional assumptions for concept work.
 

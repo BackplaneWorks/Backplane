@@ -76,7 +76,7 @@ describe("WebNotifier click-to-focus and dismissal", () => {
     });
     expect(shown).toBe(true);
     expect(mock.created.length).toBe(1);
-    expect(mock.created[0].options.requireInteraction).toBe(true);
+    expect(mock.created[0].options.requireInteraction).toBeFalsy();
 
     mock.created[0].instance.onclick?.({ preventDefault() {} } as unknown as Event);
     expect(mock.getFocusCalls()).toBe(1);
@@ -96,8 +96,16 @@ describe("WebNotifier click-to-focus and dismissal", () => {
     });
 
     expect(notifier.onNotify({ title: "T", body: "Done", thread: "t1", key: "k1" })).toBe(false);
-    expect(notifier.onNotify({ title: "T", body: "Sub needs you", thread: "t1", sub: "c1", key: "k2" })).toBe(true);
+    expect(notifier.onNotify({ title: "T", body: "Sub failed", thread: "t1", sub: "c1", key: "k2" })).toBe(true);
     expect(mock.created.length).toBe(1);
+  });
+
+  test("a question never pops up while Backplane is in front, whatever thread is shown", () => {
+    const mock = makeMockEnv(true);
+    const notifier = new WebNotifier({ env: mock.env, getViewedThread: () => "t-other", onNavigate: () => {} });
+    expect(notifier.onNotify({ title: "T", body: "Which part?", kind: "ask", thread: "t1", ask: "a1", key: "ask-t1" })).toBe(false);
+    expect(notifier.onNotify({ title: "T", body: "Allow?", kind: "ask", thread: "t1", sub: "c1", key: "ask-t1" })).toBe(false);
+    expect(mock.created).toEqual([]);
   });
 
   test("a subscription number is never a sub-chat and private mode clears and suppresses alerts", () => {

@@ -1,7 +1,9 @@
 //! Asks and approvals: `thread.asks` from the hub.
 //! Four shapes: proposed plan cards (`kind == "plan"` with elevated header, rich Markdown body,
 //! Copy / Expand / Implement / inline Revise / Dismiss), standard permission/input cards, settings
-//! proposals, and buy-thread "Backplane needs" cards.
+//! proposals (proposal_card.rs), and buy-thread "Backplane needs" cards.
+//! They are drawn in the thread, under its last message, and nowhere else: a question never covers the
+//! window, never takes the keyboard, and scrolls away with the messages. Its Dismiss answers it for good.
 use super::composer::{Composer, ComposerEvent};
 use super::timeline::{line_text, Reg, Registry, ASK_ID, ASK_ROW};
 use crate::{hub::Command, i18n::trs, string, theme, ui::{ic, with_rect}, Backplane};
@@ -29,7 +31,7 @@ pub struct Ask {
     pub needs: bool, pub typed: bool, pub multi: bool, pub inline_input: bool,
     pub pre: String, pub placeholder: String, pub go: String, pub skip: Option<Button>,
     pub revise: bool, pub revise_pre: String, pub raw: String,
-    pub has_proposal: bool,
+    pub proposal: Option<super::proposal_card::Proposal>,
 }
 
 fn button(v: &Value) -> Option<Button> {
@@ -72,7 +74,7 @@ pub fn parse(asks: &Value) -> Vec<Ask> {
             revise: a["revise"] == true,
             revise_pre: string(a, "revisePre"),
             raw: string(a, "raw"),
-            has_proposal: super::proposal_modal::parse(a).is_some(),
+            proposal: super::proposal_card::parse(a),
         })
     }).collect()
 }
@@ -154,7 +156,7 @@ fn copy_text_of(ask: &Ask) -> String {
     parsed.iter().map(super::md::block_text).collect::<Vec<_>>().join("\n\n")
 }
 
-fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool, toggle: Stateful<Div>) -> AnyElement {
+fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let aid = ask.id.clone();
     let aid_exp = aid.clone();
@@ -185,7 +187,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
             if !this.screens.plan_expanded.remove(&aid_exp) { this.screens.plan_expanded.insert(aid_exp.clone()); }
             cx.notify();
         })));
-    let head = div().flex().flex_wrap().items_center().justify_between().gap_2().child(left).child(hdr_btns.child(toggle));
+    let head = div().flex().flex_wrap().items_center().justify_between().gap_2().child(left).child(hdr_btns);
 
     let body_el = if !ask.blocks.is_empty() {
         let parsed = super::md::parse(&ask.blocks);
@@ -270,14 +272,26 @@ pub fn escape_revise(app: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     true
 }
 
+/// What Escape in an ask's own box does: an empty box dismisses the question, one with words only gives the keyboard back (they stay).
+fn escaped(ask: &Ask, text: &str) -> Option<String> { ask.skip.as_ref().filter(|_| text.trim().is_empty()).map(|s| s.value.clone()) }
+
+/// Escape while an ask's box has the keyboard (nowhere else: Escape over the thread is not about its questions).
+pub fn escape_box(app: &mut Backplane, window: &Window, cx: &mut Context<Backplane>) -> bool {
+    let Some((id, text)) = app.screens.ask_inputs.iter().find(|(_, i)| i.focus_handle(cx).is_focused(window)).map(|(id, i)| (id.clone(), i.read(cx).content.to_string())) else { return false };
+    if let Some(v) = parse(&app.data["thread"]["asks"]).iter().find(|a| a.id == id).and_then(|a| escaped(a, &text)) { let _ = app.tx.try_send(answer(&v)); }
+    app.want_focus = true;
+    cx.notify();
+    true
+}
+
 fn card_frame(i: usize) -> Stateful<Div> {
     div().id(SharedString::from(format!("ask-{i}-card"))).w_full().flex_none().flex().border_1()
 }
 
 fn card_header() -> Div { div().flex().items_center().gap_2() }
 
-fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool, toggle: Stateful<Div>) -> AnyElement {
-    if ask.kind == "plan" { return plan_card(cx, reg, light, input, ask, i, expanded, revising, toggle) }
+fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool) -> AnyElement {
+    if ask.kind == "plan" { return plan_card(cx, reg, light, input, ask, i, expanded, revising) }
     let c = |n: &str| theme::color(light, n);
     let rail = if ask.needs { "accent" } else if ask.kind == "input" { "input" } else { "bad" };
     let mut col = div().flex_1().min_w_0().flex().flex_col().gap_2().p_3();
@@ -291,7 +305,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
         head = head.child(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-skip"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text"))).child(trs(&skip.label))
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(answer(&v)); cx.notify(); })));
     }
-    col = col.child(head.child(toggle));
+    col = col.child(head);
     if !ask.blocks.is_empty() {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-body"))).max_h(px(220.)).overflow_y_scroll().flex().flex_col().gap_1().children(Registry::scoped(reg, ASK_ROW + i, &format!("{ASK_ID}{}-b", ask.id), || ask.blocks.iter().map(|b| crate::ui::block_in(b, light, 0, Some(reg))).collect::<Vec<_>>())));
     } else if let Some(detail) = detail_text {
@@ -485,15 +499,18 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     if let Some(menu) = longer_menu_el {
         col = col.child(menu);
     }
-    card_frame(i).bg(c("panel")).border_color(c("line"))
-        .child(div().w(px(3.)).flex_shrink_0().bg(c(rail)))
+    framed(light, i, rail, col)
+}
+
+fn framed(light: bool, i: usize, rail: &str, col: Div) -> AnyElement {
+    card_frame(i).bg(theme::color(light, "panel")).border_color(theme::color(light, "line"))
+        .child(div().w(px(3.)).flex_shrink_0().bg(theme::color(light, rail)))
         .child(col)
         .into_any_element()
 }
 
 /// The typed answer of an ask: its box's text, sent as `pre + text`; the box is cleared once sent.
 pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
-    if this.screens.hidden_asks.contains(&(this.selected.clone(),id.to_owned())) { return }
     // Fetch live remote bot task rows whenever a bot thread is active.
     let bot_id = if this.data["bot"]["kind"] == "bot" {
         string(&this.data["bot"], "id")
@@ -576,8 +593,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     let asks = parse(&this.data["thread"]["asks"]);
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
-    this.screens.hidden_asks.retain(|(th, id)| th == &this.selected && open_ids.contains(id));
-    this.screens.proposal_modal.prune(&open_ids);
+    this.screens.proposals.prune(&open_ids);
     let needs_box = |a: &Ask| ((a.needs || a.inline_input) && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
     this.screens.plan_expanded.retain(|id| asks.iter().any(|a| a.id == *id));
@@ -596,35 +612,26 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
 }
 
-// Only the first settings proposal owns the modal. After it is collapsed,
-// expose its Show action without rendering the proposal as an approval card.
-fn inline_asks(asks: &Value, thread: &str, hidden: &HashSet<(String, String)>) -> Vec<Ask> {
-    parse(asks).into_iter().filter(|a| !a.has_proposal || hidden.contains(&(thread.to_owned(), a.id.clone()))).collect()
+/// A bot thread's remote tasks, above the message box; none when it has none.
+pub fn tasks(cx: &mut Context<Backplane>, light: bool) -> Option<AnyElement> {
+    let live = crate::bot_tasks_view::live_tasks_snapshot();
+    (!live.is_empty()).then(|| div().id("bot-tasks").max_h(px(320.)).overflow_y_scroll().child(crate::bot_tasks_view::render_task_rows(cx, light, &live, None)).into_any_element())
 }
 
-fn ask_stack() -> Stateful<Div> {
-    div().id("asks").max_h(px(620.)).overflow_y_scroll().flex().flex_col().gap_2()
-}
-
-/// The asks card stack above the composer, scrolling when tall; none when the thread has no open ask.
-/// Their text is on the timeline's surface (`timeline_down`): drag, double and triple click, Shift+click, right-click Copy; the buttons work as before.
-pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, hidden: &HashSet<(String,String)>, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
-    reg.borrow_mut().begin_asks();
+/// The open asks' cards, under the thread's last row (ui.rs `ask_rows`); none when nothing waits. Their text is on the timeline's surface, as a
+/// message's is: drag, double and triple click, Shift+click, right-click Copy.
+pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, ticks: &super::proposal_card::Ticks, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
     let active_thread = ACTIVE_CTX.with(|ctx| ctx.borrow().0.clone());
-    let asks = inline_asks(asks, &active_thread, hidden);
+    let asks = parse(asks);
     let notice = GRANT_NOTICE.with(|gn| {
         gn.borrow()
             .as_ref()
             .filter(|(th, _, _)| th == &active_thread)
             .map(|(_, msg, _)| msg.clone())
     });
-    let live_tasks = crate::bot_tasks_view::live_tasks_snapshot();
     let show_stale = crate::approval_cards_view::take_stale_banner();
-    if asks.is_empty() && notice.is_none() && live_tasks.is_empty() && !show_stale { return None; }
+    if asks.is_empty() && notice.is_none() && !show_stale { return None; }
     let mut cards: Vec<AnyElement> = Vec::new();
-    if !live_tasks.is_empty() {
-        cards.push(crate::bot_tasks_view::render_task_rows(cx, light, &live_tasks, None).into_any_element());
-    }
     if show_stale {
         if let Some(stale_msg) = crate::bot_tasks_view::keyed_line("approval.stale", None, true) {
             let c = |n: &str| theme::color(light, n);
@@ -659,28 +666,9 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
         }
     }
     for (i, a) in asks.iter().enumerate() {
-        let key = (active_thread.clone(), a.id.clone());
-        let collapsed = hidden.contains(&key);
-        let label = if collapsed { crate::i18n::trs("Show") } else { crate::i18n::trs("Hide") };
-        // This is a local disclosure only. Neither choice answers or grants permission.
-        let toggle = crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-toggle"))).px_2().py_1().cursor_pointer()
-            .text_color(theme::color(light, "dim")).hover(|s| s.bg(theme::color(light,"raise")))
-            .tooltip(crate::keys::tip(&label, "", light))
-            .child(if collapsed { label } else { "×".to_string() })
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if key.0 != this.selected { return }
-                if !this.screens.hidden_asks.remove(&key) {
-                    this.screens.hidden_asks.insert(key.clone());
-                    w.focus(&this.screens.root_focus);
-                }
-                cx.notify();
-            }));
-        cards.push(if collapsed {
-            let title = if a.has_proposal { crate::i18n::trs("Suggested settings") } else { a.head.clone() };
-            div().w_full().flex_none().flex().items_center()
-                .child(div().min_w_0().flex_1().truncate().child(title)).child(toggle).into_any_element()
-        } else {
-            card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()), toggle)
+        cards.push(match &a.proposal {
+            Some(p) => framed(light, i, "accent", super::proposal_card::body(cx, light, i, p, ticks)),
+            None => card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str())),
         });
     }
     if let Some(msg) = notice.filter(|_| !show_stale) {
@@ -735,9 +723,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
             );
         cards.push(banner.into_any_element());
     }
-    Some(ask_stack().children(cards)
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
-        .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).into_any_element())
+    Some(div().id("asks").w_full().flex().flex_col().gap_2().children(cards).into_any_element())
 }
 
 #[cfg(test)]
@@ -747,21 +733,19 @@ mod tests {
     fn std_ask() -> Value { serde_json::from_str(r#"[{"id":"a1","kind":"permission","head":"Run Bash?","detail":"ls -la","blocks":[],
         "buttons":[{"label":"Allow","value":"a1|accept","primary":true},{"label":"Session","value":"a1|session","primary":false},{"label":"Deny","value":"a1|decline","primary":false}]}]"#).unwrap() }
 
-    #[test]
-    fn hiding_a_pending_proposal_keeps_its_show_action_scoped_to_the_thread() {
+    #[test] fn a_settings_proposal_is_a_card_among_the_asks_in_its_place() {
         let mut asks = std_ask();
-        asks.as_array_mut().unwrap().push(serde_json::json!({
-            "id":"pref", "kind":"approval", "head":"Theme", "proposal":{"items":[{"key":"theme"}]}
-        }));
-        let original = asks.clone();
-        let hidden = HashSet::from([("one".to_owned(), "pref".to_owned())]);
-        let one = inline_asks(&asks, "one", &hidden);
-        assert_eq!(one.len(), 2);
-        assert!(one[1].has_proposal);
-        let other = inline_asks(&asks, "two", &hidden);
-        assert_eq!(other.len(), 1);
-        assert_eq!(other[0].buttons[0].value, "a1|accept");
-        assert_eq!(asks, original);
+        asks.as_array_mut().unwrap().insert(0, serde_json::json!({"id":"pref", "kind":"approval", "head":"Suggested settings", "proposal":{"items":[{"key":"theme"}]}}));
+        let a = parse(&asks);
+        assert_eq!(a.iter().map(|a| (a.id.as_str(), a.proposal.is_some())).collect::<Vec<_>>(), [("pref", true), ("a1", false)]);
+    }
+    #[test] fn escape_dismisses_a_question_only_from_an_empty_box() {
+        let mut asks = serde_json::json!([{"id":"q", "kind":"input", "head":"Which?", "inlineInput":true, "pre":"q|", "skip":{"label":"Dismiss","value":"q|"}, "buttons":[]}]);
+        let a = &parse(&asks)[0];
+        assert_eq!(escaped(a, " \n").as_deref(), Some("q|"), "the empty answer: dismissed");
+        assert_eq!(escaped(a, "keep the LDO"), None, "typed words are not thrown away");
+        asks[0].as_object_mut().unwrap().remove("skip");
+        assert_eq!(escaped(&parse(&asks)[0], ""), None);
     }
     #[test] fn pressing_sends_answer_with_the_buttons_value() {
         match answer("a1|decline") { Command::Action(a, v) => assert_eq!((a.as_str(), v.as_str()), ("answer", "a1|decline")), c => panic!("{c:?}") }

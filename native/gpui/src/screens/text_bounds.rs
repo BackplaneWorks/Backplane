@@ -81,7 +81,7 @@ mod tests {
         Backplane::new(w, cx, config, Instant::now())
     }
 
-    fn ask_dock(cx: &mut App, token_file: std::path::PathBuf, width: f32, height: f32, scrolls: bool) {
+    fn ask_in_thread(cx: &mut App, token_file: std::path::PathBuf, width: f32, height: f32, scrolls: bool) {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
         cx.open_window(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default()
@@ -107,6 +107,10 @@ mod tests {
                     ]
                 }]
             }});
+            if !scrolls {
+                a.data["thread"]["asks"].as_array_mut().unwrap().push(json!({"id":"s","kind":"approval","head":"Suggested settings","buttons":[],
+                    "proposal":{"reason":"Easier at night","from":"Fix the build","items":[{"key":"theme","label":"Theme","page":"Appearance","current":"Light","proposed":"Dark"}]}}));
+            }
             asks::sync(&mut a, cx);
             a
         })).unwrap();
@@ -119,18 +123,14 @@ mod tests {
             Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
         };
         let card = rect("ask-0-card");
-        let hide = rect("ask-0-toggle");
         let skip = rect("ask-0-skip");
         let stack = rect("asks");
-        let composer = rect("composer-box");
+        let (timeline, composer) = (rect("timeline"), rect("composer-box"));
         assert_eq!(rect("send").bottom(), px(height - 12.), "trailing space at {width}");
-        assert!(rect("timeline").size.height > px(0.));
-        assert_eq!(stack.bottom() + px(8.), composer.top());
-        assert_eq!(card.left(), composer.left());
-        assert_eq!(card.right(), composer.right());
-        assert!(hide.top() >= card.top() + px(12.) && hide.right() <= card.right() - px(12.));
-        assert!(skip.right() < hide.left());
-        assert_eq!(skip.center().y, hide.center().y);
+        // in the thread, in the messages' column, over nothing: the whole of the message box stays under it
+        assert!(stack.bottom() <= timeline.bottom() && timeline.bottom() < composer.top(), "the question leaves the thread at {width}");
+        assert_eq!((card.left(), card.right()), (composer.left(), composer.right()));
+        assert!(skip.top() >= card.top() + px(12.) && skip.right() <= card.right() - px(12.));
         let first = rect("ask-0-b0");
         let second = rect("ask-0-b1");
         let third = rect("ask-0-b2");
@@ -142,9 +142,11 @@ mod tests {
         assert!(third.bottom() < rect("ask-0-go").top());
         assert!(rect("ask-0-go").bottom() <= card.bottom() - px(12.));
         if scrolls {
-            assert!(stack.size.height > px(0.) && stack.bottom() < card.bottom());
+            assert!(card.size.height > timeline.size.height && stack.bottom() > timeline.bottom() - px(40.), "a tall question scrolls with the thread, its end on screen");
         } else {
-            assert_eq!(stack, card, "answer clipped or excess space at {width}");
+            let proposal = rect("ask-1-card");
+            assert!(card.top() > timeline.top() && card.bottom() < proposal.top() && proposal.bottom() == stack.bottom(), "whole on screen at {width}, the next one under it");
+            assert!(rect("ask-1-proposal-accept").right() < rect("ask-1-proposal-decline").left() && rect("ask-1-proposal-decline").bottom() <= proposal.bottom() - px(12.));
         }
     }
 
@@ -162,7 +164,7 @@ mod tests {
                 }
                 let reg = &app.screens.reg;
                 let th = &app.data["thread"];
-                let ask = asks::view(cx, reg, false, &Default::default(), &th["asks"], &Default::default(), &Default::default(), None).unwrap();
+                let ask = asks::view(cx, reg, false, &Default::default(), &th["asks"], &app.screens.proposals, &Default::default(), None).unwrap();
                 let header = pane_header::pane_header(false,
                     pane_header::Identity::new("diff", &json!({"source":{"rel":th["diff"]["files"][0]["name"]}})),
                     viewer::diff_tools(cx, &th["diff"]),
@@ -326,9 +328,9 @@ mod tests {
             assert!(failures.is_empty(), "{}", failures.join("\n"));
             gpui::audit::enable();
             if pct == 100 { // the window sizes whose room for the card is known at this text size
-                ask_dock(cx, token_file.clone(), 1550., 1140., false);
-                ask_dock(cx, token_file.clone(), 850., 800., false);
-                ask_dock(cx, token_file, 520., 510., true);
+                ask_in_thread(cx, token_file.clone(), 1550., 1140., false);
+                ask_in_thread(cx, token_file.clone(), 850., 1000., false);
+                ask_in_thread(cx, token_file, 520., 510., true);
             }
             // The event loop starts after this callback returns.
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();

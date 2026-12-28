@@ -188,6 +188,9 @@ export class WebNotifier {
       !target.account &&
       !target.settings;
     if (focusedHere) return false;
+    // A question never pops up over the app: with Backplane in front, its card in the thread and the thread's row say it.
+    const asks = target.kind === "ask" || target.kind === "needs_you" || Boolean(target.ask);
+    if (asks && this.env.isDocumentFocused()) return false;
 
     const mapKey = target.key || target.url || target.thread || `notify-${Date.now()}`;
     const prev = this.shown.get(mapKey);
@@ -203,7 +206,6 @@ export class WebNotifier {
         tag: mapKey,
         // Audio is played by NotifySoundPlayer according to the synced `notify.sound` preference.
         silent: true,
-        requireInteraction: target.kind === "ask" || target.kind === "needs_you" || Boolean(target.ask),
       });
     } catch {
       return false;

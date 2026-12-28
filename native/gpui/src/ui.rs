@@ -1017,7 +1017,18 @@ impl Backplane {
                         .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Beginning of thread")),
                 ).into_any_element()
             });
-        timeline_list_item(start_cap, inner)
+        // the open questions are the end of the thread: under its last row, scrolling with it
+        let asks = if ei + 1 == len { self.ask_rows(cx) } else { None };
+        match asks {
+            Some(asks) => div().w_full().child(timeline_list_item(start_cap, inner)).child(asks).into_any_element(),
+            None => timeline_list_item(start_cap, inner),
+        }
+    }
+    /// The thread's open asks in the messages' own column (screens/asks.rs); None when nothing waits.
+    pub(crate) fn ask_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = &self.screens;
+        let el = crate::screens::asks::view(cx, &s.reg, self.light(), &s.ask_inputs, &self.data["thread"]["asks"], &s.proposals, &s.plan_expanded, s.plan_revising.as_deref())?;
+        Some(timeline_center_shell().child(timeline_row_shell(false, self.light()).py_2().child(el)).into_any_element())
     }
     /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane
     /// instead of rebuilding the 40-project sidebar list on every animation tick.
@@ -1417,6 +1428,7 @@ impl Backplane {
     /// The thread's messages, a part of the window (part.rs): a list that draws only the rows on screen.
     pub(crate) fn timeline_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.timeline");
+        let open = crate::screens::asks::parse(&self.data["thread"]["asks"]).into_iter().map(|a| a.id).collect(); self.screens.reg.borrow_mut().begin_asks(&open);
         if crate::screens::subview::wanted(&self.screens.panels, &self.data["thread"]).is_some() { self.screens.parts.rows_ctl.clear(); return self.sub_page(cx) }
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
@@ -1437,6 +1449,7 @@ impl Backplane {
                 let is_bot = has_thread && (thread["isBot"] == true || !string(thread, "bot").is_empty());
                 let has_projects = has_workspace_projects(&self.data);
                 d.child(crate::screens::onboard::empty_timeline(cx, light, has_thread, loading, is_bot, has_projects, thread["attaching"].as_array().is_some_and(|items| !items.is_empty())))
+                    .children(self.ask_rows(cx).map(|asks| div().id("asks-alone").flex_none().max_h(relative(0.8)).overflow_y_scroll().child(asks)))
             })
             .when(!no_rows, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col()
                 .child(list(self.timeline.clone(), cx.processor(|this, ix, _, cx| this.timeline_row(ix, cx))).flex_1().min_h_0())
@@ -1566,11 +1579,6 @@ impl Render for Backplane {
         if self.screens.setup.want_focus { self.screens.setup.want_focus = false; window.focus(&self.screens.setup_focus); focused_backplane = true; }
         if self.screens.palette.focus && !self.screens.detach.palette_here { self.screens.palette.focus = false; if let Some(i) = self.screens.palette.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
         if self.screens.find.focus { self.screens.find.focus = false; if let Some(i) = self.screens.find.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
-        let proposal_open = crate::screens::proposal_modal::visible(self);
-        if proposal_open != self.screens.proposal_was_open {
-            self.screens.proposal_was_open = proposal_open;
-            if proposal_open { window.focus(&self.screens.proposal_focus); focused_backplane = true; } else { self.want_focus = true; }
-        }
         // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
         if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
@@ -1586,8 +1594,6 @@ impl Render for Backplane {
         let c = |name: &str| theme::color(light, name);
         // the selectable text is the rows' part's and the viewer part's (part.rs); with the viewer shut, what its page drew is gone
         if !crate::screens::viewer::is_open(&self.data["thread"]) { self.screens.reg.borrow_mut().begin_outside(); }
-        // the asks' cards are the window's own: they draw again below (or are gone)
-        self.screens.reg.borrow_mut().begin_asks();
         self.screens.images.set_scale(window.scale_factor());
         self.screens.images.frame();
         if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } if let Some(i) = self.screens.order_notes.input.clone() { i.update(cx, |i, _| i.light = light); } }
@@ -1682,6 +1688,8 @@ impl Render for Backplane {
         if !has_swarm { self.screens.swarm_list_key.clear(); self.screens.swarm_post_sigs.clear(); }
         let bot_room = !has_swarm && matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote"));
         // the project home or a non-swarm room/remote page replaces the rows' part: what it drew last is not on screen (its controls, its text for selection)
+        // (a page with no thread on it draws no asks)
+        if has_home || bot_room || has_swarm { self.screens.reg.borrow_mut().begin_asks(&Default::default()); }
         if has_home || bot_room { self.screens.parts.rows_ctl.clear(); self.screens.reg.borrow_mut().begin_rows(); }
         if bot_room { self.screens.reg.borrow_mut().app = Some(cx.entity().downgrade()); crate::screens::bots::sync_list(&mut self.screens, &self.data["bot"]); }
         // a project's page: a list, so only what is on screen is laid out and painted (Hubble_DK's README drawn whole: 135 ms a frame,
@@ -1997,7 +2005,7 @@ impl Render for Backplane {
         }
         if track_ctl {
             // the open asks' buttons are controls too (the harness answers them by index: ask:<i>:<j>)
-            for (i, a) in crate::screens::asks::parse(&thread["asks"]).into_iter().filter(|a| !a.has_proposal).enumerate() {
+            for (i, a) in crate::screens::asks::parse(&thread["asks"]).into_iter().enumerate() {
                 for (j, b) in a.buttons.iter().enumerate() { ctl.push(CtlEntry { id: format!("ask:{i}:{j}"), label: b.label.clone(), ctl: Ctl::Node("answer".into(), b.value.clone()) }); }
                 if let Some(s) = &a.skip { ctl.push(CtlEntry { id: format!("ask:{i}:skip"), label: s.label.clone(), ctl: Ctl::Node("answer".into(), s.value.clone()) }); }
                 // a "Backplane needs" card's typed box and its Continue (the harness clicks the box and types, as a person does)
@@ -2260,7 +2268,7 @@ impl Render for Backplane {
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
                     .when(self.screens.folder_waits.on(&self.selected, self.project_page.as_deref().unwrap_or("")), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::t("project.folder.waiting")))))
                     .children(editor_notice.map(|notice| div().flex_none().flex().justify_center().px_3().py_1().child(notice)))
-                    .child(composer_dock(chrome && thread["asks"].as_array().is_some_and(|a| !a.is_empty())).child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()
+                    .child(composer_dock().child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()
                         .when(show_popup, |d| d.child(div().relative().border_1().border_color(c("line")).bg(c("panel")).child(popup).children(popup_bar)))
                         .children(crate::screens::provider_notice::view(cx, light, &self.data["noProvider"], self.data["tour"].is_object() || (self.project_page.is_none() && thread["mark"].is_object())))
                         .when(chrome, |d| d.children(crate::screens::review::view(cx, light, &thread["review"]))
@@ -2270,7 +2278,7 @@ impl Render for Backplane {
                         .children(crate::screens::budget::view(cx, light, &thread["budget"]))
                         // Optional unattended usage-window stop prompt (screens/budget.rs; null when off)
                         .children(crate::screens::budget::view_for(cx, light, &thread["quota"], "quota"))
-                        .children(crate::screens::asks::view(cx, &self.screens.reg.clone(), light, &self.screens.ask_inputs, &thread["asks"], &self.screens.hidden_asks, &self.screens.plan_expanded, self.screens.plan_revising.as_deref()))
+                        .children(crate::screens::asks::tasks(cx, light))
                         .children(crate::screens::voice::pending_view(cx, light, &self.screens.voice, &self.selected.clone()))
                         .children(self.screens.voice.views.get(&self.selected).cloned().and_then(|v| crate::screens::voice::view(cx, light, &v, self.screens.voice.level, self.screens.voice.fix.clone().as_ref())))
                         .children(crate::screens::sidebox::btw(cx, light, &thread["btw"]))
@@ -2384,25 +2392,6 @@ impl Render for Backplane {
             // the right-click menu of a sidebar row, over everything
             .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, window, light, &m) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))
-            .children({
-                proposal_open.then(|| crate::screens::proposal_modal::view(cx, light, &thread["asks"], &self.screens.proposal_modal, &self.screens.proposal_focus)).flatten().map(|el| {
-                    div().absolute().inset_0()
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                            window.focus(&this.screens.proposal_focus);
-                            cx.stop_propagation();
-                        }))
-                        .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
-                            if crate::screens::proposal_modal::visible(this) {
-                                let k = e.keystroke.key.as_str();
-                                if matches!(k, "enter" | "escape") {
-                                    crate::screens::proposal_modal::on_key(this, k, cx);
-                                }
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .child(el)
-                })
-            })
             .child({
                 let drag_view = cx.entity().clone();
                 gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
@@ -2457,13 +2446,8 @@ impl Render for Backplane {
 pub struct Ghost(pub String);
 impl Render for Ghost { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().px_3().py_1().bg(gpui::rgb(0x2a2f3a)).border_1().border_color(gpui::rgb(0x4a5060)).text_color(gpui::rgb(0xe6e8ee)).text_size(crate::scale::tpx(12.)).child(self.0.clone()) } }
 
-// An automatic minimum here reserves the min-content height of wrapped asks and
-// toolbar buttons. Let the ask scroller give up space on short windows.
-pub(crate) fn composer_dock(has_asks: bool) -> Div {
-    div().min_h_0().w_full().relative().border_t_1().flex().justify_center()
-        // Keep part of the conversation visible even with a long question.
-        .when(has_asks, |d| d.max_h(relative(0.8)))
-        .when(!has_asks, |d| d.flex_shrink_0())
+pub(crate) fn composer_dock() -> Div {
+    div().min_h_0().w_full().relative().border_t_1().flex().justify_center().flex_shrink_0()
 }
 
 // Give Taffy the actual wrap width during height measurement. With w_full and a

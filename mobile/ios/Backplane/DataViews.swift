@@ -4408,7 +4408,19 @@ struct DataAskCard: View {
     @ViewBuilder
     private func standardBody(ask: DAsk?) -> some View {
         let heading = (ask?.head.isEmpty == false) ? Tr.t(ask!.head) : Tr.t(ask?.isOpen == true ? "Asks" : "Asked")
-        DHeading(text: heading)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            DHeading(text: heading)
+            Spacer(minLength: 4)
+            // a sign-in card has its own Cancel; an approval's Deny is its way out
+            if let ask, ask.isOpen, ask.kind == "input", ask.authServer.isEmpty {
+                Button { Task { await client.answer(thread, ask: ask.id, option: "") } } label: {
+                    Text(Tr.k("approval.dismiss")).dui(13).foregroundStyle(BackplaneDesign.dim)
+                        .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).padding(.vertical, -14).padding(.trailing, -8)
+                .accessibilityIdentifier("data.ask.dismiss")
+            }
+        }
         Text(ask?.question ?? entry.text).dui(15).foregroundStyle(BackplaneDesign.text).textSelection(.enabled)
         if let ask, ask.isOpen {
             let hasOptions = !ask.options.isEmpty
@@ -4470,7 +4482,7 @@ struct DataAskCard: View {
                     }.buttonStyle(DButton(primary: true)).disabled(combined.isEmpty)
                 }
             }
-        } else if let a = ask?.answered { Text(Tr.ios_ask_answered(answer: Tr.t(a))).dui(13).foregroundStyle(BackplaneDesign.dim) }
+        } else if let a = ask?.answered { Text(a.isEmpty ? Tr.k("ask.dismissed") : Tr.ios_ask_answered(answer: Tr.t(a))).dui(13).foregroundStyle(BackplaneDesign.dim) }
     }
 
     @ViewBuilder
@@ -4560,7 +4572,7 @@ struct DataAskCard: View {
                 .padding(.top, 2)
             }
         } else if let a = ask?.answered {
-            Text(Tr.ios_ask_answered(answer: Tr.t(a))).dmono(12).foregroundStyle(BackplaneDesign.dim)
+            Text(a.isEmpty || a == "dismiss" ? Tr.k("ask.dismissed") : Tr.ios_ask_answered(answer: Tr.t(a))).dmono(12).foregroundStyle(BackplaneDesign.dim)
         }
     }
 }

@@ -2711,6 +2711,10 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
     androidx.compose.foundation.text.selection.SelectionContainer { Text(streamed(words), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("ask.stayed")) }
 }
 
+/** What a closed question's card says of its answer: a dismissed one (an empty answer, or a plan's Dismiss) says so. */
+internal fun answeredLine(a: DAsk, answer: String): String =
+    if (answer.isEmpty() || a.kind == "plan" && answer == "dismiss") Msg.ask_dismissed else Msg.android_ask_answered(a.options.firstOrNull { it.id == answer }?.label?.let(Tr::t) ?: answer)
+
 @Composable
 private fun AskCard(tid: String, e: DEntry) {
     val a = e.ask
@@ -2816,7 +2820,7 @@ private fun AskCard(tid: String, e: DEntry) {
                         }
                     }
                 } else if (a.answered != null) {
-                    DMono(Msg.android_ask_answered(a.options.firstOrNull { it.id == a.answered }?.label?.let(Tr::t) ?: a.answered))
+                    DMono(answeredLine(a, a.answered))
                 }
                 Stayed(stayed)
             }
@@ -2826,7 +2830,13 @@ private fun AskCard(tid: String, e: DEntry) {
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, border), dShapeCard).padding(12.dp).testTag("ask.card")) {
         val heading = if (a != null && a.head.isNotEmpty()) Tr.t(a.head) else if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done
-        DMono(heading, dfaint, 11, lines = Int.MAX_VALUE)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DMono(heading, dfaint, 11, Modifier.weight(1f), lines = Int.MAX_VALUE)
+            // a sign-in card has its own Cancel; an approval's Deny is its way out
+            if (a != null && a.dismissable) DMono(Msg.approval_dismiss, dcs.onSurfaceVariant, 12,
+                Modifier.clip(dShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { DataClient.answer(tid, a.id, "") }
+                    .padding(horizontal = 8.dp, vertical = 8.dp).testTag("ask.dismiss"))
+        }
         Text(streamed(a?.question ?: e.text), color = dcs.onSurface, fontSize = 13.sp, fontFamily = BpMono, modifier = Modifier.padding(vertical = 6.dp))
         if (a != null && a.open) {
             val hasOptions = a.options.isNotEmpty()
@@ -2866,7 +2876,7 @@ private fun AskCard(tid: String, e: DEntry) {
                     }
                 }
             }
-        } else if (a?.answered != null) DMono(Msg.android_ask_answered(a.options.firstOrNull { it.id == a.answered }?.label?.let(Tr::t) ?: a.answered))
+        } else if (a?.answered != null) DMono(answeredLine(a, a.answered))
         Stayed(stayed)
     }
 }

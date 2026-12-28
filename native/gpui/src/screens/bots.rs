@@ -689,7 +689,7 @@ pub(super) fn room_composer(cx: &mut Context<Backplane>, light: bool, fields: &H
         .cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent"))
         .border_color(c("accent")).child(trs("Send"))
         .on_click(cx.listener(move |this, _, _, cx| send_post(this, field, action, cx)));
-    crate::ui::composer_dock(false).border_color(c("line"))
+    crate::ui::composer_dock().border_color(c("line"))
         .child(crate::ui::composer_column()
             .when(room, |col| col.children(super::queue::strip(cx, light, &Value::Null, bot["unsentRows"].as_array().map_or(&[][..], Vec::as_slice))))
             .when(room, |col| col.children(super::attach::chips(cx,light,attacher,imgs,bot)))

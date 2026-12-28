@@ -2784,7 +2784,7 @@ final class DataClient {
     }
     /// A clear from the hub: what was dealt with leaves this phone, by its key, by its request, or by its thread.
     func cleared(_ keys: [String], badge: Int?, ask: String = "", thread: String = "") async {
-        SurfaceCenter.shared.toastGone(ask: ask, thread: thread)
+        SurfaceCenter.shared.toastGone(thread: thread)
         await SurfaceCenter.shared.load()
         let c = UNUserNotificationCenter.current()
         if let badge { try? await c.setBadgeCount(badge) }

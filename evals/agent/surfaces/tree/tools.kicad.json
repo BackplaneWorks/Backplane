@@ -1362,7 +1362,7 @@
  },
  {
   "name": "ask_user",
-  "description": "Present an interactive choice card (single/multi-select + free-text) across desktop/web/mobile and wake this thread with the answer. End the turn while waiting.",
+  "description": "Last resort, when truly blocked: an irreversible or destructive step, spending, sending or publishing, or a fact only the person knows where a wrong guess means major rework. Anything else: take the sensible default and state it. Shows a card in the thread (options, multi_select, free text) and wakes this thread with the answer, or with `dismissed`: then go on with your judgment (never approval) and do not ask again. End the turn while waiting.",
   "inputSchema": {
    "type": "object",
    "properties": {

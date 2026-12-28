@@ -13,7 +13,7 @@ Design durable, high-signal skills and register them in Backplane's unified Cust
 
 1. **Inspect what already exists.** Call `skill_list` first to see registered custom skills, built-in bundled skills, and discovered filesystem/project skills. Avoid duplicating an existing skill — prefer updating an existing custom skill with `skill_update` when refining it.
 2. **Reuse conversation context first.** If the person says "turn this into a skill", extract the workflow, tools, constraints, failure modes, and output expectations from the current thread before asking questions.
-3. **Clarify only what matters.** If scope, target outcome, or key boundaries are genuinely unclear, ask focused questions (use `ask_user` for structured choices) rather than guessing. Decide:
+3. **Decide what matters.** Settle scope, outcome and boundaries from the thread and the project, and state what you assumed; a skill is easy to change later, so don't stop to ask. Decide:
    - What recurring task or domain knowledge does this skill capture?
    - When should agents load it — and what similar requests should **not** trigger it?
    - Should it apply everywhere (default: all providers, projects, and bots) or to a specific scope?

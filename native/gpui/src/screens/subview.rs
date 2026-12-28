@@ -85,12 +85,15 @@ impl Backplane {
             };
             col = col.child(el);
         }
+        // the thread's open questions (a permission this subagent waits for is one of them) end its page too
+        let asks = self.ask_rows(cx).map(|asks| div().on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
+            .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx))).child(asks));
         let feed = &mut self.screens.panels.sub_feed;
         let footer = feed.footer(cx, light, "sub-latest", string(&v,"key"), &es, None);
         let h = feed.handle.clone();
         div().id("subview").size_full().flex().flex_col()
             .child(div().w_full().flex().justify_center().border_b_1().border_color(c("line")).child(top))
-            .child(div().id("sub-steps").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h).child(crate::ui::timeline_center_shell().child(div().w_full().min_w_0().max_w(px(930.)).px_4().pb_4().child(col))))
+            .child(div().id("sub-steps").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h).child(crate::ui::timeline_center_shell().child(div().w_full().min_w_0().max_w(px(930.)).px_4().pb_4().child(col))).children(asks))
             .child(footer).into_any_element()
     }
 }

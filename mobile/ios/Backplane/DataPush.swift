@@ -170,7 +170,7 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
                 guard !CarPlayScene.connected else { done([.banner, .list]); return }
                 let quietHere = !target.thread.isEmpty && DataClient.shared.viewing == target.thread
                     && target.sub.isEmpty && target.room.isEmpty && target.account.isEmpty && target.settings.isEmpty
-                // for another thread: a card with the same buttons over the app, and the alert kept in Notification Center
+                // for another thread: a card over the app (never for a question or a request: SurfaceCenter.toast), and the alert kept in Notification Center
                 if !quietHere { SurfaceCenter.shared.toast(SurfaceToast(info: info, title: title, body: body, category: category)) }
                 done(quietHere ? [] : [.list])
             }

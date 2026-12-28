@@ -44,7 +44,7 @@ Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, ref
           its words link; `refLabel`/`refUrl` is the first of them, for an older client). `acked`: the person marked it read (`push.ack
           {id, acked}` → `{}`; `push.ack_all {thread}` → `{}` marks every card of the thread up to now): draw a read card as one line.
           tool = {name, summary, state ∈ "running" | "done" | "failed"}
-          ask  = {id, state ∈ "open" | "answered", question, options:[{id,label}], answered?:<option id or text>}
+          ask  = {id, state ∈ "open" | "answered", question, options:[{id,label}], answered?:<option id or text, "" = dismissed>}
           restore = {turn, commit, info} on a user entry: Restore to before this (the snapshot before the turn it started; docs/snapshots.md). A long-press offers
                  it; the confirm shows `info`, and Restore sends `thread.restore {thread, turn, commit}` → `{}`. The hub's routine git rows (snapshots, design
                  commits) are no entries at all; when a snapshot is logged, the user entry it belongs to is pushed again whole, with `restore`.
@@ -59,7 +59,7 @@ Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, ref
 ## Writes
 `project.add {path, title?}` → `{project}` · `thread.create {project, title?, text?, provider?, model?, effort?, runtime?, permission?:"ask"|"auto", clientId?}` → `{thread}` (with `text` also sends it; the same clientId again, whatever else differs, answers the thread already made with `text`: what its first message says, "" when it has none; nothing is posted twice, so a client keeps words that differ from `text`; a hub that does this lists `startOnce`, and the phones repeat a Start by themselves only there, for half an hour; default
 permission "ask" so approvals appear) · `message.send {thread, text, clientId?, replyTo?}` → `{entry}` (same clientId twice posts once, however long after and also after a restart of the hub: it knows the newest 20,000, `data/posted.rs`; `replyTo` with feature `reply`, below) · `ask.answer {ask, answer}` → `{}` (answer = an option id,
-or free text for a question) · `turn.interrupt {thread}` → `{}`.
+or free text for a question; `""` dismisses a question: it closes, and the agent goes on without it) · `turn.interrupt {thread}` → `{}`.
 ## Subscriptions
 `subscribe {topic:"lists"}` / `{topic:"thread", thread, sinceEntry?}` → `{sub}` · `unsubscribe {sub}`. Pushes `{"t":"d","sub","k",…}`: `thread` {thread} (upsert) · `thread.removed` {id} ·
 `project` {project} · `entry` {thread, entry} (appended or whole-replaced by id; a user entry carries the sender's clientId) · `turn` {thread, state}.
