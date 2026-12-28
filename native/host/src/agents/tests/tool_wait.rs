@@ -8,9 +8,17 @@ D=$(cd "$(dirname "$0")" && pwd); t=$(cat | tr '\n' ' '); case " $* " in *" --ep
 printf '%s\n' "$t" >> "$D/prompts.log"; echo '{"type":"thread.started","thread_id":"cs-1"}'
 trap 'echo killed >> "$D/tools.log"; exit 143' TERM
 case "$t" in *first*tool*)
+  winpid() {
+    case "$(uname -s 2>/dev/null || :)" in
+      CYGWIN*|MINGW*|MSYS*) cat "/proc/$1/winpid" || { echo "winpid read failed for $1" >&2; exit 99; };;
+      *) echo "$1";;
+    esac
+  }
   echo '{"type":"item.completed","item":{"id":"i0","type":"reasoning","text":"on it"}}' # heard: else the first message counts as unread and is told again (given.rs)
-  echo '{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"build"}}'; echo begin >> "$D/tools.log"; : > "$D/at-work"
+  echo '{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"build"}}'; echo begin >> "$D/tools.log"
+  sleep 20 & cpid=$!; winpid $$ > "$D/tool.pid" || exit 99; winpid "$cpid" > "$D/child.pid" || exit 99; : > "$D/at-work"
   while [ ! -e "$D/go" ]; do sleep 0.05; done
+  kill "$cpid" 2>/dev/null || :
   case "$t" in *lost*) ;; *die*) trap - TERM; exit 3;; *) echo end >> "$D/tools.log"; echo '{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"build"}}'; trap 'exit 143' TERM; case "$t" in *then-ends*) ;; *) sleep 20 & wait $!;; esac;; esac;; esac
 printf '{"type":"item.completed","item":{"id":"i9","type":"agent_message","text":"answered"}}\n'
 echo '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}'
@@ -22,9 +30,32 @@ async fn hub(name: &str, log: Option<String>) -> R {
 }
 impl R {
     /// a turn with its tool call running
-    async fn at_work(name: &str, words: &str) -> R { let r = hub(name, None).await; assert_eq!(rpc(&r.hub, "turn.start", json!({"thread":T1,"text":format!("first {words}")})).await["ok"], true); wait_file(&r.sd.join("at-work")).await; tokio::time::sleep(Duration::from_millis(200)).await; r }
+    async fn at_work(name: &str, words: &str) -> R {
+        let r = hub(name, None).await; assert_eq!(rpc(&r.hub, "turn.start", json!({"thread":T1,"text":format!("first {words}")})).await["ok"], true);
+        wait_file(&r.sd.join("at-work")).await; tokio::time::sleep(Duration::from_millis(200)).await;
+        if words.contains("tool") {
+            for f in ["tool.pid", "child.pid"] {
+                let pid: u32 = std::fs::read_to_string(r.sd.join(f)).unwrap().trim().parse().unwrap();
+                assert!(crate::plat::proc::alive(pid), "{f} ({pid}) must be alive before cut");
+            }
+        }
+        r
+    }
     fn read(&self, f: &str) -> Vec<String> { std::fs::read_to_string(self.sd.join(f)).unwrap_or_default().lines().map(String::from).collect() }
     fn go(&self) { std::fs::write(self.sd.join("go"), "").unwrap() }
+    /// Proves the running tool (and its child) actually ended when cut, and writes nothing more after the cut.
+    async fn assert_tool_killed(&self) {
+        #[cfg(unix)] assert_eq!(self.read("tools.log"), ["begin", "killed"]);
+        for f in ["tool.pid", "child.pid"] {
+            let pid: u32 = std::fs::read_to_string(self.sd.join(f)).unwrap().trim().parse().unwrap();
+            let end = Instant::now() + Duration::from_secs(3);
+            while crate::plat::proc::alive(pid) && Instant::now() < end { tokio::time::sleep(Duration::from_millis(25)).await }
+            assert!(!crate::plat::proc::alive(pid), "{f} ({pid}) still alive after cut");
+        }
+        self.go();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!self.read("tools.log").iter().any(|l| l == "end"), "killed tool still wrote after cut: {:?}", self.read("tools.log"));
+    }
     async fn notice(&self, id: &str, text: &str) { self.ag.deliver_as("system", T1, id, text, Some(("backplane".into(), "system".into(), String::new())), vec![set(format!("seen.{id}"), "1".into(), 1)]).await.unwrap() }
     async fn thread(&self, text: &str) -> Value { let (ok, v) = self.ag.tool_send(T2, &json!({"threadId":T1,"text":text})).await; assert!(ok, "{v}"); v }
     async fn done(&self, n: usize) -> Vec<Value> { until(&self.hub, self.from, 20, |ev| ev.iter().filter(|e| turn_is(e, "completed")).count() >= n).await }
@@ -46,11 +77,11 @@ fn told(p: &str, xs: &[&str]) { let at: Vec<usize> = xs.iter().map(|x| { assert_
 }
 #[tokio::test(flavor = "multi_thread")] async fn another_threads_message_waits_only_so_long_and_a_notice_without_limit() {
     let r = R::at_work("tw-max", "tool").await; r.ag.tool_wait_ms.store(400, Relaxed); r.notice("n1", "zq-notice").await; tokio::time::sleep(Duration::from_millis(1200)).await; assert_eq!(r.read("tools.log"), ["begin"]);
-    r.thread("stop, wrong way").await; assert_eq!(r.read("tools.log"), ["begin"]); let p = r.prompts(2).await; told(&p[1], &["zq-notice", "stop, wrong way"]); assert_eq!(r.read("tools.log"), ["begin", "killed"]); r.done(1).await; r.ag.shutdown();
+    r.thread("stop, wrong way").await; assert_eq!(r.read("tools.log"), ["begin"]); let p = r.prompts(2).await; told(&p[1], &["zq-notice", "stop, wrong way"]); r.assert_tool_killed().await; r.done(1).await; r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_persons_message_cuts_in_as_before_and_takes_along_what_waits() {
     let r = R::at_work("tw-person", "tool").await; r.notice("n1", "zq-notice").await; let t = Instant::now(); rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zq-person"})).await; let p = r.prompts(2).await; assert!(t.elapsed() < Duration::from_secs(4)); told(&p[1], &["zq-notice", "zq-person"]);
-    assert_eq!(r.read("tools.log"), ["begin", "killed"]); let ev = r.done(1).await; assert_eq!(steers(&ev), 1); assert_eq!(r.prompts(2).await.len(), 2); assert_eq!(r.waits().await, (String::new(), String::new())); r.ag.shutdown();
+    r.assert_tool_killed().await; let ev = r.done(1).await; assert_eq!(steers(&ev), 1); assert_eq!(r.prompts(2).await.len(), 2); assert_eq!(r.waits().await, (String::new(), String::new())); r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_stop_stays_a_stop_and_the_next_turn_has_what_waited() {
     let r = R::at_work("tw-stop", "tool").await; r.notice("n1", "zq-notice").await; r.ag.interrupt(T1).await.unwrap(); tokio::time::sleep(Duration::from_millis(800)).await; assert_eq!(r.prompts(1).await.len(), 1, "nothing starts by itself"); assert!(!r.ag.world().await.running(T1));
