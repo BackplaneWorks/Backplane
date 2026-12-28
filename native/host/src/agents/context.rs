@@ -319,7 +319,7 @@ mod launch_tests {
         let expected = "BACKPLANE PROJECT TEXT";
         let p = prompt("claude");
         let claude = rules::claude_args(&rules::ArgsIn { model:"", session:"", runtime:"", interaction:"",
-            prompt:&p, dirs:&[], effort:"", think:false, plugins:&[], mcp_url:"", mcp_json:"", disallowed:&[], speed:"" });
+            prompt:&p, dirs:&[], effort:"", think:false, plugins:&[], mcp_url:"", mcp_json:"", disallowed:&[], speed:"", suggest:false });
         assert_eq!(claude.windows(2).find(|a| a[0] == "--append-system-prompt").unwrap()[1], p);
         assert!(p.contains(expected) && p.contains("NATIVE AGENT TEXT"));
         assert!(claude.iter().any(|arg| arg == "--strict-mcp-config"));

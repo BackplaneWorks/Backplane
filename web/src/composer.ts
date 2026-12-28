@@ -12,6 +12,7 @@ import { discardImages, insertImage } from "./image-tokens";
 import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
 import type { DeliveryView } from "./delivery-ladder";
 import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
+import { Suggestion } from "./suggest";
 import { ComposerPills } from "./composer-pills";
 import type { MessageRef } from "./user-refs";
 import { getLocale, t, trs } from "./i18n";
@@ -216,6 +217,8 @@ export class ComposerView {
   private attachments: PendingAttachment[] = [];
   private readonly bars = new WeakMap<PendingAttachment, HTMLElement>();
   private planMode: PlanModeInfo | null = null;
+  private readonly suggestion = new Suggestion();
+  private ghostKey: HTMLButtonElement;
 
   constructor(container: HTMLElement, cb: ComposerCallbacks) {
     this.cb = cb;
@@ -266,6 +269,16 @@ export class ComposerView {
     this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw");
     this.textarea.setAttribute("data-testid", "composer-input");
     this.pills = new ComposerPills(this.textarea, { resolve: cb.onResolveSkills, removeImages: (ns) => this.removeImages(ns) });
+    // the ghost text's key: a tap or click takes it too (it is no stop of the Tab key, which takes it itself)
+    this.ghostKey = document.createElement("button");
+    this.ghostKey.type = "button";
+    this.ghostKey.tabIndex = -1;
+    this.ghostKey.className = "bp-ghost-key bp-hidden";
+    this.ghostKey.textContent = "Tab";
+    this.ghostKey.setAttribute("aria-label", t("web.composer.suggest", "Use the suggestion"));
+    this.ghostKey.setAttribute("data-testid", "composer-suggestion");
+    this.ghostKey.addEventListener("click", () => { this.takeSuggestion(); });
+    this.pills.field.append(this.ghostKey);
 
     // Toolbar row under the input box (matches GPUI native-chat.png)
     const bar = document.createElement("div");
@@ -507,37 +520,49 @@ export class ComposerView {
       }
     });
 
-    this.textarea.addEventListener("keydown", (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape" && (this.mentionItems.length || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
+    this.textarea.addEventListener("keydown", (e) => this.onKey(e));
+  }
+
+  private onKey(e: KeyboardEvent): void {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Escape" && (this.mentionItems.length || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
+      e.preventDefault();
+      this.dismissPopup();
+      return;
+    }
+    if (this.mentionItems.length) {
+      const count = this.mentionItems.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
-        this.dismissPopup();
+        this.popupIdx = (this.popupIdx + (e.key === "ArrowDown" ? 1 : -1) + count) % count;
+        this.renderPopup();
         return;
       }
-      if (this.mentionItems.length) {
-        const count = this.mentionItems.length;
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          e.preventDefault();
-          this.popupIdx = (this.popupIdx + (e.key === "ArrowDown" ? 1 : -1) + count) % count;
-          this.renderPopup();
-          return;
-        }
-        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
-          e.preventDefault();
-          this.applyPopupChoice(this.popupIdx);
-          return;
-        }
-      }
-      if (e.key === "Tab" && e.shiftKey && this.planMode !== null) {
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
         e.preventDefault();
-        this.cb.onCyclePlanMode?.();
+        this.applyPopupChoice(this.popupIdx);
         return;
       }
-      if (matchesKey(e,"send","enter") || (e.ctrlKey && e.key==="Enter")) {
-        e.preventDefault();
-        this.submit();
-      }
-    });
+    }
+    if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && this.takeSuggestion()) {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape" && this.suggestion.offer(this.textarea.value)) {
+      e.preventDefault();
+      this.suggestion.putAway();
+      this.autoGrow();
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey && this.planMode !== null) {
+      e.preventDefault();
+      this.cb.onCyclePlanMode?.();
+      return;
+    }
+    if (matchesKey(e,"send","enter") || (e.ctrlKey && e.key==="Enter")) {
+      e.preventDefault();
+      this.submit();
+    }
   }
 
   public setCommands(cmds: SlashCommand[]): void {
@@ -1272,7 +1297,8 @@ export class ComposerView {
 
   public refreshLocale(): void {
     this.renderModelChip();
-    this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw");
+    this.ghostKey.setAttribute("aria-label", t("web.composer.suggest", "Use the suggestion"));
+    this.autoGrow();
     this.attachBtn.title = t("web.composer.attach", "Attach file");
     this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach file"));
     this.voiceBtn.title = t("web.composer.voice", "Voice dictation");
@@ -1285,7 +1311,27 @@ export class ComposerView {
     if (this.modelPickerOpen) this.renderModelPicker();
   }
 
+  /** The next prompt the thread's agent predicted (`thread.suggest`), none for a thread without one. */
+  public setSuggestion(thread: string, text: string | null | undefined): void {
+    this.suggestion.set(thread, text);
+    this.autoGrow();
+  }
+
+  /** The suggestion becomes the draft, the caret at its end; false without one on show. Never sends. */
+  private takeSuggestion(): boolean {
+    const text = this.enabled ? this.suggestion.offer(this.textarea.value) : "";
+    if (!text) return false;
+    this.setDraft(text);
+    this.textarea.setSelectionRange(text.length, text.length);
+    return true;
+  }
+
+  /** After the box's text changed: its hint (the suggestion while it is empty) and its height. */
   private autoGrow(): void {
+    const ghost = this.suggestion.offer(this.textarea.value);
+    const hint = ghost || t("composer.placeholder", "Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw");
+    if (this.textarea.placeholder !== hint) this.textarea.placeholder = hint;
+    this.ghostKey.classList.toggle("bp-hidden", !ghost);
     this.textarea.style.height = "auto";
     this.textarea.style.height = `${Math.min(180, Math.max(54, this.textarea.scrollHeight))}px`;
   }
@@ -1743,6 +1789,7 @@ export class ComposerView {
       .map(({ name, mime, file, previewUrl }) => ({ name, mime, file, previewUrl }));
     this.attachments = [];
     this.renderAttachments();
+    this.suggestion.putAway();
     this.textarea.value = "";
     this.autoGrow();
     this.cb.onSend(text, outAtts, outVideos);

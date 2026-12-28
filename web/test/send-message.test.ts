@@ -7,6 +7,7 @@ import { claimLeft, SentOnce, withoutLeft } from "../src/sent-once";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
+const { Suggestion } = await import("../src/suggest");
 const { ComposerView } = await import("../src/composer");
 
 interface Deferred<T> {
@@ -57,6 +58,7 @@ function createHarness() {
 
   const composer = Object.assign(Object.create(ComposerView.prototype), {
     enabled: true,
+    suggestion: new Suggestion(),
     textarea,
     attachments: [] as PendingAttachment[],
     commands: [],

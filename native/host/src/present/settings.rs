@@ -500,6 +500,7 @@ fn agents(st: &State, info: &Value) -> Vec<Value> {
     ].into_iter().chain(updates).chain([
         row("Bots: infinite context (beta)", "", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
         row("Show thinking", "", chips(&["on", "off"], set(st, "agent.thinking", "off"), "agent.thinking")),
+        row("Suggest the next prompt", "Tab takes it. Claude Code makes each one with a small extra request on your plan.", chips(&["on", "off"], onoff(super::suggest::on(set(st, super::suggest::ON, ""))), super::suggest::ON)),
     ]).collect()
 }
 /// Settings > Agents: a row for each installed agent CLI older than Backplane supports (settings/agent_versions.rs), with its Update button (the CLI's own updater,
@@ -2095,7 +2096,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Worker grace (minutes)", "settle idle archive"), ("Personal grace (minutes)", "settle archive"), ("Continue after a restart", "resume restart"),
     ("New threads work in", "worktree branch git local"), ("Budgets and limits", "budget limits turns posts tokens cap unlimited disable swarm room quota spend"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Unattended 5-hour usage stop (%)", "quota usage limit 5-hour five hour reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Unattended weekly usage stop (%)", "quota usage limit weekly 7-day seven day reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
     ("Keep Backplane's commits off my branch", "git commits refs"), ("Provider", "default agent claude codex"), ("Model", "default model opus fable sonnet effort"),
-    ("Show thinking", "reasoning thoughts"), ("Failover order", "fallback usage limit accounts switch"), ("Writing: provider", "titles names commit messages small model"),
+    ("Show thinking", "reasoning thoughts"), ("Suggest the next prompt", "prompt suggestions ghost text tab complete autocomplete"), ("Failover order", "fallback usage limit accounts switch"), ("Writing: provider", "titles names commit messages small model"),
     ("API keys", "api key token secret credential vault"), ("New key", "api key token secret credential env environment variable"),
     ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
     ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
@@ -2853,7 +2854,7 @@ mod tests {
             let (whole, lean) = (rows(false, page, &[ON, (k, v)]), rows(true, page, &[ON, (k, v)]));
             assert_eq!(lean, whole, "{k}={v}"); assert_ne!(lean, rows(true, page, &[ON]), "{k}={v} shows");
         }
-        for (k, v) in [("tray.enabled", "off"), ("task.effort.default", "high"), ("viewer.designMode", "kicad")] {
+        for (k, v) in [("tray.enabled", "off"), ("agent.suggest", "off"), ("task.effort.default", "high"), ("viewer.designMode", "kicad")] {
             let mut shows = 0; for (page, _) in PAGES { let lean = rows(true, page, &[(k, v)]); assert_eq!(lean, rows(false, page, &[(k, v)]), "{k}={v} on {page}"); if lean != rows(true, page, &[]) { shows += 1; } }
             assert!(shows > 0, "{k}={v} shows on a page");
         }

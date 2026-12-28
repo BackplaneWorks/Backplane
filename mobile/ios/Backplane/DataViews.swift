@@ -2889,6 +2889,7 @@ struct DataThreadView: View {
                     }.accessibilityIdentifier("data.pending.files")
                 }
                 if let r = client.replying[id] { replyStrip(r) }
+                suggestStrip()
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) }) },
@@ -2896,7 +2897,7 @@ struct DataThreadView: View {
                                guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
                                hintsDismissed = true
                                return true
-                           }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress)
+                           }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() })
                     .padding(.horizontal, 8).padding(.vertical, 9)
                     .frame(minHeight: 44, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2993,7 +2994,35 @@ struct DataThreadView: View {
                     Button(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
                 }
             }.dChromeCap()
+                .onChange(of: thread?.suggest ?? "") { _, now in client.suggestAway.heard(id, now) } // (here, not on the strip: that is not drawn while one is put away)
         )
+    }
+    private var suggestion: String { client.suggestAway.offer(id, thread?.suggest ?? "", draft: text) }
+    /// The predicted prompt becomes the draft, the caret at its end; nothing is sent. False with none on show.
+    @discardableResult private func takeSuggestion() -> Bool {
+        let s = suggestion
+        guard !s.isEmpty, currentMenu == nil else { return false }
+        text = s
+        client.setDraft(id, s)
+        pickRev += 1
+        caret = (s.utf16.count, 1_000_000_000 + pickRev)
+        return true
+    }
+    // The next prompt the thread's agent predicted, over the empty box: a tap puts it in the box, × puts it away
+    private func suggestStrip() -> AnyView {
+        let s = suggestion
+        return AnyView(Group {
+            if !s.isEmpty {
+                HStack(spacing: 6) {
+                    Button { takeSuggestion() } label: {
+                        Text(streamed(s)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(2).multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityHint(Tr.t("Use the suggestion")).accessibilityIdentifier("data.suggest")
+                    Button { client.suggestAway.put(id, thread?.suggest ?? "") } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 40) }
+                        .buttonStyle(.plain).accessibilityLabel(Tr.t("Dismiss")).accessibilityIdentifier("data.suggest.drop")
+                }.fixedSize(horizontal: false, vertical: true).padding(.leading, 8).dbox()
+            }
+        })
     }
     // Reply's strip over the box (the desktop's `reply-strip`): who wrote it and its first line, a tap goes to it, × drops it
     private func replyStrip(_ r: DReplyRef) -> some View {
@@ -3084,6 +3113,7 @@ struct DataThreadView: View {
         let hasAtt = !images.isEmpty || !files.isEmpty
         let dictated = client.voice.dictated(id)
         let voiceMark = VoiceEdit.shouldMarkVoice(t, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? dictated : nil
+        client.suggestAway.put(id, thread?.suggest ?? "")
         client.send(id, t, images: images, voice: voiceMark, reply: client.replying[id], files: files, refs: refs)
         client.voice.sent(id, draft: "")
     }

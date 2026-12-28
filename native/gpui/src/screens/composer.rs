@@ -150,6 +150,8 @@ pub struct Composer {
     /// The draft's reference words the hub has a word about (`@bot`, `>thread`, `$skill`...) and the word being typed (screens/pills.rs): each but that one is drawn as a pill and is one thing to the caret.
     pills: super::pills::Draft,
     placeholder: SharedString,
+    /// The next prompt the thread's agent predicted (screens/suggest.rs), set by the window each frame: the empty box shows it in the placeholder's place, and Tab takes it.
+    ghost: Option<SharedString>,
     /// The rows as last painted, and as last measured by the layout (no pills): what did not change since is not shaped again.
     rows: Rc<Rows>,
     measured: Rc<RefCell<Rc<Rows>>>,
@@ -201,12 +203,13 @@ impl Composer {
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
         /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw".into(),
-            rows: Default::default(), measured: Default::default(), bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
+            ghost: None, rows: Default::default(), measured: Default::default(), bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
             code: ctx == "CodeInput", syntax: Chips::default(), marks: vec![], gutter: 0. }
     }
     /// A field of one line (a search, a name, an address): it never wraps in its box, whatever the text size; it scrolls sideways to the caret.
     pub fn one_row(cx: &mut Context<Self>, ctx: &'static str) -> Self { Self { max_lines: 1., ..Self::with_context(cx, ctx) } }
     fn display_text(&self) -> SharedString {
+        if let Some(g) = self.ghost_shown() { return g; }
         if self.content.is_empty() { return self.shown_placeholder(); }
         if self.masked { return mask(&self.content).into(); }
         self.content.clone()
@@ -230,6 +233,10 @@ impl Composer {
         self.sync(cx);
     }
     pub fn dictate(&mut self, range: std::ops::Range<usize>, with: &str, caret: usize, cx: &mut Context<Self>) { self.ed.dictate(range, with, caret); self.pills.live = None; self.sync(cx); }
+    pub fn set_ghost(&mut self, text: Option<&str>, cx: &mut Context<Self>) { if self.ghost.as_deref() != text { self.ghost = text.map(|t| t.to_string().into()); cx.notify(); } }
+    pub fn ghost_shown(&self) -> Option<SharedString> { self.ghost.clone().filter(|_| super::suggest::shows(self.ctx, &self.content, self.popup_open)) }
+    /// Tab, or a click on the keycap: the ghost becomes the draft, the caret at its end. Nothing is sent; undo takes it back out. Whether there was one.
+    pub fn take_ghost(&mut self, cx: &mut Context<Self>) -> bool { let Some(g) = self.ghost_shown() else { return false }; self.edit(cx, |e| e.insert(&g)); true }
     pub fn set_placeholder(&mut self, text: &str) { self.placeholder = text.to_string().into(); }
     /// The hint as drawn: English in the code, in the language in force on screen (measured and painted the same).
     fn shown_placeholder(&self) -> SharedString { crate::i18n::trs(&self.placeholder).into() }
@@ -335,7 +342,7 @@ impl Composer {
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) { if self.popup_open { cx.emit(ComposerEvent::PopupMove(1)); } else if self.recalling() && recalled_at(self.ed.text(), self.recalled.as_ref()).is_some() { cx.emit(ComposerEvent::Recall(1)); } else { self.vertical(1, false, cx); } }
     /// Up and Down bring back sent messages: the main message box only, while it is empty or shows a recalled message as it was brought back.
     /* i18n-ok: a key context */ fn recalling(&self) -> bool { self.ctx == "Composer" && untouched(self.ed.text(), self.recalled.as_ref()) }
-    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) { if self.code { return self.edit(cx, |e| e.insert("    ")); } if self.popup_open { cx.emit(ComposerEvent::PopupPick); } else if tabs_between_fields(self.ctx) { window.focus_next(); } }
+    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) { if self.code { return self.edit(cx, |e| e.insert("    ")); } if self.popup_open { cx.emit(ComposerEvent::PopupPick); } else if !self.take_ghost(cx) && tabs_between_fields(self.ctx) { window.focus_next(); } }
     fn back_tab(&mut self, _: &BackTab, window: &mut Window, _: &mut Context<Self>) { if !self.popup_open && tabs_between_fields(self.ctx) { window.focus_prev(); } }
     fn sel_up(&mut self, _: &SelUp, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, true, cx); }
     fn sel_down(&mut self, _: &SelDown, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, true, cx); }
@@ -732,7 +739,9 @@ impl Render for Composer {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::middle_down)).on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .line_height(crate::scale::tpx(20.)).text_size(crate::scale::tpx(13.))
-            .child(gpui::div().w_full().child(Element_ { input: cx.entity() }))
+            .child(gpui::div().w_full().min_w_0().child(Element_ { input: cx.entity() }))
+            .children(self.ghost_shown().map(|_| super::hints::cap(self.light, /* i18n-ok: a key's name, as on the keyboard */ "Tab", false).ml_2().id("take-suggestion").cursor_pointer()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { cx.stop_propagation(); window.focus(&this.focus); this.take_ghost(cx); }))))
     }
 }
 

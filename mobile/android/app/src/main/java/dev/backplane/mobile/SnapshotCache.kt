@@ -212,6 +212,7 @@ class SnapshotCache(private val rootDir: File) {
             .put("swarm", t.swarm)
             .put("forkOf", t.forkOf)
             .put("ctxPct", t.ctxPct)
+            .put("suggest", t.suggest)
             .apply {
                 t.memory?.let { m ->
                     put("memory", JSONObject().put("done", m.done).put("total", m.total).put("state", m.state)

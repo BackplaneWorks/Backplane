@@ -3493,6 +3493,8 @@ gpui.e.about.notices.hub	The licences of the third-party software in Backplane a
 gpui.e.open.folder	Open folder	フォルダを開く	Abrir carpeta
 gpui.e.agents.thinking	Show thinking	思考を表示	Mostrar razonamiento
 gpui.e.agents.thinking.note	Ask agents for their thinking and show it in the thread, folded (Claude, Codex and Pi; a Claude session restarts to take it)	エージェントに思考を求め、スレッドに折りたたんで表示します（Claude、Codex、Pi。Claudeはセッションを再起動して反映）	Pide a los agentes su razonamiento y lo muestra en el hilo, plegado (Claude, Codex y Pi; una sesión de Claude se reinicia para aplicarlo)
+gpui.e.agents.suggest	Suggest the next prompt	次のプロンプトを提案	Sugerir la siguiente petición
+gpui.e.agents.suggest.note	Tab takes it. Claude Code makes each one with a small extra request on your plan.	Tabで入力欄に入ります。Claude Codeが提案ごとにプランの小さな追加リクエストを1回使います。	Tab la acepta. Claude Code crea cada una con una pequeña petición adicional de tu plan.
 gpui.e.agents.recall	Bots: infinite context (beta)	ボット：無限コンテキスト（ベータ）	Bots: contexto infinito (beta)
 gpui.e.agents.recall.note	Each bot turn starts fresh with the whole conversation as a tree of summaries the bot can zoom into, written by a cheaper model in the background. A long history takes hours of model calls to summarize.	ボットの各ターンは、会話全体をズームできる要約の木として受け取り、新しいセッションで始まります。要約はより安価なモデルがバックグラウンドで書きます。長い履歴の要約には何時間ものモデル呼び出しがかかります。	Cada turno de bot empieza limpio con toda la conversación como un árbol de resúmenes que el bot puede ampliar, escrito por un modelo más barato en segundo plano. Un historial largo tarda horas de llamadas al modelo en resumirse.
 gpui.e.order.comes	Comes with Ordering.	注文と一緒に有効になります。	Viene con Pedidos.
@@ -5736,6 +5738,7 @@ web.chat.answered	Answered: {answer}	回答済み: {answer}	Respondido: {answer}
 web.chat.review.mode	Review mode	レビューモード	Modo de revisión
 web.composer.attach	Attach file	ファイルを添付	Adjuntar archivo
 web.composer.voice	Voice dictation	音声入力	Dictado por voz
+web.composer.suggest	Use the suggestion	提案を使う	Usar la sugerencia
 web.voice.limit	Dictation stops after 2 minutes. What you said after that was not heard.	音声入力は2分で止まります。それ以降の発言は聞き取られていません。	El dictado se detiene a los 2 minutos. Lo que dijiste después no se escuchó.
 web.voice.tail	The end of what you said did not reach the hub.	発言の最後の部分がハブに届きませんでした。	El final de lo que dijiste no llegó al hub.
 web.composer.unsupported	Unsupported image type: {type}	未対応の画像形式です: {type}	Tipo de imagen no compatible: {type}

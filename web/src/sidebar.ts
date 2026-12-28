@@ -129,6 +129,8 @@ export interface ThreadItem {
   swarm?: string;
   memory?: import("./composer").MemoryProgress | null;
   planMode?: PlanModeInfo | null;
+  /** The next prompt its agent predicted, for the empty message box (suggest.ts). */
+  suggest?: string;
   /** The machine it is on when that is another one: the hub's mark. */
   mark?: MachineMark | null;
 }

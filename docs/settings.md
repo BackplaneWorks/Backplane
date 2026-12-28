@@ -85,6 +85,33 @@ Settings → Labs offers **Install** for experimental KiCad Blood. Confirm to do
 
 Blood 18.1 packages target Linux x86_64, Apple Silicon and Windows x86_64. The install prompt lists missing features, including Simulator, GerbView, routing plans and KiCad 10 export.
 
+## Suggest the next prompt
+
+Settings → Agents → Suggest the next prompt (`agent.suggest`, on until turned
+off) offers what the agent's own CLI predicts you will write next: ghost text
+in the empty message box. Tab (or a press on it) puts it in the box and never
+sends it; typing hides it; Esc puts it away. It goes with the thread's next
+turn or message, and is not offered while an approval waits or messages are
+queued.
+
+Only a CLI's own, documented prediction is used; Backplane asks no model for
+one. Today that is Claude Code 2.1.160 or later, started with
+`--prompt-suggestions` (https://code.claude.com/docs/en/cli-reference). Claude
+Code makes each with a background request that mostly reads the session's
+prompt cache and counts toward the plan's usage, so it is asked for only in
+threads a person writes in: no delegated task, swarm member or mail run. A
+`"promptSuggestionEnabled": false` in your Claude Code settings still turns
+it off. The other agents have no such output:
+
+| Agent | Why there is none |
+|---|---|
+| Codex | the app-server's own `thread/prediction/request` answers "not implemented yet"; `thread/sample` would be a model request Backplane makes |
+| Grok | predicts for its own terminal; over ACP a client has to request each one (`x.ai/suggestPrompt`) |
+| Antigravity, OpenCode, Pi, OMP | none found |
+
+The prediction is the hub's setting `suggest.<thread>` (`present/suggest.rs`),
+the view's `thread.suggest` and the thread row's `suggest` (docs/PHONE-DATA.md).
+
 ## Show thinking
 
 Settings → Agents → Show thinking (`agent.thinking`, off until turned on)
