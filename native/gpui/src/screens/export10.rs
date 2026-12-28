@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 const MAX_LINES: usize = 200;
 
 /// The hub's group of what is in the copy and drawn differently.
-const UNDRAWN: &str = "Drawn differently by KiCad 10";
+const UNDRAWN: &str = "Drawn differently by KiCad 10"; // i18n-ok: compared with the hub's label, which is drawn through trs()
 /// The sentence over the report.
 fn verdict(blocked: bool, changes: bool, groups: &[(String, Vec<String>)]) -> &'static str {
     if blocked { "export10.blocked" } else if changes { "export10.review" } else if groups.iter().any(|g| g.0 == UNDRAWN) { "export10.redrawn" } else { "export10.nothing" }
