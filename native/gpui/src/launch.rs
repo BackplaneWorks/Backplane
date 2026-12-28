@@ -323,8 +323,12 @@ mod tests {
         std::fs::write(g.join("status.json"), r#"{"port":3802}"#).unwrap();
         assert_eq!(running_guard_port(&d), Some(3802));
 
+        // Explicit unlock so a concurrent test's fork() before execve() cannot hold the flock past drop.
+        let _dup = lock.try_clone().unwrap();
+        lock.unlock().unwrap();
         drop(lock);
         assert!(!guard_running(&d));
+        drop(_dup);
         let _ = std::fs::remove_dir_all(&d);
     }
 
