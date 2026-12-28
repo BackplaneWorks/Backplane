@@ -414,10 +414,23 @@ fn strip_removed_commands_rail(v: &mut Value) {
     }
 }
 
+/// `has` says since the System page whether the project has a multi-board system; none of the snapshot's projects has.
+fn no_system(v: &mut Value) {
+    match v {
+        Value::Array(arr) => for x in arr { no_system(x); },
+        Value::Object(map) => {
+            if let Some(Value::Object(has)) = map.get_mut("has") { has.insert("system".into(), json!(false)); }
+            for x in map.values_mut() { no_system(x); }
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn legacy_single_page_flows_match_origin_main_snapshot() {
     let mut expected = load_snapshot()["flows"].clone();
     strip_removed_commands_rail(&mut expected);
+    no_system(&mut expected);
     // #1882: picked-board Split now passes the selected board's root schematic as `tree` instead of `""`.
     if let Some(cmd) = expected["picked_board_split"][1]["cmds"][0]["text"].as_str().map(str::to_string) {
         expected["picked_board_split"][1]["cmds"][0]["text"] = json!(cmd.replace(
