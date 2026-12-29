@@ -43,6 +43,40 @@ export function draftWithEdit(draft: string, text: string): string {
   return draft.trim() ? `${draft}\n\n${text}` : text;
 }
 
+/** Put an edited queued message's text back into its thread's draft: into the composer if that thread is still on screen,
+ *  else into `draftStore` so switching threads while `queue.act` is in flight never drops the message. */
+export function restoreQueueEdit(
+  thread: string,
+  text: string,
+  selectedThreadId: string,
+  composer: { getDraft(): string; setDraft(text: string): void },
+  draftStore: { get(thread: string): string; set(thread: string, text: string): void },
+): void {
+  if (!text || !thread) return;
+  if (thread === selectedThreadId) {
+    const next = draftWithEdit(composer.getDraft(), text);
+    composer.setDraft(next);
+    draftStore.set(thread, next);
+  } else {
+    draftStore.set(thread, draftWithEdit(draftStore.get(thread), text));
+  }
+}
+
+/** Per-thread sequence gate so an older `thread.queue` reply never replaces a newer one. */
+export class QueueRefreshGate {
+  private seq = new Map<string, number>();
+
+  next(thread: string): number {
+    const n = (this.seq.get(thread) ?? 0) + 1;
+    this.seq.set(thread, n);
+    return n;
+  }
+
+  current(thread: string, token: number): boolean {
+    return this.seq.get(thread) === token;
+  }
+}
+
 export class QueueStrip {
   private el: HTMLElement;
   private queue: Queue | null = null;

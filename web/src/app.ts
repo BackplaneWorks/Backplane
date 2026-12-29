@@ -36,7 +36,7 @@ import { base64Of } from "./image-upload";
 import { browserLine, PictureUpload, PictureUploads } from "./picture-uploads";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
-import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } from "./queue-strip";
+import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueRefreshGate, QueueStrip, restoreQueueEdit } from "./queue-strip";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { BrowserReveal, browserOffered } from "./browser-reveal";
@@ -1291,10 +1291,13 @@ function mountApp(): void {
     } catch { /* keep current cards */ }
   }
 
+  const queueGate = new QueueRefreshGate();
   async function refreshQueue(thread: string): Promise<void> {
     if (!thread || !hub.hasFeature("queue")) return;
+    const seq = queueGate.next(thread);
     try {
       const raw = await hub.rpc("thread.queue", { thread }) as { rows?: Array<{ msg?: string; delivery?: DeliveryView | null }> };
+      if (!queueGate.current(thread, seq)) return;
       const q = parseQueue(raw);
       if (thread === selectedThreadId) {
         queueStrip.set(thread, q);
@@ -1309,7 +1312,7 @@ function mountApp(): void {
   const queueStrip = new QueueStrip(centerEl, async (thread, b) => {
     try {
       const text = queueEditText(b, await hub.rpc("queue.act", queueActParams(thread, b)));
-      if (text && thread === selectedThreadId) composer.setDraft(draftWithEdit(composer.getDraft(), text));
+      if (text) restoreQueueEdit(thread, text, selectedThreadId, composer, draftStore);
     } finally {
       await refreshQueue(thread);
     }
