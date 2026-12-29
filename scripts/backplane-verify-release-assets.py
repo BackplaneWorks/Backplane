@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify a stable Backplane app release directory before publication.
 
-Usage: scripts/backplane-verify-release-assets.py DIR --version 0.17.3 --expected-commit SHA
+Usage: scripts/backplane-verify-release-assets.py DIR --version 0.17.4 --expected-commit SHA
 The signed manifest covers native archives. SHA256SUMS also covers the installer,
 legacy upgrade bundles and Android packages. Check the Android signers separately.
 """
@@ -41,6 +41,23 @@ def checksums(text, expected):
         sums[name] = sha
     check(sums.keys() == expected, f"wrong checksum entries: {sums.keys() ^ expected}")
     return sums
+
+
+def telemetry_hub(path):
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path) as archive:
+            matches = [n for n in archive.namelist() if n in ("backplane-hub.exe", "./backplane-hub.exe")]
+            check(len(matches) == 1, f"missing or duplicate hub in {path}")
+            data = archive.read(matches[0])
+    else:
+        data = None
+        with tarfile.open(path, "r|gz") as archive:
+            for entry in archive:
+                if entry.name.removeprefix("./") == "backplane-hub":
+                    check(data is None and entry.isfile(), f"invalid hub in {path}")
+                    data = archive.extractfile(entry).read()
+    check(data and b"bp-telemetry-release-v1" in data, f"missing release telemetry in {path}")
+    return data
 
 
 def tar_entries(path, wanted):
@@ -95,6 +112,7 @@ def verify(root, version, commit):
     subprocess.run(["sh", "-n", root / "install.sh"], check=True)
     check(tag in installer, "wrong installer version")
     for p, name in native.items():
+        telemetry_hub(root / name)
         if p == "windows-x64":
             with zipfile.ZipFile(root / name) as archive:
                 check(archive.namelist().count("COMMIT") == 1 and

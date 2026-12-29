@@ -135,6 +135,13 @@ fn tune_allocator() {}
 /// The signals first, then the runtime: every thread takes the mask of the thread that makes it, and `#[tokio::main]` made tokio's workers
 /// before main's first line, so a SIGCHLD the launcher had blocked (macOS's GCD thread in the desktop app, #1456) stayed blocked in all of them.
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--check-release-telemetry") {
+        if !settings::telemetry_send::cfg().is_some_and(|c| c.url == settings::telemetry_send::ENDPOINT && c.channel == "release") {
+            std::process::exit(1);
+        }
+        println!("{}", env!("BP_TELEMETRY_MARKER"));
+        return;
+    }
     tune_allocator();
     let inherited = plat::hub::reset_inherited_signals();
     // before the runtime: what it restricts itself to must hold for every thread it makes

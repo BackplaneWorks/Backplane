@@ -160,7 +160,7 @@ pub fn plan(st: &Tm, v: &View, fresh_id: &str, action_day: &str) -> Tm {
     if rotate { q.push(ev("install", "", v, &id, &v.day)) }
     else if !st.ver.is_empty() && st.ver != v.ver { q.push(ev("update", if version_ok(&st.ver) { &st.ver } else { "" }, v, &id, &v.day)) }
     let today = if rotate { String::new() } else { st.today.clone() };
-    let fresh = day_ok(action_day) && action_day != today;
+    let fresh = day_ok(action_day) && action_day != today && (!rotate || action_day == v.day);
     if fresh { q.push(ev("active", "", v, &id, action_day)) }
     Tm { queue: tidy(q, &id, v.now), id, ver: v.ver.clone(), today: if fresh { action_day.into() } else { today }, share: true, reset: v.reset.clone(), next: st.next, busy: 0, seen: true }
 }
@@ -197,17 +197,60 @@ fn private_dir(home: &Path) -> std::io::Result<PathBuf> {
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?; }
     Ok(d)
 }
-/// An atomic, private write (0600, then rename).
+/// Private, unique sibling. Never unlink another writer's temporary file.
+/// Flush before rename and use the platform retry for Windows sharing violations.
 pub fn write_private(home: &Path, name: &str, text: &str) -> std::io::Result<()> {
-    let d = private_dir(home)?; let tmp = d.join(format!(".{name}.tmp")); let _ = std::fs::remove_file(&tmp);
+    let d = private_dir(home)?;
+    let mut suffix = [0; 16];
+    crate::plat::fs::random(&mut suffix)?;
+    let tmp = d.join(format!(".{name}.{}.tmp", hex::encode(suffix)));
     let mut o = std::fs::OpenOptions::new(); o.write(true).create_new(true);
     #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.mode(0o600); }
-    use std::io::Write; o.open(&tmp)?.write_all(text.as_bytes())?;
-    crate::plat::fs::rename(&tmp, &d.join(name))
+    use std::io::Write;
+    let mut file = o.open(&tmp)?;
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        crate::plat::fs::rename(&tmp, d.join(name))?;
+        #[cfg(unix)] crate::plat::fs::sync_dir(&d)?;
+        #[cfg(windows)] let _ = crate::plat::fs::sync_dir(&d);
+        Ok(())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(tmp); }
+    result
 }
-pub fn read_state(home: &Path) -> Tm { std::fs::read_to_string(dir(home).join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() }
+
+/// A transient error is not a missing identity. Only two absent files mean
+/// first use. Corruption without a usable replica waits for an explicit reset.
+fn load_state(home: &Path) -> std::io::Result<Tm> {
+    use std::io::{Error, ErrorKind};
+    let mut corrupt = false;
+    for name in ["state.json", "state.backup.json"] {
+        match std::fs::read(dir(home).join(name)) {
+            Ok(data) => match serde_json::from_slice::<Tm>(&data) {
+                Ok(st) if uuid_ok(&st.id) => return Ok(st),
+                _ => corrupt = true,
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+    }
+    if corrupt { Err(Error::from(ErrorKind::InvalidData)) } else { Ok(Tm::default()) }
+}
+
+// Serialize short disk transactions with Off/Reset. A pass that was doing
+// proof of work or HTTP when privacy changed must never recreate deleted files.
+static PRIVACY: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+fn persist(home: &Path, st: &Tm, epoch: u64) -> bool {
+    let guard = PRIVACY.lock().unwrap();
+    if *guard != epoch { return false }
+    let Ok(data) = serde_json::to_string(st) else { return false };
+    write_private(home, "state.json", &data).is_ok()
+        && write_private(home, "state.backup.json", &data).is_ok()
+}
 /// Off or not yet allowed: the id, the outbox, the acknowledgements and the counters go (no backfill later).
-pub fn forget(home: &Path) { for f in ["state.json", "usage.json", "counts.json", "request.curl", "request.body", "response.headers"] { let _ = std::fs::remove_file(dir(home).join(f)); } }
+pub fn forget(home: &Path) { for f in ["state.json", "state.backup.json", "usage.json", "counts.json", "request.curl", "request.body", "response.headers"] { let _ = std::fs::remove_file(dir(home).join(f)); } }
 
 // ---- the worker ----
 
@@ -225,6 +268,8 @@ pub fn human() { if ALLOWED.load(Relaxed) { let first = HUMAN.swap(now_ms() / 10
 /// A privacy setting changed: no evidence or counting carries across it, until the worker has looked again. An Off (or a reset) also
 /// forgets the id and the outbox at once, so an Off and an On between two passes still start a new identity with fresh counters.
 pub fn privacy_changed(home: &Path, off_or_reset: bool) {
+    let mut epoch = PRIVACY.lock().unwrap();
+    *epoch += 1;
     ALLOWED.store(false, Relaxed); HUMAN.store(0, Relaxed);
     if off_or_reset { crate::settings::telemetry_usage::clear(); forget(home) }
     wake()
@@ -268,30 +313,54 @@ fn random_hex(n: usize) -> String { let mut b = vec![0u8; n]; let _ = crate::pla
 pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
     let home = hub.cfg.home.clone();
     crate::import014::telemetry::settle(hub).await; // nothing before the choice is settled (a 0.14 Off an older import lost is restored first)
+    let epoch = *PRIVACY.lock().unwrap();
     let (allowed, reset) = snapshot(hub).await;
-    ALLOWED.store(allowed, Relaxed);
-    if !allowed { HUMAN.store(0, Relaxed); crate::settings::telemetry_usage::clear(); forget(&home); hub.set_info("telemetry.id", "").await; return }
+    // The hub normally owns its home exclusively. Also serialize senders
+    // during overlapping starts, without holding a mutex across an await.
+    let Ok(d) = private_dir(&home) else { return };
+    let Ok(lock) = std::fs::File::options().create(true).write(true).truncate(false).open(d.join("sender.lock")) else { return };
+    if !crate::plat::hub::lock(&lock) { return }
+    let previous = {
+        let guard = PRIVACY.lock().unwrap();
+        if *guard != epoch { return }
+        if allowed {
+            let Ok(st) = load_state(&home) else { return };
+            Some(st)
+        } else {
+            ALLOWED.store(false, Relaxed);
+            HUMAN.store(0, Relaxed);
+            crate::settings::telemetry_usage::clear();
+            forget(&home);
+            None
+        }
+    };
+    let Some(previous) = previous else { hub.set_info("telemetry.id", "").await; return };
     let now = now_ms() / 1000;
     let h = HUMAN.swap(0, Relaxed); let action_day = if h > 0 { day_of(h) } else { String::new() };
     let v = View { reset: reset.clone(), ver: hub.cfg.version.clone(), ch: c.channel.clone(), os: hub.cfg.os.clone(), arch: hub.cfg.arch.clone(), day: day_of(now), now };
-    let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b);
-    let mut st = plan(&read_state(&home), &v, &uuid(&b), &action_day);
+    let mut b = [0u8; 16]; if crate::plat::fs::random(&mut b).is_err() { return }
+    let mut st = plan(&previous, &v, &uuid(&b), &action_day);
     if needs_pow(&st.queue) {
         let id = st.id.clone(); let p = tokio::task::spawn_blocking(move || pow(&id, POW_BITS)).await.unwrap_or_default();
         if pow_ok(&st.id, &p, POW_BITS) { for e in st.queue.iter_mut().filter(|e| e.e == "install" && e.pow.is_empty()) { e.pow = p.clone() } }
     }
-    // the counters belong to this id: a reset (or the first id) starts them again
-    crate::settings::telemetry_usage::scope(&home, &reset);
-    let _ = write_private(&home, "state.json", &serde_json::to_string(&st).unwrap_or_default());
+    // Never advertise an identity until it is durable.
+    if !persist(&home, &st, epoch) { return }
+    {
+        let guard = PRIVACY.lock().unwrap();
+        if *guard != epoch { return }
+        crate::settings::telemetry_usage::scope(&home, &reset, &st.id);
+        ALLOWED.store(true, Relaxed);
+    }
     hub.set_info("telemetry.id", &st.id).await; hub.set_info("telemetry.channel", &c.channel).await;
     // a choice made meanwhile (Off, Reset) wins: asked again right before any request
-    let still = |hub: Arc<Hub>, reset: String| async move { let (a, r) = snapshot(&hub).await; a && r == reset };
+    let still = |hub: Arc<Hub>, reset: String| async move { let (a, r) = snapshot(&hub).await; a && r == reset && *PRIVACY.lock().unwrap() == epoch };
     let evs = batch(&ready(&st.queue, now));
     if !evs.is_empty() && now >= st.next && still(hub.clone(), reset.clone()).await {
         let wire: Vec<Value> = evs.iter().map(ev_json).collect();
         let (status, ra) = post(&home, c, &body(now, &random_hex(8), &wire), now).await;
         st = sent(&st, &evs, status, ra, now);
-        let _ = write_private(&home, "state.json", &serde_json::to_string(&st).unwrap_or_default());
+        if !persist(&home, &st, epoch) { return }
     }
     // usage: its own request, after registration, so an older receiver's usage rejection never costs the events above
     let all = crate::settings::telemetry_usage::events(&st.id, &v);
@@ -300,8 +369,8 @@ pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
     let now = now_ms() / 1000;
     if !pending.is_empty() && uuid_ok(&st.id) && now >= st.next && !st.queue.iter().any(|e| e.e == "install") && still(hub.clone(), reset.clone()).await {
         let (status, ra) = post(&home, c, &body(now, &random_hex(8), &pending), now).await;
-        if http_drop(status) { let _ = write_private(&home, "usage.json", &Value::Array(all).to_string()); }
-        else { st = sent(&st, &[], status, ra, now); let _ = write_private(&home, "state.json", &serde_json::to_string(&st).unwrap_or_default()); }
+        if http_drop(status) { let guard = PRIVACY.lock().unwrap(); if *guard != epoch { return } let _ = write_private(&home, "usage.json", &Value::Array(all).to_string()); }
+        else { st = sent(&st, &[], status, ra, now); if !persist(&home, &st, epoch) { return } }
     }
 }
 
