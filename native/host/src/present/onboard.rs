@@ -308,8 +308,8 @@ fn install_btns(f: &Facts, tool: &str, guide: &str) -> (String, Vec<Value>, bool
         ("running", _) => (format!("Installing. {}", if s(st, "note").is_empty() { "Starting." } else { s(st, "note") }), vec![], false),
         ("failed", _) => { let mut b = vec![btn("Try again", "ob-install", tool, true)]; b.extend(page(&p)); (format!("It did not install: {}.", s(st, "note").trim_end_matches('.')), b, true) }
         // an agent's installer says plainly what the press downloads and runs (the vendor's own script, or a pinned release)
-        (_, Some(Plan::Sh(..))) | (_, Some(Plan::Ps(_))) if matches!(tool, "claude" | "grok" | "opencode" | "codex" | "dsh") => ("Not installed.".to_string(), vec![btn("Install", "ob-install", tool, true)], false),
-        (_, Some(Plan::Winget(_))) | (_, Some(Plan::Sh(..))) | (_, Some(Plan::Ps(_))) | (_, Some(Plan::Direct(_))) | (_, Some(Plan::Run(..))) => (String::new(), vec![btn("Install", "ob-install", tool, true)], false),
+        (_, Some(Plan::Sh(..) | Plan::Ps(_) | Plan::PsScript(..))) if AGENTS.iter().any(|a| a.id == tool) => ("Not installed.".to_string(), vec![btn("Install", "ob-install", tool, true)], false),
+        (_, Some(Plan::Winget(_) | Plan::Sh(..) | Plan::Ps(_) | Plan::PsScript(..) | Plan::Direct(_) | Plan::Run(..))) => (String::new(), vec![btn("Install", "ob-install", tool, true)], false),
         (_, Some(Plan::Link(u))) => (String::new(), vec![link("Download", u)], false),
         (_, None) => (String::new(), fallback(), false),
     }
@@ -535,7 +535,7 @@ fn locate(st: &State, session: &Value, field: &str, label: &str, hint: &str, set
     r["fields"] = json!([{"name": field, "hint": format!("Path to {hint}"), "secret": false, "value": path}]);
     r
 }
-/// Step 1: the hardware tools found here, the agents with their models and accounts, and the way to add another account.
+/// Step 1: the hardware tools found here, and the agents with their models and logins. More accounts are added in Settings, Accounts.
 fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Step {
     let bot_only = oc.seat_tier == "bot_only";
     let default = default_login(f);
@@ -543,17 +543,14 @@ fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud:
     let agents: Vec<Value> = if oc.providers_managed { vec![] } else {
         found.iter().copied().chain(AGENTS.iter().filter(|a| !found.iter().any(|x| x.id == a.id))).map(|a| agent_card(f, a, default.as_ref())).collect()
     };
-    // an account is added to an agent that is here: its own CLI does the sign-in
-    let add: Vec<Value> = AGENTS.iter().filter(|a| matches!(a.id, "claude" | "codex") && f.checked && f.found(a.id) && !oc.providers_managed).map(|a| btn(a.name, "ob-add-account", a.id, false)).collect();
     let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p, _ => "" };
     let form = super::onboard_cloud::form(f, session);
-    let body = if oc.providers_managed { oc.summary.clone() } else { "Check your tools, then pick the agent that does the work.".into() };
+    let body = if oc.providers_managed { oc.summary.clone() } else { String::new() };
     // the open form is the page: its words are the page's
     let (title, body) = if form.is_object() { (s(&form, "title").to_string(), s(&form, "body").to_string()) } else { ("Backplane uses your agents to design hardware".to_string(), body) };
     let own = json!({
         "tools": if bot_only { json!([]) } else { hardware::groups(f, session) },
         "agents": agents,
-        "add_account": {"label": "Add another account", "note": if add.is_empty() { "Install Claude Code or Codex to add accounts here." } else { "" }, "buttons": add},
         "enterprise_form": form, "panel": panel, "extras": setup_extras(f, session, c, oc),
     });
     Step { id: "setup", rail_title: "Tools and agents", title, body, own, done: gate(f, oc).0 }
@@ -610,14 +607,44 @@ pub fn git_fix(os: &str, has: impl Fn(&str) -> bool) -> String {
             .iter().find(|(p, _)| has(p)).map_or("your system's package manager (the package is git)".into(), |(_, c)| c.to_string()),
     }
 }
-/// A starting point for the first project. `task` is the first message to the default agent; empty starts with no message.
-pub struct Template { pub id: &'static str, pub label: &'static str, pub desc: &'static str, pub task: &'static str }
-pub const TEMPLATES: &[Template] = &[
-    Template { id: "empty", label: "Empty project", desc: "Start with a blank thread.", task: "" },
-    Template { id: "board", label: "Circuit board", desc: "Your agent starts a USB-C blinky board.", task: "Create a 2-layer USB-C blinky board" },
-    Template { id: "part", label: "Mechanical part", desc: "Your agent starts a snap-fit enclosure.", task: "Model a snap-fit enclosure in SolidCraft" },
+/// A first project to start from: a whole product, its electronics, simulation and mechanics in one prompt. A press puts `prompt` in the
+/// box, where it can be edited; `name` becomes the project's while nobody typed one.
+pub struct Example { pub id: &'static str, pub title: &'static str, pub name: &'static str, pub electronics: &'static str, pub simulation: &'static str, pub mechanics: &'static str, pub prompt: &'static str }
+pub const EXAMPLES: &[Example] = &[
+    Example { id: "air", title: "Air quality sensor", name: "air-quality-sensor",
+        electronics: "ESP32-C6, CO2 sensor, USB-C charging", simulation: "SPICE on the supply, battery life", mechanics: "Vented snap-fit case",
+        prompt: "Design a battery-powered indoor air quality sensor, from schematic to enclosure.
+
+Electronics: an ESP32-C6 module, a Sensirion SCD41 for CO2, temperature and humidity, a Li-ion cell charged over USB-C, and a 3.3 V buck-boost supply. Draw the schematic and route a 4-layer board with the antenna keep-out clear.
+
+Simulation: run SPICE on the supply for start-up, ripple and a Wi-Fi transmit load step. Estimate battery life from the duty cycle.
+
+Mechanical: model a snap-fit case around the finished board, with vents at the sensor, a USB-C opening, a light pipe and a wall mount.
+
+Finish with clean ERC and DRC, a fit check of the board and cell in the case, and a short report of the results." },
+    Example { id: "motor", title: "Brushless motor driver", name: "motor-driver",
+        electronics: "STM32G4, gate driver, six MOSFETs", simulation: "SPICE switching, MOSFET temperatures", mechanics: "Finned aluminum case",
+        prompt: "Design a 24 V, 15 A driver for a three-phase brushless motor, from schematic to enclosure.
+
+Electronics: an STM32G4 microcontroller, a three-phase gate driver, six 60 V MOSFETs, current sensing on each phase, CAN, and protection against reverse polarity and overcurrent. Draw the schematic and route a 4-layer board with short power loops.
+
+Simulation: run SPICE on one half-bridge for switching loss, ringing and dead time. Use the losses in a thermal model to find the MOSFET temperatures at full load.
+
+Mechanical: model a CNC-machined aluminum case that cools the MOSFETs through a thermal pad, with fins, openings for the connectors and M4 mounting holes.
+
+Finish with clean ERC and DRC, a fit check of the board in the case, and a short report of the results." },
+    Example { id: "tracker", title: "LoRa GPS tracker", name: "lora-tracker",
+        electronics: "LoRa radio, GPS, solar charging", simulation: "EM on the antenna, matching network", mechanics: "Sealed outdoor case",
+        prompt: "Design a solar-powered LoRa GPS tracker for outdoor use, from schematic to enclosure.
+
+Electronics: a low-power microcontroller with an SX1262 radio for 868 and 915 MHz, a GPS receiver, an accelerometer to wake it, and a Li-ion cell charged from a small solar panel. Draw the schematic and route a 4-layer board with 50 ohm antenna feeds.
+
+Simulation: run an EM simulation of the printed LoRa antenna on its board and inside the case, and tune the matching network to it. Work out the energy budget for one position every ten minutes.
+
+Mechanical: model a two-part weatherproof case with a gasket groove, a window for the solar panel, bosses for the board and a strap mount.
+
+Finish with clean ERC and DRC, a fit check of the board, cell and panel in the case, and a short report of the results." },
 ];
-fn template(session: &Value) -> &'static Template { TEMPLATES.iter().find(|t| t.id == draft(session, "@ob.template")).unwrap_or(&TEMPLATES[0]) }
 
 /// What the project step's boxes say: the name and the folder. The folder follows the name until the person types a folder.
 fn project_fields(session: &Value, user_home: &str) -> (String, String) {
@@ -635,19 +662,29 @@ fn slug(name: &str) -> String {
     for c in name.trim().chars() { if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { out.push(c) } else if !out.ends_with('-') { out.push('-') } }
     out.trim_matches(|c| c == '-' || c == '.').to_string()
 }
-/// Whether the person asked for a new project here, on a home that has one already.
-fn wants_new(session: &Value) -> bool { ["@f.obname", "@f.obproject"].iter().any(|k| !draft(session, k).trim().is_empty()) || !matches!(draft(session, "@ob.template"), "" | "empty") }
+/// Whether the person asked for a new project here, on a home that has one already. Not when it is the one these boxes made (`@ob.made`):
+/// Back and Continue again must not send its prompt a second time.
+fn wants_new(f: &Facts, session: &Value, user_home: &str) -> bool {
+    let asked = ["@f.obname", "@f.obproject", "@f.obprompt"].iter().any(|k| !draft(session, k).trim().is_empty());
+    let (_, folder) = project_fields(session, user_home);
+    let full = |p: &str| { let p = match p.strip_prefix('~') { Some(r) => format!("{user_home}{r}"), None => p.to_string() }; root_shown(p.trim_end_matches(['/', '\\'])) };
+    asked && !(draft(session, "@ob.made") == made_mark(session, user_home) && f.projects().iter().any(|p| full(&p.root) == full(folder.trim())))
+}
+/// What the boxes hold, as one text to compare.
+fn made_mark(session: &Value, user_home: &str) -> String { let (n, d) = project_fields(session, user_home); format!("{n}\u{1f}{d}\u{1f}{}", draft(session, "@f.obprompt")) }
 
-/// Step 2: a name, a folder and a starting point. Next makes the project.
+/// Step 2: what to build (optional), a name and a folder. Next makes the project, whose first thread starts with the prompt.
 fn project_step(f: &Facts, session: &Value, user_home: &str) -> Step {
     let (name, folder) = project_fields(session, user_home);
     let ps = f.projects();
     let newest = ps.iter().max_by_key(|p| p.created);
-    let on = template(session);
-    let templates: Vec<Value> = TEMPLATES.iter().map(|t| json!({"id": t.id, "label": t.label, "desc": t.desc, "on": t.id == on.id, "action": "ob-template", "value": t.id})).collect();
+    let prompt = draft(session, "@f.obprompt");
+    let examples: Vec<Value> = EXAMPLES.iter().map(|x| json!({"id": x.id, "title": x.title, "on": x.prompt == prompt.trim(), "action": "ob-example", "value": x.id,
+        "parts": [{"kind": "electronics", "text": x.electronics}, {"kind": "simulation", "text": x.simulation}, {"kind": "mechanics", "text": x.mechanics}]})).collect();
     let own = json!({"project": {
         "fields": [{"name": "obname", "label": "Name", "hint": "Project name", "value": name, "secret": false}, {"name": "obproject", "label": "Folder", "hint": "Where the files go", "value": folder, "secret": false}],
-        "templates": templates, "error": draft(session, "@ob.project.err"),
+        "prompt": {"name": "obprompt", "label": "What do you want to build?", "hint": "Describe the electronics, the simulation and the mechanical parts.", "note": "Optional. Leave it blank for an empty project.", "value": prompt, "secret": false, "lines": 6},
+        "examples": examples, "error": draft(session, "@ob.project.err"),
         "existing": newest.map_or(Value::Null, |p| json!({"title": p.title, "root": root_shown(&p.root)})),
     }});
     Step { id: "project", rail_title: "Create a project", title: "Create your first project".into(), body: "A project is a folder for your boards, parts and code. An existing folder works too.".into(), own, done: newest.is_some() }
@@ -662,7 +699,7 @@ pub fn bot_cards() -> Value {
         {"id": "coordinate", "title": "Coordinate agents", "body": "Starts threads across your projects and remembers how you work."}
     ])
 }
-/// Step 3: what bots are, the name of the first one, and the way into the workspace.
+/// Step 3: what bots are, the first one's name and cat, and the way into the workspace, with or without a bot.
 fn bots_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Step {
     let mut extras = vec![];
     if !oc.cloud_bot_home {
@@ -674,10 +711,12 @@ fn bots_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::
     let own = json!({
         "bots": bot_cards(),
         "name_field": {"name": "obubername", "label": "Name your first bot", "hint": super::onboard_uber::DEFAULT_NAME, "value": super::onboard_uber::typed(f, session), "error": draft(session, "@ob.uber.err"), "secret": false},
-        "manage": btn("Open my bot", "ob-uber-open", "", false),
+        "cat": super::onboard_uber::setup_cat(f, session),
+        // one that is there can be opened; before that, the step's own button makes it
+        "manage": if uber_of(f.st).is_some() { btn("Open my bot", "ob-uber-open", "", false) } else { Value::Null },
         "extras": extras,
     });
-    Step { id: "bots", rail_title: "Meet your bots", title: "Bots handle the work around your design".into(), body: "A bot is an assistant that stays with you between threads, with its own memory.".into(), own, done: uber_of(f.st).is_some() }
+    Step { id: "bots", rail_title: "Meet your bots", title: "Bots handle the work around your design".into(), body: String::new(), own, done: uber_of(f.st).is_some() }
 }
 
 /// The uberbot of this home, if it has one.
@@ -746,8 +785,9 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     // Continue on the signed-in form shows the step behind it, which has the gate
     let (open, why) = if signed_in_form(x) { (true, String::new()) } else { (open, why) };
     let next = match x.id {
-        "project" if x.done && !wants_new(session) => "Continue",
+        "project" if x.done && !wants_new(&f, session, user_home) => "Continue",
         "project" => "Create project",
+        "bots" if !x.done => "Create bot",
         "bots" if f.projects().is_empty() => "Open Backplane",
         "bots" => "Open my project",
         _ => "Continue",
@@ -757,6 +797,7 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     let done_n = marks.iter().filter(|m| m.2 == Mark::Done).count();
     let (skip, skip_action) = match x.id {
         "project" if !x.done => ("Skip for now", "ob-skip-project"),
+        "bots" if !x.done => ("Skip for now", "ob-skip-bot"),
         "setup" if !signed_in_form(x) && may_leave(&f, st, open) => ("Finish later", "ob-skip"),
         _ => ("", "ob-skip"),
     };
@@ -796,7 +837,7 @@ fn with(v: &str, id: &str) -> String { let mut l = list(v); if !l.contains(&id) 
 
 /// Whether this press ended setup for good: its patch empties the step.
 pub fn ended(action: &str, patch: &Value) -> bool {
-    matches!(action, "ob-next" | "ob-end" | "ob-uber-open" | "ob-finish")
+    matches!(action, "ob-next" | "ob-end" | "ob-uber-open" | "ob-finish" | "ob-skip-bot")
         && patch["drafts"]["@ob.step"] == ""
         && patch["drafts"]["@ob.open"] == ""
 }
@@ -811,14 +852,19 @@ pub fn land_uber(st: &State) -> Option<String> { uber_of(st) }
 /// Always-on presses that are not `ob-*` (present/onboard_alwayson.rs answers them): setup's while it is up, the Machines page's otherwise.
 fn step4_press(action: &str) -> bool { action.starts_with("alwayson-") || action.starts_with("machine-signin") || action == "machine-home" || action == "machine-home-replace" }
 
-/// Setup's end: the assistant is there (made when it was not, with the name typed), and the home is marked set up.
+/// Setup's end: the assistant is there (made when it was not, with the name and colour picked), and the home is marked set up.
 fn finish_setup(f: &Facts, session: &Value, ask: &mut Ask) -> Value {
     if let Err(err_patch) = super::onboard_uber::ensure_on_finish(f, session, ask) { return err_patch }
     super::onboard_alwayson::next(f, session, ask);
+    leave_setup(ask)
+}
+/// The home is marked set up, and what was typed in setup is let go.
+fn leave_setup(ask: &mut Ask) -> Value {
     ask.send("telemetry.notice.act", json!({"action": "setup"}));
     ask.put("onboard.done", "1");
     ask.put("onboard.step", "");
-    json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": "", "@ob.project.err": "", "@ob.panel": "", "@ob.template": ""}})
+    json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": "", "@ob.project.err": "", "@ob.panel": "", "@f.obprompt": "", "@f.obname": "", "@f.obproject": "", "@ob.made": "",
+        "@f.obubername": Value::Null, "@f.obubercustom": "", "@ob.uber.color": Value::Null, "@ob.uber.look": "", "@ob.uber.err": ""}})
 }
 /// The project step's Next: asks for the project and moves on. `walk` holds the page until the project is there. Err: what is wrong with the boxes.
 fn create_project(session: &Value, user_home: &str, ask: &mut Ask) -> Result<Value, &'static str> {
@@ -828,12 +874,13 @@ fn create_project(session: &Value, user_home: &str, ask: &mut Ask) -> Result<Val
     let folder = if folder.is_empty() { first_board(user_home) } else { folder.to_string() };
     if !(folder.starts_with('/') || folder.starts_with('~') || folder.starts_with("\\\\") || folder.chars().nth(1) == Some(':')) { return Err("Give the full path, starting at the top of the disk.") }
     let mut p = json!({"path": folder, "orAdd": true, "title": name});
-    let task = template(session).task;
-    if !task.is_empty() { p["text"] = json!(task); }
+    // the prompt is the first message of the project's first thread; without one that thread is blank
+    let prompt = draft(session, "@f.obprompt").trim();
+    if !prompt.is_empty() { p["text"] = json!(prompt); }
     let want = ask.rid.to_string();
     ask.send("project.new", p);
     // the reply opens the project's first thread, so setup ends inside it
-    Ok(json!({"@want.new": want, "@want.new.at": format!("{}|{}", s(&session["info"], "local.machine"), s(&session["info"], "local.generation"))}))
+    Ok(json!({"@ob.made": made_mark(session, user_home), "@want.new": want, "@want.new.at": format!("{}|{}", s(&session["info"], "local.machine"), s(&session["info"], "local.generation"))}))
 }
 
 /// A press in setup. None for what is not setup's.
@@ -841,7 +888,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     if !action.starts_with("ob-") && action != "bfield" && !(step4_press(action) && due(st, session)) { return None }
     if action == "bfield" {
         let (name, text) = value.split_once('\u{1f}')?;
-        if !(matches!(name, "obkicad" | "obfreecad" | "obname" | "obproject" | "obubername" | "obubercustom" | "obcloudurl" | "obcloudorg" | "obcloudtoken") || name.starts_with("obaon")) { return None }
+        if !(matches!(name, "obkicad" | "obfreecad" | "obname" | "obproject" | "obprompt" | "obubername" | "obubercustom" | "obcloudurl" | "obcloudorg" | "obcloudtoken") || name.starts_with("obaon")) { return None }
         let mut drafts = json!({format!("@f.{name}"): text});
         // a new name: what the last one was refused for is no longer said
         if name == "obubername" && !draft(session, "@ob.uber.err").is_empty() { drafts["@ob.uber.err"] = json!(""); }
@@ -875,7 +922,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
                 if let Some(l) = default_login(&f).filter(|l| !oc.providers_managed && !is_recorded(&f, l)) { make_default(&l, &mut ask); }
                 go(after("setup"), &mut ask)
             }
-            "project" if steps[i].done && !wants_new(session) => go(after("project"), &mut ask),
+            "project" if steps[i].done && !wants_new(&f, session, user_home) => go(after("project"), &mut ask),
             "project" => match create_project(session, user_home, &mut ask) {
                 Err(why) => json!({"drafts": {"@ob.project.err": why}}),
                 Ok(want) => {
@@ -910,6 +957,10 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
         "ob-skip" => { ask.put("onboard.step", steps[i].id); json!({"drafts": {"@ob.closed": "1", "@ob.open": ""}}) }
         "ob-end" if !leave => json!({}),
         "ob-end" => { let mut p = end(&mut ask); p["drafts"]["@ob.closed"] = json!(""); p }
+        // no bot: setup ends, and the app offers Create Uberbot until there is one
+        "ob-skip-bot" if !open => json!({}),
+        "ob-skip-bot" => { ask.put("onboard.skipped", &with(set(st, "onboard.skipped"), "bots")); leave_setup(&mut ask) }
+        "ob-uber" => super::onboard_uber::press(&f, session, value)?,
         "ob-uber-open" if !open => json!({}),
         "ob-uber-open" => finish_setup(&f, session, &mut ask),
         // from Settings or the sidebar: "start" at the first step, anything else where it was left
@@ -946,8 +997,15 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             let a = AGENTS.iter().find(|a| a.id == value && agent_state(&f, a) == AgentState::Unsure)?;
             ask.put(VOUCHED, &with(set(st, VOUCHED), a.id)); json!({})
         }
-        "ob-template" => { TEMPLATES.iter().find(|x| x.id == value)?; json!({"drafts": {"@ob.template": value}}) }
-        "ob-connect" | "ob-add-account" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value}}) }
+        // an example fills the box; its name is taken while the name on screen is nobody's own
+        "ob-example" => {
+            let x = EXAMPLES.iter().find(|x| x.id == value)?;
+            let name = draft(session, "@f.obname").trim();
+            let mut p = json!({"drafts": {"@f.obprompt": x.prompt, "@ob.project.err": ""}});
+            if name.is_empty() || name == "first-board" || EXAMPLES.iter().any(|e| e.name == name) { p["drafts"]["@f.obname"] = json!(x.name); }
+            p
+        }
+        "ob-connect" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value}}) }
         "ob-import" => {
             if let Some(at) = value.strip_prefix("ack:") { ask.put(super::super::import014::ACK, at); return Some(Out { patch: json!({}), cmds: ask.cmds }) }
             if value == "later" { return Some(Out { patch: json!({"drafts": {"@import.later": "1"}}), cmds: ask.cmds }) }
@@ -1002,7 +1060,7 @@ mod tests {
         for (c, what) in [(blank(), "none installed"), (out, "signed out"), (old, "too old to run")] {
             let s0 = cst(c, &[]);
             for id in ["setup", "project", "bots", "start", "done"] { let p = at(&s0, id, &i, &desk()); assert_eq!((p["id"].clone(), p["gate"]["ok"].clone()), (json!("setup"), json!(false)), "{what}, {id}"); assert!(!s(&p["gate"], "text").is_empty()); }
-            for (a, v) in [("ob-next", ""), ("ob-finish", ""), ("ob-skip-project", ""), ("ob-uber-open", ""), ("ob-go", "project"), ("ob-go", "bots"), ("ob-skip", ""), ("ob-end", "")] {
+            for (a, v) in [("ob-next", ""), ("ob-finish", ""), ("ob-skip-project", ""), ("ob-skip-bot", ""), ("ob-uber-open", ""), ("ob-go", "project"), ("ob-go", "bots"), ("ob-skip", ""), ("ob-end", "")] {
                 let o = press(&s0, json!({}), a, v).unwrap(); assert!(o.cmds.is_empty() && o.patch == json!({}), "{what}: {a} {v} did {:?} {}", o.cmds, o.patch);
             }
         }
@@ -1070,16 +1128,37 @@ mod tests {
         assert_eq!(p["agents"].as_array().unwrap().len(), AGENTS.len());
         let a = agent_of(&p, "claude"); assert_eq!((a["installed"].clone(), a["working"].clone(), a["setup"].clone()), (json!(true), json!(true), json!(true)));
         assert_eq!(a["models"], json!([{"id": "opus", "name": "Opus 5.6"}]));
-        assert_eq!(p["add_account"]["buttons"].as_array().unwrap().len(), 1, "Codex is not installed, so it takes no account");
-        assert_eq!(press(&cst(claude(), &[]), json!({}), "ob-add-account", "claude").unwrap().patch["drafts"]["@ob.panel"], "claude");
+        assert_eq!(p["body"], "", "the title says it");
+        assert!(p.get("add_account").is_none() && press(&cst(claude(), &[]), json!({}), "ob-add-account", "claude").is_none(), "more accounts are Settings' work");
+        assert_eq!(press(&cst(claude(), &[]), json!({}), "ob-connect", "claude").unwrap().patch["drafts"]["@ob.panel"], "claude");
+    }
+    #[test] fn every_agent_installs_in_one_press_on_every_system() {
+        for (os, arch) in [("linux", "x64"), ("linux", "arm64"), ("darwin", "arm64"), ("darwin", "x64"), ("windows", "x64"), ("windows", "arm64")] {
+            let mut i = info(os); i["arch"] = json!(arch);
+            let p = at(&cst(blank(), &[]), "setup", &i, &desk());
+            for a in AGENTS { let x = agent_of(&p, a.id); assert_eq!((x["status"].clone(), x["buttons"].clone()), (json!("Not installed"), json!([btn("Install", "ob-install", a.id, true)])), "{os} {arch} {}", a.id); }
+            i["onboard.installs"] = json!(json!({"pi": {"state": "running", "note": "Installing it"}, "omp": {"state": "failed", "note": "no space"}}).to_string());
+            let p = at(&cst(blank(), &[]), "setup", &i, &desk());
+            let (pi, omp) = (agent_of(&p, "pi"), agent_of(&p, "omp"));
+            assert_eq!((pi["busy"].clone(), pi["status"].clone(), pi["buttons"].clone()), (json!(true), json!("Installing. Installing it"), json!([])));
+            assert_eq!((omp["status"].clone(), omp["buttons"][0]["label"].clone()), (json!("It did not install: no space."), json!("Try again")));
+        }
     }
     #[test] fn the_project_is_made_and_the_page_waits_for_it() {
         let i = info("linux"); let s0 = cst(claude(), &[("onboard.step", "project")]);
         let p = at(&s0, "project", &i, &desk()); assert_eq!((p["next"].clone(), p["project"]["fields"][1]["value"].clone()), (json!("Create project"), json!("~/Backplane/first-board")));
-        let d = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@ob.template": "board"});
+        let d = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@f.obprompt": "  Two lines\nof work \n"});
         assert_eq!(at_with(&s0, d.clone(), &i)["project"]["fields"][1]["value"], "~/Backplane/Motor-driver", "the folder follows the name");
         let o = press(&s0, d, "ob-next", "").unwrap();
-        assert_eq!(sent(&o, "project.new"), [json!({"path": "~/Backplane/Motor-driver", "orAdd": true, "title": "Motor driver", "text": TEMPLATES[1].task})]);
+        assert_eq!(sent(&o, "project.new"), [json!({"path": "~/Backplane/Motor-driver", "orAdd": true, "title": "Motor driver", "text": "Two lines\nof work"})]);
+        // the project is there: Back and Continue send nothing again, until a box changes
+        let mut again = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@f.obprompt": "  Two lines\nof work \n", "@ob.made": o.patch["drafts"]["@ob.made"]});
+        let mut there = cst(claude(), &[]); there.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Motor driver","root":"/h/Backplane/Motor-driver","at":1}));
+        assert!(sent(&press(&there, again.clone(), "ob-next", "").unwrap(), "project.new").is_empty());
+        again["@f.obprompt"] = json!("Something else"); assert_eq!(sent(&press(&there, again, "ob-next", "").unwrap(), "project.new")[0]["text"], "Something else");
+        // a blank prompt sends no message
+        let o2 = press(&s0, json!({"@ob.step": "project", "@f.obprompt": " \n "}), "ob-next", "").unwrap();
+        assert_eq!(sent(&o2, "project.new"), [json!({"path": "~/Backplane/first-board", "orAdd": true, "title": "first-board"})]);
         assert_eq!(o.patch["drafts"]["@want.new"], "1");
         assert_eq!(at(&s0, "bots", &i, &desk())["id"], "project", "not there yet, or refused: still on its step");
         assert_eq!(at(&with_project(cst(claude(), &[])), "bots", &i, &desk())["id"], "bots");
@@ -1089,6 +1168,21 @@ mod tests {
         let o = press(&with_project(cst(claude(), &[])), json!({"@ob.step": "project"}), "ob-next", "").unwrap();
         assert!(sent(&o, "project.new").is_empty(), "a home with a project goes on without another"); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("bots"));
         assert_eq!(at(&cst(claude(), &[("onboard.skipped", "project")]), "bots", &i, &desk())["id"], "bots", "skipped");
+    }
+    #[test] fn an_example_fills_the_prompt_and_names_the_project_until_the_person_does() {
+        let i = info("linux"); let s0 = cst(claude(), &[("onboard.step", "project")]);
+        let p = at(&s0, "project", &i, &desk());
+        assert_eq!((p["project"]["prompt"]["value"].clone(), p["project"]["examples"].as_array().unwrap().len()), (json!(""), 3));
+        assert!(EXAMPLES.iter().all(|x| ["Electronics:", "Simulation:", "Mechanical:"].iter().all(|w| x.prompt.contains(w)) && x.prompt == x.prompt.trim() && slug(x.name) == x.name));
+        let d = |o: Out| { let mut d = o.patch["drafts"].clone(); d["@ob.step"] = json!("project"); d };
+        let first = d(press(&s0, json!({"@ob.step": "project"}), "ob-example", "air").unwrap());
+        let p = at_with(&s0, first.clone(), &i);
+        assert_eq!((p["project"]["prompt"]["value"].clone(), p["project"]["examples"][0]["on"].clone(), p["project"]["fields"][1]["value"].clone()), (json!(EXAMPLES[0].prompt), json!(true), json!("~/Backplane/air-quality-sensor")));
+        let second = d(press(&s0, first, "ob-example", "motor").unwrap()); assert_eq!(second["@f.obname"], "motor-driver", "another example's name is not the person's");
+        assert_eq!(sent(&press(&s0, second, "ob-next", "").unwrap(), "project.new")[0]["text"], EXAMPLES[1].prompt);
+        let own = press(&s0, json!({"@ob.step": "project", "@f.obname": "Mine"}), "ob-example", "tracker").unwrap(); assert!(own.patch["drafts"].get("@f.obname").is_none());
+        assert!(press(&s0, json!({}), "ob-example", "nope").is_none());
+        assert_eq!(press(&with_project(cst(claude(), &[])), json!({"@ob.step": "bots", "@f.obprompt": "x"}), "ob-next", "").unwrap().patch["drafts"]["@f.obprompt"], "", "used once");
     }
     #[test] fn an_old_setup_stays_done_and_a_half_done_one_resumes_at_the_mapped_step() {
         let i = info("linux");
@@ -1133,7 +1227,8 @@ mod tests {
     }
     #[test] fn bots_ends_setup_and_settings_runs_it_again_from_the_start() {
         let (s0, i) = (with_project(cst(claude(), &[])), info("linux"));
-        let p = at(&s0, "bots", &i, &desk()); assert_eq!((p["next"].clone(), p["bots"].as_array().unwrap().len()), (json!("Open my project"), 4));
+        let p = at(&s0, "bots", &i, &desk()); assert_eq!((p["next"].clone(), p["bots"].as_array().unwrap().len()), (json!("Create bot"), 4));
+        assert_eq!((s(&p, "body"), &p["manage"]), ("", &Value::Null), "no line under the title, and no bot to open yet");
         for a in ["ob-next", "ob-uber-open"] {
             let o = press(&s0, json!({"@ob.step": "bots", "@f.obubername": "Cody"}), a, "").unwrap(); assert_eq!(setting_of(&o, "onboard.done").as_deref(), Some("1")); assert!(ended(a, &o.patch));
             assert_eq!(sent(&o, "bots.create")[0]["name"], "Cody");
@@ -1146,6 +1241,37 @@ mod tests {
         assert_eq!(sent(&r, "onboard.check").len(), 1, "a rerun detects what is done again");
         assert_eq!(press(&fin, json!({"@ob.open": "1"}), "ob-skip", "").unwrap().patch["drafts"]["@ob.closed"], "1", "a home already set up can always close a rerun");
         assert_eq!(land(&cst(blank(), &[])), None, "no thread, nowhere to land");
+    }
+    #[test] fn the_first_bots_cat_takes_a_colour_and_is_made_with_it() {
+        let (s0, i) = (with_project(cst(claude(), &[])), info("linux")); let sep = '\u{1f}';
+        let p = at(&s0, "bots", &i, &desk());
+        assert_eq!((s(&p["cat"], "act"), s(&p["cat"], "color"), s(&p["cat"], "blank"), p["cat"]["look"].is_null()), ("ob-uber", "", "Assistant", true));
+        assert_eq!(p["cat"]["presets"].as_array().unwrap().len(), crate::bots::cat::PRESETS.len(), "the bots' own colours");
+        let mint = press(&s0, json!({"@ob.step": "bots"}), "ob-uber", &format!("color{sep}#6fd3a0")).unwrap();
+        assert_eq!(mint.patch["drafts"]["@ob.uber.color"], "#6fd3a0"); assert!(mint.cmds.is_empty() && !ended("ob-uber", &mint.patch), "a colour is only a draft");
+        let d = json!({"@ob.step": "bots", "@ob.uber.color": "#6fd3a0", "@ob.uber.look": "7"});
+        assert_eq!((s(&at_with(&s0, d.clone(), &i)["cat"], "color"), &at_with(&s0, d.clone(), &i)["cat"]["look"]), ("#6fd3a0", &json!(7)), "the page shows it");
+        let o = press(&s0, d, "ob-next", "").unwrap();
+        assert_eq!(sent(&o, "bots.create"), [json!({"name": "Assistant", "uber": true, "color": "#6fd3a0", "look": 7})]);
+        assert!(o.patch["drafts"]["@ob.uber.color"].is_null() && o.patch["drafts"].as_object().unwrap().contains_key("@ob.uber.color"), "and the draft is let go");
+        let bad = press(&s0, json!({"@ob.step": "bots", "@f.obubercustom": "mauve"}), "ob-uber", "custom").unwrap(); assert_eq!(bad.patch["drafts"]["@ob.uber.err"], "Type a colour like #6fb3f2.");
+        let own = press(&s0, json!({"@ob.step": "bots", "@ob.uber.color": "#6fd3a0"}), "ob-uber", &format!("color{sep}")).unwrap(); assert_eq!(own.patch["drafts"]["@ob.uber.color"], "");
+        // one that is there: opened as it is, changed only by what was picked
+        let mut have = s0; have.settings.insert("uber.bot".into(), "b1".into());
+        have.bots_nav.insert("b1".into(), crate::state::BotNav { name: "Bub".into(), color: "#f2a65a".into(), look: 3, ..Default::default() });
+        let p = at(&have, "bots", &i, &desk()); assert_eq!((s(&p, "next"), s(&p, "skip"), s(&p["manage"], "label"), s(&p["cat"], "color")), ("Open my project", "", "Open my bot", "#f2a65a"));
+        let o = press(&have, json!({"@ob.step": "bots"}), "ob-next", "").unwrap(); assert!(sent(&o, "bots.create").is_empty() && sent(&o, "bots.edit").is_empty());
+        let o = press(&have, json!({"@ob.step": "bots", "@ob.uber.color": "#6fd3a0"}), "ob-next", "").unwrap();
+        assert_eq!(sent(&o, "bots.edit"), [json!({"bot": "b1", "name": "Bub", "color": "#6fd3a0", "look": 3})]);
+    }
+    #[test] fn setup_ends_without_a_bot_when_the_step_is_skipped() {
+        let (s0, i) = (with_project(cst(claude(), &[])), info("linux"));
+        let p = at(&s0, "bots", &i, &desk()); assert_eq!((s(&p, "skip"), s(&p, "skip_action")), ("Skip for now", "ob-skip-bot"));
+        // what was typed does not matter, nor would a name that cannot be a bot's
+        let o = press(&s0, json!({"@ob.step": "bots", "@f.obubername": "not a name!"}), "ob-skip-bot", "").unwrap();
+        assert!(ended("ob-skip-bot", &o.patch)); assert_eq!(setting_of(&o, "onboard.done").as_deref(), Some("1")); assert_eq!(setting_of(&o, "onboard.skipped").as_deref(), Some("bots"));
+        assert!(sent(&o, "bots.create").is_empty(), "and no bot is made");
+        assert_eq!(press(&with_project(cst(blank(), &[])), json!({"@ob.step": "bots"}), "ob-skip-bot", "").unwrap().cmds.len(), 0, "not past the gate");
     }
     #[test] fn usage_off_writes_the_real_choice() {
         let (s0, i) = (cst(blank(), &[]), info("linux"));

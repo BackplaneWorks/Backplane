@@ -698,6 +698,18 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         // coat's own), picks a look (`look`, or `shuffle: true`: Different cat, the next one) or gives it back to the name (`auto: true`); `bot` left out is the uberbot (a bot of this hub)
         "cat.rig" => { let mut a = crate::bots::catrig::answer(p);
             a["presets"] = json!(crate::bots::cat::PRESETS.iter().map(|(n, c)| json!({"name": n, "color": crate::bots::cat::color_hex(*c)})).collect::<Vec<_>>()); Ok(a) }
+        // Create Uberbot: `bot.create {name?, color?, look?}` → `{bot}`: this hub's uberbot, when it has none; a blank name is the first free default
+        "bot.create" => {
+            // asked of the bots' own fold: `hub.setting` reads SettingSet lines, and an uberbot is an UberSet
+            let bots = crate::bots::api::of(hub).map(|b| b.clone());
+            if let Some(b) = bots { let w = b.world_read().await; let u = w.setting("uber.bot", ""); if !u.is_empty() && w.live(&u) { return Some(Err(err("This hub has an uberbot already."))) } }
+            let name = match s(p, "name").trim() { "" => match crate::statehost::policies().and_then(|x| x.with_state(crate::present::onboard_uber::free_default)) { Some(n) => n, None => crate::present::onboard_uber::DEFAULT_NAME.into() }, n => n.to_string() };
+            let mut q = json!({"name": name, "color": s(p, "color")});
+            if let Some(l) = p["look"].as_u64() { q["look"] = json!(l) }
+            // made, then made the uberbot: the answer waits for both, so the lists read next have it in its place
+            let bot = match rpc(hub, c, "bots.create", q).await { Ok(r) => r["bot"].clone(), Err(e) => return Some(Err(e)) };
+            rpc(hub, c, "bots.uber", json!({"bot": bot})).await.map(|_| json!({"bot": bot}))
+        }
         "bot.cat" => {
             let bot = if s(p, "bot").is_empty() { hub.setting("uber.bot").await.unwrap_or_default() } else { s(p, "bot").to_string() };
             if bot.is_empty() || bot.contains('~') { return Some(Err(err("bot (one of this hub; none: the uberbot, and this hub has none)"))) }

@@ -49,6 +49,7 @@ import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-ho
 import { parseSwarmBoard, SwarmView } from "./swarm";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
+import { openUberbotDialog } from "./cat-picker";
 import { SidebarSaver } from "./sidebar-save";
 import {
   buildProjectRailParams,
@@ -531,6 +532,8 @@ function mountApp(): void {
   let projects: ProjectItem[] = [];
   let threads: ThreadItem[] = [];
   let bots: BotItem[] = [];
+  /** The hub has said its bots: until then "no uberbot" is not known. */
+  let botsKnown = false;
   let rooms: RoomItem[] = [];
   let hostDisplayName = "";
   let favoriteModels: string[] = [];
@@ -891,6 +894,17 @@ function mountApp(): void {
     onOpenProject: (projectId) => openProjectHome(rawProjectId(projectId)),
     canOpenProject: () => hub.hasFeature("projecthome"),
     onSelectBot: (bot) => { void openThread(bot.thread); },
+    needsUber: () => botsKnown && !bots.some((b) => b.uber),
+    onNewUber: () => {
+      void hub.rpc<{ presets?: Array<{ name: string; color: string }> }>("cat.rig", {}).catch(() => null).then((rig) => {
+        openUberbotDialog(root ?? document.body, rig?.presets ?? [], async (name, color) => {
+          const made = await hub.rpc<{ bot?: string }>("bot.create", { name, color });
+          await loadLists();
+          const b = bots.find((x) => x.id === made.bot);
+          if (b?.thread) void openThread(b.thread);
+        });
+      });
+    },
     onDeleteBot: async (bot) => {
       await hub.rpc("bot.delete", { bot: bot.id });
       const res = await hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).catch(() => null);
@@ -2831,6 +2845,7 @@ function mountApp(): void {
       if (bRes) {
         bots = bRes.bots ?? [];
         rooms = bRes.rooms ?? [];
+        botsKnown = true;
       }
       const removed = new Set(sRes.removed ?? []);
       const updatedPids = new Set((sRes.projects ?? []).map((p) => p.id));

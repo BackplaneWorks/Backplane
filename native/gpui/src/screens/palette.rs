@@ -167,6 +167,7 @@ fn items(data: &Value, can_embed: bool) -> Vec<Item> {
         v.push(Item { label: trs("Go forward"), place: String::new(), kind: "action", what: Do::Forward, row: Value::Null });
     }
     if data["bots"].as_array().map_or(false, |b| b.iter().any(|b| b["uber"] == true)) { v.push(Item { label: trs("Uberbot chat"), place: String::new(), kind: "action", what: Do::Uber, row: Value::Null }); }
+    else if data["bots"].is_array() { v.push(Item { label: trs("Create Uberbot"), place: String::new(), kind: "action", what: Do::Action("bot-new".into(), "uber".into()), row: Value::Null }); }
     v.extend(head_items(data));
     v.push(Item { label: trs("Keyboard shortcuts"), place: String::new(), kind: "action", what: Do::Shortcuts, row: Value::Null });
     v.push(Item { label: trs("Settings"), place: String::new(), kind: "action", what: Do::Settings, row: Value::Null });

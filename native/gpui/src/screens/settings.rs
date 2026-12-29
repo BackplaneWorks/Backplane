@@ -807,7 +807,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         // a row's rename box is one row tall: a long title wrapped to three, drawn over the rows above and below it; so is a box for a path or
         // a short value beside its row's button (`ONE_LINE`)
         let one_row = f.name == "title" || ONE_LINE.contains(&f.name.as_str()) || f.name == "safind" || f.name.starts_with("smfind.");
-        input.update(cx, |i, cx| { i.set_placeholder(&trs(&hint)); i.masked = secret; if one_row { i.max_lines = 1.; } i.set(v, cx); });
+        input.update(cx, |i, cx| { i.set_placeholder(&trs(&hint)); i.masked = secret; if one_row { i.max_lines = 1.; } else if f.name == super::onboard_steps::PROMPT { i.max_lines = super::onboard_steps::PROMPT_LINES.1; } i.set(v, cx); });
         let field = f.clone();
         if !f.vault {
             cx.observe(&input, move |this, input, cx| {

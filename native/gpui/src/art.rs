@@ -82,6 +82,29 @@ pub fn mark(m: &'static Mark, size: f32, color: u32) -> impl IntoElement {
     }).size(px(size)).flex_shrink_0()
 }
 
+/// A hardware tool's own logo in its own colours (`assets/tools/<id>.svg`, sources in its NOTICE.md), None for a tool without one.
+pub fn tool_logo_svg(id: &str) -> Option<&'static [u8]> {
+    macro_rules! logos { ($($name:literal),*) => { match id { $($name => Some(include_bytes!(concat!("../../../assets/tools/", $name, ".svg")).as_slice()),)* _ => None } } }
+    logos!("kicad", "tscircuit", "kicad-blood", "solidcraft", "freecad")
+}
+/// A tool's logo in a `size` px box, drawn once for each size in the screen's own pixels, so its edges stay sharp at every scale.
+pub fn tool_logo(id: &str, size: f32) -> Option<impl IntoElement> {
+    static DRAWN: std::sync::Mutex<Option<HashMap<(usize, u32), Arc<RenderImage>>>> = std::sync::Mutex::new(None);
+    let svg = tool_logo_svg(id)?;
+    let name = format!("tool-logo-{id}");
+    Some(canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window: &mut Window, _| {
+        let k = window.scale_factor();
+        report(&name, b, k);
+        let side = (f32::from(b.size.width) * k).round().max(1.) as u32;
+        let img = { let mut g = DRAWN.lock().unwrap(); let m = g.get_or_insert_with(Default::default); let key = (svg.as_ptr() as usize, side);
+            if !m.contains_key(&key) { if let Some(i) = crate::screens::images::svg_square(svg, side) { m.insert(key, i); } } m.get(&key).cloned() };
+        // on whole pixels: a box between two would blur it
+        let snap = |v: Pixels| px((f32::from(v) * k).round() / k);
+        let at = Bounds { origin: point(snap(b.origin.x), snap(b.origin.y)), size: gpui::size(px(side as f32 / k), px(side as f32 / k)) };
+        if let Some(i) = img { let _ = window.paint_image(at, Corners::default(), i, 0, false); }
+    }).size(px(size)).flex_shrink_0())
+}
+
 fn rgb_alpha(c: u32, a: f32) -> Rgba { rgba((c << 8) | (a.clamp(0.0, 1.0) * 255.0).round() as u32) }
 
 static RECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

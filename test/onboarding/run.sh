@@ -162,14 +162,23 @@ X key Return; sleep 2
 [ "$(setting_in "$HUB_HOME2" onboard.step)" = "project" ] && ok "Step 1 unlocked and advanced to project" || bad "expected step=project, got $(setting_in "$HUB_HOME2" onboard.step)"
 shot 03-step2-project-dark
 
-# Advance Step 2 (project) -> creates project and moves to Step 3 (bots)
+# An example fills the prompt box and names the project
+X click $(pos_in "$R/win2.log" setup-example-motor); sleep 1.5
+shot 03-step2-example-dark
+
+# Advance Step 2 (project) -> creates project and moves to Step 3 (bots). Enter works from anywhere but the prompt box, where it is a new line
 X key Return; sleep 2.5
 [ "$(setting_in "$HUB_HOME2" onboard.step)" = "bots" ] && ok "Step 2 advanced to bots" || bad "expected step=bots, got $(setting_in "$HUB_HOME2" onboard.step)"
 has_event "$HUB_HOME2" ProjectCreated && ok "Step 2 created a real project in the hub" || bad "no ProjectCreated event after Step 2"
+grep -q 'Design a 24 V, 15 A driver' "$HUB_HOME2/events.jsonl" && ok "its first thread starts with the example's prompt" || bad "the example's prompt did not reach the hub"
+grep -q 'motor-driver' "$HUB_HOME2/events.jsonl" && ok "the example named the project" || bad "the project is not named after the example"
 shot 04-step3-bots-dark
 
-# Finish Step 3 (bots) -> enters Backplane in new project
-X key Return; sleep 3
+# A colour is on the cat at once; Skip then ends setup with no bot made
+X click $(pos_in "$R/win2.log" cat-color-8) move 800 800; sleep 1.2
+shot 04-step3-colour-dark
+X click $(pos_in "$R/win2.log" setup-later); sleep 3
+has_event "$HUB_HOME2" BotSet && bad "Skip for now made a bot" || ok "Skip for now ends setup with no bot"
 [ "$(setting_in "$HUB_HOME2" onboard.done)" = "1" ] && ok "Step 3 finished onboarding (onboard.done=1)" || bad "onboard.done=$(setting_in "$HUB_HOME2" onboard.done)"
 # Verify the newly created project's thread is the one open in GPUI (not the empty "Pick a thread" screen)
 python3 - "$HUB_HOME2/events.jsonl" "$R/win2.log" <<'EOF' && ok "workspace landed inside the new project's thread" || bad "workspace did not open the new project's thread"
@@ -195,6 +204,20 @@ for l in open(log_path, errors="replace"):
 assert opened in thread_ids, f"last view_open thread={opened!r} not in project threads {thread_ids}"
 EOF
 shot 05-finished-workspace
+
+# The app offers Create Uberbot while there is none: the same cat and colours, and the bot is made with them
+X click $(pos_in "$R/win2.log" "ui:Create Uberbot"); sleep 1.5
+X click $(pos_in "$R/win2.log" cat-color-5) move 800 800; sleep 1.2
+shot 07-create-uberbot-dark
+X click $(pos_in "$R/win2.log" form-go); sleep 4
+python3 - "$HUB_HOME2/events.jsonl" <<'EOF' && ok "Create Uberbot made the uberbot in the colour picked" || bad "Create Uberbot did not make it"
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1], errors="replace") if l.strip().startswith("{")]
+bots = [e for e in ev if e.get("$") == "BotSet"]; uber = [e for e in ev if e.get("$") == "UberSet"]
+assert len({b["id"] for b in bots}) == 1 and bots[-1].get("color") == "#6fb3f2" and bots[-1]["name"] == "Assistant", bots
+assert uber and uber[-1]["bot"] == bots[-1]["id"], uber
+EOF
+shot 08-uberbot-created-dark
 
 # Relaunch stays out of the way
 kill "$client" 2>/dev/null || true; wait "$client" 2>/dev/null || true; client=

@@ -15,8 +15,8 @@ not OpenCode's and not each other's.
 
 ## Install and sign in
 
-- **Pi:** install it from https://pi.dev and put `pi` on PATH. Run `pi` once and use `/login`, or set the provider's API key.
-- **Oh My Pi:** install it from https://github.com/can1357/oh-my-pi and put `omp` on PATH. Run `omp` once and use `/login`.
+- **Pi:** press Install in setup or Settings, or install it from https://pi.dev and put `pi` on PATH. Run `pi` once and use `/login`, or set the provider's API key.
+- **Oh My Pi:** press Install in setup or Settings, or install it from https://github.com/can1357/oh-my-pi and put `omp` on PATH. Run `omp` once and use `/login`.
 
 Backplane never writes either agent's settings or credentials. They stay in `~/.pi/agent` and `~/.omp`. Pi's sessions stay there too; omp's for Backplane's threads live in Backplane's home, a folder per thread (`<home>/omp/sessions/<thread>`).
 

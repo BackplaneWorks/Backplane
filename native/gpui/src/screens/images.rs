@@ -277,8 +277,19 @@ pub fn svg_raster(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     if !size.width().is_finite() || !size.height().is_finite() || size.width() <= 0. || size.height() <= 0. { return None; }
     let k = SVG_SCALE.min(4096. / size.width().max(size.height()).max(1.));
     let (w, h) = ((size.width() * k).ceil().max(1.) as u32, (size.height() * k).ceil().max(1.) as u32);
-    let mut pix = tiny_skia::Pixmap::new(w, h)?;
-    resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pix.as_mut());
+    painted(&tree, tiny_skia::Transform::from_scale(k, k), w, h)
+}
+/// A picture without words (a logo) drawn to exactly `side` x `side` pixels, its own shape kept and centered: one pixel of it for one of the screen's.
+pub fn svg_square(bytes: &[u8], side: u32) -> Option<Arc<RenderImage>> {
+    use resvg::{tiny_skia, usvg};
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let (w, h, s) = (tree.size().width(), tree.size().height(), side as f32);
+    let k = s / w.max(h);
+    painted(&tree, tiny_skia::Transform::from_row(k, 0., 0., k, (s - w * k) / 2., (s - h * k) / 2.), side, side)
+}
+fn painted(tree: &resvg::usvg::Tree, at: resvg::tiny_skia::Transform, w: u32, h: u32) -> Option<Arc<RenderImage>> {
+    let mut pix = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(tree, at, &mut pix.as_mut());
     let cap = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
     let mut buf = Vec::with_capacity(cap);
     for p in pix.pixels() { let c = p.demultiply(); buf.extend_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]); }

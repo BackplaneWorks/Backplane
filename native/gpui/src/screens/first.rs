@@ -171,9 +171,10 @@ impl Render for First {
 }
 
 /// With BACKPLANE_GPUI_RECTS=1, a button logs its rectangle as a GPUI_RECT line (test/onboarding/pos.py reads it). This window has no script runner of its own.
-fn report_rect(e: Stateful<Div>, id: &'static str) -> Stateful<Div> {
+pub(super) fn report_rect(e: Stateful<Div>, id: impl Into<SharedString>) -> Stateful<Div> {
     if !crate::art::rects_on() { return e }
-    e.relative().child(canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(id, b, w.scale_factor())).absolute().top_0().left_0().size_full())
+    let id: SharedString = id.into();
+    e.relative().child(canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&id, b, w.scale_factor())).absolute().top_0().left_0().size_full())
 }
 
 #[cfg(test)]

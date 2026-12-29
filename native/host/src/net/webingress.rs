@@ -61,13 +61,13 @@ mod tests {
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
     }
-    /// A chunk split out of app.js that is not on the allowlist 404s on a real hub, and the page that wanted it stays empty.
+    /// A chunk split out of app.js, or a picture, that is not on the allowlist 404s on a real hub, and the page that wanted it stays empty.
     #[test]
-    fn every_built_script_is_served_when_paired() {
+    fn every_built_script_and_picture_is_served_when_paired() {
         for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/assets")).unwrap() {
             let name = e.unwrap().file_name().into_string().unwrap();
             // wasm.js belongs to wasm.html, which the hub does not serve
-            if name.ends_with(".js") && name != "wasm.js" {
+            if (name.ends_with(".js") && name != "wasm.js") || name.ends_with(".svg") {
                 assert!(static_asset(&format!("/assets/{name}"), true).is_some(), "/assets/{name} is built but not served");
             }
         }
@@ -1495,6 +1495,12 @@ fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
         "/assets/style.css" => asset!("text/css", "assets/style.css"),
         "/assets/favicon.svg" => asset!("image/svg+xml", "assets/favicon.svg"),
         "/assets/favicon-light.svg" => asset!("image/svg+xml", "assets/favicon-light.svg"),
+        // the design tools' logos in setup's first step
+        "/assets/tool-kicad.svg" if paired => asset!("image/svg+xml", "assets/tool-kicad.svg"),
+        "/assets/tool-kicad-blood.svg" if paired => asset!("image/svg+xml", "assets/tool-kicad-blood.svg"),
+        "/assets/tool-tscircuit.svg" if paired => asset!("image/svg+xml", "assets/tool-tscircuit.svg"),
+        "/assets/tool-solidcraft.svg" if paired => asset!("image/svg+xml", "assets/tool-solidcraft.svg"),
+        "/assets/tool-freecad.svg" if paired => asset!("image/svg+xml", "assets/tool-freecad.svg"),
         "/assets/notify.mp3" => Some(Asset { mime: "audio/mpeg", plain: plain!("assets/notify.mp3"), gz: None, etag: etag!("assets/notify.mp3") }),
         _ => None,
     }

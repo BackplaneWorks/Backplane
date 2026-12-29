@@ -207,6 +207,9 @@ fn crew_head(cx: &mut Context<Backplane>, light: bool, title: &str, n: usize, ad
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.into(), String::new())); cx.notify(); }))).into_any_element()
 }
 
+/// Whether the hub has said its bots and none is an uberbot: Create Uberbot is offered.
+pub(crate) fn needs_uber(data: &Value) -> bool { data["bots"].as_array().is_some_and(|b| !b.iter().any(|b| b["uber"] == true)) }
+
 /// What the sidebar draws of the crew: the Crew pane's rows.
 pub struct Crew { pub rows: Vec<AnyElement> }
 
@@ -318,6 +321,8 @@ impl Backplane {
         let cat_name = |n: &str| if art::rects_on() { format!("cat:{n}") } else { String::new() };
         for b in &bots { ctl.push(CtlEntry { id: format!("bot:{}", b.name), label: b.name.clone(), ctl: Ctl::Node("bot".into(), b.id.clone()) }); }
         /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New bot".into(), label: "New bot".into(), ctl: Ctl::Node("bot-new".into(), String::new()) });
+        let no_uber = needs_uber(&self.data);
+        /* i18n-ok: ui: ids the drivers press */ if no_uber { ctl.push(CtlEntry { id: "ui:Create Uberbot".into(), label: "Create Uberbot".into(), ctl: Ctl::Node("bot-new".into(), "uber".into()) }); }
         /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New room".into(), label: "New room".into(), ctl: Ctl::Node("room-new".into(), String::new()) });
         for r in self.data["rooms"].as_array().into_iter().flatten() { ctl.push(CtlEntry { id: format!("room:{}", string(r, "name")), label: string(r, "name"), ctl: Ctl::Node("room".into(), string(r, "id")) }); }
         // the Crew pane lists them while it is open
@@ -337,6 +342,13 @@ impl Backplane {
                         .child(crate::ui::icon_label().text_size(crate::scale::tpx(13.)).child(b.name.clone()))
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note))))
                     .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
+            }
+            // no uberbot yet: the way to one stands where it will
+            if no_uber {
+                /* i18n-ok: a ctl id */ rows.push(div().mt(px(6.)).px(px(GUTTER)).child(with_rect(div().id("side-create-uberbot"), || "ui:Create Uberbot".to_string()).w_full().h(crate::scale::tpx(30.)).flex().items_center().justify_center().gap(px(6.))
+                    .bg(c("raise")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("line"))).text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD)
+                    .child(ic(light, "plus", 13., "accent")).child(crate::ui::icon_label().child(trs("Create Uberbot")))
+                    .on_click(cx.listener(|this, _, _, cx| this.go("bot-new", "uber".into(), cx)))).into_any_element());
             }
             /* i18n-ok: words drawn through trs */ rows.push(crew_head(cx, light, "Bots", names.len(), "ui:New bot", "New bot", "bot-new"));
             for b in bots.iter().filter(|b| !b.uber) {
@@ -378,6 +390,11 @@ impl Backplane {
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
+    #[test] fn an_uberbot_is_offered_only_to_a_hub_that_said_it_has_none() {
+        assert!(!needs_uber(&Value::Null), "nothing heard from the hub yet");
+        assert!(needs_uber(&json!({"bots":[]})) && needs_uber(&json!({"bots":[{"name":"Ada"}]})));
+        assert!(!needs_uber(&json!({"bots":[{"name":"Ada"},{"name":"Bub","uber":true}]})));
+    }
     #[test] fn a_section_is_under_the_hubs_tab_and_an_older_hubs_by_its_id() {
         assert_eq!(tab_of(&json!({"id":"all","tab":"focus"})), "focus", "the hub says");
         for id in ["needs", "running", "waiting", "recent", "agenda", "stale"] { assert_eq!(tab_of(&json!({"id":id})), "focus", "{id}"); }

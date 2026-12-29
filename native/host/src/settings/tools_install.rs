@@ -1,5 +1,6 @@
-//! Setup's one-press installs of what lives outside Backplane: the agent CLIs with their vendors' own installers (no Node), Codex as its standalone release
-//! binary checked against the digest GitHub publishes for it, and Tailscale and FreeCAD through winget on Windows. `plan` is pure: tool, system, what is
+//! Setup's one-press installs of what lives outside Backplane: the agent CLIs with their vendors' own installers, Codex as its standalone release
+//! binary checked against the digest GitHub publishes for it, Pi and DeepSeek Harness from npm with a pinned Node of their own (so neither needs Node
+//! on the computer), and Tailscale and FreeCAD through winget on Windows. `plan` is pure: tool, system, what is
 //! already there -> what a press does. `start` runs a plan detached and says how it goes in the info key `onboard.installs` (`{tool: {state, note}}`).
 //! Nothing here asks for administrator rights itself. winget's own installers may show Windows' permission prompt once; the step says so beside the button.
 //! `kicad.install` (kicad/install.rs) is the same for Backplane KiCad.
@@ -16,6 +17,8 @@ pub enum Plan {
     Sh(&'static str, Vec<String>),
     /// `powershell -Command <command>`
     Ps(&'static str),
+    /// `powershell -Command "& { <script> } '<arg>' ..."`
+    PsScript(&'static str, Vec<String>),
     /// Nothing to run here: the page to open.
     Link(&'static str),
     /// A pinned Windows installer the hub downloads itself (resumable, checked against its pin) and runs silently for this user: FreeCAD on a
@@ -156,9 +159,14 @@ pub const AGY_PS: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
 pub const GROK_SH: &str = "https://x.ai/cli/install.sh";
 pub const GROK_PS: &str = "irm https://x.ai/cli/install.ps1 | iex";
 pub const OPENCODE_SH: &str = "https://opencode.ai/install";
+pub const MUSE_SH: &str = "https://dev.meta.ai/install.sh";
+pub const MUSE_PS: &str = "irm https://dev.meta.ai/install.ps1 | iex";
+/// Oh My Pi's installer; `--binary` (`-Binary`) asks for its signed prebuilt program, which needs no Bun.
+pub const OMP_SH: &str = "https://omp.sh/install";
+pub const OMP_PS: &str = "& ([scriptblock]::Create((irm https://omp.sh/install.ps1))) -Binary";
 pub const CODEX_RELEASES: &str = "https://github.com/openai/codex/releases/latest";
 
-/// A vendor's own installer script: downloaded to a file (so a failed download stops here) and run with bash.
+/// A vendor's own installer script: downloaded to a file (so a failed download stops here) and run with bash and the arguments after its address.
 pub const VENDOR_SH: &str = r#"set -eu
 # curl, else wget: a stock Ubuntu desktop has wget and no curl
 if command -v curl >/dev/null 2>&1; then get() { curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 30 -o "$1" "$2"; }
@@ -167,8 +175,148 @@ else get() { echo 'curl or wget is needed to download it, and neither was found'
 t=$(mktemp); trap 'rm -f "$t"' 0
 echo "Downloading the installer"
 get "$t" "$1" || { echo "Could not download $1" >&2; exit 1; }
+shift
 echo "Running the installer"
-bash "$t"
+bash "$t" "$@"
+"#;
+
+/// OpenCode has no Windows installer script: its latest release for this processor from GitHub, checked against the sha256 GitHub lists for it, into
+/// `.opencode\bin` in the person's home, where its own Unix installer puts it. The baseline build runs on every x64 processor. Argument: x64-baseline or arm64.
+pub const OPENCODE_PS: &str = r#"param($sys)
+$ErrorActionPreference = 'Stop'; $global:ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$name = 'opencode-windows-' + $sys + '.zip'
+$dest = Join-Path $env:USERPROFILE '.opencode\bin'
+$tmp = Join-Path $dest ('.opencode.' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$why = ''
+try {
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  Write-Output 'Looking up the latest OpenCode release'
+  $rel = Invoke-RestMethod -UseBasicParsing -Uri 'https://api.github.com/repos/anomalyco/opencode/releases/latest'
+  $asset = $rel.assets | Where-Object { $_.name -ceq $name } | Select-Object -First 1
+  if (-not $asset) { throw ('The latest OpenCode release has no ' + $name) }
+  if ([string]$asset.digest -notmatch '^sha256:[0-9a-f]{64}$') { throw ('The OpenCode release lists no checksum for ' + $name) }
+  Write-Output ('Downloading OpenCode ' + $rel.tag_name)
+  $zip = Join-Path $tmp 'opencode.zip'
+  Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/anomalyco/opencode/releases/download/' + $rel.tag_name + '/' + $name) -OutFile $zip
+  Write-Output 'Checking the checksum'
+  if (('sha256:' + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()) -cne $asset.digest) { throw 'OpenCode checksum mismatch' }
+  $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+  if (Test-Path -LiteralPath $tar) { & $tar -xf $zip -C $tmp; if ($LASTEXITCODE -ne 0) { throw 'Could not unpack OpenCode' } }
+  else { Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force }
+  $exe = Join-Path $tmp 'opencode.exe'
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'The OpenCode archive holds no opencode.exe' }
+  Move-Item -LiteralPath $exe -Destination (Join-Path $dest 'opencode.exe') -Force
+  Write-Output ('Installed in ' + $dest)
+} catch { $why = $_.Exception.Message }
+Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($why) { [Console]::Error.WriteLine($why); exit 1 }
+"#;
+
+/// The Node that Pi and DeepSeek Harness get: each its own copy, beside its package, so an older Node on the computer (or none) does not matter and
+/// neither's update can break the other. DeepSeek Harness takes ^24.22.3 or >=26.13.1, Pi 22.19 and newer. Bump with `NODE_PINS`: the sizes and
+/// the sha256 of https://nodejs.org/dist/v<version>/SHASUMS256.txt. The tests check the table's shape.
+pub const NODE_VERSION: &str = "24.24.0";
+/// (os, arch, Node's name for it, its archive, sha256, size)
+pub const NODE_PINS: &[(&str, &str, &str, &str, &str, u64)] = &[
+    ("linux", "x64", "linux-x64", "tar.gz", "dde10a3a9dc4b3a942ecd0aef322dd9ed3ad869eebe7988cfba8101efd6ea937", 58536341),
+    ("linux", "arm64", "linux-arm64", "tar.gz", "b6f6681e3560e4d61ffbcd6686e25640624276f4b6b28015647bbeee0fb9a5a8", 58151492),
+    ("darwin", "x64", "darwin-x64", "tar.gz", "584e8ea7a28ae61bd74d550c23883026b6febf7c0def35588a0ff62128875272", 54598457),
+    ("darwin", "arm64", "darwin-arm64", "tar.gz", "a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14", 53188409),
+    ("windows", "x64", "win-x64", "zip", "97cde0e6f2bfc44422cdb37ea507ca06f257b8bd70852ee532d44684e46561fc", 37858374),
+    ("windows", "arm64", "win-arm64", "zip", "e182bd1026a6811c5ef22d8380dcc0bbb78006f752ee911f830f9b418e0da22f", 33985219),
+];
+/// The agents npm is their maker's own way to ship, with no prebuilt program: (program, package).
+pub const NPM_AGENTS: &[(&str, &str)] = &[("pi", "@earendil-works/pi-coding-agent"), ("dsh", "@deepseek-ai/dsh")];
+pub fn npm_plan_for(tools: &Path, cmd: &str, pkg: &str, os: &str, arch: &str) -> Option<Plan> {
+    let (_, _, sys, ext, sha, size) = NODE_PINS.iter().find(|p| p.0 == os && p.1 == arch)?;
+    let url = format!("https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-{sys}.{ext}");
+    let args = vec![tools.to_string_lossy().into_owned(), cmd.into(), pkg.into(), url, sha.to_string(), size.to_string()];
+    Some(if os == "windows" { Plan::PsScript(NPM_PS, args) } else { Plan::Sh(NPM_SH, args) })
+}
+/// An npm agent with its own pinned Node: both unpacked and installed in a folder beside the destination, started once, and only then moved to
+/// `<tools>/<program>`, with a launcher in `<tools>/bin` (the hub's folder on its agents' PATH). A failure leaves what was there.
+/// The launcher adds its Node after the PATH, so what the agent starts finds an npm even on a computer without one.
+/// Arguments: the bin folder, the program, its package, Node's archive, its sha256 and size.
+pub const NPM_SH: &str = r#"set -eu
+bin=$1; cmd=$2; pkg=$3; url=$4; want=$5; size=$6
+fail() { echo "$*" >&2; exit 1; }
+if command -v curl >/dev/null 2>&1; then get() { curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 30 -o "$1" "$2"; }
+elif command -v wget >/dev/null 2>&1; then get() { wget -q --https-only --connect-timeout=30 --read-timeout=30 -O "$1" "$2"; }
+else fail 'curl or wget is needed to download it, and neither was found'; fi
+root=${bin%/*}; dest="$root/$cmd"
+mkdir -p "$bin"
+tmp=$(mktemp -d "$root/.$cmd.XXXXXX")
+trap '[ -e "$dest" ] || [ ! -e "$tmp/old" ] || mv "$tmp/old" "$dest"; rm -rf "$tmp"' 0
+trap 'exit 1' HUP INT TERM
+cd "$tmp"
+echo 'Downloading Node.js for it'
+get "$tmp/node" "$url" || fail 'Could not download Node.js'
+echo 'Checking the checksum'
+[ "$(wc -c < "$tmp/node" | tr -d ' \t\r\n')" = "$size" ] || fail 'Node.js size mismatch'
+if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$tmp/node" | cut -d' ' -f1); else got=$(shasum -a 256 "$tmp/node" | cut -d' ' -f1); fi
+[ "$want" = "$got" ] || fail 'Node.js checksum mismatch'
+mkdir "$tmp/new"
+tar -xzf "$tmp/node" -C "$tmp/new" --strip-components=1 || fail 'Could not unpack Node.js'
+rm -f "$tmp/node"
+echo "Installing $pkg from npm"
+PATH="$tmp/new/bin:$PATH" "$tmp/new/bin/node" "$tmp/new/lib/node_modules/npm/bin/npm-cli.js" install -g --prefix "$tmp/new" --no-fund --no-audit --no-update-notifier --loglevel=error "$pkg@latest" || fail "npm could not install $pkg"
+[ -e "$tmp/new/bin/$cmd" ] || fail "$pkg holds no $cmd"
+echo 'Starting it once'
+v=$("$tmp/new/bin/node" "$tmp/new/bin/$cmd" --version 2>&1) || { echo "$v" >&2; fail "$cmd was downloaded but does not start"; }
+[ ! -e "$dest" ] || mv "$dest" "$tmp/old"
+mv "$tmp/new" "$dest"
+q=$(printf %s "$dest" | sed "s/'/'\\\\''/g")
+printf '%s\n' '#!/bin/sh' "d='$q'" 'PATH="${PATH:+$PATH:}$d/bin"; export PATH' "exec \"\$d/bin/node\" \"\$d/bin/$cmd\" \"\$@\"" > "$tmp/launcher"
+chmod 755 "$tmp/launcher"
+mv -f "$tmp/launcher" "$bin/$cmd"
+echo "Installed in $dest"
+"#;
+/// `NPM_SH` for Windows. Its launcher is a .cmd in the form `agents/proc.rs` `cmd_target` reads, so the hub starts node itself with no cmd.exe between.
+pub const NPM_PS: &str = r#"param($bin, $cmd, $pkg, $url, $want, $size)
+$ErrorActionPreference = 'Stop'; $global:ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$root = Split-Path -Parent $bin; $dest = Join-Path $root $cmd
+$tmp = Join-Path $root ('.' + $cmd + '.' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$old = Join-Path $tmp 'old'; $why = ''
+try {
+  New-Item -ItemType Directory -Force -Path $bin, $tmp, (Join-Path $tmp 'x') | Out-Null
+  Write-Output 'Downloading Node.js for it'
+  $zip = Join-Path $tmp 'node.zip'
+  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip
+  Write-Output 'Checking the checksum'
+  if ((Get-Item -LiteralPath $zip).Length -ne [long]$size) { throw 'Node.js size mismatch' }
+  if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $want) { throw 'Node.js checksum mismatch' }
+  Write-Output 'Unpacking Node.js'
+  $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+  if (Test-Path -LiteralPath $tar) { & $tar -xf $zip -C (Join-Path $tmp 'x'); if ($LASTEXITCODE -ne 0) { throw 'Could not unpack Node.js' } }
+  else { Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x') -Force }
+  $new = (Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Directory | Select-Object -First 1).FullName
+  $node = Join-Path $new 'node.exe'
+  Write-Output ('Installing ' + $pkg + ' from npm')
+  $env:PATH = $new + ';' + $env:PATH
+  Set-Location -LiteralPath $tmp
+  & $node (Join-Path $new 'node_modules\npm\bin\npm-cli.js') install -g --prefix $new --no-fund --no-audit --no-update-notifier --loglevel=error ($pkg + '@latest')
+  if ($LASTEXITCODE -ne 0) { throw ('npm could not install ' + $pkg) }
+  $at = 'node_modules\' + $pkg.Replace('/', '\')
+  $about = Get-Content -Raw -LiteralPath (Join-Path $new (Join-Path $at 'package.json')) | ConvertFrom-Json
+  $main = if ($about.bin -is [string]) { $about.bin } else { $about.bin.$cmd }
+  if (-not $main) { throw ($pkg + ' holds no ' + $cmd) }
+  $js = Join-Path $at ($main -replace '^\./', '').Replace('/', '\')
+  Write-Output 'Starting it once'
+  & $node (Join-Path $new $js) --version
+  if ($LASTEXITCODE -ne 0) { throw ($cmd + ' was downloaded but does not start') }
+  Set-Location -LiteralPath $root
+  if (Test-Path -LiteralPath $dest) { try { Move-Item -LiteralPath $dest -Destination $old } catch { throw ('Close every running ' + $cmd + ' first, then try again') } }
+  Move-Item -LiteralPath $new -Destination $dest
+  $q = [string][char]34; $nl = [Environment]::NewLine; $up = '%~dp0..\' + $cmd + '\'
+  [IO.File]::WriteAllText((Join-Path $bin ($cmd + '.cmd')), '@echo off' + $nl + $q + $up + 'node.exe' + $q + ' ' + $q + $up + $js + $q + ' %*' + $nl)
+  Write-Output ('Installed in ' + $dest)
+} catch { $why = $_.Exception.Message }
+Set-Location -LiteralPath $root
+if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $dest)) { Move-Item -LiteralPath $old -Destination $dest }
+Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($why) { [Console]::Error.WriteLine($why); exit 1 }
 "#;
 
 /// Codex's standalone binaries at a pinned release: download one or more pinned assets (`CODEX_TAG`, `codex_bundle`), check each asset's size and
@@ -344,9 +492,6 @@ pub fn codex_plan_for(tools: &Path, tag: &str, pins: &[CodexPin]) -> Plan {
     }
     Plan::Sh(CODEX_SH, args)
 }
-/// DeepSeek Harness from npm, after a word about a Node it does not run on (its package.json: ^24.22.3 or >=26.13.1).
-pub const DSH_SH: &str = "node -e 'const [a,b,c]=process.versions.node.split(\".\").map(Number);process.exit(a===24&&(b>22||b===22&&c>=3)||a===26&&(b>13||b===13&&c>=1)||a>26?0:1)' || { echo \"DeepSeek Harness needs Node 24.22.3 or 26.13.1 and newer, not $(node --version)\"; exit 1; }; exec npm install -g @deepseek-ai/dsh";
-pub const DSH_PAGE: &str = "https://www.npmjs.com/package/@deepseek-ai/dsh";
 /// What the Install button says before it runs: whether the install is checked against a pin, or runs the vendor's own script (named, with its address).
 #[cfg(test)]
 pub fn install_notice(tool: &str, os: &str) -> String {
@@ -354,10 +499,13 @@ pub fn install_notice(tool: &str, os: &str) -> String {
         ("claude", "windows") => Some("https://claude.ai/install.ps1"), ("claude", _) => Some(CLAUDE_SH),
         ("agy", "windows") => Some("https://antigravity.google/cli/install.ps1"), ("agy", _) => Some(AGY_SH),
         ("grok", "windows") => Some("https://x.ai/cli/install.ps1"), ("grok", _) => Some(GROK_SH),
-        ("opencode", _) => Some(OPENCODE_SH), _ => None };
+        ("muse", "windows") => Some("https://dev.meta.ai/install.ps1"), ("muse", _) => Some(MUSE_SH),
+        ("omp", "windows") => Some("https://omp.sh/install.ps1"), ("omp", _) => Some(OMP_SH),
+        ("opencode", o) if o != "windows" => Some(OPENCODE_SH), _ => None };
     match (tool, script) {
         ("codex", _) => format!("Downloads Codex's release {CODEX_TAG} from GitHub and checks its size and sha256 against Backplane's pinned values before running anything."),
-        ("dsh", _) => "Runs `npm install -g @deepseek-ai/dsh`: DeepSeek's own package from npm, a developer preview.".into(),
+        ("opencode", None) => "Downloads OpenCode's latest release from GitHub and checks the sha256 GitHub lists for it.".into(),
+        ("pi" | "dsh", _) => format!("Downloads Node.js {NODE_VERSION}, checked against Backplane's pinned sha256, and installs {} from npm with it.", NPM_AGENTS.iter().find(|a| a.0 == tool).unwrap().1),
         (_, Some(u)) => format!("Downloads and runs the vendor's own installer script from {u}. It is not checked against a pinned checksum: the vendor publishes none."),
         _ => "Downloads and runs its vendor's own installer.".into(),
     }
@@ -404,9 +552,12 @@ pub fn plan(tool: &str, os: &str, arch: &str, winget: bool, node: bool) -> Optio
         "grok" if unix => Some(Plan::Sh(VENDOR_SH, vec![GROK_SH.into()])),
         "grok" if os == "windows" => Some(Plan::Ps(GROK_PS)),
         "opencode" if unix => Some(Plan::Sh(VENDOR_SH, vec![OPENCODE_SH.into()])),
-        // npm is the only way DeepSeek ships it, and it needs a recent Node
-        "dsh" if node && unix => Some(Plan::Sh(DSH_SH, vec![])),
-        "dsh" => Some(Plan::Link(if node { DSH_PAGE } else { "https://nodejs.org/en/download" })),
+        "opencode" if os == "windows" => Some(Plan::PsScript(OPENCODE_PS, vec![if arch == "arm64" { "arm64" } else { "x64-baseline" }.into()])),
+        "muse" if unix => Some(Plan::Sh(VENDOR_SH, vec![MUSE_SH.into()])),
+        "muse" if os == "windows" => Some(Plan::Ps(MUSE_PS)),
+        "omp" if unix => Some(Plan::Sh(VENDOR_SH, vec![OMP_SH.into(), "--binary".into()])),
+        "omp" if os == "windows" => Some(Plan::Ps(OMP_PS)),
+        _ if NPM_AGENTS.iter().any(|a| a.0 == tool) => { let a = NPM_AGENTS.iter().find(|a| a.0 == tool)?; npm_plan_for(&tools_dir(), a.0, a.1, os, arch) }
         "codex" => match codex_bundle(os, arch) {
             Some(b) => Some(codex_plan_for(&tools_dir(), CODEX_TAG, &[b.codex, b.code_mode_host])),
             // no standalone build for this system: npm only when Node is already there
@@ -540,6 +691,8 @@ async fn say_bar(hub: &Arc<Hub>, tool: &str, state: &str, note: &str, bar: Optio
 /// The last line a program wrote ("" for none).
 pub fn last_line(text: &str) -> String { text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect() }
 
+/// A PowerShell script block called with these arguments, each a single-quoted literal.
+pub fn ps_call(script: &str, args: &[String]) -> String { args.iter().fold(format!("& {{ {script} }}"), |s, a| format!("{s} '{}'", a.replace('\'', "''"))) }
 /// Program and arguments for a plan (None for a link).
 pub fn command(p: &Plan) -> Option<(String, Vec<String>)> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -547,6 +700,7 @@ pub fn command(p: &Plan) -> Option<(String, Vec<String>)> {
         Plan::Winget(id) => Some(("winget".into(), v(&["install", "--id", id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"]))),
         Plan::Sh(script, args) => { let mut a = v(&["-c", script, "sh"]); a.extend(args.iter().cloned()); Some(("sh".into(), a)) }
         Plan::Ps(c) => Some(("powershell".into(), v(&["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", c]))),
+        Plan::PsScript(script, args) => Some(("powershell".into(), v(&["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &ps_call(script, args)]))),
         Plan::Run(prog, args) => Some((prog.clone(), args.clone())),
         Plan::Link(_) | Plan::Direct(_) => None,
     }
@@ -600,6 +754,10 @@ pub fn update_plan(id: &str, path: &Path, tools: &Path, os: &str, arch: &str, no
             None => plan("codex", os, arch, false, node),
         };
     }
+    // what setup installed from npm is installed anew, with its Node; OpenCode's own updater runs its Unix installer, which Windows has no bash for
+    let program = super::agent_versions::program(id);
+    let ours = NPM_AGENTS.iter().any(|a| a.0 == program) && path_in_dir(path, tools, os == "windows");
+    if ours || (id == "opencode" && os == "windows" && norm_path(path, true).contains("/.opencode/bin/")) { return plan(program, os, arch, false, node) }
     if s.update.is_empty() { return Some(Plan::Link(s.page)) }
     Some(Plan::Run(path.to_string_lossy().into_owned(), s.update.iter().map(|a| a.to_string()).collect()))
 }
@@ -976,6 +1134,86 @@ mod tests {
         assert!(install_notice("claude", "windows").contains("https://claude.ai/install.ps1"));
         assert!(install_notice("grok", "darwin").contains(GROK_SH) && install_notice("opencode", "linux").contains(OPENCODE_SH));
         assert!(install_notice("codex", "linux").contains(CODEX_TAG) && install_notice("codex", "linux").contains("sha256"));
+    }
+    #[test] fn every_agent_has_a_real_installer_on_every_system() {
+        for (os, arch) in [("linux", "x64"), ("linux", "arm64"), ("darwin", "x64"), ("darwin", "arm64"), ("windows", "x64"), ("windows", "arm64")] {
+            for a in ["claude", "codex", "agy", "grok", "muse", "opencode", "pi", "dsh", "omp"] {
+                // no Node on the computer: none of them may need it
+                let p = plan(a, os, arch, false, false).unwrap_or_else(|| panic!("{a} on {os} {arch}"));
+                assert!(command(&p).is_some(), "{a} on {os} {arch} is a page, not an install");
+                assert!(!install_notice(a, os).ends_with("its vendor's own installer."), "{a} on {os} says where it comes from");
+            }
+        }
+        let sh = |t: &str| match plan(t, "linux", "x64", false, false).unwrap() { Plan::Sh(s, a) => (s == VENDOR_SH, a), p => panic!("{p:?}") };
+        assert_eq!(sh("muse"), (true, vec![MUSE_SH.to_string()]));
+        assert_eq!(sh("omp"), (true, vec![OMP_SH.to_string(), "--binary".into()]));
+        let win = |t: &str, arch: &str| command(&plan(t, "windows", arch, false, false).unwrap()).unwrap().1.pop().unwrap();
+        assert!(win("muse", "x64").contains("https://dev.meta.ai/install.ps1") && win("omp", "x64").ends_with("-Binary"));
+        assert!(win("opencode", "x64").ends_with(" 'x64-baseline'") && win("opencode", "arm64").ends_with(" 'arm64'"));
+    }
+    #[test] fn the_node_pins_are_whole_and_an_npm_agent_gets_the_one_for_its_system() {
+        assert_eq!(NODE_PINS.len(), 6);
+        for (os, arch, sys, ext, sha, size) in NODE_PINS {
+            assert!(sha.len() == 64 && sha.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) && *size > 20_000_000, "{sys}");
+            assert_eq!(*ext, if *os == "windows" { "zip" } else { "tar.gz" });
+            for (cmd, pkg) in NPM_AGENTS {
+                let (Plan::Sh(_, a) | Plan::PsScript(_, a)) = npm_plan_for(Path::new("/h/tools/bin"), cmd, pkg, os, arch).unwrap() else { panic!("{cmd} on {os}") };
+                assert_eq!(a, ["/h/tools/bin", cmd, pkg, &format!("https://nodejs.org/dist/v{NODE_VERSION}/node-v{NODE_VERSION}-{sys}.{ext}"), sha, &size.to_string()]);
+            }
+        }
+        assert!(npm_plan_for(Path::new("/h"), "pi", "p", "freebsd", "x64").is_none());
+    }
+    #[test] fn a_powershell_script_takes_its_arguments_as_plain_text() {
+        assert_eq!(ps_call("param($a)", &["C:\\it's here".into(), "$env:X; exit".into()]), "& { param($a) } 'C:\\it''s here' '$env:X; exit'");
+        // passed inside one command-line argument: a double quote in it would need escaping of its own
+        for s in [NPM_PS, OPENCODE_PS] { assert!(!s.contains('"')) }
+    }
+    #[test] fn what_setup_installed_from_npm_is_updated_by_installing_it_again() {
+        let tools = Path::new("/h/tools/bin"); let up = |id: &str, p: &str, os: &str| update_plan(id, Path::new(p), tools, os, "x64", false);
+        for (id, cmd) in [("pi", "pi"), ("deepseek", "dsh")] {
+            assert!(matches!(up(id, &format!("/h/tools/bin/{cmd}"), "linux"), Some(Plan::Sh(NPM_SH, a)) if a[1] == cmd), "{id}");
+        }
+        assert!(matches!(up("pi", "/usr/bin/pi", "linux"), Some(Plan::Run(_, a)) if a == ["update", "--self"]), "the person's own Pi updates itself");
+        assert!(matches!(up("deepseek", "/usr/bin/dsh", "linux"), Some(Plan::Link(_))), "the person's own dsh is left to its page");
+        assert!(matches!(up("opencode", "C:\\Users\\a\\.opencode\\bin\\opencode.exe", "windows"), Some(Plan::PsScript(OPENCODE_PS, _))));
+        assert!(matches!(up("opencode", "/home/a/.opencode/bin/opencode", "linux"), Some(Plan::Run(..))));
+    }
+    /// The real npm script against a stand-in `curl` and a stand-in Node whose npm writes the program. `broken`: npm fails.
+    #[cfg(unix)] fn npm_run(r: &Path, digest_ok: bool, says: &str, broken: bool) -> (bool, String) {
+        let serve = r.join("serve"); let top = serve.join("pkg/node-v1"); std::fs::create_dir_all(top.join("bin")).unwrap();
+        exe(&top.join("bin/node"), &format!("#!/bin/sh\ncase \"$1\" in\n*/npm-cli.js) {} while [ $# -gt 1 ]; do [ \"$1\" = --prefix ] && p=$2; shift; done; printf '#!/bin/sh\\necho {says} \"$@\"\\n' > \"$p/bin/pi\"; chmod 755 \"$p/bin/pi\";;\n*) exec sh \"$@\";;\nesac\n", if broken { "echo E404 >&2; exit 1;" } else { "" }));
+        let gz = serve.join("node.tar.gz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&gz).arg("-C").arg(serve.join("pkg")).arg("node-v1").status().unwrap().success());
+        let sum = String::from_utf8(std::process::Command::new("sha256sum").arg(&gz).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
+        let bin = serve_curl(r, &serve);
+        let o = std::process::Command::new("sh").arg("-c").arg(NPM_SH).arg("sh").arg(r.join("it's my/tools/bin")).args(["pi", "@x/pi", "https://nodejs.org/node.tar.gz"])
+            .arg(if digest_ok { sum } else { "0".repeat(64) }).arg(std::fs::metadata(&gz).unwrap().len().to_string())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    }
+    #[cfg(unix)] #[test] fn the_npm_script_installs_with_its_own_node_and_a_failure_keeps_what_was_there() {
+        let r = tmp("npm"); let root = r.join("it's my/tools"); let pi = root.join("bin/pi");
+        let runs = || { let o = std::process::Command::new(&pi).args(["--mode", "a b"]).output().unwrap(); String::from_utf8_lossy(&o.stdout).trim().to_string() };
+        let left = || { let mut v: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); v.sort(); v };
+        let (ok, out) = npm_run(&r, false, "one", false);
+        assert!(!ok && out.trim_end().ends_with("Node.js checksum mismatch") && !pi.exists(), "{out}"); assert_eq!(left(), ["bin"]);
+        let (ok, out) = npm_run(&r, true, "one", false); assert!(ok, "{out}");
+        assert_eq!(runs(), "one --mode a b"); assert_eq!(left(), ["bin", "pi"]);
+        let (ok, out) = npm_run(&r, true, "two", true);
+        assert!(!ok && out.trim_end().ends_with("npm could not install @x/pi"), "{out}"); assert_eq!((runs(), left()), ("one --mode a b".into(), vec!["bin".into(), "pi".into()]));
+        let (ok, out) = npm_run(&r, true, "two", false); assert!(ok, "{out}"); assert_eq!((runs(), left()), ("two --mode a b".into(), vec!["bin".into(), "pi".into()]));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    #[test] fn the_windows_launcher_of_an_npm_agent_starts_node_without_cmd_exe() {
+        // what NPM_PS writes, in the form the hub reads
+        assert!(NPM_PS.contains("'node.exe' + $q + ' ' + $q + $up + $js + $q + ' %*'") && NPM_PS.contains("$up = '%~dp0..\\' + $cmd + '\\'"));
+        let r = crate::plat::tmp::dir("tools-npm-cmd"); let bin = r.join("bin"); let pkg = r.join("pi/node_modules/@x/pi/dist");
+        std::fs::create_dir_all(&bin).unwrap(); std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(r.join("pi/node.exe"), "").unwrap(); std::fs::write(pkg.join("cli.js"), "").unwrap();
+        let text = "@echo off\r\n\"%~dp0..\\pi\\node.exe\" \"%~dp0..\\pi\\node_modules\\@x\\pi\\dist\\cli.js\" %*\r\n";
+        let (prog, args) = crate::agents::proc::cmd_target(text, &bin, &|| None).unwrap();
+        assert!(prog.is_file() && prog.ends_with("pi/node.exe") && args.len() == 1 && args[0].ends_with("cli.js"), "{prog:?} {args:?}");
+        let _ = std::fs::remove_dir_all(&r);
     }
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn codex_repair_installs_missing_code_mode_host_alongside_existing_codex() {
         let r = tmp("repair-run");

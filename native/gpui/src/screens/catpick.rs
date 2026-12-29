@@ -1,4 +1,4 @@
-//! The cat control (a row of `kind: "cat"`, present/onboard_uber.rs `cat_row`): setup's Your uberbot and a bot's Settings. The name box with
+//! The cat control (a row of `kind: "cat"`, present/onboard_uber.rs `cat_row`): setup's last step, Create Uberbot and a bot's Settings. The name box with
 //! the cat beside it, the colours (its coat's own, the presets, a custom #rrggbb) and Different cat / The name's cat. The hub decides what
 //! is kept; the window only works out, each letter, which look the typed name gives (crate::cat, the hub's own file), so the cat follows the
 //! typing with no round trip, and animates the change.
@@ -59,14 +59,14 @@ pub fn letter_fx(t: f32, reduced: bool) -> (art::Fx, f32) {
 
 fn rig(look: u64, color: &str) -> Option<Arc<art::Rig>> { CATS.with(|c| c.borrow_mut().rig(look, "idle", color)) }
 
-/// The cat with its animations, in a W x H box.
-fn cat_box(key: String, s: &Shown, light: bool) -> AnyElement {
+/// The cat with its animations, in a W wide box as tall as `h`: H where a bot may arrive (the drop needs the room), the cat's own height elsewhere.
+fn cat_box(key: String, s: &Shown, light: bool, h: f32) -> AnyElement {
     let (now, cur, prev) = (rig(s.look, &s.color), s.prev.as_ref().and_then(|(l, c)| rig(*l, c)), s.clone());
     let reduced = crate::plat::reduce_motion();
     let accent = theme::color(light, "accent"); let dust = theme::color(light, "faint");
     canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window: &mut Window, _| {
         art::report(&key, b, window.scale_factor());
-        let cb = Bounds { origin: point(b.origin.x + px((W - CAT) / 2.), b.origin.y + px(H - CAT - 2.)), size: size(px(CAT), px(CAT)) };
+        let cb = Bounds { origin: point(b.origin.x + px((W - CAT) / 2.), b.origin.y + px(h - CAT - 2.)), size: size(px(CAT), px(CAT)) };
         let mut running = false;
         let spawn_ms = prev.spawn_at.map(|t| t.elapsed().as_secs_f32() * 1000.).filter(|m| *m < SPAWN_MS);
         if let Some(ms) = spawn_ms {
@@ -94,7 +94,7 @@ fn cat_box(key: String, s: &Shown, light: bool) -> AnyElement {
             } else if let Some(r) = &now { art::paint_cat_fx(window, cb, r, 0., CAT, 1., art::Fx::NONE); }
         }
         if running { window.request_animation_frame(); }
-    }).w(px(W)).h(px(H)).flex_none().into_any_element()
+    }).w(px(W)).h(px(h)).flex_none().into_any_element()
 }
 
 fn field(fields: &HashMap<String, FieldSlot>, light: bool, name: &str, w: f32) -> Option<AnyElement> {
@@ -102,10 +102,15 @@ fn field(fields: &HashMap<String, FieldSlot>, light: bool, name: &str, w: f32) -
     Some(div().w(px(w)).px_2().py(px(6.)).bg(c("raise")).border_1().border_color(c("line")).child(slot.input.clone()).into_any_element())
 }
 /// A press: what is typed goes first (`settings::flush_fields`), then the row's action. `custom` and `go` carry the box's text after `\u{1f}`
-/// for a page that keeps no drafts (a bot's Settings); setup reads its drafts and ignores it.
+/// for a page that keeps no drafts (a bot's Settings).
 fn send(this: &mut Backplane, act: &str, value: String, cx: &mut Context<Backplane>) {
     super::settings::flush_fields(this); this.error.clear();
     let _ = this.tx.try_send(Command::Action(act.to_string(), value)); cx.notify();
+}
+/// Enter in the custom colour box of a cat row that keeps its drafts: as its Use. False for any other box.
+pub fn enter_custom(this: &mut Backplane, row: &Value, name: &str, cx: &mut Context<Backplane>) -> bool {
+    if row["fields"][1]["name"] != name { return false }
+    send(this, &string(row, "act"), "custom".into(), cx); true
 }
 fn text_of(this: &Backplane, name: &str, cx: &App) -> String { this.screens.fields.get(name).map(|s| s.input.read(cx).content.to_string()).unwrap_or_default() }
 
@@ -142,18 +147,20 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let (hex, pname) = (string(p, "color"), string(p, "name")); let on = hex.eq_ignore_ascii_case(&color);
         let Some(col) = super::badge::parse_css(&hex) else { continue };
         let a = act.clone(); let v = format!("color\u{1f}{hex}");
-        sw = sw.child(div().id(SharedString::from(format!("cat-color-{name_f}-{i}"))).size(px(22.)).bg(col).cursor_pointer().border_2().border_color(if on { c("text") } else { c("line") })
+        sw = sw.child(crate::ui::with_rect(div().id(SharedString::from(format!("cat-color-{name_f}-{i}"))), || format!("cat-color-{i}")).size(px(22.)).bg(col).cursor_pointer().border_2().border_color(if on { c("text") } else { c("line") })
             .tooltip(crate::keys::tip(&trs(&pname), "", light))
             .on_click(cx.listener(move |this, _, _, cx| send(this, &a, v.clone(), cx))));
     }
     let custom_on = !color.is_empty() && !raw["presets"].as_array().into_iter().flatten().any(|p| string(p, "color").eq_ignore_ascii_case(&color));
     if custom_on { if let Some(col) = super::badge::parse_css(&color) { sw = sw.child(div().size(px(22.)).bg(col).border_2().border_color(c("text"))); } }
-    sw = sw.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).ml_2().child(w("custom"))).children(field(fields, light, &custom_f, 92.));
-    { let (a, cf) = (act.clone(), custom_f.clone()); sw = sw.child(chip(cx, light, format!("cat-custom-{name_f}"), w("use"), false, move |this, cx| {
+    // Custom, its box and Use go to the next line together
+    let mut own = div().flex().items_center().gap(px(6.)).child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).ml_1().child(w("custom"))).children(field(fields, light, &custom_f, 84.));
+    { let (a, cf) = (act.clone(), custom_f.clone()); own = own.child(chip(cx, light, format!("cat-custom-{name_f}"), w("use"), false, move |this, cx| {
         let t = text_of(this, &cf, cx);
         // a page with no drafts says nothing back for a colour it cannot read: said here
-        if a != "ob-uber" && cat::parse_color(&t).is_none() { this.error = trs("Type a colour like #6fb3f2."); cx.notify(); return }
+        if a == "bot-cat" && cat::parse_color(&t).is_none() { this.error = trs("Type a colour like #6fb3f2."); cx.notify(); return }
         send(this, &a, format!("custom\u{1f}{t}"), cx) })); }
+    sw = sw.child(own);
     // Different cat, and back to the name's
     let mut picks = div().flex().gap_2();
     { let a = act.clone(); picks = picks.child(chip(cx, light, format!("cat-shuffle-{name_f}"), w("shuffle"), false, move |this, cx| send(this, &a, "shuffle".into(), cx))); }
@@ -163,7 +170,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let col = div().flex().flex_col().gap_3().min_w_0().flex_1().child(name_line).child(sw).child(picks)
         .when(!note.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(12.)).text_color(c(super::cards::tone_token(&string(raw, "tone")))).child(trs(&note))));
     let stack = avail < 520.;
-    div().id(SharedString::from(format!("catpick-{name_f}"))).w_full().flex().when(stack, |d| d.flex_col()).items_start().gap_4().py_2()
-        .child(cat_box(key, &shown, light)).child(col).into_any_element()
+    div().id(SharedString::from(format!("catpick-{name_f}"))).w_full().flex().when(stack, |d| d.flex_col()).when(!stack, |d| d.items_center()).gap_4().py_2()
+        .child(cat_box(key, &shown, light, if shown.spawn.is_empty() { CAT + 6. } else { H })).child(col).into_any_element()
 }
 

@@ -55,6 +55,9 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) -> 
         cx.notify();
         return true;
     }
+    // the prompt is written in lines: Enter starts the next one
+    if name == super::onboard_steps::PROMPT { if let Some(slot) = this.screens.fields.get(name) { slot.input.clone().update(cx, |i, cx| i.line_break(cx)); } return true }
+    if super::catpick::enter_custom(this, &this.data["tour"]["cat"].clone(), name, cx) { return true }
     if super::onboard_steps::own_fields(&this.data["tour"]).any(|f| f["name"] == name) { return go_on(this, cx) }
     let rows = settings::parse(&serde_json::json!({"rows": this.data["tour"]["extras"]}));
     let Some(b) = rows.iter().find(|r| r.fields.iter().any(|f| f.name == name)).and_then(|r| r.buttons.first().cloned()) else { return false };
@@ -171,8 +174,7 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
     match (b.action.as_str(), b.value.as_str()) {
         ("copy", v) => { cx.write_to_clipboard(ClipboardItem::new_string(v.to_string())); true }
         ("ob-home", _) => { other_home(cx); true }
-        ("ob-connect", v @ ("claude" | "codex")) => { super::accounts::connect(this, v, false); false }
-        ("ob-add-account", v @ ("claude" | "codex")) => { super::accounts::connect(this, v, true); false }
+        ("ob-connect", v @ ("claude" | "codex")) => { super::accounts::connect(this, v); false }
         ("ob-more", _) => { this.screens.setup.more = !this.screens.setup.more; true }
         ("ob-open-accounts", _) => { this.open_accounts(cx); true }
         ("ob-cloud-signin", _) => { this.screens.setup.want_open = true; false }
@@ -212,7 +214,7 @@ fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedStri
 fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: String, primary: bool) -> Option<AnyElement> {
     if label.trim().is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
-    let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
+    let d = crate::ui::with_rect(div().id(id), || id.to_string()).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
     let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) }
         else { d.bg(c("raise")).border_1().border_color(c("line")).hover(|s| s.bg(c("line"))) };
     d.child(label).on_click(cx.listener(move |this, _, _, cx| {

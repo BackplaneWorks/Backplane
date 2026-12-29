@@ -1,6 +1,6 @@
 # Setting up Backplane
 
-This guide follows the setup Backplane runs the first time you open it on a computer, on Linux, macOS and Windows. It has three steps: Hardware tools and agents, Create a project, and Meet bots. Setup resumes where you left it. Phones have no setup: they pair with a computer's hub and open your assistant.
+This guide follows the setup Backplane runs the first time you open it on a computer, on Linux, macOS and Windows. It has three steps: Tools and agents, Create a project, and Meet your bots. Setup resumes where you left it. Phones have no setup: they pair with a computer's hub and open your assistant.
 
 ## Install
 
@@ -61,7 +61,7 @@ Setup checks this machine each time you reach a step, so anything you install in
 
 Setup does not open by itself on a home that already has projects and never ran it. Settings, About, Setup & migration runs it there. A home that finished the setup of an earlier version stays finished. One that stopped halfway opens at the mapped step of this setup.
 
-## 1. Hardware tools and agents
+## 1. Tools and agents
 
 Step 1 scans your computer for hardware toolchains and coding agents in one view.
 
@@ -69,9 +69,20 @@ Step 1 scans your computer for hardware toolchains and coding agents in one view
 - **Electronics:** **KiCad**, **tscircuit**, and **KiCad Blood** (under KiCad).
 - **Mechanical CAD:** **SolidCraft** (first) and **FreeCAD**.
 
-Each tool shows whether it is installed (with its detected version or path) or missing, with a **Download / Install** action wired to Backplane's managed installer or official download flow.
+Each tool has its own logo and shows whether it is installed (with its detected version or path) or missing, with a **Download / Install** action wired to Backplane's managed installer or official download flow.
 
-**Agents and accounts** sit in a grid below, each with its provider logo, installed/working/set-up status, supported models, and configured accounts (including multiple accounts per provider). Click the **star** beside any set-up agent or account to make it the default. Use **Add another account** below the grid to connect an account or add additional accounts directly from setup.
+**Agents** sit in a grid below, each with its provider logo, installed/working/set-up status, supported models, and the accounts it has. Click the **star** beside any set-up agent or account to make it the default. More accounts of one provider are added later, in Settings, Accounts.
+
+Every agent that is missing has an **Install** button. It works on Linux, macOS and Windows, needs no Node.js on the computer, and shows its progress in the agent's row. When it ends, setup looks for the agent again.
+
+| Agent | What Install runs |
+| --- | --- |
+| Claude Code, Antigravity, Grok Build | The vendor's own install script. |
+| Codex | A pinned release from GitHub, checked by size and sha256. |
+| Muse Code | Meta's install script (`https://dev.meta.ai/install.sh`, `install.ps1` on Windows). |
+| OpenCode | Its install script. On Windows, its latest GitHub release, checked against the sha256 GitHub lists. |
+| Oh My Pi | Its install script (`https://omp.sh/install`, `install.ps1` on Windows), asked for the prebuilt program. |
+| Pi, DeepSeek Harness | The npm package `@earendil-works/pi-coding-agent` or `@deepseek-ai/dsh`, in Backplane's tools folder with its own pinned Node.js. |
 
 **Continue gate:** You must set up at least one agent or account before continuing past step 1. Both the Continue button and the hub enforce this gate; once an agent or account is ready, Continue unlocks immediately.
 
@@ -79,11 +90,15 @@ Quiet rows at the bottom keep the anonymous-usage toggle, data folder choice (on
 
 ## 2. Create a project
 
-Name your first project, confirm or edit its folder (default `~/Backplane/first-board`), and optionally pick a starting template. Pressing Continue creates the project on disk and in the hub before moving to step 3.
+Say what you want to build, or leave the box blank. Under it are three examples: an air quality sensor, a brushless motor driver and a LoRa GPS tracker. Each asks for the electronics, their simulation and the mechanical parts. Pressing one puts its prompt in the box, to use as it is or to edit, and names the project unless you already have.
 
-## 3. Meet bots
+Then confirm the name and the folder (default `~/Backplane/first-board`). Create project makes the project on disk and in the hub before moving to step 3. Its first thread starts with your prompt, on the default agent. With a blank box the project is empty and its thread waits for you.
 
-Introduces **Bots** in Backplane: persistent assistants you manage to handle surrounding work — prepping and placing orders, watching incoming emails, following up on threads and tasks, and coordinating ongoing work. Finish enters Backplane in your newly created project, with a direct button to open and manage bots.
+## 3. Meet your bots
+
+Four cards say what bots do: prepare orders, watch your email, follow up on work and coordinate agents. Under them you make the first one, your uberbot. Type a name, or leave the box blank for the default. The cat beside it is the bot's own: press a colour, or Custom for any other, and the cat takes it at once. Its own gives back the coat that comes with the name.
+
+Create bot makes the bot with that name and colour and opens your new project. Skip for now opens the project without a bot. You can make one later with Create Uberbot, in the top bar and in the sidebar's Crew: it asks for the same name and colour, and goes away once the hub has an uberbot.
 
 ## Keyboard shortcuts
 
@@ -103,8 +118,8 @@ Open Settings, About, Setup & migration. It lists each step as done, skipped or 
 
 ## For developers
 
-The steps are in `native/host/src/present/onboard.rs`; the Sign in step is `present/onboard_cloud.rs`, Your assistant is `present/onboard_uber.rs`, and Always-on's rows and presses are in `present/onboard_alwayson.rs`. To add a system, add an entry to `PLATFORMS` and a default home in `native/gpui/src/launch.rs`, then add its install commands to each `Agent`. The tests check the words of every entry. Windows is not in the list yet because there is no Windows machine to test on. `settings/onboard.rs` runs the checks and keeps them in the setting `onboard.checks`. The GPUI client draws setup in `native/gpui/src/screens/onboard.rs`, and the first window is `screens/first.rs`. Phones draw no setup: `onboard.view` answers no step, and `onboard.act` only carries out the 0.14 import card's buttons. The keys sheet is `native/gpui/src/screens/keysheet.rs`, from `keys::TABLE`.
+The steps are in `native/host/src/present/onboard.rs`; the organization sign-in is `present/onboard_cloud.rs`, the first bot and its cat are `present/onboard_uber.rs`, and Always-on's rows and presses are in `present/onboard_alwayson.rs`. To add a system, add an entry to `PLATFORMS` and a default home in `native/gpui/src/launch.rs`, and its install plans to `settings/tools_install.rs` `plan`. The tests check the words of every entry. `settings/onboard.rs` runs the checks and keeps them in the setting `onboard.checks`. The GPUI client draws setup in `native/gpui/src/screens/onboard.rs`, and the first window is `screens/first.rs`. Phones draw no setup: `onboard.view` answers no step, and `onboard.act` only carries out the 0.14 import card's buttons. The keys sheet is `native/gpui/src/screens/keysheet.rs`, from `keys::TABLE`.
 
 All text follows the [unslop skill](https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md).
 
-`test/onboarding/run.sh` runs the first launch from a blank home in a private X server, with stand-in agents and real keys, verifies the step 1 gate (0 agents blocked, configured unlocked), star default persistence, project creation, and walks all three steps (`setup`, `project`, `bots`) to completion.
+`test/onboarding/run.sh` runs the first launch from a blank home in a private X server, with stand-in agents and real keys, verifies the step 1 gate (0 agents blocked, configured unlocked), star default persistence, an example prompt, project creation with that prompt, and walks all three steps (`setup`, `project`, `bots`): it picks a colour for the cat, skips the bot, then makes one with Create Uberbot. `bun web/test/onboard-live.mjs HUB_BIN OUT_DIR` does the same in the Web app, and also makes a bot from step 3.

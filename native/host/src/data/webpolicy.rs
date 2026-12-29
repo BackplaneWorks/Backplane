@@ -67,6 +67,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "thread.quota"
         | "thread.context.mcp"
         | "thread.create"
+        // the uberbot of a hub that has none (Create Uberbot): what it is then told goes as `bot.say` does
+        | "bot.create"
         | "thread.model"
         | "thread.move_project"
         | "thread.move_machine"

@@ -3394,7 +3394,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         sm.insert("bot".into(), Value::Null);
         sm.insert("settings".into(), if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null });
         sm.insert("newRoom".into(), super::botforms::new_room(st, hub, &session).unwrap_or(Value::Null));
-        sm.insert("newBot".into(), super::botforms::new_bot(&session).unwrap_or(Value::Null));
+        sm.insert("newBot".into(), super::botforms::new_bot(st, &session).unwrap_or(Value::Null));
         sm.insert("projectHome".into(), Value::Null);
         sm.insert("settingsPages".into(), if defer_snap { Value::Null } else { palette_pages_cached() });
         sm.insert("focusEnabled".into(), Value::Bool(setting(st, crate::bots::focus::SETTING_ENABLED) == "on"));
@@ -4168,7 +4168,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             sm.insert("bot".into(), Value::Null);
             sm.insert("settings".into(), if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null });
             sm.insert("newRoom".into(), super::botforms::new_room(st, hub, &session).unwrap_or(Value::Null));
-            sm.insert("newBot".into(), super::botforms::new_bot(&session).unwrap_or(Value::Null));
+            sm.insert("newBot".into(), super::botforms::new_bot(st, &session).unwrap_or(Value::Null));
             sm.insert("projectHome".into(), Value::Null);
             sm.insert("settingsPages".into(), if defer_snap && snap_key.is_some() { Value::Null } else { palette_pages_cached() });
             sm.insert("focusEnabled".into(), Value::Bool(setting(st, crate::bots::focus::SETTING_ENABLED) == "on"));
@@ -4219,7 +4219,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             sm.insert("bot".into(), Value::Null);
             sm.insert("settings".into(), if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null });
             sm.insert("newRoom".into(), super::botforms::new_room(st, hub, &session).unwrap_or(Value::Null));
-            sm.insert("newBot".into(), super::botforms::new_bot(&session).unwrap_or(Value::Null));
+            sm.insert("newBot".into(), super::botforms::new_bot(st, &session).unwrap_or(Value::Null));
             sm.insert("projectHome".into(), Value::Null);
             sm.insert("settingsPages".into(), if defer_snap && snap_key.is_some() { Value::Null } else { palette_pages_cached() }); // Ctrl+K finds a Settings page by its name or another one while Settings is shut
             sm.insert("focusEnabled".into(), Value::Bool(setting(st, crate::bots::focus::SETTING_ENABLED) == "on"));

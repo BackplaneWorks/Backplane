@@ -261,10 +261,9 @@ pub fn thread_changed(this: &mut Backplane, selected: &str) {
 
 /// Setup's Connect for `provider`: one request, `onboard.connect`, whose answer is the snapshot (it comes back as `acct`): the CLI's own
 /// login is used when there is one, else the account "Default" starts its sign-in and `got` opens its link. No name is asked for.
-/// `another` (Add another account) always starts the sign-in of a new account beside the ones there are.
-pub fn connect(this: &mut Backplane, provider: &str, another: bool) {
+pub fn connect(this: &mut Backplane, provider: &str) {
     this.screens.acct.notice.clear();
-    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("onboard.connect".into(), Secret(json!({"provider": provider, "another": another})), "acct")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
+    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("onboard.connect".into(), Secret(json!({"provider": provider})), "acct")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
 }
 /// The link to open now for setup's Connect: the newest live attempt of the account `opening` that has its link and was not opened yet.
 pub fn link_to_open(snap: &Value, opening: &str, opened: &std::collections::HashSet<String>) -> Option<(String, String)> {

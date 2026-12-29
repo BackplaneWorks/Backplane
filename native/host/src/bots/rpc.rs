@@ -618,7 +618,7 @@ impl Bots {
                 let v = if r == "off" { "off" } else { "on" };
                 vec![json!({"$":"SettingSet","key":format!("recall.bot.{bot}"),"value":v,"at":now})]
             } else {
-                // a new name (Settings, setup's Your uberbot): free and well formed; the bot's chat is titled with it too
+                // a new name (Settings, setup's Meet your bots): free and well formed; the bot's chat is titled with it too
                 let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty() && *n != b.name).map(str::to_string);
                 if let Some(n) = &name {
                     if !name_ok(n) { return vec![err(id, "a bot's name is 1 to 24 letters, digits, - or _")] }

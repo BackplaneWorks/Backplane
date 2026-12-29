@@ -264,38 +264,6 @@ fn accounts(info: &Value) -> Value {
 }
 
 
-/// First unused numbered account label for "Add another account" ("Claude 2", "Codex 2", ...).
-pub(crate) fn next_account_label(provider: &str, profiles: &[Value]) -> String {
-    let base = match provider { "claude" => "Claude", "codex" => "Codex", _ => "Account" };
-    let taken: Vec<String> = profiles.iter()
-        .filter(|p| p["provider"] == provider)
-        .filter_map(|p| p["label"].as_str())
-        .map(|l| l.trim().to_ascii_lowercase())
-        .collect();
-    let mut n = 2u32;
-    loop {
-        let cand = format!("{base} {n}");
-        if !taken.iter().any(|t| t == &cand.to_ascii_lowercase()) { return cand }
-        n += 1;
-    }
-}
-
-/// An unfinished non-Default profile created by an earlier "Add another account" press that has never completed a first sign-in,
-/// so pressing it again resumes that sign-in instead of creating duplicate empty profiles (never reusing connected, expired,
-/// unchecked, or already-identified accounts).
-pub(crate) fn pick_another_profile(provider: &str, profiles: &[Value]) -> Option<String> {
-    profiles.iter()
-        .find(|p| p["provider"] == provider
-            && p["kind"].as_str().unwrap_or("").is_empty()
-            && p["label"].as_str().unwrap_or("") != DEFAULT
-            && matches!(p["state"].as_str().unwrap_or(""), "disconnected" | "connecting" | "new" | "signing_in" | "")
-            && p["identity"]["email"].as_str().unwrap_or("").is_empty()
-            && p["identity"]["account"].as_str().unwrap_or("").is_empty())
-        .and_then(|p| p["id"].as_str())
-        .filter(|id| !id.is_empty())
-        .map(str::to_string)
-}
-
 /// The name of the account the Agents step's Connect makes: the person is never asked for one there (Settings › Accounts adds more).
 pub const DEFAULT: &str = "Default";
 
@@ -479,57 +447,38 @@ impl OnboardRpc {
         let Some(h) = hub.rpc_for(m) else { return json!({"ok": false, "error": "not available on this hub"}) };
         h.call(hub, who, &json!(0), m, &p).await.into_iter().next().unwrap_or(Value::Null)
     }
-    /// `onboard.connect {provider, another?}`: the Agents step's Connect, in one press.
-    /// When `another` is false, the CLI's own login (when present) is used as it is; else the account "Default" starts browser sign-in.
-    /// When `another` is true ("Add another account"), both the already-signed-in shortcut and "Default" reuse are skipped: any unfinished
-    /// non-Default profile for this provider is reused, otherwise a new profile ("Claude 2", "Codex 2", ...) is created and signed in.
+    /// `onboard.connect {provider}`: the Agents step's Connect, in one press. The CLI's own login, when there is one, is used as it is
+    /// (the checks run again so the step turns done, and the answer says `connected`, so the window moves on); else the account "Default"
+    /// (made, or the one an earlier press made) starts its sign-in at once, and the window opens its link as soon as the CLI gives it.
     /// The answer is the accounts snapshot (the window's `acct` answer) with `onboard: {provider, connected}`.
-    async fn connect(hub: &Arc<Hub>, who: &Caller, provider: &str, another: bool) -> Value {
+    async fn connect(hub: &Arc<Hub>, who: &Caller, provider: &str) -> Value {
         if !matches!(provider, "claude" | "codex") { return json!({"error": "Only Claude and Codex connect from here."}) }
         let cli = crate::agents::proc::Cli::from_env();
         let cp = cli.child_path();
-        let resolved = match cli.resolve(provider) {
-            Ok(p) => p,
+        let signed = match cli.resolve(provider) {
+            Ok(p) if provider == "claude" => run_with_path(Kind::Agent, &p, &["auth", "status"], cp.as_deref(), TIMEOUT).await.map_or("unknown", |r| claude_signed(r.0, &r.1).0) == "yes",
+            Ok(p) => probe_codex_signed(&p, cp.as_deref(), TIMEOUT).await == "yes",
             Err(_) => return json!({"error": "Install it first."}),
         };
-        if !another {
-            let signed = if provider == "claude" {
-                run_with_path(Kind::Agent, &resolved, &["auth", "status"], cp.as_deref(), TIMEOUT).await.map_or("unknown", |r| claude_signed(r.0, &r.1).0) == "yes"
-            } else {
-                probe_codex_signed(&resolved, cp.as_deref(), TIMEOUT).await == "yes"
-            };
-            if signed {
-                Self::check(hub, &json!({})).await;
-                let mut snap = Self::inner(hub, who, "accounts", json!({"op": "list"})).await["result"].take();
-                snap["onboard"] = json!({"provider": provider, "connected": true});
-                return snap
-            }
+        if signed {
+            Self::check(hub, &json!({})).await;
+            let mut snap = Self::inner(hub, who, "accounts", json!({"op": "list"})).await["result"].take();
+            snap["onboard"] = json!({"provider": provider, "connected": true});
+            return snap
         }
         let list = Self::inner(hub, who, "accounts", json!({"op": "list"})).await;
-        let profiles = list["result"]["profiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let pid = if another {
-            match pick_another_profile(provider, profiles) {
-                Some(id) => id,
-                None => {
-                    let label = next_account_label(provider, profiles);
-                    let made = Self::inner(hub, who, "accounts", json!({"op": "add", "provider": provider, "label": label})).await;
-                    made["result"]["made"].as_str().unwrap_or("").to_string()
-                }
-            }
-        } else {
-            let mine = profiles.iter()
-                .find(|p| p["provider"] == provider && p["label"] == DEFAULT && p["kind"].as_str().unwrap_or("").is_empty());
-            match mine {
-                Some(p) => p["id"].as_str().unwrap_or("").to_string(),
-                None => { let made = Self::inner(hub, who, "accounts", json!({"op": "add", "provider": provider, "label": DEFAULT})).await; made["result"]["made"].as_str().unwrap_or("").to_string() }
-            }
+        let mine = |v: &Value| v["result"]["profiles"].as_array().into_iter().flatten()
+            .find(|p| p["provider"] == provider && p["label"] == DEFAULT && p["kind"].as_str().unwrap_or("").is_empty()).cloned();
+        let pid = match mine(&list) {
+            Some(p) => p["id"].as_str().unwrap_or("").to_string(),
+            None => { let made = Self::inner(hub, who, "accounts", json!({"op": "add", "provider": provider, "label": DEFAULT})).await; made["result"]["made"].as_str().unwrap_or("").to_string() }
         };
         if pid.is_empty() { return json!({"error": "The account could not be made here."}) }
         // a sign-in already going (a second press) is kept: its link opens again
         let r = Self::inner(hub, who, "accounts", json!({"op": "login", "profile": pid, "mode": "browser"})).await;
         let mut snap = if r["result"].is_object() { r["result"].clone() } else { Self::inner(hub, who, "accounts", json!({"op": "list"})).await["result"].take() };
         if snap["error"] == super::accounts_io::SIGNING_IN { snap["error"] = json!("") }
-        snap["onboard"] = json!({"provider": provider, "connected": false, "profile": pid, "another": another});
+        snap["onboard"] = json!({"provider": provider, "connected": false, "profile": pid});
         snap
     }
     /// The uberbot for a home with no bots, made where nobody was asked for a name (a home move with none yet): the neutral default, or the
@@ -592,7 +541,11 @@ impl OnboardRpc {
             if let Ok(r) = serde_json::from_str::<Value>(cmd["text"].as_str().unwrap_or("")) {
                 if let Some(h) = r["m"].as_str().and_then(|m| hub.rpc_for(m)) {
                     let m = r["m"].as_str().unwrap_or("");
-                    let replies = h.call(hub, who, &r["id"], m, &r["p"]).await;
+                    // in a task of its own: a project whose first thread starts with a prompt goes through three commands, too deep for the
+                    // stack of the one that is already running this (and a page closed meanwhile does not cut it short)
+                    let (hub2, who2, r2) = (hub.clone(), Caller { gen: who.gen.clone(), client: who.client }, r.clone());
+                    let replies = tokio::spawn(async move { h.call(&hub2, &who2, &r2["id"], r2["m"].as_str().unwrap_or(""), &r2["p"]).await }).await
+                        .unwrap_or_else(|e| vec![json!({"ok": false, "error": format!("The hub could not do it: {e}")})]);
                     if let Some(rep) = replies.into_iter().next() {
                         if m == "project.new" && rep["ok"] == false {
                             let err = rep["error"].as_str()
@@ -654,7 +607,7 @@ impl RpcHandler for OnboardRpc {
                 "onboard.check" => { let (h, q) = (hub.clone(), p.clone()); tokio::spawn(async move { OnboardRpc::check(&h, &q).await }); vec![ok] }
                 "onboard.install" => match OnboardRpc::install(hub, p["tool"].as_str().unwrap_or("")).await { Ok(m) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"message":m}})], Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})] },
                 "onboard.uber" => { OnboardRpc::uber(hub, who).await; vec![ok] }
-                "onboard.connect" => { let r = OnboardRpc::connect(hub, who, p["provider"].as_str().unwrap_or(""), p["another"].as_bool().unwrap_or(false)).await; vec![json!({"t":"reply","id":id,"ok":r["error"].as_str().unwrap_or("").is_empty(),"result":r})] }
+                "onboard.connect" => { let r = OnboardRpc::connect(hub, who, p["provider"].as_str().unwrap_or("")).await; vec![json!({"t":"reply","id":id,"ok":r["error"].as_str().unwrap_or("").is_empty(),"result":r})] }
                 "onboard.act" => { let r = OnboardRpc::handle_act(hub, who, p).await; vec![json!({"t":"reply","id":id,"ok":true,"result":r})] }
                 _ => { let r = OnboardRpc::web_view(hub, p).await; vec![json!({"t":"reply","id":id,"ok":true,"result":r})] }
             }
@@ -810,34 +763,5 @@ echo 10.99.0
         assert!(gone, "the hung probe (pid {pid}) is killed");
         assert_eq!(tree(&home), before, "no half-saved settings in the person's home");
         assert!(!Path::new(f[1]).exists(), "the probe's folder, with its temp, is removed");
-    }
-    #[test] fn another_account_picks_next_free_label_and_reuses_unfinished_profile() {
-        let empty: Vec<Value> = vec![];
-        assert_eq!(next_account_label("claude", &empty), "Claude 2");
-        assert_eq!(next_account_label("codex", &empty), "Codex 2");
-        assert_eq!(pick_another_profile("claude", &empty), None);
-
-        let profiles = vec![
-            json!({"id": "p1", "provider": "claude", "label": "Default", "kind": "", "state": "disconnected"}),
-            json!({"id": "p2", "provider": "claude", "label": "claude 2", "kind": "", "state": "connected", "identity": {"email": "a@example.com"}}),
-            json!({"id": "p3", "provider": "codex", "label": "Codex 2", "kind": "", "state": "connecting"}),
-            json!({"id": "p4", "provider": "claude", "label": "Claude 3", "kind": "api", "state": "disconnected"}),
-            json!({"id": "p5", "provider": "claude", "label": "Claude 4", "kind": "", "state": "expired", "identity": {"email": "old@example.com"}}),
-            json!({"id": "p6", "provider": "claude", "label": "Claude 5", "kind": "", "state": "unchecked"}),
-            json!({"id": "p7", "provider": "claude", "label": "Claude 6", "kind": "", "state": "disconnected", "identity": {"email": "signed-out@example.com"}}),
-        ];
-        // Skips "claude 2" (case-insensitive) and "Claude 3".."Claude 6"
-        assert_eq!(next_account_label("claude", &profiles), "Claude 7");
-        assert_eq!(next_account_label("codex", &profiles), "Codex 3");
-        // Never reuses Default, connected, non-empty kind, expired, unchecked, or previously-identified profiles
-        assert_eq!(pick_another_profile("claude", &profiles), None);
-        // Reuses unfinished non-Default profile with no identity for Codex
-        assert_eq!(pick_another_profile("codex", &profiles), Some("p3".into()));
-
-        let with_pending = vec![
-            json!({"id": "p1", "provider": "claude", "label": "Default", "kind": "", "state": "connected"}),
-            json!({"id": "p8", "provider": "claude", "label": "Claude 2", "kind": "", "state": "disconnected", "identity": {}}),
-        ];
-        assert_eq!(pick_another_profile("claude", &with_pending), Some("p8".into()));
     }
 }

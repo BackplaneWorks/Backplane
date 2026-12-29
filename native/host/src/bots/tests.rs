@@ -81,6 +81,20 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     assert_eq!(log(&hub).iter().filter(|e| e["$"] == "UberSet").count(), 2);
 }
 
+/// The Web app's Create Uberbot (data/1 `bot.create`): the bot has the colour picked and is the uberbot when the answer comes; a hub makes one.
+#[tokio::test] async fn a_browser_makes_the_uberbot_with_its_colour_and_only_one() {
+    let (hub, _b, _r) = start("data-create", "").await;
+    let mut c = crate::hub::Conn { local_view_socket: false, sent: vec![], client: 0, gen: String::new(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
+    let r = crate::data::ext::call(&hub, &mut c, "bot.create", &json!({"name":"Nori","color":"#6fb1f2"}), true).await.unwrap().unwrap();
+    let ev = log(&hub);
+    let b = ev.iter().find(|e| e["$"] == "BotSet").unwrap();
+    assert_eq!((&b["id"], b["name"].as_str(), b["color"].as_str()), (&r["bot"], Some("Nori"), Some("#6fb1f2")));
+    assert_eq!(ev.iter().find(|e| e["$"] == "UberSet").map(|e| &e["bot"]), Some(&r["bot"]), "promoted before the answer");
+    let again = crate::data::ext::call(&hub, &mut c, "bot.create", &json!({"name":"Second"}), true).await.unwrap().unwrap_err();
+    assert!(again.to_string().contains("This hub has an uberbot already."), "{again}");
+    assert_eq!(log(&hub).iter().filter(|e| e["$"] == "BotSet").count(), 1);
+}
+
 #[tokio::test] async fn bots_edit_keeps_what_is_not_given_and_delete_stops_the_thread_after_the_commit() {
     let (hub, _b, rec) = start("edit", "").await;
     let b = rpc(&hub, "bots.create", json!({"name":"bo","look":5,"persona":"p1"})).await["bot"].as_str().unwrap().to_string();

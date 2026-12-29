@@ -40,6 +40,7 @@ class StubEl {
     }
   }
   getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
+  replaceChildren(...nodes: Array<StubEl | string>): void { this.children = []; this.append(...nodes); }
   append(...nodes: Array<StubEl | string>): void {
     for (const n of nodes) {
       if (typeof n === "string") this.textContent += n;
@@ -117,6 +118,16 @@ describe("Web onboarding 3-step parity", () => {
     expect(words(found)).toContain("10.0.1");
     expect(words(found)).toContain("/usr/bin/kicad");
     expect(found.findAll((n) => n.tagName === "BUTTON")).toEqual([]);
+    expect(found.findAll((n) => n.tagName === "IMG").map((n) => [n.attrs["data-logo"], n.src])).toEqual([["kicad", "/assets/tool-kicad.svg"]]);
+  });
+
+  test("every agent that is missing installs with one press, and Step 1 has no line under its title", () => {
+    const { host, actions } = draw(pages.gated);
+    const gone = host.byTestId("ob-agents-missing")!;
+    gone.findAll((n) => n.tagName === "BUTTON").forEach((n) => n.click());
+    expect(actions).toEqual(["codex", "antigravity", "grok", "muse", "opencode", "pi", "deepseek", "omp"].map((v) => ["ob-install", v]));
+    expect(gone.findAll((n) => n.tagName === "A")).toEqual([]);
+    expect(host.findAll((n) => n.className === "bp-ob-subhead")).toEqual([]);
   });
 
   test("no agent set up: Continue is off, says why, and no later step can be reached; one set up turns it on", () => {
@@ -222,31 +233,57 @@ describe("Web onboarding 3-step parity", () => {
     overlay.close();
   });
 
-  test("Add another account asks for a new one of that provider", () => {
-    const { host, actions } = draw(pages.configured);
-    host.byTestId("ob-add-account")!.findAll((n) => n.tagName === "BUTTON").forEach((n) => n.click());
-    expect(actions).toEqual([["ob-add-account", "claude"], ["ob-add-account", "codex"]]);
-  });
-
-  test("Step 2 takes a name, a folder and a starting point, and shows why a project was not made", () => {
+  test("Step 2 takes what to build, a name and a folder, and shows why a project was not made", () => {
     const { host, actions, fields } = draw(pages.project);
     const name = host.findAll((n) => n.attrs["data-field"] === "obname")[0];
     name.value = "Motor driver";
     name.fire("input");
     expect(fields).toEqual([["obname", "Motor driver"]]);
-    host.byTestId("ob-template-board")!.click();
+    const prompt = host.findAll((n) => n.attrs["data-field"] === "obprompt")[0];
+    expect([prompt.tagName, prompt.value]).toEqual(["TEXTAREA", ""]);
+    prompt.value = "A lamp";
+    prompt.fire("input");
+    expect(fields[1]).toEqual(["obprompt", "A lamp"]);
+    prompt.fire("keydown", { key: "Enter" });
+    expect(actions).toEqual([]);
+    const cards = ["air", "motor", "tracker"].map((id) => host.byTestId(`ob-example-${id}`)!);
+    for (const c of cards) for (const w of ["Electronics", "Simulation", "Mechanical"]) expect(words(c)).toContain(w);
+    cards[1].click();
     name.fire("keydown", { key: "Enter" });
-    expect(actions).toEqual([["ob-template", "board"], ["ob-next", ""]]);
+    expect(actions).toEqual([["ob-example", "motor"], ["ob-next", ""]]);
     const failed = draw({ ...pages.project, project: { ...pages.project.project, error: "That folder cannot be written." } });
     expect(words(failed.host.byTestId("ob-error-banner"))).toContain("That folder cannot be written.");
   });
 
-  test("Step 3 says what bots do, and finishes or opens them", () => {
+  test("Step 3 says what bots do, and makes the first one or goes on without", () => {
     const { host, actions } = draw(pages.bots);
     expect(host.byTestId("ob-bots")!.children.map((n) => n.attrs["data-testid"])).toEqual(["ob-bot-orders", "ob-bot-email", "ob-bot-followup", "ob-bot-coordinate"]);
-    host.byTestId("ob-manage")!.click();
+    expect([host.byTestId("ob-manage"), host.findAll((n) => n.className === "bp-ob-subhead").length]).toEqual([undefined, 0]);
+    host.byTestId("ob-skip")!.click();
     host.byTestId("ob-next")!.click();
-    expect(actions).toEqual([["ob-manage-bots", ""], ["ob-next", ""]]);
+    expect(actions).toEqual([["ob-skip-bot", ""], ["ob-next", ""]]);
+    const have = draw({ ...pages.bots, manage: { label: "Open my bot", action: "ob-uber-open", value: "", on: false } });
+    have.host.byTestId("ob-manage")!.click();
+    expect(have.actions).toEqual([["ob-uber-open", ""]]);
+  });
+
+  test("Step 3 shows the cat, and a colour pressed is on it at once", () => {
+    const { host, actions } = draw(pages.bots);
+    const stage = host.byTestId("ob-cat-preview")!;
+    const fills = () => stage.findAll((n) => n.tagName.toLowerCase() === "path").map((n) => n.attrs.fill);
+    expect(fills().length).toBeGreaterThan(12);
+    expect(fills()).not.toContain("#7fc8a9");
+    host.byTestId("ob-cat-color-7fc8a9")!.click();
+    expect(fills()).toContain("#7fc8a9");
+    expect(["7fc8a9", "own"].map((c) => host.byTestId(`ob-cat-color-${c}`)!.attrs["aria-pressed"])).toEqual(["true", "false"]);
+    const custom = host.byTestId("ob-cat-custom")!;
+    custom.value = "#123456";
+    custom.fire("change");
+    expect(fills()).toContain("#123456");
+    host.byTestId("ob-cat-color-own")!.click();
+    expect(actions).toEqual([["ob-uber", "color\u001f#7fc8a9"], ["ob-uber", "color\u001f#123456"], ["ob-uber", "color\u001f"]]);
+    host.findAll((n) => n.attrs["data-field"] === "obubername")[0].fire("keydown", { key: "Enter" });
+    expect(actions.at(-1)).toEqual(["ob-next", ""]);
   });
 
 

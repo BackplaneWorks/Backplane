@@ -1,6 +1,9 @@
 //! The new-bot and new-room forms:
 //! the form is open while the session's scratch `@bnew` / `@rnew` is "1"; its typed fields are `@f.name`, `@f.persona`, `@f.rname` (the `bfield` action), the provider `@bnew.provider`, the
 //! members `@rnew.members` (bot ids, one a line). Create and Save are the hub's `bots.create` and `bots.room`. The screen's `newBot` / `newRoom` objects come from here.
+//! `bot-new` with the value `uber` opens the same form as Create Uberbot (`@bnew.uber`): the name with the cat and its colours (`@bnew.color`,
+//! `@bnew.look`, the presses `bnew-cat`), the row setup's last step has (onboard_uber.rs `cat_row`), and no provider or persona.
+use super::onboard_uber as uber;
 use crate::state::State;
 use serde_json::{json, Value};
 
@@ -25,7 +28,7 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
     let mut cmds = vec![];
     let provider = { let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or(""); let p = crate::settings::models::default_now(get("agent.provider"), get("accounts.inventory")); if PROVIDERS.contains(&p.as_str()) { p } else { "claude".into() } };
     let patch = match action {
-        "bot-new" => json!({"drafts": {"@bnew": "1", "@rnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "", "@bnew.provider": provider}}),
+        "bot-new" => json!({"drafts": {"@bnew": "1", "@bnew.uber": if value == "uber" { "1" } else { "" }, "@bnew.color": "", "@bnew.look": "", "@f.bcustom": "", "@rnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "", "@bnew.provider": provider}}),
         "room-new" => json!({"drafts": {"@rnew": "1", "@bnew": "", "@f.rname": "", "@rnew.members": ""}}),
         "form-close" => match value { "@bnew" => json!({"drafts": {"@bnew": ""}}), "@rnew" => json!({"drafts": {"@rnew": ""}}), "@onew" => json!({"drafts": {"@onew": ""}}), _ => return None },
         "bfield" => {
@@ -36,7 +39,7 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
                 // `title`: the rename box (commands/actions.rs `rename-save` reads it when the press does not carry the title)
                 // a When typed again takes the hub's refusal of the last one away (it was about that field)
                 "ocron" => json!({"drafts": {"@f.ocron": text, "@f.oerr": ""}}),
-                "persona" | "rname" | "rpost" | "oname" | "oprompt" | "todonew" | "title" => json!({"drafts": {format!("@f.{name}"): text}}),
+                "persona" | "bcustom" | "rname" | "rpost" | "oname" | "oprompt" | "todonew" | "title" => json!({"drafts": {format!("@f.{name}"): text}}),
                 n if n.starts_with("todo.") && n.len() > 5 && n.len() < 100 => json!({"drafts": {format!("@f.{n}"): text}}),
                 "provider" if PROVIDERS.contains(&text) => json!({"drafts": {"@bnew.provider": text}}),
                 _ => return None,
@@ -47,6 +50,23 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
             let mut m = members(session);
             if let Some(i) = m.iter().position(|x| x == id) { m.remove(i); } else { m.push(id.to_string()); }
             json!({"drafts": {"@rnew.members": m.join("\n")}})
+        }
+        "bnew-cat" if on(session, "@bnew") && on(session, "@bnew.uber") => {
+            let (name, look) = (draft(session, "@f.name").trim(), draft(session, "@bnew.look").parse().ok());
+            let look = look.unwrap_or_else(|| crate::bots::cat::look_of(&if name.is_empty() { uber::free_default(st) } else { name.to_string() }));
+            match uber::cat_press("@bnew", look, draft(session, "@f.bcustom"), value)? {
+                Ok(mut d) => { d["@f.berr"] = json!(""); json!({"drafts": d}) }
+                Err(e) => json!({"drafts": {"@f.berr": e}}),
+            }
+        }
+        "bot-create" if on(session, "@bnew") && on(session, "@bnew.uber") => {
+            let name = Some(draft(session, "@f.name").trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| uber::free_default(st));
+            if let Some(e) = uber::name_problem(st, &name, None) { return Some(Out { patch: json!({"drafts": {"@f.berr": e}}), cmds }) }
+            let mut p = json!({"name": name, "uber": true, "color": draft(session, "@bnew.color")});
+            if let Ok(l) = draft(session, "@bnew.look").parse::<u64>() { p["look"] = json!(l); }
+            let req = rid;
+            send(hub, "bots.create", p, &mut cmds, &mut rid);
+            json!({"drafts": {"@bnew": "", "@bnew.uber": "", "@f.name": "", "@f.berr": "", format!("@b.req:{req}"): name}})
         }
         "bot-create" if on(session, "@bnew") => {
             let name = draft(session, "@f.name").trim();
@@ -112,8 +132,13 @@ pub fn routine_form(session: &Value) -> Value {
 }
 
 /// The screen's `newBot` object: None while the form is shut.
-pub fn new_bot(session: &Value) -> Option<Value> {
+pub fn new_bot(st: &State, session: &Value) -> Option<Value> {
     if !on(session, "@bnew") { return None }
+    if on(session, "@bnew.uber") {
+        let mut cat = uber::cat_row("name", "bcustom", draft(session, "@f.name"), draft(session, "@f.bcustom"), draft(session, "@bnew.look").parse().ok(), draft(session, "@bnew.color"), "bnew-cat", None, "");
+        cat["blank"] = json!(uber::free_default(st)); cat["fields"][0]["hint"] = json!(uber::DEFAULT_NAME);
+        return Some(json!({"uber": true, "hint": uber::DEFAULT_NAME, "name": draft(session, "@f.name"), "persona": "", "error": draft(session, "@f.berr"), "providers": [], "cat": cat}))
+    }
     let cur = draft(session, "@bnew.provider");
     Some(json!({"hint": "Name", "name": draft(session, "@f.name"), "persona": draft(session, "@f.persona"), "error": draft(session, "@f.berr"),
         "providers": PROVIDERS.iter().map(|p| json!({"label": provider_name(p), "provider": p, "on": *p == cur})).collect::<Vec<_>>()}))
@@ -130,3 +155,37 @@ pub fn new_room(st: &State, hub: &str, session: &Value) -> Option<Value> {
         "picks": bots.iter().map(|(id, b)| json!({"id": format!("{hub}|{id}"), "name": b.name, "on": have.iter().any(|h| h == *id)})).collect::<Vec<_>>()}))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sess(d: Value) -> Value { json!({"rid": 4, "drafts": d}) }
+    fn press(st: &State, d: Value, action: &str, value: &str) -> Out { act(st, "h", &sess(d), action, value).unwrap() }
+    fn sent(o: &Out) -> Value { serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap() }
+
+    #[test] fn create_uberbot_is_the_new_bot_form_with_the_cat_and_its_colours() {
+        let mut st = State::new();
+        let d = press(&st, json!({}), "bot-new", "uber").patch["drafts"].clone();
+        let f = new_bot(&st, &sess(d.clone())).unwrap();
+        assert_eq!((&f["uber"], &f["cat"]["act"], &f["cat"]["blank"], f["providers"].as_array().unwrap().len()), (&json!(true), &json!("bnew-cat"), &json!("Assistant"), 0));
+        let mut with = d.clone(); with["@bnew.color"] = press(&st, d.clone(), "bnew-cat", "color\u{1f}#A98BF0").patch["drafts"]["@bnew.color"].clone();
+        assert_eq!(new_bot(&st, &sess(with.clone())).unwrap()["cat"]["color"], "#a98bf0");
+        let o = press(&st, with.clone(), "bot-create", "");
+        assert_eq!((sent(&o)["m"].clone(), sent(&o)["p"].clone()), (json!("bots.create"), json!({"name": "Assistant", "uber": true, "color": "#a98bf0"})));
+        assert_eq!((o.patch["drafts"]["@bnew"].clone(), o.patch["drafts"]["@b.req:4"].clone()), (json!(""), json!("Assistant")), "shut, and its reply opens the bot");
+        assert_eq!(press(&st, d.clone(), "bnew-cat", "custom\u{1f}mauve").patch["drafts"]["@f.berr"], "Type a colour like #6fb3f2.");
+        // a name that is taken keeps the form; a blank one takes the next default
+        st.bots_nav.insert("b1".into(), crate::state::BotNav { name: "Assistant".into(), ..Default::default() });
+        with["@f.name"] = json!("assistant");
+        let o = press(&st, with.clone(), "bot-create", ""); assert!(o.cmds.is_empty()); assert_eq!(o.patch["drafts"]["@f.berr"], "A bot named assistant already exists.");
+        assert_eq!(sent(&press(&st, d, "bot-create", ""))["p"]["name"], "Assistant2");
+    }
+    #[test] fn new_bot_stays_the_plain_form() {
+        let st = State::new();
+        let d = press(&st, json!({"@bnew.uber": "1"}), "bot-new", "").patch["drafts"].clone();
+        let f = new_bot(&st, &sess(d.clone())).unwrap(); assert!(f["uber"].is_null() && !f["providers"].as_array().unwrap().is_empty());
+        let mut named = d.clone(); named["@f.name"] = json!("ada");
+        assert!(sent(&press(&st, named, "bot-create", ""))["p"]["uber"].is_null());
+        assert!(act(&st, "h", &sess(d), "bnew-cat", "shuffle").is_none(), "no cat to press there");
+    }
+}
