@@ -24,10 +24,10 @@ pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.3.tar.gz", sha256: "2754b32f9f99739af60ed0e66f4a096ea7f379004aa5248059a7c6f8db84fa6d", format: "tar.gz", cli: "bin/kicad-cli", size: 1119681963, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.3.zip", sha256: "ea8d926579529898c7a55d49b5aae3c924566ecee56d8522448025013bc337f4", format: "zip", cli: "bin/kicad-cli.exe", size: 877410300, caps: &[], min_os: &[] };
-// KiCad Blood runtimes (10.99.0-bp.18.0+, now 18.1 from source a12fecb71b). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
-pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.1.tar.gz", sha256: "f0351136a22f4f215962e87e5ee961274be4dd2aec1fe5b727194e06d212b604", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 844495682, caps: &[], min_os: &[] };
-pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.1.tar.gz", sha256: "a8c8984aeb86b238e3270115c1d82b2edfbf699da6f223b50d3a001bc734b0eb", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 756832518, caps: &[], min_os: &[15, 0] };
-pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.1.zip", sha256: "5f2f5998bb145a477987b356258e9d6164b341b909e3d58b6b3766338a721530", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 787636453, caps: &[], min_os: &[] };
+// KiCad Blood runtimes (10.99.0-bp.18.0+, now 18.2 from source e668ecac7a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
+pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.2.tar.gz", sha256: "d540884f3ef8070074270f232b164ae7897461a76fbec823b1bc3c003a0cd657", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 844536781, caps: &[], min_os: &[] };
+pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.2.tar.gz", sha256: "749beb43ea382acc799f4c8272c40fc5ad49a5e3517063f0063455cd3c790efe", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 757042346, caps: &[], min_os: &[15, 0] };
+pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.2.zip", sha256: "4d8aea5f2739ac43d936088e3033111b8bfee31797eef8e56fa2a3787d68af57", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 787740610, caps: &[], min_os: &[] };
 /// Whether Settings > Labs offers to download and install experimental KiCad Blood (18.0+) and `kicad.install` accepts it.
 /// False stops new downloads of it; whoever has it keeps it.
 /// "Use KiCad Blood" and "Go back" depend only on what is on disk.
@@ -1149,11 +1149,11 @@ mod tests {
         // OFFER_BLOOD = false refuses an explicit request for the pinned Blood; OFFER_BLOOD = true accepts it
         assert!(resolve_install_target(false, false, Some(LINUX_BLOOD.version), Some(&LINUX), Some(&LINUX_BLOOD), false).is_err());
         assert_eq!(resolve_install_target(false, false, Some(LINUX_BLOOD.version), Some(&LINUX), Some(&LINUX_BLOOD), true), Ok(Some(&LINUX_BLOOD)));
-        // Blood 18.0 -> Blood 18.1 stays automatic even when regular is default and OFFER_BLOOD is false; Blood 18.0 -> regular 17.3 NEVER happens
+        // Blood 18.1 -> Blood 18.2 stays automatic even when regular is default and OFFER_BLOOD is false; Blood 18.1 -> regular 17.3 NEVER happens
         assert_eq!(resolve_install_target(true, true, None, Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX_BLOOD)));
-        let b18_dir = parent.join("10.99.0-bp.18.0");
+        let b18_dir = parent.join("10.99.0-bp.18.1");
         std::fs::create_dir_all(b18_dir.join("bin")).unwrap();
-        std::fs::write(b18_dir.join("manifest.json"), r#"{"version":"10.99.0-bp.18.0","engineVersion":"10.99.0-bp.17.4+blood","engine":"blood"}"#).unwrap();
+        std::fs::write(b18_dir.join("manifest.json"), r#"{"version":"10.99.0-bp.18.1","engineVersion":"10.99.0-bp.17.4+blood","engine":"blood"}"#).unwrap();
         let b18 = Env {
             cli: b18_dir.join("bin/blood-kicad-cli").to_string_lossy().into(),
             root: b18_dir.to_string_lossy().into(),
@@ -1161,8 +1161,8 @@ mod tests {
             version: "10.99.0-bp.17.4+blood".into(),
             ..Default::default()
         };
-        let b18_1 = Package { version: "10.99.0-bp.18.1", release: "backplane-kicad-v10.99.0-bp.18.1", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.1.tar.gz", ..LINUX_BLOOD };
-        assert!(managed_upgrade(&places, &b18, &b18_1));
+        let b18_2 = LINUX_BLOOD;
+        assert!(managed_upgrade(&places, &b18, &b18_2));
         assert!(!managed_upgrade(&places, &b18, &LINUX));
         // After Go back (legacy set) with 17.2 and 18.0 on disk, start_install sees 17.2 (not 18.0):
         // explicit Update KiCad to 17.3 is allowed, and automatic updates follow 17.x rather than Blood.
@@ -1192,7 +1192,7 @@ mod tests {
             assert!(refusal(&env_leg.cli, &env_leg.status, &ver_leg, true, false, Some(&LINUX)).is_none(), "17.2 -> 17.3 update allowed under legacy");
             assert_eq!(resolve_install_target(is_blood_env(&env_leg), true, None, Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX)));
             assert!(managed_upgrade(&places_leg, &env_leg, &LINUX));
-            assert!(!managed_upgrade(&places_leg, &env_leg, &b18_1));
+            assert!(!managed_upgrade(&places_leg, &env_leg, &b18_2));
         }
         // On Blood 18.0 with regular default, no offer to downgrade to 17.3
         assert!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.18.0", &[], "linux").is_none());

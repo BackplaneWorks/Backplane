@@ -35,8 +35,8 @@ cef = { version = "=154.5.0", default-features = false, optional = true }
 # the client window's native handle, the parent of the Browser tab's windowed Chromium (viewers/cef_native.rs); the version gpui implements
 raw-window-handle = "0.6"
 # The KiCad editor (GPL-3.0-or-later) has a repository of its own; scripts/pin-kicad-blood.sh moves the commit. Without access to it: no-blood/config.toml.
-kicad-blood-gpui = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "a12fecb71bf0404a6fb4df5086725e56eb098174", optional = true }
-kicad-blood-sys = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "a12fecb71bf0404a6fb4df5086725e56eb098174", optional = true }
+kicad-blood-gpui = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "e668ecac7a4797d290696c4b49f0efb694c9aef5", optional = true }
+kicad-blood-sys = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "e668ecac7a4797d290696c4b49f0efb694c9aef5", optional = true }
 bp-prof = { path = "../host/crates/bp-prof", optional = true }
 bp-plat = { path = "../host/crates/bp-plat" }
 anyhow = "1"
