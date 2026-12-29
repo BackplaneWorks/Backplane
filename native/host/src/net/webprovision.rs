@@ -1547,6 +1547,18 @@ mod tests {
         drop(first);
         let sock_path = dir.join("browser.sock");
         assert!(sock_path.exists());
+        // A program that another test is starting right now holds a copy of the closed socket until its own code runs, and answers on it so long.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match tokio::net::UnixStream::connect(&sock_path).await {
+                Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => break,
+                other => assert!(
+                    std::time::Instant::now() < end,
+                    "browser.sock still answers 2 s after its listener was closed: {other:?}"
+                ),
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         let err = match super::super::webtransport::BrowserListener::bind(&dir, authority.into(), proxy) {
             Ok(_) => panic!("stale socket must cause plain BrowserListener::bind to fail"),
             Err(err) => err,
