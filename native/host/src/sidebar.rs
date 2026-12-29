@@ -773,7 +773,7 @@ fn display_tree_cached(st: &State) -> std::sync::Arc<DisplayTree> {
 struct OwnedShelves {
     pinned: Vec<String>,
     active: Vec<String>,
-    settled: Vec<String>,
+    settled: std::sync::Arc<Vec<String>>,
     hidden: Vec<String>,
     snoozed: Vec<String>,
 }
@@ -781,6 +781,7 @@ struct OwnedShelves {
 struct PlannedOwned {
     id: String,
     latest: u64,
+    latest_tid: String,
     sh: OwnedShelves,
     settled_sorted: bool,
     settled_count: usize,
@@ -805,6 +806,8 @@ struct PlanProjScopeKey {
 
 struct CachedPlanProj {
     proj_rev: u64,
+    proj_join_rev: u64,
+    tree_rev: u64,
     need_settled_sort: bool,
     collect_settled: bool,
     valid_from: u64,
@@ -812,6 +815,161 @@ struct CachedPlanProj {
     created: u64,
     order_key: String,
     planned: std::sync::Arc<PlannedOwned>,
+}
+
+#[inline]
+fn is_plan_excluded(
+    st: &State,
+    id: &str,
+    bits: u32,
+    has_swarms: bool,
+    has_child_parents: bool,
+    tree: &DisplayTree,
+) -> bool {
+    const MASK: u32 = crate::state::PB_RUN | crate::state::PB_SWARM_MEMBER | crate::state::PB_TASK_CHILD;
+    if (bits & MASK) != 0 {
+        if (bits & crate::state::PB_RUN) != 0 { return true }
+        if (bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id) { return true }
+        if (bits & crate::state::PB_TASK_CHILD) != 0
+            && has_child_parents
+            && tree.child_display_parent.contains_key(id)
+            && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
+                || st.pebble.has_any_non_bot_task_parent(id, st))
+        {
+            return true;
+        }
+    }
+    matches!(id.as_bytes().first(), Some(b'r' | b'm')) && crate::state::is_mail_run_id(id)
+}
+
+/// Incrementally patch an existing `CachedPlanProj` when only tracked single-thread mutations
+/// occurred in a project (`State::proj_dirty_threads_since`), avoiding O(N) rescans of thousands
+/// of settled threads in `plan_for_mode` / `plan_for_active_mode`.
+#[allow(clippy::too_many_arguments)]
+fn try_patch_plan_proj(
+    st: &State,
+    tree: &DisplayTree,
+    entry: &CachedPlanProj,
+    pid: &str,
+    proj_rev: u64,
+    active_only: bool,
+    has_swarms: bool,
+    has_child_parents: bool,
+    now: u64,
+) -> Option<CachedPlanProj> {
+    if entry.proj_join_rev != st.proj_join_rev(pid)
+        || entry.tree_rev != st.tree_rev
+        || now < entry.valid_from
+        || now >= entry.valid_until
+    {
+        return None;
+    }
+    let dirty = st.proj_dirty_threads_since(pid, entry.proj_rev)?;
+    if dirty.is_empty() {
+        return None;
+    }
+    let prev = &entry.planned;
+    let mut latest = prev.latest;
+    let mut latest_tid = prev.latest_tid.clone();
+    let mut pinned = prev.sh.pinned.clone();
+    let mut active = prev.sh.active.clone();
+    let mut hidden = prev.sh.hidden.clone();
+    let mut settled_count = prev.settled_count;
+
+    for &tid in &dirty {
+        if prev.proj_has_kid && tree.tree_members.contains(tid) {
+            return None;
+        }
+        let t = st.threads.get(tid)?;
+        if t.project != pid || t.deleted {
+            return None;
+        }
+        if is_plan_excluded(st, tid, t.pebble_bits, has_swarms, has_child_parents, tree) {
+            return None;
+        }
+        let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
+        if !active_only {
+            if tid == prev.latest_tid.as_str() && touched < prev.latest {
+                return None;
+            }
+            if touched > latest {
+                latest = touched;
+                latest_tid = tid.to_string();
+            }
+        }
+        let in_pinned = pinned.iter().any(|x| x == tid);
+        let in_active = !in_pinned && active.iter().any(|x| x == tid);
+        let in_hidden = !in_pinned && !in_active && hidden.iter().any(|x| x == tid);
+        let was_non_settled = in_pinned || in_active || in_hidden;
+        let new_shelf = shelf_at(t, 0, now);
+        if new_shelf == Shelf::Snoozed {
+            return None;
+        }
+        let now_settled = new_shelf == Shelf::Settled;
+        if was_non_settled && now_settled {
+            if active_only || entry.collect_settled || prev.proj_has_kid {
+                return None;
+            }
+            settled_count += 1;
+        } else if !was_non_settled && !now_settled {
+            if active_only || entry.collect_settled || prev.proj_has_kid {
+                return None;
+            }
+            settled_count = settled_count.checked_sub(1)?;
+        } else if !was_non_settled && now_settled {
+            if entry.need_settled_sort || (active_only && t.settled_at.saturating_add(QUIET_DAYS) > now) {
+                return None;
+            }
+        }
+        if in_pinned { pinned.retain(|x| x != tid); }
+        if in_active { active.retain(|x| x != tid); }
+        if in_hidden { hidden.retain(|x| x != tid); }
+        match new_shelf {
+            Shelf::Pinned => pinned.push(tid.to_string()),
+            Shelf::Active => active.push(tid.to_string()),
+            Shelf::Hidden => if !active_only { hidden.push(tid.to_string()); },
+            Shelf::Settled | Shelf::Snoozed => {}
+        }
+    }
+    if !active_only && pinned.len() > 1 {
+        pinned.sort_unstable_by(|ia, ib| {
+            let (ta, tb) = (&st.threads[ia.as_str()], &st.threads[ib.as_str()]);
+            ta.pinned_at.cmp(&tb.pinned_at).then_with(|| rank(tb).cmp(&rank(ta))).then_with(|| ia.cmp(ib))
+        });
+    }
+    if !active_only && active.len() > 1 {
+        active.sort_unstable_by(|ia, ib| {
+            let (ta, tb) = (&st.threads[ia.as_str()], &st.threads[ib.as_str()]);
+            rank(tb).cmp(&rank(ta)).then_with(|| ia.cmp(ib))
+        });
+    }
+    let planned = std::sync::Arc::new(PlannedOwned {
+        id: prev.id.clone(),
+        latest,
+        latest_tid,
+        sh: OwnedShelves {
+            pinned,
+            active,
+            settled: std::sync::Arc::clone(&prev.sh.settled),
+            hidden,
+            snoozed: prev.sh.snoozed.clone(),
+        },
+        settled_sorted: prev.settled_sorted,
+        settled_count,
+        proj_has_kid: prev.proj_has_kid,
+    });
+    Some(CachedPlanProj {
+        proj_rev,
+        proj_join_rev: entry.proj_join_rev,
+        tree_rev: entry.tree_rev,
+        need_settled_sort: entry.need_settled_sort,
+        collect_settled: entry.collect_settled,
+        valid_from: entry.valid_from,
+        valid_until: entry.valid_until,
+        created: entry.created,
+        order_key: entry.order_key.clone(),
+        planned,
+    })
 }
 
 const PLAN_PROJ_CACHE_MAX: usize = 512;
@@ -946,6 +1104,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             id: &'a str,
             created: u64,
             latest: u64,
+            latest_tid: &'a str,
             proj_has_kid: bool,
             need_settled_sort: bool,
             collect_settled: bool,
@@ -978,6 +1137,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             Default::default()
         };
         let mut ps: Vec<(u64, String, std::sync::Arc<PlannedOwned>)> = Vec::with_capacity(st.projects.len());
+        let mut to_cache: Vec<(String, CachedPlanProj)> = Vec::new();
         let mut valid_until = u64::MAX;
         let mut global_next_snooze = u64::MAX;
         if has_snooze {
@@ -988,6 +1148,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             }
             valid_until = valid_until.min(global_next_snooze);
         }
+        let has_active_snooze = global_next_snooze != u64::MAX;
         {
             let mut cache_guard = if let Some(ref skey) = proj_scope_key {
                 PLAN_PROJ_CACHE.lock().ok().map(|mut g| {
@@ -1042,6 +1203,34 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                             ps.push((entry.created, entry.order_key.clone(), std::sync::Arc::clone(&entry.planned)));
                             continue;
                         }
+                        if !has_active_snooze
+                            && !has_order_keys
+                            && entry.proj_rev != prev_rev
+                            && entry.need_settled_sort == need_settled_sort
+                            && entry.collect_settled == collect_settled
+                            && entry.planned.proj_has_kid == proj_has_kid
+                        {
+                            if let Some(patched) = try_patch_plan_proj(
+                                st,
+                                &tree,
+                                entry,
+                                id.as_str(),
+                                prev_rev,
+                                active_only,
+                                has_swarms,
+                                has_child_parents,
+                                o.now,
+                            ) {
+                                valid_until = valid_until.min(patched.valid_until);
+                                if !active_only {
+                                    let q_exp = patched.planned.latest.saturating_add(QUIET_DAYS);
+                                    if q_exp > o.now { valid_until = valid_until.min(q_exp); }
+                                }
+                                ps.push((patched.created, patched.order_key.clone(), std::sync::Arc::clone(&patched.planned)));
+                                to_cache.push((id.clone(), patched));
+                                continue;
+                            }
+                        }
                     }
                 }
                 let cap_settled = if !collect_settled || need_settled_sort || active_only { 0 } else { st.pebble.project_visible_count(id.as_str()) };
@@ -1053,6 +1242,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                     id: id.as_str(),
                     created: p.created,
                     latest: p.created,
+                    latest_tid: "",
                     proj_has_kid,
                     need_settled_sort,
                     collect_settled,
@@ -1068,30 +1258,6 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                     snoozed: Vec::new(),
                 });
             }
-        }
-        #[inline]
-        fn is_plan_excluded(
-            st: &State,
-            id: &str,
-            bits: u32,
-            has_swarms: bool,
-            has_child_parents: bool,
-            tree: &DisplayTree,
-        ) -> bool {
-            const MASK: u32 = crate::state::PB_RUN | crate::state::PB_SWARM_MEMBER | crate::state::PB_TASK_CHILD;
-            if (bits & MASK) != 0 {
-                if (bits & crate::state::PB_RUN) != 0 { return true }
-                if (bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id) { return true }
-                if (bits & crate::state::PB_TASK_CHILD) != 0
-                    && has_child_parents
-                    && tree.child_display_parent.contains_key(id)
-                    && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                        || st.pebble.has_any_non_bot_task_parent(id, st))
-                {
-                    return true;
-                }
-            }
-            matches!(id.as_bytes().first(), Some(b'r' | b'm')) && crate::state::is_mail_run_id(id)
         }
         for b in &mut buckets {
             if fast_active_skip_old_settled {
@@ -1154,7 +1320,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                 }
                 // Side.latest: a thread's last move for its project's place; settling by hand counts
                 let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
-                if touched > b.latest { b.latest = touched; }
+                if touched > b.latest { b.latest = touched; b.latest_tid = id.as_str(); }
                 if t.deleted { continue }
                 let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
                 match shelf_at(t, until, o.now) {
@@ -1201,7 +1367,7 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
                             continue;
                         }
                         let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
-                        if touched > b.latest { b.latest = touched; }
+                        if touched > b.latest { b.latest = touched; b.latest_tid = id.as_str(); }
                     }
                 }
             }
@@ -1238,7 +1404,6 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             }
         }
         let mut kbuf = String::with_capacity(48);
-        let mut to_cache: Vec<(String, CachedPlanProj)> = Vec::new();
         for mut b in buckets {
             if !active_only && b.pinned.len() > 1 {
                 if b.pinned_has_key {
@@ -1304,13 +1469,14 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             let owned_sh = OwnedShelves {
                 pinned: sh.pinned.into_iter().map(str::to_string).collect(),
                 active: sh.active.into_iter().map(str::to_string).collect(),
-                settled: sh.settled.into_iter().map(str::to_string).collect(),
+                settled: std::sync::Arc::new(sh.settled.into_iter().map(str::to_string).collect()),
                 hidden: sh.hidden.into_iter().map(str::to_string).collect(),
                 snoozed: sh.snoozed.into_iter().map(str::to_string).collect(),
             };
             let planned_arc = std::sync::Arc::new(PlannedOwned {
                 id: b.id.to_string(),
                 latest: b.latest,
+                latest_tid: b.latest_tid.to_string(),
                 sh: owned_sh,
                 settled_sorted: b.need_settled_sort,
                 settled_count,
@@ -1319,9 +1485,11 @@ fn plan_inner<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool, act
             if proj_scope_key.is_some() {
                 to_cache.push((b.id.to_string(), CachedPlanProj {
                     proj_rev: st.proj_sidebar_rev(b.id),
+                    proj_join_rev: st.proj_join_rev(b.id),
+                    tree_rev: st.tree_rev,
                     need_settled_sort: b.need_settled_sort,
                     collect_settled: b.collect_settled,
-                    valid_from: if active_only || has_snooze { o.now } else { 0 },
+                    valid_from: if active_only || has_active_snooze { o.now } else { 0 },
                     valid_until: proj_valid_until,
                     created: b.created,
                     order_key: key.clone(),
@@ -1456,7 +1624,7 @@ impl Plan<'_> {
     }
     /// Whether the search finds a thread of this project on any shelf, folded ones too.
     pub fn has_hit(&self, id: &str) -> bool {
-        self.find(id).map_or(false, |(p, _)| [&p.sh.pinned, &p.sh.active, &p.sh.snoozed, &p.sh.settled, &p.sh.hidden].iter().any(|v| v.iter().any(|t| self.tree_hit(t.as_str()))))
+        self.find(id).map_or(false, |(p, _)| [p.sh.pinned.as_slice(), p.sh.active.as_slice(), p.sh.snoozed.as_slice(), p.sh.settled.as_slice(), p.sh.hidden.as_slice()].iter().any(|v| v.iter().any(|t| self.tree_hit(t.as_str()))))
     }
     /// Scratch chats (Legacy.live, Legacy.history): `(rows, history)`. A chat that wants attention always has its row; the rest show when the group is open or a search finds them.
     /// `history` is the rest as `{id, title}`, newest first: what the group counts and the palette jumps to. No row starts a thread: only what exists is listed.
@@ -1718,7 +1886,7 @@ impl Plan<'_> {
                 let t = &st.threads[id.as_str()];
                 if keep(&t.title, ptitle) { live.push((self.urgency(id.as_str(), t), t.activity, id.as_str(), p.id.as_str())); }
             }
-            for id in &p.sh.settled {
+            for id in p.sh.settled.iter() {
                 let t = &st.threads[id.as_str()];
                 if t.settled_at.saturating_add(QUIET_DAYS) > o.now && keep(&t.title, ptitle) {
                     faded_count += 1;
@@ -2515,6 +2683,114 @@ mod tests {
         let ids_ref: Vec<String> = p_ref.ids().into_iter().map(str::to_string).collect();
         set_plan_proj_cache_disabled(false);
         assert_eq!(ids_cached, ids_ref);
+        clear_plan_caches();
+    }
+
+    #[test]
+    fn plan_for_mode_incremental_patch_parity_and_bench() {
+        use std::time::Instant;
+        let _guard = plan_cache_test_lock();
+        let now = 20_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        // 112 projects, 15,500 threads (p000 has 5,000 threads like Backplane)
+        for pi in 0..112usize {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi}"),"root":format!("/home/user/p{pi}"),"at":now - 10_000_000 + pi as u64}));
+        }
+        for ti in 0..15_500usize {
+            let pid = if ti < 5_000 { "p000".to_string() } else { format!("p{:03}", 1 + (ti % 111)) };
+            let tid = format!("t_{ti:05}");
+            let at = now - 5_000_000 + (ti as u64) * 10;
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {ti}"),"at":at}));
+            if ti >= 12 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 1}));
+            }
+        }
+        // Add a subthread tree on p000 so `proj_has_kid == true` and `need_settled_sort == true` when p000 is open!
+        st.apply(&json!({"$":"ThreadParentSet","id":"t_00001","parent":"t_00000","at":now - 100}));
+        // Non-tree ThreadCreated must NOT bump `st.tree_rev`.
+        let tree_rev_before = st.tree_rev;
+        st.apply(&json!({"$":"ThreadCreated","id":"t_non_tree","project":"p001","title":"Plain","at":now - 50}));
+        assert_eq!(st.tree_rev, tree_rev_before, "non-tree ThreadCreated must not bump tree_rev");
+
+        let assert_mode_parity = |st: &State, open: &HashSet<String>, need_closed: bool, label: &str| {
+            let o = Opts { hub: "h1", now, selected: "t_00002", open, older_open: false, query: "" };
+            let p_cached = plan_for_mode(st, &o, need_closed);
+            let ids_cached: Vec<String> = p_cached.ids().into_iter().map(str::to_string).collect();
+            let p0_cached = p_cached.project("p000", &mut |_, xs| ((0..xs.len().min(20)).collect(), Value::Null));
+            let p1_cached = p_cached.project("p001", &mut |_, xs| ((0..xs.len().min(20)).collect(), Value::Null));
+
+            set_plan_proj_cache_disabled(true);
+            if let Ok(mut c) = PLAN_CACHE.lock() { c.clear(); }
+            let p_ref = plan_for_mode(st, &o, need_closed);
+            let ids_ref: Vec<String> = p_ref.ids().into_iter().map(str::to_string).collect();
+            let p0_ref = p_ref.project("p000", &mut |_, xs| ((0..xs.len().min(20)).collect(), Value::Null));
+            let p1_ref = p_ref.project("p001", &mut |_, xs| ((0..xs.len().min(20)).collect(), Value::Null));
+            set_plan_proj_cache_disabled(false);
+
+            assert_eq!(ids_cached, ids_ref, "{label}: ids mismatch");
+            assert_eq!(p0_cached, p0_ref, "{label}: p000 mismatch");
+            assert_eq!(p1_cached, p1_ref, "{label}: p001 mismatch");
+        };
+
+        // Test both closed and open p000 across single-thread churn.
+        for is_open in [false, true] {
+            clear_plan_caches();
+            let mut open = HashSet::new();
+            if is_open { open.insert("p000".to_string()); }
+            let o = Opts { hub: "h1", now, selected: "t_00002", open: &open, older_open: false, query: "" };
+            let _ = plan_for_mode(&st, &o, false); // warm PLAN_PROJ_CACHE
+
+            st.apply(&json!({"$":"TurnChanged","thread":"t_00003","state":"running","at":now - 10}));
+            assert_mode_parity(&st, &open, false, if is_open { "open TurnChanged running" } else { "closed TurnChanged running" });
+
+            st.apply(&json!({"$":"MessagePosted","thread":"t_00004","msg":"m1","role":"user","text":"hello","at":now - 5}));
+            assert_mode_parity(&st, &open, false, if is_open { "open MessagePosted user" } else { "closed MessagePosted user" });
+
+            st.apply(&json!({"$":"ThreadPinned","id":"t_00005","pinned":true,"at":now - 4}));
+            assert_mode_parity(&st, &open, false, if is_open { "open ThreadPinned" } else { "closed ThreadPinned" });
+
+            st.apply(&json!({"$":"ThreadSettled","id":"t_00006","manual":true,"at":now - 3}));
+            assert_mode_parity(&st, &open, false, if is_open { "open ThreadSettled" } else { "closed ThreadSettled" });
+
+            st.apply(&json!({"$":"ThreadUnsettled","id":"t_00006","at":now - 2}));
+            assert_mode_parity(&st, &open, false, if is_open { "open ThreadUnsettled" } else { "closed ThreadUnsettled" });
+        }
+
+        // Microbenchmark: open 5,000-thread p000 with subthread under single-thread TurnChanged churn.
+        let mut open = HashSet::new();
+        open.insert("p000".to_string());
+        clear_plan_caches();
+        let iters = 30usize;
+        // BEFORE: without PLAN_PROJ_CACHE (or without patch, forcing full p000 rescan each time)
+        set_plan_proj_cache_disabled(true);
+        let t0 = Instant::now();
+        for i in 0..iters {
+            let at = now + 100 + i as u64;
+            st.apply(&json!({"$":"TurnChanged","thread":"t_00003","state": if i % 2 == 0 { "running" } else { "completed" }, "at": at}));
+            let o = Opts { hub: "h1", now: at, selected: "t_00002", open: &open, older_open: false, query: "" };
+            let _ = plan_for_mode(&st, &o, false);
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // AFTER: PLAN_PROJ_CACHE + incremental try_patch_plan_proj
+        set_plan_proj_cache_disabled(false);
+        clear_plan_caches();
+        let o0 = Opts { hub: "h1", now: now + 200, selected: "t_00002", open: &open, older_open: false, query: "" };
+        let _ = plan_for_mode(&st, &o0, false); // warm
+        let t1 = Instant::now();
+        for i in 0..iters {
+            let at = now + 201 + i as u64;
+            st.apply(&json!({"$":"TurnChanged","thread":"t_00003","state": if i % 2 == 0 { "running" } else { "completed" }, "at": at}));
+            let o = Opts { hub: "h1", now: at, selected: "t_00002", open: &open, older_open: false, query: "" };
+            let _ = plan_for_mode(&st, &o, false);
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH present.sidebar.plan (15,500 threads, 112 projs, 5k-thread open p000, TurnChanged): before={before_ms:.3}ms -> after={after_ms:.3}ms ({:.1}x)",
+            before_ms / after_ms.max(0.0001)
+        );
         clear_plan_caches();
     }
 }

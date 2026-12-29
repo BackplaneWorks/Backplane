@@ -28,6 +28,9 @@ pub struct Mirrors { st: RwLock<States>, names: OnceLock<Names>, origins: RwLock
     st_gen: std::sync::atomic::AtomicU64,
     /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `replace`/`forget`/`keep`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
+    /// moves only when mirrored bots or mirror link membership changes (`replace`/`forget`/`keep`, or mirrored `BotSet`/`BotDeleted`/`UberSet`);
+    /// immune to `away` flaps and `set_here`, used by `bots::api::view_meta`.
+    far_bots_gen: std::sync::atomic::AtomicU64,
     published: std::sync::atomic::AtomicU64,
     /// the links being asked for their origins now (`ask`): since when, and what closes when that is over
     asking: std::sync::Mutex<HashMap<String, Asking>>,
@@ -56,8 +59,10 @@ impl Mirrors {
     pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `replace`, `forget`, `keep`).
     pub fn state_gen(&self) -> u64 { self.st_gen.load(std::sync::atomic::Ordering::Relaxed) }
-    /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
+    /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE`).
     pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
+    /// Narrowest generation bumped only when mirrored bots or mirror link membership change (used by `bots::api::view_meta`).
+    pub fn far_bots_generation(&self) -> u64 { self.far_bots_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
     #[track_caller]
     pub fn fold(&self, link: &str, events: &[Value]) {
@@ -76,6 +81,7 @@ impl Mirrors {
         self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if bot_changed {
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.far_bots_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     /// A link's whole mirror (a start, a replay): folded beside the shown one and put in its place at the end, so a view waits only for the
@@ -87,6 +93,7 @@ impl Mirrors {
         let old = { let mut g = self.write(); match new { Some(s) => g.insert(link.to_string(), s), None => g.remove(link) } };
         self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.far_bots_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         drop(old); // (a large one takes a while: not under the lock)
     }
     /// Whether the mirror of `link` holds that machine's bot `bot` (its own id there), live.
@@ -122,6 +129,7 @@ impl Mirrors {
         if self.write().remove(link).is_some() {
             self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.far_bots_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
     /// Record a linked machine's `models` info JSON string. Returns `true` when it changed.
@@ -154,6 +162,7 @@ impl Mirrors {
         if gone.is_empty() { return }
         self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.far_bots_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         drop(gone); // (not under the lock)
     }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
@@ -905,5 +914,17 @@ mod origin_tests {
         let (a, b) = (mk("L~t1"), mk("M~t2"));
         let far = vec![("alex-cloud-hub".to_string(), &a), ("alex-cloud-hub-2".to_string(), &b)];
         for id in ["A~t2", "cloud-hub-2~t2", "alex-cloud-hub-2~t2"] { assert_eq!(thread_ref(id, "desk", &|_| false, &far).as_deref(), Some("M~t2"), "{id}") }
+    }
+    #[test] fn far_bots_generation_ignores_away_and_here_and_bumps_on_bot_events() {
+        let m = Mirrors::default();
+        let fg0 = m.far_bots_generation();
+        m.set_here("desk");
+        m.set_away("L1", true);
+        m.set_away("L1", false);
+        assert_eq!(m.far_bots_generation(), fg0, "set_here/set_away must not bump far_bots_generation");
+        m.fold("L1", &[serde_json::json!({"$":"ThreadCreated","id":"L1~t1","project":"L1~p1","title":"T","at":40})]);
+        assert_eq!(m.far_bots_generation(), fg0, "non-bot mirror fold must not bump far_bots_generation");
+        m.fold("L1", &[serde_json::json!({"$":"BotSet","id":"L1~b1","name":"FarBub","thread":"L1~tb","at":41})]);
+        assert!(m.far_bots_generation() > fg0, "BotSet mirror fold must bump far_bots_generation");
     }
 }

@@ -2351,6 +2351,145 @@ fn orphaned_running_task_child_surfaces_in_running_and_project_rows() {
     assert!(!live_run_ids.contains(&"h|t_child"), "running child with live parent stays rolled up under parent: {live_run_ids:?}");
 }
 
+#[test]
+fn proj_facts_incremental_patch_parity_and_bench() {
+    use std::time::Instant;
+    let _guard = proj_row_cache_test_lock();
+    let now = 2_000_000_000u64;
+    let mut st = State::new();
+    st.lean = true;
+    let mut far1 = State::new();
+    far1.lean = true;
+    // 112 projects, 15,500 threads; p000 has 5,000 local threads + 40 remote threads (paired with win01).
+    for pi in 0..112usize {
+        let pid = format!("p{pi:03}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi}"),"root":format!("/home/user/proj-{pi}"),"at":now - 10_000_000 + pi as u64}));
+    }
+    st.apply(&json!({"$":"SettingSet","key":"project.link.p000","value":"github.com/acme/hot","at":now - 9_000_000}));
+    far1.apply(&json!({"$":"ProjectCreated","id":"L1~fp000","title":"Project 0","root":"C:/hot","at":now - 10_000_000}));
+    far1.apply(&json!({"$":"SettingSet","key":"project.link.fp000","value":"github.com/acme/hot","at":now - 9_000_000}));
+    for rti in 0..40usize {
+        let tid = format!("L1~rt_{rti:03}");
+        let at = now - 10_000 - (rti as u64) * 500;
+        far1.apply(&json!({"$":"ThreadCreated","id":tid,"project":"L1~fp000","title":format!("Remote {rti}"),"at":at}));
+        far1.apply(&json!({"$":"TurnChanged","thread":tid,"state": if rti == 0 { "running" } else { "completed" },"at":at}));
+    }
+    for ti in 0..15_500usize {
+        let pid = if ti < 5_000 { "p000".to_string() } else { format!("p{:03}", 1 + (ti % 111)) };
+        let tid = format!("t_{ti:05}");
+        let at = now - 5_000_000 + (ti as u64) * 300;
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {ti}"),"at":at}));
+        st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+    }
+    // Several active/running/unread/needs threads in p000
+    st.apply(&json!({"$":"TurnChanged","thread":"t_04999","state":"running","at":now - 50}));
+    st.apply(&json!({"$":"PendingChanged","thread":"t_04998","count":1,"at":now - 40}));
+    st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t_04997","value":"done-summary","at":now - 30}));
+
+    let far = vec![("win01".to_string(), &far1)];
+    let init_merged = merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &far);
+    let open = HashSet::new();
+
+    // Warm ProjFactsCache + ProjRowCache
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    for _ in 0..2 {
+        let c = Ctx { hub: "local", now, query: "", open: &open, selected: "t_04996" };
+        let (mut r, d) = cm.hydrate_lazy_all(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, None, None, None, None);
+    }
+
+    let assert_parity = |st: &State, now_t: u64, label: &str| {
+        let c = Ctx { hub: "local", now: now_t, query: "", open: &open, selected: "t_04996" };
+        // Patched / lazy path
+        let (mut r_lazy, d_lazy) = cm.hydrate_lazy_all(st, &far);
+        assert!(d_lazy[0].is_some(), "{label}: hot paired p000 should stay deferred in hydrate_lazy_all");
+        let (sec_got, jump_got, groups_got, _, _) = build_and_jump_cached_with_page_lazy_far(
+            st, &far, &mut r_lazy, LazySource { cm: &cm, deferred: &d_lazy }, &Value::Null, &c, None, None, None, None,
+        );
+        // Full uncached reference
+        set_proj_row_cache_disabled(true);
+        let r_ref = cm.hydrate(st, &far);
+        let (sec_ref, jump_ref, groups_ref, _, _) = build_and_jump_cached_with_page_deferred_far_arcs(
+            st, &far, &r_ref, &Value::Null, &c, None, None, None, None, false,
+        );
+        let sec_ref_val = Value::Array(sec_ref.into_iter().map(std::sync::Arc::unwrap_or_clone).collect());
+        let jump_ref_val = match jump_ref { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec_got, sec_ref_val, "{label}: sections mismatch");
+        assert_eq!(jump_got, jump_ref_val, "{label}: jump mismatch");
+        assert_eq!(groups_got, groups_ref, "{label}: groups mismatch");
+    };
+
+    // Exercise a wide sequence of single-thread mutations in hot 5,000-thread paired p000:
+    st.apply(&json!({"$":"TurnChanged","thread":"t_04999","state":"completed","at":now + 1}));
+    assert_parity(&st, now + 1, "TurnChanged running->completed");
+
+    st.apply(&json!({"$":"TurnChanged","thread":"t_04995","state":"running","at":now + 2}));
+    assert_parity(&st, now + 2, "TurnChanged completed->running (leaves r3_jump_cands)");
+
+    st.apply(&json!({"$":"ThreadRenamed","id":"t_04994","title":"Renamed hot thread","at":now + 3}));
+    assert_parity(&st, now + 3, "ThreadRenamed");
+
+    st.apply(&json!({"$":"PendingChanged","thread":"t_04998","count":0,"at":now + 4}));
+    assert_parity(&st, now + 4, "PendingChanged 1->0");
+
+    st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t_04997","value":"done-summary","at":now + 5}));
+    assert_parity(&st, now + 5, "autosettle.read clears unread");
+
+    st.apply(&json!({"$":"ThreadPinned","id":"t_04993","pinned":true,"at":now + 6}));
+    assert_parity(&st, now + 6, "ThreadPinned");
+
+    st.apply(&json!({"$":"MessagePosted","thread":"t_04992","msg":"m1","role":"user","text":"bump","at":now + 7}));
+    assert_parity(&st, now + 7, "MessagePosted user");
+
+    st.apply(&json!({"$":"TurnChanged","thread":"t_04992","state":"failed","at":now + 8}));
+    assert_parity(&st, now + 8, "TurnChanged failed (needs you)");
+
+    st.apply(&json!({"$":"ThreadSettled","id":"t_04992","manual":true,"at":now + 9}));
+    assert_parity(&st, now + 9, "ThreadSettled clears failed");
+
+    // Microbenchmark: hot 5,000-thread paired p000 TurnChanged churn
+    // BEFORE (simulate pre-fix: eager hydrate of dirty p000 + full Loop 1 rescan of p000) vs AFTER (deferred hydrate + O(1) patch)
+    let iters = 30usize;
+    let t_before = Instant::now();
+    for i in 0..iters {
+        let at = now + 100 + i as u64;
+        st.apply(&json!({"$":"TurnChanged","thread":"t_04995","state": if i % 2 == 0 { "completed" } else { "running" },"at":at}));
+        let c = Ctx { hub: "local", now: at, query: "", open: &open, selected: "t_04996" };
+        // Pre-fix: hydrate_project_threads on p000 + ProjFactsCache miss on p000 (other 111 cached)
+        set_proj_row_cache_disabled(true);
+        let mut r = cm.hydrate_lazy_all(&st, &far).0;
+        r[0].threads = cm.hydrate_project_threads(0, &st, &far);
+        let _ = build_and_jump_cached_with_page_deferred_far_arcs(&st, &far, &r, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None, false);
+        set_proj_row_cache_disabled(false);
+    }
+    let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    clear_proj_row_cache();
+    let warm_c = Ctx { hub: "local", now: now + 200, query: "", open: &open, selected: "t_04996" };
+    for _ in 0..2 {
+        let (mut r, d) = cm.hydrate_lazy_all(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &warm_c, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let t_after = Instant::now();
+    for i in 0..iters {
+        let at = now + 201 + i as u64;
+        st.apply(&json!({"$":"TurnChanged","thread":"t_04995","state": if i % 2 == 0 { "completed" } else { "running" },"at":at}));
+        let c = Ctx { hub: "local", now: at, query: "", open: &open, selected: "t_04996" };
+        let (mut r, d) = cm.hydrate_lazy_all(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let after_ms = t_after.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    eprintln!(
+        "BENCH present.unified.hydrate + present.sections (15,500 threads, 112 projs, 5k-thread paired p000, TurnChanged): before={before_ms:.3}ms -> after={after_ms:.3}ms ({:.1}x)",
+        before_ms / after_ms.max(0.0001)
+    );
+    clear_proj_row_cache();
+}
+
+
 
 
 

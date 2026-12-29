@@ -319,24 +319,24 @@ pub struct ViewBotsMeta {
 #[derive(Clone)]
 pub(crate) struct ViewMetaCached {
     world_seen: usize,
-    enrich_rev: u64,
-    mirror_gen: u64,
+    bots_meta_rev: u64,
+    far_bots_gen: u64,
     conflict_uid: String,
     here_name: String,
     meta: ViewBotsMeta,
 }
 pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> ViewBotsMeta {
     if let Some(b) = of(hub) {
-        let mirror_gen = hub.mirrors().enrich_generation();
-        let enrich_rev = crate::statehost::policy_of(hub).map_or(0, |p| p.enrich_rev());
+        let far_bots_gen = hub.mirrors().far_bots_generation();
+        let bots_meta_rev = crate::statehost::policy_of(hub).map_or(0, |p| p.bots_meta_rev());
         let store_len = hub.store.len();
         let seen_now = b.world_seen_now();
         let cache_valid = |c: &ViewMetaCached| {
-            c.mirror_gen == mirror_gen
+            (c.meta.has_local_uber || c.far_bots_gen == far_bots_gen)
                 && c.conflict_uid == conflict_uid
-                && c.here_name == here_name
-                && if enrich_rev != 0 {
-                    c.enrich_rev == enrich_rev
+                && (c.meta.conflicts.is_empty() || c.here_name == here_name)
+                && if bots_meta_rev != 0 {
+                    c.bots_meta_rev == bots_meta_rev
                 } else {
                     store_len <= seen_now && c.world_seen == seen_now
                 }
@@ -366,8 +366,8 @@ pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> V
         let meta = ViewBotsMeta { has_local_uber, uber_named, conflicts };
         *b.view_meta_cache.lock().unwrap() = Some(ViewMetaCached {
             world_seen: seen,
-            enrich_rev,
-            mirror_gen,
+            bots_meta_rev,
+            far_bots_gen,
             conflict_uid: conflict_uid.to_string(),
             here_name: here_name.to_string(),
             meta: meta.clone(),

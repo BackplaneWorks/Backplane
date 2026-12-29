@@ -78,6 +78,7 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     m.projects.insert("p3".into(), crate::model::ProjectMeta { title: "h".into(), root: crate::plat::dirs::home_or_empty(), removed: false });
     m.projects.insert("p4".into(), crate::model::ProjectMeta { title: "r".into(), root: "/".into(), removed: false });
     let mut t = crate::model::ThreadMeta::default(); t.project = "p1".into(); t.worktree = s(&wt); m.threads.insert("t1".into(), t);
+    *m.active_worktrees.entry(s(&wt)).or_insert(0) += 1;
     let r = roots_of(&m, &home, "");
     assert!(r.contains(&a) && r.contains(&wt) && r.contains(&home.join("attachments")), "{r:?}");
     assert!(!r.contains(&b), "a removed project");
@@ -142,7 +143,10 @@ async fn refresh_skips_in_o1_when_roots_unchanged_and_invalidates_on_changes() {
         for i in 0..15_000usize {
             let mut tm = crate::model::ThreadMeta::default();
             tm.project = "p1".into();
-            if i % 500 == 0 { tm.worktree = s(&wt1); }
+            if i % 500 == 0 {
+                tm.worktree = s(&wt1);
+                *m.active_worktrees.entry(s(&wt1)).or_insert(0) += 1;
+            }
             m.threads.insert(format!("t{i:05}"), tm);
         }
     }
