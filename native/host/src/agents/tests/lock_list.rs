@@ -15,7 +15,7 @@ async fn lock_list_pages_live_and_idle_records() {
     ]).await;
     let (_, r) = rpc_mcp(
         &ag,
-        T1,
+        T3,
         "",
         "tools/call",
         json!({"name":"lock_list","arguments":{"limit":1}}),
@@ -25,7 +25,7 @@ async fn lock_list_pages_live_and_idle_records() {
     assert_eq!(first["locks"][0]["name"], "b", "{first}");
     assert_eq!(first["total"], 2);
     assert_eq!(first["nextOffset"], 1);
-    let second = ag.tool_lock_list(&json!({"offset":1})).await.1;
+    let second = ag.tool_lock_list(T3, &json!({"offset":1})).await.1;
     assert!(second.get("nextOffset").is_none());
     assert!(second.to_string().len() <= 12 * 1024);
     let row = &second["locks"][0];
@@ -34,19 +34,66 @@ async fn lock_list_pages_live_and_idle_records() {
     assert_eq!(row["notesTruncated"], true);
     assert_eq!(row["waiterCount"], 20);
     let more = ag
-        .tool_lock_list(&json!({"name":"z","waiterOffset":row["nextWaiterOffset"]}))
+        .tool_lock_list(T3, &json!({"name":"z","waiterOffset":row["nextWaiterOffset"]}))
         .await
         .1;
     assert_eq!(more["locks"][0]["waiters"][0]["id"], "job-8");
-    assert_eq!(ag.tool_lock_list(&json!({"name":"a"})).await.1["total"], 1);
+    assert_eq!(ag.tool_lock_list(T3, &json!({"name":"a"})).await.1["total"], 1);
     assert_eq!(
-        ag.tool_lock_list(&json!({"name":"absent"})).await.1["total"],
+        ag.tool_lock_list(T3, &json!({"name":"absent"})).await.1["total"],
         0
     );
     assert_eq!(
-        ag.tool_lock_list(&json!({"includeIdle":true})).await.1["total"],
+        ag.tool_lock_list(T3, &json!({"includeIdle":true})).await.1["total"],
         3
     );
+    ag.shutdown();
+}
+
+/// A page is cut at 40 locks and next to nobody asks for the second one: what the caller holds or waits for, then its project's, must be on the first.
+#[tokio::test]
+async fn lock_list_puts_the_callers_own_first() {
+    let (_, ag, _home, _work) = locks_up("lk-near", |_| {
+        format!(
+            "{}\n",
+            json!({"$":"ThreadCreated","id":"away","title":"Away","project":"p2","provider":"claude","at":1700000009})
+        )
+    })
+    .await;
+    let mut log: Vec<_> = (0..60)
+        .map(|i| json!({"$":"LockChanged","name":format!("a-{i:02}"),"lock":{"holder":party("away","thread","away",0)},"at":1}))
+        .collect();
+    log.extend([
+        json!({"$":"LockChanged","name":"m-project","lock":{"holder":party(T2,"thread",T2,0)},"at":2}),
+        json!({"$":"LockChanged","name":"y-held","lock":{"holder":party(T1,"thread",T1,0)},"at":3}),
+        json!({"$":"LockChanged","name":"z-waited","lock":{"holder":party("away","thread","away",0),"waiters":[party("job","work",T1,0)]},"at":4}),
+        json!({"$":"LockChanged","name":"b-free","lock":{"holder":null},"at":5}),
+    ]);
+    ag.commit_events(log).await;
+    let names = |r: &Value| -> Vec<String> {
+        r["locks"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().into()).collect()
+    };
+    let (_, r) = rpc_mcp(&ag, T1, "", "tools/call", json!({"name":"lock_list","arguments":{}})).await;
+    let first = tool_text(&r);
+    assert_eq!(names(&first)[..4], ["y-held", "z-waited", "m-project", "a-00"], "{first}");
+    assert_eq!((&first["total"], first["nextOffset"].is_u64()), (&json!(63), true), "the rest is counted and can be asked for");
+    // Every lock is on exactly one page.
+    let mut all = names(&first);
+    let mut page = first;
+    while page["nextOffset"].is_u64() {
+        page = ag.tool_lock_list(T1, &json!({"offset":page["nextOffset"]})).await.1;
+        all.extend(names(&page));
+    }
+    assert_eq!(all.len(), 63);
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 63);
+    // Free ones still come after every lock in use.
+    let r = ag.tool_lock_list(T1, &json!({"includeIdle":true,"limit":100})).await.1;
+    assert_eq!(names(&r).last().unwrap(), "b-free", "{r}");
+    // Another project's thread sees its own first.
+    let r = ag.tool_lock_list("away", &json!({"limit":1})).await.1;
+    assert_eq!(names(&r), ["a-00"]);
     ag.shutdown();
 }
 
@@ -84,7 +131,7 @@ async fn lock_list_scale() {
                     v
                 }).collect::<Vec<_>>()})
             } else {
-                ag.tool_lock_list(&json!({})).await.1
+                ag.tool_lock_list(T1, &json!({})).await.1
             };
             let answer = mcp::shaped(true, &body);
             if i > 0 {

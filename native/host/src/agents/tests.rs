@@ -1471,7 +1471,7 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
 /// The locks of a mirrored project (kicad/remote.rs): all or none, a record for each at the first take and none at a renewal, which counts all the same.
 #[tokio::test(flavor = "multi_thread")] async fn many_locks_are_taken_together_and_a_renewal_writes_nothing() {
     let (hub, ag, _h, _w) = locks_up("lkm", |_| String::new()).await; let names: Vec<String> = (0..60).map(|i| format!("doc-{i}")).collect(); let (a, b) = ("pid:remote-a", "pid:remote-b");
-    let held = |ag: Arc<Agents>| async move { ag.tool_lock_list(&json!({})).await.1["total"].as_u64().unwrap() };
+    let held = |ag: Arc<Agents>| async move { ag.tool_lock_list(T1, &json!({})).await.1["total"].as_u64().unwrap() };
     // an agent has the last one: nothing is taken, no place in line is left behind, and the agent is named
     assert!(ag.tool_lock_acquire(T1, &json!({"name":"doc-59"})).await.0); let n = len(&hub).await;
     assert_eq!(ag.locks_take(a, &names, "").await, json!({"held":false,"holder":T1,"lock":"doc-59"}));
@@ -1497,16 +1497,16 @@ async fn locks_up(name: &str, extra: impl FnOnce(&Path) -> String) -> (Arc<Hub>,
 /// The hub's own message (role system), never the stand-in agent's echo of one.
 fn hub_says(e: &Value, what: &str) -> bool { is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().map_or(false, |t| t.contains(what)) }
 fn said(ev: &[Value], th: &str, what: &str) -> bool { ev.iter().any(|e| e["thread"] == th && hub_says(e, what)) }
-async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list(&json!({"name":name})).await.1["locks"].as_array().unwrap().iter().find(|l| l["name"] == name).cloned().unwrap_or(Value::Null) }
+async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list(T1, &json!({"name":name})).await.1["locks"].as_array().unwrap().iter().find(|l| l["name"] == name).cloned().unwrap_or(Value::Null) }
 /// What an agent asks for is the locks in use; the record keeps every name there ever was (2,900 of them made 633 KB).
 #[tokio::test(flavor = "multi_thread")] async fn lock_list_shows_the_locks_in_use_and_finds_free_ones_by_name() {
     let (_hub, ag, _h, _w) = locks_up("lkl", |_| String::new()).await;
     for n in ["build", "file-1"] { assert!(ag.tool_lock_acquire(T1, &json!({"name":n})).await.0); }
     assert!(ag.tool_lock_release(T1, &json!({"name":"file-1"})).await.0);
     let names = |r: &Value| r["locks"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    let (_, r) = ag.tool_lock_list(&json!({})).await; assert_eq!((names(&r), r["total"].as_u64()), (vec!["build".to_string()], Some(1)), "{r}");
-    let (_, r) = ag.tool_lock_list(&json!({"query":"FILE"})).await; assert_eq!(names(&r), ["file-1"], "{r}");
-    let (_, r) = ag.tool_lock_list(&json!({"query":"i"})).await; assert_eq!(names(&r), ["build", "file-1"], "the ones in use come first: {r}");
+    let (_, r) = ag.tool_lock_list(T1, &json!({})).await; assert_eq!((names(&r), r["total"].as_u64()), (vec!["build".to_string()], Some(1)), "{r}");
+    let (_, r) = ag.tool_lock_list(T1, &json!({"query":"FILE"})).await; assert_eq!(names(&r), ["file-1"], "{r}");
+    let (_, r) = ag.tool_lock_list(T1, &json!({"query":"i"})).await; assert_eq!(names(&r), ["build", "file-1"], "the ones in use come first: {r}");
     let (ok, r) = ag.tool_lock_acquire(T1, &json!({"name":"feat/pane edit"})).await; assert!(!ok && r["error"].as_str().unwrap().ends_with("try `feat-pane-edit`"), "{r}");
     ag.shutdown();
 }
@@ -1751,7 +1751,7 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list(&js
     tokio::time::sleep(Duration::from_millis(1500)).await; ag.locks_tick().await; assert_eq!(len(&hub).await, n, "nothing is pruned, granted or launched on a copy");
     for (ok, r) in [ag.tool_lock_acquire(T1, &json!({"name":"x"})).await, ag.tool_lock_release(T3, &json!({"name":"b"})).await, ag.tool_lock_cancel(T1, &json!({"name":"a"})).await, ag.tool_work_cancel(T1, &json!({"id":"w-q"})).await] { assert!(!ok, "{r}"); assert!(r["error"].as_str().unwrap().contains("off on a copy"), "{r}"); }
     assert_eq!(rpc(&hub, "lock.release", json!({"thread":T3,"name":"b"})).await["ok"], false);
-    assert_eq!(len(&hub).await, n); assert_eq!(ag.tool_lock_list(&json!({})).await.1["locks"].as_array().unwrap().len(), 2, "the record can be read");
+    assert_eq!(len(&hub).await, n); assert_eq!(ag.tool_lock_list(T1, &json!({})).await.1["locks"].as_array().unwrap().len(), 2, "the record can be read");
     assert!(!h.join("bp-b.lock").exists() && ag.guards.lock().unwrap().is_empty(), "no flock is taken"); ag.shutdown();
 }
 #[test] fn a_hub_on_a_copy_keeps_its_hands_off_the_locks() {
@@ -1999,7 +1999,7 @@ async fn tool_of(ag: &Arc<Agents>, name: &str) -> Arc<dyn mcp::ToolSet> { ag.too
     tokio::time::sleep(Duration::from_millis(500)).await;
     let end = Instant::now() + Duration::from_secs(10); while !ag.tool_work_list(T1).await.1["work"].as_array().unwrap().is_empty() { assert!(Instant::now() < end, "no work row is left"); tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(!ag.works.lock().unwrap().contains_key(&wid));
-    assert!(ag.tool_lock_list(&json!({})).await.1["locks"].as_array().unwrap().iter().all(|l| l["holder"].is_null() || l["holder"]["id"] != T1), "no lock is held: {:?}", ag.tool_lock_list(&json!({})).await.1);
+    assert!(ag.tool_lock_list(T1, &json!({})).await.1["locks"].as_array().unwrap().iter().all(|l| l["holder"].is_null() || l["holder"]["id"] != T1), "no lock is held: {:?}", ag.tool_lock_list(T1, &json!({})).await.1);
     assert_eq!(wakes.call(T1, "wake_list", &json!({})).await.1["wakes"].as_array().unwrap().len(), 0, "no wake is left");
     assert!(!ag.world().await.running(&child), "the launched thread was stopped");
     // the report of the cancelled work was filed, and the settled thread did not start a turn for it
