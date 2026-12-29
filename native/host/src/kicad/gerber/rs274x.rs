@@ -78,27 +78,33 @@ fn rotated((x, y): P, deg: f64) -> P { if deg == 0.0 { return (x, y) } let (s, c
 pub fn eval(e: &str, vars: &HashMap<u32, f64>) -> Option<f64> {
     let t: Vec<char> = e.chars().filter(|c| !c.is_whitespace()).collect();
     let mut i = 0;
-    let v = sum(&t, &mut i, vars)?;
+    let v = sum(&t, &mut i, vars, 64)?;
     (i == t.len()).then_some(v)
 }
-fn sum(t: &[char], i: &mut usize, vars: &HashMap<u32, f64>) -> Option<f64> {
-    let mut v = prod(t, i, vars)?;
-    while *i < t.len() && (t[*i] == '+' || t[*i] == '-') { let op = t[*i]; *i += 1; let r = prod(t, i, vars)?; v = if op == '+' { v + r } else { v - r } }
+fn sum(t: &[char], i: &mut usize, vars: &HashMap<u32, f64>, left: usize) -> Option<f64> {
+    let mut v = prod(t, i, vars, left)?;
+    while *i < t.len() && (t[*i] == '+' || t[*i] == '-') { let op = t[*i]; *i += 1; let r = prod(t, i, vars, left)?; v = if op == '+' { v + r } else { v - r } }
     Some(v)
 }
-fn prod(t: &[char], i: &mut usize, vars: &HashMap<u32, f64>) -> Option<f64> {
-    let mut v = unary(t, i, vars)?;
-    while *i < t.len() && matches!(t[*i], 'x' | 'X' | '/') { let op = t[*i]; *i += 1; let r = unary(t, i, vars)?; v = if op == '/' { if r == 0.0 { return None } v / r } else { v * r } }
+fn prod(t: &[char], i: &mut usize, vars: &HashMap<u32, f64>, left: usize) -> Option<f64> {
+    let mut v = unary(t, i, vars, left)?;
+    while *i < t.len() && matches!(t[*i], 'x' | 'X' | '/') { let op = t[*i]; *i += 1; let r = unary(t, i, vars, left)?; v = if op == '/' { if r == 0.0 { return None } v / r } else { v * r } }
     Some(v)
 }
-fn unary(t: &[char], i: &mut usize, vars: &HashMap<u32, f64>) -> Option<f64> {
+fn unary(t: &[char], i: &mut usize, vars: &HashMap<u32, f64>, left: usize) -> Option<f64> {
+    if left == 0 && matches!(t.get(*i)?, '+' | '-' | '(') { return None }
     match t.get(*i)? {
-        '-' => { *i += 1; Some(-unary(t, i, vars)?) }
-        '+' => { *i += 1; unary(t, i, vars) }
-        '(' => { *i += 1; let v = sum(t, i, vars)?; if t.get(*i) != Some(&')') { return None } *i += 1; Some(v) }
+        '-' => { *i += 1; Some(-unary(t, i, vars, left - 1)?) }
+        '+' => { *i += 1; unary(t, i, vars, left - 1) }
+        '(' => { *i += 1; let v = sum(t, i, vars, left - 1)?; if t.get(*i) != Some(&')') { return None } *i += 1; Some(v) }
         '$' => { *i += 1; let s = *i; while *i < t.len() && t[*i].is_ascii_digit() { *i += 1 } let n: u32 = t[s..*i].iter().collect::<String>().parse().ok()?; Some(*vars.get(&n).unwrap_or(&0.0)) }
         _ => { let s = *i; while *i < t.len() && (t[*i].is_ascii_digit() || t[*i] == '.') { *i += 1 } if s == *i { return None } t[s..*i].iter().collect::<String>().parse().ok() }
     }
+}
+
+fn polygon_vertices(n: f64) -> Result<u32, String> {
+    if (3.0..=12.0).contains(&n) && n.fract() == 0.0 { Ok(n as u32) }
+    else { Err(format!("polygon vertex count {n} must be an integer from 3 to 12")) }
 }
 
 /// A macro's body (its statements after the name) instantiated with the aperture's parameters: its shapes about the origin.
@@ -132,12 +138,17 @@ pub fn macro_shapes(body: &[String], params: &[f64]) -> Result<Vec<(Shape, bool)
                 out.push((Shape::Poly { ps: [(c.0 - w / 2.0, c.1 - h / 2.0), (c.0 + w / 2.0, c.1 - h / 2.0), (c.0 + w / 2.0, c.1 + h / 2.0), (c.0 - w / 2.0, c.1 + h / 2.0)].iter().map(|p| rotated(*p, rot)).collect() }, dark))
             }
             4 => {
-                let n = g(1) as usize; let rot = g(4 + 2 * n);
+                // Outline has a start point and n subsequent pairs, then optional rotation.
+                let n = g(1);
+                if n.fract() != 0.0 || n < 3.0 || n > (a.len().saturating_sub(4) / 2) as f64 {
+                    return Err(format!("invalid outline vertex count {n}"))
+                }
+                let n = n as usize; let rot = g(4 + 2 * n);
                 let ps: Vec<P> = (0..=n).map(|k| rotated((g(2 + 2 * k), g(3 + 2 * k)), rot)).collect();
                 out.push((Shape::Poly { ps }, dark))
             }
             5 => {
-                let (n, c, d, rot) = (g(1).max(3.0) as u32, (g(2), g(3)), g(4), g(5));
+                let (n, c, d, rot) = (polygon_vertices(g(1))?, (g(2), g(3)), g(4), g(5));
                 out.push((Shape::Poly { ps: (0..n).map(|k| { let t = (360.0 * k as f64 / n as f64).to_radians(); rotated((c.0 + d / 2.0 * t.cos(), c.1 + d / 2.0 * t.sin()), rot) }).collect() }, dark))
             }
             7 => {
@@ -167,19 +178,56 @@ pub fn arc_points(s: P, e: P, c: P, cw: bool) -> Vec<P> {
     v
 }
 
+// Allow a 100 x 100 array of small coupons, or 100 copies of a 10k-object board.
+// Bound variable-size payloads separately: one repeated region can have many points.
+const MAX_CELLS: u32 = 10_000;
+const MAX_OBJECTS: usize = 1_000_000;
+const MAX_PAYLOAD: usize = 256 << 20;
+
+struct Repeat { nx: u32, ny: u32, dx: f64, dy: f64, from: usize, line: usize, payload: usize }
+
+fn point_bytes(s: &Shape) -> usize {
+    match s {
+        Shape::Disc { .. } => 0,
+        Shape::Poly { ps } | Shape::Stroke { ps, .. } => std::mem::size_of_val(ps.as_slice()),
+    }
+}
+
 struct St {
     int_d: (u32, u32), dec_d: (u32, u32), trailing: bool, mm: bool,
     aps: HashMap<i32, (Aperture, String)>, macros: HashMap<String, Vec<String>>, cur_ap: i32,
     x: f64, y: f64, mode: u8, multi: bool, region: bool, contour: Vec<P>, dark: bool,
-    path: Vec<P>, owner: Owner, ap_attrs: HashMap<String, String>, sr: Option<(u32, u32, f64, f64, usize)>,
+    path: Vec<P>, owner: Owner, ap_attrs: HashMap<String, String>, sr: Option<Repeat>,
+    max_objects: usize, payload: usize, exhausted: bool,
 }
 
-pub fn parse(text: &str) -> Layer {
+impl St {
+    fn charge(&mut self, l: &mut Layer, line: usize, count: usize, bytes: usize, copies: usize) -> bool {
+        if self.exhausted { return false }
+        if count > (self.max_objects - l.objs.len()) / copies || bytes > self.payload / copies {
+            l.errors.push((line, "layer exceeds object or geometry limit".into()));
+            self.exhausted = true;
+            return false
+        }
+        self.payload -= bytes * copies;
+        true
+    }
+
+    fn emit(&mut self, l: &mut Layer, obj: Obj) {
+        let o = &obj.owner;
+        let bytes = point_bytes(&obj.shape) + o.net.len() + o.part.len() + o.pin.len() + o.function.len();
+        if self.charge(l, obj.line, 1, bytes, 1) { l.objs.push(obj) }
+    }
+}
+
+pub fn parse(text: &str) -> Layer { parse_bounded(text, MAX_OBJECTS, MAX_PAYLOAD) }
+
+fn parse_bounded(text: &str, max_objects: usize, payload: usize) -> Layer {
     let mut l = Layer::default();
-    let mut st = St { int_d: (3, 3), dec_d: (6, 6), trailing: false, mm: true, aps: HashMap::new(), macros: HashMap::new(), cur_ap: 0, x: 0.0, y: 0.0, mode: 1, multi: true, region: false, contour: vec![], dark: true, path: vec![], owner: Owner::default(), ap_attrs: HashMap::new(), sr: None };
+    let mut st = St { int_d: (3, 3), dec_d: (6, 6), trailing: false, mm: true, aps: HashMap::new(), macros: HashMap::new(), cur_ap: 0, x: 0.0, y: 0.0, mode: 1, multi: true, region: false, contour: vec![], dark: true, path: vec![], owner: Owner::default(), ap_attrs: HashMap::new(), sr: None, max_objects, payload, exhausted: false };
     let b = text.as_bytes();
     let (mut i, mut line) = (0usize, 1usize);
-    while i < b.len() {
+    while i < b.len() && !st.exhausted {
         match b[i] {
             b'\n' => { line += 1; i += 1 }
             b'\r' | b' ' | b'\t' => i += 1,
@@ -210,13 +258,15 @@ pub fn parse(text: &str) -> Layer {
 }
 
 fn close_sr(st: &mut St, l: &mut Layer) {
-    if let Some((nx, ny, dx, dy, from)) = st.sr.take() {
-        let base: Vec<Obj> = l.objs[from..].to_vec();
+    if let Some(Repeat { nx, ny, dx, dy, from, line, payload }) = st.sr.take() {
+        let end = l.objs.len();
+        if from == end || !st.charge(l, line, end - from, payload - st.payload, (nx * ny - 1) as usize) { return }
         for ix in 0..nx {
             for iy in 0..ny {
                 if ix == 0 && iy == 0 { continue }
-                for o in &base {
-                    l.objs.push(Obj { shape: moved(&o.shape, (dx * ix as f64, dy * iy as f64)), ..o.clone() });
+                for index in from..end {
+                    let o = &l.objs[index];
+                    l.objs.push(Obj { shape: moved(&o.shape, (dx * ix as f64, dy * iy as f64)), owner: o.owner.clone(), ..*o });
                 }
             }
         }
@@ -254,11 +304,17 @@ fn extended(st: &mut St, l: &mut Layer, block: &str, line: usize) {
         // close the block open (its objects repeated), then open a new one if this one has counts
         close_sr(st, l);
         let num = |k: char| r.find(k).map(|p| r[p + 1..].chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect::<String>());
-        if let (Some(x), Some(y)) = (num('X'), num('Y')) {
-            let (nx, ny) = (x.parse().unwrap_or(1u32).max(1), y.parse().unwrap_or(1u32).max(1));
+        if !r.is_empty() {
+            let count = |axis| num(axis).map_or(Some(1), |s| s.parse::<u32>().ok());
+            let (Some(nx), Some(ny)) = (count('X'), count('Y')) else { return err(l, format!("invalid repeat counts in {f}")) };
+            if !matches!(nx.checked_mul(ny), Some(1..=MAX_CELLS)) {
+                return err(l, format!("step and repeat needs 1 to {MAX_CELLS} cells in {f}"))
+            }
             let (dx, dy) = (num('I').and_then(|s| s.parse().ok()).unwrap_or(0.0), num('J').and_then(|s| s.parse().ok()).unwrap_or(0.0));
             let k = if st.mm { 1.0 } else { 25.4 };
-            if nx * ny > 1 { st.sr = Some((nx, ny, dx * k, dy * k, l.objs.len())) }
+            if nx > 1 || ny > 1 {
+                st.sr = Some(Repeat { nx, ny, dx: dx * k, dy: dy * k, from: l.objs.len(), line, payload: st.payload })
+            }
         }
     } else if f.starts_with("IP") || f.starts_with("OF") || f.starts_with("IN") || f.starts_with("LN") || f.starts_with("AS") || f.starts_with("MI") || f.starts_with("SF") || f.starts_with("IR") {
         // legacy image parameters: read as the default (KiCad writes none)
@@ -282,7 +338,7 @@ fn define(st: &mut St, r: &str) -> Result<(), String> {
         "C" => Aperture::Circle { d: g(0) * k },
         "R" => Aperture::Rect { w: g(0) * k, h: g(1) * k },
         "O" => Aperture::Obround { w: g(0) * k, h: g(1) * k },
-        "P" => Aperture::Polygon { d: g(0) * k, n: (g(1) as u32).max(3), rot: g(2) },
+        "P" => Aperture::Polygon { d: g(0) * k, n: polygon_vertices(g(1))?, rot: g(2) },
         m => {
             let body = st.macros.get(m).ok_or_else(|| format!("aperture D{code} uses macro {m}, which is not defined"))?;
             // a macro's numbers are in the file's units: scale its shapes
@@ -315,12 +371,16 @@ fn coord(st: &St, s: &str, axis: usize) -> Result<f64, String> {
 fn flush(st: &mut St, l: &mut Layer, line: usize) {
     if st.path.len() >= 2 {
         let (w, function) = st.aps.get(&st.cur_ap).map(|(a, f)| (a.width(), f.clone())).unwrap_or((0.0, String::new()));
-        l.objs.push(Obj { shape: Shape::Stroke { ps: std::mem::take(&mut st.path), w }, dark: st.dark, owner: Owner { function, ..st.owner.clone() }, line, aperture: st.cur_ap });
+        let ps = std::mem::take(&mut st.path);
+        st.emit(l, Obj { shape: Shape::Stroke { ps, w }, dark: st.dark, owner: Owner { function, ..st.owner.clone() }, line, aperture: st.cur_ap });
     }
     st.path.clear();
 }
 fn close_contour(st: &mut St, l: &mut Layer, line: usize) {
-    if st.contour.len() >= 3 { l.objs.push(Obj { shape: Shape::Poly { ps: std::mem::take(&mut st.contour) }, dark: st.dark, owner: Owner { function: "Region".into(), ..st.owner.clone() }, line, aperture: 0 }) }
+    if st.contour.len() >= 3 {
+        let ps = std::mem::take(&mut st.contour);
+        st.emit(l, Obj { shape: Shape::Poly { ps }, dark: st.dark, owner: Owner { function: "Region".into(), ..st.owner.clone() }, line, aperture: 0 });
+    }
     st.contour.clear();
 }
 
@@ -394,7 +454,11 @@ fn command(st: &mut St, l: &mut Layer, w: &str, line: usize) -> Result<(), Strin
             flush(st, l, line);
             st.x = target.0; st.y = target.1;
             let Some((ap, function)) = st.aps.get(&st.cur_ap) else { return Err(format!("a flash with no aperture selected (D{})", st.cur_ap)) };
-            for (shape, dark) in ap.flash(target) { l.objs.push(Obj { shape, dark: if dark { st.dark } else { !st.dark }, owner: Owner { function: function.clone(), ..st.owner.clone() }, line, aperture: st.cur_ap }) }
+            let function = function.clone();
+            for (shape, dark) in ap.flash(target) {
+                st.emit(l, Obj { shape, dark: if dark { st.dark } else { !st.dark }, owner: Owner { function: function.clone(), ..st.owner.clone() }, line, aperture: st.cur_ap });
+                if st.exhausted { break }
+            }
         }
         None => { st.x = target.0; st.y = target.1; }
         Some(n) => return Err(format!("D{n:02} in {w}")),
@@ -418,6 +482,49 @@ fn quadrant_centre(s: P, e: P, i: f64, j: f64, cw: bool) -> P {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn polygon_counts_are_checked_before_drawing() {
+        for n in ["2", "3.5", "13"] {
+            assert!(!parse(&format!("%ADD10P,1X{n}*%")).errors.is_empty());
+            assert!(macro_shapes(&[format!("5,1,{n},0,0,1,0")], &[]).is_err());
+        }
+        for n in [3, 12] {
+            assert_eq!(parse(&format!("%ADD10P,1X{n}*%D10*D03*")).objs.len(), 1);
+            assert!(macro_shapes(&[format!("5,1,{n},0,0,1,0")], &[]).is_ok());
+        }
+    }
+    #[test] fn outline_requires_coordinates_for_each_point() {
+        assert!(macro_shapes(&["4,1,3,0,0,1,0,1,1,0,0,0".into()], &[]).is_ok());
+        assert!(macro_shapes(&["4,1,3,0,0,1,0,1,1,0,0".into()], &[]).is_ok());
+        assert!(macro_shapes(&["4,1,4,0,0,1,0,1,1,0,0,0".into()], &[]).is_err());
+    }
+    #[test] fn macro_recursion_is_bounded() {
+        let vars = HashMap::new();
+        for (open, close) in [("(", ")"), ("-", "")] {
+            let expr = |n| format!("{}1{}", open.repeat(n), close.repeat(n));
+            assert_eq!(eval(&expr(64), &vars), Some(1.0));
+            assert_eq!(eval(&expr(65), &vars), None);
+            assert!(!parse(&format!("%AMtest*1,1,{},0,0*%%ADD10test*%", expr(65))).errors.is_empty());
+        }
+    }
+    #[test] fn step_repeat_counts_across_blocks() {
+        let block = "%SRX2Y2I1J1*%D03*%SR*%";
+        let panel = format!("%ADD10R,1X1*%D10*{block}{block}");
+        let bytes = 8 * 4 * std::mem::size_of::<P>();
+        assert_eq!(parse_bounded(&panel, 8, bytes).objs.len(), 8);
+        for (count, payload) in [(7, bytes), (8, bytes - 1)] {
+            let l = parse_bounded(&panel, count, payload);
+            assert_eq!(l.objs.len(), 5); // no partial second replication
+            assert_eq!(l.errors.len(), 1);
+        }
+        assert_eq!(parse_bounded(&(panel + "D03*"), 8, bytes).errors.len(), 1);
+    }
+    #[test] fn step_repeat_checks_panel_size() {
+        let panel = |x| parse(&format!("%ADD10C,1*%D10*%SRX{x}Y100I2J2*%D03*%SR*%"));
+        assert_eq!(panel(100).objs.len(), 10000);
+        assert!(!panel(101).errors.is_empty());
+        assert!(!parse("%SRX4294967295Y2I1J1*%%SR*%").errors.is_empty());
+    }
     const KICAD: &str = "%TF.GenerationSoftware,KiCad,Pcbnew,10.99*%\n%TF.FileFunction,Copper,L1,Top*%\n%TF.FilePolarity,Positive*%\n%FSLAX46Y46*%\nG04 Gerber Fmt 4.6*\n%MOMM*%\n%LPD*%\nG01*\n\
 %TA.AperFunction,SMDPad,CuDef*%\n%ADD10R,1.000000X0.500000*%\n%TA.AperFunction,Conductor*%\n%ADD11C,0.250000*%\n\
 %AMRoundRect*\n0 Rectangle with rounded corners*\n0 $1 Rounding radius*\n0 $2 $3 $4 $5 $6 $7 $8 $9 X,Y pos of 4 corners*\n0 Add a 4 corners polygon primitive as pad body*\n4,1,4,$2,$3,$4,$5,$6,$7,$8,$9,$2,$3,0*\n0 Add four circle primitives for the rounded corners*\n1,1,$1+$1,$2,$3*\n1,1,$1+$1,$4,$5*\n1,1,$1+$1,$6,$7*\n1,1,$1+$1,$8,$9*\n0 Add four rect primitives between the rounded corners*\n20,1,$1+$1,$2,$3,$4,$5,0*\n20,1,$1+$1,$4,$5,$6,$7,0*\n20,1,$1+$1,$6,$7,$8,$9,0*\n20,1,$1+$1,$8,$9,$2,$3,0*%\n\

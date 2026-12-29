@@ -21,7 +21,7 @@ pub fn parse_value(text: &str) -> Option<f64> {
     if i < b.len() && (b[i] == b'e' || b[i] == b'E') { let mut j = i + 1; if j < b.len() && (b[j] == b'-' || b[j] == b'+') { j += 1 } let k = j; while j < b.len() && b[j].is_ascii_digit() { j += 1 } if j > k { i = j } }
     let head: f64 = t[..i].parse().ok()?; let rest = &t[i..];
     if rest.is_empty() { return Some(head) }
-    let (mult, used) = if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("meg") { (1e6, 3) } else { match rest.as_bytes()[0] {
+    let (mult, used) = if rest.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("meg")) { (1e6, 3) } else { match rest.as_bytes()[0] {
         b'f' => (1e-15, 1), b'p' | b'P' => (1e-12, 1), b'n' | b'N' => (1e-9, 1), b'u' | b'U' => (1e-6, 1), b'm' => (1e-3, 1), b'k' | b'K' => (1e3, 1), b'M' => (1e6, 1), b'G' | b'g' => (1e9, 1), b'T' | b't' => (1e12, 1),
         b'R' | b'r' => (1.0, 1), _ => (1.0, 0) } };
     let tail = &rest[used..];
@@ -326,6 +326,11 @@ pub fn status_words(status: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn meg_prefix_respects_unicode_boundaries() {
+        assert_eq!(parse_value("1k名"), None);
+        assert_eq!(parse_value("1MegΩ"), Some(1e6));
+    }
 
     #[test] fn values_read_and_written() {
         for (t, v) in [("4.7k", 4700.0), ("100n", 1e-7), ("100nF", 1e-7), ("1Meg", 1e6), ("1MEG", 1e6), ("1M", 1e6), ("1m", 1e-3), ("2u2", 2.2e-6), ("4k7", 4700.0), ("0R1", 0.1), ("4R7", 4.7), ("10kOhm", 1e4), ("10 ", 10.0), ("1e-6", 1e-6),
