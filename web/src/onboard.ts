@@ -1193,7 +1193,7 @@ export function renderOnboardTour(
     col.append(stack);
     scroll.append(col);
   } else {
-    // Task steps (Agents & tools, Start building): centered balanced column
+    // The three steps: tools and agents, a project, bots
     const body = el("div", `bp-ob-body${tour.agents ? " is-wide" : ""}`);
     const head = el("header", "bp-ob-head");
     if (tour.counter && steps.length < 2) head.append(el("div", "bp-ob-counter", formatCounter(tour.counter)));
@@ -1476,7 +1476,7 @@ export class OnboardOverlay {
     const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A";
     if (ev.key === "Escape") {
       ev.preventDefault();
-      if (this.tour.id === "welcome" && this.tour.enterprise_form?.mode === "idle") {
+      if (this.tour.enterprise_form?.mode === "idle") {
         void this.act("ob-back", "");
       } else {
         void this.act("ob-skip", "");
@@ -1484,7 +1484,7 @@ export class OnboardOverlay {
       return;
     }
     if (ev.key === "Enter" && !inInput && gateOpen(this.tour)) {
-      if (this.tour.next || (this.tour.id === "welcome" && this.tour.choice_cards?.length)) {
+      if (this.tour.next) {
         ev.preventDefault();
         void this.act("ob-next", "");
       }
@@ -1502,10 +1502,11 @@ export class OnboardOverlay {
       this.host.innerHTML = "";
       return;
     }
-    if (this.wantOpen && (tour.id === "welcome" || tour.id === "cloud") && tour.open_url && isOpenableUrl(tour.open_url)) {
+    // Enterprise's form is on step 1: its page opens once the hub has the address, and never from a later step
+    if (this.wantOpen && tour.id === "setup" && tour.open_url && isOpenableUrl(tour.open_url)) {
       this.wantOpen = false;
       window.open(tour.open_url, "_blank", "noopener,noreferrer");
-    } else if (tour.id !== "welcome" && tour.id !== "cloud") {
+    } else if (tour.id !== "setup") {
       this.wantOpen = false;
     }
     // The hub sends this page no word when a check, an install or a sign-in ends, so it is asked while setup is up. What has not changed is not drawn again.

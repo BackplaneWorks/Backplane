@@ -194,6 +194,34 @@ describe("Web onboarding 3-step parity", () => {
     expect(actions).toEqual([["ob-star", "claude|2|1"], ["ob-star", "codex|1|1"]]);
   });
 
+  test("Enterprise sign-in on step 1 opens its page once, and Esc goes back from the form", async () => {
+    const opened: string[] = [];
+    (globalThis as unknown as { window: { open: unknown } }).window.open = (u: string) => { opened.push(u); return null; };
+    const acts: unknown[] = [];
+    let form: Record<string, unknown> = { mode: "idle" };
+    let url = "";
+    const overlay = new OnboardOverlay({
+      rpc: async (m, p) => { if (m === "onboard.act") acts.push(p.action); return { tour: { ...pages.gated, enterprise_form: form, open_url: url }, resume: null }; },
+      onClose: () => {}, onOpenAccounts: () => {},
+    });
+    const host = (globalThis as unknown as { document: { body: StubEl } }).document.body.children[0];
+    await overlay.refresh();
+    host.byTestId("ob-ef-google")!.click();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(opened).toEqual([]);
+    form = { mode: "waiting", open_url: "https://cloud.example.com/start" };
+    url = "https://cloud.example.com/start";
+    await overlay.refresh();
+    await overlay.refresh();
+    expect(opened).toEqual(["https://cloud.example.com/start"]);
+    form = { mode: "idle" };
+    url = "";
+    await overlay.refresh();
+    winListeners.keydown[0]({ key: "Escape", target: { tagName: "BODY" }, preventDefault() {} });
+    expect(acts).toEqual(["ob-cloud-signin", "ob-back"]);
+    overlay.close();
+  });
+
   test("Add another account asks for a new one of that provider", () => {
     const { host, actions } = draw(pages.configured);
     host.byTestId("ob-add-account")!.findAll((n) => n.tagName === "BUTTON").forEach((n) => n.click());
