@@ -30,6 +30,7 @@ const CHUNK: usize = 200;
 
 /// The snapshot a message's image is served from (the same for /message-image and the phones' attachment.get): the ref hub kept, else the message looked up in the
 /// recent log, its own text authorizing the path; None for anything else and for a deleted thread's.
+#[cfg(test)]
 pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, entry: &str, path: &str) -> Option<mimg::Snap> {
     snapshot_state(hub, retained, entry, path).await?.ok()
 }
@@ -55,11 +56,12 @@ pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicU
                 return crate::bots::api::mirrored_snapshot(hub, entry, path).await.map(Ok)
             }
             let key = (hub.cfg.home.clone(), mimg::ref_name(entry, path));
-            let owner = match recent(&key) {
+            let (owner, until) = match recent(&key) {
                 Some(owner) => owner?,
                 None => {
                     let found = tokio::task::spawn_blocking(move || find_message(&hub2, &e)).await.ok().flatten();
-                    let owner = found.filter(|(_, text)| mimg::message_allowed(text, path)).map(|(owner, _)| owner);
+                    let owner = found.filter(|(_, text, _)| mimg::message_allowed(text, path))
+                        .map(|(owner, text, at)| (owner, pending_until(&text, path, at)));
                     remember(key, owner.clone());
                     owner?
                 }
@@ -69,7 +71,7 @@ pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicU
             let (h, e, p) = (hub.cfg.home.clone(), entry.to_string(), path.to_string());
             match tokio::task::spawn_blocking(move || snapshot_with_roots(&h, &roots, &e, &p, &owner)).await.ok()? {
                 Ok(s) => s,
-                Err("Image pending" | "Image changed" | "Image truncated") => return Some(Err(Pending)),
+                Err("Image pending" | "Image changed" | "Image truncated") => return (crate::hub::now_ms() / 1000 < until).then_some(Err(Pending)),
                 Err(_) => return None,
             }
         }
@@ -130,7 +132,14 @@ async fn retain_loop(hub: Arc<Hub>, retained: Arc<AtomicUsize>) {
 /// How far back a request looks for a message with no ref: lines and time.
 const SCAN_LINES: usize = 200_000;
 const SCAN_TIME: std::time::Duration = std::time::Duration::from_secs(2);
-fn find_message(hub: &Hub, entry: &str) -> Option<(String, String)> {
+fn pending_until(text: &str, path: &str, at: u64) -> u64 {
+    let explicit = text.split("![pending").skip(1).any(|part| {
+        part.split_once("](").and_then(|(_, after)| after.split_once(')'))
+            .is_some_and(|(target, _)| mimg::message_allowed(target, path))
+    });
+    at.saturating_add(if explicit { 7 * 86400 } else { 86400 })
+}
+fn find_message(hub: &Hub, entry: &str) -> Option<(String, String, u64)> {
     let (mut to, floor, t0) = (hub.store.len(), hub.store.len().saturating_sub(SCAN_LINES), std::time::Instant::now());
     let needle = format!("\"{}\"", entry.replace('\\', "\\\\").replace('"', "\\\""));
     while to > floor && t0.elapsed() < SCAN_TIME {
@@ -140,14 +149,14 @@ fn find_message(hub: &Hub, entry: &str) -> Option<(String, String)> {
             if l.contains("\"MessagePosted\"") {
                 let v: Value = serde_json::from_str(l).ok()?;
                 if v["$"] == "MessagePosted" && v["role"] == "assistant" && v["msg"].as_str() == Some(entry) {
-                    return Some((v["thread"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string()))
+                    return Some((v["thread"].as_str().unwrap_or("").to_string(), v["text"].as_str().unwrap_or("").to_string(), v["at"].as_u64().unwrap_or(0)))
                 }
             } else if l.contains("\"RoomPosted\"") {
                 let v: Value = serde_json::from_str(l).ok()?;
                 if v["$"] == "RoomPosted" && v["guard"] != true && v["id"].as_str() == Some(entry) {
                     let th = v["thread"].as_str().unwrap_or("");
                     let owner = if !th.is_empty() { th.to_string() } else { format!("room:{}", v["room"].as_str().unwrap_or("")) };
-                    return Some((owner, v["text"].as_str().unwrap_or("").to_string()))
+                    return Some((owner, v["text"].as_str().unwrap_or("").to_string(), v["at"].as_u64().unwrap_or(0)))
                 }
             }
         }
@@ -167,20 +176,21 @@ async fn owner_deleted(hub: &Arc<Hub>, owner: &str) -> bool {
 fn adopt_ref(hub: &Hub, s: mimg::Snap, entry: &str, path: &str) -> Option<mimg::Snap> {
     if s.thread.is_some() { return Some(s) }
     match find_message(hub, entry) {
-        Some((owner, _)) => { mimg::set_thread(&hub.cfg.home, entry, path, &owner); Some(mimg::Snap { thread: Some(owner), ..s }) }
+        Some((owner, _, _)) => { mimg::set_thread(&hub.cfg.home, entry, path, &owner); Some(mimg::Snap { thread: Some(owner), ..s }) }
         None => Some(s), // older than the scan reaches: the ref proves a message named it; the thread cannot be checked
     }
 }
 // Cache only the immutable message grant, never file availability or owner liveness.
 // A visible pending card can retry without scanning 200k log lines on every request.
 type GrantKey = (std::path::PathBuf, String);
-type Grants = std::collections::HashMap<GrantKey, (std::time::Instant, Option<String>)>;
+type Grant = (String, u64);
+type Grants = std::collections::HashMap<GrantKey, (std::time::Instant, Option<Grant>)>;
 static GRANTS: std::sync::LazyLock<std::sync::Mutex<Grants>> = std::sync::LazyLock::new(Default::default);
 const GRANT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
-fn recent(key: &GrantKey) -> Option<Option<String>> {
+fn recent(key: &GrantKey) -> Option<Option<Grant>> {
     GRANTS.lock().unwrap().get(key).filter(|(t, _)| t.elapsed() < GRANT_FOR).map(|(_, owner)| owner.clone())
 }
-fn remember(key: GrantKey, owner: Option<String>) {
+fn remember(key: GrantKey, owner: Option<Grant>) {
     let mut m = GRANTS.lock().unwrap();
     if m.len() >= 1024 {
         m.retain(|_, (t, _)| t.elapsed() < GRANT_FOR);
@@ -212,6 +222,13 @@ mod tests {
     use serde_json::json;
 
     fn png() -> Vec<u8> { let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]; p.extend([0u8; 16]); p.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82"); p }
+
+    #[test]
+    fn only_the_marked_path_gets_a_week() {
+        let text = "![pending: view](file:///render%20one.png) /other.png";
+        assert_eq!(pending_until(text, "/render one.png", 1), 1 + 7 * 86400);
+        assert_eq!(pending_until(text, "/other.png", 1), 1 + 86400);
+    }
 
     async fn serve_port(hub: &Arc<Hub>) -> u16 {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -256,7 +273,7 @@ mod tests {
         std::fs::write(home.join("events.jsonl"), [
             ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1})),
             ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
-            ev(json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":format!("render\n{pa}"),"at":3})),
+            ev(json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":format!("render\n{pa}"),"at":crate::hub::now_ms()/1000})),
         ].join("\n") + "\n").unwrap();
         let root_tok = "0123456789abcdef-root-token";
         let dev_live = "0123456789abcdef0123456789abcdef";
