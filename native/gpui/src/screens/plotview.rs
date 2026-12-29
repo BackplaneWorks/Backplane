@@ -178,6 +178,7 @@ fn arrived(pv: &mut PlotView, geo: Geo, wide: bool, now: &TessKey) -> bool {
         if !wide && exact { return false }
         let old = pv.tess.replace(geo); pv.flat = None;
         if wide { pv.held = None } else { hold(pv, old) }
+        whole(pv);
         return true
     }
     if wide {
@@ -189,8 +190,11 @@ fn arrived(pv: &mut PlotView, geo: Geo, wide: bool, now: &TessKey) -> bool {
     if exact { return false }
     let old = pv.tess.replace(geo); pv.flat = None;
     hold(pv, old);
+    whole(pv);
     true
 }
+/// The whole plot is in `tess`: nothing reaches further, and no plot around the camera will come to let the held one go.
+fn whole(pv: &mut PlotView) { if pv.tess.as_ref().is_some_and(|t| t.key.pad == f32::INFINITY) { pv.held = None } }
 /// Keep the plot `tess` had for zooming out, if it reaches further than the one held.
 fn hold(pv: &mut PlotView, old: Option<Geo>) {
     let Some(old) = old else { return };
@@ -1411,7 +1415,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
                 let was_culled = geo.culled;
                 if !was_culled { geo.key.pad = f32::INFINITY; }
                 let now = geo.key.shifted(&key).unwrap_or((0.0, 0.0));
-                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); if let Some(ms) = ms { pv.canvas_ms = ms; } if pv.held.as_ref().is_some_and(|h| !h.key.same_source(&geo.key)) { pv.held = None; } pv.tess = Some(geo); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
+                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); if let Some(ms) = ms { pv.canvas_ms = ms; } if pv.held.as_ref().is_some_and(|h| !h.key.same_source(&geo.key)) { pv.held = None; } pv.tess = Some(geo); whole(pv); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
                 if was_culled { tess_ahead(&this, cx, slot, &chunks, v, b, true); }
                 (flat, now, 1.0)
             }
@@ -1996,7 +2000,14 @@ mod tests {
         assert!(arrived(&mut pv, made(&end, 250.0), true, &now));
         assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
         assert_eq!(pv.tess.as_ref().unwrap().key.pad, 250.0); assert!(pv.held.is_none());
-        // one of another canvas size is not taken
+        // the whole plot on the canvas: there is nothing around it to wait for, so the set of the zoom before goes at once
+        let (small, mut pv) = (vec![chunks[0].clone()], PlotView { canvas_ms: 100., ..Default::default() });
+        let whole = |v: &View| { let mut g = Geo::tessellate(&small, v, bd.origin, 500., 400., 0.0, None); assert!(!g.culled); g.key.pad = f32::INFINITY; g };
+        pv.tess = Some(whole(&old));
+        assert!(arrived(&mut pv, whole(&end), false, &TessKey::of(&small, &end, bd, 0.0))); assert!(pv.held.is_none(), "one set of shapes at rest");
+    }
+    #[test] fn shapes_of_another_canvas_size_are_not_taken() {
+        let (chunks, end, bd, mut pv) = slow_plot(); let now = TessKey::of(&chunks, &end, bd, 0.0);
         let small = Geo::tessellate(&chunks, &end, bd.origin, 300., 400., 0.0, None);
         assert!(!arrived(&mut pv, small, false, &now));
         assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
