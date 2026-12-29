@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 945261,
+  "totalAssetGzipBytes": 945424,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1341,8 +1341,8 @@
     "web/src/overflow-edges.ts": "980d6f605012f13c2b4dcf056bd18d9e7a6cdd8d8dd564a8ab54f72601c85db9",
     "web/src/pair.html": "cf7b94703316f910718356e9ff8e99e088b68211db39b5200213b623c9275f6e",
     "web/src/pair.ts": "af07d19224043f8176f8cd2298d00b6806248eee453fd2f287c183e71a08179b",
-    "web/src/palette-model.ts": "95d28e215be0f1c3a69f05483311af65167a5c54d05b542ef77f957ec0804dcd",
-    "web/src/palette.ts": "fab021584344ec0a5465200243e71b3a685693d67f61f7f3500fcdec2da4952b",
+    "web/src/palette-model.ts": "dd32294c33585732141c5abe1137e7ba93b84f31651521473aa972adbfd0b6c9",
+    "web/src/palette.ts": "a7907f0b3624c6f76240df0302cf5533d5895edf6c9ba1209085864d54bda4a0",
     "web/src/permissions-grants.ts": "711a0217195da24737bbf9ae482890a172f1bd8ab7b9a25072a1b26fd35f9d90",
     "web/src/picture-again.ts": "c7f271987ede92f6bd206059b082077cc398fcdee0049a211f10e59ee3c07022",
     "web/src/picture-uploads.ts": "58254fb2a7e0ffd2b740ce66878b250caa802e68b95287ac2f613aab8b840c3e",
@@ -1464,9 +1464,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1102350,
-      "gzipBytes": 326526,
-      "sha256": "39f31b94239547b0dfcc206b6d72c2eba00d00f22ee5449b2d5d797c05845dfb"
+      "bytes": 1102700,
+      "gzipBytes": 326689,
+      "sha256": "aa5f16c21eacb49b6ec3015ecc11672bb80c10c81d2dccf82cee9d5640ff8378"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
