@@ -1230,9 +1230,11 @@ impl Hub {
         if m == "view.open" {
             let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
             if let (Some(th_id), Some(pol)) = (th.as_deref().filter(|t| !t.is_empty()), crate::statehost::policies()) {
-                if let Some(cwd) = pol.with_state(|st| composer::mention::thread_skill_facts(st, th_id).0).filter(|c| !c.is_empty()) {
-                    crate::agents::skills::warm_popup_index(cwd);
-                }
+                let _ = composer::mention::try_refs(|| {
+                    if let Some(cwd) = pol.with_state(|st| composer::mention::thread_skill_facts(st, th_id).0).filter(|c| !c.is_empty()) {
+                        crate::agents::skills::warm_popup_index(cwd);
+                    }
+                });
             }
             if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policy_for(self)) {
                 pol.read_now(&th, now_ms() / 1000, |evs| self.commit_later(evs));
