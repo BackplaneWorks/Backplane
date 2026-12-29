@@ -39,7 +39,14 @@ pub(crate) struct Pending;
 
 /// None is unavailable. Only an authorized message can report a transient failure.
 pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, entry: &str, path: &str) -> Option<Result<mimg::Snap, Pending>> {
-    if entry.is_empty() || entry.len() > 1024 || path.len() > 1024 { return None }
+    if entry.is_empty() || entry.contains('\0') || entry.len() > 1024 || path.len() > 1024 { return None }
+    if let Some((thread, msg)) = entry.split_once('|').filter(|(t, _)| t.contains('~')) {
+        return fetch_peer_image(hub, thread, msg, path).await
+    }
+    local_snapshot(hub, retained, entry, path, None).await
+}
+
+async fn local_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, entry: &str, path: &str, expected: Option<&str>) -> Option<Result<mimg::Snap, Pending>> {
     if !mimg::is_image(path) || !mimg::no_climb(path) { return None }
     let home = hub.cfg.home.clone();
     // snapshots before it announces the message; here the loop runs just after the commit. Wait (up to CATCH_UP) while the loop is
@@ -52,7 +59,7 @@ pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicU
     let s = match looked {
         Ok(Ok(s)) => match tokio::task::spawn_blocking(move || adopt_ref(&hub2, s, &e, &p)).await { Ok(Some(s)) => s, _ => return None },
         _ => {
-            if crate::net::far::is(entry) && std::path::Path::new(path).starts_with(hub.cfg.home.join("room-images")) {
+            if expected.is_none() && crate::net::far::is(entry) && std::path::Path::new(path).starts_with(hub.cfg.home.join("room-images")) {
                 return crate::bots::api::mirrored_snapshot(hub, entry, path).await.map(Ok)
             }
             let key = (hub.cfg.home.clone(), mimg::ref_name(entry, path));
@@ -66,7 +73,7 @@ pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicU
                     owner?
                 }
             };
-            if owner_deleted(hub, &owner).await { return None }
+            if expected.is_some_and(|t| t != owner) || owner_deleted(hub, &owner).await { return None }
             let roots = super::share::ensure_roots(hub).await;
             let (h, e, p) = (hub.cfg.home.clone(), entry.to_string(), path.to_string());
             match tokio::task::spawn_blocking(move || snapshot_with_roots(&h, &roots, &e, &p, &owner)).await.ok()? {
@@ -76,8 +83,68 @@ pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicU
             }
         }
     };
+    if expected.is_some() && expected != s.thread.as_deref() { return None }
     if let Some(owner) = &s.thread { if owner_deleted(hub, owner).await { return None } }
     Some(Ok(s))
+}
+
+// Scoped to an owned, shared thread by Feed::allowed. Never forward an
+// incoming image request to a third hub. The owner verifies both the exact
+// message grant and the owning thread before returning a pending status or bytes.
+const PIECE: usize = 1 << 20;
+pub(super) async fn image_piece(hub: &Arc<Hub>, p: &Value) -> Option<Value> {
+    use base64::Engine;
+    use serde_json::json;
+    let thread = p["thread"].as_str()?;
+    let entry = p["entry"].as_str()?;
+    let path = p["path"].as_str()?;
+    let at = usize::try_from(p["at"].as_u64()?).ok()?;
+    if thread.is_empty() || thread.contains('~') || entry.is_empty() || entry.contains('\0') || entry.len() > 1024 || path.len() > 1024 { return None }
+    let snap = match local_snapshot(hub, None, entry, path, Some(thread)).await? {
+        Ok(snap) => snap,
+        Err(_) => return Some(json!({"pending":true})),
+    };
+    tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Seek, SeekFrom};
+        let hash = snap.path.file_stem()?.to_str()?;
+        let mut f = std::fs::File::open(&snap.path).ok()?;
+        let n = usize::try_from(f.metadata().ok()?.len()).ok()?;
+        if n as u64 > mimg::MI_BYTES || at >= n { return None }
+        f.seek(SeekFrom::Start(at as u64)).ok()?;
+        let mut bytes = vec![0; PIECE.min(n-at)];
+        f.read_exact(&mut bytes).ok()?;
+        Some(json!({"sha":hash,"size":n,"data":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+    }).await.ok()?
+}
+
+async fn fetch_peer_image(hub: &Arc<Hub>, thread: &str, entry: &str, path: &str) -> Option<Result<mimg::Snap, Pending>> {
+    use base64::Engine;
+    let (link, tid) = thread.split_once('~')?;
+    if ![link, tid].iter().all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+        || entry.is_empty() || !mimg::peer_image(path) { return None }
+    let mut bytes = Vec::new();
+    let mut expected = None;
+    loop {
+        let q = serde_json::json!({"thread":thread,"entry":entry,"path":path,"at":bytes.len()});
+        let reply = hub.far_ask(0, "files.messageImage", &q).await?;
+        if reply["ok"] != true { return None }
+        let r = &reply["result"];
+        if r["pending"] == true { return Some(Err(Pending)) }
+        let size = usize::try_from(r["size"].as_u64()?).ok()?;
+        let hash = r["sha"].as_str()?;
+        if size as u64 > mimg::MI_BYTES || size <= bytes.len() || hash.len() != 64 { return None }
+        let identity = (size, hash.to_string());
+        if expected.get_or_insert_with(|| identity.clone()) != &identity { return None }
+        let data = r["data"].as_str()?;
+        if data.len() > PIECE * 2 { return None }
+        let piece = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+        if piece.len() != PIECE.min(size - bytes.len()) { return None }
+        bytes.extend_from_slice(&piece);
+        if bytes.len() == size {
+            let (home, thread) = (hub.cfg.home.clone(), thread.to_string());
+            return tokio::task::spawn_blocking(move || mimg::peer_snapshot(&home, &bytes, &identity.1, thread)).await.ok()?.map(Ok)
+        }
+    }
 }
 
 struct MessageImage { retained: Arc<AtomicUsize> }
@@ -96,7 +163,6 @@ impl HttpHandler for MessageImage {
 pub(crate) async fn snapshot_response(hub: &Arc<Hub>, req: &Req, retained: Option<&Arc<AtomicUsize>>) -> HttpReply {
     let (entry, path) = (super::fm::percent_decode(&req.param("entry")), super::fm::percent_decode(&req.param("path")));
     let unavailable = || HttpReply::text("404 Not Found", "Image unavailable");
-    if !mimg::is_image(&path) || !mimg::no_climb(&path) { return unavailable() }
     let s = match snapshot_state(hub, retained, &entry, &path).await {
         Some(Ok(s)) => s,
         Some(Err(_)) => {

@@ -70,7 +70,7 @@ pub fn absolute(href: &str, base: &str, home: &str) -> Option<String> {
     let (h, base, home) = (fwd(&h).into_owned(), fwd(base), fwd(home)); let (base, home) = (base.as_ref(), home.as_ref());
     if h.is_empty() || !local_spelling(&h) || h.contains("://") { return None }
     let (p, _) = crate::data::link::split_line(&h);
-    if p.is_empty() || (cfg!(windows) && crate::files::fm::check_win_path(p).is_err()) { return None }
+    if p.is_empty() || (cfg!(windows) && (p[if drive_path(p) { 2 } else { 0 }..].contains(':') || crate::files::fm::check_win_path(p).is_err())) { return None }
     let p = p.to_string();
     let abs = if let Some(r) = p.strip_prefix("~/") { if home.is_empty() { return None } format!("{}/{r}", home.trim_end_matches('/')) }
         else if crate::plat::fs::is_abs(&p) { p }
