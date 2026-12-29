@@ -1740,7 +1740,11 @@ fn with_files(en: &mut Value, text: &str) {
 async fn message_image(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     use base64::Engine;
     let (entry, path) = (s(p, "entry"), s(p, "path"));
-    let snap = crate::files::imgroutes::find_snapshot(hub, None, entry, path).await.ok_or_else(|| err("image unavailable"))?;
+    let snap = match crate::files::imgroutes::snapshot_state(hub, None, entry, path).await {
+        Some(Ok(snap)) => snap,
+        Some(Err(_)) => return Err(json!({"pending":true, "message":"image pending"})),
+        None => return Err(err("image unavailable")),
+    };
     let file = snap.path.clone();
     let bytes = tokio::task::spawn_blocking(move || std::fs::read(&file)).await.map_err(|_| err("image unavailable"))?.map_err(|_| err("image unavailable"))?;
     if bytes.len() > MAX_ATTACH_BYTES { return Err(err("image too large for the phone")) }

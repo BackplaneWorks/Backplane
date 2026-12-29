@@ -31,6 +31,14 @@ const CHUNK: usize = 200;
 /// The snapshot a message's image is served from (the same for /message-image and the phones' attachment.get): the ref hub kept, else the message looked up in the
 /// recent log, its own text authorizing the path; None for anything else and for a deleted thread's.
 pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, entry: &str, path: &str) -> Option<mimg::Snap> {
+    snapshot_state(hub, retained, entry, path).await?.ok()
+}
+
+pub(crate) struct Pending;
+
+/// None is unavailable. Only an authorized message can report a transient failure.
+pub(crate) async fn snapshot_state(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, entry: &str, path: &str) -> Option<Result<mimg::Snap, Pending>> {
+    if entry.is_empty() || entry.len() > 1024 || path.len() > 1024 { return None }
     if !mimg::is_image(path) || !mimg::no_climb(path) { return None }
     let home = hub.cfg.home.clone();
     // snapshots before it announces the message; here the loop runs just after the commit. Wait (up to CATCH_UP) while the loop is
@@ -44,19 +52,30 @@ pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, 
         Ok(Ok(s)) => match tokio::task::spawn_blocking(move || adopt_ref(&hub2, s, &e, &p)).await { Ok(Some(s)) => s, _ => return None },
         _ => {
             if crate::net::far::is(entry) && std::path::Path::new(path).starts_with(hub.cfg.home.join("room-images")) {
-                return crate::bots::api::mirrored_snapshot(hub, entry, path).await
+                return crate::bots::api::mirrored_snapshot(hub, entry, path).await.map(Ok)
             }
-            if missed(entry, path) { return None }
-            let found = tokio::task::spawn_blocking(move || find_message(&hub2, &e)).await.ok().flatten();
-            let Some((owner, text)) = found else { remember_miss(entry, path); return None };
-            if owner_deleted(hub, &owner).await || !mimg::message_allowed(&text, path) { remember_miss(entry, path); return None }
+            let key = (hub.cfg.home.clone(), mimg::ref_name(entry, path));
+            let owner = match recent(&key) {
+                Some(owner) => owner?,
+                None => {
+                    let found = tokio::task::spawn_blocking(move || find_message(&hub2, &e)).await.ok().flatten();
+                    let owner = found.filter(|(_, text)| mimg::message_allowed(text, path)).map(|(owner, _)| owner);
+                    remember(key, owner.clone());
+                    owner?
+                }
+            };
+            if owner_deleted(hub, &owner).await { return None }
             let roots = super::share::ensure_roots(hub).await;
             let (h, e, p) = (hub.cfg.home.clone(), entry.to_string(), path.to_string());
-            match tokio::task::spawn_blocking(move || snapshot_with_roots(&h, &roots, &e, &p, &owner).ok()).await { Ok(Some(s)) => s, _ => { remember_miss(entry, path); return None } }
+            match tokio::task::spawn_blocking(move || snapshot_with_roots(&h, &roots, &e, &p, &owner)).await.ok()? {
+                Ok(s) => s,
+                Err("Image pending" | "Image changed" | "Image truncated") => return Some(Err(Pending)),
+                Err(_) => return None,
+            }
         }
     };
     if let Some(owner) = &s.thread { if owner_deleted(hub, owner).await { return None } }
-    Some(s)
+    Some(Ok(s))
 }
 
 struct MessageImage { retained: Arc<AtomicUsize> }
@@ -76,7 +95,15 @@ pub(crate) async fn snapshot_response(hub: &Arc<Hub>, req: &Req, retained: Optio
     let (entry, path) = (super::fm::percent_decode(&req.param("entry")), super::fm::percent_decode(&req.param("path")));
     let unavailable = || HttpReply::text("404 Not Found", "Image unavailable");
     if !mimg::is_image(&path) || !mimg::no_climb(&path) { return unavailable() }
-    let s = match find_snapshot(hub, retained, &entry, &path).await { Some(s) => s, None => return unavailable() };
+    let s = match snapshot_state(hub, retained, &entry, &path).await {
+        Some(Ok(s)) => s,
+        Some(Err(_)) => {
+            let mut reply = unavailable();
+            reply.extra = "Cache-Control: no-store\r\nX-Backplane-Image: pending\r\n".into();
+            return reply
+        }
+        None => return unavailable(),
+    };
     let (p, ct) = (s.path.to_string_lossy().into_owned(), fm::ctype(&s.path.to_string_lossy()));
     tokio::task::spawn_blocking(move || serve::send(&p, ct, "")).await.unwrap_or_else(|_| unavailable())
 }
@@ -144,11 +171,23 @@ fn adopt_ref(hub: &Hub, s: mimg::Snap, entry: &str, path: &str) -> Option<mimg::
         None => Some(s), // older than the scan reaches: the ref proves a message named it; the thread cannot be checked
     }
 }
-/// A miss that cost a scan is remembered for a minute (a page of old images must not cost a scan each).
-static MISSES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
-const MISS_FOR: std::time::Duration = std::time::Duration::from_secs(60);
-fn missed(entry: &str, path: &str) -> bool { MISSES.lock().unwrap().get(&(entry.to_string(), path.to_string())).map_or(false, |t| t.elapsed() < MISS_FOR) }
-fn remember_miss(entry: &str, path: &str) { let mut m = MISSES.lock().unwrap(); if m.len() >= 1024 { m.retain(|_, t| t.elapsed() < MISS_FOR); if m.len() >= 1024 { m.clear() } } m.insert((entry.to_string(), path.to_string()), std::time::Instant::now()); }
+// Cache only the immutable message grant, never file availability or owner liveness.
+// A visible pending card can retry without scanning 200k log lines on every request.
+type GrantKey = (std::path::PathBuf, String);
+type Grants = std::collections::HashMap<GrantKey, (std::time::Instant, Option<String>)>;
+static GRANTS: std::sync::LazyLock<std::sync::Mutex<Grants>> = std::sync::LazyLock::new(Default::default);
+const GRANT_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+fn recent(key: &GrantKey) -> Option<Option<String>> {
+    GRANTS.lock().unwrap().get(key).filter(|(t, _)| t.elapsed() < GRANT_FOR).map(|(_, owner)| owner.clone())
+}
+fn remember(key: GrantKey, owner: Option<String>) {
+    let mut m = GRANTS.lock().unwrap();
+    if m.len() >= 1024 {
+        m.retain(|_, (t, _)| t.elapsed() < GRANT_FOR);
+        if m.len() >= 1024 { m.clear() }
+    }
+    m.insert(key, (std::time::Instant::now(), owner));
+}
 pub fn retain_line_with_roots(home: &std::path::Path, roots: &[std::path::PathBuf], line: &str) {
     if line.contains("\"MessagePosted\"") && line.contains("assistant") {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
@@ -172,7 +211,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn png() -> Vec<u8> { let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]; p.extend([0u8; 16]); p }
+    fn png() -> Vec<u8> { let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]; p.extend([0u8; 16]); p.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82"); p }
 
     async fn serve_port(hub: &Arc<Hub>) -> u16 {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -211,7 +250,7 @@ mod tests {
         let home = crate::plat::tmp::canonical("mi-paired-auth");
         let a = home.join("src/render.png");
         std::fs::create_dir_all(a.parent().unwrap()).unwrap();
-        std::fs::write(&a, png()).unwrap();
+
         let pa = a.to_string_lossy().into_owned();
         let ev = |v: Value| v.to_string();
         std::fs::write(home.join("events.jsonl"), [
@@ -242,6 +281,23 @@ mod tests {
         start(&hub);
         let port = serve_port(&hub).await;
         let path_q = format!("/message-image?entry=m1&path={}", pa.replace('/', "%2F"));
+
+        // Only the exact path named by this assistant message gets a retry signal.
+        let other = format!("{pa}.png");
+        let (_, head, _) = get(port, dev_live, "m1", &other).await;
+        assert!(!head.contains("X-Backplane-Image"));
+        for partial in [None, Some(0), Some(5), Some(24), Some(png().len()-1)] {
+            if let Some(n) = partial { std::fs::write(&a, &png()[..n]).unwrap() }
+            let (st, head, _) = get(port, dev_live, "m1", &pa).await;
+            assert_eq!(st, "404 Not Found");
+            assert!(head.contains("X-Backplane-Image: pending"), "{head}");
+            assert!(head.contains("no-store"));
+            assert!(mimg::lookup(&home, "m1", &pa).is_err());
+        }
+        std::fs::write(&a, b"<html>").unwrap();
+        let (_, head, _) = get(port, dev_live, "m1", &pa).await;
+        assert!(!head.contains("X-Backplane-Image"));
+        std::fs::write(&a, png()).unwrap();
 
         // (a) Root token via Bearer, Cookie, and ?token=
         let (st, _, body) = raw_get(port, &path_q, &format!("Authorization: Bearer {root_tok}\r\n")).await;
@@ -296,7 +352,7 @@ mod tests {
         std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
         let v1 = png();
         let mut v2 = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0];
-        v2.extend([1u8; 16]);
+        v2.extend([1u8; 16]); v2.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
         std::fs::write(&shared, &v1).unwrap();
         let secret = outside.join("secret.png");
         std::fs::write(&secret, &v1).unwrap();
