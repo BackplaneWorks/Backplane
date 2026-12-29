@@ -2676,6 +2676,7 @@ struct ProjRowScopeKey {
 }
 
 struct CachedProjRow {
+    row_ver: u64,
     proj_rev: u64,
     last_activity: u64,
     done_open_req: bool,
@@ -2783,10 +2784,36 @@ fn machines_and_ids_sig(p: &MergedProject) -> u64 {
 const PROJ_ROW_CACHE_MAX: usize = 512;
 const PROJ_ROW_CACHE_SCOPES: usize = 4;
 const PROJ_ROW_CACHE_TOTAL_MAX: usize = 1024;
+const PROJ_SECTION_CACHE_MAX: usize = 64;
+
+static NEXT_PROJ_ROW_VER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn next_proj_row_ver() -> u64 {
+    NEXT_PROJ_ROW_VER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ProjSectionHeaderKey {
+    title: String,
+    count: usize,
+    open_flag: bool,
+    held_selected: String,
+    extra_kind: u8,
+    extra_keys: Vec<String>,
+    extra_names: String,
+}
+
+struct CachedProjSection {
+    header: ProjSectionHeaderKey,
+    row_keys: Vec<(u64, bool)>,
+    value: std::sync::Arc<Value>,
+}
 
 struct ProjRowCacheScope {
     key: ProjRowScopeKey,
     rows: crate::state::FastMap<String, CachedProjRow>,
+    sections: crate::state::FastMap<String, CachedProjSection>,
 }
 
 fn proj_row_cache() -> &'static std::sync::Mutex<Vec<ProjRowCacheScope>> {
@@ -3338,6 +3365,14 @@ pub(crate) fn proj_row_swarm_patch_hits() -> u64 {
 }
 
 #[cfg(test)]
+static PROJ_SECTION_CACHE_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn proj_section_cache_hits() -> u64 {
+    PROJ_SECTION_CACHE_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
 pub(crate) fn set_proj_row_cache_disabled(disabled: bool) {
     PROJ_ROW_CACHE_DISABLED.store(disabled, std::sync::atomic::Ordering::Relaxed);
 }
@@ -3564,6 +3599,32 @@ pub fn build_and_jump_cached_with_chats(
     (s, j, g, ch)
 }
 
+fn finalize_section(mut x: Value, c: &Ctx) -> Value {
+    let id = text_of(&x, "id").to_string();
+    let t = tab_of(&id);
+    if !t.is_empty() { x["tab"] = json!(t); }
+    if SHUTS.contains(&id.as_str()) { x = shuttable(x, c); }
+    let g = section_glyph(&id);
+    if !g.is_empty() { x["glyph"] = json!(g); }
+    x
+}
+
+#[inline]
+fn sections_arcs_to_value(arcs: Vec<std::sync::Arc<Value>>) -> Value {
+    Value::Array(arcs.into_iter().map(std::sync::Arc::unwrap_or_clone).collect())
+}
+
+#[inline]
+fn chats_opt_to_arc(cached_chats: Option<Value>, c: &Ctx) -> Option<std::sync::Arc<Value>> {
+    cached_chats.map(|v| {
+        if v.is_object() && v.get("tab").is_none() {
+            std::sync::Arc::new(finalize_section(v, c))
+        } else {
+            std::sync::Arc::new(v)
+        }
+    })
+}
+
 /// Like `build_and_jump_cached_with_chats`, plus an optional project page request `Some((project_key, done_open))`
 /// built in the same pass reusing `facts_build`, `SwarmCache`, `swarms_by_proj`, `Groups`, and `SidebarLookups`.
 #[allow(clippy::too_many_arguments)]
@@ -3578,13 +3639,13 @@ pub fn build_and_jump_cached_with_page(
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
     let look = look_up_facts(st, &[], rows, None, c, page_req, false);
-    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false, false, None, look);
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_inner(st, &[], rows, bub, c, cached_jump, cached_groups_to, chats_opt_to_arc(cached_chats, c), page_req, false, false, None, look);
     let jv = match j { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
-    (s, jv, g, ch, pg.map(|p| (*p.value).clone()))
+    (sections_arcs_to_value(s), jv, g, ch.map(std::sync::Arc::unwrap_or_clone), pg.map(|p| (*p.value).clone()))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn build_and_jump_cached_with_page_deferred_far<'a>(
+pub fn build_and_jump_cached_with_page_deferred_far_arcs<'a>(
     st: &'a State,
     far: &'a [(String, &'a State)],
     rows: &'a [MergedProject<'a>],
@@ -3592,10 +3653,10 @@ pub fn build_and_jump_cached_with_page_deferred_far<'a>(
     c: &Ctx,
     cached_jump: Option<Value>,
     cached_groups_to: Option<Value>,
-    cached_chats: Option<Value>,
+    cached_chats: Option<std::sync::Arc<Value>>,
     page_req: Option<(&str, bool)>,
     defer_jump: bool,
-) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
+) -> (Vec<std::sync::Arc<Value>>, JumpOut, Value, Option<std::sync::Arc<Value>>, Option<CachedPageOut>) {
     let look = look_up_facts(st, far, rows, None, c, page_req, true);
     build_and_jump_cached_with_page_inner(st, far, rows, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, defer_jump, None, look)
 }
@@ -3796,9 +3857,9 @@ pub fn build_and_jump_cached_with_page_lazy_far<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<Value>) {
-    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, false, false);
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, chats_opt_to_arc(cached_chats, c), page_req, false, false);
     let jv = match j { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
-    (s, jv, g, ch, pg.map(|p| (*p.value).clone()))
+    (sections_arcs_to_value(s), jv, g, ch.map(std::sync::Arc::unwrap_or_clone), pg.map(|p| (*p.value).clone()))
 }
 
 /// Like `build_and_jump_cached_with_page_lazy_far`, returning a shared `CachedPageOut` (stable `base_id`, `Arc<Value>`, `valid_until`)
@@ -3816,9 +3877,9 @@ pub fn build_and_jump_cached_with_page_lazy_far_shared<'a>(
     cached_chats: Option<Value>,
     page_req: Option<(&str, bool)>,
 ) -> (Value, Value, Value, Option<Value>, Option<CachedPageOut>) {
-    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, false);
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, chats_opt_to_arc(cached_chats, c), page_req, true, false);
     let jv = match j { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
-    (s, jv, g, ch, pg)
+    (sections_arcs_to_value(s), jv, g, ch.map(std::sync::Arc::unwrap_or_clone), pg)
 }
 
 /// Like `build_and_jump_cached_with_page_lazy_far_shared`, optionally returning `JumpOut::Pending(JumpPending)`
@@ -3837,6 +3898,27 @@ pub fn build_and_jump_cached_with_page_lazy_far_deferred<'a>(
     page_req: Option<(&str, bool)>,
     defer_jump: bool,
 ) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
+    let (s, j, g, ch, pg) = build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, chats_opt_to_arc(cached_chats, c), page_req, true, defer_jump);
+    (sections_arcs_to_value(s), j, g, ch.map(std::sync::Arc::unwrap_or_clone), pg)
+}
+
+/// Like `build_and_jump_cached_with_page_lazy_far_deferred`, returning `Vec<Arc<Value>>` directly
+/// so unchanged sections share `Arc<Value>` pointers straight into `Packed::new_pending_array`
+/// without deep JSON comparison in `present.unified.pack`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_and_jump_cached_with_page_lazy_far_deferred_arcs<'a>(
+    st: &'a State,
+    far: &'a [(String, &'a State)],
+    rows: &mut [MergedProject<'a>],
+    lazy: LazySource<'a>,
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+    cached_chats: Option<std::sync::Arc<Value>>,
+    page_req: Option<(&str, bool)>,
+    defer_jump: bool,
+) -> (Vec<std::sync::Arc<Value>>, JumpOut, Value, Option<std::sync::Arc<Value>>, Option<CachedPageOut>) {
     build_and_jump_cached_with_page_lazy_far_impl(st, far, rows, lazy, bub, c, cached_jump, cached_groups_to, cached_chats, page_req, true, defer_jump)
 }
 
@@ -3850,11 +3932,11 @@ fn build_and_jump_cached_with_page_lazy_far_impl<'a>(
     c: &Ctx,
     cached_jump: Option<Value>,
     cached_groups_to: Option<Value>,
-    cached_chats: Option<Value>,
+    cached_chats: Option<std::sync::Arc<Value>>,
     page_req: Option<(&str, bool)>,
     skip_usage: bool,
     defer_jump: bool,
-) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
+) -> (Vec<std::sync::Arc<Value>>, JumpOut, Value, Option<std::sync::Arc<Value>>, Option<CachedPageOut>) {
     // Hydrate every deferred project without a hit (query, snooze, uncached page_req target, cold or changed entry);
     // the ones with a hit stay empty and are drawn from it.
     let look = {
@@ -3881,13 +3963,13 @@ fn build_and_jump_cached_with_page_inner<'a>(
     c: &Ctx,
     cached_jump: Option<Value>,
     cached_groups_to: Option<Value>,
-    cached_chats: Option<Value>,
+    cached_chats: Option<std::sync::Arc<Value>>,
     page_req: Option<(&str, bool)>,
     skip_usage: bool,
     defer_jump: bool,
     lazy: Option<LazySource<'a>>,
     look: FactsLook<'a>,
-) -> (Value, JumpOut, Value, Option<Value>, Option<CachedPageOut>) {
+) -> (Vec<std::sync::Arc<Value>>, JumpOut, Value, Option<std::sync::Arc<Value>>, Option<CachedPageOut>) {
     let need_jump = cached_jump.is_none();
     let need_groups = cached_groups_to.is_none();
     let (sections, built_groups_to, built_chats, built_page, facts_build, facts_flags, facts_jump_overrides, deferred_facts, swarm_cache) = {
@@ -4671,7 +4753,8 @@ fn build_and_jump_cached_with_page_inner<'a>(
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &FactsTable<'_>, facts_flags: Option<&[ProjFlags]>, pre_local: &StateFactsPre, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmRef<'_>>], want_groups_to: bool, cached_chats: Option<Value>, page_req: Option<(&str, bool)>) -> (Value, Option<Value>, Option<Value>, Option<CachedPageOut>) {
-    build_with_deferred(st, rows, bub, c, facts_of, facts_flags, None, pre_local, swarm_cache, swarms_by_proj, want_groups_to, cached_chats, page_req, false, None, None)
+    let (s, g, ch, pg) = build_with_deferred(st, rows, bub, c, facts_of, facts_flags, None, pre_local, swarm_cache, swarms_by_proj, want_groups_to, chats_opt_to_arc(cached_chats, c), page_req, false, None, None);
+    (sections_arcs_to_value(s), g, ch.map(std::sync::Arc::unwrap_or_clone), pg)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4687,17 +4770,17 @@ fn build_with_deferred<'a>(
     swarm_cache: &SwarmCache<'a>,
     swarms_by_proj: &[Vec<SwarmRef<'a>>],
     want_groups_to: bool,
-    cached_chats: Option<Value>,
+    cached_chats: Option<std::sync::Arc<Value>>,
     page_req: Option<(&str, bool)>,
     skip_usage: bool,
     page_cand: Option<(usize, std::sync::Arc<CachedProjectPage>)>,
     page_fast_key: Option<(usize, ProjectPageFastKey)>,
-) -> (Value, Option<Value>, Option<Value>, Option<CachedPageOut>) {
+) -> (Vec<std::sync::Arc<Value>>, Option<Value>, Option<std::sync::Arc<Value>>, Option<CachedPageOut>) {
     let peering_live = peering_live_targets();
     let mut move_projs_cache: Option<(Vec<(&str, &str)>, Vec<serde_json::Map<String, Value>>)> = None;
     let lookups = SidebarLookups::of(st);
-    let mut out = vec![];
-    if bub.is_object() { out.push(json!({"id":"bub","kind":"bub","title":"","rows":[bub]})); }
+    let mut out: Vec<std::sync::Arc<Value>> = vec![];
+    if bub.is_object() { out.push(std::sync::Arc::new(finalize_section(json!({"id":"bub","kind":"bub","title":"","rows":[bub]}), c))); }
     // Collect unique (State, machine) pairs without scanning all 9k threads when no remote machines exist.
     let mut states: Vec<(&State, &str)> = vec![(st, "")];
     if let Some(df) = deferred_facts {
@@ -4850,7 +4933,7 @@ fn build_with_deferred<'a>(
     // show. Seven rows of three lines pushed everything that waits off the first screen
     { let sel = json!(qid(c.hub, c.selected));
       for (_, _, r) in needs.iter_mut() { if matches!(r["want"].as_str(), Some("failed" | "stopped")) && (c.selected.is_empty() || r["id"] != sel) { if let Some(o) = r.as_object_mut() { o.remove("detail"); o.remove("next"); } } } }
-    if !needs.is_empty() { out.push(thread_section("needs", "Needs you", needs.into_iter().map(|x| x.2).collect())); }
+    if !needs.is_empty() { out.push(std::sync::Arc::new(finalize_section(thread_section("needs", "Needs you", needs.into_iter().map(|x| x.2).collect()), c))); }
     // Running: what works now, every project's in one list (the newest first), each row naming its project. With every thread listed
     // (`sidebar.attention` off) they stay under their projects, as before
     let uber = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|t| !t.is_empty());
@@ -4903,7 +4986,7 @@ fn build_with_deferred<'a>(
             running.push((t.activity, chat_row_with_projects(st, c, id, t, mp, Some(tmpls))));
         }
         running.sort_by(|a, b| b.0.cmp(&a.0));
-        if !running.is_empty() { out.push(thread_section("running", "Running", running.into_iter().map(|x| x.1).collect())); }
+        if !running.is_empty() { out.push(std::sync::Arc::new(finalize_section(thread_section("running", "Running", running.into_iter().map(|x| x.1).collect()), c))); }
     }
     // Recently finished: what completed in the last two days, newest first, each row saying what it did (present/home.rs). The person reads results
     // here without opening every thread; a row leaves by age, not by being settled. Swarm members stay rolled up under their parent swarm, and the
@@ -5037,9 +5120,9 @@ fn build_with_deferred<'a>(
           if un > 0 && c.query.is_empty() {
               sec["headAction"] = json!({"label":"Mark all read","action":"recent-read-all","value":"*","hint":"Mark all finished results as read"});
           }
-          out.push(sec); } }
+          out.push(std::sync::Arc::new(finalize_section(sec, c))); } }
     // Reminders & tasks: what is coming up (the reminders set, the open items of the task board), as the bots' ticker last read them
-    { let a = super::home::agenda_section(super::home::agenda(), c.query, c.open.contains("sec:agenda"), |t| qid(c.hub, t)); if !a.is_null() { out.push(a); } }
+    { let a = super::home::agenda_section(super::home::agenda(), c.query, c.open.contains("sec:agenda"), |t| qid(c.hub, t)); if !a.is_null() { out.push(std::sync::Arc::new(finalize_section(a, c))); } }
     // Snoozed: what the person put off (a stop, or work they do not want to watch), soonest to wake first. They are rows of Waiting (below, with
     // the projects that wait on the world): one place for everything that is neither the person's move nor an agent's
     let snoozed_rows: Vec<Value> = if !any_active_snooze {
@@ -5081,7 +5164,7 @@ fn build_with_deferred<'a>(
       snz.into_iter().map(|x| x.1).collect()
     };
     // Quick Chats (project-free threads): active unsettled chats (plus pinned or currently open), newest first; search includes settled chats too; omitted when empty
-    let mut built_chats: Option<Value> = None;
+    let mut built_chats: Option<std::sync::Arc<Value>> = None;
     if let Some(cc) = cached_chats {
         if !cc.is_null() {
             out.push(cc);
@@ -5116,13 +5199,13 @@ fn build_with_deferred<'a>(
         if !chats.is_empty() {
             let (move_projs, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) });
             let rows: Vec<Value> = chats.into_iter().map(|(id, t)| chat_row_with_projects(st, c, id, t, move_projs, Some(tmpls))).collect();
-            let sec = thread_section("chats", crate::sidebar::CHATS_TITLE, rows);
+            let sec = std::sync::Arc::new(finalize_section(thread_section("chats", crate::sidebar::CHATS_TITLE, rows), c));
             if c.query.is_empty() {
-                built_chats = Some(sec.clone());
+                built_chats = Some(std::sync::Arc::clone(&sec));
             }
             out.push(sec);
         } else if c.query.is_empty() {
-            built_chats = Some(Value::Null);
+            built_chats = Some(std::sync::Arc::new(Value::Null));
         }
     }
     // the projects: pinned, the bench (Recent), by group, all the rest, quiet.
@@ -5205,7 +5288,7 @@ fn build_with_deferred<'a>(
                 while g.len() >= PROJ_ROW_CACHE_SCOPES {
                     g.remove(0);
                 }
-                g.push(ProjRowCacheScope { key: skey.clone(), rows: crate::state::FastMap::default() });
+                g.push(ProjRowCacheScope { key: skey.clone(), rows: crate::state::FastMap::default(), sections: crate::state::FastMap::default() });
                 false
             }
         } else {
@@ -5405,19 +5488,43 @@ fn build_with_deferred<'a>(
             Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held, vu_out, None, base_meta_out,
         )
     };
-    const MIN_CACHE_RENDERED_ROWS: usize = 4;
-    let materialize_batch = |items: &[&ProjItem<'_>]| -> Vec<Value> {
-        if items.is_empty() {
-            return Vec::new();
-        }
+    let build_proj_section = |sec_id: &str, items: &[&ProjItem<'_>], header: ProjSectionHeaderKey, build_value: &mut dyn FnMut(Vec<Value>) -> Value| -> std::sync::Arc<Value> {
         let Some(skey) = proj_scope_key.as_ref().filter(|_| scope_warm_for_call) else {
-            return items.iter().map(|it| {
+            let rows_vec: Vec<Value> = items.iter().map(|it| {
                 let is_held = !held.is_empty() && it.p.key == held;
                 let mut row = render_item_with_vu(it, is_held, None, None);
                 apply_settle_ready(&mut row, it);
                 row
             }).collect();
+            return std::sync::Arc::new(finalize_section(build_value(rows_vec), c));
         };
+        if items.is_empty() {
+            if let Ok(g) = proj_row_cache().lock() {
+                if let Some(sc) = g.iter().rev().find(|sc| sc.key == *skey) {
+                    if let Some(csec) = sc.sections.get(sec_id) {
+                        if csec.header == header && csec.row_keys.is_empty() {
+                            #[cfg(test)]
+                            PROJ_SECTION_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            return std::sync::Arc::clone(&csec.value);
+                        }
+                    }
+                }
+            }
+            let sec_arc = std::sync::Arc::new(finalize_section(build_value(Vec::new()), c));
+            if let Ok(mut g) = proj_row_cache().lock() {
+                if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == *skey) {
+                    if sc.sections.len() >= PROJ_SECTION_CACHE_MAX && !sc.sections.contains_key(sec_id) {
+                        sc.sections.clear();
+                    }
+                    sc.sections.insert(sec_id.to_string(), CachedProjSection {
+                        header,
+                        row_keys: Vec::new(),
+                        value: std::sync::Arc::clone(&sec_arc),
+                    });
+                }
+            }
+            return sec_arc;
+        }
         struct SlotMeta {
             proj_rev: u64,
             done_open_req: bool,
@@ -5432,26 +5539,13 @@ fn build_with_deferred<'a>(
         }
         let mut metas: Vec<Option<SlotMeta>> = Vec::with_capacity(items.len());
         let mut any_cacheable = false;
+        let mut all_cacheable = true;
         let mut done_kbuf = String::with_capacity(32);
         for it in items {
             let is_held = !held.is_empty() && it.p.key == held;
             let proj_has_local_snooze = it.p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid));
             let cacheable = it.wait.is_none() && !it.p.key.is_empty() && !proj_has_local_snooze;
             let meta = cacheable.then(|| {
-                let total_th = if it.p.threads.is_empty() {
-                    deferred_facts
-                        .and_then(|df| df.lazy)
-                        .and_then(|ls| ls.deferred[it.pi].map(|ci| ls.cm.projects[ci].threads.len()))
-                        .unwrap_or(0)
-                } else {
-                    it.p.threads.len()
-                };
-                // Skip caching folded or tiny rows (<4 rendered thread/swarm rows AND <16 total threads) where
-                // `Value::clone()` is no cheaper than rebuilding `project_row`. Projects with >=16 threads still
-                // benefit from skipping `project_row` rebuild on cache hit.
-                if !is_held && total_th < 16 && lookups.folded_at(&it.p.key) > 0 && it.sw.len() < MIN_CACHE_RENDERED_ROWS {
-                    return None;
-                }
                 let done_open_req = if every_mode && !c.open.is_empty() {
                     done_kbuf.clear();
                     done_kbuf.push_str("proj-done:");
@@ -5460,16 +5554,6 @@ fn build_with_deferred<'a>(
                 } else {
                     false
                 };
-                if !is_held && total_th < 16 && every_mode && folders.get(it.p.key.as_ref()).map_or(true, Vec::is_empty) {
-                    if let Some(pf) = it.pflags {
-                        let est = pf.every_active_count.min(PAGE)
-                            + if done_open_req { pf.every_done_count.min(PAGE) } else { 0 }
-                            + it.sw.len();
-                        if est < MIN_CACHE_RENDERED_ROWS {
-                            return None;
-                        }
-                    }
-                }
                 let sw_sig = swarm_refs_sig(it.sw)?;
                 let proj_rev = it.p.here.as_deref().map_or(0, |pid| st.proj_sidebar_rev(pid));
                 let local_only_row = it.p.ids.len() == 1 && it.p.machines.len() <= 1 && it.p.here.is_some();
@@ -5499,16 +5583,21 @@ fn build_with_deferred<'a>(
                     made_quiet: lookups.made_quiet(it.p),
                 })
             }).flatten();
-            if meta.is_some() { any_cacheable = true; }
+            if meta.is_some() { any_cacheable = true; } else { all_cacheable = false; }
             metas.push(meta);
         }
         let mut out_rows: Vec<Option<Value>> = (0..items.len()).map(|_| None).collect();
+        let mut row_vers: Vec<u64> = vec![0; items.len()];
         let mut to_store: Vec<(String, CachedProjRow)> = Vec::new();
         if any_cacheable {
             if let Ok(mut g) = proj_row_cache().lock() {
                 if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == *skey) {
+                    let mut all_hit = all_cacheable;
                     for (i, (it, meta_opt)) in items.iter().zip(&metas).enumerate() {
-                        let Some(meta) = meta_opt else { continue };
+                        let Some(meta) = meta_opt else {
+                            all_hit = false;
+                            continue;
+                        };
                         if let Some(entry) = sc.rows.get_mut(it.p.key.as_ref()) {
                             if entry.proj_rev == meta.proj_rev
                                 && entry.done_open_req == meta.done_open_req
@@ -5522,9 +5611,8 @@ fn build_with_deferred<'a>(
                                     && entry.sw_sig == meta.sw_sig
                                     && c.now < entry.valid_until
                                 {
-                                    let mut row = entry.value.clone();
-                                    apply_settle_ready(&mut row, it);
-                                    out_rows[i] = Some(row);
+                                    row_vers[i] = entry.row_ver;
+                                    continue;
                                 } else if c.now < entry.base_valid_until
                                     && entry.listed_total == meta.listed_total
                                     && entry.was_quiet == meta.is_quiet
@@ -5593,6 +5681,7 @@ fn build_with_deferred<'a>(
                                             o.insert("age".into(), Value::String(age(c.now, it.p.last_activity)));
                                         }
                                     }
+                                    entry.row_ver = next_proj_row_ver();
                                     entry.last_activity = it.p.last_activity;
                                     entry.sw_sig = meta.sw_sig;
                                     entry.running_count = meta.running_count;
@@ -5600,10 +5689,34 @@ fn build_with_deferred<'a>(
                                     entry.valid_from = c.now;
                                     entry.valid_until = new_base_vu.min(sw_vu);
                                     entry.base_valid_until = new_base_vu;
-                                    let mut row = entry.value.clone();
-                                    apply_settle_ready(&mut row, it);
-                                    out_rows[i] = Some(row);
+                                    row_vers[i] = entry.row_ver;
+                                    continue;
                                 }
+                            }
+                        }
+                        all_hit = false;
+                    }
+                    if all_hit {
+                        if let Some(csec) = sc.sections.get(sec_id) {
+                            if csec.header == header
+                                && csec.row_keys.len() == items.len()
+                                && csec.row_keys.iter().enumerate().all(|(i, &(rv, sr))| rv == row_vers[i] && sr == items[i].settle_ready)
+                            {
+                                #[cfg(test)]
+                                PROJ_SECTION_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                return std::sync::Arc::clone(&csec.value);
+                            }
+                        }
+                    }
+                    // Section miss: clone only the cache-hit project rows of this section.
+                    for (i, it) in items.iter().enumerate() {
+                        if row_vers[i] != 0 {
+                            if let Some(entry) = sc.rows.get(it.p.key.as_ref()) {
+                                let mut row = entry.value.clone();
+                                apply_settle_ready(&mut row, it);
+                                out_rows[i] = Some(row);
+                            } else {
+                                row_vers[i] = 0;
                             }
                         }
                     }
@@ -5627,7 +5740,10 @@ fn build_with_deferred<'a>(
             };
             let mut row = render_item_with_vu(it, is_held, meta_opt.as_ref().map(|_| &mut vu), meta_opt.as_ref().map(|_| &mut base_meta));
             if let Some(meta) = meta_opt {
+                let ver = next_proj_row_ver();
+                row_vers[i] = ver;
                 to_store.push((it.p.key.to_string(), CachedProjRow {
+                    row_ver: ver,
                     proj_rev: meta.proj_rev,
                     last_activity: it.p.last_activity,
                     done_open_req: meta.done_open_req,
@@ -5652,14 +5768,31 @@ fn build_with_deferred<'a>(
             apply_settle_ready(&mut row, it);
             out_rows[i] = Some(row);
         }
-        if !to_store.is_empty() {
+        let rows_vec: Vec<Value> = out_rows.into_iter().map(|r| r.unwrap()).collect();
+        let sec_arc = std::sync::Arc::new(finalize_section(build_value(rows_vec), c));
+        let can_cache_sec = all_cacheable && row_vers.iter().all(|&v| v != 0);
+        if !to_store.is_empty() || can_cache_sec {
             if let Ok(mut g) = proj_row_cache().lock() {
                 if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == *skey) {
-                    if sc.rows.len() + to_store.len() > PROJ_ROW_CACHE_MAX {
-                        sc.rows.clear();
+                    if !to_store.is_empty() {
+                        if sc.rows.len() + to_store.len() > PROJ_ROW_CACHE_MAX {
+                            sc.rows.clear();
+                            sc.sections.clear();
+                        }
+                        for (k, v) in to_store {
+                            sc.rows.insert(k, v);
+                        }
                     }
-                    for (k, v) in to_store {
-                        sc.rows.insert(k, v);
+                    if can_cache_sec {
+                        if sc.sections.len() >= PROJ_SECTION_CACHE_MAX && !sc.sections.contains_key(sec_id) {
+                            sc.sections.clear();
+                        }
+                        let row_keys: Vec<(u64, bool)> = row_vers.iter().zip(items.iter()).map(|(&rv, it)| (rv, it.settle_ready)).collect();
+                        sc.sections.insert(sec_id.to_string(), CachedProjSection {
+                            header,
+                            row_keys,
+                            value: std::sync::Arc::clone(&sec_arc),
+                        });
                     }
                 }
                 let mut total: usize = g.iter().map(|sc| sc.rows.len()).sum();
@@ -5668,7 +5801,7 @@ fn build_with_deferred<'a>(
                 }
             }
         }
-        out_rows.into_iter().map(|r| r.unwrap()).collect()
+        sec_arc
     };
     let materialize_waiting = |it: &ProjItem<'_>| -> Value {
         let is_held = !held.is_empty() && it.p.key == held;
@@ -5729,10 +5862,21 @@ fn build_with_deferred<'a>(
     active.sort_by(|a, b| b.0.cmp(&a.0));
     if !pinned.is_empty() {
         let refs: Vec<&ProjItem<'_>> = pinned.iter().map(|(_, it)| it).collect();
-        let pinned_rows: Vec<Value> = materialize_batch(&refs);
-        let mut s = json!({"id":"pinned","kind":"projects","title":"Pinned","count":pinned_rows.len()});
-        s["rows"] = Value::Array(pinned_rows);
-        out.push(s);
+        let header = ProjSectionHeaderKey {
+            title: "Pinned".into(),
+            count: refs.len(),
+            open_flag: !c.open.contains("sec:pinned.shut"),
+            held_selected: String::new(),
+            extra_kind: 0,
+            extra_keys: Vec::new(),
+            extra_names: String::new(),
+        };
+        let mut build = |pinned_rows: Vec<Value>| {
+            let mut s = json!({"id":"pinned","kind":"projects","title":"Pinned","count":pinned_rows.len()});
+            s["rows"] = Value::Array(pinned_rows);
+            s
+        };
+        out.push(build_proj_section("pinned", &refs, header, &mut build));
     }
     // the bench holds BENCH: the rest fold into All projects, by name (a search lists every hit where it is)
     for (_, item) in active.split_off(active.len().min(BENCH)) { rest.push((item.p.name.to_lowercase(), item)); }
@@ -5751,16 +5895,32 @@ fn build_with_deferred<'a>(
         let rows: Vec<Value> = if open { waiting.into_iter().map(|x| x.1).chain(snoozed_rows).collect() } else { vec![] };
         let mut s = json!({"id":"waiting","kind":"waiting","title":"Waiting","count":n,"fold":true,"open":open,"toggle":"sec:waiting.shut","summary":summary,"summaryTone":""});
         s["rows"] = Value::Array(rows);
-        out.push(s);
+        out.push(std::sync::Arc::new(finalize_section(s, c)));
     }
     // Recent's head sweeps what is ready to settle on it in one press (each goes to Quiet, and comes back by Back to Active or anything new)
     let ready: Vec<String> = active.iter().filter(|(_, it)| it.settle_ready).map(|(_, it)| it.p.key.to_string()).collect();
+    let ready_names: String = if !ready.is_empty() && c.query.is_empty() { names_of(rows, &ready) } else { String::new() };
     let active_refs: Vec<&ProjItem<'_>> = active.iter().map(|(_, it)| it).collect();
-    let active_rows: Vec<Value> = materialize_batch(&active_refs);
-    let mut recent_sec = json!({"id":"active","kind":"projects","title":"Recent","count":active_rows.len()});
-    recent_sec["rows"] = Value::Array(active_rows);
-    if !ready.is_empty() && c.query.is_empty() { recent_sec["headAction"] = json!({"label":format!("Settle {}", ready.len()),"action":"projects-settle","value":ready.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":names_of(rows, &ready)}); }
-    out.push(recent_sec);
+    {
+        let header = ProjSectionHeaderKey {
+            title: "Recent".into(),
+            count: active_refs.len(),
+            open_flag: !c.open.contains("sec:active.shut"),
+            held_selected: String::new(),
+            extra_kind: 1,
+            extra_keys: if c.query.is_empty() { ready.clone() } else { Vec::new() },
+            extra_names: ready_names.clone(),
+        };
+        let mut build = |active_rows: Vec<Value>| {
+            let mut recent_sec = json!({"id":"active","kind":"projects","title":"Recent","count":active_rows.len()});
+            recent_sec["rows"] = Value::Array(active_rows);
+            if !ready.is_empty() && c.query.is_empty() {
+                recent_sec["headAction"] = json!({"label":format!("Settle {}", ready.len()),"action":"projects-settle","value":ready.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":ready_names});
+            }
+            recent_sec
+        };
+        out.push(build_proj_section("active", &active_refs, header, &mut build));
+    }
     let fold_closed = |id: &str, title: &str, count: usize, extra: Value| -> Value {
         let mut s = json!({"id":id,"kind":"projects","title":title,"count":count,"fold":true,"open":false,"toggle":format!("sec:{id}"),"rows":[]});
         if let (Some(o), Some(x)) = (s.as_object_mut(), extra.as_object()) { for (k, v) in x { o.insert(k.clone(), v.clone()); } }
@@ -5769,38 +5929,86 @@ fn build_with_deferred<'a>(
     groups.sort_by_cached_key(|a| a.1.to_lowercase());
     for (gid, name, rs) in groups {
         let sec_id = format!("group:{gid}");
-        let need_rows = c.open.contains(&format!("sec:{sec_id}")) || !c.query.is_empty() || (!held.is_empty() && rs.iter().any(|it| it.p.key == held));
+        let open_flag = c.open.contains(&format!("sec:{sec_id}"));
+        let need_rows = open_flag || !c.query.is_empty() || (!held.is_empty() && rs.iter().any(|it| it.p.key == held));
         let extra = json!({"group":gid,"rename":true});
+        let header = ProjSectionHeaderKey {
+            title: name.clone(),
+            count: rs.len(),
+            open_flag,
+            held_selected: if need_rows && !open_flag { c.selected.to_string() } else { String::new() },
+            extra_kind: 2,
+            extra_keys: vec![gid],
+            extra_names: String::new(),
+        };
         if need_rows {
             let refs: Vec<&ProjItem<'_>> = rs.iter().collect();
-            out.push(fold_section(&sec_id, &name, materialize_batch(&refs), c, extra));
+            let mut build = |rows_vec: Vec<Value>| fold_section(&sec_id, &name, rows_vec, c, extra.clone());
+            out.push(build_proj_section(&sec_id, &refs, header, &mut build));
         } else {
-            out.push(fold_closed(&sec_id, &name, rs.len(), extra));
+            let count = rs.len();
+            let mut build = |_rows_vec: Vec<Value>| fold_closed(&sec_id, &name, count, extra.clone());
+            out.push(build_proj_section(&sec_id, &[], header, &mut build));
         }
     }
     if !rest.is_empty() {
         // All projects says how many of its rows are ready to settle, and settles them in one press (shut, it would otherwise hide what is old)
         let idle: Vec<String> = rest.iter().filter(|(_, it)| it.settle_ready).map(|(_, it)| it.p.key.to_string()).collect();
-        let extra = if idle.is_empty() || !c.query.is_empty() { json!({}) } else { json!({"summary":format!("{} idle", idle.len()),"headAction":{"label":format!("Settle {}", idle.len()),"action":"projects-settle","value":idle.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":names_of(rows, &idle)}}) };
-        let need_rows = c.open.contains("sec:all") || !c.query.is_empty() || (!held.is_empty() && rest.iter().any(|(_, it)| it.p.key == held));
+        let idle_names: String = if !idle.is_empty() && c.query.is_empty() { names_of(rows, &idle) } else { String::new() };
+        let extra = if idle.is_empty() || !c.query.is_empty() { json!({}) } else { json!({"summary":format!("{} idle", idle.len()),"headAction":{"label":format!("Settle {}", idle.len()),"action":"projects-settle","value":idle.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":idle_names}}) };
+        let open_flag = c.open.contains("sec:all");
+        let need_rows = open_flag || !c.query.is_empty() || (!held.is_empty() && rest.iter().any(|(_, it)| it.p.key == held));
+        let header = ProjSectionHeaderKey {
+            title: "All projects".into(),
+            count: rest.len(),
+            open_flag,
+            held_selected: if need_rows && !open_flag { c.selected.to_string() } else { String::new() },
+            extra_kind: 3,
+            extra_keys: if c.query.is_empty() { idle } else { Vec::new() },
+            extra_names: idle_names,
+        };
         if need_rows {
             let refs: Vec<&ProjItem<'_>> = rest.iter().map(|(_, it)| it).collect();
-            out.push(fold_section("all", "All projects", materialize_batch(&refs), c, extra));
+            let mut build = |rows_vec: Vec<Value>| fold_section("all", "All projects", rows_vec, c, extra.clone());
+            out.push(build_proj_section("all", &refs, header, &mut build));
         } else {
-            out.push(fold_closed("all", "All projects", rest.len(), extra));
+            let count = rest.len();
+            let mut build = |_rows_vec: Vec<Value>| fold_closed("all", "All projects", count, extra.clone());
+            out.push(build_proj_section("all", &[], header, &mut build));
         }
     }
     if !quiet.is_empty() {
         let mut extra = json!({"hint":"Nothing for two weeks, or made quiet","summary":"nothing for 2w"});
+        let mut back_keys: Vec<String> = Vec::new();
+        let mut back_names: String = String::new();
         // what the last sweep settled comes back in one press, for SWEEP_UNDO after it
-        if let Some(keys) = swept(st, c.now) { let back: Vec<String> = keys.into_iter().filter(|k| rows.iter().any(|p| p.key.as_ref() == k.as_str() && made_quiet(st, p))).collect();
-            if !back.is_empty() && c.query.is_empty() { extra["headAction"] = json!({"label":format!("Undo {}", back.len()),"action":"projects-unsettle","value":back.join("\u{1f}"),"hint":"Bring back what Settle moved here","names":names_of(rows, &back),"icon":"undo"}); } }
-        let need_rows = c.open.contains("sec:quiet") || !c.query.is_empty() || (!held.is_empty() && quiet.iter().any(|it| it.p.key == held));
+        if let Some(keys) = swept(st, c.now) {
+            let back: Vec<String> = keys.into_iter().filter(|k| rows.iter().any(|p| p.key.as_ref() == k.as_str() && made_quiet(st, p))).collect();
+            if !back.is_empty() && c.query.is_empty() {
+                back_names = names_of(rows, &back);
+                extra["headAction"] = json!({"label":format!("Undo {}", back.len()),"action":"projects-unsettle","value":back.join("\u{1f}"),"hint":"Bring back what Settle moved here","names":back_names,"icon":"undo"});
+                back_keys = back;
+            }
+        }
+        let open_flag = c.open.contains("sec:quiet");
+        let need_rows = open_flag || !c.query.is_empty() || (!held.is_empty() && quiet.iter().any(|it| it.p.key == held));
+        let header = ProjSectionHeaderKey {
+            title: "Quiet".into(),
+            count: quiet.len(),
+            open_flag,
+            held_selected: if need_rows && !open_flag { c.selected.to_string() } else { String::new() },
+            extra_kind: 4,
+            extra_keys: back_keys,
+            extra_names: back_names,
+        };
         if need_rows {
             let refs: Vec<&ProjItem<'_>> = quiet.iter().collect();
-            out.push(fold_section("quiet", "Quiet", materialize_batch(&refs), c, extra));
+            let mut build = |rows_vec: Vec<Value>| fold_section("quiet", "Quiet", rows_vec, c, extra.clone());
+            out.push(build_proj_section("quiet", &refs, header, &mut build));
         } else {
-            out.push(fold_closed("quiet", "Quiet", quiet.len(), extra));
+            let count = quiet.len();
+            let mut build = |_rows_vec: Vec<Value>| fold_closed("quiet", "Quiet", count, extra.clone());
+            out.push(build_proj_section("quiet", &[], header, &mut build));
         }
     }
     // the order is by whose move it is: the person's (Needs you), the agents' (Running), the world's (Waiting), then what can be read at leisure
@@ -5814,8 +6022,9 @@ fn build_with_deferred<'a>(
     if !recent_peek.is_empty() {
         let busy: usize = out.iter().filter(|x| matches!(x["id"].as_str(), Some("needs" | "running" | "waiting"))).map(|x| x["rows"].as_array().map_or(0, Vec::len)).sum();
         if busy <= FOCUS_ROOM { if let Some(r) = out.iter_mut().find(|x| x["id"] == "recent") {
-            let n = r["count"].as_u64().unwrap_or(0) as usize;
-            r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = Value::Array(recent_peek); } }
+            let rm = std::sync::Arc::make_mut(r);
+            let n = rm["count"].as_u64().unwrap_or(0) as usize;
+            rm["more"] = json!(n.saturating_sub(recent_peek.len())); rm["summary"] = json!(""); rm["rows"] = Value::Array(recent_peek); } }
     }
     let groups_to = want_groups_to.then(|| move_targets_from(all));
     let built_page: Option<CachedPageOut> = page_req.map(|(page_key, done_open)| {
@@ -5931,11 +6140,7 @@ fn build_with_deferred<'a>(
             None => CachedPageOut { base_id: NULL_PAGE_CACHE_ID, value: null_page_arc(), valid_until: u64::MAX },
         }
     });
-    // each section says which of the sidebar's tabs it is under (`tab_of`)
-    for x in out.iter_mut() { let id = text_of(x, "id").to_string(); let t = tab_of(&id); if !t.is_empty() { x["tab"] = json!(t); }
-        if SHUTS.contains(&id.as_str()) { *x = shuttable(x.take(), c); }
-        let g = section_glyph(&id); if !g.is_empty() { x["glyph"] = json!(g); } }
-    (Value::Array(out), groups_to, built_chats, built_page)
+    (out, groups_to, built_chats, built_page)
 }
 
 /// The sidebar's tab a section is under: Focus holds whose move it is (the person's, the agents', the world's, what finished, what is idle),
@@ -5972,11 +6177,14 @@ pub fn parse_tab_order(raw: &str) -> Vec<&'static str> {
 }
 /// The saved pane order for this hub (`sidebar.tabs`), defaulting to `["crew", "focus", "projects"]`.
 pub fn tab_order(st: &State) -> Vec<&'static str> { parse_tab_order(get(st, SIDE_TABS)) }
-fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
-    let n = |id: &str| sections.as_array().into_iter().flatten().find(|s| s["id"] == id).map_or(0, |s| s["count"].as_u64().unwrap_or(0));
+fn tabs_with_order_iter<'a, I>(sections: I, crew_asks: u64, order: &[&str]) -> Value
+where
+    I: Iterator<Item = &'a Value> + Clone,
+{
+    let n = |id: &str| sections.clone().find(|s| s["id"] == id).map_or(0, |s| s["count"].as_u64().unwrap_or(0));
     let (needs, running) = (n("needs"), n("running"));
-    let projects: u64 = sections.as_array().into_iter().flatten().filter(|s| s["kind"] == "projects").map(|s| s["count"].as_u64().unwrap_or(0)).sum::<u64>()
-        + sections.as_array().into_iter().flatten().filter(|s| s["kind"] == "waiting").flat_map(|s| s["rows"].as_array().into_iter().flatten()).filter(|r| r["kind"] == "project").count() as u64;
+    let projects: u64 = sections.clone().filter(|s| s["kind"] == "projects").map(|s| s["count"].as_u64().unwrap_or(0)).sum::<u64>()
+        + sections.filter(|s| s["kind"] == "waiting").flat_map(|s| s["rows"].as_array().into_iter().flatten()).filter(|r| r["kind"] == "project").count() as u64;
     let tab = |id: &str| match id {
         "focus" => json!({"id":"focus","title":"Focus","count":if needs > 0 { needs } else { running },"tone":if needs > 0 { "bad" } else if running > 0 { "run" } else { "" }}),
         "projects" => json!({"id":"projects","title":"Projects","count":projects,"tone":""}),
@@ -5984,10 +6192,24 @@ fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
     };
     json!(order.iter().map(|id| tab(id)).collect::<Vec<_>>())
 }
+fn tabs_with_order(sections: &Value, crew_asks: u64, order: &[&str]) -> Value {
+    tabs_with_order_iter(sections.as_array().into_iter().flatten(), crew_asks, order)
+}
 /// The sidebar's panes in the person's saved order (`sidebar.tabs`, default Crew, Focus, Projects), each saying whether it is open (`open`)
 /// and its share of the sidebar's height among the open ones (`size`, a weight).
 pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value {
     let mut v = tabs_with_order(sections, crew_asks, &tab_order(st));
+    let (shut, sizes) = (parse_pane_shut(get(st, PANE_SHUT)), parse_pane_sizes(get(st, PANE_SIZE)));
+    for t in v.as_array_mut().into_iter().flatten() {
+        let id = text_of(t, "id").to_string();
+        t["open"] = json!(!shut.contains(&id.as_str()));
+        t["size"] = json!(sizes.iter().find(|x| x.0 == id).map_or(pane_default(&id), |x| x.1));
+    }
+    v
+}
+/// Like `tabs_for`, borrowing `&[Arc<Value>]` directly without materializing a `Value::Array`.
+pub fn tabs_for_arcs(st: &State, sections: &[std::sync::Arc<Value>], crew_asks: u64) -> Value {
+    let mut v = tabs_with_order_iter(sections.iter().map(std::sync::Arc::as_ref), crew_asks, &tab_order(st));
     let (shut, sizes) = (parse_pane_shut(get(st, PANE_SHUT)), parse_pane_sizes(get(st, PANE_SIZE)));
     for t in v.as_array_mut().into_iter().flatten() {
         let id = text_of(t, "id").to_string();
