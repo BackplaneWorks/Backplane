@@ -4,6 +4,7 @@
 #   scripts/mobile/ios-sub-journey.sh        env: M (the ssh wrapper), SIM_UDID, OUT
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); . "$ROOT/scripts/lib-bptmp.sh"
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 M=${M:-/home/h/Documents/i2cjak/backplane-gpui/build/gpui/mac-ssh}; U=${SIM_UDID:-E3BC1B9E-AE4D-498C-97AF-B22FE897B41F}; OUT=${OUT:-$BP_TMP/isub/shots/ios}
 IP=$(tailscale ip -4 | head -1); D=bp-isub; R=$BP_TMP/iterm-rig
 mkdir -p "$OUT"
@@ -18,10 +19,10 @@ const p = await call("project.add", { path: dir, title: "Rig" }); const project 
 const t = await call("thread.create", { project, title: "Survey", text: "mode:stream BP_STREAM_N=4 survey agents:2 agentsteps:3 subwork:180000" });
 console.log(t.result.thread?.id ?? t.result.thread); ws.close();' "$IP" 3801 "$R/home/token" "$R/proj") || exit 1
 echo "thread $THREAD"
-RSYNC_RSH=$M rsync -a --delete --exclude build "$ROOT/mobile/ios/" hs-mac-mini:$D/ios/ || exit 1
-RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" hs-mac-mini:$D/e2e/ || exit 1
-RSYNC_RSH=$M rsync -a "$R/home/token" hs-mac-mini:$D/token || exit 1
-$M hs-mac-mini '
+RSYNC_RSH=$M rsync -a --delete --exclude build "$ROOT/mobile/ios/" "$MAC_HOST":$D/ios/ || exit 1
+RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" "$MAC_HOST":$D/e2e/ || exit 1
+RSYNC_RSH=$M rsync -a "$R/home/token" "$MAC_HOST":$D/token || exit 1
+$M "$MAC_HOST" '
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/'$D'/ios || exit 1
 lockf -k /tmp/bp-mac-heavy.lockf sh -c "
@@ -31,6 +32,6 @@ cd ~/'$D'/e2e && rm -rf ~/'$D'/out && SIM_UDID='$U' OUT=\$HOME/'$D'/out HUB_HOST
   APP=\$HOME/'$D'/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app E2E_DD=\$HOME/'$D'/e2e-dd sh ./run.sh subagent
 xcrun simctl shutdown '$U'"
 '
-RSYNC_RSH=$M rsync -a --exclude "*.xcresult" --exclude "*.mp4" hs-mac-mini:$D/out/ "$OUT/"
+RSYNC_RSH=$M rsync -a --exclude "*.xcresult" --exclude "*.mp4" "$MAC_HOST":$D/out/ "$OUT/"
 "$ROOT/scripts/mobile/ios-term-rig.sh" stop
 python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); print(j["status"], [(s["do"][:60], s["ok"]) for s in j["metrics"]["steps"]])' "$OUT/subagent.json" || tail -20 "$OUT/subagent.xcodebuild.log"

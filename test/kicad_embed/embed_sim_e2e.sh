@@ -20,7 +20,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 OLD=${SIM_OLD:-0}
 if [ "$OLD" = 1 ]; then
   # the runtime asked for (SIM_OLD_KICAD), else the newest fork runtime installed here that has no sim-frame. None is a FAILURE, not a skip:
-  # a run that tested nothing once passed for "8/0" (h@backplane has no runtime under ~/.backplane*).
+  # a run that tested nothing once passed for "8/0" (a clean remote host has no runtime under ~/.backplane*).
   KICAD_BIN=${SIM_OLD_KICAD:-}
   if [ -z "$KICAD_BIN" ]; then
     for cand in $(ls -1dr "$REAL_HOME"/.backplane*/home/kicad/10.99.0-bp.*/bin/kicad 2>/dev/null || true); do

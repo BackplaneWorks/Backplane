@@ -1158,7 +1158,7 @@ pub(crate) fn low_priority(argv: &[String]) -> tokio::process::Command {
 
 // Another machine ----------------------------------------------------------------------------------------------------------------
 
-/// The person's other machine checks may run on: the setting `checks.remote` (an ssh destination, "h@backplane"; empty, the default:
+/// The person's other machine checks may run on: the setting `checks.remote` (an ssh destination, "user@linux-box"; empty, the default:
 /// never), and its kicad-cli, the same build as this machine's (its `--version` the same): `checks.remote.cli`, else the runtime of
 /// the same name in `~/.cache/bp-kembed-remote/kicad/` or `~/.backplane-gpui-fresh/home/kicad/` there. Only the project's design files
 /// go there (its .kicad_pro, board, rules, sheets and project library tables), into `~/.cache/backplane-checks/<digest>/`. A Boat is

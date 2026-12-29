@@ -345,7 +345,7 @@ start_hub() {
 }
 
 # The suites that measure pictures (lib/canvas_box.py and their own numpy and Pillow code) call this first: an interpreter without them
-# fails the suite at once in one line, instead of each measure failing as if the layout were wrong (h@backplane, embed_narrow_pane: 3
+# fails the suite at once in one line, instead of each measure failing as if the layout were wrong (remote Linux host, embed_narrow_pane: 3
 # failures a width on every branch, all `import numpy`). remote.sh's runs put ~/.cache/bp-kembed-remote/venv-numpy on PYTHONPATH there.
 require_numpy() {
   local py err

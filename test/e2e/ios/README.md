@@ -7,7 +7,7 @@ bundle (`E2E.xcodeproj`, `UITests/`) drives the installed app (`dev.backplane.gp
 - `run.sh JOURNEY...|all` (Mac, under the `mac-heavy` lock): env `HUB_HOST HUB_PORT HUB_TOKEN_FILE SIM_UDID OUT`, optional `HUB_CTL LONG_SECS APP`.
   Writes `$OUT/<journey>.{json,mp4}`, per-step screenshots, `<journey>.xcresult`, `<journey>.assert.txt` (the XCTest failure text),
   `long-session.mem.csv` (footprint every 30 s) and `summary.json` (+ `gate`).
-- `drive.sh JOURNEY...|all [HUB_BIN]` (desktop side, ssh and rsync only): starts `../serve-fixture.mjs` on h@backplane (never this desktop), copies the
+- `drive.sh JOURNEY...|all [HUB_BIN]` (workstation side, ssh and rsync only): starts `../serve-fixture.mjs` on the remote Linux host (`BP_LINUX_HOST`), copies the
   token to the Mac, runs `run.sh`, brings the results back to `build/gpui/results/ios/e2e/`, stops the fixture by its pid and deletes its folder.
   Start it with `work_run {lock: "mac-heavy"}`.
 - A step in the result json: `{do, tap_epoch_ms, tap_ms, result_ms, ok}`; `metrics.video_start_epoch_ms` is taken right before recording starts, so

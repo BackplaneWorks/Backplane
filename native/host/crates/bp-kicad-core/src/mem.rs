@@ -135,7 +135,7 @@ pub fn total_mb() -> Option<u64> {
 
 /// The share of the last 10 s in which every non-idle task waited for memory at once (Linux PSI `/proc/pressure/memory`, `full avg10`,
 /// percent): the machine thrashing. Not `some`: system-wide it counts a task stalled inside a capped cgroup (a build slot reclaiming against
-/// its own memory.max), which read 18 on h@backplane with 12.8 GB free. None elsewhere or unreadable (a kernel without PSI): no pressure.
+/// its own memory.max), which read 18 on a Linux build host with 12.8 GB free. None elsewhere or unreadable (a kernel without PSI): no pressure.
 pub fn pressure_avg10() -> Option<f64> {
     #[cfg(target_os = "linux")]
     { return psi_full_avg10(&std::fs::read_to_string("/proc/pressure/memory").ok()?) }
@@ -171,7 +171,7 @@ mod tests {
         let meminfo = "MemTotal:       32617428 kB\nMemFree:         1000000 kB\nMemAvailable:   14336000 kB\n";
         assert_eq!(kb_field(meminfo, "MemAvailable:").map(|k| k / 1024), Some(14000));
         assert_eq!(kb_field(meminfo, "MemTotal:").map(|k| k / 1024), Some(31852));
-        // h@backplane during a build, 12.8 GB free: some high (capped build slots), full low
+        // Linux build host during a build, 12.8 GB free: some high (capped build slots), full low
         let busy = "some avg10=18.19 avg60=9.40 avg300=2.10 total=8732072\nfull avg10=0.31 avg60=0.20 avg300=0.46 total=8122749\n";
         assert_eq!(psi_full_avg10(busy), Some(0.31));
         let thrash = "some avg10=64.02 avg60=40.00 avg300=12.00 total=99999999\nfull avg10=37.50 avg60=20.00 avg300=6.00 total=88888888\n";

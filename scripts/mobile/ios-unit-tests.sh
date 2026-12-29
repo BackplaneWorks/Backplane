@@ -1,5 +1,5 @@
 #!/bin/sh
-# The iOS app's unit tests: must run on macOS (locally on hs-mac-mini under the mac-heavy lock, or in the macOS CI job).
+# The iOS app's unit tests: must run on macOS (locally on the macOS builder under the mac-heavy lock, or in the macOS CI job).
 # Each step swiftc-compiles one app source with its test (mobile/ios/Tests, a main.swift) and runs it, no app and no simulator.
 # First the catalog gates: every iOS word goes through i18n/*.msg and the generated TrCatalog.swift is current (docs/i18n/README.md).
 set -eu

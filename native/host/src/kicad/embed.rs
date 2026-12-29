@@ -880,7 +880,7 @@ pub struct WarmCfg {
 /// board: it replaces this as soon as it is higher. bp.12 parsed the global footprint table at start and took 4.5-5.1 GB (the 5,200 MB
 /// this replaces). Measured on the published runtime bp.13.2 (edfc943200), Nov 19 2026, medians (Integrator: 3 runs on Linux; Lane M:
 /// 6 on macOS), demo boards A (kit-dev-coldfire-xilinx_5213, 160 footprints, 3 sheets) and B (stickhub, 94 footprints):
-/// Linux, h@backplane, VmRSS: A board 752 MB, + schematic 1043, + 3D 1705; B board ~700, + schematic ~1000.
+/// Linux build host, VmRSS: A board 752 MB, + schematic 1043, + 3D 1705; B board ~700, + schematic ~1000.
 pub const KICAD_MB_LINUX: u64 = 2048;
 /// macOS, M4 16 GB, `ps` RSS: A board 596 MB, + schematic 719, + 3D 854; B 560 / 638. The hub reads the peak physical footprint, which
 /// reads higher than RSS: the Linux figure until the footprint has been measured there.

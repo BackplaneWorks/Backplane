@@ -847,15 +847,16 @@ def main():
                             except subprocess.TimeoutExpired:
                                 ep.kill()
 
-            # 11. Optional: Real LIVE iOS Simulator capture on hs-mac-mini (when CAPTURE_IOS=1)
-            mac_ssh = os.environ.get("BP_MAC_SSH", "/home/h/Documents/Backplane/Backplane/build/gpui/mac-ssh")
+            # 11. Optional: Real LIVE iOS Simulator capture on a remote macOS host (when CAPTURE_IOS=1)
+            mac_ssh = os.environ.get("BP_MAC_SSH", os.path.join(REPO, "build/gpui/mac-ssh"))
+            mac_host = os.environ.get("MAC_HOST", "")
             ios_udid = os.environ.get("BP_IOS_UDID", "86B62A9F-5EB8-4BCE-B8F9-576440F994B2")
-            if os.environ.get("CAPTURE_IOS") == "1" and os.path.isfile(mac_ssh):
+            if os.environ.get("CAPTURE_IOS") == "1" and os.path.isfile(mac_ssh) and mac_host:
                 tun = None
                 try:
                     rport = PORTS["B"]
                     tun = subprocess.Popen(
-                        [mac_ssh, "-N", "-o", "ExitOnForwardFailure=yes", "-R", f"{rport}:127.0.0.1:{rport}", "hs-mac-mini"],
+                        [mac_ssh, "-N", "-o", "ExitOnForwardFailure=yes", "-R", f"{rport}:127.0.0.1:{rport}", mac_host],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                     )
@@ -872,11 +873,11 @@ def main():
                         f"sleep 6; "
                         f"xcrun simctl io {ios_udid} screenshot ~/bp-gpui-ios/shots/08_ios_dest_handoff_on_B.png"
                     )
-                    r = subprocess.run([mac_ssh, "hs-mac-mini", remote_cmd], capture_output=True, text=True, timeout=60)
+                    r = subprocess.run([mac_ssh, mac_host, remote_cmd], capture_output=True, text=True, timeout=60)
                     shot_ios = os.path.join(SHOT_DIR, "08_ios_dest_handoff_on_B.png")
                     if r.returncode == 0:
                         subprocess.run(
-                            ["rsync", "-e", mac_ssh, "hs-mac-mini:bp-gpui-ios/shots/08_ios_dest_handoff_on_B.png", shot_ios],
+                            ["rsync", "-e", mac_ssh, f"{mac_host}:bp-gpui-ios/shots/08_ios_dest_handoff_on_B.png", shot_ios],
                             check=True,
                             timeout=30,
                         )

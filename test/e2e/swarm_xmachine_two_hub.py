@@ -500,7 +500,7 @@ def main():
 
         # ---- a crowded board with long names: a machine called as a Mac names itself, a long role, seven members on both machines ----
         # (a third machine of the person's, linked as Desk was: Bench then offers two machines in Add member)
-        LONG = "backplane-mac01s-Mac-mini.local"
+        LONG = "studio-workstation-mac.local"
         mini = Machine(run_dir, LONG)
         extra_hubs.append(mini)
         mini.start()

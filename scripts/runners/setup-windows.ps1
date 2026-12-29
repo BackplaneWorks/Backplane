@@ -1,4 +1,4 @@
-# The Windows CI runner of a machine of ours (backplane-win01): a GitHub Actions runner as a Windows service that takes ci.yml's Windows jobs
+# Windows CI runner for a self-hosted Windows machine: a GitHub Actions runner as a Windows service that takes ci.yml's Windows jobs
 # (docs/ci.md). Run in an elevated PowerShell on the machine, from a checkout or a copy of scripts\ (runner-guard.ps1 is taken from beside it).
 #
 #   setup-windows.ps1 [options]            say what would be done; every file it would install goes to a staging directory

@@ -6,9 +6,11 @@
 # environment, BPPerf and Boot marks), in build/ddr; the Debug build stays in build/dd.
 # Exits as xcodebuild does. Its whole log stays on the Mac: ~/bp-gpui-ios/ios/build/ios-build.log (ios-build-release.log).
 cd "$(dirname "$0")/.." || exit 1
+. "$PWD/scripts/lib-fleet.sh"
+HOST=$(bp_mac_host)
 M=build/gpui/mac-ssh
-RSYNC_RSH=$PWD/$M rsync -rlpgoD --checksum --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/ || exit 1
-$M hs-mac-mini '
+RSYNC_RSH=$PWD/$M rsync -rlpgoD --checksum --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ "$HOST:bp-gpui-ios/ios/" || exit 1
+$M "$HOST" '
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/bp-gpui-ios/ios || exit 1
 if [ "${SKIP_SOLIDCRAFT_WEB_BUNDLE:-0}" != 1 ]; then

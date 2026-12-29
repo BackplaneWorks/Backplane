@@ -6,12 +6,12 @@ to bring a machine online. Release and nightly runners are in [release-runners.m
 
 ## Where a job runs
 
-| system | our machine | labels (`runs-on`) | set up by | role |
+| system | host role | labels (`runs-on`) | set up by | role |
 | --- | --- | --- | --- | --- |
-| Linux | h@backplane | `self-hosted, linux, x64, backplane` | `scripts/runners/setup-linux.sh` | `ci` |
-| macOS | the Mac mini, an account of its own | `self-hosted, macos, arm64, backplane` | `scripts/runners/setup-macos.sh --role ci` | `ci` |
-| Windows | backplane-win01 | `self-hosted, windows, x64, backplane` | `scripts/runners/setup-windows.ps1` | `ci` |
-| macOS, signing | the Mac mini, the account with the signing identity | `self-hosted, macos, arm64, backplane-signing` | `scripts/runners/setup-macos.sh --role signing` | `release nightly testflight` |
+| Linux | Linux CI host | `self-hosted, linux, x64, backplane` | `scripts/runners/setup-linux.sh` | `ci` |
+| macOS | macOS host, dedicated CI account | `self-hosted, macos, arm64, backplane` | `scripts/runners/setup-macos.sh --role ci` | `ci` |
+| Windows | Windows CI host | `self-hosted, windows, x64, backplane` | `scripts/runners/setup-windows.ps1` | `ci` |
+| macOS, signing | macOS host, signing account | `self-hosted, macos, arm64, backplane-signing` | `scripts/runners/setup-macos.sh --role signing` | `release nightly testflight` |
 
 `backplane` is the CI fleet's label and nothing else has it: the release runners register without the default labels (`bp-mac`,
 `bp-linux-release`, `bp-winbuild-release`), and the signing runner has `backplane-signing`. So a CI job can never land on a machine that signs.
@@ -67,7 +67,7 @@ The jobs run as an account of their own (`bp-ci`), never the person's. On Linux 
 `NoNewPrivileges=yes`: a test can neither read nor write `~/.backplane*`, ssh keys or tokens, and there is no sudo. The runner's `.env`, which names
 the hooks, is written again from root's copy at every start (Linux) or closed to the account (Windows), so a job cannot unhook the guard for the next.
 
-## h@backplane stays usable
+## Keeping Linux CI hosts usable
 
 All Linux runners run in `bpci.slice` (`setup-linux.sh` writes it; `systemd-analyze verify` checks the units before anything is installed):
 
@@ -213,16 +213,16 @@ Each dry run prints every command and stages every file it would install (`--sta
 1. **A registration token** (valid one hour, good for several runners):
    `gh api -X POST repos/BackplaneWorks/Backplane/actions/runners/registration-token -q .token > "$XDG_RUNTIME_DIR/bp-reg"`. The scripts read it from
    the file, never print it, and delete the file once used.
-2. **Linux, on h@backplane**: `scripts/runners/setup-linux.sh` (read the plan), then
+2. **Linux host**: `scripts/runners/setup-linux.sh` (read the plan), then
    `scripts/runners/setup-linux.sh --apply --token-file "$XDG_RUNTIME_DIR/bp-reg"`. It asks sudo for the account, the packages and the units.
    Check: `scripts/runners/setup-linux.sh status`.
-3. **macOS CI, on the Mac mini**: create a standard account for CI (System Settings, Users and Groups), set it to log in automatically or sign
+3. **macOS CI**: create a standard account for CI (System Settings, Users and Groups), set it to log in automatically or sign
    it in once, copy `scripts/` there and run `sh scripts/runners/setup-macos.sh --apply --role ci --token-file ~/.bp-reg` in that account.
 4. **macOS signing**: in the account that has the signing identity:
    `sh scripts/runners/setup-macos.sh --apply --role signing --token-file ~/.bp-reg`.
-5. **Windows, on backplane-win01**: in an elevated PowerShell, from a copy of `scripts\`:
+5. **Windows host**: in an elevated PowerShell, from a copy of `scripts\`:
    `.\runners\setup-windows.ps1` (the plan), then `.\runners\setup-windows.ps1 -Apply -TokenFile C:\bp-reg.txt`.
-6. **Check from the desktop**: `scripts/runner-check.sh` lists the runners, their labels and state, and warns about a variable whose runner is off
+6. **Check**: `scripts/runner-check.sh` lists the runners, their labels and state, and warns about a variable whose runner is off
    or a runner that carries both a CI and a signing label.
 7. **Turn it on**, one system at a time: `gh variable set CI_RUNNERS -b "linux" -R BackplaneWorks/Backplane`, start `ci.yml` by hand with
    `runners: self-hosted`, read the run, then add `macos` and `windows`. Then `gh variable set TESTFLIGHT_RUNNER -b backplane-signing`.

@@ -7,7 +7,8 @@
 # Azure's daily auto-shutdown still applies: suspend it for the window as the release playbook says.
 set -euo pipefail
 vm=${1:?usage: winvm-hold.sh VM DURATION|off}; dur=${2:?duration (e.g. 90m, 6h) or off}
-rg=${WINVM_RG:-BP-WIN-RG}
+. "$(cd "$(dirname "$0")/.." && pwd)/lib-fleet.sh"
+rg=$(bp_winvm_rg)
 if [ "$dur" = off ]; then script='Remove-Item -Force C:\ProgramData\bp-watchdog\hold-until.txt -ErrorAction SilentlyContinue; "hold off"'
 else
   case $dur in *h) s=$(( ${dur%h} * 3600 )) ;; *m) s=$(( ${dur%m} * 60 )) ;; *) echo 'duration: Nm or Nh' >&2; exit 2 ;; esac

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Linux CI runners of a machine of ours (h@backplane): GitHub Actions runners as systemd services that take ci.yml's Linux jobs (docs/ci.md).
+# Linux CI runners for a self-hosted Linux machine: GitHub Actions runners as systemd services that take ci.yml's Linux jobs (docs/ci.md).
 #
 #   scripts/runners/setup-linux.sh [options]            say what would be done, and write every file it would install into a staging directory
 #   scripts/runners/setup-linux.sh --apply [options]    do it (asks sudo for: the account, the packages, the units). Safe to run again.

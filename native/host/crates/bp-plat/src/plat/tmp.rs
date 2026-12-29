@@ -1,7 +1,7 @@
 //! Test-only temporary folders and files (`crate::plat::tmp`).
 //!
 //! Every test folder lives under `std::env::temp_dir()` as `TMPDIR` sets it — except on Unix when `TMPDIR` was left unset or pointed at
-//! `/tmp` (a 30 GB RAM tmpfs with an inode quota; `scripts/lib-bptmp.sh`), where it falls back to `BP_TMP` or `~/.cache/bp-tmp` on disk.
+//! `/tmp` (often a RAM tmpfs with an inode quota; `scripts/lib-bptmp.sh`), where it falls back to `BP_TMP` or `~/.cache/bp-tmp` on disk.
 //! Dropping `TempDir`, `TempStr` or `TempFile` removes its folder (read-only git packfiles and mode-000 test folders included), whether the
 //! test returned normally or unwound from a panic.
 #![allow(dead_code)]

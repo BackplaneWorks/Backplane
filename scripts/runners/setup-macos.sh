@@ -1,5 +1,5 @@
 #!/bin/sh
-# A GitHub Actions runner on one of our Macs (the Mac mini), as a launchd agent of the account that runs this (docs/ci.md).
+# A GitHub Actions runner on a self-hosted Mac, as a launchd agent of the account that runs this (docs/ci.md).
 #
 #   scripts/runners/setup-macos.sh [--role ci|signing] [options]            say what would be done; every file it would install goes to a staging directory
 #   scripts/runners/setup-macos.sh --apply [--role ci|signing] [options]    do it. Safe to run again.

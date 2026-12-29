@@ -115,7 +115,7 @@
   {
    "item": "Images in messages, including local-path images served by the hub (#798)",
    "ios": "pass",
-   "evidence": "absolute-path image rendered inline on both: sbs-md-phone.png (hub 3811 on h@backplane)",
+   "evidence": "absolute-path image rendered inline on both: sbs-md-phone.png (remote hub on port 3811)",
    "test": "sbs-md shots"
   },
   {

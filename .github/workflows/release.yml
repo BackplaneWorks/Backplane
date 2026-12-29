@@ -63,14 +63,13 @@ jobs:
         # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
         include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: build ${{ matrix.target }}
-    # a nightly may build on faster machines, named by repo variables (unset: GitHub's): NIGHTLY_LINUX_RUNNER, NIGHTLY_MAC_RUNNER, NIGHTLY_WIN_RUNNER,
-    # NIGHTLY_ANDROID_RUNNER; a RELEASE_* variable below, when set, comes first.
-    # RELEASE_LINUX_RUNNER (bp-linux-release, ubuntu:22.04 container on h@backplane), RELEASE_MAC_RUNNER (bp-mac01 on backplane-mac01 or bp-mac /
-    # hs-mac-mini), RELEASE_WIN_RUNNER (bp-win01 / bp-win-release on backplane-win01, or Azure fallback bp-winbuild-release) build linux-x64, darwin-arm64
-    # and windows-x64 on our own machines while set, tags included: the secrets come with the job, so the hub gets its telemetry key there as on GitHub.
-    # Unset, GitHub's images as before. bp-winbuild takes no nightly (its guard refuses one; a nightly's windows-x64 skips RELEASE_WIN_RUNNER when it is
-    # bp-winbuild-release). scripts/release-dispatch.sh starts each named machine under its lock and stops it after. Each runner refuses any job outside
-    # its roles (scripts/runner-guard.sh / scripts/runner-guard.ps1, docs/release-runners.md); the variables are set only while a release uses them.
+    # A nightly may build on opt-in self-hosted runners named by repo variables (unset: GitHub-hosted): NIGHTLY_LINUX_RUNNER, NIGHTLY_MAC_RUNNER,
+    # NIGHTLY_WIN_RUNNER, NIGHTLY_ANDROID_RUNNER; a RELEASE_* variable below, when set, takes precedence.
+    # RELEASE_LINUX_RUNNER, RELEASE_MAC_RUNNER, and RELEASE_WIN_RUNNER route linux-x64, darwin-arm64, and windows-x64 to self-hosted release
+    # runners while set, tags included: repo secrets come with the job just as on GitHub-hosted runners. Unset, GitHub's images are used.
+    # Release-only Windows fallback runners (bp-winbuild-release) take no nightly, so nightlies skip RELEASE_WIN_RUNNER when set to that label.
+    # scripts/release-dispatch.sh starts each configured runner under its lock (via local out-of-repo config) and stops it after. Each runner
+    # refuses any job outside its roles (scripts/runner-guard.sh / scripts/runner-guard.ps1, docs/release-runners.md); set variables only during a run.
     runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_RUNNER) || (matrix.target == 'windows-x64' && (!inputs.nightly || vars.RELEASE_WIN_RUNNER != 'bp-winbuild-release') && vars.RELEASE_WIN_RUNNER) || (inputs.nightly && matrix.target == 'linux-x64' && vars.NIGHTLY_LINUX_RUNNER) || (inputs.nightly && matrix.target == 'darwin-arm64' && vars.NIGHTLY_MAC_RUNNER) || (inputs.nightly && matrix.target == 'windows-x64' && vars.NIGHTLY_WIN_RUNNER) || matrix.os }}
     defaults:
       run:
@@ -902,8 +901,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: smoke ${{ matrix.target }}
-    # the smoke draws the client, so it runs only where a session or display is ours to use: RELEASE_LINUX_SMOKE_RUNNER, RELEASE_MAC_SMOKE_RUNNER
-    # (bp-mac-smoke on hs-mac-mini) and RELEASE_WIN_SMOKE_RUNNER (bp-win-smoke on backplane-win01 or bp-win-nightly on bp-win). Unset, GitHub's images.
+    # The smoke test renders the desktop client, so it runs only on runners with a display session: RELEASE_LINUX_SMOKE_RUNNER,
+    # RELEASE_MAC_SMOKE_RUNNER, and RELEASE_WIN_SMOKE_RUNNER. When unset, GitHub-hosted images are used.
     runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_SMOKE_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_SMOKE_RUNNER) || (matrix.target == 'windows-x64' && vars.RELEASE_WIN_SMOKE_RUNNER) || matrix.os }}
     permissions:
       contents: read

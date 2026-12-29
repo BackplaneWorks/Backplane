@@ -136,8 +136,10 @@ else
     [ -n "$common" ] && [ -x "$(dirname "$common")/build/gpui/mac-ssh" ] && M="$(dirname "$common")/build/gpui/mac-ssh"
   fi
   [ -x "$M" ] || M=ssh
-  on_mac() { "$M" hs-mac-mini "$1"; }
-  mac_dir=hs-mac-mini:bp-gpui-ios/ios/
+  . "$ROOT/scripts/lib-fleet.sh"
+  MAC_ARCHIVE_HOST=$(bp_mac_host)
+  on_mac() { "$M" "$MAC_ARCHIVE_HOST" "$1"; }
+  mac_dir="$MAC_ARCHIVE_HOST:bp-gpui-ios/ios/"
   export RSYNC_RSH="$M"
 fi
 # a signing.env for this run only (local mode); "-" stands for none, so the argument is never empty on its way to the Mac's shell

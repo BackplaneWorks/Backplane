@@ -3,7 +3,7 @@
 an outside link is offered through `simctl openurl` (iOS then asks its own "Open in …?", which no tap answers here) and driven through
 BACKPLANE_OPEN_URL, the same route() as onOpenURL. So this proves the app and the protocol on a simulator, not its buttons and not a real phone.
 
-  ios_sim.py --base http://HOST:PORT --token-file T --sim UDID --app PATH --sockets 'CMD' [--restart 'CMD'] [--expire 'CMD'] [--mac hs-mac-mini]
+  ios_sim.py --base http://HOST:PORT --token-file T --sim UDID --app PATH --sockets 'CMD' [--restart 'CMD'] [--expire 'CMD'] [--mac MAC_HOST]
 """
 import argparse, os, re, shlex, subprocess, sys, time, urllib.parse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -39,7 +39,7 @@ def last(text): return text.strip().splitlines()[-1][:110] if text.strip() else 
 def main():
     a = argparse.ArgumentParser()
     for n in ("--base", "--token-file", "--sim", "--app", "--sockets"): a.add_argument(n, required=True)
-    a.add_argument("--restart", default=""); a.add_argument("--expire", default=""); a.add_argument("--mac", default="hs-mac-mini")
+    a.add_argument("--restart", default=""); a.add_argument("--expire", default=""); a.add_argument("--mac", default=os.environ.get("MAC_HOST", ""))
     o = a.parse_args()
     hub, s = Hub(o.base, open(o.token_file).read().strip()), Sim(o.mac, o.sim, o.app)
     print(f"route {hub.base}, iOS simulator (a simulator result, hook-driven: no taps)", flush=True)

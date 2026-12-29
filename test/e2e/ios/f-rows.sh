@@ -7,6 +7,7 @@
 set -u
 HUB=$(realpath "${1:?hub binary}"); ROOT=$(cd "$(dirname "$0")/../../.." && pwd); OUT=${2:-$ROOT/build/e2e-ios-f}; OUT=$(mkdir -p "$OUT" && cd "$OUT" && pwd)
 PORT=${PORT:-$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));p=s.getsockname()[1];s.close();print(p)')}
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 MAC_DIR=${MAC_DIR:-backplane-ios-push}; SIM=${SIM:-bp-f-rows}; APP_ID=${APP_ID:-dev.backplane.gpui}; M=${MAC_SSH:-ssh}
 . "$ROOT/test/e2e/lib/own-group.sh"; rm -rf "$OUT"/*; pids=()
 stop() { curl -s -m3 "http://127.0.0.1:$((PORT+1))/stop" >/dev/null 2>&1; sleep 1; for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; own_stop; }
@@ -16,11 +17,11 @@ for _ in $(seq 60); do [ -f "$OUT/hub/state.json" ] && break; sleep 1; done
 [ -f "$OUT/hub/state.json" ] || { echo "the hub did not start"; tail -5 "$OUT/hub.out"; exit 1; }
 own bun "$ROOT/test/e2e/ios/f-ctl.mjs" "$HUB" "$OUT" "$PORT" > "$OUT/ctl.log" 2>&1; pids+=($!)
 for _ in $(seq 20); do grep -q '^ready' "$OUT/ctl.log" && break; sleep 0.5; done
-$M -N -o ExitOnForwardFailure=yes -R $PORT:127.0.0.1:$PORT -R $((PORT+1)):127.0.0.1:$((PORT+1)) hs-mac-mini & pids+=($!)
+$M -N -o ExitOnForwardFailure=yes -R $PORT:127.0.0.1:$PORT -R $((PORT+1)):127.0.0.1:$((PORT+1)) "$MAC_HOST" & pids+=($!)
 sleep 3; kill -0 "${pids[-1]}" 2>/dev/null || { echo "the tunnel did not start"; exit 1; }
 TOK=$(python3 -c "import json;print(json.load(open('$OUT/hub/state.json'))['token'])")
-RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" hs-mac-mini:$MAC_DIR/e2e/
-$M hs-mac-mini "
+RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" "$MAC_HOST:$MAC_DIR/e2e/"
+$M "$MAC_HOST" "
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; cd ~/$MAC_DIR
 U=\$(xcrun simctl list devices available | grep -E '^ +$SIM \(' | grep -o '[0-9A-F-]\{36\}' | head -1); [ -n \"\$U\" ] || U=\$(xcrun simctl create $SIM 'iPhone 17 Pro')
 echo simulator \$U
@@ -34,7 +35,7 @@ TEST_RUNNER_APP_ID=$APP_ID TEST_RUNNER_HUB_HOST=127.0.0.1 TEST_RUNNER_HUB_PORT=$
 rc=\$?; kill -INT \$REC 2>/dev/null; wait \$REC 2>/dev/null
 rm -f f-token; xcrun simctl shutdown \$U 2>/dev/null; exit \$rc
 " 2>&1 | tail -15 | tee "$OUT/run.log"; rc=${PIPESTATUS[0]}
-RSYNC_RSH=$M rsync -a hs-mac-mini:$MAC_DIR/f-out/ "$OUT/"
+RSYNC_RSH=$M rsync -a "$MAC_HOST:$MAC_DIR/f-out/" "$OUT/"
 python3 - "$OUT/f-rows.json" <<'PY' 2>&1 | tee -a "$OUT/run.log"
 import json,sys
 try: r=json.load(open(sys.argv[1]))

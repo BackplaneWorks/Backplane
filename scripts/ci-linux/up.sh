@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the linux-x64 release runner's image and (re)start its container on this machine (a Boat box, or the desktop's rootless Docker:
+# Build the linux-x64 release runner's image and (re)start its container on this machine (a Boat box or rootless Docker host:
 # DOCKER_HOST set). State under BP_CI (default ~/bp-ci): runner-home/ is the container's /home/runner volume, runner-guard.sh the guard it mounts
 # read-only. The registration token comes on stdin when the runner is not registered yet:
 #   gh api -X POST repos/BackplaneWorks/Backplane/actions/runners/registration-token -q .token | ssh box 'bash ~/ci-linux/up.sh NAME'

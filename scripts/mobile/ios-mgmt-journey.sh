@@ -6,6 +6,7 @@
 #   scripts/mobile/ios-mgmt-journey.sh        env: M (the ssh wrapper), SIM_UDID, OUT, HUBBIN, KICAD_RT
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); . "$ROOT/scripts/lib-bptmp.sh"
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 [ -x "$HOME/.bun/bin/bun" ] && PATH="$HOME/.bun/bin:$PATH"; export PATH
 M=${M:-/home/h/Documents/Backplane/Backplane/build/gpui/mac-ssh}; U=${SIM_UDID:-E3BC1B9E-AE4D-498C-97AF-B22FE897B41F}; OUT=${OUT:-$BP_TMP/imgmt/shots}
 IP=$(tailscale ip -4 | head -1); D=bp-imgmt
@@ -26,10 +27,10 @@ for ref, mpn in (("R1", "E2E-FILE"), ("C1", "E2E-LIVE"), ("C2", "E2E-LOW")):
     s = s[:k] + f'(property "MPN" "{mpn}" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes))) ' + s[k:]
 open(p, "w", encoding="utf-8").write(s)
 PY
-RSYNC_RSH=$M rsync -a --delete --exclude build "$ROOT/mobile/ios/" hs-mac-mini:$D/ios/ || exit 1
-RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" hs-mac-mini:$D/e2e/ || exit 1
-RSYNC_RSH=$M rsync -a "$H/home/token" hs-mac-mini:$D/token || exit 1
-$M hs-mac-mini '
+RSYNC_RSH=$M rsync -a --delete --exclude build "$ROOT/mobile/ios/" "$MAC_HOST":$D/ios/ || exit 1
+RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" "$MAC_HOST":$D/e2e/ || exit 1
+RSYNC_RSH=$M rsync -a "$H/home/token" "$MAC_HOST":$D/token || exit 1
+$M "$MAC_HOST" '
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/'$D'/ios || exit 1
 lockf -k /tmp/bp-mac-heavy.lockf sh -c "
@@ -39,6 +40,6 @@ cd ~/'$D'/e2e && rm -rf ~/'$D'/out && SIM_UDID='$U' OUT=\$HOME/'$D'/out HUB_HOST
   APP=\$HOME/'$D'/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app E2E_DD=\$HOME/'$D'/e2e-dd sh ./run.sh mgmt
 xcrun simctl shutdown '$U'"
 '
-RSYNC_RSH=$M rsync -a --exclude "*.xcresult" --exclude "*.mp4" hs-mac-mini:$D/out/ "$OUT/"
+RSYNC_RSH=$M rsync -a --exclude "*.xcresult" --exclude "*.mp4" "$MAC_HOST":$D/out/ "$OUT/"
 grep -c '"PHONE-MPN-1"' "$H/proj/ecc83.kicad_sch" | sed 's/^/PHONE-MPN-1 left in the schematic (want 0): /'
 python3 -c 'import json,sys; j=json.load(open(sys.argv[1])); print(j["status"], [(s["do"][:60], s["ok"]) for s in j["metrics"]["steps"]]); sys.exit(0 if j["status"]=="pass" else 1)' "$OUT/mgmt.json" || { tail -20 "$OUT/mgmt.xcodebuild.log"; exit 1; }

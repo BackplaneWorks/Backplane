@@ -1,6 +1,6 @@
 #!/bin/bash
 # fresh.sh and the hub's copy guard on a USED fresh home (a log over 1 MiB): a home without its hub.owner marker is refused by the hub alone, and fresh.sh start
-# puts the marker back so the restart is not refused. RUN ON h@backplane through bp-build, never on the desktop.
+# puts the marker back so the restart is not refused. RUN ON a remote Linux builder through bp-build, never on an interactive desktop.
 #   BIN=<folder with backplane-hub and backplane-gpui> bash test/net/fresh-owner-check.sh
 set -u
 BIN=${BIN:?BIN=<folder with backplane-hub and backplane-gpui>}; HERE=$(cd "$(dirname "$0")/../.." && pwd); F=$HERE/scripts/fresh.sh

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs on h@backplane: one job in one of N build slots. usage: bp-slot.sh LANE BASE64_COMMAND
+# Runs on the remote Linux builder: one job in one of N build slots. usage: bp-slot.sh LANE BASE64_COMMAND
 # flock -o closes the lock's descriptor before the job starts: a stray child (a test's stand-in `sleep`) must never keep a slot.
 LANE=$1; CMD=$(printf %s "$2" | base64 -d); B=$HOME/bp-gpui-build; N=${BP_SLOTS:-3}
 export PATH=$HOME/.cargo/bin:$PATH CARGO_BUILD_JOBS=5 CARGO_TARGET_DIR=$B/$LANE/.target SCCACHE_CACHE_SIZE=20G

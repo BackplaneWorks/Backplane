@@ -1,4 +1,4 @@
-# The macOS column of docs/e2e/MATRIX.md, on a runner with a logged-in GUI session (the Mac mini is builds only).
+# The macOS column of docs/e2e/MATRIX.md, on a runner with a logged-in GUI session (the headless macOS builder is builds only).
 # Run by hand only: gh workflow run e2e-macos.yml --ref <branch> [-f jobs=probe|build|rows|all]
 name: e2e-macos
 on:

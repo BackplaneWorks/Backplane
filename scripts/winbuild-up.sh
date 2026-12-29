@@ -10,7 +10,8 @@
 # direct host out; ssh with the VMs' key and bp-winbuild's host key as already known: scripts/winbuild-kicad.sh adds them); else bp-winbuild
 # (Tailscale); else bp-winbuild-vnet (through bp-win). No Tailscale key is ever asked for (the person's rule).
 set -euo pipefail
-vm=${WINBUILD_VM:-bp-winbuild}; rg=${WINVM_RG:-BP-WIN-RG}
+. "$(cd "$(dirname "$0")" && pwd)/lib-fleet.sh"
+vm=${WINBUILD_VM:-bp-winbuild}; rg=$(bp_winvm_rg)
 power=$(az vm get-instance-view -g "$rg" -n "$vm" --query "instanceView.statuses[?starts_with(code,'PowerState/')].code|[0]" -o tsv)
 if [ "$power" != PowerState/running ]; then
   echo "$vm: ${power#PowerState/}, starting" >&2

@@ -1,6 +1,6 @@
 """ard_vnc against a fake Screen Sharing server that speaks type 30 with the Mac mini's own recorded parameters.
 
-The recorded part (hs-mac-mini, macOS 26.5, probed without credentials): RFB 003.889, security types [30, 33, 36, 2, 35],
+The recorded part (macOS 26.5, probed without credentials): RFB 003.889, security types [30, 33, 36, 2, 35],
 type 30 with generator 2 and a 128-byte prime (RFC 2409's Oakley group 2, the same on every connection). The server's
 private half is the fake's own, so the test can decrypt what the client sends and check it.
     python3 test/kicad_embed/mac/test_ard_vnc.py

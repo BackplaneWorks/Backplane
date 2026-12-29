@@ -28,11 +28,11 @@
 #      fails; any other failure does, and so does a Windows build that fails. Flaky passes, known failures, and known ones that pass again are named.
 # Exit: 0 passed; 1 the tests (or the Windows build) failed; 75 held: no VM could run it, with one line naming each VM tried and why.
 # A VM lost under a run (ssh drops: deallocated, shut down) or a run cut off is a VM that could not run it, never a pass: the next VM is tried.
-# Env: LAND_WIN_VMS (bp-win bp-winbuild), LAND_WIN_SSH (ssh), LAND_WIN_AZ (az), LAND_WIN_KEY (~/.ssh/bp-win), LAND_WIN_MYIP (asked of api.ipify.org), WINVM_RG (BP-WIN-RG), LAND_WIN_START_S, LAND_WIN_EST_MIN, LAND_WIN_MARGIN_MIN,
+# Env: LAND_WIN_VMS (bp-win bp-winbuild), LAND_WIN_SSH (ssh), LAND_WIN_AZ (az), LAND_WIN_KEY (~/.ssh/bp-win), LAND_WIN_MYIP (asked of api.ipify.org), WINVM_RG (from ~/.config/bp-ci/runners.env), LAND_WIN_START_S, LAND_WIN_EST_MIN, LAND_WIN_MARGIN_MIN,
 # LAND_WIN_STATE, LAND_WIN_RUN_MAX_S (7200), LAND_WIN_THREADS (bp-winbuild 16), LAND_WIN_HOLD_MIN, LAND_WIN_LOG, BACKPLANE_LOCK_DIR (/tmp: where a held lock is seen).
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-ssh_prog=${LAND_WIN_SSH:-ssh}; az_prog=${LAND_WIN_AZ:-az}; rg=${WINVM_RG:-BP-WIN-RG}
+ssh_prog=${LAND_WIN_SSH:-ssh}; az_prog=${LAND_WIN_AZ:-az}; rg=${WINVM_RG:-$(awk -F= '$1=="WINVM_RG"{gsub(/^["\047]|["\047]$/,"",$2); print $2; exit}' "${BP_CI_RUNNERS_CONF:-$HOME/.config/bp-ci/runners.env}" 2>/dev/null || true)}
 start_s=${LAND_WIN_START_S:-480}; hold_min=${LAND_WIN_HOLD_MIN:-90}
 est_min=${LAND_WIN_EST_MIN:-45}; margin_min=${LAND_WIN_MARGIN_MIN:-15}; run_max_s=${LAND_WIN_RUN_MAX_S:-7200}
 state=${LAND_WIN_STATE:-$HOME/.cache/bp-land-windows}

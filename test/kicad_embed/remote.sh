@@ -1,8 +1,8 @@
 #!/bin/bash
-# Run a test/kicad_embed suite (or run_all.sh) from THIS worktree on the second venue, h@backplane, and behave like a local run:
+# Run a test/kicad_embed suite (or run_all.sh) from THIS worktree on the remote Linux venue (BP_LINUX_HOST / ~/.config/bp-ci/runners.env), and behave like a local run:
 # the suite's stdout/stderr and exit code come back as they are, and its output directory (logs, screenshots) is copied under $BP_TMP.
 #
-#   test/kicad_embed/remote.sh [--host h@backplane] [--lane NAME] <suite.sh|run_all.sh> [VAR=value ...]
+#   test/kicad_embed/remote.sh [--host USER@HOST] [--lane NAME] <suite.sh|run_all.sh> [VAR=value ...]
 #   EMBED_MODE=fork test/kicad_embed/remote.sh run_all.sh BACKPLANE_KICAD_BIN=$HOME/.backplane-gpui-fresh/home/kicad/10.99.0-bp.11/bin/kicad
 #
 # Lanes start it through work_run with the lock `kicad-embed-e2e-remote` (one run at a time on the remote; this script also takes a
@@ -10,7 +10,7 @@
 # What it does (docs/kicad-embed-e2e.md, "Remote venue"):
 #   1. tools: i3, i3-msg, ImageMagick `import` and bun are copied from here (same glibc) with only the shared libraries the remote lacks, no root.
 #   2. KiCad runtimes named in a BACKPLANE_KICAD_BIN/KICAD_BIN/... value (or the released/test-build dirs) are rsynced to the remote cache,
-#      checksummed, only when their file list changed; a path to a design (KEMBED_PROJ_SRC=...Hubble_DK...) is copied there too (h@backplane only).
+#      checksummed, only when their file list changed; a path to a design (KEMBED_PROJ_SRC=...) is copied there too (configured BP_LINUX_HOST only).
 #   3. the exact worktree is synced and the hub and client are built by scripts/bp-build.sh (the same path as every remote build), lane `kembed`.
 #   4. the suite runs under a private Xvfb with software GL, HOME/TMPDIR/ports as the suites already do; nothing under ~/.backplane* is read or written.
 #   5. the run's processes are asserted gone (each carries BP_KEMBED_RUN=<id>; a straggler is reported, killed by pid, and fails the run).
@@ -22,8 +22,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../../scripts/lib-bptmp.sh
 . "$REPO/scripts/lib-bptmp.sh"
+. "$REPO/scripts/lib-fleet.sh"
 
-HOST=h@backplane; LANE=kembed
+DEFAULT_HOST=$(bp_fleet_get BP_LINUX_HOST)
+HOST=${BP_LINUX_HOST:-$DEFAULT_HOST}; LANE=kembed
 while [ $# -gt 0 ]; do
   case "$1" in
     --host) HOST=$2; shift 2 ;;
@@ -125,7 +127,7 @@ ship_path() {   # local absolute path -> remote path (copying what must be there
     sync_dir "$root" "$R/kicad/$name" || die "runtime sync failed ($root)"
     echo "$R/kicad/$name/bin/${p#*/bin/}"; return
   fi
-  case "$HOST" in h@backplane) ;; *) [ "${KEMBED_REMOTE_DATA_OK:-0}" = 1 ] || die "refusing to copy $p to $HOST (only h@backplane takes the person's files; KEMBED_REMOTE_DATA_OK=1 overrides)" ;; esac
+  if [ -z "$DEFAULT_HOST" ] || [ "$HOST" != "$DEFAULT_HOST" ]; then [ "${KEMBED_REMOTE_DATA_OK:-0}" = 1 ] || die "refusing to copy $p to $HOST (only the configured default BP_LINUX_HOST takes local data files; KEMBED_REMOTE_DATA_OK=1 overrides)"; fi
   name=$(basename "$p"); local d=$R/data/$(printf %s "$p" | sha256sum | cut -c1-8)-$name
   if [ -d "$p" ]; then sync_dir "$p" "$d" || die "data sync failed ($p)"; else rssh "mkdir -p '$R/data'" && rsync -a --checksum -e "ssh ${SSH_OPTS[*]}" "$p" "$HOST:$d" >&2 || die "data sync failed ($p)"; fi
   echo "$d"

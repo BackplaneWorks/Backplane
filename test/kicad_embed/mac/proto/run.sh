@@ -1,6 +1,6 @@
 #!/bin/sh
 # Option (b) measured: a borderless window of another process kept over a window's pane (see host.m, follower.m).
-# Needs a Mac with a logged-in GUI session (the e2e-macos runner; hs-mac-mini under the hub lock mac-ui) and cliclick.
+# Needs a Mac with a logged-in GUI session (the e2e-macos runner; macOS host under the hub lock mac-ui) and cliclick.
 set -u
 cd "$(dirname "$0")"; O=${1:-/tmp/lane-m-proto}; rm -rf "$O"; mkdir -p "$O"
 app() { A=$O/$1.app; mkdir -p $A/Contents/MacOS

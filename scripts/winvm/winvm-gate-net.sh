@@ -6,7 +6,8 @@
 #   scripts/winvm/winvm-gate-net.sh            # make or check them; prints the address
 #   scripts/winvm/winvm-gate-net.sh --remove   # take both off and delete them
 set -euo pipefail
-rg=${WINVM_RG:-BP-WIN-RG}; vm=${WINBUILD_VM:-bp-winbuild}; ip=$vm-gate-ip; nsg=$vm-gate-nsg
+. "$(cd "$(dirname "$0")/.." && pwd)/lib-fleet.sh"
+rg=$(bp_winvm_rg); vm=${WINBUILD_VM:-bp-winbuild}; ip=$vm-gate-ip; nsg=$vm-gate-nsg
 loc=$(az vm show -g "$rg" -n "$vm" --query location -o tsv)   # the VM's region (the group's default differs)
 nic=$(az vm show -g "$rg" -n "$vm" --query 'networkProfile.networkInterfaces[0].id' -o tsv)
 cfg=$(az network nic show --ids "$nic" --query 'ipConfigurations[0].name' -o tsv)

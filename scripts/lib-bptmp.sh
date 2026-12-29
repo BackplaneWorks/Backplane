@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lane temp space lives on disk, never in /tmp (a 30 GB RAM tmpfs with a quota: lanes filled it twice and stopped every agent shell).
+# Lane temp space lives on disk, never in /tmp (a size-limited RAM tmpfs with an inode quota).
 #   . scripts/lib-bptmp.sh      -> BP_TMP (default ~/.cache/bp-tmp) exists; TMPDIR and CLAUDE_CODE_TMPDIR point at it unless already set elsewhere than /tmp
 # Short on purpose: unix socket paths are limited to ~108 bytes.
 # BP_DATA: where heavy scratch lives: /data when this machine has it (a 2.2 TB build and scratch drive since Nov 17), else ~/.cache. BP_TARGET, sccache,

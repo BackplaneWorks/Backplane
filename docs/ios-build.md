@@ -30,7 +30,7 @@ unverified, needs a real iOS build). `mobile/ios/build.sh` has three modes:
   holds one its provisioning profile does not. `DRY_RUN=1` does all of this,
   exports to `build/export` and uploads nothing.
 
-From a Linux checkout, with the Mac `hs-mac-mini` reachable through
+From a Linux checkout, with the macOS build host (`MAC_HOST` / `~/.config/bp-ci/runners.env`) reachable through
 `build/gpui/mac-ssh`:
 
 - `scripts/ios-build.sh [clean|release]` rsyncs `mobile/ios` to

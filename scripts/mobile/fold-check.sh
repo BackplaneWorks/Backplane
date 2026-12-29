@@ -3,15 +3,16 @@
 # usage: scripts/mobile/fold-check.sh       (needs the ssh wrapper build/gpui/mac-ssh of the main checkout, or M=<ssh command>)
 set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}; [ -x "$M" ] || M=ssh; D=bp-fold-check
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 # DataModels.swift names types of these other pure (Foundation-only) files: they compile with it, nothing of the app's UI or socket does.
 # The sidebar's sections (DataSections.swift) sit beside their SwiftUI views, so stubs.swift stands in for the one type DataModels decodes.
 SRC="DataModels FileFetch WireJSON Copyable DataFold TermModels Outbox ThreadGroups Tr TrCatalog"
-$M hs-mac-mini "rm -rf $D && mkdir -p $D"; trap '$M hs-mac-mini "rm -rf $D"' EXIT
-RSYNC_RSH=$M rsync -a $(for f in $SRC; do for d in Backplane Shared; do [ -f "$ROOT/mobile/ios/$d/$f.swift" ] && printf '%s ' "$ROOT/mobile/ios/$d/$f.swift"; done; done) $ROOT/test/mobile/fold_labels.json $ROOT/test/mobile/thought_lines.json hs-mac-mini:$D/
-$M hs-mac-mini "cd $D && cat > stubs.swift" <<'SW'
+$M "$MAC_HOST" "rm -rf $D && mkdir -p $D"; trap '$M "$MAC_HOST" "rm -rf $D"' EXIT
+RSYNC_RSH=$M rsync -a $(for f in $SRC; do for d in Backplane Shared; do [ -f "$ROOT/mobile/ios/$d/$f.swift" ] && printf '%s ' "$ROOT/mobile/ios/$d/$f.swift"; done; done) $ROOT/test/mobile/fold_labels.json $ROOT/test/mobile/thought_lines.json "$MAC_HOST":$D/
+$M "$MAC_HOST" "cd $D && cat > stubs.swift" <<'SW'
 struct DSections: Decodable {}   // DataSections.swift's: DataModels only decodes it, the check never reads it
 SW
-$M hs-mac-mini "cd $D && cat > main.swift" <<'SW'
+$M "$MAC_HOST" "cd $D && cat > main.swift" <<'SW'
 import Foundation
 struct Row: Decodable { var step: Bool?; var thought: Bool?; var name: String; var text: String }
 struct Case: Decodable { var live: Bool; var rows: [Row]; var label: String }
@@ -79,4 +80,4 @@ struct Line: Decodable { var text: String; var line: String }
 for l in try JSONDecoder().decode([Line].self, from: Data(contentsOf: URL(fileURLWithPath: "thought_lines.json"))) where DataFold.thoughtLine(l.text) != l.line { print("thought want \(l.line) got \(DataFold.thoughtLine(l.text))"); bad += 1 }
 print("\(cases.count) labels, \(bad) wrong"); exit(bad == 0 ? 0 : 1)
 SW
-$M hs-mac-mini "cd $D && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -o fold $(for f in $SRC; do printf '%s.swift ' "$f"; done)stubs.swift main.swift 2>&1 | grep -E 'error' | head -20; ./fold"
+$M "$MAC_HOST" "cd $D && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -o fold $(for f in $SRC; do printf '%s.swift ' "$f"; done)stubs.swift main.swift 2>&1 | grep -E 'error' | head -20; ./fold"

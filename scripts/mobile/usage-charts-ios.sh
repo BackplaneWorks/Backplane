@@ -1,10 +1,10 @@
 #!/bin/bash
 # The iOS app's unit tests, its simulator build, and the usage charts (Settings, Accounts) on a simulator of their own, against a hub on this machine with SIMULATED
 # history (scripts/usage-history-shot.py --hub: made-up readings, stand-in agents). The hub stays on loopback: the Mac reaches it through this ssh connection.
-#   scripts/mobile/usage-charts-ios.sh HUB_BIN OUT_DIR      start it with work_run {lock: "mac-heavy"}     env: MAC (hs-mac-mini), HUB_PORT (3876), DEVICE ("iPhone 17"),
+#   scripts/mobile/usage-charts-ios.sh HUB_BIN OUT_DIR      start it with work_run {lock: "mac-heavy"}     env: MAC (or ~/.config/bp-ci/runners.env), HUB_PORT (3876), DEVICE ("iPhone 17"),
 #   STEPS ("tests build shots"), KEEP=1 (the copy of the tree and its build stay on the Mac for the next run)
 set -eu
-cd "$(dirname "$0")/../.."; ROOT=$PWD; HUBBIN=$1; OUT=$2; MAC=${MAC:-hs-mac-mini}; PORT=${HUB_PORT:-3876}; DIR=bp-usage-graphs; . scripts/lib-bptmp.sh
+cd "$(dirname "$0")/../.."; ROOT=$PWD; HUBBIN=$1; OUT=$2; . scripts/lib-fleet.sh; MAC=$(bp_mac_host); PORT=${HUB_PORT:-3876}; DIR=bp-usage-graphs; . scripts/lib-bptmp.sh
 R=$(mktemp -d "$BP_TMP/usage-ios.XXXX"); mkdir -p "$OUT"; H=
 cleanup() { [ -z "$H" ] || { kill "$H" 2>/dev/null || true; wait "$H" 2>/dev/null || true; }; rm -rf "$R"; [ -n "${KEEP:-}" ] || ssh "$MAC" "rm -rf ~/${DIR:?}" 2>/dev/null || true; }; trap cleanup EXIT; trap 'exit 143' INT TERM
 rsync -a --delete --exclude target --exclude node_modules --exclude /build --exclude /mobile/ios/build --exclude .git --exclude /mobile/android --exclude /marketing --exclude 'SolidCraftWeb.bundle' ./ "$MAC:$DIR/"
