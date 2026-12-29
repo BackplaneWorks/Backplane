@@ -1,7 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { bloodRefresh, bloodAction, BUDGET_PRESETS, QUOTA_PRESETS, SETTINGS_GROUPS, SETTINGS_PAGES, filterSettingsNav, canonSettingsPage, isSafeAuthUrl, parseBudgetUsd, parseLocalePref, parseQuotaStopPct, parseThemePref, resolveTheme } from "../src/settings-model";
+import { bloodRefresh, bloodAction, BUDGET_PRESETS, QUOTA_PRESETS, SETTINGS_GROUPS, SETTINGS_PAGES, filterSettingsNav, rankSearchItems, canonSettingsPage, isSafeAuthUrl, parseBudgetUsd, parseLocalePref, parseQuotaStopPct, parseThemePref, resolveTheme } from "../src/settings-model";
 
 describe("Web Settings model", () => {
+  test("Auto-send dictation resolves to Voice settings by search terms", () => {
+    for (const term of ["auto-send", "auto send", "autosend"]) {
+      expect(filterSettingsNav(SETTINGS_PAGES, [], term).map(m => m.page.id)).toContain("voice");
+    }
+    const hits = rankSearchItems(
+      [{ pageId: "voice", pageTitle: "Voice", groupLabel: "Workspace", rowTitle: "Auto-send dictation", rowDetail: "Off. Dictated text stays in the composer until you press Send.", rowId: "voice-auto-send" }],
+      "auto-send",
+    );
+    expect(hits.length).toBe(1);
+    expect(hits[0].item.rowId).toBe("voice-auto-send");
+  });
+
   test("KiCad Blood resolves to Labs by name and experimental status", () => {
     for (const term of ["Labs", "Experimental", "KiCad Blood", "Blood"]) {
       expect(filterSettingsNav(SETTINGS_PAGES, [], term).map(m => m.page.id)).toContain("labs");

@@ -74,6 +74,12 @@ class VoiceTextTest {
         assertEquals(true, VoiceText.shouldMarkVoice("look at this", hasAttachments = true, hubSupportsVoiceAttachments = true))
         assertEquals(false, VoiceText.shouldMarkVoice("   ", hasAttachments = true, hubSupportsVoiceAttachments = true))
     }
+    @Test fun holdToTalkRespectsAutoSendViewFlag() {
+        assertEquals(true, VoiceText.shouldSendHeld(null))
+        assertEquals(true, VoiceText.shouldSendHeld(JSONObject()))
+        assertEquals(true, VoiceText.shouldSendHeld(JSONObject().put("auto_send", true)))
+        assertEquals(false, VoiceText.shouldSendHeld(JSONObject().put("auto_send", false)))
+    }
     @Test fun aHoldIsLetGoOnceWhenReleasedAndWhenItsGestureIsCancelled() = kotlinx.coroutines.runBlocking {
         val said = mutableListOf<Boolean>()
         letGo({ said.add(it) }) {}

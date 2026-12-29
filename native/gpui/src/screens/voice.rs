@@ -66,6 +66,8 @@ pub fn other_on(views: &HashMap<String, Value>, thread: &str, always: bool) -> O
 pub fn due(after: Option<&(String, std::time::Instant)>, views: &HashMap<String, Value>, selected: &str) -> bool {
     after.map_or(false, |(t, at)| t == selected && at.elapsed() < AFTER) && !views.values().any(|v| v["on"] == true)
 }
+/// Whether hold-to-talk release may auto-send based on the hub's `view.auto_send` flag (defaults to true for older hubs).
+pub fn should_send_on_end(view: &Value) -> bool { view["auto_send"].as_bool().unwrap_or(true) }
 /// Whether an edit frame was made before this client's last send while dictating (the hub's `cut` count is behind ours): it belongs to nothing now.
 pub fn stale(f: &Value, mine: u64) -> bool { f["cut"].as_u64().map_or(false, |c| c < mine) }
 
@@ -103,8 +105,8 @@ impl Win {
             "view" => {
                 if f["view"]["always"]["on"] == true { self.screens.voice.always_live = f["view"]["on"] == true; self.screens.voice.always_paused = s(&f["view"]["always"], "paused").to_string(); }
                 let on = f["view"]["on"] == true; if !on { let v = &mut self.screens.voice; v.marks.remove(&thread); v.cuts.remove(&thread); v.seqs.remove(&thread); v.held.remove(&thread); v.level = 0; self.voice_mic_stop(); }
-                // hold-to-talk let go: the session has ended with its last words written; the draft goes, with the undo window
-                if !on && self.screens.voice.send_on_end.remove(&thread) { self.voice_command(&thread, &json!({"cmd": "send", "cut": 0}), cx); }
+                // hold-to-talk let go: the session has ended with its last words written; the draft goes unless auto-send is disabled
+                if !on && self.screens.voice.send_on_end.remove(&thread) && should_send_on_end(&f["view"]) { self.voice_command(&thread, &json!({"cmd": "send", "cut": 0}), cx); }
                 if f["view"]["ask"]["fixing"] == true { self.voice_fix_open(s(&f["view"]["ask"]["field"], "value").to_string(), cx); } else { self.screens.voice.fix = None; }
                 self.screens.voice.views.insert(thread.clone(), f["view"].clone()); self.voice_finishing(&thread);
                 if self.screens.voice.lost.contains(&thread) { self.voice_lost_note(&thread) }
@@ -568,5 +570,10 @@ mod tests {
         assert_eq!(send_route("", true, false, false, true), SendRoute::WaitUpload);
         assert_eq!(send_route("hi", false, true, false, false), SendRoute::Composed, "no line: its picture goes with it all the same");
         assert_eq!(send_route("", false, true, false, false), SendRoute::Composed);
+    }
+    #[test] fn should_send_on_end_respects_auto_send_view_flag() {
+        assert!(should_send_on_end(&json!({})), "older hubs omit auto_send: preserve hold-to-talk send");
+        assert!(should_send_on_end(&json!({"auto_send": true})));
+        assert!(!should_send_on_end(&json!({"auto_send": false})), "disabled auto_send keeps dictated text in the composer");
     }
 }

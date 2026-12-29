@@ -48,5 +48,8 @@ check(VoiceEdit.shouldMarkVoice("look at this", hasAttachments: false, hubSuppor
 check(!VoiceEdit.shouldMarkVoice("look at this", hasAttachments: true, hubSupportsVoiceAttachments: false), "voice mark suppressed on legacy hub with attachments", "")
 check(VoiceEdit.shouldMarkVoice("look at this", hasAttachments: true, hubSupportsVoiceAttachments: true), "voice mark allowed on new hub with attachments", "")
 check(!VoiceEdit.shouldMarkVoice("   ", hasAttachments: true, hubSupportsVoiceAttachments: true), "voice mark omitted for attachment-only message", "")
+check(VoiceEdit.shouldSendHeld(autoSend: nil), "hold-to-talk sends when auto_send omitted", "")
+check(VoiceEdit.shouldSendHeld(autoSend: true), "hold-to-talk sends when auto_send true", "")
+check(!VoiceEdit.shouldSendHeld(autoSend: false), "hold-to-talk stays in composer when auto_send false", "")
 print("voice edits: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

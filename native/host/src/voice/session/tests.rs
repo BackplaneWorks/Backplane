@@ -511,3 +511,42 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
         t.go(4000); assert!(comes(|| t.live().is_none()).await, "case {i}: it ends");
     }
 }
+#[tokio::test(flavor = "multi_thread")] async fn auto_send_disabled_persists_and_keeps_dictated_text_in_composer() {
+    let _g = ONE.lock().await;
+    let mut r = rig("autosend").await;
+    commit(&r.hub, &[("voice.engine".to_string(), "local".to_string())]).await.unwrap();
+    std::fs::write(r.bin.join("eot"), "").unwrap();
+
+    // Default (enabled): view reports auto_send=true and finished utterance triggers an EOT countdown.
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    let fs_on = r.until(|v| v["ev"] == "countdown" && v["ms"].as_u64().unwrap_or(0) > 0).await;
+    assert!(fs_on.iter().any(|f| f["ev"] == "view" && f["view"]["auto_send"] == true), "{fs_on:?}");
+    r.rpc(json!({"op":"stop"})).await;
+    r.until(|v| off(v) && v["thread"] == "t1").await;
+
+    // Disable via Settings page-act: persists in hub settings and reflects in voice.page rows.
+    let res = r.rpc(json!({"op":"page-act","action":"setting","value":"voice.auto_send=off"})).await;
+    assert_eq!(res["ok"], true, "{res}");
+    let page = r.rpc(json!({"op":"page"})).await;
+    let row = page["rows"].as_array().unwrap().iter().find(|row| row["label"] == "Auto-send dictation").unwrap();
+    let lit: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).filter_map(|b| b["label"].as_str()).collect();
+    assert_eq!(lit, vec!["Off"]);
+
+    // Dictate with auto-send disabled: words are inserted into the draft, auto_send=false on views, no countdown or send command.
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    let mut fs_off = r.until(|v| v["ev"] == "edit").await;
+    r.rpc(json!({"op":"stop"})).await;
+    fs_off.extend(r.until(|v| off(v) && v["thread"] == "t1").await);
+    assert_eq!(replay(&fs_off, ""), "Ship it today.");
+    assert!(!fs_off.iter().any(|f| f["ev"] == "countdown" && f["ms"].as_u64().unwrap_or(0) > 0), "no countdown when disabled: {fs_off:?}");
+    assert!(!fs_off.iter().any(|f| f["ev"] == "command" && f["cmd"] == "send"), "no auto-send command when disabled: {fs_off:?}");
+    assert_eq!(fs_off.last().unwrap()["view"]["auto_send"], false);
+
+    // Re-enable via Settings page-act: On is lit again.
+    let res = r.rpc(json!({"op":"page-act","action":"setting","value":"voice.auto_send="})).await;
+    assert_eq!(res["ok"], true, "{res}");
+    let page = r.rpc(json!({"op":"page"})).await;
+    let row = page["rows"].as_array().unwrap().iter().find(|row| row["label"] == "Auto-send dictation").unwrap();
+    let lit: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).filter_map(|b| b["label"].as_str()).collect();
+    assert_eq!(lit, vec!["On"]);
+}

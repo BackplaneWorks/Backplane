@@ -311,7 +311,7 @@ enum SettingsCatalog {
         // Voice
         if cap.voice {
             list += [
-                SettingsSearchEntry(.voice, "dictation", "Speech to text", subtitle: "Voice dictation and microphone", keywords: ["voice", "dictation", "mic", "microphone", "speech", "transcribe", "whisper", "always on"]),
+                SettingsSearchEntry(.voice, "dictation", "Speech to text", subtitle: "Voice dictation and microphone", keywords: ["voice", "dictation", "mic", "microphone", "speech", "transcribe", "whisper", "always on", "auto-send", "auto send", "autosend"]),
                 SettingsSearchEntry(.voice, "voice-adv", "Voice dictionary & commands", subtitle: "Custom terms and silence tuning", keywords: ["dictionary", "learned fixes", "eagerness", "silence", "voice commands", "advanced"], inAdvanced: true),
             ]
         }

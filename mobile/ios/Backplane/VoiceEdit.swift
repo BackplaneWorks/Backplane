@@ -50,4 +50,8 @@ enum VoiceEdit {
     static func shouldMarkVoice(_ text: String, hasAttachments: Bool, hubSupportsVoiceAttachments: Bool) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!hasAttachments || hubSupportsVoiceAttachments)
     }
+    /// Whether hold-to-talk release should auto-send (defaults to true when omitted by an older hub).
+    static func shouldSendHeld(autoSend: Bool?) -> Bool {
+        autoSend ?? true
+    }
 }

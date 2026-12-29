@@ -88,3 +88,29 @@ test("all of it arrived, was thrown away by the person, or the hub ended it: not
   speak(); await settle(); v.handleFrame({ ev: "view", thread: "t1", view: { on: false } }); await answer(refused(403));
   expect(errors).toEqual([]);
 });
+test("dictated text stays in composer when auto-send is disabled and session ends", async () => {
+  let draft = "";
+  const sent: string[] = [];
+  const rpc = async (m: string) => {
+    rpcs.push(m);
+    if (m === "message.send") sent.push(draft);
+    if (m === "voice.stop") { live = false; return {}; }
+    live = true; return { session: "key" };
+  };
+  const v = new VoiceController({ rpc, getState: () => "connected" } as never, {
+    getThreadId: () => "t1",
+    getDraft: () => draft,
+    getCaret: () => draft.length,
+    setDraft: (t) => { draft = t; },
+    setLevel() {},
+    setRecording: (on) => { recording = on; },
+    showError: (m) => { errors.push(m); },
+  });
+  await v.start(); await settle();
+  v.handleFrame({ ev: "edit", thread: "t1", del: 0, ins: "Review this draft." });
+  v.handleFrame({ ev: "view", thread: "t1", view: { on: false, auto_send: false } });
+  await settle();
+  expect(draft).toBe("Review this draft.");
+  expect(sent).toEqual([]);
+  expect(recording).toBe(false);
+});

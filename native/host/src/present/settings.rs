@@ -2130,7 +2130,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Keep Backplane's commits off my branch", "git commits refs"), ("Provider", "default agent claude codex"), ("Model", "default model opus fable sonnet effort"),
     ("Show thinking", "reasoning thoughts"), ("Suggest the next prompt", "prompt suggestions ghost text tab complete autocomplete"), ("Failover order", "fallback usage limit accounts switch"), ("Writing: provider", "titles names commit messages small model"),
     ("API keys", "api key token secret credential vault"), ("New key", "api key token secret credential env environment variable"),
-    ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
+    ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Auto-send dictation", "dictation auto send autosend composer manual review"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
     ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
     ("Show tray icon", "system tray menu bar status icon"), ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Pan direction", "scroll trackpad pan natural invert reverse direction macos"), ("Ordering", "buy it order boards parts purchase"),
@@ -2922,6 +2922,7 @@ mod tests {
         const ON: (&str, &str) = ("voice.always", "on"); // (what is under it shows only then)
         for (page, k, v) in [("voice", "voice.always.words", "2"), ("voice", "voice.always.ms", "400"), ("voice", "voice.always.speaker", "on"), ("voice", "voice.always.pause.call", "off"),
             ("voice", "voice.always.pause.lock", "off"), ("voice", "voice.always.pause.away", "on"), ("voice", "voice.always.target", "bub"), ("voice", "voice.always.ignore", "OBS, Zoom"),
+            ("voice", "voice.auto_send", "off"),
             ("voice", "voice.eot", "off"), ("voice", "voice.eot.jev", "on"), ("voice", "voice.eot.model", "jev-9"), ("voice", "voice.eot.threshold", "0.5"), ("voice", "voice.eot.learned", "0.05\t3\t1"),
             ("voice", "voice.cmd.send", "over now"), ("voice", "voice.cmd.send", "-"), ("voice", "voice.cmd.scratch", "on"), ("voice", "voice.cmd.newline", "on"), ("voice", "voice.cmd.cancel", "on"),
             ("voice", "voice.cmd.auto", "5"), ("editors", "solidcraft.path", "/opt/sc")] {
@@ -2934,6 +2935,7 @@ mod tests {
         }
         let lit = |kv: &[(&str, &str)], label: &str| by(&rows(true, "voice", kv), label)["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| s(b, "label").to_string()).collect::<Vec<_>>();
         assert_eq!((lit(&[], "Always on"), lit(&[ON], "Always on"), lit(&[ON, ("voice.always", "")], "Always on")), (vec!["Off".to_string()], vec!["On".to_string()], vec!["Off".to_string()]));
+        assert_eq!((lit(&[], "Auto-send dictation"), lit(&[("voice.auto_send", "off")], "Auto-send dictation"), lit(&[("voice.auto_send", "off"), ("voice.auto_send", "")], "Auto-send dictation")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
         assert_eq!((lit(&[], "Send when I'm done"), lit(&[("voice.eot", "off")], "Send when I'm done"), lit(&[("voice.eot", "off"), ("voice.eot", "")], "Send when I'm done")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
     }
     #[test] fn about_and_bug_url_read_version_from_info_without_global_state() {
@@ -2956,7 +2958,7 @@ mod tests {
         "setting:order.enabled", "setting:order.estimates", "setting:plan.routing", "setting:recall.bots", "setting:restart.continue", "setting:settle.done",
         "setting:settle.idle.minutes", "setting:settle.personal.minutes", "setting:sidebar.attention", "setting:sidebar.groups", "setting:sidebar.view",
         "setting:telemetry.reset", "setting:telemetry.share", "setting:text.model", "setting:text.provider", "setting:thread.env", "setting:ui.theme",
-        "setting:eda.backend", "setting:update.channel", "setting:viewer.board3d", "setting:viewer.designMode", "setting:viewer.mech", "setting:voice.always",
+        "setting:eda.backend", "setting:update.channel", "setting:viewer.board3d", "setting:viewer.designMode", "setting:viewer.mech", "setting:voice.always", "setting:voice.auto_send",
         "setting:voice.cmd.auto", "setting:voice.cmd.cancel", "setting:voice.cmd.newline", "setting:voice.cmd.scratch", "setting:voice.cmd.send",
         "setting:voice.device", "setting:voice.engine", "setting:voice.eot", "setting:voice.eot.jev", "setting:voice.eot.threshold", "setting:voice.model",
         "solidcraft-path", "telemetry-on", "tz-set", "voice-jev-model", "voice-op", "voice-phrases", "voice-term"];

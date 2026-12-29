@@ -52,7 +52,7 @@ pub fn lean_keeps(k: &str) -> bool {
     if ["voice.engine", "voice.model", "voice.device"].contains(&k) || k.starts_with("voice.e.") || k.starts_with("voice.l.") { return true }
     // The page's other switches and choices (voice/always.rs, eot.rs, cmds.rs): a word, a number or a line the person typed. Each by its name, never `voice.` as a whole: a key or a record
     // that grows must not come in with them. Without them the page said Always on is Off while the microphone was open, and its switch could only turn it on again.
-    if ["voice.always", "voice.always.words", "voice.always.ms", "voice.always.speaker", "voice.always.pause.call", "voice.always.pause.lock", "voice.always.pause.away", "voice.always.target", "voice.always.ignore",
+    if ["voice.auto_send", "voice.always", "voice.always.words", "voice.always.ms", "voice.always.speaker", "voice.always.pause.call", "voice.always.pause.lock", "voice.always.pause.away", "voice.always.target", "voice.always.ignore",
         "voice.eot", "voice.eot.jev", "voice.eot.model", "voice.eot.threshold", "voice.eot.learned",
         "voice.cmd.send", "voice.cmd.scratch", "voice.cmd.newline", "voice.cmd.cancel", "voice.cmd.auto"].contains(&k) { return true }
     // Three more choices of one word each (present/settings.rs, agents/quota.rs, present/design_mode.rs): the tray icon, the subagents' effort, what opens a design. Without them

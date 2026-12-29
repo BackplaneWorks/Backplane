@@ -16,3 +16,12 @@ pub mod session;
 pub mod speaker;
 pub mod vdict;
 pub mod words;
+
+/// Master switch for automatic sending of dictated messages (end of turn, spoken send phrases,
+/// silence auto-send, and hold-to-talk release). On by default (unset / `""` / `"on"`); `"off"`
+/// keeps dictated text in the composer for manual review and send.
+pub const AUTO_SEND: &str = "voice.auto_send";
+
+pub fn auto_send_enabled(p: &page::Prefs) -> bool {
+    p.get(AUTO_SEND).map_or(true, |v| v != "off")
+}

@@ -110,7 +110,16 @@ pub fn rows(p: &Prefs, info: &Value, term: &str, key_err: &str) -> Vec<Value> {
         json!({"label": "Dictionary", "note": "KiCad = key cad (sounds like) · jason -> JSON (replace) · !um (drop)",
             "fields": [{"name": "vterm", "hint": "Add a term", "secret": false, "value": term}], "buttons": dict}),
         row("Learned fixes", if learned.is_empty() { "None yet. Use Fix on a misheard word." } else { "Each applies by itself once made twice." }, fixes),
+        auto_send_row(p),
     ].into_iter().chain(always_rows(p, info)).chain(eot_rows(p, info)).chain(command_rows(p)).collect()
+}
+fn auto_send_row(p: &Prefs) -> Value {
+    let on = set(p, super::AUTO_SEND, "") != "off";
+    row(
+        "Auto-send dictation",
+        if on { "Send automatically after a pause, send phrase, or hold-to-talk." } else { "Off. Dictated text stays in the composer until you press Send." },
+        vec![btn("On", "setting", &format!("{}=", super::AUTO_SEND), on), btn("Off", "setting", &format!("{}=off", super::AUTO_SEND), !on)],
+    )
 }
 /// The info key of what cannot be seen where always-on's microphone is: "lock", "call", both with a comma.
 pub const BLIND: &str = "voice.always.blind";
