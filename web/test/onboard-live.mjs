@@ -123,6 +123,12 @@ try {
     check(left.length === 0, `step 1 in ${lang} leaves no English`, left.join(" | "));
     await p2.context().close();
   }
+  await page.getByTestId("ob-more").locator("summary").click();
+  await page.getByTestId("ob-more").getByRole("button", { name: "Sign in" }).first().click();
+  check(!!(await until(async () => (await at("ob-ef-google").count()) === 1, 10000)), "More options opens the Enterprise sign-in");
+  await page.screenshot({ path: join(out, "2-enterprise-dark.png") });
+  await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press("Escape");
+  check(!!(await until(async () => (await at("ob-agent-claude").count()) === 1, 10000)), "and Esc comes back to step 1");
   await at("ob-skip").click();
   check(!!(await until(async () => (await page.locator(".bp-ob-shell").count()) === 0, 10000)), "Finish later closes setup");
   await at("ob-resume-banner").click();
