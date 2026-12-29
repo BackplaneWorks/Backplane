@@ -1,7 +1,7 @@
 //! The bodies of setup's three steps, drawn from the hub's `tour` (present/onboard.rs): tools and agents, the first project, bots.
 //! Every word, every state and the gate are the hub's; this file only lays them out.
 use super::settings::{self, FieldSlot};
-use crate::{hub::Command, i18n::trs, string, theme, Backplane};
+use crate::{hub::Command, i18n::{t, trs}, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -194,7 +194,7 @@ fn agent_card(cx: &mut Context<Backplane>, light: bool, a: &Value, w: f32) -> An
             .child(div().flex_1().min_w_0().truncate().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(string(a, "name")))
             .children(buttons(cx, light, &format!("setup-agent-{id}"), &a["buttons"])))
         .child(div().flex().flex_wrap().gap_x_4().gap_y_1()
-            .child(flag(light, a["installed"] == true, trs("Installed"))).child(flag(light, a["working"] == true, trs("Working"))).child(flag(light, set_up, trs("Set up"))));
+            .child(flag(light, a["installed"] == true, trs("Installed"))).child(flag(light, a["working"] == true, t("onboard.step.fact.working"))).child(flag(light, set_up, t("onboard.step.fact.setup"))));
     if !status.is_empty() { card = card.child(small(light, "dim").child(trs(&status))); }
     if !accounts.is_empty() { card = card.child(div().w_full().pt_1().border_t_1().border_color(c("line")).flex().flex_col().children(accounts)); }
     if !models.is_empty() {
