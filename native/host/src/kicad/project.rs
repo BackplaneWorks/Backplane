@@ -188,7 +188,13 @@ pub fn cli_status(home: &Path, root: &Path, configured: &str) -> String {
         }
         return "Configured tsci executable was not found.".into()
     };
-    let version = crate::plat::fs::canonicalize(&path).ok().and_then(|p| {
+    let version = cli_version(&path);
+    format!("{}{}", path.display(), version.map(|v| format!(" · {v}")).unwrap_or_default())
+}
+
+/// Read package metadata without launching a project or global executable.
+pub(crate) fn cli_version(path: &Path) -> Option<String> {
+    crate::plat::fs::canonicalize(path).ok().and_then(|p| {
         p.ancestors().skip(1).take(4).find_map(|dir| read_tsci_pkg_version(&dir.join("package.json")))
     }).or_else(|| {
         // Windows .cmd/.exe shims in node_modules/.bin or global npm/bun dirs do not symlink into the package directory.
@@ -202,8 +208,7 @@ pub fn cli_status(home: &Path, root: &Path, configured: &str) -> String {
             cands.push(grand.join("@tscircuit/cli/package.json"));
         }
         cands.iter().find_map(|p| read_tsci_pkg_version(p))
-    });
-    format!("{}{}", path.display(), version.map(|v| format!(" · {v}")).unwrap_or_default())
+    })
 }
 
 /// Select the entry deterministically. Ordinary React packages often have an index.tsx.

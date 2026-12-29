@@ -196,30 +196,40 @@ async fn install(hub: &Hub, platform: &str, checksum: &'static str) -> Result<()
     .map_err(|e| e.to_string())?
 }
 
+pub(crate) fn installable() -> bool {
+    !svc::off() && !crate::guard::safe() && asset(std::env::consts::OS, std::env::consts::ARCH).is_some()
+}
+
 pub async fn refresh(hub: &Arc<Hub>, first_use: bool) {
+    let _ = ensure_cli(hub, first_use, false).await;
+}
+
+/// A deliberate retry may skip the automatic updater's cooldown, but shares
+/// its lock, platform pins and package verification.
+pub(crate) async fn ensure_cli(hub: &Arc<Hub>, first_use: bool, explicit: bool) -> Result<(), String> {
     // Several panes can request their first export together. Share the
     // install, including a short cooldown after a network failure.
     static INSTALL: tokio::sync::Mutex<Option<(PathBuf, std::time::Instant)>> =
         tokio::sync::Mutex::const_new(None);
     let Some((platform, checksum)) = asset(std::env::consts::OS, std::env::consts::ARCH) else {
-        return;
+        return Err("No tscircuit package for this computer".into());
     };
     let mut failure = INSTALL.lock().await;
-    if failure
+    if !explicit && failure
         .as_ref()
         .is_some_and(|(home, at)| *home == hub.cfg.home && at.elapsed() < Duration::from_secs(60))
     {
-        return;
+        return Ok(());
     }
     let have = find(&hub.cfg.home);
     if have.as_ref().is_some_and(|dir| dir.ends_with(VERSION)) {
-        return;
+        return Ok(());
     }
     if have.is_none()
         && !first_use
         && hub.setting("eda.backend").await.as_deref() != Some("tscircuit")
     {
-        return;
+        return Ok(());
     }
     if !hub
         .setting("tscircuit.path")
@@ -228,17 +238,19 @@ pub async fn refresh(hub: &Arc<Hub>, first_use: bool) {
         .is_empty()
         || project::cli_path(Path::new(""), "").is_some()
     {
-        return;
+        return Ok(());
     }
     match install(hub, platform, checksum).await {
         Ok(()) => {
             *failure = None;
             hub.set_info(INFO, "").await;
             hub.bump_views();
+            Ok(())
         }
         Err(why) => {
             *failure = Some((hub.cfg.home.clone(), std::time::Instant::now()));
             say(hub, &format!("Update failed. {why}")).await;
+            Err(why)
         }
     }
 }
