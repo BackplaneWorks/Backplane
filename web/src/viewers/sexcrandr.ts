@@ -48,21 +48,43 @@ export function cameraOrder(shots: string[]): string[] {
   return [...views.filter(v => shots.includes(v)), ...shots.filter(v => !views.includes(v))];
 }
 
+function waitVisible(current: () => boolean, signal?: AbortSignal): Promise<void> {
+  if (typeof document === "undefined" || !document.hidden || typeof document.addEventListener !== "function" || !current() || signal?.aborted) return Promise.resolve();
+  return new Promise<void>(resolve => {
+    const done = () => {
+      document.removeEventListener?.("visibilitychange", onVis);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const onVis = () => { if (!document.hidden || !current()) done(); };
+    document.addEventListener("visibilitychange", onVis);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 // One check at a time. A camera change or a closed pane invalidates an
 // outstanding response, even if the user switches back to the same camera.
+// Pauses while the tab is hidden and checks at once when visible again.
 export async function watchScene(
   current: () => boolean,
   check: () => Promise<Reply>,
   missing: () => void,
   reload: (revision?: string) => void,
   wait = () => new Promise<void>(resolve => setTimeout(resolve, 650)),
+  signal?: AbortSignal,
 ) {
-  while (current()) {
-    await wait();
-    if (!current()) break;
+  while (current() && !signal?.aborted) {
+    if (typeof document !== "undefined" && document.hidden) {
+      await waitVisible(current, signal);
+      if (!current() || signal?.aborted) break;
+    } else {
+      await wait();
+      if (!current() || signal?.aborted) break;
+      if (typeof document !== "undefined" && document.hidden) continue;
+    }
     let reply: Reply;
     try { reply = await check(); } catch { continue; }
-    if (!current() || reply.phase === "unavailable") break;
+    if (!current() || signal?.aborted || reply.phase === "unavailable") break;
     if (reply.phase === "board") missing();
     if (reply.phase === "changed") { reload(reply.revision); break; }
   }
@@ -187,6 +209,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
 
   let dead = false, job = "", url = "", generation = 0;
   let revision: string | undefined;
+  let watchAbort: AbortController | null = null;
   const download = new AbortController();
   const request = (action: import("../methods").Sent<"sexcrandr.pane">["action"], extra = {}) =>
     hub.rpc<Reply>("sexcrandr.pane", { action, thread, pcb, ...extra });
@@ -196,6 +219,8 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   }
   async function render(live: boolean, attempted?: string): Promise<boolean> {
     if (dead || refresh.disabled) return true;
+    watchAbort?.abort();
+    watchAbort = null;
     const active = ++generation;
     projection.disabled = refresh.disabled = true;
     for (const el of cameras.values()) el.disabled = true;
@@ -268,6 +293,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
       for (const el of cameras.values()) el.disabled = false;
       if (!dead) layout();
       if (!dead && revision !== undefined) {
+        watchAbort = new AbortController();
         void watchScene(
           () => !dead && generation === active,
           () => request("revision", { revision }),
@@ -280,6 +306,8 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
             status.textContent = t("android.viewer.noboard", "No board in this project yet");
           },
           next => run(true, next),
+          undefined,
+          watchAbort.signal,
         );
       }
     }
@@ -305,6 +333,6 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
       run();
     },
     fit,
-    destroy() { dead = true; rendered = undefined; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
+    destroy() { dead = true; watchAbort?.abort(); watchAbort = null; rendered = undefined; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
   };
 }
