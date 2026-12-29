@@ -361,12 +361,13 @@ impl Xf {
         Self { x, y, a, mx, my, fy, c: fl::cos(a), s: fl::sin(a) }
     }
     fn turn(&self, dx: f32, dy: f32) -> Pt {
-        let (px, py) = (dx * self.mx, dy * self.my);
-        Pt { x: px * self.c + py * self.s, y: py * self.c - px * self.s }
+        Pt {
+            x: (dx * self.c + dy * self.s) * self.mx,
+            y: (dy * self.c - dx * self.s) * self.my,
+        }
     }
     fn unturn(&self, dx: f32, dy: f32) -> Pt {
-        let r = rot(Pt { x: dx, y: dy }, -self.a);
-        Pt { x: r.x * self.mx, y: r.y * self.my }
+        rot(Pt { x: dx * self.mx, y: dy * self.my }, -self.a)
     }
     fn at(&self) -> Pt {
         Pt { x: self.x, y: self.y }
@@ -682,11 +683,8 @@ fn fld_centre_exact(t: &Xf, at_sx: &Sx, tw: f32, tx: &Tx) -> Pt {
     let l = t.unturn(at_sx.f(0) - p.x, at_sx.f(1) - p.y);
     let cu = tw * ((1.0 - tx.hj as f32) * 0.5);
     let cv = tx.h * ((1.0 - tx.vj as f32) * 0.5);
-    let c = if vertical(at_sx.f(2)) {
-        Pt { x: l.x + cv, y: l.y - cu }
-    } else {
-        Pt { x: l.x + cu, y: l.y + cv }
-    };
+    let off = rot(Pt { x: cu, y: cv }, rad(at_sx.f(2)));
+    let c = Pt { x: l.x + off.x, y: l.y + off.y };
     let turned = t.turn(c.x, c.y);
     Pt { x: p.x + turned.x, y: p.y + turned.y }
 }
@@ -1739,6 +1737,64 @@ mod tests {
         assert!(j["counts"]["label_overlaps"].as_u64().unwrap() > 0);
         assert!(j["counts"]["wire_through_symbol"].as_u64().unwrap() > 0);
         assert!(j["counts"]["text_overlaps"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn mirrored_rotated_ao3401a_pins_and_body_match_kicad() {
+        // Repro from #3312: AO3401A at (100, 100, 270) with (mirror x).
+        // True KiCad pin tips: G:(100, 105.08), S:(94.92, 97.46), D:(105.08, 97.46).
+        // Wires leaving those true pins must NOT trigger wire_through_symbol, and a wire
+        // running across y=104 (below body y=95.55..101.14) must be clear while y=98.35 cuts the body.
+        let base = r#"(kicad_sch
+            (paper "A4")
+            (lib_symbols
+                (symbol "Transistor_FET:AO3401A"
+                    (symbol "AO3401A_0_1"
+                        (circle (center 1.651 0) (radius 2.794) (stroke (width 0.254)) (fill (type none)))
+                    )
+                    (symbol "AO3401A_1_1"
+                        (pin input line (at -5.08 0 0) (length 2.54) (name "G") (number "1"))
+                        (pin passive line (at 2.54 -5.08 90) (length 2.54) (name "S") (number "2"))
+                        (pin passive line (at 2.54 5.08 270) (length 2.54) (name "D") (number "3"))
+                    )
+                )
+            )
+            (symbol (lib_id "Transistor_FET:AO3401A") (at 100 100 270) (mirror x) (unit 1)
+                (property "Reference" "Q1" (at 100 90 0) (effects (font (size 1.27 1.27)) (hide yes)))
+            )
+            (wire (pts (xy 100 105.08) (xy 100 115)))
+            (wire (pts (xy 94.92 97.46) (xy 80 97.46)))
+            (wire (pts (xy 105.08 97.46) (xy 120 97.46)))
+            ;; Clear of true body (circle center y = 100 - 1.651 = 98.349, y = 95.555..101.143);
+            ;; would falsely cut the body under the old mirror-before-rotate bug (center y = 101.651).
+            (wire (pts (xy 80 104) (xy 120 104)))"#;
+        let clean = format!("{base}\n        )");
+        let r = check_sheet(&clean);
+        assert!(r.is_empty(), "wires on true KiCad pins and y=104 must be clean: {:?}", r.findings);
+
+        // Wire at y=98.35 cuts straight through the true rotated+mirrored body center (y=98.349).
+        let cutting = format!("{base}\n            (wire (pts (xy 80 98.35) (xy 120 98.35)))\n        )");
+        let rc = check_sheet(&cutting);
+        assert_eq!(rc.wire_through_symbol, 1, "wire at y=98.35 must hit true body: {:?}", rc.findings);
+        assert!(rc.findings[0].message.contains("98.3") || rc.findings[0].message.contains("98.4"), "{:?}", rc.findings);
+
+        // Verify all 12 rot x mirror combinations for Xf::pt against KiCad's S * R(a).
+        for rot_deg in [0i32, 90, 180, 270] {
+            for (mir, mx, my) in [("", 1.0f32, 1.0f32), ("x", 1.0, -1.0), ("y", -1.0, 1.0)] {
+                let t = Xf::new(100.0, 100.0, rad(rot_deg as f32), mx, my, -1.0);
+                let got = t.pt(2.54, -5.08);
+                let (mut sx, mut sy) = match rot_deg {
+                    90 => (5.08f32, -2.54f32),
+                    180 => (-2.54, -5.08),
+                    270 => (-5.08, 2.54),
+                    _ => (2.54, 5.08),
+                };
+                if mir == "x" { sy = -sy; }
+                if mir == "y" { sx = -sx; }
+                assert!((got.x - (100.0 + sx)).abs() < 1e-3 && (got.y - (100.0 + sy)).abs() < 1e-3,
+                    "rot={rot_deg} mir={mir:?}: got={got:?}, exp=({}, {})", 100.0 + sx, 100.0 + sy);
+            }
+        }
     }
 
 }

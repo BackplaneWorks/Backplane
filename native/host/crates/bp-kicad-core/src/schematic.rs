@@ -63,14 +63,16 @@ fn text_items(out: &mut Vec<Item>, s: &str, x: f32, y: f32, a: f32, t: &Tx, key:
     put(out, text(s, x, y, a, t), key, sig, layer, t.ink, info)
 }
 
-/// Xf: where a symbol puts library points: flip Y (fy -1 for library points), mirror (mx, my), rotate by a radians, move to (x, y)
+/// Xf: where a symbol puts library points: flip Y (fy -1 for library points), rotate by a radians, mirror (mx, my) in sheet space, move to (x, y)
 #[derive(Clone, Copy)]
 struct Xf { x: f32, y: f32, a: f32, mx: f32, my: f32, fy: f32, c: f32, s: f32 }
 impl Xf {
     fn new(x: f32, y: f32, a: f32, mx: f32, my: f32, fy: f32) -> Xf { Xf { x, y, a, mx, my, fy, c: fl::cos(a), s: fl::sin(a) } }
     fn home() -> Xf { Xf::new(0.0, 0.0, 0.0, 1.0, 1.0, 1.0) }
-    fn turn(&self, dx: f32, dy: f32) -> Pt { let (px, py) = (dx * self.mx, dy * self.my); Pt { x: px * self.c + py * self.s, y: py * self.c - px * self.s } }
-    fn unturn(&self, dx: f32, dy: f32) -> Pt { let r = rot(Pt { x: dx, y: dy }, -self.a); Pt { x: r.x * self.mx, y: r.y * self.my } }
+    /// KiCad's SCH_SYMBOL::SetOrientation applies rotation first, then mirrors in sheet space (`S * R(a)`).
+    fn turn(&self, dx: f32, dy: f32) -> Pt { Pt { x: (dx * self.c + dy * self.s) * self.mx, y: (dy * self.c - dx * self.s) * self.my } }
+    /// Inverse of `turn`: un-mirror first, then rotate by `-a` (`R(-a) * S`).
+    fn unturn(&self, dx: f32, dy: f32) -> Pt { rot(Pt { x: dx * self.mx, y: dy * self.my }, -self.a) }
     fn at(&self) -> Pt { Pt { x: self.x, y: self.y } }
     fn vec(&self, dx: f32, dy: f32) -> Pt { self.turn(dx, dy * self.fy) }
     fn pt(&self, px: f32, py: f32) -> Pt { add(self.at(), self.vec(px, py)) }
@@ -109,6 +111,27 @@ fn poly(out: &mut Vec<Item>, x: &Sx, ps: Vec<Pt>, closed: bool, w: f32, k: u32, 
     let line = if closed { Prim::Poly { ps: ps.clone(), w, fill: false } } else { Prim::Line { ps: ps.clone(), w } };
     fill_put(out, x, k, Prim::Poly { ps, w: 0.0, fill: true }, line, key, sig, ll, lf, info)
 }
+/// KiCad's `SCH_TEXT` (`LAYER_DEVICE`) angle and alignment mapping through a symbol transform.
+/// `parseSymbolText()` always reads symbol-local text angles in decidegrees (`0` = horizontal, `900` = 90°),
+/// and `SCH_TEXT::Plot` treats only exact horizontal (`0° mod 360°`) as `ANGLE_HORIZONTAL`.
+fn sym_text_tx(tx: Tx, raw_decideg: f32, t: &Xf) -> (f32, Tx) {
+    let ang_deg = deg(raw_decideg / 10.0);
+    let orig_horiz = ang_deg < 0.05 || ang_deg > 359.95;
+    let (x1, y1, x2, y2) = (t.mx * t.c, t.mx * t.s, -t.my * t.s, t.my * t.c);
+    let screen_horiz = (x1.abs() > 0.5) == orig_horiz;
+    let flip_h = if orig_horiz {
+        if screen_horiz { x1 < -0.5 } else { x2 > 0.5 }
+    } else if screen_horiz {
+        y1 > 0.5
+    } else {
+        y2 < -0.5
+    };
+    let det = t.mx * t.my;
+    let flip_v = det < 0.0 && (orig_horiz == (x1 > 0.5));
+    let hj = if flip_h { 2u32.wrapping_sub(tx.hj) } else { tx.hj };
+    let vj = if flip_v { 2u32.wrapping_sub(tx.vj) } else { tx.vj };
+    (readable(!screen_horiz), tx.just(hj, vj))
+}
 /// Sch.shapes: polyline 0, rectangle 1, circle 2, arc 3, bezier 4, text 5
 fn shape_index(n: &str) -> u32 { match n { "polyline" => 0, "rectangle" => 1, "circle" => 2, "arc" => 3, "bezier" => 4, "text" => 5, _ => 99 } }
 #[allow(clippy::too_many_arguments)]
@@ -121,7 +144,8 @@ fn shape_k(out: &mut Vec<Item>, i: u32, x: &Sx, t: &Xf, key: &str, sig: u32, ll:
         3 => out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: ll, prim: Prim::Line { ps: arc_points(t.get(x, "start"), t.get(x, "mid"), t.get(x, "end")), w }, info: info.clone() }),
         4 => out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: ll, prim: Prim::Line { ps: bez(pts(x.get("pts").args(), t)), w }, info: info.clone() }),
         5 => { let at = x.get("at"); let p = t.sx(at);
-               text_items(out, x.arg(0), p.x, p.y, readable(vertical(at.f(2)) ^ t.quarter()), &Tx::of(x), key, sig, NOTE, info) }
+               let (ang, tx) = sym_text_tx(Tx::of(x), at.f(2), t);
+               text_items(out, x.arg(0), p.x, p.y, ang, &tx, key, sig, NOTE, info) }
         _ => {}
     }
 }
@@ -229,7 +253,7 @@ fn fld_centre(t: &Xf, p: Pt, at: &Sx, tw: f32, tx: &Tx) -> Pt {
     let l = t.unturn(at.f(0) - p.x, at.f(1) - p.y);
     let cu = tw * ((1.0 - fl::from_u(tx.hj)) * 0.5);
     let cv = tx.h * ((1.0 - fl::from_u(tx.vj)) * 0.5);
-    let c = add(l, if vertical(at.f(2)) { Pt { x: cv, y: -cu } } else { Pt { x: cu, y: cv } });
+    let c = add(l, rot(Pt { x: cu, y: cv }, rad(at.f(2))));
     add(p, t.turn(c.x, c.y))
 }
 fn fields(out: &mut Vec<Item>, xs: &[Sx], t: &Xf, suffix: &str, key: &str, sig: u32, info: &Info) {
@@ -674,6 +698,281 @@ mod tests {
         for k in 0..200 {
             assert_eq!(t[&format!("row{k}")], t[&format!("tap{k}")], "row {k}");
             if k > 0 { assert_ne!(t[&format!("row{k}")], t[&format!("row{}", k - 1)]); }
+        }
+    }
+
+    fn approx(a: f32, b: f32) -> bool { (a - b).abs() < 1e-3 }
+    fn approx_pt(a: Pt, b: (f32, f32)) -> bool { approx(a.x, b.0) && approx(a.y, b.1) }
+
+    /// Ground-truth KiCad SCH_SYMBOL transform (`S * R(rot)` in sheet Y-down after Y-flip of lib Y-up).
+    fn kicad_xf(lx: f32, ly: f32, rot_deg: i32, mirror: &str) -> (f32, f32) {
+        let (mut sx, mut sy) = match rot_deg.rem_euclid(360) {
+            90 => (-ly, -lx),
+            180 => (-lx, ly),
+            270 => (ly, lx),
+            _ => (lx, -ly),
+        };
+        if mirror == "x" { sy = -sy; }
+        if mirror == "y" { sx = -sx; }
+        (sx, sy)
+    }
+
+    fn parse_items(sch: &str) -> Vec<Item> {
+        let forms = super::super::sexpr::forms(sch.as_bytes()).expect("valid sexpr");
+        let order: Vec<u32> = (0..forms.len() as u32).collect();
+        items(&forms, &|n, f| (0..n).map(f).collect(), &order)
+    }
+
+    fn item_bbox(its: &[Item], key_prefix: &str) -> (f32, f32, f32, f32) {
+        let mut b = Bb { x0: 1e9, y0: 1e9, x1: -1e9, y1: -1e9 };
+        let mut found = false;
+        for it in its {
+            if it.key == key_prefix || it.key.starts_with(&format!("{key_prefix}/")) {
+                b.prim(&it.prim);
+                found = true;
+            }
+        }
+        assert!(found, "no items for prefix {key_prefix}");
+        (b.x0, b.y0, b.x1, b.y1)
+    }
+
+    #[test] fn ao3401a_rot270_mirror_x_matches_kicad_pins_body_and_wire_connectivity() {
+        // Exact repro from BackplaneWorks/Backplane#3312:
+        // Transistor_FET:AO3401A at (345.44, 284.48, 270) with (mirror x).
+        // Expected KiCad pin tips: 1(G):(345.44, 289.56), 2(S):(340.36, 281.94), 3(D):(350.52, 281.94).
+        let sch = r#"(kicad_sch
+          (version 20250114) (generator "eeschema") (uuid "sheet-1") (paper "A4")
+          (lib_symbols
+            (symbol "Transistor_FET:AO3401A"
+              (pin_names (hide yes))
+              (in_bom yes) (on_board yes)
+              (symbol "AO3401A_0_1"
+                (circle (center 1.651 0) (radius 2.794) (stroke (width 0.254)) (fill (type none)))
+                (polyline (pts (xy 0.254 1.905) (xy 0.254 -1.905)) (stroke (width 0.254)) (fill (type none)))
+              )
+              (symbol "AO3401A_1_1"
+                (pin input line (at -5.08 0 0) (length 2.54) (name "G" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+                (pin passive line (at 2.54 -5.08 90) (length 2.54) (name "S" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+                (pin passive line (at 2.54 5.08 270) (length 2.54) (name "D" (effects (font (size 1.27 1.27)))) (number "3" (effects (font (size 1.27 1.27)))))
+              )
+            )
+          )
+          (symbol (lib_id "Transistor_FET:AO3401A") (at 345.44 284.48 270) (mirror x) (unit 1) (uuid "q1")
+            (property "Reference" "Q1" (at 345.44 275.0 0) (effects (font (size 1.27 1.27))))
+            (property "Value" "AO3401A" (at 345.44 272.0 0) (effects (font (size 1.27 1.27))))
+          )
+          (wire (pts (xy 345.44 289.56) (xy 345.44 295.0)) (uuid "w-gate"))
+          (wire (pts (xy 340.36 281.94) (xy 330.0 281.94)) (uuid "w-src"))
+          (wire (pts (xy 350.52 281.94) (xy 360.0 281.94)) (uuid "w-drn"))
+        )"#;
+
+        let its = parse_items(sch);
+        let pin_seg = |num: &str| -> (Pt, Pt, String) {
+            let it = its.iter().find(|i| i.key == format!("q1/pin/{num}")).expect("pin item");
+            let Prim::Seg { a, b, .. } = it.prim else { panic!("pin is seg") };
+            (a, b, it.info.to_string())
+        };
+        let (p1a, p1b, p1i) = pin_seg("1");
+        let (p2a, p2b, p2i) = pin_seg("2");
+        let (p3a, p3b, p3i) = pin_seg("3");
+
+        // Pin tips match KiCad exactly (not flipped 180°).
+        assert!(approx_pt(p1a, (345.44, 289.56)), "pin 1 tip: {p1a:?}");
+        assert!(approx_pt(p1b, (345.44, 287.02)), "pin 1 body end (pointing up): {p1b:?}");
+        assert!(approx_pt(p2a, (340.36, 281.94)), "pin 2 tip: {p2a:?}");
+        assert!(approx_pt(p2b, (342.90, 281.94)), "pin 2 body end (pointing right): {p2b:?}");
+        assert!(approx_pt(p3a, (350.52, 281.94)), "pin 3 tip: {p3a:?}");
+        assert!(approx_pt(p3b, (347.98, 281.94)), "pin 3 body end (pointing left): {p3b:?}");
+
+        // Body circle center (1.651, 0) -> rot 270 -> (0, +1.651) -> mirror x -> (0, -1.651).
+        let circ = its.iter().find(|i| matches!(i.prim, Prim::Circ { r, .. } if approx(r, 2.794))).expect("body circle");
+        let Prim::Circ { c, .. } = circ.prim else { unreachable!() };
+        assert!(approx_pt(c, (345.44, 284.48 - 1.651)), "body circle center: {c:?}");
+
+        // Net connectivity (`g=...`) joins each pin to its matching wire.
+        let group = |info: &str| info.split(';').find_map(|s| s.strip_prefix("g=")).unwrap_or("").to_string();
+        let wire_group = |id: &str| group(&its.iter().find(|i| i.key == id).expect("wire").info);
+        assert!(!group(&p1i).is_empty() && group(&p1i) == wire_group("w-gate"), "gate wire connected");
+        assert!(!group(&p2i).is_empty() && group(&p2i) == wire_group("w-src"), "source wire connected");
+        assert!(!group(&p3i).is_empty() && group(&p3i) == wire_group("w-drn"), "drain wire connected");
+        assert_ne!(wire_group("w-gate"), wire_group("w-src"));
+        assert_ne!(wire_group("w-src"), wire_group("w-drn"));
+        assert_ne!(wire_group("w-gate"), wire_group("w-drn"));
+    }
+
+    #[test] fn full_4x3_rot_mirror_matrix_matches_kicad_for_all_primitives_and_texts() {
+        let cx = 100.0f32;
+        let cy = 100.0f32;
+        let rots = [0, 90, 180, 270];
+        let mirrors = ["", "x", "y"];
+
+        for rot_deg in rots {
+            for mir in mirrors {
+                // 1. Verify Xf::turn and Xf::unturn are exact inverses across all 12 transforms.
+                let (mx, my) = sym_mirror(mir);
+                let xf = Xf::new(cx, cy, rad(rot_deg as f32), mx, my, -1.0);
+                let probe = Pt { x: 3.81, y: -7.62 };
+                let rt = xf.unturn(xf.turn(probe.x, probe.y).x, xf.turn(probe.x, probe.y).y);
+                assert!(approx_pt(rt, (probe.x, probe.y)), "unturn(turn) failed for rot={rot_deg} mir={mir:?}: {rt:?}");
+                let tr = xf.turn(xf.unturn(probe.x, probe.y).x, xf.unturn(probe.x, probe.y).y);
+                assert!(approx_pt(tr, (probe.x, probe.y)), "turn(unturn) failed for rot={rot_deg} mir={mir:?}: {tr:?}");
+
+                // 2. Render a symbol containing pin, rectangle, polyline, circle, arc, bezier, symbol text (0° & 900 decidegrees), and fields (0°, 90°, 180°, 270°).
+                let mir_form = if mir.is_empty() { String::new() } else { format!("(mirror {mir})") };
+                let sch = format!(r#"(kicad_sch
+                  (version 20250114) (generator "eeschema") (uuid "s") (paper "A4")
+                  (lib_symbols
+                    (symbol "T:M"
+                      (pin_names (offset 1.016))
+                      (symbol "M_0_1"
+                        (rectangle (start -1.27 -2.54) (end 2.54 3.81) (stroke (width 0.1524)) (fill (type none)))
+                        (polyline (pts (xy 0 0) (xy 1.27 2.54) (xy 3.81 -1.27)) (stroke (width 0.1524)) (fill (type none)))
+                        (circle (center 1.27 2.54) (radius 0.508) (stroke (width 0.1524)) (fill (type none)))
+                        (arc (start 0 2.54) (mid 1.27 3.81) (end 2.54 2.54) (stroke (width 0.1524)) (fill (type none)))
+                        (bezier (pts (xy 0 0) (xy 1.27 2.54) (xy 2.54 2.54) (xy 3.81 0)) (stroke (width 0.1524)) (fill (type none)))
+                        (text "L0" (at 2.54 5.08 0) (effects (font (size 1.27 1.27)) (justify left)))
+                        (text "L9" (at -2.54 5.08 900) (effects (font (size 1.27 1.27)) (justify left)))
+                        (text "T0" (at 2.54 5.08 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+                        (text "L18" (at 0 0 1800) (effects (font (size 1.27 1.27)) (justify center)))
+                      )
+                      (symbol "M_1_1"
+                        (pin input line (at -5.08 0 0) (length 2.54) (name "G" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+                        (pin passive line (at 2.54 -5.08 90) (length 2.54) (name "S" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+                        (pin passive line (at 2.54 5.08 270) (length 2.54) (name "D" (effects (font (size 1.27 1.27)))) (number "3" (effects (font (size 1.27 1.27)))))
+                      )
+                    )
+                  )
+                  (symbol (lib_id "T:M") (at {cx} {cy} {rot_deg}) {mir_form} (unit 1) (dnp yes) (uuid "u1")
+                    (property "Reference" "QQQQ" (at 130 90 0) (effects (font (size 1.27 1.27)) (justify left top)))
+                    (property "Value" "VVVV" (at 130 110 90) (effects (font (size 1.27 1.27)) (justify left top)))
+                    (property "P180" "PPPP" (at 130 120 180) (effects (font (size 1.27 1.27)) (justify left top)))
+                    (property "P270" "RRRR" (at 130 130 270) (effects (font (size 1.27 1.27)) (justify left top)))
+                  )
+                )"#);
+                let its = parse_items(&sch);
+                let exp = |lx: f32, ly: f32| -> (f32, f32) {
+                    let (dx, dy) = kicad_xf(lx, ly, rot_deg, mir);
+                    (cx + dx, cy + dy)
+                };
+
+                // Pins 1, 2, 3 tips, body ends, and pin name/number text placement
+                for (num, tip_lib, end_lib) in [
+                    ("1", (-5.08, 0.0), (-2.54, 0.0)),
+                    ("2", (2.54, -5.08), (2.54, -2.54)),
+                    ("3", (2.54, 5.08), (2.54, 2.54)),
+                ] {
+                    let it = its.iter().find(|i| i.key == format!("u1/pin/{num}")).expect("pin");
+                    let Prim::Seg { a, b, .. } = it.prim else { panic!("seg") };
+                    assert!(approx_pt(a, exp(tip_lib.0, tip_lib.1)), "rot={rot_deg} mir={mir:?} pin {num} tip: {a:?}");
+                    assert!(approx_pt(b, exp(end_lib.0, end_lib.1)), "rot={rot_deg} mir={mir:?} pin {num} end: {b:?}");
+                    // Pin name sits inside the body past `b` along direction `(b - a)`
+                    let (nx0, ny0, nx1, ny1) = item_bbox(&its, &format!("u1/pin/{num}/n"));
+                    let (ncx, ncy) = ((nx0 + nx1) * 0.5, (ny0 + ny1) * 0.5);
+                    let (dx, dy) = ((b.x - a.x) / 2.54, (b.y - a.y) / 2.54);
+                    assert!((ncx - b.x) * dx + (ncy - b.y) * dy > 0.5, "rot={rot_deg} mir={mir:?} pin {num} name side");
+                    // Pin number sits near the midpoint of the pin segment on the readable "up" side
+                    let (mx0, my0, mx1, my1) = item_bbox(&its, &format!("u1/pin/{num}/#"));
+                    let (mcx, mcy) = ((mx0 + mx1) * 0.5, (my0 + my1) * 0.5);
+                    let (midx, midy) = ((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
+                    assert!((mcx - midx).hypot(mcy - midy) < 1.5, "rot={rot_deg} mir={mir:?} pin {num} number near mid");
+                }
+
+                // DNP crossout spans the transformed symbol's body + pins bounding box
+                let dnp_it = its.iter().find(|i| i.key == "u1/dnp").expect("dnp crossout");
+                let Prim::Seg { a: dnp_a, b: dnp_b, .. } = dnp_it.prim else { panic!("dnp seg") };
+                for (lx, ly) in [(-5.08, 0.0), (2.54, -5.08), (2.54, 5.08), (2.54, 3.81)] {
+                    let (ex, ey) = exp(lx, ly);
+                    assert!(ex >= dnp_a.x - 1e-2 && ex <= dnp_b.x + 1e-2 && ey >= dnp_a.y - 1e-2 && ey <= dnp_b.y + 1e-2,
+                        "rot={rot_deg} mir={mir:?} dnp misses ({ex},{ey}): {dnp_a:?}..{dnp_b:?}");
+                }
+
+                // Rectangle (g1001)
+                let rect_it = its.iter().find(|i| i.key == "u1/g1001").expect("rect");
+                let Prim::Poly { ps, .. } = &rect_it.prim else { panic!("poly") };
+                assert!(approx_pt(ps[0], exp(-1.27, -2.54)), "rot={rot_deg} mir={mir:?} rect[0]");
+                assert!(approx_pt(ps[2], exp(2.54, 3.81)), "rot={rot_deg} mir={mir:?} rect[2]");
+
+                // Polyline (g1002)
+                let poly_it = its.iter().find(|i| i.key == "u1/g1002").expect("polyline");
+                let Prim::Line { ps, .. } = &poly_it.prim else { panic!("line") };
+                assert!(approx_pt(ps[1], exp(1.27, 2.54)), "rot={rot_deg} mir={mir:?} poly[1]");
+                assert!(approx_pt(ps[2], exp(3.81, -1.27)), "rot={rot_deg} mir={mir:?} poly[2]");
+
+                // Circle (g1003)
+                let circ_it = its.iter().find(|i| i.key == "u1/g1003").expect("circle");
+                let Prim::Circ { c, r, .. } = circ_it.prim else { panic!("circ") };
+                assert!(approx_pt(c, exp(1.27, 2.54)) && approx(r, 0.508), "rot={rot_deg} mir={mir:?} circ");
+
+                // Arc (g1004): starts at transformed start, passes through transformed mid, ends at transformed end
+                let arc_it = its.iter().find(|i| i.key == "u1/g1004").expect("arc");
+                let Prim::Line { ps, .. } = &arc_it.prim else { panic!("arc line") };
+                assert!(approx_pt(*ps.first().unwrap(), exp(0.0, 2.54)), "rot={rot_deg} mir={mir:?} arc start");
+                assert!(approx_pt(ps[ps.len() / 2], exp(1.27, 3.81)), "rot={rot_deg} mir={mir:?} arc mid");
+                assert!(approx_pt(*ps.last().unwrap(), exp(2.54, 2.54)), "rot={rot_deg} mir={mir:?} arc end");
+
+                // Bezier (g1005): endpoints and symmetric midpoint match transformed control points
+                let bez_it = its.iter().find(|i| i.key == "u1/g1005").expect("bezier");
+                let Prim::Line { ps, .. } = &bez_it.prim else { panic!("bez line") };
+                assert!(approx_pt(*ps.first().unwrap(), exp(0.0, 0.0)), "rot={rot_deg} mir={mir:?} bez start");
+                assert!(approx_pt(ps[ps.len() / 2], exp(1.905, 1.905)), "rot={rot_deg} mir={mir:?} bez mid");
+                assert!(approx_pt(*ps.last().unwrap(), exp(3.81, 0.0)), "rot={rot_deg} mir={mir:?} bez end");
+
+                // Symbol-local texts L0 (0°), L9 (900 decidegrees), T0 (left bottom -> exercises flip_v), and L18 (1800 decidegrees -> non-zero so KiCad classifies as vertical at rot=0/180).
+                let (l0x0, l0y0, l0x1, l0y1) = item_bbox(&its, "u1/g1006");
+                let l0a = exp(2.54, 5.08);
+                let l0_exp_dir = xf.turn(1.0, 0.0);
+                let l0_dx = (l0x0 + l0x1) * 0.5 - l0a.0;
+                let l0_dy = (l0y0 + l0y1) * 0.5 - l0a.1;
+                assert!(l0_dx * l0_exp_dir.x + l0_dy * l0_exp_dir.y > 0.5, "rot={rot_deg} mir={mir:?} L0 side wrong: off=({l0_dx},{l0_dy}) dir={l0_exp_dir:?}");
+
+                let (l9x0, l9y0, l9x1, l9y1) = item_bbox(&its, "u1/g1007");
+                let l9a = exp(-2.54, 5.08);
+                let l9_exp_dir = xf.turn(0.0, -1.0);
+                let l9_dx = (l9x0 + l9x1) * 0.5 - l9a.0;
+                let l9_dy = (l9y0 + l9y1) * 0.5 - l9a.1;
+                assert!(l9_dx * l9_exp_dir.x + l9_dy * l9_exp_dir.y > 0.5, "rot={rot_deg} mir={mir:?} L9 side wrong: off=({l9_dx},{l9_dy}) dir={l9_exp_dir:?}");
+
+                // T0 (justify left bottom): at r0_mx and r180_my, flip_v flips bottom -> top (below anchor);
+                // at r0_mnone, r180_mnone, r180_mx, r0_my, stays bottom (above anchor).
+                let (t0x0, t0y0, t0x1, t0y1) = item_bbox(&its, "u1/g1008");
+                let t0_cy = (t0y0 + t0y1) * 0.5 - l0a.1;
+                let t0_cx = (t0x0 + t0x1) * 0.5 - l0a.0;
+                if rot_deg % 180 == 0 {
+                    let expect_below = (rot_deg == 0 && mir == "x") || (rot_deg == 180 && mir == "y");
+                    assert_eq!(t0_cy > 0.0, expect_below, "rot={rot_deg} mir={mir:?} T0 vertical flip_v mismatch: t0_cy={t0_cy}");
+                } else {
+                    // At 90/270 (screen vertical), KiCad keeps bottom (left of anchor) for all 6 cases.
+                    assert!(t0_cx < 0.0, "rot={rot_deg} mir={mir:?} T0 vertical-screen bottom side mismatch: t0_cx={t0_cx}");
+                }
+
+                // L18 (1800 decidegrees != ANGLE_HORIZONTAL): vertical when rot is 0/180, horizontal when rot is 90/270.
+                let (l18x0, l18y0, l18x1, l18y1) = item_bbox(&its, "u1/g1009");
+                let l18_is_horiz = (l18x1 - l18x0) > (l18y1 - l18y0);
+                assert_eq!(l18_is_horiz, rot_deg % 180 == 90, "rot={rot_deg} mir={mir:?} L18 orientation");
+
+                // Symbol fields (Reference @0°, Value @90°, P180 @180°, P270 @270°): bbox center matches `anchor + xf.turn(rot((+tw/2, +h/2), field_ang))`.
+                for (fname, anchor, fang) in [
+                    ("Reference", (130.0f32, 90.0f32), 0.0f32),
+                    ("Value", (130.0, 110.0), 90.0),
+                    ("P180", (130.0, 120.0), 180.0),
+                    ("P270", (130.0, 130.0), 270.0),
+                ] {
+                    let (fx0, fy0, fx1, fy1) = item_bbox(&its, &format!("u1/f/{fname}"));
+                    let fcx = (fx0 + fx1) * 0.5 - anchor.0;
+                    let fcy = (fy0 + fy1) * 0.5 - anchor.1;
+                    let off = xf.turn(rot(Pt { x: 1.0, y: 0.3 }, rad(fang)).x, rot(Pt { x: 1.0, y: 0.3 }, rad(fang)).y);
+                    assert!(fcx * off.x > 0.0 && fcy * off.y > 0.0, "rot={rot_deg} mir={mir:?} field {fname}: got=({fcx},{fcy}) exp_signs={off:?}");
+                }
+            }
+        }
+
+        // 3. Verify dihedral D4 equivalences: Sx*R(r) == Sy*R((r+180)%360) on circle + pins.
+        for rot_deg in rots {
+            let other = (rot_deg + 180) % 360;
+            assert_eq!(kicad_xf(1.27, 2.54, rot_deg, "x"), kicad_xf(1.27, 2.54, other, "y"));
+            let a = Xf::new(0.0, 0.0, rad(rot_deg as f32), 1.0, -1.0, -1.0).pt(1.27, 2.54);
+            let b = Xf::new(0.0, 0.0, rad(other as f32), -1.0, 1.0, -1.0).pt(1.27, 2.54);
+            assert!(approx_pt(a, (b.x, b.y)), "D4 equivalence rot={rot_deg}x vs {other}y: {a:?} vs {b:?}");
         }
     }
 }

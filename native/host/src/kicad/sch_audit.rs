@@ -157,9 +157,11 @@ pub fn sheet(path: &str, text: &[u8]) -> Model {
                     let e = effects(p); let txt = p.arg(1);
                     if e.hidden || txt.is_empty() { continue }
                     let pat = p.get("at"); if matches!(pat, Sx::End) { continue }
-                    let (ang0, ang) = field_angle(fx(pat, 2).round() as i64, rot);
-                    let hj = field_hj(e.hj, ang0, ang, rot, &mirror);
-                    m.texts.push(Text { kind: "field", owner: refd.clone(), name: p.arg(0).into(), text: txt.into(), bx: text_box(txt, fx(pat, 0), fx(pat, 1), e.size, ang, hj, e.vj, e.bold), size: e.size, at: (fx(pat, 0), fx(pat, 1)), bold: e.bold, note: false, color: None });
+                    let stored = fx(pat, 2).round() as i64;
+                    let (ang0, ang) = field_angle(stored, rot);
+                    let hj = field_hj(e.hj, stored, ang0, ang, rot, &mirror);
+                    let vj = field_vj(e.vj, stored, ang0, ang, rot, &mirror);
+                    m.texts.push(Text { kind: "field", owner: refd.clone(), name: p.arg(0).into(), text: txt.into(), bx: text_box(txt, fx(pat, 0), fx(pat, 1), e.size, ang, hj, vj, e.bold), size: e.size, at: (fx(pat, 0), fx(pat, 1)), bold: e.bold, note: false, color: None });
                 }
                 m.symbols.push(Sym { value: prop("Value").unwrap_or_default(), refd, lib: lib_id, at: (x, y), rot, mirror, unit, body, full, pins, power, props: props.iter().map(|p| (p.arg(0).to_string(), p.arg(1).to_string())).collect(), on_board, ..Default::default() });
             }
@@ -188,13 +190,25 @@ pub fn sheet(path: &str, text: &[u8]) -> Model {
 }
 /// A field's stored angle and the angle it is drawn at through its symbol's transform (at 90/270 horizontal and vertical swap).
 fn field_angle(stored: i64, rot: i64) -> (i64, i64) { let s = stored.rem_euclid(180); (s, if rot.rem_euclid(180) == 90 { (s + 90).rem_euclid(180) } else { s }) }
-/// Its justification as drawn: mirrored at 180, at 90 for a text stored at 90, at 270 for one stored at 0, and by a mirror.
-fn field_hj(hj: &'static str, stored: i64, ang: i64, rot: i64, mirror: &str) -> &'static str {
+/// Whether the rotation (including a 180/270 stored field angle) flips the field's text alignment before sheet-space mirroring.
+fn field_rot_flip(stored_raw: i64, stored180: i64, rot: i64) -> bool {
     let r = rot.rem_euclid(360);
-    let mut flip = r == 180 || (r == 90 && stored == 90) || (r == 270 && stored == 0);
+    let s360 = stored_raw.rem_euclid(360);
+    (r == 180 || (r == 90 && stored180 == 90) || (r == 270 && stored180 == 0)) ^ (s360 >= 180)
+}
+/// Its horizontal justification as drawn: rotated, then mirrored in sheet space.
+fn field_hj(hj: &'static str, stored_raw: i64, stored: i64, ang: i64, rot: i64, mirror: &str) -> &'static str {
+    let mut flip = field_rot_flip(stored_raw, stored, rot);
     if mirror == "y" && ang.rem_euclid(180) == 0 { flip = !flip }
     if mirror == "x" && ang.rem_euclid(180) == 90 { flip = !flip }
     if flip { match hj { "left" => "right", "right" => "left", o => o } } else { hj }
+}
+/// Its vertical justification as drawn: rotated, then mirrored in sheet space.
+fn field_vj(vj: &'static str, stored_raw: i64, stored: i64, ang: i64, rot: i64, mirror: &str) -> &'static str {
+    let mut flip = field_rot_flip(stored_raw, stored, rot);
+    if mirror == "x" && ang.rem_euclid(180) == 0 { flip = !flip }
+    if mirror == "y" && ang.rem_euclid(180) == 90 { flip = !flip }
+    if flip { match vj { "top" => "bottom", "bottom" => "top", o => o } } else { vj }
 }
 /// A label's text box from its anchor and angle (0 runs right, 180 left, 90 up, 270 down), and that direction's name.
 pub fn label_box(kind: &str, text: &str, at: P, ang: i64, size: f64) -> (B, &'static str) {

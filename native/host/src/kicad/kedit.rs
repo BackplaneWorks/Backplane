@@ -851,9 +851,9 @@ pub fn sym_mirror(v: &Value) -> Result<(bool, bool), String> {
 pub fn sym_pins(raw: &Value) -> Vec<(String, String, (f64, f64), (f64, f64))> {
     let (px, py) = (mm(&raw["position"]["x_nm"]), mm(&raw["position"]["y_nm"])); let (sn, cs) = (sso(&raw["transform"]["orientation"]) as f64).to_radians().sin_cos();
     let unit = raw["unit"]["unit"].as_u64().unwrap_or(1); let r3 = |v: f64| (v * 1e4).round() / 1e4;
-    // KiCad mirrors the library drawing first, then turns it (SCH_SYMBOL::SetOrientation: the mirror is the incremental transform)
+    // KiCad rotates the symbol first, then mirrors in sheet space (SCH_SYMBOL::SetOrientation left-multiplies m_transform by temp).
     let (mx, my) = (raw["transform"]["mirror_x"].as_bool() == Some(true), raw["transform"]["mirror_y"].as_bool() == Some(true));
-    let turn = |x: f64, y: f64| { let (x, y) = (if my { -x } else { x }, if mx { -y } else { y }); (x * cs + y * sn, -x * sn + y * cs) };
+    let turn = |x: f64, y: f64| { let (rx, ry) = (x * cs + y * sn, -x * sn + y * cs); (if my { -rx } else { rx }, if mx { -ry } else { ry }) };
     raw["definition"]["items"].as_array().into_iter().flatten().filter(|i| i["item"]["@type"].as_str().is_some_and(|t| t.ends_with(".SchematicPin")) && matches!(i["unit"]["unit"].as_u64(), None | Some(0)) | (i["unit"]["unit"].as_u64() == Some(unit))).map(|i| { let p = &i["item"];
         let (x, y) = turn(mm(&p["position"]["x_nm"]), mm(&p["position"]["y_nm"]));
         let o = match p["orientation"].as_str().unwrap_or("") { "SPO_UP" => (0.0, 1.0), "SPO_DOWN" => (0.0, -1.0), "SPO_LEFT" => (1.0, 0.0), _ => (-1.0, 0.0) }; let (ox, oy) = turn(o.0, o.1);
@@ -4969,10 +4969,23 @@ mod tests {
             {"item": {"@type": "x.SchematicPin", "number": "1", "name": "A", "position": {"y_nm": "-4000000"}, "orientation": "SPO_DOWN"}, "unit": {"unit": 1}}, {"item": {"@type": "x.SchematicPin", "number": "9", "position": {}, "orientation": "SPO_UP"}, "unit": {"unit": 2}}]}});
         assert_eq!(sym_pins(&sym("SSO_0")), vec![("1".to_string(), "A".to_string(), (10.0, 16.0), (0.0, -1.0))], "the other unit's pin is not this symbol's");
         assert_eq!(sym_pins(&sym("SSO_90"))[0].2, (6.0, 20.0)); assert_eq!(sym_pins(&sym("SSO_90"))[0].3, (-1.0, 0.0));
-        // a mirror flips the library drawing before it is turned (Kestrel report 08)
+        // KiCad rotates first, then mirrors in sheet space (issue #3312)
         let mirrored = |rot: &str, k: &str| { let mut s = sym(rot); s["transform"][k] = json!(true); s };
         assert_eq!((sym_pins(&mirrored("SSO_0", "mirror_x"))[0].2, sym_pins(&mirrored("SSO_0", "mirror_x"))[0].3), ((10.0, 24.0), (0.0, 1.0)));
-        assert_eq!(sym_pins(&mirrored("SSO_90", "mirror_x"))[0].2, (14.0, 20.0)); assert_eq!(sym_pins(&mirrored("SSO_0", "mirror_y"))[0].2, (10.0, 16.0));
+        assert_eq!((sym_pins(&mirrored("SSO_90", "mirror_x"))[0].2, sym_pins(&mirrored("SSO_90", "mirror_x"))[0].3), ((6.0, 20.0), (-1.0, 0.0)));
+        assert_eq!((sym_pins(&mirrored("SSO_90", "mirror_y"))[0].2, sym_pins(&mirrored("SSO_90", "mirror_y"))[0].3), ((14.0, 20.0), (1.0, 0.0)));
+        assert_eq!((sym_pins(&mirrored("SSO_270", "mirror_x"))[0].2, sym_pins(&mirrored("SSO_270", "mirror_x"))[0].3), ((14.0, 20.0), (1.0, 0.0)));
+        assert_eq!((sym_pins(&mirrored("SSO_270", "mirror_y"))[0].2, sym_pins(&mirrored("SSO_270", "mirror_y"))[0].3), ((6.0, 20.0), (-1.0, 0.0)));
+        assert_eq!(sym_pins(&mirrored("SSO_0", "mirror_y"))[0].2, (10.0, 16.0));
+        // Exact AO3401A rot=270 + mirror_x check (sheet Y-down pin positions in IPC)
+        let ao3401a = json!({"position": {"x_nm": "345440000", "y_nm": "284480000"}, "transform": {"orientation": "SSO_270", "mirror_x": true}, "unit": {"unit": 1}, "definition": {"items": [
+            {"item": {"@type": "x.SchematicPin", "number": "1", "name": "G", "position": {"x_nm": "-5080000", "y_nm": "0"}, "orientation": "SPO_RIGHT"}, "unit": {"unit": 1}},
+            {"item": {"@type": "x.SchematicPin", "number": "2", "name": "S", "position": {"x_nm": "2540000", "y_nm": "5080000"}, "orientation": "SPO_UP"}, "unit": {"unit": 1}},
+            {"item": {"@type": "x.SchematicPin", "number": "3", "name": "D", "position": {"x_nm": "2540000", "y_nm": "-5080000"}, "orientation": "SPO_DOWN"}, "unit": {"unit": 1}}]}});
+        let ap = sym_pins(&ao3401a);
+        assert_eq!((ap[0].2, ap[0].3), ((345.44, 289.56), (0.0, 1.0)));
+        assert_eq!((ap[1].2, ap[1].3), ((340.36, 281.94), (-1.0, 0.0)));
+        assert_eq!((ap[2].2, ap[2].3), ((350.52, 281.94), (1.0, 0.0)));
         let b = build(&json!({"symbol": {"lib": "Device:Q", "ref": "Q1", "at": [1, 2], "rot": 90, "mirror": "y"}})).unwrap();
         assert_eq!(b[0]["transform"], json!({"orientation": "SSO_90", "mirror_y": true}));
         assert!(build(&json!({"symbol": {"lib": "Device:Q", "ref": "Q1", "at": [1, 2], "mirror": "z"}})).unwrap_err().contains("mirror"));

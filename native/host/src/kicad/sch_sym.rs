@@ -106,13 +106,14 @@ impl LibSym {
     }
 }
 
-/// A library point (y up) to a sheet offset (y down) for a placed rotation; a mirror is applied in library space first.
+/// A library point (y up) to a sheet offset (y down) for a placed rotation; a mirror is applied after rotation (in sheet space), matching KiCad's SCH_SYMBOL transform.
 pub fn xf(p: P, rot: i64, mirror: &str) -> P {
-    let (mut x, mut y) = p;
-    if mirror == "x" { y = -y }
-    if mirror == "y" { x = -x }
+    let (x, y) = p;
     let (a, b, c, d) = match rot.rem_euclid(360) { 90 => (0.0, -1.0, -1.0, 0.0), 180 => (-1.0, 0.0, 0.0, 1.0), 270 => (0.0, 1.0, 1.0, 0.0), _ => (1.0, 0.0, 0.0, -1.0) };
-    (a * x + b * y + 0.0, c * x + d * y + 0.0)
+    let (mut sx, mut sy) = (a * x + b * y + 0.0, c * x + d * y + 0.0);
+    if mirror == "x" { sy = -sy + 0.0 }
+    if mirror == "y" { sx = -sx + 0.0 }
+    (sx, sy)
 }
 /// The side of the body a pin leaves from once placed (`dir` points from the pin's tip into the body).
 pub fn side_of(dir: (i32, i32), rot: i64, mirror: &str) -> &'static str {

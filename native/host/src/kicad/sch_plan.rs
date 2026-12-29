@@ -426,7 +426,7 @@ impl<'l> Plan<'l> {
             let Some(ls) = self.libs.load(lib, name) else { self.err(format!("{refd}: symbol {lib_id} not found (check the name with {{pins: \"{lib_id}\"}})")); continue };
             let mut rot = int(&pd["rot"]).unwrap_or(0);
             if ![0, 90, 180, 270].contains(&rot) { self.err(format!("{refd}: rot {rot} must be 0, 90, 180 or 270")); rot = 0 }
-            // a mirror flips the library drawing first, then it is turned (KiCad's own order): the pins are placed through both
+            // rotation is applied first, then mirror in sheet space (KiCad's own order): the pins are placed through both
             let mirror = match &pd["mirror"] { Value::Null => "", Value::String(m) if ["", "x", "y"].contains(&m.as_str()) => m.as_str(), m => { self.err(format!("{refd}: mirror {m} must be \"x\" (top and bottom swapped) or \"y\" (left and right swapped)")); "" } }.to_string();
             let unit = int(&pd["unit"]).unwrap_or(1).max(1) as u32; let at = self.upt(&pd["at"], &format!("{refd} at"));
             let (mut body, _, pins) = au::place(Some(&ls), at, rot, &mirror, unit, 1, &refd);
