@@ -1,7 +1,7 @@
 //! Codex (`codex exec --json`): one process per turn, its lines in "Codex shapes".
 //! Grok, Muse, OpenCode, Antigravity, Pi and Oh My Pi report in the same shapes through their own adapters.
 use serde_json::{json, Value};
-use super::lines::{hub_id, n, s, Cx, Fx};
+use super::lines::{hub_id, n, s, tool_summary, Cx, Fx};
 
 // Match the Claude MCP allowance for hub tools. External servers keep their own timeouts.
 const TOOL_TIMEOUT_SEC: u64 = 86_400;
@@ -108,6 +108,360 @@ pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
     }
     v.push("-".into()); v
 }
+/// Cap on an MCP tool call's logged summary or error message (characters), matching `bg_outcome` / driver error bounds.
+const MCP_SUMMARY_MAX: usize = 600;
+/// Cap on `server` / `tool` identifier lengths in `mcp_kind`.
+const MCP_IDENT_MAX: usize = 128;
+/// Bounded prefix (characters) scanned by `scrub_mcp_text` before clipping, so oversized lines stay O(1)
+/// while credentials crossing `MCP_SUMMARY_MAX` are scrubbed completely before truncation.
+const MCP_SCRUB_SCAN_MAX: usize = 4096;
+
+fn clip_summary(text: &str, max: usize) -> String {
+    if max == 0 { return String::new() }
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_none() { return head }
+    let cut: String = head.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+fn clean_ident(raw: &str) -> String {
+    raw.trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MCP_IDENT_MAX)
+        .collect()
+}
+
+/// Scrub credentials from an MCP tool summary or error text (case-insensitive, word-bounded, O(1)-bounded):
+/// URL userinfo (`://user:pass@`), `Bearer` tokens, sensitive `key=value` / `"key": "value"` / `--flag value`
+/// / `Authorization:` / `Cookie:` / `-u user:pass`, JWTs, and long known token prefixes (`sk-`, `ghp_`, `AKIA`, etc.)
+/// without mangling ordinary paths such as `/boards/sk-demo/main.kicad_pcb` or non-secret names like `monkey=1`.
+fn scrub_mcp_text(text: &str) -> String {
+    const AUTH_KEYS: &[&str] = &["authorization", "cookie"];
+    const KV_KEYS: &[&str] = &[
+        "x-amz-security-token", "x-amz-signature", "x-amz-credential",
+        "x-goog-signature", "x-goog-credential",
+        "access_token", "refresh_token", "id_token", "auth_token", "session_token", "csrf_token",
+        "api_key", "apikey", "api-key", "access_key", "secret_key", "private_key", "signing_key",
+        "client_secret", "webhook_secret",
+        "credential", "credentials", "signature", "password", "passwd", "secret", "token", "key", "pwd", "sig", "auth",
+    ];
+    // Keys safe to redact after an unquoted `:` in prose/logs without eating ordinary prose like `auth: failed` or `key: missing`.
+    const COLON_KEYS: &[&str] = &[
+        "x-amz-security-token", "x-amz-signature", "x-amz-credential",
+        "x-goog-signature", "x-goog-credential",
+        "access_token", "refresh_token", "id_token", "auth_token", "session_token", "csrf_token",
+        "api_key", "apikey", "api-key", "access_key", "secret_key", "private_key", "signing_key",
+        "client_secret", "webhook_secret",
+        "credential", "credentials", "signature", "password", "passwd", "secret", "token",
+    ];
+    const PREFIXES: &[&str] = &["github_pat_", "sk-", "ghp_", "gho_", "ghs_", "ghu_", "xoxb-", "xoxp-", "AKIA", "AIza"];
+    const PREFIX_MIN_TAIL: usize = 10;
+
+    let mut it = text.chars();
+    let cs: Vec<char> = it.by_ref().take(MCP_SCRUB_SCAN_MAX).collect();
+    let truncated_scan = it.next().is_some();
+    let low: Vec<char> = cs.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let len = cs.len();
+    let starts_low = |pos: usize, pat: &str| {
+        let mut j = pos;
+        for pc in pat.chars() {
+            if low.get(j) != Some(&pc) { return false }
+            j += 1;
+        }
+        true
+    };
+    let starts_exact = |pos: usize, pat: &str| {
+        let mut j = pos;
+        for pc in pat.chars() {
+            if cs.get(j) != Some(&pc) { return false }
+            j += 1;
+        }
+        true
+    };
+    let is_val_stop = |c: char| c.is_whitespace() || matches!(c, '&' | ';' | ',' | ')' | ']' | '}' | '>' | '"' | '\'');
+    let consume_quoted = |pos: usize| -> (usize, bool) {
+        let q = cs[pos];
+        let mut j = pos + 1;
+        while j < len {
+            if cs[j] == '\\' && j + 1 < len { j += 2; continue }
+            if cs[j] == q { return (j + 1, true) }
+            j += 1;
+        }
+        (len, false)
+    };
+    let consume_token = |mut pos: usize| -> usize {
+        while pos < len && !is_val_stop(cs[pos]) { pos += 1; }
+        pos
+    };
+    let consume_value = |pos: usize, out: &mut String| -> usize {
+        if pos < len && matches!(cs[pos], '"' | '\'') {
+            let q = cs[pos];
+            let (end, closed) = consume_quoted(pos);
+            out.push(q);
+            out.push('…');
+            if closed { out.push(q); }
+            end
+        } else {
+            let end = consume_token(pos);
+            out.push('…');
+            end
+        }
+    };
+
+    let mut out = String::with_capacity(cs.len().min(MCP_SUMMARY_MAX + 64));
+    let mut i = 0;
+    while i < len {
+        // 1. URL userinfo: `scheme://user:pass@host` -> `scheme://…@host`
+        if i > 0 && cs[i - 1].is_ascii_alphanumeric() && starts_exact(i, "://") {
+            out.push_str("://");
+            i += 3;
+            let mut j = i;
+            let mut at_pos = None;
+            while j < len && !cs[j].is_whitespace() && !matches!(cs[j], '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '>') {
+                if cs[j] == '@' { at_pos = Some(j); }
+                j += 1;
+            }
+            if let Some(at) = at_pos {
+                out.push('…');
+                i = at;
+            }
+            continue;
+        }
+
+        let boundary = i == 0 || !cs[i - 1].is_ascii_alphanumeric();
+
+        // 2. Standalone `Bearer <token>` (case-insensitive)
+        if boundary && starts_low(i, "bearer") && i + 6 < len && matches!(cs[i + 6], ' ' | '\t') {
+            for &c in &cs[i..i + 6] { out.push(c); }
+            let mut j = i + 6;
+            while j < len && matches!(cs[j], ' ' | '\t') { out.push(cs[j]); j += 1; }
+            if j < len {
+                i = consume_value(j, &mut out);
+                continue;
+            }
+        }
+
+        // 3. `-u user:pass` / `--user user:pass` CLI credentials (only when value contains `:`)
+        if boundary && ((starts_exact(i, "-u") && i + 2 < len && matches!(cs[i + 2], ' ' | '\t'))
+            || (starts_low(i, "--user") && i + 6 < len && matches!(cs[i + 6], ' ' | '\t' | '=')))
+        {
+            let klen = if cs[i + 1] == 'u' { 2 } else { 6 };
+            let mut j = i + klen;
+            while j < len && matches!(cs[j], ' ' | '\t' | '=') { j += 1; }
+            if j < len {
+                let has_colon = if matches!(cs[j], '"' | '\'') {
+                    let (e, _) = consume_quoted(j);
+                    cs[j + 1..e].contains(&':')
+                } else {
+                    let e = consume_token(j);
+                    cs[j..e].contains(&':')
+                };
+                if has_colon {
+                    for &c in &cs[i..j] { out.push(c); }
+                    i = consume_value(j, &mut out);
+                    continue;
+                }
+            }
+        }
+
+        // 4. `Authorization` / `Cookie` headers or assignments (`Authorization: Basic ...`, `"authorization": "..."`, `COOKIE=...`)
+        if boundary {
+            if let Some(&k) = AUTH_KEYS.iter().find(|&&k| starts_low(i, k)) {
+                let k_end = i + k.len();
+                let open_q = (i > 0 && matches!(cs[i - 1], '"' | '\'')).then(|| cs[i - 1]);
+                let mut j = k_end;
+                let quoted_key = open_q.is_some_and(|q| cs.get(j) == Some(&q));
+                if quoted_key { j += 1; }
+                while j < len && matches!(cs[j], ' ' | '\t') { j += 1; }
+                if j < len && matches!(cs[j], ':' | '=') {
+                    j += 1;
+                    while j < len && matches!(cs[j], ' ' | '\t') { j += 1; }
+                    for &c in &cs[i..j] { out.push(c); }
+                    if j < len && matches!(cs[j], '"' | '\'') {
+                        i = consume_value(j, &mut out);
+                    } else if k == "cookie" {
+                        // Cookie headers carry semicolon-separated (and optionally quoted) `name="val"; name2=val2` pairs:
+                        // consume the entire header through CR/LF (or the enclosing quote if wrapped like `-H "Cookie: ..."`).
+                        let mut end = j;
+                        while end < len && !matches!(cs[end], '\n' | '\r') {
+                            if let Some(q) = open_q {
+                                if cs[end] == '\\' && end + 1 < len { end += 2; continue }
+                                if cs[end] == q { break }
+                            }
+                            end += 1;
+                        }
+                        out.push('…');
+                        i = end;
+                    } else {
+                        // Consume scheme + token (e.g. `Basic abc==`, `Bearer xyz`) or header value up to delimiter.
+                        let mut end = j;
+                        while end < len && !matches!(cs[end], '\n' | '\r' | ',' | ';' | '}' | ']' | ')' | '"' | '\'') {
+                            if cs[end].is_whitespace() {
+                                let mut next = end;
+                                while next < len && matches!(cs[next], ' ' | '\t') { next += 1; }
+                                // Keep going across one space only if the first word was an auth scheme (`Bearer`, `Basic`, `Token`, `Digest`).
+                                let word: String = low[j..end].iter().collect();
+                                if matches!(word.as_str(), "bearer" | "basic" | "token" | "digest") && next < len {
+                                    end = consume_token(next);
+                                }
+                                break;
+                            }
+                            end += 1;
+                        }
+                        out.push('…');
+                        i = end;
+                    }
+                    continue;
+                }
+            }
+
+            // 5. Sensitive key-value pairs (`key=val`, `API_KEY="val"`, `"password": "val"`, `--password val`)
+            if let Some(&k) = KV_KEYS.iter().find(|&&k| starts_low(i, k)) {
+                let k_end = i + k.len();
+                let open_q = (i > 0 && matches!(cs[i - 1], '"' | '\'')).then(|| cs[i - 1]);
+                let mut j = k_end;
+                let quoted_key = open_q.is_some_and(|q| cs.get(j) == Some(&q));
+                if quoted_key { j += 1; }
+                let ws_start = j;
+                while j < len && matches!(cs[j], ' ' | '\t') { j += 1; }
+                let is_eq = j < len && cs[j] == '=';
+                let is_colon = j < len && cs[j] == ':' && (quoted_key || COLON_KEYS.contains(&k));
+                let is_cli_flag = !quoted_key && !is_eq && !is_colon
+                    && i >= 2 && cs[i - 2] == '-' && cs[i - 1] == '-'
+                    && j > ws_start && j < len && cs[j] != '-';
+                if is_eq || is_colon {
+                    j += 1;
+                    while j < len && matches!(cs[j], ' ' | '\t') { j += 1; }
+                    // Avoid scrubbing null/boolean JSON values like `"token": null` or `"secret": false`.
+                    let is_json_null_or_bool = is_colon && (starts_low(j, "null") || starts_low(j, "true") || starts_low(j, "false"));
+                    if j < len && !is_json_null_or_bool {
+                        for &c in &cs[i..j] { out.push(c); }
+                        i = consume_value(j, &mut out);
+                        continue;
+                    }
+                } else if is_cli_flag {
+                    for &c in &cs[i..j] { out.push(c); }
+                    i = consume_value(j, &mut out);
+                    continue;
+                }
+            }
+        }
+
+        // 6. Long known API token prefixes (`sk-...`, `ghp_...`, `AKIA...`, `AIza...`), never consuming `/`
+        if i == 0 || (!cs[i - 1].is_ascii_alphanumeric() && cs[i - 1] != '_') {
+            if let Some(&p) = PREFIXES.iter().find(|&&p| starts_exact(i, p)) {
+                let mut end = i + p.len();
+                while end < len && (cs[end].is_ascii_alphanumeric() || matches!(cs[end], '_' | '-' | '.')) {
+                    end += 1;
+                }
+                if end - (i + p.len()) >= PREFIX_MIN_TAIL {
+                    out.push_str(p);
+                    out.push('…');
+                    i = end;
+                    continue;
+                }
+            }
+            // 7. Compact JWT (`eyJ<hdr>.eyJ<pay>.<sig>`)
+            if starts_exact(i, "eyJ") {
+                let mut end = i;
+                let mut dots = 0usize;
+                while end < len && (cs[end].is_ascii_alphanumeric() || matches!(cs[end], '_' | '-' | '.')) {
+                    if cs[end] == '.' { dots += 1; }
+                    end += 1;
+                }
+                if dots == 2 && end - i >= 24 {
+                    out.push_str("eyJ…");
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        out.push(cs[i]);
+        i += 1;
+    }
+
+    if truncated_scan && out.chars().count() < MCP_SUMMARY_MAX {
+        out.push('…');
+    }
+    out
+}
+
+/// Format an MCP tool call's `kind` (`mcp__<server>__<tool>`), matching Claude's `tool_use` convention so
+/// `present::thread::shown_name` resolves `mcp__backplane__*` and `mcp__pcbparts__*`. If `tool` already carries
+/// a valid `mcp__<server>__<name>` prefix, keep it verbatim rather than double-prefixing.
+fn mcp_kind(it: &Value) -> String {
+    let server = clean_ident(s(it, "server"));
+    let tool = clean_ident(s(it, "tool"));
+    let already_prefixed = tool
+        .strip_prefix("mcp__")
+        .and_then(|r| r.split_once("__"))
+        .is_some_and(|(sv, tl)| !sv.is_empty() && !tl.is_empty());
+    if already_prefixed {
+        tool
+    } else if !server.is_empty() && !tool.is_empty() {
+        format!("mcp__{server}__{tool}")
+    } else if !tool.is_empty() {
+        tool
+    } else {
+        "tool".to_string()
+    }
+}
+
+fn mcp_error(it: &Value) -> Option<String> {
+    let status = s(it, "status").trim();
+    let err = it.get("error").filter(|e| match e {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(num) => num.as_u64() != Some(0) && num.as_i64() != Some(0),
+        Value::String(t) => !t.trim().is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+        Value::Bool(true) => true,
+    });
+    let result_err = it
+        .get("result")
+        .is_some_and(|r| r.get("isError").or_else(|| r.get("is_error")).and_then(Value::as_bool) == Some(true));
+    let failed_status = matches!(status, "failed" | "error" | "cancelled" | "canceled" | "declined");
+    if !failed_status && err.is_none() && !result_err { return None }
+    let raw = err
+        .and_then(|e| match e {
+            Value::String(t) => Some(t.trim()).filter(|m| !m.is_empty()),
+            Value::Object(_) => e
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .or_else(|| e.get("error").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty())),
+            _ => None,
+        })
+        .unwrap_or(match status {
+            "cancelled" | "canceled" => "MCP tool call cancelled",
+            "declined" => "MCP tool call declined",
+            _ => "MCP tool call failed",
+        });
+    Some(clip_summary(&scrub_mcp_text(raw), MCP_SUMMARY_MAX))
+}
+
+fn mcp_summary(kind: &str, it: &Value) -> String {
+    let parsed;
+    let args = match it.get("arguments") {
+        Some(Value::String(raw)) if matches!(raw.trim().as_bytes().first(), Some(b'{' | b'[')) => {
+            parsed = serde_json::from_str::<Value>(raw.trim()).unwrap_or(Value::Null);
+            &parsed
+        }
+        Some(v) => v,
+        None => &Value::Null,
+    };
+    let raw = tool_summary(kind, args);
+    if raw == kind || raw.trim().is_empty() {
+        String::new()
+    } else {
+        clip_summary(&scrub_mcp_text(raw.trim()), MCP_SUMMARY_MAX)
+    }
+}
+
 /// Codex.kind: the line types read (others are ignored).
 fn todo_data(it: &Value) -> String {
     let xs: Vec<Value> = it.get("items").and_then(Value::as_array).map(|a| a.iter().enumerate().map(|(i, x)| {
@@ -179,6 +533,16 @@ impl Cx {
                     "agent_message" => { out.push(json!({"$":"MessagePosted","thread":th,"msg":if id.is_empty() { hub_id("c", at, seq) } else { format!("{id}-{at}-{seq}") },"role":"assistant","text":s(it, "text"),"at":at})); fx.delta_end = true }
                     "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":super::providers::acp::extract_command(it, true).unwrap_or_else(|| s(it, "command").to_string()),"at":at})),
                     "file_change" => out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("f", at, seq),"tone":"tool","kind":"edit","summary":it.get("changes").map(|c| c.to_string()).unwrap_or_else(|| "null".into()),"at":at})),
+                    "mcp_tool_call" => {
+                        let kind = mcp_kind(it);
+                        let act = if id.is_empty() { hub_id("m", at, seq) } else { format!("{id}-{at}-{seq}") };
+                        if let Some(msg) = mcp_error(it) {
+                            out.push(json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":msg,"at":at}));
+                        } else {
+                            let summary = mcp_summary(&kind, it);
+                            out.push(json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"tool","kind":kind,"summary":summary,"at":at}));
+                        }
+                    }
                     "todo_list" => out.push(json!({"$":"TodosChanged","thread":th,"who":"agent","data":todo_data(it),"at":at})),
                     "reasoning" if self.think && !s(it, "text").trim().is_empty() => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("think:{}", if id.is_empty() { hub_id("r", at, seq) } else { format!("{id}-{at}-{seq}") }),"tone":"thinking","kind":"thinking","summary":s(it, "text"),"at":at})),
                     _ => {}
@@ -425,6 +789,117 @@ mod tests {
         assert_eq!(fx1.events[0]["summary"], "cargo test --offline");
         let fx2 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"c2","type":"command_execution","command":["/bin/bash","-lc","git status"]}}), "codex", "gpt", 11);
         assert_eq!(fx2.events[0]["summary"], "git status");
+    }
+    #[test] fn mcp_tool_call_logs_tool_activity_and_failed_calls_as_errors() {
+        let mut cx = Cx::new("t1");
+        // item.started must not emit a duplicate ActivityLogged row.
+        let started = cx.codex_line(&json!({"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim","arguments":{"path":"/p/lowpass.kicad_sch"},"status":"in_progress"}}), "codex", "gpt", 9);
+        assert!(started.events.is_empty(), "item.started must not log a duplicate activity: {started:?}");
+
+        let fx1 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim","arguments":{"path":"/p/lowpass.kicad_sch"},"status":"completed"}}), "codex", "gpt", 10);
+        assert_eq!(fx1.events.len(), 1);
+        assert_eq!(fx1.events[0]["$"], "ActivityLogged");
+        assert_eq!(fx1.events[0]["act"], "item_3-10-1");
+        assert_eq!(fx1.events[0]["tone"], "tool");
+        assert_eq!(fx1.events[0]["kind"], "mcp__backplane__kicad_sim");
+        assert_eq!(fx1.events[0]["summary"], "/p/lowpass.kicad_sch");
+        assert_eq!(crate::present::thread::shown_name(fx1.events[0]["kind"].as_str().unwrap()), "kicad_sim");
+
+        let fx2 = cx.codex_line(&json!({"type":"item.completed","item":{"type":"mcp_tool_call","server":"pcbparts","tool":"jlc_search","arguments":{"query":"150nF 0603"},"status":"completed"}}), "codex", "gpt", 11);
+        assert_eq!(fx2.events[0]["act"], "m11-2");
+        assert_eq!(fx2.events[0]["tone"], "tool");
+        assert_eq!(fx2.events[0]["kind"], "mcp__pcbparts__jlc_search");
+        assert_eq!(fx2.events[0]["summary"], "150nF 0603");
+        assert_eq!(crate::present::thread::shown_name(fx2.events[0]["kind"].as_str().unwrap()), "parts_search");
+
+        let fx3 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"item_4","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","arguments":{},"status":"failed","error":{"message":"approval required"}}}), "codex", "gpt", 12);
+        assert_eq!(fx3.events[0]["tone"], "error");
+        assert_eq!(fx3.events[0]["kind"], "mcp__backplane__kicad_edit");
+        assert_eq!(fx3.events[0]["summary"], "approval required");
+    }
+    #[test] fn mcp_tool_call_handles_edge_cases_redaction_and_truncation() {
+        let mut cx = Cx::new("t1");
+        // JSON-encoded arguments string and already-prefixed tool name (no double prefix).
+        let fx_str = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s1","type":"mcp_tool_call","server":"backplane","tool":"mcp__backplane__kicad_edit","arguments":"{\"path\":\"/p/board.kicad_pcb\"}","status":"completed"}}), "codex", "gpt", 20);
+        assert_eq!(fx_str.events[0]["kind"], "mcp__backplane__kicad_edit");
+        assert_eq!(fx_str.events[0]["summary"], "/p/board.kicad_pcb");
+
+        // Missing server -> bare tool; missing tool -> "tool"; empty args -> empty summary (never raw mcp__ prefix).
+        let fx_nosrv = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s2","type":"mcp_tool_call","server":"","tool":"custom_tool","arguments":{},"status":"completed"}}), "codex", "gpt", 21);
+        assert_eq!(fx_nosrv.events[0]["kind"], "custom_tool");
+        assert_eq!(fx_nosrv.events[0]["summary"], "");
+        let fx_notool = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s3","type":"mcp_tool_call","server":"backplane","tool":"   ","arguments":null,"status":"completed"}}), "codex", "gpt", 22);
+        assert_eq!(fx_notool.events[0]["kind"], "tool");
+        assert_eq!(fx_notool.events[0]["summary"], "");
+
+        // Oversized server/tool identifiers are bounded and control chars stripped.
+        let fx_big_id = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s3b","type":"mcp_tool_call","server":"s\n".repeat(200),"tool":"t".repeat(200),"arguments":{},"status":"completed"}}), "codex", "gpt", 22);
+        let big_kind = fx_big_id.events[0]["kind"].as_str().unwrap();
+        assert!(!big_kind.contains('\n') && big_kind.chars().count() <= 5 + MCP_IDENT_MAX * 2 + 2, "kind={big_kind}");
+
+        // Falsy/empty error values stay tool calls; result.isError / result.is_error log as generic error without copying result content.
+        for falsy in [json!({}), json!(false), json!([]), json!(0), json!("")] {
+            let fx = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s4","type":"mcp_tool_call","server":"backplane","tool":"viewer_show","arguments":{"path":"/p/a.kicad_pcb"},"status":"completed","error":falsy}}), "codex", "gpt", 23);
+            assert_eq!(fx.events[0]["tone"], "tool", "falsy error {falsy} must stay tool");
+        }
+        let fx_res_err = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s4b","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","arguments":{"path":"/p/a.kicad_pcb"},"status":"completed","error":null,"result":{"isError":true,"content":[{"type":"text","text":"internal secret dump"}]}}}), "codex", "gpt", 23);
+        assert_eq!(fx_res_err.events[0]["tone"], "error");
+        assert_eq!(fx_res_err.events[0]["summary"], "MCP tool call failed");
+
+        // Empty error.message falls back to error.error; non-null error string logs scrubbed error.
+        let fx_obj_fb = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s4c","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","status":"failed","error":{"message":"   ","error":"permission denied"}}}), "codex", "gpt", 24);
+        assert_eq!(fx_obj_fb.events[0]["tone"], "error");
+        assert_eq!(fx_obj_fb.events[0]["summary"], "permission denied");
+
+        let fx_str_err = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s5","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","status":"completed","error":"Authorization: Basic dXNlcjpwYXNz\nCookie: theme=\"dark\"; session=PRIVATE_VALUE\n{\"access_token\":\"tok_999\",\"password\":\"hunter2\"} Bearer sk-live-secret999"}}), "codex", "gpt", 24);
+        assert_eq!(fx_str_err.events[0]["tone"], "error");
+        let err_sum = fx_str_err.events[0]["summary"].as_str().unwrap();
+        for leaked in ["dXNlcjpwYXNz", "PRIVATE_VALUE", "tok_999", "hunter2", "sk-live-secret999"] {
+            assert!(!err_sum.contains(leaked), "error leaked {leaked}: {err_sum}");
+        }
+        let fx_null_err = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s6","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","status":"failed","error":null}}), "codex", "gpt", 25);
+        assert_eq!(fx_null_err.events[0]["tone"], "error");
+        assert_eq!(fx_null_err.events[0]["summary"], "MCP tool call failed");
+        let fx_cancel = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s7","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","status":"cancelled"}}), "codex", "gpt", 26);
+        assert_eq!(fx_cancel.events[0]["tone"], "error");
+        assert_eq!(fx_cancel.events[0]["summary"], "MCP tool call cancelled");
+
+        // Secret scrubbing across URL userinfo, signed URL params, uppercase env vars, quoted passwords, CLI flags, and non-summary fields.
+        let fx_url = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s8","type":"mcp_tool_call","server":"backplane","tool":"preview_navigate","arguments":{"url":"https://alice:s3cr3t@example.com/cb?X-Amz-Signature=deadbeef&token=MYSECRET123&ok=1","password":"hidden"},"status":"completed"}}), "codex", "gpt", 27);
+        let url_sum = fx_url.events[0]["summary"].as_str().unwrap();
+        for leaked in ["alice", "s3cr3t", "deadbeef", "MYSECRET123", "hidden"] {
+            assert!(!url_sum.contains(leaked), "url summary leaked {leaked}: {url_sum}");
+        }
+        assert!(url_sum.contains("https://…@example.com/cb") && url_sum.contains("ok=1"), "url structure kept: {url_sum}");
+
+        let fx_cmd = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s8b","type":"mcp_tool_call","server":"ext","tool":"run","arguments":{"command":"OPENAI_API_KEY=sk-proj-abc123456789 DB_PASSWORD=\"my pass\" curl -u bob:pw99 --token tok77 https://api.example.com"},"status":"completed"}}), "codex", "gpt", 27);
+        let cmd_sum = fx_cmd.events[0]["summary"].as_str().unwrap();
+        for leaked in ["sk-proj-abc123456789", "my pass", "bob:pw99", "tok77"] {
+            assert!(!cmd_sum.contains(leaked), "cmd summary leaked {leaked}: {cmd_sum}");
+        }
+        assert!(cmd_sum.contains("curl") && cmd_sum.contains("https://api.example.com"), "cmd summary kept: {cmd_sum}");
+
+        // Negative redaction checks: legitimate paths and ordinary words must not be destroyed.
+        let fx_path = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s8c","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","arguments":{"path":"/boards/sk-demo/main.kicad_pcb"},"status":"completed"}}), "codex", "gpt", 27);
+        assert_eq!(fx_path.events[0]["summary"], "/boards/sk-demo/main.kicad_pcb");
+        let fx_ordinary = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s8d","type":"mcp_tool_call","server":"pcbparts","tool":"jlc_search","arguments":{"query":"monkey=1 basic lowpass filter"},"status":"completed"}}), "codex", "gpt", 27);
+        assert_eq!(fx_ordinary.events[0]["summary"], "monkey=1 basic lowpass filter");
+
+        // Secret crossing MCP_SUMMARY_MAX boundary (~char 592..610) is scrubbed completely before clipping (<= MCP_SUMMARY_MAX chars).
+        let boundary_url = format!("https://example.com/{}?token=BOUNDARYSECRET9999", "a".repeat(MCP_SUMMARY_MAX - 35));
+        assert!(boundary_url.find("BOUNDARY").unwrap() < MCP_SUMMARY_MAX - 5, "secret must start before clip boundary");
+        let fx_bound = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s8e","type":"mcp_tool_call","server":"backplane","tool":"preview_navigate","arguments":{"url":boundary_url},"status":"completed"}}), "codex", "gpt", 27);
+        let bound_sum = fx_bound.events[0]["summary"].as_str().unwrap();
+        assert!(!bound_sum.contains("BOUNDARY") && bound_sum.contains("?token=…") && bound_sum.chars().count() <= MCP_SUMMARY_MAX, "bound_sum={bound_sum}");
+
+        // Truncation safety with multi-byte UTF-8 and exact MCP_SUMMARY_MAX bound (including ellipsis).
+        let long_utf8 = "µΩ".repeat(500);
+        let fx_long_arg = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s9","type":"mcp_tool_call","server":"pcbparts","tool":"jlc_search","arguments":{"query":long_utf8},"status":"completed"}}), "codex", "gpt", 28);
+        let long_arg_sum = fx_long_arg.events[0]["summary"].as_str().unwrap();
+        assert!(long_arg_sum.ends_with('…') && long_arg_sum.chars().count() <= MCP_SUMMARY_MAX, "len={}", long_arg_sum.chars().count());
+        let fx_long_err = cx.codex_line(&json!({"type":"item.completed","item":{"id":"s10","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim","status":"failed","error":{"message":"é".repeat(900)}}}), "codex", "gpt", 29);
+        let long_err_sum = fx_long_err.events[0]["summary"].as_str().unwrap();
+        assert!(long_err_sum.ends_with('…') && long_err_sum.chars().count() <= MCP_SUMMARY_MAX, "len={}", long_err_sum.chars().count());
     }
 }
 
