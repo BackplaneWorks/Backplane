@@ -58,8 +58,9 @@ bad_job() ( new bad; hold slot.0 11; hold boat.0 3   # a job no box can take goe
   q bad 3 BUILD_SLOTS=1 BQ_OFFLOAD=1 BQ_OFFLOAD_AFTER=0; sleep 0.5; q good 0.1 BUILD_SLOTS=0 BQ_OFFLOAD=1 BQ_OFFLOAD_AFTER=0
   o=$(order 1); [ "$o" = "good boat," ] || fail "a bad job blocks the box: $o"
   o=$(order 2); [ "$o" = "good boat,bad local," ] || fail "the bad job never ran here: $o"; [ -z "$(ls "$d" | grep line)" ] || fail "it runs and still stands in line: $(ls "$d" | grep line)" )
-unfair() ( new unfair; hold slot.0 1.5; hold slot.1 60   # BQ_FAIR=0 waits in no line; the main builder neither
-  q a 0.1 BUILD_SLOTS=1; q free 0.1 BUILD_SLOTS=2 BQ_FAIR=0; q main 0.1 BUILD_SLOTS=1 BQ_MAIN=1; sleep 0.8
+unfair() ( new unfair; hold slot.0 4; hold slot.1 60   # BQ_FAIR=0 waits in no line; the main builder neither
+  q a 0.1 BUILD_SLOTS=1; q free 0.1 BUILD_SLOTS=2 BQ_FAIR=0; q main 0.1 BUILD_SLOTS=1 BQ_MAIN=1
+  for ((i = 0; i < 80; i++)); do [ "$(ls "$d" | grep -c '^line')" = 1 ] && grep -q 'place ' "$d/a.log" 2>/dev/null && break; sleep 0.05; done
   [ "$(ls "$d" | grep -c '^line')" = 1 ] || fail "tickets: $(ls "$d")"
   o=$(order 3); for j in a free main; do case "$o" in *"$j local"*) ;; *) fail "$j never ran: $o";; esac; done )
 gone() ( new gone; hold slot.0 4   # a waiter killed outright holds nobody up; one that gives up says so (75) and leaves no ticket
@@ -81,7 +82,12 @@ main_waits() ( loop_up mainwaits; hold slot.0 2; hold slot.1 5; lane a 1; sleep 
   o=$(order 2); [ "$o" = "m local,a local," ] && [ -z "$(ended)" ] || fail "the other slot is not the lanes' once main is in: $o ended: $(ended)" )
 main_idle() ( loop_up mainidle; for i in 1 2 3; do lane "j$i" 0.7 $BOX; done; o=$(order 3); [ "$(ended | tr -cd , | wc -c)" -ge 2 ] || fail "lanes took the slot kept for main: $o ended: $(ended)"
   echo "0 1999999999.5" > "$d/main.slot"; lane a 1.5 $BOX; order 4 > /dev/null; lane b 0.1 $BOX; order 5 > /dev/null; case "$(ended)" in *a,*) ;; *) fail "what a dead main left counts: $(ended)";; esac )
-main_over() ( loop_up mainover; hold slot.1 1; main m 2.5; sleep 1.5; lane a 4 $BOX; sleep 0.5; lane b 0.1 $BOX; sleep 2; main m2 0.1   # main ends in slot 0 while a lane sits in slot 1: slot 0 is kept for the next main
+main_over() ( loop_up mainover; hold slot.1 1; main m 2.5   # main ends in slot 0 while a lane sits in slot 1: slot 0 is kept for the next main
+  [ "$(order 1)" = "m local," ] || fail "m did not start first: $(cat "$d/order")"
+  lane a 6 $BOX; [ "$(order 2)" = "m local,a local," ] || fail "a did not start beside m: $(cat "$d/order")"
+  lane b 0.1 $BOX
+  for ((i = 0; i < 100; i++)); do case "$(ended)" in *m,*) break;; esac; sleep 0.05; done
+  main m2 0.1
   o=$(order 4); [ "$o" = "m local,a local,m2 local,b local," ] || fail "the lanes held both slots: $o"; [[ "$(ended)" == m,m2,a,* ]] || fail "ended: $(ended)" )
 no_box() ( loop_up nobox; lane a 2.5; sleep 0.3; lane b 4 $BOX Q_NOBOX=1; sleep 0.3; lane c 0.1; sleep 0.3   # no box for these, main idle: both slots are the lanes', and no third runs
   o=$(order 2); [ "$o" = "a local,b local," ] && [ -z "$(ended)" ] || fail "two lanes do not run at once: $o ended: $(ended)"; main m 2.5; sleep 0.5; lane e 0.1

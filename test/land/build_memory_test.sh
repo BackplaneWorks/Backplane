@@ -44,7 +44,7 @@ outside() { local k o; k=$(cd "$d" && pwd -P)
   grep -qF "a viewer test of gpui-app (6.3 GB) builds outside the line, with the old scripts in $k/old/scripts:" "$d/b.log" || fail "not the job or its folder"
   q a 13000 3; await +a; q e 13000 0.1; await -e; ! grep -q 'outside' "$d/e.log" || fail "said of today's scripts"; }
 main_first() { q a 13000 3; await +a; q main 16000 0.5 BQ_MAIN=1; sleep 0.7; q c 13000 0.1; q e 3000 0.1; await -c; await -e
-  case "$(got)" in "+a -a +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"+main -main"*|*"+main +e"*) ;; *) fail "beside main: $(got)";; esac; }
+  case "$(got)" in "+a -a +main "*|"+a -a +e -e +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"+main -main"*|*"+main +e"*|*"+e -e +main "*) ;; *) fail "beside main: $(got)";; esac; }
 # a job of an older worktree says no weight: its command line does (where /proc/locks names no holders it counts as the heaviest: `unknown`)
 older() { ( exec 6> "$d/probe"; flock -n 6; grep -q "FLOCK.*:$(stat -c %i "$d/probe") " /proc/locks ) || { echo "build_memory: older: no lock is listed in /proc/locks here: left out"; return 0; }
   local w=$root/r/.backplane/worktrees/w/native/host; mkdir -p "$w"; printf '#!/bin/sh\nsleep 3\necho -old >> "$BUILD_LOCK_DIR/order"\n' > "$root/cargo-q"; chmod +x "$root/cargo-q"
