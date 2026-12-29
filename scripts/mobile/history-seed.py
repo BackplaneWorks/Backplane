@@ -3,6 +3,7 @@
 #   short   46 messages, so the first page is most of the thread and it opens inside the zone that loads older pages
 #   runs    a message, 300 tool calls in one run, a message: eight pages that fold into one row
 #   keys1-7 60 messages each, for the replies that come in with the keyboard up (KeyboardGapUITests)
+#   r2     a scrollable room alongside data-hub.sh's empty r1
 import json, time
 at = int(time.time()) - 5000
 def out(**e): print(json.dumps(e, separators=(",", ":")))
@@ -20,3 +21,6 @@ thread("runs", "Long run")
 say("runs", 1, "Step 1 start")
 for n in range(2, 302): out(**{"$": "ActivityLogged", "thread": "runs", "act": f"runs-a{n}", "tone": "tool", "kind": "Bash", "summary": f"kicad-cli pcb drc board{n}.kicad_pcb", "at": at + n})
 say("runs", 302, "Step 302 done")
+out(**{"$": "RoomSet", "id": "r2", "name": "History", "members": "b1", "at": at})
+for n in range(1, 41):
+    out(**{"$": "RoomPosted", "room": "r2", "id": f"r2-p{n}", "from": "ada", "text": f"Room message {n}", "hop": 1, "at": at + n})

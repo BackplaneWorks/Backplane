@@ -93,6 +93,44 @@ final class KeyboardGapUITests: XCTestCase {
         at(from).press(forDuration: 0.02, thenDragTo: at(to), withVelocity: XCUIGestureVelocity(v), thenHoldForDuration: hold)
     }
 
+    /// The same pull works over the empty room and over a full history, without sending or clearing the draft.
+    @MainActor func testPullDownInRoomKeepsDraft() async throws {
+        for id in ["r1", "r2"] {
+            app.terminate()
+            app.launchEnvironment = ["BACKPLANE_LINK": env["HISTORY_LINK"]!, "BACKPLANE_LINK_KEEP": "1", "BACKPLANE_OPEN_URL": "backplane://room/\(id)"]
+            if env["HISTORY_SCROLL17"] == "1" { app.launchEnvironment["BACKPLANE_SCROLL17"] = "1" }
+            app.launchArguments = ["-BackplaneLang", "en", "-AppleLanguages", "(en)", "-alerts.later.at", "9999999999", "-data.drafts", "{}"]
+            app.launch()
+            let composer = app.descendants(matching: .any).matching(identifier: "data.room.composer").firstMatch
+            XCTAssertTrue(composer.waitForExistence(timeout: 25), "\(id) did not open")
+            if id == "r2" {
+                let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Room message 40'")).firstMatch
+                XCTAssertTrue(last.waitForExistence(timeout: 10))
+            }
+            let restingY = composer.frame.minY
+            composer.tap()
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "keyboard did not appear in \(id)")
+            for _ in 0..<20 {
+                if composer.frame.minY < restingY - 150 { break }
+                usleep(100_000)
+            }
+            XCTAssertLessThan(composer.frame.minY, restingY - 150, "composer did not rise with keyboard in \(id)")
+            app.typeText("12345")
+            pull(0.3, 0.92, 900)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), "keyboard stayed up in \(id)")
+            for _ in 0..<20 {
+                if composer.frame.minY > restingY - 20 { break }
+                usleep(100_000)
+            }
+            XCTAssertGreaterThan(composer.frame.minY, restingY - 20, "composer did not return after keyboard dismissed in \(id)")
+            XCTAssertEqual(composer.value as? String, "12345")
+            let sent = app.descendants(matching: .any).matching(identifier: "data.room.post")
+                .descendants(matching: .staticText).matching(NSPredicate(format: "label CONTAINS '12345'")).firstMatch
+            XCTAssertFalse(sent.exists, "pulling down sent the draft in \(id)")
+        }
+    }
+
     /// The keyboard up, turns short and long; messages that go away; the composer growing and shrinking.
     @MainActor func testRepliesWithTheKeyboardUp() async throws {
         open("keys1"); try settled(); XCTAssertEqual(room, 57, accuracy: 12)
