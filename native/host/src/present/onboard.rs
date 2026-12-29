@@ -1,7 +1,9 @@
-//! The first-run setup on a computer: three steps (Welcome, Agents & tools, Start building). Phones have none:
+//! The first-run setup on a computer: three steps (Tools and agents, Your project, Meet your bots). Phones have none:
 //! they pair and open the uberbot (docs/ALWAYS-ON.md, D9). Pure: `view` turns the state, the
 //! session and the hub's info into what a client draws, `act` turns a press into a session patch and hub requests. Nothing here runs a program;
 //! `settings/onboard.rs` runs the checks and keeps them in the setting `onboard.checks`, so a result redraws every client and outlives a restart.
+//!
+//! Step 1 is a gate: until one agent is set up, no press goes past it, whatever client sends it (`gate`, `walk`, `act`).
 //!
 //! What lasts is in settings, so a step skipped on one client is skipped on all: `onboard.step` (the step reached), `onboard.skipped` and
 //! `onboard.seen` (comma lists of step ids), `onboard.done` ("1": finished or ended). A view keeps `@ob.step` (the step on screen), `@ob.closed`
@@ -22,6 +24,10 @@ impl Client {
         Client { phone: c["kind"].as_str() != Some("desktop"), os: c["os"].as_str().unwrap_or("").to_string(), launcher: c["launcher"].as_bool().unwrap_or(false) }
     }
 }
+
+/// The hardware tools' groups (Electronics, Mechanical CAD): what is found here, and how to get the rest.
+#[path = "../onboarding_tools.rs"]
+mod hardware;
 
 /// The person's own folder on the hub's machine: where a first project goes.
 pub fn home_dir() -> String { crate::plat::dirs::home_or_empty() }
@@ -49,21 +55,19 @@ fn root_shown(root: &str) -> String {
 pub enum Mark { Done, Skipped, Todo }
 impl Mark { pub fn word(self) -> &'static str { match self { Mark::Done => "done", Mark::Skipped => "skipped", Mark::Todo => "todo" } } }
 
-/// One step as drawn. `task`: it has something to finish, so Next reads Skip step until it is done. `accept`: Next takes what is preselected
-/// (step 4's Stay on this computer), so it reads Next. `group` is drawn above the step in the rail when it changes; six steps need none.
-pub struct Step { pub id: &'static str, pub rail_title: &'static str, pub group: &'static str, pub title: String, pub body: String, pub rows: Vec<Value>, pub choice_cards: Vec<Value>, pub enterprise_form: Value, pub choices: Vec<Value>, pub panel: String, pub done: bool, pub task: bool, pub accept: bool }
+/// One step as drawn: its words, the keys of its own (`own`: merged into the page), and whether it is done.
+pub struct Step { pub id: &'static str, pub rail_title: &'static str, pub title: String, pub body: String, pub own: Value, pub done: bool }
 
-/// The steps' ids in order. Ids of earlier setups (welcome, cloud, agents, tools, uber, alwayson, project, done, etc.)
-/// map cleanly to the matching step via `map_step_id` so interrupted setups resume seamlessly.
+/// The steps' ids in order. Ids of earlier setups map to the matching step via `map_step_id`, so interrupted setups resume.
 #[cfg(test)]
-pub const STEPS: &[&str] = &["welcome", "setup", "start"];
+pub const STEPS: &[&str] = &["setup", "project", "bots"];
 
 /// Maps both current and legacy step ids to the active 3-step ids.
 pub fn map_step_id(id: &str) -> &'static str {
     match id {
-        "welcome" | "cloud" => "welcome",
-        "setup" | "agents" | "tools" => "setup",
-        "start" | "uber" | "alwayson" | "project" | "done" => "start",
+        "setup" | "welcome" | "cloud" | "agents" | "tools" => "setup",
+        "project" | "start" => "project",
+        "bots" | "uber" | "alwayson" | "done" => "bots",
         _ => "",
     }
 }
@@ -148,18 +152,32 @@ impl<'a> Ask<'a> {
 
 // ---- the steps ----
 
-fn welcome(f: &Facts, session: &Value, c: &Client) -> Step {
-    let mut step = super::onboard_cloud::step(f, session);
+/// What setup offers beside its gate, behind "More options": anonymous usage, the data folder, Git where it is missing, tools installed
+/// somewhere unusual, the 0.14 import, and the organization sign-in.
+fn setup_extras(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Vec<Value> {
+    let mut rows = vec![];
+    if oc.seat_tier != "bot_only" {
+        if let Some(g) = git_row(f) { rows.push(g); }
+        if f.checked && !f.runs("kicad") && !matches!(s(f.info, "kicad.status"), "ok" | "stock" | "old") && !kicad_installing(f.info) {
+            rows.push(locate(f.st, session, "obkicad", "Locate KiCad", "kicad-cli", "kicad.path", "ob-kicad"));
+        }
+        if f.checked && !f.runs("freecad") && f.checks["freecad"]["checking"] != true {
+            rows.push(locate(f.st, session, "obfreecad", "Locate FreeCAD", "freecadcmd", "freecad.path", "ob-freecad"));
+        }
+    }
+    if !oc.signed_in {
+        rows.push(row("Backplane Enterprise", "Use your organization's providers, policy and settings.", vec![btn("Sign in", "ob-cloud-mode", "enterprise", false)]));
+    }
+    rows.push(usage_row(f));
     let mut folder = row("Data folder", &format!("{}. Threads, settings, and keys live here.", f.home), vec![]);
     if c.launcher { folder["buttons"] = json!([btn("Choose another", "ob-home", "", false)]); }
-    let mut rows = vec![folder, usage_row(f)];
+    rows.push(folder);
     if let Some(v) = import_info(f.info) {
         let from = s(&v, "from");
         rows.push(row("Backplane 0.14", &if from.is_empty() { "Your 0.14 data was copied into this hub.".to_string() } else { format!("0.14 data found at {from}. Read-only import available.") }, vec![]));
         rows.extend(import_rows(f.info));
     }
-    step.rows = rows;
-    step
+    rows
 }
 
 /// The anonymous-usage switch, one row: On is preselected, and finishing setup with it on is the choice (docs/telemetry.md).
@@ -303,70 +321,148 @@ fn install_btns(f: &Facts, tool: &str, guide: &str) -> (String, Vec<Value>, bool
     }
 }
 
-/// How an agent stands on this computer, from the checks. `Ready`: installed and its sign-in found. `SignIn`: installed, and it said it is
-/// signed out. `Unsure`: installed, and nothing says whether it is signed in (it has no status command and no sign-in store, or its store
-/// is empty while a key in the environment may sign it in). `Update`: installed, older than Backplane supports.
+/// How an agent stands on this computer, from the checks. `Ready`: installed and its sign-in found (or the person said it is signed in).
+/// `SignIn`: installed, and it said it is signed out. `Unsure`: installed, and nothing says whether it is signed in (it has no status
+/// command and no sign-in store, or its store is empty while a key in the environment may sign it in). `Update`: installed, older than
+/// Backplane supports.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AgentState { Checking, Missing, Update, Ready, SignIn, Unsure }
+impl AgentState { fn word(self) -> &'static str { match self { AgentState::Checking => "checking", AgentState::Missing => "missing", AgentState::Update => "update", AgentState::Ready => "ready", AgentState::SignIn => "signin", AgentState::Unsure => "unsure" } } }
+/// The agents the person said are signed in, where the agent itself cannot say (a comma list of ids).
+pub const VOUCHED: &str = "onboard.vouched";
 pub fn agent_state(f: &Facts, a: &Agent) -> AgentState {
     if !f.checked { return AgentState::Checking }
     if !f.found(a.id) { return AgentState::Missing }
     if f.agent(a.id)["support"]["state"] == "old" { return AgentState::Update }
-    match a.id {
-        "claude" | "codex" => if f.signed(a.id) { AgentState::Ready } else { AgentState::SignIn },
-        _ => match s(f.agent(a.id), "signed") { "yes" => AgentState::Ready, "no" => AgentState::SignIn, _ => AgentState::Unsure },
+    if accounts_of(f, a.id).iter().any(|x| x.ready) { return AgentState::Ready }
+    match (a.id, s(f.agent(a.id), "signed")) {
+        ("claude" | "codex", _) | (_, "no") => AgentState::SignIn,
+        _ => AgentState::Unsure,
     }
 }
+/// The hub's provider id of an agent setup lists (`agent.provider`, the models and the accounts go by it).
+fn provider_of(agent: &str) -> &str { match agent { "agy" => "antigravity", "dsh" => "deepseek", a => a } }
 
-/// One agent's row: Install, Connect, or who it is connected as. Its `mark` is the tick every client draws before the name: "done" for an
-/// agent that is ready, "todo" for one that still needs an install, an update or a sign-in.
-fn agent_row(f: &Facts, a: &Agent) -> Value {
-    let mut r = agent_row_words(f, a);
-    r["mark"] = json!(if agent_state(f, a) == AgentState::Ready { "done" } else { "todo" });
-    r
-}
-fn agent_row_words(f: &Facts, a: &Agent) -> Value {
-    let c = f.agent(a.id);
-    if !f.checked { return row(a.name, looking(f), vec![]) }
-    if !f.found(a.id) {
-        let (note, b, bad) = install_btns(f, a.id, a.guide);
-        let r = row(a.name, if note.is_empty() { "Not installed." } else { &note }, b);
-        return if bad { warn(r) } else { r }
+/// One login of an agent: the CLI's own (`id` empty), or an account added in Backplane. `twin`: the added account that is the same login.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Login { pub agent: &'static str, pub id: String, pub epoch: u64, pub label: String, pub detail: String, pub ready: bool, twin: String }
+/// The logins of an agent, its CLI's own first. Claude's and Codex's added accounts come live from `accounts.inventory`, so one that
+/// just connected counts at once; the others have the one login their CLI keeps.
+pub fn accounts_of(f: &Facts, id: &str) -> Vec<Login> {
+    let Some(agent) = AGENTS.iter().find(|a| a.id == id).map(|a| a.id) else { return vec![] };
+    let login = |id: &str, epoch: u64, label: String, detail: &str, ready: bool| Login { agent, id: id.into(), epoch, label, detail: detail.into(), ready, twin: String::new() };
+    let signed = s(f.agent(id), "signed");
+    let who = s(f.agent(id), "who");
+    let name = |fallback: &str| if who.is_empty() { fallback.to_string() } else { who.to_string() };
+    if !matches!(id, "claude" | "codex") {
+        let vouched = signed != "no" && list(set(f.st, VOUCHED)).contains(&id);
+        return if signed == "yes" { vec![login("", 0, name("Signed in"), "CLI login", true)] } else if vouched { vec![login("", 0, "Signed in".into(), "You confirmed this", true)] } else { vec![] }
     }
-    let ver = s(c, "version");
-    let sup = &c["support"]; // settings/agent_versions.rs: older than Backplane supports is an Update, never "not installed"
-    if sup["state"] == "old" {
-        let key = format!("update:{}", a.id); let st = &f.installs[key.as_str()];
-        let (note, b, bad) = match s(st, "state") {
-            "running" => (format!("Updating. {}", if s(st, "note").is_empty() { "Starting." } else { s(st, "note") }), vec![], false),
-            "failed" => (format!("The update did not finish: {}.", s(st, "note").trim_end_matches('.')), vec![btn("Try again", "ob-install", &key, true)], true),
-            _ => (format!("Version {}: update needed, Backplane needs {} or newer.", s(sup, "version"), s(sup, "min")), vec![btn("Update", "ob-install", &key, true)], true),
+    let inv: Value = serde_json::from_str(set(f.st, "accounts.inventory")).unwrap_or(Value::Null);
+    let own = &inv["defaultLogin"][id];
+    let mut v = vec![];
+    if signed == "yes" || (signed != "no" && own["state"] == "known") {
+        v.push(login("", 0, if s(own, "email").is_empty() { name("CLI login") } else { s(own, "email").to_string() }, "CLI login", true));
+    }
+    let Some(profiles) = inv["profiles"].as_array() else {
+        // the accounts are not published yet: the checks' names, with nothing to choose between
+        if v.is_empty() { v.extend(f.accounts(id).into_iter().map(|l| login("", 0, l, "", true))); }
+        return v
+    };
+    for p in profiles.iter().filter(|p| p["provider"] == id) {
+        if p["sameAsDefault"] == true && !v.is_empty() && v[0].id.is_empty() { v[0].twin = s(p, "id").into(); continue }
+        let (email, plan) = (s(&p["identity"], "email"), s(&p["identity"], "plan"));
+        let state = s(p, "state");
+        let detail = match state {
+            "connected" => [email, plan].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
+            "connecting" => "Finishing sign-in".into(), "expired" => "Sign-in expired".into(), "unchecked" => "Checking".into(), _ => "Not signed in".into(),
         };
-        let r = row(a.name, &note, b); return if bad { warn(r) } else { r }
+        v.push(login(s(p, "id"), p["epoch"].as_u64().unwrap_or(0), s(p, "label").to_string(), &detail, state == "connected"));
     }
-    let at = if ver.is_empty() { "Installed.".to_string() } else if sup["state"] == "newer" { format!("Version {ver} (newer than tested {}).", s(sup, "tested")) } else { format!("Version {ver}.") };
-    let names = f.accounts(a.id);
-    match a.id {
-        "claude" | "codex" if f.signed(a.id) => {
-            let who = if !s(c, "who").is_empty() { s(c, "who").to_string() } else { names.join(", ") };
-            // one account is all setup needs: another, named one is added in Settings › Accounts
-            row(a.name, &if who.is_empty() { format!("{at} Connected.") } else { format!("{at} Connected as {who}.") }, vec![])
-        }
-        "claude" | "codex" => row(a.name, &format!("{at} Not connected."), vec![btn("Connect", "ob-connect", a.id, true)]),
-        // a sign-in the CLI itself reported (Antigravity) or keeps in its store (Grok, Muse, OpenCode, Pi: settings/onboard.rs `store_file`)
-        _ if s(c, "signed") == "yes" => row(a.name, &format!("{at} Connected."), vec![]),
-        "agy" if s(c, "signed") == "no" => row(a.name, &format!("{at} Not signed in. Run {} in a terminal to sign in.", a.sign_in.split(',').next().unwrap_or(a.sign_in)), vec![copy(a.sign_in.split(',').next().unwrap_or(a.sign_in))]),
-        // no sign-in found: it signs in with its own command, and a key in its environment would not show here
-        // Antigravity's sign_in already says "then sign in" ("run agy, then sign in in a terminal"): the hint names only its command
-        _ => { let cmd = a.sign_in.split(',').next().unwrap_or(a.sign_in);
-            row(a.name, &format!("{at} If it is not signed in yet, run {} in a terminal.", if a.id == "agy" { cmd } else { a.sign_in }), vec![copy(cmd)]) }
-    }
+    v
+}
+/// The logins that can be the default: the ready ones of the agents that are ready.
+fn choices(f: &Facts) -> Vec<Login> {
+    AGENTS.iter().filter(|a| agent_state(f, a) == AgentState::Ready).flat_map(|a| accounts_of(f, a.id)).filter(|l| l.ready).collect()
+}
+/// The login new threads use: the chosen agent (`agent.provider`) and its chosen account when they are ready, else the first that is.
+/// Leaving step 1 records it (`make_default`), so the star shown is the one in force.
+pub fn default_login(f: &Facts) -> Option<Login> {
+    let all = choices(f);
+    let chosen = set(f.st, "agent.provider");
+    let agent = all.iter().find(|l| provider_of(l.agent) == chosen).or(all.first())?.agent;
+    let bound: Value = serde_json::from_str(set(f.st, &format!("account.default.{}", provider_of(agent)))).unwrap_or(Value::Null);
+    let of: Vec<&Login> = all.iter().filter(|l| l.agent == agent).collect();
+    let id = s(&bound, "id");
+    of.iter().find(|l| l.id == id || (!id.is_empty() && l.twin == id)).or(of.first()).map(|l| (*l).clone())
+}
+fn star_value(l: &Login) -> String { format!("{}|{}|{}", provider_of(l.agent), l.id, l.epoch) }
+/// The login a star press names, when it can be the default now.
+fn starred(f: &Facts, value: &str) -> Option<Login> { choices(f).into_iter().find(|l| star_value(l) == value) }
+/// Makes a login the default for new threads: its agent, and for Claude and Codex its account.
+fn make_default(l: &Login, ask: &mut Ask) {
+    let provider = provider_of(l.agent);
+    if matches!(l.agent, "claude" | "codex") { ask.send("accounts.default", json!({"provider": provider, "profile": l.id, "epoch": l.epoch, "agentDefault": true})) }
+    else { ask.put("agent.provider", provider) }
+}
+/// Whether the settings already name this login.
+fn is_recorded(f: &Facts, l: &Login) -> bool {
+    if set(f.st, "agent.provider") != provider_of(l.agent) { return false }
+    if !matches!(l.agent, "claude" | "codex") { return true }
+    let b: Value = serde_json::from_str(set(f.st, &format!("account.default.{}", l.agent))).unwrap_or(Value::Null);
+    let id = s(&b, "id"); (id == l.id && b["epoch"].as_u64().unwrap_or(0) == l.epoch) || (!id.is_empty() && id == l.twin)
 }
 
-/// Whether at least one coding agent can run a task on this machine: Claude or Codex signed in, or another one installed that did not say
-/// it is signed out (one Backplane cannot ask counts, as before: its first turn says so if it is not).
-fn has_ready_agent(f: &Facts) -> bool {
-    f.signed("claude") || f.signed("codex") || AGENTS[2..].iter().any(|a| f.found(a.id) && s(f.agent(a.id), "signed") != "no")
+/// One agent as a card: whether it is installed, runs and is set up, its models, its logins with their stars, and the press it needs.
+fn agent_card(f: &Facts, a: &Agent, default: Option<&Login>) -> Value {
+    let (st, c) = (agent_state(f, a), f.agent(a.id));
+    let ver = s(c, "version");
+    let update = format!("update:{}", a.id);
+    let (tool, running) = match st { AgentState::Update => (update.as_str(), "Updating"), _ => (a.id, "Installing") };
+    let inst = &f.installs[tool];
+    let cmd = a.sign_in.split(',').next().unwrap_or(a.sign_in);
+    let (mut status, mut buttons) = match st {
+        AgentState::Checking => ("Checking".to_string(), vec![]),
+        AgentState::Missing => { let (note, b, _) = install_btns(f, a.id, a.guide); (if note.is_empty() || note == "Not installed." { "Not installed".into() } else { note }, b) }
+        AgentState::Update => (format!("Update needed: version {} is older than {}", s(&c["support"], "version"), s(&c["support"], "min")), vec![btn("Update", "ob-install", &update, true)]),
+        AgentState::Ready => ("Ready".into(), vec![]),
+        AgentState::SignIn if matches!(a.id, "claude" | "codex") => ("Needs sign-in".into(), vec![btn("Sign in", "ob-connect", a.id, true)]),
+        AgentState::SignIn => (format!("Needs sign-in. Run {cmd} in a terminal."), vec![copy(cmd), btn("Check again", "ob-check", "", false)]),
+        AgentState::Unsure => (format!("Sign-in not confirmed. Run {cmd} in a terminal if needed."), vec![btn("I'm signed in", "ob-vouch", a.id, true), copy(cmd)]),
+    };
+    if st == AgentState::Update {
+        match s(inst, "state") {
+            "running" => { status = format!("{running}. {}", if s(inst, "note").is_empty() { "Starting." } else { s(inst, "note") }); buttons = vec![]; }
+            "failed" => { status = format!("The update did not finish: {}.", s(inst, "note").trim_end_matches('.')); buttons = vec![btn("Try again", "ob-install", &update, true)]; }
+            _ => {}
+        }
+    }
+    let accounts: Vec<Value> = accounts_of(f, a.id).iter().map(|l| {
+        let on = default == Some(l);
+        let can = l.ready && st == AgentState::Ready;
+        json!({"id": l.id, "label": l.label, "detail": l.detail, "ready": l.ready, "default": on,
+            "star": if can { btn(if on { "Default" } else { "Make this default" }, "ob-star", &star_value(l), on) } else { Value::Null }})
+    }).collect();
+    let installed = !matches!(st, AgentState::Missing | AgentState::Checking);
+    json!({"id": a.id, "name": a.name, "logo": provider_of(a.id), "installed": installed,
+        "working": installed && !ver.is_empty() && st != AgentState::Update, "setup": st == AgentState::Ready,
+        "state": st.word(), "status": status, "version": ver, "busy": inst["state"] == "running",
+        "models": models_of(f, a.id), "accounts": accounts, "buttons": buttons})
+}
+/// The models the agent offers, as the picker names them; its own "default" entry is not a model.
+fn models_of(f: &Facts, agent: &str) -> Vec<Value> {
+    let live: Value = serde_json::from_str(s(f.info, "models.all")).unwrap_or(Value::Null);
+    live[provider_of(agent)].as_array().into_iter().flatten().filter(|m| !matches!(s(m, "value"), "" | "default"))
+        .map(|m| { let l = s(m, "label"); json!({"id": m["value"], "name": l.split(" \u{b7} ").next().filter(|x| !x.is_empty()).unwrap_or(s(m, "value"))}) }).collect()
+}
+
+/// Whether at least one agent is set up: installed, new enough and signed in. Nothing past step 1 opens before.
+fn has_ready_agent(f: &Facts) -> bool { AGENTS.iter().any(|a| agent_state(f, a) == AgentState::Ready) }
+/// Whether the steps after setup are open, and what to say while they are not.
+fn gate(f: &Facts, oc: &super::onboard_cloud::OrgConfigured) -> (bool, String) {
+    if !oc.policy_error.is_empty() { return (false, oc.policy_error.clone()) }
+    if oc.providers_managed || has_ready_agent(f) { return (true, String::new()) }
+    (false, if !f.checked { "Looking for agents on this computer." } else if found_agents(f).is_empty() { "Set up at least one agent to continue." } else { "Sign in to at least one agent to continue." }.into())
 }
 
 /// The agents found on this computer, in the order the step lists them: the ready ones first, then the ones to sign in or update, then
@@ -377,10 +473,6 @@ pub fn found_agents(f: &Facts) -> Vec<&'static Agent> {
     v.sort_by_key(|(r, _)| *r);
     v.into_iter().map(|(_, a)| a).collect()
 }
-/// The line over the agents found here: what the ticks mean, or that none is ready yet.
-pub const FOUND_READY: &str = "Found on this computer. A tick marks an agent that is ready for tasks.";
-pub const FOUND_TODO: &str = "Found on this computer. None is ready yet: finish one below.";
-
 
 /// Where Backplane KiCad's releases are: the fallback when the install cannot run here.
 pub const KICAD_RELEASES: &str = "https://github.com/BackplaneWorks/Backplane_KiCad/releases";
@@ -522,79 +614,27 @@ fn locate(st: &State, session: &Value, field: &str, label: &str, hint: &str, set
     r["fields"] = json!([{"name": field, "hint": format!("Path to {hint}"), "secret": false, "value": path}]);
     r
 }
-fn setup_step(f: &Facts, st: &State, session: &Value, oc: &super::onboard_cloud::OrgConfigured) -> Step {
-    setup_with(f, st, session, oc, crate::files::kicad::install::package())
-}
-fn setup_with(f: &Facts, st: &State, session: &Value, oc: &super::onboard_cloud::OrgConfigured, pkg: Option<&crate::files::kicad::install::Package>) -> Step {
+/// Step 1: the hardware tools found here, the agents with their models and accounts, and the way to add another account.
+fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Step {
     let bot_only = oc.seat_tier == "bot_only";
-    let has_agent = has_ready_agent(f);
-    let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p.to_string(), _ => String::new() };
-    let mut rows = vec![];
-
-    if oc.providers_managed {
-        let org_lbl = if oc.org.is_empty() { "your organization" } else { oc.org.as_str() };
-        rows.push(row("Coding agents", &format!("Managed by {org_lbl}."), vec![]));
-    } else {
-        // every agent found on this computer has a row of its own, as it is, with nothing asked: ticked when ready, else what it still
-        // needs. The ones not installed are offered when none is found, and behind Install another once one is.
-        let found = found_agents(f);
-        let others = found.is_empty() || draft(session, "@ob.agents.all") == "1";
-        if !found.is_empty() {
-            let any_ready = found.iter().any(|a| agent_state(f, a) == AgentState::Ready);
-            let missing = AGENTS.len() - found.len();
-            rows.push(row("Coding agents", if any_ready { FOUND_READY } else { FOUND_TODO }, if missing == 0 { vec![] } else { vec![btn(if others { "Hide" } else { "Install another" }, "ob-agents-all", "", false)] }));
-            rows.extend(found.iter().map(|a| agent_row(f, a)));
-        }
-        if others {
-            let absent = |a: &&Agent| !found.iter().any(|x| x.id == a.id);
-            rows.extend(AGENTS[..MAIN_AGENTS].iter().filter(absent).map(|a| agent_row(f, a)));
-            let rest: Vec<&Agent> = AGENTS[MAIN_AGENTS..].iter().filter(absent).collect();
-            if !rest.is_empty() {
-                let more = draft(session, "@ob.more") == "1";
-                let names: Vec<&str> = rest.iter().map(|a| a.name).collect();
-                let said = match names.len() { 1 => format!("{}.", names[0]), n => format!("{} and {}.", names[..n - 1].join(", "), names[n - 1]) };
-                rows.push(row("More agents", &said, vec![btn(if more { "Hide" } else { "Show" }, "ob-more", "", false)]));
-                if more { rows.extend(rest.iter().map(|a| agent_row(f, a))); }
-            }
-        }
-    }
-
-    let (kd, gd) = if bot_only {
-        (true, true)
-    } else {
-        let ((k, kd), (fc, fd)) = (kicad_row(f, pkg), freecad_row(f));
-        rows.push(k);
-        // while it installs, Locate only once asked for (the KiCad row's quiet "Use a KiCad I already have")
-        if !kd && f.checked && (!kicad_installing(f.info) || draft(session, "@ob.kicadlocate") == "1") {
-            rows.push(locate(st, session, "obkicad", "Locate KiCad", "kicad-cli", "kicad.path", "ob-kicad"));
-        }
-        let (g, gd) = git_tool_row(f);
-        rows.push(g);
-        rows.push(solidcraft_row(f.info));
-        rows.push(fc);
-        if !fd && f.checked && f.checks["freecad"]["checking"] != true {
-            rows.push(locate(st, session, "obfreecad", "Locate FreeCAD", "freecadcmd", "freecad.path", "ob-freecad"));
-        }
-        (kd, gd)
+    let default = default_login(f);
+    let found = found_agents(f);
+    let agents: Vec<Value> = if oc.providers_managed { vec![] } else {
+        found.iter().copied().chain(AGENTS.iter().filter(|a| !found.iter().any(|x| x.id == a.id))).map(|a| agent_card(f, a, default.as_ref())).collect()
     };
-
-    let agents_ok = oc.providers_managed || has_agent;
-    let tools_ok = bot_only || (kd && gd);
-    let done = agents_ok && tools_ok;
-    let body = if bot_only {
-        "Install and connect one coding agent to get started.".to_string()
-    } else if oc.providers_managed {
-        "KiCad for boards and schematics; SolidCraft and FreeCAD for mechanical parts.".to_string()
-    } else if done {
-        "Your coding agent and design tools are ready.".to_string()
-    } else {
-        "Connect one coding agent and check your CAD tools.".to_string()
-    };
-    let title = if bot_only { "Agents" } else if oc.providers_managed { "Design tools" } else { "Agents and tools" };
-    Step { id: "setup", rail_title: title, group: "", title: title.into(), body, rows, choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel, done, task: true, accept: false }
+    // an account is added to an agent that is here: its own CLI does the sign-in
+    let add: Vec<Value> = AGENTS.iter().filter(|a| matches!(a.id, "claude" | "codex") && f.checked && f.found(a.id) && !oc.providers_managed).map(|a| btn(a.name, "ob-add-account", a.id, false)).collect();
+    let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p, _ => "" };
+    let form = super::onboard_cloud::form(f, session);
+    let body = if oc.providers_managed { oc.summary.clone() } else { "Check your tools, then pick the agent that does the work.".into() };
+    let own = json!({
+        "tools": if bot_only { json!([]) } else { hardware::groups(f, session) },
+        "agents": agents,
+        "add_account": {"label": "Add another account", "note": if add.is_empty() { "Install Claude Code or Codex to add accounts here." } else { "" }, "buttons": add},
+        "enterprise_form": form, "panel": panel, "extras": setup_extras(f, session, c, oc),
+    });
+    Step { id: "setup", rail_title: "Tools and agents", title: "Backplane uses your agents to design hardware".into(), body, own, done: gate(f, oc).0 }
 }
-
-
 
 /// Pair a phone: optional, one row (two once the code shows). The phone itself has no setup.
 fn phone_rows(session: &Value) -> Vec<Value> {
@@ -647,119 +687,89 @@ pub fn git_fix(os: &str, has: impl Fn(&str) -> bool) -> String {
             .iter().find(|(p, _)| has(p)).map_or("your system's package manager (the package is git)".into(), |(_, c)| c.to_string()),
     }
 }
-/// Step 3 ("Start building"): project folder, optional first task, collapsible assistant/always-on/phone, and one-click launch.
-fn start_step(f: &Facts, session: &Value, c: &Client, user_home: &str, oc: &super::onboard_cloud::OrgConfigured) -> Step {
-    let bot_only = oc.seat_tier == "bot_only";
-    let has_agent = oc.providers_managed || has_ready_agent(f);
-    let mut rows = vec![];
+/// A starting point for the first project. `task` is the first message to the default agent; empty starts with no message.
+pub struct Template { pub id: &'static str, pub label: &'static str, pub desc: &'static str, pub task: &'static str }
+pub const TEMPLATES: &[Template] = &[
+    Template { id: "empty", label: "Empty project", desc: "Start with a blank thread.", task: "" },
+    Template { id: "board", label: "Circuit board", desc: "Your agent starts a USB-C blinky board.", task: "Create a 2-layer USB-C blinky board" },
+    Template { id: "part", label: "Mechanical part", desc: "Your agent starts a snap-fit enclosure.", task: "Model a snap-fit enclosure in SolidCraft" },
+];
+fn template(session: &Value) -> &'static Template { TEMPLATES.iter().find(|t| t.id == draft(session, "@ob.template")).unwrap_or(&TEMPLATES[0]) }
 
-    if bot_only {
-        rows.push(row("What it does", super::onboard_uber::ROLE, vec![]));
-        rows.push(super::onboard_uber::row_of(f, session));
-        if !oc.cloud_bot_home {
-            rows.extend(super::onboard_alwayson::rows(f, session, c));
-        }
-        let body = if !oc.summary.is_empty() { oc.summary.clone() } else { "Name your assistant and open your workspace.".into() };
-        return Step {
-            id: "start",
-            rail_title: "Your assistant",
-            group: "",
-            title: "Your assistant".into(),
-            body,
-            rows,
-            choice_cards: vec![],
-            enterprise_form: Value::Null,
-            choices: vec![],
-            panel: String::new(),
-            done: uber_of(f.st).is_some(),
-            task: true,
-            accept: true,
-        };
-    }
+/// What the project step's boxes say: the name and the folder. The folder follows the name until the person types a folder.
+fn project_fields(session: &Value, user_home: &str) -> (String, String) {
+    let typed = |k: &str| session["drafts"][k].as_str().map(str::to_string);
+    let name = typed("@f.obname").unwrap_or_else(|| "first-board".into());
+    let folder = typed("@f.obproject").unwrap_or_else(|| {
+        let base = first_board_shown(user_home); let slug = slug(&name);
+        match base.strip_suffix("first-board") { Some(b) if !slug.is_empty() => format!("{b}{slug}"), _ => base }
+    });
+    (name, folder)
+}
+/// A project's name as a folder name: what every system takes, spaces as dashes.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() { if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') { out.push(c) } else if !out.ends_with('-') { out.push('-') } }
+    out.trim_matches(|c| c == '-' || c == '.').to_string()
+}
+/// Whether the person asked for a new project here, on a home that has one already.
+fn wants_new(session: &Value) -> bool { ["@f.obname", "@f.obproject"].iter().any(|k| !draft(session, k).trim().is_empty()) || !matches!(draft(session, "@ob.template"), "" | "empty") }
 
+/// Step 2: a name, a folder and a starting point. Next makes the project.
+fn project_step(f: &Facts, session: &Value, user_home: &str) -> Step {
+    let (name, folder) = project_fields(session, user_home);
     let ps = f.projects();
-    if let Some(p) = ps.iter().max_by_key(|p| p.created) {
-        rows.push(row(&p.title, &root_shown(&p.root), vec![]));
-    } else {
-        let path = if session["drafts"]["@f.obproject"].is_string() { draft(session, "@f.obproject").to_string() } else { first_board_shown(user_home) };
-        let e = draft(session, "@ob.project.err");
-        let mut add = row("Project folder", if e.is_empty() { "Pick an existing folder or create a new one." } else { e }, vec![]);
-        if !e.is_empty() { add["tone"] = json!("warn"); }
-        add["fields"] = json!([{"name": "obproject", "hint": "Folder", "secret": false, "value": path}]);
-        rows.push(add);
+    let newest = ps.iter().max_by_key(|p| p.created);
+    let on = template(session);
+    let templates: Vec<Value> = TEMPLATES.iter().map(|t| json!({"id": t.id, "label": t.label, "desc": t.desc, "on": t.id == on.id, "action": "ob-template", "value": t.id})).collect();
+    let own = json!({"project": {
+        "fields": [{"name": "obname", "label": "Name", "hint": "Project name", "value": name, "secret": false}, {"name": "obproject", "label": "Folder", "hint": "Where the files go", "value": folder, "secret": false}],
+        "templates": templates, "error": draft(session, "@ob.project.err"),
+        "existing": newest.map_or(Value::Null, |p| json!({"title": p.title, "root": root_shown(&p.root)})),
+    }});
+    Step { id: "project", rail_title: "Your project", title: "Create your first project".into(), body: "A project is a folder for your boards, parts and code. An existing folder works too.".into(), own, done: newest.is_some() }
+}
+
+/// What bots do, one card each.
+pub fn bot_cards() -> Value {
+    json!([
+        {"id": "orders", "title": "Prepare orders", "body": "Collects quotes and gets boards and parts ready to buy. You approve every order."},
+        {"id": "email", "title": "Watch your email", "body": "Reads the mail you forward to it and tells you what needs an answer."},
+        {"id": "followup", "title": "Follow up on work", "body": "Checks on threads and tasks, and picks up what stalled."},
+        {"id": "coordinate", "title": "Coordinate agents", "body": "Starts threads across your projects and remembers how you work."}
+    ])
+}
+/// Step 3: what bots are, the name of the first one, and the way into the workspace.
+fn bots_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Step {
+    let mut extras = vec![];
+    if !oc.cloud_bot_home {
+        let open = draft(session, "@ob.extra.uber") == "1";
+        extras.push(row("Where your assistant lives", "It runs on this computer unless you choose an always-on machine.", vec![btn(if open { "Hide" } else { "Change" }, "ob-extra", "uber", false)]));
+        if open { extras.extend(super::onboard_alwayson::rows(f, session, c)); }
     }
-
-    if has_agent {
-        let mut r = row("First task", "Optional. Start a thread right away or leave empty to write later.", vec![]);
-        r["fields"] = json!([{"name": "obfirst", "hint": "Describe a board, schematic, or part to build", "secret": false, "value": draft(session, "@f.obfirst")}]);
-        rows.push(r);
-    } else {
-        rows.push(row("First task", "Connect a coding agent in Agents and tools to run your first turn.", vec![btn("Connect agent", "ob-go", "setup", false)]));
-    }
-
-    if let Some(r) = git_row(f) { rows.push(r); }
-
-    // the assistant: what it is, then its name in a row of its own (empty on a new home: the person names it, and a blank one is
-    // `onboard_uber::DEFAULT_NAME`). Customize opens its cat and where it lives, and the name box moves into the cat's control.
-    let uber_open = draft(session, "@ob.extra.uber") == "1";
-    let uber_err = draft(session, "@ob.uber.err");
-    rows.push(row("Your assistant", super::onboard_uber::ROLE, vec![btn(if uber_open { "Hide" } else { "Customize" }, "ob-extra", "uber", false)]));
-    if uber_open {
-        rows.push(super::onboard_uber::row_of(f, session));
-        if !oc.cloud_bot_home {
-            rows.extend(super::onboard_alwayson::rows(f, session, c));
-        }
-    } else {
-        let mut name = row("Name", if uber_of(f.st).is_some() { "" } else { super::onboard_uber::NAME_BLANK }, vec![]);
-        name["fields"] = json!([{"name": "obubername", "hint": super::onboard_uber::NAME_HINT, "secret": false, "value": super::onboard_uber::typed(f, session)}]);
-        // a name that cannot be a bot's: said here, at the box, and the launch waits
-        if !uber_err.is_empty() { name["note"] = json!(uber_err); name["tone"] = json!("warn"); }
-        rows.push(name);
-    }
-
-    rows.extend(phone_rows(session));
-
-    let body = if oc.signed_in && !oc.summary.is_empty() {
-        oc.summary.clone()
-    } else {
-        "Open a project folder and launch your workspace.".to_string()
-    };
-    Step {
-        id: "start",
-        rail_title: "Start building",
-        group: "",
-        title: "Start building".into(),
-        body,
-        rows,
-        choice_cards: vec![],
-        enterprise_form: Value::Null,
-        choices: vec![],
-        panel: String::new(),
-        done: !ps.is_empty(),
-        task: true,
-        accept: true,
-    }
+    extras.extend(phone_rows(session));
+    let own = json!({
+        "bots": bot_cards(),
+        "name_field": {"name": "obubername", "label": "Name your first bot", "hint": super::onboard_uber::DEFAULT_NAME, "value": super::onboard_uber::typed(f, session), "error": draft(session, "@ob.uber.err"), "secret": false},
+        "manage": btn("Open my bot", "ob-uber-open", "", false),
+        "extras": extras,
+    });
+    Step { id: "bots", rail_title: "Meet your bots", title: "Bots handle the work around your design".into(), body: "A bot is an assistant that stays with you between threads, with its own memory.".into(), own, done: uber_of(f.st).is_some() }
 }
 
 /// The uberbot of this home, if it has one.
 fn uber_of(st: &State) -> Option<String> { let u = set(st, "uber.bot"); st.bots_nav.contains_key(u).then(|| u.to_string()) }
 
-fn all(f: &Facts, st: &State, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
+fn all(f: &Facts, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
     let oc = super::onboard_cloud::org_configured(f);
-    let mut steps = vec![
-        welcome(f, session, c),
-        setup_step(f, st, session, &oc),
-        start_step(f, session, c, user_home, &oc),
-    ];
-    if !oc.skipped_steps.is_empty() {
-        steps.retain(|s| !oc.skipped_steps.contains(&s.id));
-    }
+    let mut steps = vec![setup_step(f, session, c, &oc), project_step(f, session, user_home), bots_step(f, session, c, &oc)];
+    // a Bot-Only seat has no projects of its own, and one whose providers the organization manages has nothing to set up
+    steps.retain(|s| !(s.id == "project" && oc.seat_tier == "bot_only") && !oc.skipped_steps.contains(&s.id));
     steps
 }
 
 fn mark(st: &State, x: &Step) -> Mark {
-    if x.task || !x.done { if x.done { Mark::Done } else if list(set(st, "onboard.skipped")).contains(&x.id) { Mark::Skipped } else { Mark::Todo } }
-    else if list(set(st, "onboard.seen")).contains(&x.id) { Mark::Done } else { Mark::Todo }
+    if x.done { Mark::Done } else if list(set(st, "onboard.skipped")).contains(&x.id) { Mark::Skipped } else { Mark::Todo }
 }
 
 /// Whether setup is on screen for this view. Never on a phone (D9). It comes up by itself on a home with nothing in it, or one where it already began;
@@ -779,33 +789,21 @@ pub fn resume(st: &State, session: &Value) -> Value {
 }
 
 fn step_id<'a>(st: &'a State, session: &'a Value) -> &'a str { let d = draft(session, "@ob.step"); if d.is_empty() { set(st, "onboard.step") } else { d } }
-/// The steps, their marks, and where the view is: the step it names (mapping legacy ids cleanly), or the first not done.
+/// The steps, their marks, and where the view is: the step it names (legacy ids mapped), or the first not done. Never past setup while its
+/// gate is shut, and never past the project until there is one or it was skipped: a project that could not be made leaves the person on its step.
 fn walk(f: &Facts, st: &State, session: &Value, c: &Client, user_home: &str) -> (Vec<Step>, Vec<(String, String, Mark)>, usize) {
-    let steps = all(f, st, session, c, user_home);
+    let steps = all(f, session, c, user_home);
     let marks: Vec<(String, String, Mark)> = steps.iter().map(|x| (x.id.to_string(), x.rail_title.to_string(), mark(st, x))).collect();
     let raw_id = step_id(st, session);
     let mapped = map_step_id(raw_id);
-    let i = steps.iter().position(|x| x.id == raw_id || (!mapped.is_empty() && x.id == mapped))
+    let mut i = steps.iter().position(|x| !mapped.is_empty() && x.id == mapped)
         .unwrap_or_else(|| if raw_id.is_empty() { 0 } else { marks.iter().position(|m| m.2 != Mark::Done).unwrap_or(0) });
+    if let Some(p) = steps.iter().position(|x| x.id == "project") { if i > p && marks[p].2 == Mark::Todo { i = p } }
+    if steps[0].id == "setup" && !steps[0].done { i = 0 }
     (steps, marks, i)
 }
-
-/// Starter prompts shown on Step 3 when a coding agent is ready.
-pub const STARTERS: &[&str] = &[
-    "Create a 2-layer USB-C blinky board",
-    "Review this project and list next steps",
-    "Model a snap-fit enclosure in SolidCraft",
-];
-
-/// Four crisp orientation cards shown on Step 3 so new users immediately understand the core workspace.
-pub fn quick_guide() -> Value {
-    json!([
-        {"title": "Projects", "desc": "Each folder holds your boards, schematics, and code."},
-        {"title": "Threads", "desc": "Each thread runs an agent in its own branch."},
-        {"title": "Assistant", "desc": "Talk to it to start and coordinate threads across projects. It remembers your work."},
-        {"title": "Viewers and keys", "desc": "Boards, schematics, and 3D open beside chat. Press ? for keys."}
-    ])
-}
+/// Whether setup may be closed where it is: always once an agent is set up; before that only on a home that was already in use.
+fn may_leave(f: &Facts, st: &State, open: bool) -> bool { open || set(st, "onboard.done") == "1" || !f.projects().is_empty() }
 
 /// What a computer draws while setup is up, None when it is not (and always None on a phone).
 pub fn view(st: &State, session: &Value, info: &Value, c: &Client, user_home: &str) -> Option<Value> {
@@ -813,92 +811,41 @@ pub fn view(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     Some(page(st, session, info, c, user_home))
 }
 
-/// The step on screen, with the rail and the rows the desktop draws beside it.
+/// The step on screen, with the rail and the step's own keys.
 pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &str) -> Value {
     let f = Facts::of(st, info);
     let oc = super::onboard_cloud::org_configured(&f);
     let (steps, marks, i) = walk(&f, st, session, c, user_home);
     let x = &steps[i];
-    let last = i + 1 == steps.len();
-    let ef_mode = s(&x.enterprise_form, "mode");
-    let bot_only = oc.seat_tier == "bot_only";
-    let has_agent = oc.providers_managed || has_ready_agent(&f);
-    let has_project = !f.projects().is_empty();
-    let first_task = draft(session, "@f.obfirst").trim();
-
-    // Choice cards, Sign-in (idle), Waiting, and Policy-blocked have their own focal actions: no competing footer Next.
-    let hide_footer_next = !x.choice_cards.is_empty() || matches!(ef_mode, "idle" | "waiting" | "policy_blocked");
-    let next = if hide_footer_next {
-        ""
-    } else if x.id == "welcome" && ef_mode == "signed_in" {
-        "Continue"
-    } else if x.id == "start" {
-        if bot_only {
-            "Open workspace"
-        } else if !has_project && !first_task.is_empty() && has_agent {
-            "Create and start"
-        } else if !has_project {
-            "Create project and open"
-        } else if !first_task.is_empty() && has_agent {
-            "Start and open"
-        } else {
-            "Open workspace"
-        }
-    } else if x.id == "setup" && !x.done && has_agent && kicad_installing(info) {
-        "Continue"
-    } else if x.task && !x.done && !x.accept {
-        "Skip step"
-    } else {
-        "Next"
+    let (open, why) = gate(&f, &oc);
+    let next = match x.id {
+        "project" if x.done && !wants_new(session) => "Continue",
+        "project" => "Create project",
+        "bots" if f.projects().is_empty() => "Open Backplane",
+        "bots" => "Open my project",
+        _ => "Continue",
     };
-
-    let mut rows = x.rows.clone();
-    let (mut lead, mut kept) = (false, false);
-    for b in rows.iter_mut().flat_map(|r| r["buttons"].as_array_mut().into_iter().flatten()) {
-        let a = s(b, "action").to_string();
-        if b["on"] == true && a.starts_with("ob-") && !matches!(a.as_str(), "ob-usage" | "ob-aon-pick") {
-            if lead || (next != "Skip step" && a != "ob-thread") { b["on"] = json!(false) } else { kept = true }
-            lead = true;
-        }
-    }
-    let quiet_next = (x.id == "setup" && !has_agent && kicad_installing(info)) || (x.id == "setup" && kept);
-    let skipped_list = list(set(st, "onboard.skipped"));
-    // One rail rule across GPUI & Web: a step is ticked once the user has passed it (`idx < i`);
-    // skipped steps keep their distinct "skipped" mark; current & future steps stay "todo".
-    let rail: Vec<Value> = steps.iter().zip(marks.iter()).enumerate().map(|(idx, (step_item, m))| {
-        let rail_state = if idx < i {
-            if skipped_list.contains(&step_item.id) || m.2 == Mark::Skipped { "skipped" } else { "done" }
-        } else {
-            "todo"
-        };
-        json!({"id": step_item.id, "title": step_item.rail_title, "group": step_item.group, "state": rail_state})
-    }).collect();
+    // a step is ticked once the person has passed it; a skipped one keeps its own mark
+    let rail: Vec<Value> = steps.iter().zip(marks.iter()).enumerate().map(|(n, (x, m))| json!({"id": x.id, "title": x.rail_title, "state": if n >= i { "todo" } else if m.2 == Mark::Skipped { "skipped" } else { "done" }})).collect();
     let done_n = marks.iter().filter(|m| m.2 == Mark::Done).count();
-    let counter = format!("{} of {}", i + 1, steps.len());
-    let (skip_label, skip_action) = if x.id == "start" && !bot_only && !has_project {
-        ("Skip project", "ob-skip-project")
-    } else if last || i == 0 || next == "Skip step" {
-        ("", "ob-skip")
-    } else {
-        ("Skip setup", "ob-skip")
+    let (skip, skip_action) = match x.id {
+        "project" if !x.done => ("Skip for now", "ob-skip-project"),
+        "setup" if may_leave(&f, st, open) => ("Finish later", "ob-skip"),
+        _ => ("", "ob-skip"),
     };
-    let focal = x.id == "welcome";
-    let starters = if x.id == "start" && !bot_only && has_agent { json!(STARTERS) } else { json!([]) };
-    let guide = if x.id == "start" { quick_guide() } else { json!([]) };
-
-    json!({
-        "id": x.id, "step": i, "count": steps.len(), "counter": counter,
-        "title": x.title, "body": x.body, "focal": focal,
-        "refresh_action": if x.id == "setup" { "ob-check" } else { "" },
-        "next": next, "back": "Back", "skip": skip_label, "skip_action": skip_action,
-        "first": i == 0, "off": "",
-        "end": "", "open_url": if x.id == "welcome" { super::onboard_cloud::open_url(info) } else { String::new() },
-        "quiet_next": quiet_next, "group": x.group, "panel": x.panel,
-        "rows": rows, "choice_cards": x.choice_cards, "enterprise_form": x.enterprise_form,
-        "org_configured": oc.to_json(), "choices": x.choices, "steps": rail,
-        "starters": starters, "guide": guide,
+    let mut p = json!({
+        "id": x.id, "step": i, "count": steps.len(), "counter": format!("{} of {}", i + 1, steps.len()),
+        "title": x.title, "body": x.body, "refresh_action": if x.id == "setup" { "ob-check" } else { "" },
+        "next": next, "back": "Back", "skip": skip, "skip_action": skip_action, "first": i == 0,
+        "gate": {"ok": x.id != "setup" || open, "text": if x.id == "setup" { why.as_str() } else { "" }},
+        "open_url": super::onboard_cloud::open_url(info), "enterprise_form": Value::Null, "panel": "",
+        "org_configured": oc.to_json(), "steps": rail, "extras": [],
         "state": mark(st, x).word(), "progress": format!("{done_n} of {} done", marks.len()),
-    })
+    });
+    if let (Some(p), Some(own)) = (p.as_object_mut(), x.own.as_object()) { p.extend(own.clone()); }
+    // the rows' boxes and presses are read from `rows` by every client's form code
+    p["rows"] = p["extras"].clone();
+    p
 }
 
 /// The rows of Settings, Setup: where it stands, and the way back in. A phone only says where setup is.
@@ -908,7 +855,7 @@ pub fn settings_rows(st: &State, session: &Value, info: &Value, c: &Client, user
     let done = set(st, "onboard.done") == "1";
     let mut v = vec![if done { row("Setup is finished", &format!("{}. Run it again to check what changed.", s(&p, "progress")), vec![btn("Run setup again", "ob-open", "start", true)]) }
         else if !set(st, "onboard.step").is_empty() { row("Setup is not finished", &s(&p, "progress").to_string(), vec![btn("Resume setup", "ob-open", "resume", true), btn("Start again", "ob-open", "start", false)]) }
-        else { row("Setup", "Three short steps: sign in or stay local, agents and design tools, and your first project.", vec![btn("Run setup", "ob-open", "start", true)]) }];
+        else { row("Setup", "Three short steps: your tools and agents, your first project, and your bots.", vec![btn("Run setup", "ob-open", "start", true)]) }];
     for x in p["steps"].as_array().into_iter().flatten() {
         let word = match s(x, "state") { "done" => "Done", "skipped" => "Skipped", _ => "Not done" };
         v.push(row(s(x, "title"), word, vec![btn("Go", "ob-go", s(x, "id"), false)]));
@@ -922,7 +869,7 @@ fn with(v: &str, id: &str) -> String { let mut l = list(v); if !l.contains(&id) 
 
 /// Whether this press ended setup for good: its patch empties the step.
 pub fn ended(action: &str, patch: &Value) -> bool {
-    matches!(action, "ob-next" | "ob-end" | "ob-uber-open" | "ob-finish" | "ob-skip-project")
+    matches!(action, "ob-next" | "ob-end" | "ob-uber-open" | "ob-finish")
         && patch["drafts"]["@ob.step"] == ""
         && patch["drafts"]["@ob.open"] == ""
 }
@@ -937,63 +884,29 @@ pub fn land_uber(st: &State) -> Option<String> { uber_of(st) }
 /// Always-on presses that are not `ob-*` (present/onboard_alwayson.rs answers them): setup's while it is up, the Machines page's otherwise.
 fn step4_press(action: &str) -> bool { action.starts_with("alwayson-") || action.starts_with("machine-signin") || action == "machine-home" || action == "machine-home-replace" }
 
-fn finish_setup(
-    f: &Facts,
-    st: &State,
-    session: &Value,
-    user_home: &str,
-    oc: &super::onboard_cloud::OrgConfigured,
-    create_project: bool,
-    ask: &mut Ask,
-) -> Value {
-    // Ensure assistant exists (or apply custom name/cat edits); if invalid custom name, stay on step with error.
-    if let Err(err_patch) = super::onboard_uber::ensure_on_finish(f, session, ask) {
-        return err_patch;
-    }
+/// Setup's end: the assistant is there (made when it was not, with the name typed), and the home is marked set up.
+fn finish_setup(f: &Facts, session: &Value, ask: &mut Ask) -> Value {
+    if let Err(err_patch) = super::onboard_uber::ensure_on_finish(f, session, ask) { return err_patch }
     super::onboard_alwayson::next(f, session, ask);
-
-    let bot_only = oc.seat_tier == "bot_only";
-    let has_agent = oc.providers_managed || has_ready_agent(f);
-    let first_text = draft(session, "@f.obfirst").trim().to_string();
-    let mut want_new = String::new();
-    let at = format!("{}|{}", s(&session["info"], "local.machine"), s(&session["info"], "local.generation"));
-
-    if create_project && !bot_only {
-        let ps = f.projects();
-        if let Some(p) = ps.iter().max_by_key(|p| p.created) {
-            if !first_text.is_empty() && has_agent {
-                if let Some(pid) = st.projects.iter().find(|(_, x)| x.root == p.root).map(|(i, _)| i.as_str()) {
-                    want_new = ask.rid.to_string();
-                    ask.send("project.start", json!({"project": pid, "msg": format!("ob{}-{}", st.seq, ask.rid), "text": first_text}));
-                }
-            }
-        } else {
-            let raw = draft(session, "@f.obproject").trim().to_string();
-            let path = if raw.is_empty() { first_board(user_home) } else { raw };
-            if !(path.starts_with('/') || path.starts_with('~') || path.chars().nth(1) == Some(':')) {
-                return json!({"drafts": {"@ob.project.err": "Give the full path, starting at the top of the disk."}});
-            }
-            want_new = ask.rid.to_string();
-            let mut p = json!({"path": path, "orAdd": true});
-            if !first_text.is_empty() && has_agent {
-                p["text"] = json!(first_text);
-            }
-            ask.send("project.new", p);
-        }
-    }
-
     ask.send("telemetry.notice.act", json!({"action": "setup"}));
     ask.put("onboard.done", "1");
     ask.put("onboard.step", "");
-    let mut drafts = json!({
-        "@ob.step": "", "@ob.open": "", "@ob.closed": "",
-        "@ob.project.err": "", "@f.obfirst": "", "@ob.panel": "",
-    });
-    if !want_new.is_empty() {
-        drafts["@want.new"] = json!(want_new);
-        drafts["@want.new.at"] = json!(at);
-    }
-    json!({"drafts": drafts})
+    json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": "", "@ob.project.err": "", "@ob.panel": "", "@ob.template": ""}})
+}
+/// The project step's Next: asks for the project and moves on. `walk` holds the page until the project is there. Err: what is wrong with the boxes.
+fn create_project(session: &Value, user_home: &str, ask: &mut Ask) -> Result<Value, &'static str> {
+    let (name, folder) = project_fields(session, user_home);
+    let (name, folder) = (name.trim(), folder.trim());
+    if name.is_empty() { return Err("Give the project a name.") }
+    let folder = if folder.is_empty() { first_board(user_home) } else { folder.to_string() };
+    if !(folder.starts_with('/') || folder.starts_with('~') || folder.starts_with("\\\\") || folder.chars().nth(1) == Some(':')) { return Err("Give the full path, starting at the top of the disk.") }
+    let mut p = json!({"path": folder, "orAdd": true, "title": name});
+    let task = template(session).task;
+    if !task.is_empty() { p["text"] = json!(task); }
+    let want = ask.rid.to_string();
+    ask.send("project.new", p);
+    // the reply opens the project's first thread, so setup ends inside it
+    Ok(json!({"@want.new": want, "@want.new.at": format!("{}|{}", s(&session["info"], "local.machine"), s(&session["info"], "local.generation"))}))
 }
 
 /// A press in setup. None for what is not setup's.
@@ -1001,7 +914,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     if !action.starts_with("ob-") && action != "bfield" && !(step4_press(action) && due(st, session)) { return None }
     if action == "bfield" {
         let (name, text) = value.split_once('\u{1f}')?;
-        if !(matches!(name, "obkicad" | "obfreecad" | "obproject" | "obfirst" | "obubername" | "obubercustom" | "obcloudurl" | "obcloudorg" | "obcloudtoken") || name.starts_with("obaon")) { return None }
+        if !(matches!(name, "obkicad" | "obfreecad" | "obname" | "obproject" | "obubername" | "obubercustom" | "obcloudurl" | "obcloudorg" | "obcloudtoken") || name.starts_with("obaon")) { return None }
         let mut drafts = json!({format!("@f.{name}"): text});
         // a new name: what the last one was refused for is no longer said
         if name == "obubername" && !draft(session, "@ob.uber.err").is_empty() { drafts["@ob.uber.err"] = json!(""); }
@@ -1011,6 +924,8 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     let f = Facts::of(st, info);
     let oc = super::onboard_cloud::org_configured(&f);
     let (steps, _, i) = walk(&f, st, session, c, user_home);
+    let (open, _) = gate(&f, &oc);
+    let leave = may_leave(&f, st, open);
     let go = |id: &str, ask: &mut Ask| -> Value {
         ask.put("onboard.step", id); ask.send("onboard.check", json!({}));
         json!({"drafts": {"@ob.step": id, "@ob.project.err": "", "@invite": Value::Null, "@ob.panel": ""}})
@@ -1021,58 +936,55 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
         ask.put("onboard.step", "");
         json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": ""}})
     };
+    let after = |id: &str| steps.iter().position(|x| x.id == id).and_then(|n| steps.get(n + 1)).map_or("bots", |x| x.id);
     let mut patch = if let Some(p) = super::onboard_alwayson::act(&f, session, c, action, value, &mut ask) { p } else if let Some(p) = super::onboard_cloud::act(&f, session, action, value, &mut ask) { p } else { match action {
-        // Stay local: recorded, and on to the next step
-        "ob-cloud-local" => {
-            if steps[i].id != "welcome" { return None }
-            ask.put(super::onboard_cloud::CHOICE, "local");
-            let next_id = steps.get(i + 1).map(|s| s.id).unwrap_or("start");
-            go(next_id, &mut ask)
-        }
-        "ob-next" => {
-            let x = &steps[i];
-            if x.id == "start" || i + 1 == steps.len() {
-                finish_setup(&f, st, session, user_home, &oc, true, &mut ask)
-            } else {
-                if x.id == "welcome" {
-                    if matches!(s(&x.enterprise_form, "mode"), "policy_blocked" | "waiting") {
-                        return Some(Out { patch: json!({}), cmds: vec![] });
-                    }
-                    super::onboard_cloud::next(&f, &mut ask);
-                } else if x.task && !x.done {
-                    ask.put("onboard.skipped", &with(set(st, "onboard.skipped"), x.id));
-                } else if !x.task {
-                    ask.put("onboard.seen", &with(set(st, "onboard.seen"), x.id));
+        // the gate, for every client: nothing goes past setup while no agent is set up
+        "ob-next" | "ob-finish" | "ob-skip-project" if !open => json!({}),
+        "ob-next" => match steps[i].id {
+            "setup" => {
+                super::onboard_cloud::next(&f, &mut ask);
+                // the star on screen becomes the default in force, also when nobody pressed one
+                if let Some(l) = default_login(&f).filter(|l| !oc.providers_managed && !is_recorded(&f, l)) { make_default(&l, &mut ask); }
+                go(after("setup"), &mut ask)
+            }
+            "project" if steps[i].done && !wants_new(session) => go(after("project"), &mut ask),
+            "project" => match create_project(session, user_home, &mut ask) {
+                Err(why) => json!({"drafts": {"@ob.project.err": why}}),
+                Ok(want) => {
+                    let skipped: Vec<&str> = list(set(st, "onboard.skipped")).into_iter().filter(|x| *x != "project").collect();
+                    if skipped.len() != list(set(st, "onboard.skipped")).len() { ask.put("onboard.skipped", &skipped.join(",")); }
+                    let mut p = go(after("project"), &mut ask);
+                    for (k, v) in want.as_object().into_iter().flatten() { p["drafts"][k] = v.clone(); }
+                    p
                 }
-                go(steps[i + 1].id, &mut ask)
-            }
-        }
-        "ob-finish" => finish_setup(&f, st, session, user_home, &oc, true, &mut ask),
-        "ob-skip-project" => finish_setup(&f, st, session, user_home, &oc, false, &mut ask),
+            },
+            _ => finish_setup(&f, session, &mut ask),
+        },
+        "ob-finish" => finish_setup(&f, session, &mut ask),
+        "ob-skip-project" => { ask.put("onboard.skipped", &with(set(st, "onboard.skipped"), "project")); go(after("project"), &mut ask) }
         "ob-back" => {
-            if steps[i].id == "welcome" && draft(session, "@ob.cloud.mode") == "enterprise" {
-                json!({"drafts": {"@ob.cloud.mode": "", "@ob.cloud.token": ""}})
-            } else {
-                go(steps[i.saturating_sub(1)].id, &mut ask)
-            }
+            if steps[i].id == "setup" && draft(session, "@ob.cloud.mode") == "enterprise" { json!({"drafts": {"@ob.cloud.mode": "", "@ob.cloud.token": ""}}) }
+            else { go(steps[i.saturating_sub(1)].id, &mut ask) }
         }
         "ob-uber" => super::onboard_uber::act(&f, session, value, &mut ask)?,
         "ob-go" => {
             let target = if steps.iter().any(|x| x.id == value) { value } else { map_step_id(value) };
             if target.is_empty() || !steps.iter().any(|x| x.id == target) { return None }
-            if !steps[i].task && steps[i].id != target && due(st, session) {
-                ask.put("onboard.seen", &with(set(st, "onboard.seen"), steps[i].id));
-            }
+            // the steps after setup open once an agent is set up
+            if target != "setup" && !open { return Some(Out { patch: json!({}), cmds: vec![] }) }
             let mut p = go(target, &mut ask);
             p["drafts"]["@ob.open"] = json!("1");
             p["drafts"]["@ob.closed"] = json!("");
             p["open"] = json!({"settings": false});
             p
         }
+        "ob-skip" if !leave => json!({}),
         // Finish later / Skip setup: closed here until the next launch, the step kept
         "ob-skip" => { ask.put("onboard.step", steps[i].id); json!({"drafts": {"@ob.closed": "1", "@ob.open": ""}}) }
+        "ob-end" if !leave => json!({}),
         "ob-end" => { let mut p = end(&mut ask); p["drafts"]["@ob.closed"] = json!(""); p }
-        "ob-uber-open" => finish_setup(&f, st, session, user_home, &oc, false, &mut ask),
+        "ob-uber-open" if !open => json!({}),
+        "ob-uber-open" => finish_setup(&f, session, &mut ask),
         // from Settings or the sidebar: "start" at the first step, anything else where it was left
         "ob-open" => {
             let first = if value == "start" { steps[0].id.to_string() } else { steps[i].id.to_string() };
@@ -1088,15 +1000,28 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             json!({"drafts": {"@ob.open": "1", "@ob.closed": "", "@ob.step": first, "@ob.cloud.mode": ""}, "open": {"settings": false}})
         }
         "ob-install" => { if value.is_empty() { return None } ask.send("onboard.install", json!({"tool": value})); json!({}) }
-        "ob-kicad-install" => { ask.send("kicad.install", json!({"consent": true})); json!({}) }
+        "ob-kicad-install" => {
+            let mut p = json!({"consent": true}); if !value.is_empty() { p["version"] = json!(value); }
+            ask.send("kicad.install", p); json!({})
+        }
+        "ob-blood-ask" => json!({"drafts": {"@ob.blood": "ask"}}),
+        "ob-blood-cancel" => json!({"drafts": {"@ob.blood": ""}}),
+        "ob-blood-install" => {
+            if draft(session, "@ob.blood") != "ask" { return None }
+            ask.send("kicad.install", json!({"consent": true, "version": value})); json!({"drafts": {"@ob.blood": ""}})
+        }
         "ob-solidcraft-install" => { ask.send("editor.solidcraft.install", json!({"consent": true})); json!({}) }
         "ob-kicad-locate" => json!({"drafts": {"@ob.kicadlocate": "1"}}),
         "ob-check" => { ask.send("onboard.check", json!({})); json!({}) }
-        "ob-more" => json!({"drafts": {"@ob.more": if draft(session, "@ob.more") == "1" { "" } else { "1" }}}),
-        "ob-agents-all" => json!({"drafts": {"@ob.agents.all": if draft(session, "@ob.agents.all") == "1" { "" } else { "1" }, "@ob.panel": ""}}),
         "ob-extra" if value == "uber" => json!({"drafts": {"@ob.extra.uber": if draft(session, "@ob.extra.uber") == "1" { "" } else { "1" }}}),
-        "ob-starter" => json!({"drafts": {"@f.obfirst": value}}),
-        "ob-connect" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value}}) }
+        "ob-star" => { let a = starred(&f, value)?; make_default(&a, &mut ask); json!({}) }
+        // an agent that cannot say whether it is signed in: the person says so
+        "ob-vouch" => {
+            let a = AGENTS.iter().find(|a| a.id == value && agent_state(&f, a) == AgentState::Unsure)?;
+            ask.put(VOUCHED, &with(set(st, VOUCHED), a.id)); json!({})
+        }
+        "ob-template" => { TEMPLATES.iter().find(|x| x.id == value)?; json!({"drafts": {"@ob.template": value}}) }
+        "ob-connect" | "ob-add-account" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value}}) }
         "ob-import" => {
             if let Some(at) = value.strip_prefix("ack:") { ask.put(super::super::import014::ACK, at); return Some(Out { patch: json!({}), cmds: ask.cmds }) }
             if value == "later" { return Some(Out { patch: json!({"drafts": {"@import.later": "1"}}), cmds: ask.cmds }) }
@@ -1117,20 +1042,6 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
         }
         "ob-kicad" => { let raw = draft(session, "@f.obkicad").trim().to_string(); ask.put("kicad.path", &raw); ask.send("onboard.check", json!({"kicad": raw})); json!({}) }
         "ob-freecad" => { let raw = draft(session, "@f.obfreecad").trim().to_string(); ask.put("freecad.path", &raw); ask.send("onboard.check", json!({"freecad": raw})); json!({}) }
-        "ob-project" => {
-            let raw = draft(session, "@f.obproject").trim().to_string();
-            let path = if raw.is_empty() { first_board(user_home) } else { raw };
-            if !(path.starts_with('/') || path.starts_with('~') || path.chars().nth(1) == Some(':')) { return Some(Out { patch: json!({"drafts": {"@ob.project.err": "Give the full path, starting at the top of the disk."}}), cmds: ask.cmds }) }
-            ask.send("project.new", json!({"path": path, "orAdd": true, "starter": false}));
-            json!({"drafts": {"@ob.project.err": "", "@f.obproject": Value::Null}})
-        }
-        "ob-thread" => {
-            let text = draft(session, "@f.obfirst").trim().to_string();
-            if !st.projects.contains_key(value) { return None }
-            if !text.is_empty() { ask.send("project.start", json!({"project": value, "msg": format!("ob{}-{}", st.seq, ask.rid), "text": text})); }
-            else if f.threads_in(value) == 0 { ask.send("thread.create", json!({"project": value})); }
-            json!({"drafts": {"@f.obfirst": ""}})
-        }
         _ => return None,
     } };
     if ask.rid != session["rid"].as_u64().unwrap_or(1) { patch["rid"] = json!(ask.rid); }
@@ -1146,29 +1057,106 @@ mod tests {
     fn info(os: &str) -> Value { json!({"os": os, "home": "/h/.backplane/hub", "listen": "127.0.0.1:3800", "tailscale": "off"}) }
     /// A state whose checks found `checks`, with these settings.
     fn cst(checks: Value, kv: &[(&str, &str)]) -> State { let mut x = st(kv); x.settings.insert("onboard.checks".into(), checks.to_string()); x }
-    fn blank() -> Value { json!({"exe": "/opt/bp/backplane-hub", "onPath": "", "agents": {}, "accounts": {}, "kicad": {}, "freecad": {}, "devices": 0, "tailscale": "off"}) }
+    fn blank() -> Value { json!({"exe": "/opt/bp/backplane-hub", "onPath": "", "agents": {}, "accounts": {}, "kicad": {}, "freecad": {}, "devices": 0, "tailscale": "off", "git": true}) }
+    fn claude() -> Value { let mut c = blank(); c["agents"]["claude"] = json!({"path": "/x/claude", "version": "2.1", "signed": "yes", "who": "a@example.com"}); c }
+    fn with_project(mut s: State) -> State { s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Blinky","root":"/h/blinky","at":1})); s }
     fn at(st_: &State, id: &str, i: &Value, c: &Client) -> Value { page(st_, &sess(json!({"@ob.step": id})), i, c, "/h") }
     fn at_with(st_: &State, d: Value, i: &Value) -> Value { page(st_, &sess(d), i, &desk(), "/h") }
+    fn press(st_: &State, d: Value, action: &str, value: &str) -> Option<Out> { act(st_, "h", &sess(d), &info("linux"), &desk(), "/h", action, value) }
     fn setting_of(o: &Out, key: &str) -> Option<String> { o.cmds.iter().filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).find(|v| v["m"] == "setting.set" && v["p"]["key"] == key).map(|v| s(&v["p"], "value").to_string()) }
     fn sent(o: &Out, m: &str) -> Vec<Value> { o.cmds.iter().filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).filter(|v| v["m"] == m).map(|v| v["p"].clone()).collect() }
-    fn row_of(p: &Value, label: &str) -> Value { p["rows"].as_array().unwrap().iter().find(|r| r["label"] == label).cloned().unwrap_or_else(|| panic!("no {label} row in {}", p["rows"])) }
+    fn extra_of(p: &Value, label: &str) -> Value { p["extras"].as_array().unwrap().iter().find(|r| r["label"] == label).cloned().unwrap_or_else(|| panic!("no {label} row in {}", p["extras"])) }
+    fn agent_of(p: &Value, id: &str) -> Value { p["agents"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap() }
+    fn stars(p: &Value) -> Vec<String> { p["agents"].as_array().unwrap().iter().flat_map(|a| a["accounts"].as_array().unwrap()).filter(|x| x["star"]["on"] == true).map(|x| s(&x["star"], "value").to_string()).collect() }
 
+    #[test] fn nothing_goes_past_setup_until_an_agent_is_set_up() {
+        let i = info("linux");
+        let mut out = blank(); out["agents"]["claude"] = json!({"path": "/x", "version": "2", "signed": "no"});
+        let mut old = claude(); old["agents"]["claude"]["support"] = json!({"state": "old", "version": "1", "min": "2"});
+        for (c, what) in [(blank(), "none installed"), (out, "signed out"), (old, "too old to run")] {
+            let s0 = cst(c, &[]);
+            for id in ["setup", "project", "bots", "start", "done"] { let p = at(&s0, id, &i, &desk()); assert_eq!((p["id"].clone(), p["gate"]["ok"].clone()), (json!("setup"), json!(false)), "{what}, {id}"); assert!(!s(&p["gate"], "text").is_empty()); }
+            for (a, v) in [("ob-next", ""), ("ob-finish", ""), ("ob-skip-project", ""), ("ob-uber-open", ""), ("ob-go", "project"), ("ob-go", "bots"), ("ob-skip", ""), ("ob-end", "")] {
+                let o = press(&s0, json!({}), a, v).unwrap(); assert!(o.cmds.is_empty() && o.patch == json!({}), "{what}: {a} {v} did {:?} {}", o.cmds, o.patch);
+            }
+        }
+        let ok = cst(claude(), &[]);
+        assert_eq!(at(&ok, "setup", &i, &desk())["gate"]["ok"], true);
+        assert_eq!(setting_of(&press(&ok, json!({}), "ob-next", "").unwrap(), "onboard.step").as_deref(), Some("project"));
+    }
+    #[test] fn an_account_that_connects_opens_the_gate_without_a_new_check() {
+        let mut c = blank(); c["agents"]["claude"] = json!({"path": "/x", "version": "2", "signed": "no"});
+        let inv = |state: &str| json!({"version": 1, "profiles": [{"id": "w", "provider": "claude", "state": state, "epoch": 3, "label": "Work", "identity": {"email": "me@example.com"}}]}).to_string();
+        for (state, open) in [("connecting", false), ("expired", false), ("connected", true)] {
+            assert_eq!(at(&cst(c.clone(), &[("accounts.inventory", &inv(state))]), "setup", &info("linux"), &desk())["gate"]["ok"], open, "{state}");
+        }
+    }
+    #[test] fn an_agent_that_cannot_tell_is_set_up_once_the_person_says_so() {
+        let mut c = blank(); c["agents"]["omp"] = json!({"path": "/x/omp", "version": "1", "signed": "unknown"});
+        let s0 = cst(c.clone(), &[]);
+        assert_eq!(at(&s0, "setup", &info("linux"), &desk())["gate"]["ok"], false);
+        assert_eq!(setting_of(&press(&s0, json!({}), "ob-vouch", "omp").unwrap(), VOUCHED).as_deref(), Some("omp"));
+        assert!(press(&s0, json!({}), "ob-vouch", "claude").is_none(), "only one that cannot tell");
+        assert_eq!(at(&cst(c, &[(VOUCHED, "omp")]), "setup", &info("linux"), &desk())["gate"]["ok"], true);
+    }
+    #[test] fn one_star_is_on_and_a_press_moves_it() {
+        let i = info("linux");
+        let mut c = claude(); c["agents"]["agy"] = json!({"path": "/x/agy", "version": "1.3", "signed": "yes"});
+        let inv = json!({"version": 1, "defaultLogin": {"claude": {"state": "known", "email": "a@example.com"}}, "profiles": [
+            {"id": "twin", "provider": "claude", "state": "connected", "epoch": 1, "label": "Same", "sameAsDefault": true},
+            {"id": "w", "provider": "claude", "state": "connected", "epoch": 3, "label": "Work"},
+            {"id": "x", "provider": "claude", "state": "expired", "epoch": 1, "label": "Old"}]}).to_string();
+        let kv = |more: &[(&'static str, &'static str)]| { let mut v = vec![("accounts.inventory", inv.as_str())]; v.extend_from_slice(more); cst(c.clone(), &v) };
+        let p = at(&kv(&[]), "setup", &i, &desk());
+        assert_eq!(stars(&p), ["claude||0"], "nothing chosen: the first ready login");
+        let a = agent_of(&p, "claude"); assert_eq!(a["accounts"].as_array().unwrap().len(), 3, "the CLI's login and its twin are one: {a}"); assert_eq!(a["accounts"][2]["star"], Value::Null, "an expired one cannot be the default");
+        assert_eq!(stars(&at(&kv(&[("agent.provider", "claude"), ("account.default.claude", r#"{"id":"w","epoch":3}"#)]), "setup", &i, &desk())), ["claude|w|3"]);
+        assert_eq!(stars(&at(&kv(&[("agent.provider", "claude"), ("account.default.claude", r#"{"id":"twin","epoch":1}"#)]), "setup", &i, &desk())), ["claude||0"]);
+        assert_eq!(stars(&at(&kv(&[("agent.provider", "antigravity")]), "setup", &i, &desk())), ["antigravity||0"]);
+        assert_eq!(sent(&press(&kv(&[]), json!({}), "ob-star", "claude|w|3").unwrap(), "accounts.default"), [json!({"provider": "claude", "profile": "w", "epoch": 3, "agentDefault": true})]);
+        assert_eq!(setting_of(&press(&kv(&[]), json!({}), "ob-star", "antigravity||0").unwrap(), "agent.provider").as_deref(), Some("antigravity"));
+        for bad in ["claude|x|1", "claude|w|2", "codex||0", ""] { assert!(press(&kv(&[]), json!({}), "ob-star", bad).is_none(), "{bad}"); }
+        // Continue records the star shown, once
+        assert_eq!(sent(&press(&kv(&[]), json!({}), "ob-next", "").unwrap(), "accounts.default").len(), 1);
+        assert!(sent(&press(&kv(&[("agent.provider", "claude"), ("account.default.claude", r#"{"id":"w","epoch":3}"#)]), json!({}), "ob-next", "").unwrap(), "accounts.default").is_empty());
+    }
+    #[test] fn setup_shows_every_tool_and_agent() {
+        let mut i = info("linux"); i["models.all"] = json!(json!({"claude": [{"value": "default", "label": "Default"}, {"value": "opus", "label": "Opus 5.6 \u{b7} claude-opus-5-6"}]}).to_string());
+        let p = at(&cst(claude(), &[]), "setup", &i, &desk());
+        let ids = |g: usize| p["tools"][g]["items"].as_array().unwrap().iter().map(|t| s(t, "id").to_string()).collect::<Vec<_>>();
+        assert_eq!((ids(0), ids(1)), (vec!["kicad".into(), "tscircuit".into(), "kicad-blood".into()], vec!["solidcraft".to_string(), "freecad".into()]));
+        assert_eq!(p["agents"].as_array().unwrap().len(), AGENTS.len());
+        let a = agent_of(&p, "claude"); assert_eq!((a["installed"].clone(), a["working"].clone(), a["setup"].clone()), (json!(true), json!(true), json!(true)));
+        assert_eq!(a["models"], json!([{"id": "opus", "name": "Opus 5.6"}]));
+        assert_eq!(p["add_account"]["buttons"].as_array().unwrap().len(), 1, "Codex is not installed, so it takes no account");
+        assert_eq!(press(&cst(claude(), &[]), json!({}), "ob-add-account", "claude").unwrap().patch["drafts"]["@ob.panel"], "claude");
+    }
+    #[test] fn the_project_is_made_and_the_page_waits_for_it() {
+        let i = info("linux"); let s0 = cst(claude(), &[("onboard.step", "project")]);
+        let p = at(&s0, "project", &i, &desk()); assert_eq!((p["next"].clone(), p["project"]["fields"][1]["value"].clone()), (json!("Create project"), json!("~/Backplane/first-board")));
+        let d = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@ob.template": "board"});
+        assert_eq!(at_with(&s0, d.clone(), &i)["project"]["fields"][1]["value"], "~/Backplane/Motor-driver", "the folder follows the name");
+        let o = press(&s0, d, "ob-next", "").unwrap();
+        assert_eq!(sent(&o, "project.new"), [json!({"path": "~/Backplane/Motor-driver", "orAdd": true, "title": "Motor driver", "text": TEMPLATES[1].task})]);
+        assert_eq!(o.patch["drafts"]["@want.new"], "1");
+        assert_eq!(at(&s0, "bots", &i, &desk())["id"], "project", "not there yet, or refused: still on its step");
+        assert_eq!(at(&with_project(cst(claude(), &[])), "bots", &i, &desk())["id"], "bots");
+        for (d, _why) in [(json!({"@ob.step": "project", "@f.obname": " "}), "no name"), (json!({"@ob.step": "project", "@f.obproject": "boards/x"}), "not a full path")] {
+            let o = press(&s0, d, "ob-next", "").unwrap(); assert!(o.cmds.is_empty()); assert!(!s(&o.patch["drafts"], "@ob.project.err").is_empty());
+        }
+        let o = press(&with_project(cst(claude(), &[])), json!({"@ob.step": "project"}), "ob-next", "").unwrap();
+        assert!(sent(&o, "project.new").is_empty(), "a home with a project goes on without another"); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("bots"));
+        assert_eq!(at(&cst(claude(), &[("onboard.skipped", "project")]), "bots", &i, &desk())["id"], "bots", "skipped");
+    }
     #[test] fn an_old_setup_stays_done_and_a_half_done_one_resumes_at_the_mapped_step() {
         let i = info("linux");
         assert!(!due(&st(&[("onboard.done", "1")]), &sess(json!({}))), "finished the old one: done");
-        let mut c = blank(); c["agents"]["claude"] = json!({"path": "/x", "version": "2", "signed": "yes"});
-        // Legacy "tools" resumes on "setup"
-        let half = cst(c.clone(), &[("onboard.step", "tools"), ("onboard.cloud", "local")]);
-        assert!(due(&half, &sess(json!({}))));
-        assert_eq!(page(&half, &sess(json!({})), &i, &desk(), "/h")["id"], "setup");
-        // Legacy "project" resumes on "start"
-        let half2 = cst(c.clone(), &[("onboard.step", "project"), ("onboard.cloud", "local")]);
-        assert_eq!(page(&half2, &sess(json!({})), &i, &desk(), "/h")["id"], "start");
-        // Unknown old id falls back to first step not done
-        let fresh_ids = cst(c, &[("onboard.step", "palette")]);
-        assert_eq!(page(&fresh_ids, &sess(json!({})), &i, &desk(), "/h")["id"], "welcome");
-        let o = act(&half, "h", &sess(json!({})), &i, &desk(), "/h", "ob-next", "").unwrap(); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("start"));
-        let r = act(&half, "h", &sess(json!({"@ob.closed": "1"})), &i, &desk(), "/h", "ob-open", "resume").unwrap(); assert_eq!(r.patch["drafts"]["@ob.step"], "setup");
+        for (old, now) in [("welcome", "setup"), ("cloud", "setup"), ("tools", "setup"), ("agents", "setup"), ("start", "project"), ("project", "project"), ("uber", "bots"), ("done", "bots"), ("palette", "bots")] {
+            let half = with_project(cst(claude(), &[("onboard.step", old)]));
+            assert!(due(&half, &sess(json!({})))); assert_eq!(page(&half, &sess(json!({})), &i, &desk(), "/h")["id"], now, "{old}");
+        }
+        let half = cst(claude(), &[("onboard.step", "tools")]);
+        let r = press(&half, json!({"@ob.closed": "1"}), "ob-open", "resume").unwrap(); assert_eq!(r.patch["drafts"]["@ob.step"], "setup");
     }
     /// Every URL a step can show, on each system.
     fn all_urls() -> Vec<String> {
@@ -1177,7 +1165,7 @@ mod tests {
         for os in ["linux", "darwin", "windows"] { for winget in [false, true] {
             let mut ch = blank(); ch["winget"] = json!(winget);
             let (s0, mut i) = (cst(ch, &[]), info(os)); i["arch"] = json!("x64");
-            for id in STEPS { walk(&at_with(&s0, json!({"@ob.step": id, "@ob.more": "1", "@ob.extra.uber": "1"}), &i), &mut out); }
+            for id in STEPS { walk(&at_with(&s0, json!({"@ob.step": id, "@ob.extra.uber": "1"}), &i), &mut out); }
             i["kicad.status"] = json!("stock"); walk(&at(&s0, "setup", &i, &desk()), &mut out);
         } }
         out.sort(); out.dedup(); out
@@ -1201,21 +1189,26 @@ mod tests {
         assert!(due(&st(&[("onboard.done", "1")]), &sess(json!({"@ob.open": "1"}))), "Settings reopens a finished setup");
         assert!(!due(&st(&[]), &sess(json!({"@ob.closed": "1"}))));
     }
-    #[test] fn start_ends_setup_and_settings_runs_it_again_from_the_start() {
-        let (s0, i) = (cst(blank(), &[]), info("linux"));
-        let o = act(&s0, "h", &sess(json!({"@ob.step": "start"})), &i, &desk(), "/h", "ob-next", "").unwrap(); assert_eq!(setting_of(&o, "onboard.done").as_deref(), Some("1")); assert!(ended("ob-next", &o.patch));
-        let n = act(&s0, "h", &sess(json!({"@ob.step": "setup"})), &i, &desk(), "/h", "ob-next", "").unwrap(); assert!(!ended("ob-next", &n.patch), "a step on is not the end");
+    #[test] fn bots_ends_setup_and_settings_runs_it_again_from_the_start() {
+        let (s0, i) = (with_project(cst(claude(), &[])), info("linux"));
+        let p = at(&s0, "bots", &i, &desk()); assert_eq!((p["next"].clone(), p["bots"].as_array().unwrap().len()), (json!("Open my project"), 4));
+        for a in ["ob-next", "ob-uber-open"] {
+            let o = press(&s0, json!({"@ob.step": "bots", "@f.obubername": "Cody"}), a, "").unwrap(); assert_eq!(setting_of(&o, "onboard.done").as_deref(), Some("1")); assert!(ended(a, &o.patch));
+            assert_eq!(sent(&o, "bots.create")[0]["name"], "Cody");
+        }
+        let n = press(&s0, json!({"@ob.step": "setup"}), "ob-next", "").unwrap(); assert!(!ended("ob-next", &n.patch), "a step on is not the end");
         let fin = cst(blank(), &[("onboard.done", "1")]);
         assert_eq!(settings_rows(&fin, &sess(json!({})), &i, &desk(), "/h")[0]["buttons"][0]["label"], "Run setup again");
-        let r = act(&fin, "h", &sess(json!({})), &i, &desk(), "/h", "ob-open", "start").unwrap();
-        assert_eq!(r.patch["drafts"]["@ob.open"], "1"); assert_eq!(r.patch["drafts"]["@ob.step"], "welcome"); assert_eq!(r.patch["open"]["settings"], false);
+        let r = press(&fin, json!({}), "ob-open", "start").unwrap();
+        assert_eq!(r.patch["drafts"]["@ob.open"], "1"); assert_eq!(r.patch["drafts"]["@ob.step"], "setup"); assert_eq!(r.patch["open"]["settings"], false);
         assert_eq!(sent(&r, "onboard.check").len(), 1, "a rerun detects what is done again");
+        assert_eq!(press(&fin, json!({"@ob.open": "1"}), "ob-skip", "").unwrap().patch["drafts"]["@ob.closed"], "1", "a home already set up can always close a rerun");
         assert_eq!(land(&cst(blank(), &[])), None, "no thread, nowhere to land");
     }
     #[test] fn usage_off_writes_the_real_choice() {
         let (s0, i) = (cst(blank(), &[]), info("linux"));
         let o = act(&s0, "h", &sess(json!({})), &i, &desk(), "/h", "ob-usage", "off").unwrap(); assert_eq!(setting_of(&o, "telemetry.share").as_deref(), Some("off"));
-        assert_eq!(row_of(&at(&cst(blank(), &[("onboard.usage", "on")]), "welcome", &i, &desk()), "Share anonymous usage")["buttons"][0]["on"], true);
+        assert_eq!(extra_of(&at(&cst(blank(), &[("onboard.usage", "on")]), "setup", &i, &desk()), "Share anonymous usage")["buttons"][0]["on"], true);
     }
 
 }
