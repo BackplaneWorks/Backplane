@@ -448,7 +448,7 @@ pub struct Noise { last: HashMap<String, String> }
 impl Noise {
     /// Whether this row shows (oldest first).
     pub fn shown(&mut self, msg: bool, role: &str, akind: &str, text: &str) -> bool {
-        if msg { return true }
+        if msg || akind == "order" { return true } // what became of a Send: each is of its own
         if role == "warn" {
             let same = self.last.get(akind).is_some_and(|t| t == text);
             self.last.insert(akind.to_string(), text.to_string());

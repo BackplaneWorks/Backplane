@@ -5887,6 +5887,18 @@ web.settings.providers	AI providers	AI プロバイダー	Proveedores de IA
 web.settings.providers.browser	Connect a provider in the Backplane desktop or mobile app under Settings → Accounts.	Backplane のデスクトップまたはモバイルアプリの設定 → アカウントからプロバイダーを接続してください。	Conecta un proveedor en la aplicación de escritorio o móvil de Backplane en Configuración → Cuentas.
 order.lead.days	{days, plural, one {Est. lead time: 1 day} other {Est. lead time: {days} days}}	{days, plural, one {目安納期: 1日} other {目安納期: {days}日}}	{days, plural, one {Plazo estimado: 1 día} other {Plazo estimado: {days} días}}
 order.estimate.warnings	Warning: {warnings}	警告: {warnings}	Aviso: {warnings}
+order.note.sent	Sent for a quote: {n, plural, one {# file} other {# files}} from {dir}	見積もりのために送信しました：{dir} の{n, plural, other {#ファイル}}	Enviado para presupuesto: {n, plural, one {# archivo} other {# archivos}} de {dir}
+order.note.changed	Not sent: in {dir} these files are no longer as you approved them: {files}.	送信していません：{dir} の次のファイルは、承認したときの内容と異なります：{files}。	No enviado: en {dir} estos archivos ya no son como los aprobaste: {files}.
+order.note.changed.more	Not sent: in {dir} these files are no longer as you approved them: {files} and {n} more.	送信していません：{dir} の次のファイルは、承認したときの内容と異なります：{files}、ほか{n}件。	No enviado: en {dir} estos archivos ya no son como los aprobaste: {files} y {n} más.
+order.note.space	Not sent: there is not enough space on the disk for a private copy of the files ({need} MB needed, {free} MB free).	送信していません：ファイルの非公開コピーを作るための空き容量がディスクにありません（必要 {need} MB、空き {free} MB）。	No enviado: no hay espacio suficiente en el disco para una copia privada de los archivos (hacen falta {need} MB, hay {free} MB libres).
+order.note.copy	Not sent: a file could not be copied for sending: {why}.	送信していません：送信用にファイルをコピーできませんでした：{why}。	No enviado: no se pudo copiar un archivo para el envío: {why}.
+order.note.old	Not sent: an earlier Backplane asked you, and it did not note what is in the files. A new question is needed.	送信していません：以前のバージョンのBackplaneによる確認で、ファイルの内容が記録されていませんでした。もう一度確認が必要です。	No enviado: la pregunta la hizo una versión anterior de Backplane, que no registró el contenido de los archivos. Hace falta una pregunta nueva.
+order.note.check	Not sent: the last check of the files found a problem: {why}.	送信していません：ファイルの最終チェックで問題が見つかりました：{why}。	No enviado: la última comprobación de los archivos encontró un problema: {why}.
+order.note.stopped	Not sent: Backplane was stopped after you pressed Send and before the files went out.	送信していません：「送信」を押した後、ファイルを送る前にBackplaneが停止しました。	No enviado: Backplane se detuvo después de que pulsaras Enviar y antes de que salieran los archivos.
+order.note.lost	Not sent: Backplane no longer has the list of files you approved.	送信していません：承認したファイルの一覧がBackplaneに残っていません。	No enviado: Backplane ya no tiene la lista de archivos que aprobaste.
+order.note.unreached	Not sent: the order server could not be reached.	送信していません：注文サーバーに接続できませんでした。	No enviado: no se pudo contactar con el servidor de pedidos.
+order.note.refused	Not sent for a quote: the order server did not take the files: {why}.	見積もりには送信されていません。注文サーバーがファイルを受け付けませんでした：{why}。	No enviado para presupuesto: el servidor de pedidos no aceptó los archivos: {why}.
+order.note.unclear	It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.	注文サーバーがファイルを受け取ったかどうかは不明です。はっきりした応答がありませんでした。注文も請求も発生していません。受け取られていた場合でも、Backplaneからその見積もりを確認することはできません。必要なときは、ここで新しい見積もりを依頼してください。	No se sabe si el servidor de pedidos recibió los archivos: no llegó una respuesta clara. No se ha pedido ni cobrado nada. Si los recibió, Backplane no puede consultar ese presupuesto; pide uno nuevo aquí cuando lo quieras.
 web.home.open	Open project home	プロジェクトホームを開く	Abrir la página del proyecto
 web.home.fold	Hide threads	スレッドを隠す	Ocultar hilos
 web.home.unfold	Show threads	スレッドを表示	Mostrar hilos
@@ -10988,6 +11000,27 @@ gpui.press.moved	Some changes were not made: they were waiting for the hub you l
 
     /// order.estimate.warnings = Warning: {warnings}
     static func order_estimate_warnings(warnings: String) -> String { f("order.estimate.warnings", ["warnings": warnings]) }
+
+    /// order.note.sent = Sent for a quote: {n, plural, one {# file} other {# files}} from {dir}
+    static func order_note_sent(n: Int, dir: String) -> String { f("order.note.sent", ["n": String(n), "dir": dir]) }
+
+    /// order.note.changed = Not sent: in {dir} these files are no longer as you approved them: {files}.
+    static func order_note_changed(dir: String, files: String) -> String { f("order.note.changed", ["dir": dir, "files": files]) }
+
+    /// order.note.changed.more = Not sent: in {dir} these files are no longer as you approved them: {files} and {n} more.
+    static func order_note_changed_more(dir: String, files: String, n: String) -> String { f("order.note.changed.more", ["dir": dir, "files": files, "n": n]) }
+
+    /// order.note.space = Not sent: there is not enough space on the disk for a private copy of the files ({need} MB needed, {free} MB free).
+    static func order_note_space(need: String, free: String) -> String { f("order.note.space", ["need": need, "free": free]) }
+
+    /// order.note.copy = Not sent: a file could not be copied for sending: {why}.
+    static func order_note_copy(why: String) -> String { f("order.note.copy", ["why": why]) }
+
+    /// order.note.check = Not sent: the last check of the files found a problem: {why}.
+    static func order_note_check(why: String) -> String { f("order.note.check", ["why": why]) }
+
+    /// order.note.refused = Not sent for a quote: the order server did not take the files: {why}.
+    static func order_note_refused(why: String) -> String { f("order.note.refused", ["why": why]) }
 
     /// web.home.lead = Lead time: {n} days
     static func web_home_lead(n: String) -> String { f("web.home.lead", ["n": n]) }

@@ -39,6 +39,23 @@ class TrTest {
         assertTrue(n > 100)
     }
 
+    /** What became of an order's files: the hub's lines as it writes them (settings/order.rs, order_files.rs), with the names and reasons in them. */
+    @Test fun orderNotesAreSaidInThePhonesLanguage() {
+        for ((en, ja, es) in listOf(
+            Triple("Not sent: in mfg/1 these files are no longer as you approved them: b/bom.csv, b/a.drl.", "送信していません：mfg/1 の次のファイルは、承認したときの内容と異なります：b/bom.csv, b/a.drl。", null),
+            Triple("Not sent for a quote: the order server did not take the files: unknown file type.", "見積もりには送信されていません。注文サーバーがファイルを受け付けませんでした：unknown file type。", "No enviado para presupuesto: el servidor de pedidos no aceptó los archivos: unknown file type."),
+            Triple("Not sent: the order server could not be reached.", null, "No enviado: no se pudo contactar con el servidor de pedidos."))) {
+            if (ja != null) { Tr.fixed = "ja"; assertEquals(ja, Tr.t(en)) }
+            if (es != null) { Tr.fixed = "es"; assertEquals(es, Tr.t(en)) }
+            Tr.fixed = "en"; assertEquals(en, Tr.t(en))
+        }
+        val more = "Not sent: in mfg/1 these files are no longer as you approved them: 1.drl, 2.drl, 3.drl, 4.drl, 5.drl and 2 more."
+        for (l in listOf("ja", "es")) {
+            Tr.fixed = l; val m = Tr.t(more); assertTrue(m, m != more && "2" in m && "5.drl" in m && "more" !in m)
+            for (k in listOf("old", "stopped", "lost", "unreached", "unclear")) { val en = Msg.en[Msg.keys.indexOf("order.note.$k")]; assertTrue(k, Tr.t(en) != en) }
+        }
+    }
+
     /** Msg.kt is what i18n/en.msg and ja.msg say (scripts/i18n-android.py --check, from the JVM too). */
     @Test fun msgIsCurrent() {
         val dir = generateSequence(java.io.File("").absoluteFile) { it.parentFile }.map { java.io.File(it, "i18n") }.first { java.io.File(it, "en.msg").isFile }

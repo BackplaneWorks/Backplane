@@ -384,6 +384,22 @@ mod tests {
             assert_eq!(c.translate_to(&line, Lang::Es).as_deref(), Some(format!("Piezas sin comprobar: {es}, 11 de 12 líneas. Solo importa si el fabricante monta las piezas.").as_str()));
         }
     }
+    /// What became of a Send, the hub's line in the buy thread (settings/order.rs, order_files.rs): as it writes them.
+    #[test] fn what_became_of_an_orders_files_is_said_in_each_language() {
+        let c = cat();
+        for (key, en) in [("sent", "Sent for a quote: 1 file from mfg/1"), ("sent", "Sent for a quote: 12 files from mfg/20261229-0101"),
+            ("changed", "Not sent: in mfg/1 these files are no longer as you approved them: b/bom.csv, b/a.drl."), ("changed.more", "Not sent: in mfg/1 these files are no longer as you approved them: 1.drl, 2.drl, 3.drl, 4.drl, 5.drl and 2 more."),
+            ("space", "Not sent: there is not enough space on the disk for a private copy of the files (65 MB needed, 3 MB free)."), ("copy", "Not sent: a file could not be copied for sending: a.drl could not be read (Permission denied (os error 13))."),
+            ("old", "Not sent: an earlier Backplane asked you, and it did not note what is in the files. A new question is needed."), ("check", "Not sent: the last check of the files found a problem: b: ungrouped BOM."),
+            ("stopped", "Not sent: Backplane was stopped after you pressed Send and before the files went out."), ("lost", "Not sent: Backplane no longer has the list of files you approved."), ("unreached", "Not sent: the order server could not be reached."),
+            ("refused", "Not sent for a quote: the order server did not take the files: unknown file type."),
+            ("unclear", "It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.")] {
+            assert_eq!(c.find(en).map(|f| f.0), Some(format!("order.note.{key}")), "{en}");
+            for l in [Lang::Ja, Lang::Es] { let t = c.translate_to(en, l).unwrap(); assert_ne!(t, en); assert!(!t.contains('{'), "{t}"); }
+        }
+        assert_eq!(c.translate_to("Sent for a quote: 2 files from mfg/1", Lang::Es).as_deref(), Some("Enviado para presupuesto: 2 archivos de mfg/1"));
+        assert_eq!(c.translate_to("Not sent: in mfg/1 these files are no longer as you approved them: b/bom.csv.", Lang::Ja).as_deref(), Some("送信していません：mfg/1 の次のファイルは、承認したときの内容と異なります：b/bom.csv。"));
+    }
     /// The Accounts page's words made by the hub: a limit's bar in its three forms with more than a share, and the Google card's paragraph and button.
     #[test] fn the_accounts_page_words_from_the_hub_have_a_message_in_each_language() {
         let c = cat();
