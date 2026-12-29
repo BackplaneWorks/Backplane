@@ -1712,6 +1712,8 @@ bots.create.tip	Make the bot	ボットを作成	Crear el bot
 bots.member	Member	メンバー	Miembro
 rooms.create.tip	Make the room	ルームを作成	Crear la sala
 bots.new	New bot	新しいボット	Nuevo bot
+bots.uber.create	Create Uberbot	Uberbot を作成	Crear Uberbot
+bots.uber.have	This hub has an uberbot already.	このハブにはすでに uberbot があります。	Este hub ya tiene un uberbot.
 rooms.new	New room	新しいルーム	Nueva sala
 browser.note.tip	Add a note for what you just did	今の操作に補足を追加	Añadir una nota sobre lo que acabas de hacer
 tasks.value.ask	Ask for this value each time the task runs	実行のたびにこの値を確認	Pedir este valor cada vez que se ejecute la tarea
@@ -7206,7 +7208,6 @@ export10.why.timeout	KiCad export timed out after ten minutes. Its export folder
 export10.why.nowhere	The export did not say where it wrote the copy.	エクスポートがコピーの保存先を返しませんでした。	La exportación no indicó dónde escribió la copia.
 export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime with export-v10 capability.	KiCad 10へのエクスポートには、export-v10に対応した正常なBackplane用KiCadが必要です。	La exportación para KiCad 10 necesita un KiCad de Backplane en buen estado y compatible con export-v10.
 onboard.step.hero	Backplane uses your agents to design hardware	Backplaneはあなたのエージェントでハードウェアを設計します	Backplane usa tus agentes para diseñar hardware
-onboard.step.hero.sub	Check your tools, then pick the agent that does the work.	ツールを確認し、作業を任せるエージェントを選びます。	Comprueba tus herramientas y elige el agente que hará el trabajo.
 onboard.step.rail.tools	Tools and agents	ツールとエージェント	Herramientas y agentes
 onboard.step.rail.project	Create a project	プロジェクトの作成	Crear un proyecto
 onboard.step.rail.bots	Meet your bots	ボットの紹介	Conoce tus bots
@@ -7221,13 +7222,10 @@ onboard.step.tool.freecad	Mechanical parts and assemblies	機械部品とアセ�
 onboard.step.tool.checking	Checking installation…	インストールを確認中…	Comprobando la instalación…
 onboard.step.tool.cli	Command line installed	コマンドライン版をインストール済み	Línea de comandos instalada
 onboard.step.tool.waiting	Waiting for the other KiCad download	もう一方のKiCadのダウンロードを待っています	Esperando la otra descarga de KiCad
-onboard.step.agents	Agents and accounts	エージェントとアカウント	Agentes y cuentas
+onboard.step.agents	Agents	エージェント	Agentes
 onboard.step.agents.star	The starred one is used for new threads.	星を付けたものが新しいスレッドで使われます。	El marcado con estrella se usa en los hilos nuevos.
 onboard.step.star.make	Make default	既定にする	Usar por defecto
 onboard.step.star.make.this	Make this default	これを既定にする	Usar este por defecto
-onboard.step.account.add	Add another account	別のアカウントを追加	Añadir otra cuenta
-onboard.step.account.add.first	Install Claude Code or Codex first.	先にClaude CodeまたはCodexをインストールしてください。	Instala primero Claude Code o Codex.
-onboard.step.account.add.here	Install Claude Code or Codex to add accounts here.	ここでアカウントを追加するには、Claude CodeまたはCodexをインストールしてください。	Instala Claude Code o Codex para añadir cuentas aquí.
 onboard.step.signin.needs	Needs sign-in	サインインが必要	Hay que iniciar sesión
 onboard.step.signin.run	Needs sign-in. Run {cmd} in a terminal.	サインインが必要です。ターミナルで{cmd}を実行してください。	Hay que iniciar sesión. Ejecuta {cmd} en un terminal.
 onboard.step.signin.unsure	Sign-in not confirmed. Run {cmd} in a terminal if needed.	サインインを確認できません。必要ならターミナルで{cmd}を実行してください。	Inicio de sesión sin confirmar. Si hace falta, ejecuta {cmd} en un terminal.
@@ -7248,15 +7246,25 @@ onboard.step.project.where	Where the files go	ファイルの保存先	Dónde se
 onboard.step.project.need.name	Give the project a name.	プロジェクトに名前を付けてください。	Ponle un nombre al proyecto.
 onboard.step.project.failed	Could not create project.	プロジェクトを作成できませんでした。	No se pudo crear el proyecto.
 onboard.step.project.skip	Skip for now	今はスキップ	Omitir por ahora
-onboard.step.project.from	Start from	開始方法	Empezar con
-onboard.step.project.empty	Empty project	空のプロジェクト	Proyecto vacío
-onboard.step.project.empty.note	Start with a blank thread.	空のスレッドから始めます。	Empieza con un hilo en blanco.
-onboard.step.project.board	Circuit board	回路基板	Placa de circuito
-onboard.step.project.board.note	Your agent starts a USB-C blinky board.	エージェントがUSB-CのLED点滅基板を作り始めます。	Tu agente empieza una placa USB-C con un LED parpadeante.
-onboard.step.project.part	Mechanical part	機械部品	Pieza mecánica
-onboard.step.project.part.note	Your agent starts a snap-fit enclosure.	エージェントがスナップフィットの筐体を作り始めます。	Tu agente empieza una caja con cierre a presión.
+onboard.step.project.prompt	What do you want to build?	何を作りますか？	¿Qué quieres construir?
+onboard.step.project.prompt.hint	Describe the electronics, the simulation and the mechanical parts.	電子回路、シミュレーション、機械部品について書いてください。	Describe la electrónica, la simulación y las piezas mecánicas.
+onboard.step.project.prompt.note	Optional. Leave it blank for an empty project.	任意です。空欄なら空のプロジェクトになります。	Opcional. Déjalo en blanco para un proyecto vacío.
+onboard.step.project.examples	Or start from an example	または例から始める	O empieza con un ejemplo
+onboard.step.project.mechanical	Mechanical	機械	Mecánica
+onboard.step.ex.air	Air quality sensor	空気質センサー	Sensor de calidad del aire
+onboard.step.ex.air.e	ESP32-C6, CO2 sensor, USB-C charging	ESP32-C6、CO2センサー、USB-C充電	ESP32-C6, sensor de CO2, carga por USB-C
+onboard.step.ex.air.s	SPICE on the supply, battery life	電源のSPICE、電池寿命	SPICE de la alimentación, duración de la batería
+onboard.step.ex.air.m	Vented snap-fit case	通気口付きスナップフィットケース	Caja ventilada con cierre a presión
+onboard.step.ex.motor	Brushless motor driver	ブラシレスモータードライバー	Controlador de motor sin escobillas
+onboard.step.ex.motor.e	STM32G4, gate driver, six MOSFETs	STM32G4、ゲートドライバー、MOSFET 6個	STM32G4, driver de puerta, seis MOSFET
+onboard.step.ex.motor.s	SPICE switching, MOSFET temperatures	スイッチングのSPICE、MOSFETの温度	SPICE de la conmutación, temperatura de los MOSFET
+onboard.step.ex.motor.m	Finned aluminum case	フィン付きアルミケース	Caja de aluminio con aletas
+onboard.step.ex.tracker	LoRa GPS tracker	LoRa GPSトラッカー	Localizador GPS con LoRa
+onboard.step.ex.tracker.e	LoRa radio, GPS, solar charging	LoRa無線、GPS、ソーラー充電	Radio LoRa, GPS, carga solar
+onboard.step.ex.tracker.s	EM on the antenna, matching network	アンテナの電磁界解析、整合回路	EM de la antena, red de adaptación
+onboard.step.ex.tracker.m	Sealed outdoor case	屋外用の密閉ケース	Caja sellada para exteriores
 onboard.step.bots.title	Bots handle the work around your design	設計まわりの作業はボットに任せられます	Los bots se encargan del trabajo que rodea tu diseño
-onboard.step.bots.sub	A bot is an assistant that stays with you between threads, with its own memory.	ボットは、独自の記憶を持ち、スレッドをまたいで働き続けるアシスタントです。	Un bot es un asistente que sigue contigo entre hilos, con su propia memoria.
+onboard.step.bots.create	Create bot	ボットを作成	Crear bot
 onboard.step.bots.orders	Prepare orders	注文の準備	Preparar pedidos
 onboard.step.bots.orders.note	Collects quotes and gets boards and parts ready to buy. You approve every order.	見積もりを集め、基板と部品を購入できる状態にします。注文は毎回あなたが承認します。	Reúne presupuestos y deja placas y piezas listas para comprar. Tú apruebas cada pedido.
 onboard.step.bots.email	Watch your email	メールの確認	Vigilar tu correo

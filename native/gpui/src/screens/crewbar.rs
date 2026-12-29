@@ -1,8 +1,8 @@
 //! The crew in the top bar: one pill beside the command bar keeps Bub and whoever asks or works in sight from every page. Its left half is Bub
 //! (its cat, which hops gently while Bub needs the person, and its name): a press opens Bub. Its right half is the other bots' faces (whoever
 //! asks first, then whoever works), a "+n" for the rest and a chevron: a press drops the switcher, every bot on a line of its own with its cat,
-//! its name and how it is in words, a New bot and the sidebar's Crew tab.
-use super::sidetabs::{bot_cat, bot_needs_attention, note_token, CrewBot};
+//! its name and how it is in words, a New bot and the sidebar's Crew tab. While there is no uberbot, Create Uberbot stands in its half.
+use super::sidetabs::{needs_uber, bot_cat, bot_needs_attention, note_token, CrewBot};
 use crate::i18n::trs;
 use crate::ui::{bot_tag_tip, bot_tag_tone, ic, tag_label, with_rect, TagTone};
 use crate::{hub::Command, theme, Backplane};
@@ -25,13 +25,14 @@ pub fn top_plan(moods: &[&str], max: usize) -> (Vec<usize>, usize, bool) {
 }
 
 impl Backplane {
-    /// The pill for the top bar's right group; none while the hub has no bots.
+    /// The pill for the top bar's right group; none until the hub has said its bots.
     pub(crate) fn top_crew(&mut self, cx: &mut Context<Self>, light: bool) -> Option<AnyElement> {
         prof!("ui.crew.top");
         let c = |n: &str| theme::color(light, n);
         let started = self.started;
         let bots = self.crew_bots();
-        if bots.is_empty() { self.screens.crew_open = false; self.drop_bounces(&Default::default(), cx); return None }
+        let no_uber = needs_uber(&self.data);
+        if bots.is_empty() && !no_uber { self.screens.crew_open = false; self.drop_bounces(&Default::default(), cx); return None }
         // the Crew pane's rows name the same bots for the drivers' rectangles while they are on show; the pill names them otherwise
         let tab_rows = self.screens.side_shown && crate::screens::sidetabs::panes_of(&self.data).iter().any(|p| p.id == "crew" && p.open);
         let rect_cat = |n: &str| if crate::art::rects_on() && !tab_rows { format!("cat:{n}") } else { String::new() };
@@ -54,10 +55,18 @@ impl Backplane {
             if !tab_rows { el = with_rect(el, move || format!("bot:{name}")); }
             pill = pill.child(el);
         }
+        if no_uber {
+            let mut el = div().id("crew-create-uberbot").h_full().flex().items_center().gap(px(4.)).pl(px(5.)).pr(px(8.)).cursor_pointer().hover(|s| s.bg(c("raise")))
+                .on_click(cx.listener(|this, _, _, cx| { this.screens.crew_open = false; this.go("bot-new", "uber".into(), cx) }))
+                .child(ic(light, "plus", 12., "accent")).child(div().text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(trs("Create Uberbot")));
+            /* i18n-ok: a ctl id */ if !tab_rows { el = with_rect(el, || "ui:Create Uberbot".to_string()); }
+            pill = pill.child(el);
+            if bots.is_empty() { self.screens.crew_open = false; self.drop_bounces(&keys, cx); return Some(pill.into_any_element()) }
+        }
         // the others' faces, "+n" and the chevron: a press drops the switcher
         let others: Vec<&CrewBot> = bots.iter().filter(|b| !b.uber).collect();
         let (faces, more, hidden_asks) = top_plan(&others.iter().map(|b| b.mood.as_str()).collect::<Vec<_>>(), FACES);
-        let has_uber = bots.iter().any(|b| b.uber);
+        let has_uber = no_uber || bots.iter().any(|b| b.uber);
         let tip = if open { trs("Collapse crew") } else { trs("Expand crew") };
         let mut switch = with_rect(div().id("crew-switch"), || "ui:Crew".to_string()).h_full().flex().items_center().gap(px(3.)).pl(px(5.)).pr(px(5.)).cursor_pointer()
             .when(has_uber, |d| d.border_l_1().border_color(c("line"))).when(open, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))

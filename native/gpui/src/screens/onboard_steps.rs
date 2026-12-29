@@ -24,9 +24,13 @@ pub fn split_agents(tour: &Value) -> (Vec<&Value>, Vec<&Value>) {
     tour["agents"].as_array().into_iter().flatten().partition(|a| a["installed"] == true || a["accounts"].as_array().is_some_and(|x| !x.is_empty()))
 }
 
-/// The boxes the step on screen draws itself: the project's, and the assistant's name.
+/// The project step's box for what to build, and how many lines of it show: at least, at most (past that it scrolls).
+pub const PROMPT: &str = "obprompt";
+pub const PROMPT_LINES: (f32, f32) = (5., 14.);
+
+/// The boxes the step on screen draws itself: the project's, the assistant's name and its cat's custom colour.
 pub fn own_fields(tour: &Value) -> impl Iterator<Item = &Value> {
-    list(&tour["project"]["fields"]).chain(Some(&tour["name_field"]).filter(|f| f.is_object())).filter(|f| f["name"].is_string())
+    Some(&tour["project"]["prompt"]).into_iter().chain(list(&tour["project"]["fields"])).chain(Some(&tour["name_field"]).filter(|f| f.is_object())).chain(Some(&tour["cat"]["fields"][1])).filter(|f| f["name"].is_string())
 }
 
 fn list<'a>(v: &'a Value) -> impl Iterator<Item = &'a Value> { v.as_array().into_iter().flatten() }
@@ -73,7 +77,7 @@ fn button(cx: &mut Context<Backplane>, light: bool, id: String, b: &Value) -> An
         .text_size(crate::scale::tpx(12.)).whitespace_nowrap();
     let d = if b["on"] == true { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) }
         else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))) };
-    let art = if action == "open-url" { Some("external-link") } else if action.contains("install") { Some("download") } else { None };
+    let art = if action == "open-url" { Some("external-link") } else if action.contains("install") || label == "Install" { Some("download") } else { None };
     let d = d.children(art.map(|n| crate::art::icon(n, 13., c(if b["on"] == true { "on-accent" } else { "dim" }))));
     go(d.child(trs(&label)), cx, action, value).into_any_element()
 }
@@ -96,10 +100,13 @@ pub fn stepper(cx: &mut Context<Backplane>, light: bool, tour: &Value, w: f32) -
     for (i, s) in list(&tour["steps"]).enumerate() {
         if i > 0 { row = row.child(div().w(px(if words { 32. } else { 16. })).h(px(1.)).bg(c(if i <= at { "accent" } else { "line" }))); }
         let (here, past) = (i == at, i < at);
-        let num = div().size(crate::scale::tpx(20.)).flex_shrink_0().flex().items_center().justify_center().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD);
-        let num = if here { num.bg(c("accent")).text_color(c("on-accent")).child(format!("{}", i + 1)) }
-            else if past { num.border_1().border_color(c("accent")).child(crate::art::icon("check", 12., c("accent"))) }
-            else { num.border_1().border_color(c("line")).text_color(c("faint")).child(format!("{}", i + 1)) };
+        // The digit's line starts at the box's inner top and is a pixel taller than the room there: the renderer rounds a baseline down to
+        // a whole pixel, and in a line of just that room it is a hair short of the middle's (13.96, drawn at 13: a pixel high).
+        let digit = || div().line_height(crate::scale::tpx(19.)).child(format!("{}", i + 1));
+        let num = crate::ui::with_rect(div(), || format!("setup-mark-{}", i + 1)).size(crate::scale::tpx(20.)).flex_shrink_0().flex().items_center().justify_center().border_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD);
+        let num = if here { num.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).items_start().child(digit()) }
+            else if past { num.border_color(c("accent")).child(crate::art::icon("check", 12., c("accent"))) }
+            else { num.border_color(c("line")).text_color(c("faint")).items_start().child(digit()) };
         let d = div().id(SharedString::from(format!("setup-step-{i}"))).flex().items_center().gap_2().child(num)
             .when(words || here, |d| d.child(div().whitespace_nowrap().text_size(crate::scale::tpx(12.)).text_color(c(if here { "text" } else { "dim" }))
                 .when(here, |d| d.font_weight(FontWeight::SEMIBOLD)).child(trs(&string(s, "title")))));
@@ -119,14 +126,9 @@ fn hero(light: bool, tour: &Value) -> Div {
         .when(!body.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(14.)).line_height(crate::scale::tpx(21.)).text_color(theme::color(light, "dim")).child(trs(&body))))
 }
 
-fn tool_icon(id: &str) -> &'static str {
-    match id { "kicad" => "circuit-board", "tscircuit" => "code", "kicad-blood" | "blood" => "zap", "solidcraft" => "box", "freecad" => "layers", _ => "wrench" }
-}
-
 fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (id, state) = (string(t, "id"), string(t, "state"));
-    let ready = state == "ready";
     let (version, path) = (string(t, "version"), string(t, "path"));
     let line = trs(&tool_note(t));
     let mark = match state.as_str() {
@@ -143,7 +145,7 @@ fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
         words = words.child(div().mt_1().w_full().h(px(3.)).bg(c("line")).child(div().h_full().w(relative(p.clamp(0., 1.) as f32)).bg(c("accent"))));
     }
     div().id(SharedString::from(format!("setup-tool-{id}"))).w_full().min_h(crate::scale::tpx(52.)).px_3().py_2().flex().items_center().gap_3()
-        .child(div().size(crate::scale::tpx(28.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).child(crate::art::icon(tool_icon(&id), 16., c(if ready { "text" } else { "dim" }))))
+        .child(match crate::art::tool_logo(&id, 28.) { Some(l) => l.into_any_element(), None => div().size(px(28.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).child(crate::art::icon("wrench", 16., c("dim"))).into_any_element() })
         .child(words)
         .children(mark.map(|(i, tone, word)| div().flex_shrink_0().flex().items_center().gap_1().child(crate::art::icon(i, 13., c(tone))).child(small(light, tone).whitespace_nowrap().child(word))))
         .children(buttons(cx, light, &format!("setup-tool-{id}"), &quiet(&t["buttons"])))
@@ -240,25 +242,18 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, tour: &Value, acct: &supe
     let (here, missing) = split_agents(tour);
     let here: Vec<AnyElement> = here.into_iter().map(|a| agent_card(cx, light, a, cell(col, cards))).collect();
     let missing: Vec<AnyElement> = missing.into_iter().map(|a| agent_tile(cx, light, a, cell(col, tiles))).collect();
-    let head = heading(light, trs("Agents and accounts"), trs("The starred one is used for new threads."));
-    let mut agents = div().w_full().flex().flex_col().gap(px(GAP)).child(head);
+    let head = heading(light, trs("Agents"), trs("The starred one is used for new threads."));
+    let mut agents = div().w_full().flex().flex_col().gap(px(GAP));
     if !here.is_empty() { agents = agents.child(grid(here)); }
     if !missing.is_empty() { agents = agents.child(grid(missing)); }
-    let add = &tour["add_account"];
+    // a sign-in under way, from an agent's Sign in
     let panel = string(tour, "panel");
-    if add.is_object() {
-        agents = agents.child(div().id("setup-add-account").w_full().p_3().flex().flex_col().gap_3().border_1().border_color(c("line")).bg(c("panel"))
-            .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(crate::art::icon("plus", 14., c("dim")))
-                .child(div().pr_2().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(add, "label"))))
-                .when(list(&add["buttons"]).next().is_none(), |d| d.child(small(light, "dim").child(trs("Install Claude Code or Codex first."))))
-                .children(buttons(cx, light, "setup-add", &add["buttons"])))
-            .when(!panel.is_empty(), |d| d.children(super::accounts::panel(cx, light, acct, &panel))));
-    }
+    let rows = if panel.is_empty() { vec![] } else { super::accounts::panel(cx, light, acct, &panel) };
+    if !rows.is_empty() { agents = agents.child(div().id("setup-signin").w_full().p_3().flex().flex_col().gap_3().border_1().border_color(c("line")).bg(c("panel")).children(rows)); }
     div().w(px(col)).flex().flex_col().gap_6()
         .child(div().w_full().flex().items_start().gap_4().child(hero(light, tour).flex_1().min_w_0())
             .when(!refresh.is_empty(), |d| d.child(button(cx, light, "setup-header-refresh".into(), &serde_json::json!({"label": trs("Refresh"), "action": refresh, "value": ""})))))
-        .child(grid(tools)).child(agents)
+        .child(grid(tools)).child(div().w_full().flex().flex_col().child(head).child(agents))
 }
 
 /// A labelled box.
@@ -278,15 +273,56 @@ fn field(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fiel
         .when(!error.is_empty(), |d| d.child(small(light, "bad").child(trs(&error)))))
 }
 
-/// Step 2: a name, a place, a starting point.
+/// What to build, in the person's words: a tall box, its label with what leaving it blank means.
+fn prompt_field(light: bool, fields: &HashMap<String, FieldSlot>, f: &Value, cx: &mut Context<Backplane>) -> Option<Div> {
+    let c = |n: &str| theme::color(light, n);
+    let slot = fields.get(PROMPT)?;
+    let h = slot.input.focus_handle(cx);
+    Some(div().w_full().flex().flex_col().gap(px(6.))
+        .child(div().w_full().flex().flex_wrap().items_baseline().gap_x_3()
+            .child(div().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(f, "label"))))
+            .child(small(light, "faint").child(trs(&string(f, "note")))))
+        .child(div().id("setup-field-obprompt").w_full().min_h(crate::scale::tpx(PROMPT_LINES.0 * 20. + 20.)).px_3().py(px(10.)).flex().items_start()
+            .bg(c("panel")).border_1().border_color(c("line")).cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&h); cx.stop_propagation(); })
+            .child(slot.input.clone())))
+}
+
+/// An example project: its name, and what it covers on each side of the work. A press puts its prompt in the box.
+fn example_card(cx: &mut Context<Backplane>, light: bool, e: &Value, w: f32) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let on = e["on"] == true;
+    let part = |p: &Value| {
+        let (icon, word) = match p["kind"].as_str() { Some("simulation") => ("gauge", trs("Simulation")), Some("mechanics") => ("box", trs("Mechanical")), _ => ("circuit-board", trs("Electronics")) };
+        div().w_full().flex().items_start().gap_2()
+            .child(div().pt(px(2.)).flex_shrink_0().child(crate::art::icon(icon, 13., c("dim"))))
+            .child(div().flex_1().min_w_0().flex().flex_col().child(small(light, "text").child(word)).child(small(light, "dim").child(trs(&string(p, "text"))))).into_any_element()
+    };
+    let id = SharedString::from(format!("setup-example-{}", string(e, "id")));
+    let d = div().id(id.clone()).w(px(w)).p_3().flex().flex_col().gap_2()
+        .bg(c(if on { "raise" } else { "panel" })).border_1().border_color(c(if on { "accent" } else { "line" })).hover(|s| s.border_color(c(if on { "accent" } else { "dim" })))
+        .child(div().w_full().flex().items_center().justify_between().gap_2()
+            .child(div().min_w_0().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(e, "title"))))
+            .when(on, |d| d.child(crate::art::icon("check", 13., c("accent")))))
+        .children(list(&e["parts"]).map(part));
+    go(super::first::report_rect(d, id), cx, string(e, "action"), string(e, "value")).into_any_element()
+}
+
+/// Step 2: what to build, examples of it, a name and a place.
 pub fn project(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, w: f32) -> Div {
     let c = |n: &str| theme::color(light, n);
-    let col = (w - 48.).clamp(120., 600.);
+    let (col, two, three) = columns(w);
     let p = &tour["project"];
-    let mut form = div().w_full().flex().flex_col().gap_4();
-    for f in list(&p["fields"]) {
-        form = form.children(field(cx, light, fields, f));
+    let mut form = div().w_full().flex().flex_col().gap_5();
+    form = form.children(prompt_field(light, fields, &p["prompt"], cx));
+    let examples: Vec<AnyElement> = list(&p["examples"]).map(|e| example_card(cx, light, e, cell(col, if three == 3 { 3 } else { 1 }))).collect();
+    if !examples.is_empty() {
+        form = form.child(div().w_full().flex().flex_col().gap(px(6.))
+            .child(div().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD).child(trs("Or start from an example")))
+            .child(grid(examples)));
     }
+    let boxes: Vec<AnyElement> = list(&p["fields"]).filter_map(|f| field(cx, light, fields, f)).map(|d| div().w(px(cell(col, two))).child(d).into_any_element()).collect();
+    if !boxes.is_empty() { form = form.child(grid(boxes)); }
     let old = &p["existing"];
     if old.is_object() {
         form = form.child(div().w_full().p_3().flex().items_center().gap_3().bg(c("panel")).border_1().border_color(c("line"))
@@ -295,25 +331,9 @@ pub fn project(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String
                 .child(div().truncate().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(string(old, "title")))
                 .child(small(light, "faint").truncate().child(string(old, "root")))));
     }
-    let n = if col >= 500. { 2 } else { 1 };
-    let templates: Vec<AnyElement> = list(&p["templates"]).map(|t| {
-        let on = t["on"] == true;
-        let d = div().id(SharedString::from(format!("setup-template-{}", string(t, "id")))).w(px(cell(col, n))).p_3().flex().flex_col().gap_1()
-            .bg(c(if on { "raise" } else { "panel" })).border_1().border_color(c(if on { "accent" } else { "line" })).hover(|s| s.border_color(c(if on { "accent" } else { "dim" })))
-            .child(div().flex().items_center().justify_between().gap_2()
-                .child(div().min_w_0().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(t, "label"))))
-                .when(on, |d| d.child(crate::art::icon("check", 13., c("accent")))))
-            .child(small(light, "dim").child(trs(&string(t, "desc"))));
-        go(d, cx, string(t, "action"), string(t, "value")).into_any_element()
-    }).collect();
-    if !templates.is_empty() {
-        form = form.child(div().w_full().flex().flex_col().gap(px(6.))
-            .child(div().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD).child(trs("Start from")))
-            .child(grid(templates)));
-    }
     let error = string(p, "error");
     if !error.is_empty() { form = form.child(small(light, "bad").child(trs(&error))); }
-    div().w(px(col)).flex().flex_col().gap_6().pt_6().child(hero(light, tour)).child(form)
+    div().w(px(col)).flex().flex_col().gap_6().child(hero(light, tour)).child(form)
 }
 
 /// The hub's other rows for this step (usage, data folder, Git...), folded behind one line.
@@ -321,7 +341,7 @@ pub fn extras(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     let rows = settings::parse(&serde_json::json!({"rows": tour["extras"]}));
     if rows.is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
-    let col = (w - 48.).clamp(120., match tour["id"].as_str() { Some("project") => 600., Some("bots") => 760., _ => COLUMN });
+    let col = (w - 48.).clamp(120., match tour["id"].as_str() { Some("bots") => 760., _ => COLUMN });
     let line = div().id("setup-more").flex().items_center().gap_2().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).hover(|s| s.text_color(c("text")))
         .child(crate::art::icon(if more { "chevron-down" } else { "chevron-right" }, 13., c("dim"))).child(trs("More options"));
     let mut d = div().w(px(col)).pt_6().flex().flex_col().child(div().flex().child(go(line, cx, "ob-more".into(), String::new())));
@@ -342,7 +362,7 @@ fn bot_icon(id: &str) -> &'static str {
     match id { "orders" => "shopping-cart", "email" => "bell", "followup" => "repeat", _ => "git-branch" }
 }
 
-/// Step 3: what bots are for.
+/// Step 3: what bots are for, and the first one: its name with its cat, in the colour picked.
 pub fn bots(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, w: f32) -> Div {
     let c = |n: &str| theme::color(light, n);
     let col = (w - 48.).clamp(120., 760.);
@@ -354,9 +374,16 @@ pub fn bots(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 .child(div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(b, "title"))))
                 .child(small(light, "dim").child(trs(&string(b, "body"))))).into_any_element()
     }).collect();
-    let name = if tour["name_field"].is_object() { field(cx, light, fields, &tour["name_field"]) } else { None };
+    // an older hub has the name and no cat
+    let cat = tour["cat"].is_object().then(|| super::catpick::view(cx, light, fields, &tour["cat"], col - 26.));
+    let name = if cat.is_none() && tour["name_field"].is_object() { field(cx, light, fields, &tour["name_field"]) } else { None };
+    let cat = cat.map(|v| { let e = string(&tour["name_field"], "error");
+        div().w_full().flex().flex_col().gap_2()
+            .child(div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(&tour["name_field"], "label"))))
+            .child(div().w_full().px_3().py_2().bg(c("panel")).border_1().border_color(c("line")).child(v)
+                .when(!e.is_empty(), |d| d.child(small(light, "bad").pb_2().child(trs(&e))))) });
     let manage = if tour["manage"].is_object() { Some(button(cx, light, "setup-bots-manage".into(), &tour["manage"])) } else { None };
-    div().w(px(col)).flex().flex_col().gap_6().pt_6().child(hero(light, tour)).child(grid(cards))
+    div().w(px(col)).flex().flex_col().gap_6().child(hero(light, tour)).child(grid(cards)).children(cat)
         .when(name.is_some() || manage.is_some(), |d| d.child(div().w_full().flex().flex_wrap().items_end().gap_3()
             .children(name.map(|f| div().w(px(col.min(320.))).child(f))).children(manage.map(|b| div().pb(px(5.)).child(b)))))
 }
@@ -382,6 +409,21 @@ mod tests {
         assert_eq!(tool_note(&json!({"state": "ready", "note": "Installed", "desc": "Boards"})), "Boards");
         assert_eq!(tool_note(&json!({"state": "missing", "note": "Not installed"})), "Not installed");
         assert_eq!(tool_note(&json!({"state": "ready", "note": "An update is out"})), "An update is out");
+    }
+    #[test] fn every_tool_has_its_own_logo_and_it_draws() {
+        for id in ["kicad", "tscircuit", "kicad-blood", "solidcraft", "freecad"] {
+            let i = crate::screens::images::svg_square(crate::art::tool_logo_svg(id).unwrap(), 56).unwrap_or_else(|| panic!("{id}"));
+            let px = i.as_bytes(0).unwrap(); assert_eq!(px.len(), 56 * 56 * 4);
+            assert!(px.chunks(4).filter(|p| p[3] == 255).count() > 56 * 56 / 3, "{id} fills its box");
+        }
+        assert!(crate::art::tool_logo_svg("other").is_none());
+    }
+    #[test] fn the_prompt_is_one_of_the_steps_boxes() {
+        let t = json!({"project": {"prompt": {"name": "obprompt"}, "fields": [{"name": "obname"}]}});
+        assert_eq!(own_fields(&t).map(|f| string(f, "name")).collect::<Vec<_>>(), [PROMPT, "obname"]);
+        assert_eq!(own_fields(&json!({})).count(), 0);
+        let b = json!({"name_field": {"name": "obubername"}, "cat": {"fields": [{"name": "obubername"}, {"name": "obubercustom"}]}});
+        assert_eq!(own_fields(&b).map(|f| string(f, "name")).collect::<Vec<_>>(), ["obubername", "obubercustom"], "the cat's name box is the step's, once");
     }
     #[test] fn the_cards_fit_their_column() {
         assert_eq!(columns(1440.), (COLUMN, 2, 3)); assert_eq!(columns(700.), (652., 1, 2)); assert_eq!(columns(400.), (352., 1, 1));

@@ -84,7 +84,7 @@ pub enum Override { None, ForcedSettled, ForcedActive }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Project { pub title: String, pub root: String, pub created: u64, pub removed: bool }
 /// Navigation metadata only: no full bot persona, posts, room history or second world fold.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct BotNav { pub name: String, pub thread: String, pub look: u64, #[serde(default)] pub color: String, #[serde(default)] pub auto: bool, #[serde(default)] pub about: String, pub created: u64, pub talked: u64 }
 
 /// One-line summary of a bot's persona for sidebar tooltips (first meaningful sentence, ≤80 chars).

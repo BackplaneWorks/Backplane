@@ -10,9 +10,9 @@ Backplane runs each agent through its vendor's own CLI. The hub keeps one table 
 | Grok | `grok` | 1.0.88 | 1.0.88 | `grok update` |
 | Muse Code | `muse` | 1.4.23 | 1.4.23 | no updater: opens its page |
 | Antigravity | `agy` | 1.5.10 | 1.5.10 | `agy update` |
-| OpenCode | `opencode` | 2.3.0 | 2.3.0 | `opencode upgrade` |
-| Pi | `pi` | 1.4.0 | 1.4.0 | `pi update --self` |
-| DeepSeek Harness | `dsh` | 0.3.0 | 0.3.0 (rc.4) | no updater: opens its releases (`npm install -g @deepseek-ai/dsh`) |
+| OpenCode | `opencode` | 2.3.0 | 2.3.0 | `opencode upgrade` (Windows, installed by setup: installs the newest again) |
+| Pi | `pi` | 1.4.0 | 1.4.0 | `pi update --self` (installed by setup: installs the newest again) |
+| DeepSeek Harness | `dsh` | 0.3.0 | 0.3.0 (rc.4) | installed by setup: installs the newest again. Otherwise no updater: opens its releases (`npm install -g @deepseek-ai/dsh`) |
 | Oh My Pi | `omp` | 18.18.8 | 18.18.8 | `omp update` |
 
 - **Minimum:** the oldest version Backplane supports. Claude Code 2.1.268 is a hard floor: it is the first version that reports its

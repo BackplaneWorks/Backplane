@@ -48,9 +48,11 @@ try {
     const token = "x".repeat(260);
     const { renderOnboardTour } = await import("/onboard.js");
     renderOnboardTour(document.querySelector("#setup"), {
-      id: "choice", title: "Choose", body: "Sign in",
-      choice_cards: [{ id: "local", title: token, desc: token, cta: "Connect to this account ".repeat(4) }],
+      id: "bots", title: "Bots", body: "Sign in",
+      bots: [{ id: "orders", title: token, body: token }],
+      extras: [{ label: token, note: token, buttons: [{ label: "Connect to this account ".repeat(4), action: "x", value: "" }] }],
     }, {});
+    document.querySelector("#setup details").open = true;
     const failed = { kind: "user", text: "aaa", localState: "failed" };
     chat.setThread({ id: "t" }, [
       { ...failed, id: "local-1", localWhy: "No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider." },
@@ -111,7 +113,7 @@ try {
     // overflow to the left of a right-aligned flex row.
     const bounds = await page.evaluate(() => {
       const leaks = [];
-      const cards = document.querySelectorAll(".bp-entry-user, .bp-entry-assistant, .bp-no-provider, .bp-ask-card, .bp-proposal, .bp-ob-card");
+      const cards = document.querySelectorAll(".bp-entry-user, .bp-entry-assistant, .bp-no-provider, .bp-ask-card, .bp-proposal, .bp-ob-bot, .bp-ob-extras");
       for (const card of cards) {
         const box = card.getBoundingClientRect();
         const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
@@ -134,7 +136,7 @@ try {
       });
       return { cards: cards.length, wrapped: wrapped.length, actions: document.querySelectorAll(".bp-entry-user .bp-entry-act").length, leaks };
     });
-    assert.deepEqual(bounds, { cards: 7, wrapped: 2, actions: 8, leaks: [] }, `text bounds at ${width}`);
+    assert.deepEqual(bounds, { cards: 8, wrapped: 2, actions: 8, leaks: [] }, `text bounds at ${width}`);
     await page.setViewportSize({ width, height: 900 });
     await settled();
     await page.locator("#chat .bp-timeline-scroll").evaluate((scroll) => { scroll.scrollTop = scroll.scrollHeight; });

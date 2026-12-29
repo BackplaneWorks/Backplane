@@ -23,6 +23,27 @@ const check = (ok, what, more = "") => { console.log(`${ok ? "PASS" : "FAIL"} ${
 const freePort = async () => { const s = createServer(); s.listen(0, "127.0.0.1"); await once(s, "listening"); const p = s.address().port; await new Promise((r) => s.close(r)); return p; };
 const until = async (f, ms = 40000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return null; await Bun.sleep(150); } };
 
+/** Each step number's distance from the middle of its box, in CSS pixels, read from the pixels drawn. */
+const ink = (page) => page.locator(".bp-ob-step-mark").evaluateAll((n) => n.length).then(async (n) => {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    // the digit itself, whatever the step's state: a passed step has a tick
+    await page.locator(".bp-ob-step-mark").nth(i).evaluate((m, k) => { m.innerHTML = `<span>${k}</span>`; }, i + 1);
+    const b64 = (await page.locator(".bp-ob-step-mark").nth(i).screenshot()).toString("base64");
+    out.push(await page.evaluate(async (src) => {
+      const img = new Image(); img.src = `data:image/png;base64,${src}`; await img.decode();
+      const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data; const px = c.width / 20; const at = (x, y) => (y * c.width + x) * 4;
+      const bg = at(Math.round(3 * px), Math.round(3 * px)); let [l, r, t, b] = [1e9, -1, 1e9, -1];
+      for (let y = Math.round(2 * px); y < c.height - 2 * px; y++) for (let x = Math.round(2 * px); x < c.width - 2 * px; x++) {
+        const o = at(x, y); if (Math.abs(d[o] - d[bg]) + Math.abs(d[o + 1] - d[bg + 1]) + Math.abs(d[o + 2] - d[bg + 2]) > 90) { l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); }
+      }
+      return { x: +(((l + r + 1) / 2 - c.width / 2) / px).toFixed(2), y: +(((t + b + 1) / 2 - c.height / 2) / px).toFixed(2) };
+    }, b64));
+  }
+  return out;
+});
+
 const AGENTS = {
   claude: `case "$1 $2" in "--version "*) echo "2.1.300 (Claude Code)";; "auth status") if [ -e "$HOME/signed-in" ]; then echo '{"loggedIn":true,"email":"ann@example.com","authMethod":"claude.ai"}'; else echo '{"loggedIn":false}'; exit 1; fi;; esac`,
   codex: `case "$1 $2" in "--version "*) echo "codex-cli 0.200.0";; "login status") if [ -e "$HOME/signed-in" ]; then echo "Logged in using ChatGPT"; else echo "Not logged in"; exit 1; fi;; esac`,
@@ -93,6 +114,11 @@ try {
   check((await at("ob-gate").textContent().catch(() => "")).length > 10, "and says why");
   await page.keyboard.press("Enter"); await Bun.sleep(600);
   check((await step()) === "setup", "Enter does not pass the gate");
+  const agents = await page.locator('[data-testid="ob-agents-missing"] [data-testid^="ob-agent-"]').evaluateAll((n) => n.map((x) => [x.dataset.testid.slice(9), [...x.querySelectorAll("button, a")].map((b) => b.textContent).join()].join(":")));
+  check(agents.length === 7 && agents.every((a) => a.endsWith(":Install")), "every agent that is missing has Install and nothing else", agents.join(" "));
+  const logos = await page.locator(".bp-ob-tool .bp-tool-logo").evaluateAll((n) => n.map((x) => `${x.dataset.logo}:${x.complete && x.naturalWidth > 0}`).join());
+  check(logos === "kicad:true,tscircuit:true,kicad-blood:true,solidcraft:true,freecad:true", "each tool has its own logo, and it draws", logos);
+  check((await page.locator(".bp-ob-subhead").count()) === 0 && (await at("ob-add-account").count()) === 0, "step 1 has no line under its title and no box for more accounts");
   await shot("1-gated-dark");
   await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: join(out, "1-gated-phone.png") });
   check(await page.evaluate(() => { const s = document.querySelector(".bp-ob-scroll"); return s.scrollWidth <= s.clientWidth; }), "nothing runs off a narrow window");
@@ -141,19 +167,90 @@ try {
   check(!!(await until(async () => /Motor-driver$/i.test(await folder.inputValue()), 5000)), "the folder follows the name", await folder.inputValue());
   check((await name.inputValue()) === "Motor driver", "and the typing is kept", await name.inputValue());
   await shot("3-project-dark");
+  await page.evaluate(() => document.documentElement.classList.add("light")); await shot("3-project-light"); await page.evaluate(() => document.documentElement.classList.remove("light"));
+  const prompt = page.locator('[data-field="obprompt"]');
+  await at("ob-example-motor").click();
+  check(!!(await until(async () => (await at("ob-example-motor").getAttribute("aria-pressed")) === "true", 5000)), "a pressed example is the chosen one");
+  check(/^Design a 24 V.*Simulation:.*Mechanical:/s.test(await prompt.inputValue()), "and its prompt is in the box", (await prompt.inputValue()).slice(0, 80));
+  check((await name.inputValue()) === "Motor driver", "the name the person typed stays", await name.inputValue());
+  await shot("3-project-example-dark");
+  await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: join(out, "3-project-phone.png") });
+  check(await page.evaluate(() => { const s = document.querySelector(".bp-ob-scroll"); return s.scrollWidth <= s.clientWidth; }), "step 2 fits a narrow window");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await prompt.focus(); await page.keyboard.press("Control+End"); await page.keyboard.press("Enter"); await page.keyboard.type("Keep it under 60 mm wide.", { delay: 60 });
+  check(!!(await until(async () => (await at("ob-example-motor").getAttribute("aria-pressed")) === "false", 5000)), "an edited example is the person's own");
+  await Bun.sleep(1700);
+  const brief = await prompt.inputValue();
+  check(brief.endsWith("results.\nKeep it under 60 mm wide.") && (await step()) === "project", "Enter is a new line there, and the typing is kept", brief.slice(-60));
   const where = (await folder.inputValue()).replace(/^~/, home);
   await at("ob-next").click();
   check(!!(await until(async () => (await step()) === "bots", 20000)), "Create project opens step 3", String(await step()));
   check(events().some((e) => e.$ === "ProjectCreated"), "the project is in the hub");
+  const first = events().find((e) => e.$ === "MessageSent" || e.$ === "TurnStarted" || JSON.stringify(e).includes("Keep it under 60 mm wide."));
+  check(!!(await until(async () => events().some((e) => JSON.stringify(e).includes("Keep it under 60 mm wide.")), 8000)), "its first thread starts with the prompt", JSON.stringify(first ?? "").slice(0, 200));
   check(existsSync(where) && where.startsWith(rig), "and its folder is on disk", where);
+  // a digit's ink against its box, on pixels eight times as fine
+  const zoom = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 8, colorScheme: "dark" })).newPage();
+  await zoom.goto(`http://127.0.0.1:${server.port}/`); await zoom.getByTestId("ob-rail-bots").waitFor({ timeout: 30000 }); await Bun.sleep(400);
+  const off = await ink(zoom);
+  check(off.length === 3 && off.every((o) => Math.abs(o.x) <= 0.6 && Math.abs(o.y) <= 0.25), "the step numbers stand in the middle of their boxes", JSON.stringify(off));
+  console.log(`     ${JSON.stringify(off)}`);
+  await zoom.locator(".bp-ob-stepper").screenshot({ path: join(out, "4-stepper-zoom.png") }); await zoom.context().close();
+  const cat = at("ob-cat-preview");
+  const fur = (hex) => cat.locator(`path[fill="${hex}"]`).count();
+  check((await page.locator(".bp-ob-subhead").count()) === 0 && (await cat.locator("path").count()) > 12, "step 3 has the cat, and no line under its title");
+  check((await at("ob-manage").count()) === 0, "and no bot to open before there is one");
+  await at("ob-cat-color-6fd3a0").click();
+  check((await fur("#6fd3a0")) > 0, "a colour pressed is on the cat");
+  await Bun.sleep(1800);
+  check((await fur("#6fd3a0")) > 0 && (await at("ob-cat-color-6fd3a0").getAttribute("aria-pressed")) === "true", "and stays when the hub answers");
   await shot("4-bots-dark");
-  await at("ob-next").click();
-  check(!!(await until(async () => (await page.locator(".bp-ob-shell").count()) === 0, 20000)), "the last press closes setup");
+  await page.evaluate(() => document.documentElement.classList.add("light")); await shot("4-bots-light"); await page.evaluate(() => document.documentElement.classList.remove("light"));
+  await page.setViewportSize({ width: 390, height: 844 }); await page.screenshot({ path: join(out, "4-bots-phone.png") });
+  check(await page.evaluate(() => { const s = document.querySelector(".bp-ob-scroll"); return s.scrollWidth <= s.clientWidth; }), "step 3 fits a narrow window");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await at("ob-skip").click();
+  check(!!(await until(async () => (await page.locator(".bp-ob-shell").count()) === 0, 20000)), "Skip for now closes setup");
   check(setting("onboard.done") === "1", "setup is finished", setting("onboard.done"));
   const composer = at("composer-input");
   await composer.waitFor({ timeout: 10000 }).catch(() => {});
   check(await composer.isVisible() && (await at("crumb-project").innerText()).includes("Motor driver"), "and the new project's thread is open to type in");
+  check(!events().some((e) => e.$ === "BotSet"), "with no bot made");
   await Bun.sleep(1500); await shot("5-workspace-dark");
+
+  // no uberbot: the app offers one, in the top bar and in the sidebar's Crew
+  const pill = at("crew-pill-create-uber");
+  check(await pill.isVisible(), "the app offers Create Uberbot");
+  const crew = page.locator('[data-pane-id="crew"] .bp-pane-head').first();
+  if ((await crew.getAttribute("aria-expanded")) !== "true") await crew.click();
+  check(!!(await until(async () => await at("crew-create-uber").isVisible(), 5000)), "in the sidebar's Crew too");
+  await shot("5-create-uberbot-button-dark");
+  await pill.click();
+  await at("uberbot-modal").waitFor({ timeout: 10000 });
+  await page.locator('[data-testid="uberbot-modal"] [data-field="name"]').fill("not a name!");
+  await at("uberbot-create").click();
+  check(!!(await until(async () => (await page.locator(".bp-move-err").textContent()).length > 10, 5000)), "a name the hub refuses keeps the window open and says why");
+  await page.locator('[data-testid="uberbot-modal"] [data-field="name"]').fill("Nori");
+  await at("ob-cat-color-6fb3f2").click();
+  await shot("5-create-uberbot-dark");
+  await at("uberbot-create").click();
+  const made = await until(async () => events().find((e) => e.$ === "BotSet" && e.name === "Nori"), 15000);
+  check(made?.color === "#6fb3f2", "Create Uberbot makes it in the colour picked", JSON.stringify(made));
+  check(!!(await until(async () => events().some((e) => e.$ === "UberSet" && e.bot === made?.id), 15000)), "as the uberbot");
+  check(!!(await until(async () => (await at("crew-pill-create-uber").count()) === 0 && (await at("crew-pill-uber").count()) === 1, 15000)), "and it takes the button's place");
+  await Bun.sleep(1200); await shot("6-uberbot-dark");
+
+  // the same step with no uberbot again: made from setup, with its colour
+  const rpc = spawn("bun", [join(root, "test/cef/hub_rpc.mjs"), String(port), join(hubHome, "token"), JSON.stringify([
+    { m: "bots.uber", p: { bot: "" } }, { m: "setting.set", p: { key: "onboard.step", value: "bots" } }, { m: "setting.set", p: { key: "onboard.done", value: "" } }])], { stdio: "ignore" });
+  await once(rpc, "exit");
+  await page.reload(); await at("ob-cat").waitFor({ timeout: 20000 });
+  await page.locator('[data-field="obubername"]').fill("Mochi");
+  await at("ob-cat-color-a98bf0").click(); await Bun.sleep(400);
+  await at("ob-next").click();
+  check(!!(await until(async () => (await page.locator(".bp-ob-shell").count()) === 0, 20000)), "Create bot closes setup");
+  const mochi = await until(async () => events().find((e) => e.$ === "BotSet" && e.name === "Mochi"), 15000);
+  check(mochi?.color === "#a98bf0" && !!(await until(async () => events().some((e) => e.$ === "UberSet" && e.bot === mochi.id), 15000)), "and makes the uberbot in the colour picked", JSON.stringify(mochi));
   await page.reload(); await page.getByTestId("sidebar-list").waitFor({ timeout: 20000 }); await Bun.sleep(1500);
   check((await page.locator(".bp-ob-shell").count()) === 0, "and does not come back on the next open");
   check(errors.length === 0, "no page errors", errors.join(" | "));

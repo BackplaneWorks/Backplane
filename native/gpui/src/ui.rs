@@ -1638,7 +1638,9 @@ impl Render for Backplane {
         let pane_up = crate::screens::viewer::is_open(thread) && !crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected) && !self.screens.detach.out();
         let (win_w, viewer_open) = (f32::from(window.viewport_size().width), pane_up);
         // a window too narrow for the top bar's words at this text size: Improvements is its icon, Jump gives up its width
-        let compact = win_w < 760. * crate::scale::s();
+        // (sooner while the bar holds Create Uberbot, wider than the bot's name it stands for)
+        let words_w = if crate::screens::sidetabs::needs_uber(&self.data) { 960. } else { 760. };
+        let compact = win_w < words_w * crate::scale::s();
         if crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, false, viewer_open).0 { self.screens.side_force = false; } // room again: "anyway" is over
         let (side_shown, thread_least, pane_least, share) = crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, self.screens.side_force, viewer_open);
         // the embedded editor at full size: the sidebar folds and the thread gives all its room (screens/viewer.rs pane)

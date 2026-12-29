@@ -2,6 +2,19 @@
 // @ts-ignore virtual module injected by web/build.ts
 import { PROVIDER_MARKS } from "virtual:provider-marks";
 
+const TOOL_LOGOS = ["kicad", "tscircuit", "kicad-blood", "solidcraft", "freecad"];
+
+/** A design tool's own logo (assets/tools, served as /assets/tool-<id>.svg), or null for a tool without one here. */
+export function makeToolLogo(id: string): HTMLImageElement | null {
+  if (!TOOL_LOGOS.includes(id)) return null;
+  const img = document.createElement("img");
+  img.src = `/assets/tool-${id}.svg`;
+  img.alt = "";
+  img.className = "bp-tool-logo";
+  img.setAttribute("data-logo", id);
+  return img;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 export function providerBadge(provider?: string): { mark?: string; glyph: string; color: string; title: string } {

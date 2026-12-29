@@ -363,7 +363,7 @@ pub fn usual_dirs_for(home: &Path, windows: bool, mac: bool, env: &dyn Fn(&str) 
         v.extend(node_versions(&var("NVM_HOME").unwrap_or_else(|| appdata.join("nvm")), ""));
         v.push(appdata.join("npm"));
         v.extend(node_versions(&var("FNM_DIR").unwrap_or_else(|| appdata.join("fnm")).join("node-versions"), "installation"));
-        for d in [local.join("Volta/bin"), local.join("agy/bin"), h(".bun/bin"), h(".deno/bin"), local.join("pnpm"), local.join("Yarn/bin")] { v.push(d) }
+        for d in [local.join("Volta/bin"), local.join("agy/bin"), local.join("omp"), local.join("Programs/muse"), h(".bun/bin"), h(".deno/bin"), local.join("pnpm"), local.join("Yarn/bin")] { v.push(d) }
         for d in agents { v.push(h(d)) }
         for d in [h("scoop/shims"), local.join("Microsoft/WinGet/Links"), h(".cargo/bin")] { v.push(d) }
         for k in ["ProgramFiles", "ProgramW6432"] { if let Some(p) = var(k) { v.push(p.join("nodejs")); v.push(p.join("Volta")) } }
@@ -429,7 +429,7 @@ pub fn search_dirs() -> &'static [PathBuf] {
         let mut later: Vec<PathBuf> = std::iter::once(crate::settings::tools_install::tools_dir()).chain(AGENT_DIRS.iter().map(|d| home.join(d))).collect();
         if cfg!(windows) {
             let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
-            later.push(local.join("agy/bin"));
+            later.extend(["agy/bin", "omp", "Programs/muse"].map(|d| local.join(d))); // Antigravity's, Oh My Pi's and Muse Code's own installers
         }
         merge_dirs(&[cur, login_dirs(), usual_dirs(&home), later])
     })

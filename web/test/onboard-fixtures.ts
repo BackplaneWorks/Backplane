@@ -1,5 +1,5 @@
 // The three pages of setup as the hub sends them (native/host/src/present/onboard.rs), for the unit tests and the pictures.
-import type { OnboardAgent, OnboardTool, OnboardTour } from "../src/onboard";
+import type { OnboardAgent, OnboardExample, OnboardTool, OnboardTour } from "../src/onboard";
 
 const steps = (at: number) => ["Tools and agents", "Create a project", "Meet your bots"].map((title, i) =>
   ({ id: ["setup", "project", "bots"][i], title, state: i < at ? "done" : "todo" }));
@@ -11,18 +11,16 @@ const missing = (id: string, name: string): OnboardAgent =>
   ({ id, name, logo: id, installed: false, working: false, setup: false, state: "missing", status: "Not installed", models: [], accounts: [], buttons: install(id) });
 const star = (p: string, id: string) => ({ label: "Make this default", action: "ob-star", value: `${p}|${id}|1`, on: false });
 
+const example = (id: string, title: string, electronics: string, simulation: string, mechanics: string): OnboardExample =>
+  ({ id, title, on: false, action: "ob-example", value: id, parts: [{ kind: "electronics", text: electronics }, { kind: "simulation", text: simulation }, { kind: "mechanics", text: mechanics }] });
+
 const page = (at: number, more: Partial<OnboardTour>): OnboardTour => ({
   id: ["setup", "project", "bots"][at], step: at, count: 3, counter: `${at + 1} of 3`, title: "", body: "",
   next: "Continue", back: "Back", skip: "", end: "", first: at === 0, gate: { ok: true, text: "" }, steps: steps(at), ...more,
 });
 const head = {
   title: "Backplane uses your agents to design hardware",
-  body: "These are the design tools and coding agents on this computer. Get the ones you want, and sign in to at least one agent.",
   refresh_action: "ob-check",
-  add_account: { label: "Add another account", buttons: [
-    { label: "Claude", action: "ob-add-account", value: "claude", on: false },
-    { label: "Codex", action: "ob-add-account", value: "codex", on: false },
-  ] },
   extras: [{ label: "Share anonymous usage", note: "Counts of what is used, never your designs.", buttons: [{ label: "On", action: "ob-usage", value: "off", on: true }] }],
 };
 
@@ -35,7 +33,7 @@ export const gated: OnboardTour = page(0, {
   ],
   agents: [
     { id: "claude", name: "Claude Code", logo: "claude", installed: true, working: true, setup: false, state: "signin", status: "Sign in to use it", models: models("Opus 5.6", "Sonnet 5.6", "Haiku 5.5"), accounts: [], buttons: [{ label: "Sign in", action: "ob-connect", value: "claude", on: true }] },
-    missing("codex", "Codex"), missing("antigravity", "Antigravity"), missing("grok", "Grok Build"), missing("muse", "Muse Code"), missing("opencode", "OpenCode"), missing("pi", "Pi"),
+    missing("codex", "Codex"), missing("antigravity", "Antigravity"), missing("grok", "Grok Build"), missing("muse", "Muse Code"), missing("opencode", "OpenCode"), missing("pi", "Pi"), missing("deepseek", "DeepSeek Harness"), missing("omp", "Oh My Pi"),
   ],
 });
 
@@ -72,17 +70,18 @@ export const project: OnboardTour = page(1, {
       { name: "obname", label: "Name", hint: "First board", value: "First board" },
       { name: "obproject", label: "Folder", hint: "Folder", value: "/home/ann/Backplane/first-board" },
     ],
-    templates: [
-      { id: "blank", label: "Blank", desc: "An empty folder, ready for anything", on: true, action: "ob-template", value: "blank" },
-      { id: "board", label: "Circuit board", desc: "Starts a KiCad board with your agent", on: false, action: "ob-template", value: "board" },
-      { id: "part", label: "Mechanical part", desc: "Starts a SolidCraft part with your agent", on: false, action: "ob-template", value: "part" },
+    prompt: { name: "obprompt", label: "What do you want to build?", hint: "Describe the electronics, the simulation and the mechanical parts.", note: "Optional. Leave it blank for an empty project.", value: "", secret: false, lines: 6 },
+    examples: [
+      example("air", "Air quality sensor", "ESP32-C6, CO2 sensor, USB-C charging", "SPICE on the supply, battery life", "Vented snap-fit case"),
+      example("motor", "Brushless motor driver", "STM32G4, gate driver, six MOSFETs", "SPICE switching, MOSFET temperatures", "Finned aluminum case"),
+      example("tracker", "LoRa GPS tracker", "LoRa radio, GPS, solar charging", "EM on the antenna, matching network", "Sealed outdoor case"),
     ],
     error: "", existing: null,
   },
 });
 
 export const bots: OnboardTour = page(2, {
-  title: "Meet your bots", body: "Bots are assistants that stay. They keep working around your design while you and your agents do the engineering.", next: "Open my project",
+  title: "Meet your bots", next: "Create bot", skip: "Skip for now", skip_action: "ob-skip-bot",
   bots: [
     { id: "orders", title: "Prepare orders", body: "Quotes boards and parts, checks stock, and asks you before anything is bought." },
     { id: "email", title: "Watch your email", body: "Reads what the fab and suppliers send, and tells you what needs an answer." },
@@ -90,5 +89,11 @@ export const bots: OnboardTour = page(2, {
     { id: "coordinate", title: "Coordinate the work", body: "Starts threads, hands tasks to agents, and reports when they are done." },
   ],
   name_field: { name: "obubername", label: "Name your first bot", hint: "Assistant", value: "", error: "" },
-  manage: { label: "Manage bots", action: "ob-manage-bots", value: "", on: false },
+  cat: {
+    kind: "cat", label: "Name", act: "ob-uber", color: "", blank: "Assistant",
+    fields: [{ name: "obubername", hint: "Assistant", value: "" }, { name: "obubercustom", hint: "#rrggbb", value: "" }],
+    presets: [{ name: "Ginger", color: "#e8954a" }, { name: "Mint", color: "#7fc8a9" }],
+    words: { color: "Colour", own: "Its own", custom: "Custom" },
+  },
+  manage: null,
 });

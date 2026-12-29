@@ -38,7 +38,9 @@ pub fn form_fields(data: &Value) -> Vec<Field> {
     let f = |name: &str, hint: &str, value: String| Field { name: name.into(), hint: hint.into(), secret: false, value, vault: false };
     let mut out = Vec::new();
     let nb = &data["newBot"];
-    if nb.is_object() { out.push(f("name", &trs(&string(nb, "hint")), string(nb, "name"))); out.push(f("persona", &trs("Persona"), string(nb, "persona"))); }
+    // Create Uberbot: the name and the cat's custom colour, no persona
+    if nb["uber"] == true { for x in nb["cat"]["fields"].as_array().into_iter().flatten() { out.push(f(&string(x, "name"), &trs(&string(x, "hint")), string(x, "value"))); } }
+    else if nb.is_object() { out.push(f("name", &trs(&string(nb, "hint")), string(nb, "name"))); out.push(f("persona", &trs("Persona"), string(nb, "persona"))); }
     let nr = &data["newRoom"];
     if nr.is_object() { out.push(f("rname", &trs("Room name"), string(nr, "name"))); }
     let b = &data["bot"];
@@ -157,12 +159,14 @@ pub fn focus_target(data: &Value) -> String {
 /// Enter in a one-line field of the New bot or New room form: the form's accent button (Create, Save) when it is enabled; None otherwise.
 /// `named`: the Name box holds more than blanks.
 fn form_enter(data: &Value, field: &str, named: bool) -> Option<Command> {
-    if data["newBot"].is_object() && matches!(field, "name" | "persona") { return named.then(|| create_bot("")) }
+    // a blank uberbot is named by the hub
+    if data["newBot"].is_object() && matches!(field, "name" | "persona") { return (named || data["newBot"]["uber"] == true).then(|| create_bot("")) }
     if data["newRoom"].is_object() && field == "rname" { return picks(&data["newRoom"]).iter().any(|p| p.on).then(|| save_room("")) }
     None
 }
 /// Enter in a field (screens/settings.rs `submit`): true when it was one of these forms' and was handled.
 pub fn form_submit(this: &mut Backplane, field: &str, cx: &mut Context<Backplane>) -> bool {
+    if super::catpick::enter_custom(this, &this.data["newBot"]["cat"].clone(), field, cx) { return true }
     if !matches!(field, "name" | "persona" | "rname") || !(this.data["newBot"].is_object() || this.data["newRoom"].is_object()) { return false }
     let named = this.screens.fields.get("name").map_or(false, |s| !s.input.read(cx).content.trim().is_empty());
     if let Some(c) = form_enter(&this.data, field, named) { super::settings::flush_fields(this); let _ = this.tx.try_send(c); cx.notify(); }
@@ -251,12 +255,14 @@ pub fn forms(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
     let (title, body, close, go, go_label, ok): (&str, Vec<AnyElement>, fn(&str) -> Command, fn(&str) -> Command, &str, bool);
     if nb.is_object() {
         let mut els: Vec<AnyElement> = Vec::new();
-        for n in ["name", "persona"] { if let Some(b) = field_box(light, fields, n) { els.push(b); } }
+        let uber = nb["uber"] == true;
+        if uber { els.push(div().max_w(px(760.)).child(super::catpick::view(cx, light, fields, &nb["cat"], 760.)).into_any_element()); }
+        else { for n in ["name", "persona"] { if let Some(b) = field_box(light, fields, n) { els.push(b); } } }
         let provs = providers(nb);
         // why the hub would not take the name (the form stays open with what was typed)
         if let Some(e) = Some(string(nb, "error")).filter(|e| !e.is_empty()) { els.push(div().id("bot-form-error").text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(trs(&e)).into_any_element()); }
         if !provs.is_empty() { els.push(div().flex().flex_wrap().gap_2().children(provs.iter().enumerate().map(|(i, p)| btn(cx, light, format!("prov-{i}"), p.label.clone(), p.on, provider_cmd, p.provider.clone())).collect::<Vec<_>>()).into_any_element()); }
-        /* i18n-ok: drawn through tr */ (title, body, close, go, go_label, ok) = ("New bot", els, close_bot_form, create_bot, "Create", fields.get("name").map_or(false, |s| !s.input.read(cx).content.trim().is_empty()));
+        /* i18n-ok: drawn through tr */ (title, body, close, go, go_label, ok) = (if uber { "Create Uberbot" } else { "New bot" }, els, close_bot_form, create_bot, "Create", uber || fields.get("name").map_or(false, |s| !s.input.read(cx).content.trim().is_empty()));
     } else if nr.is_object() {
         let mut els: Vec<AnyElement> = Vec::new();
         if let Some(b) = field_box(light, fields, "rname") { els.push(b); }
@@ -268,7 +274,7 @@ pub fn forms(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
         .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(15.)).child(trs(title)))
         .children(body)
         .child(div().flex().gap_2().child(btn(cx, light, "form-cancel".into(), trs("Cancel"), false, close, String::new()))
-            .child(if ok { btn(cx, light, "form-go".into(), trs(go_label), true, go, String::new()) } else { inert(light, &trs(go_label)) }))
+            .child(if ok { crate::ui::with_rect(div(), || "form-go".to_string()).child(btn(cx, light, "form-go".into(), trs(go_label), true, go, String::new())).into_any_element() } else { inert(light, &trs(go_label)) }))
         .into_any_element())
 }
 
@@ -490,7 +496,7 @@ fn settings_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     let c = |n: &str| theme::color(light, n);
     let row = |k: &str, v: String| div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(k.to_string())).child(div().child(v));
     let (id, field) = (string(bot, "id"), persona_field(&string(bot, "id")));
-    // its name and cat: the control setup's Your uberbot draws (screens/catpick.rs, the hub's `catpick`); an older hub sends none: the name as words
+    // its name and cat: the control setup's Meet your bots draws (screens/catpick.rs, the hub's `catpick`); an older hub sends none: the name as words
     let name = if bot["catpick"].is_object() { super::catpick::view(cx, light, fields, &bot["catpick"], 700.) } else { row(&trs("Name"), string(bot, "name")).into_any_element() };
     div().flex().flex_col().gap_3().p_3().child(name)
         .child(div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Persona"))).children(field_box_h(light, fields, &field, 96.)))
@@ -878,6 +884,9 @@ mod tests {
     #[test] fn forms_and_boxes_ask_for_the_fields_they_show() {
         let d = j(r#"{"newBot":{"name":"","hint":"Name","persona":"","provider":"claude","providers":[{"label":"Claude","provider":"claude","on":true}]},"newRoom":null,"bot":{"kind":"room","id":"r1"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "persona", "rpost"]);
+        let u = j(r#"{"newBot":{"uber":true,"name":"","providers":[],"cat":{"fields":[{"name":"name"},{"name":"bcustom"}]}}}"#);
+        assert_eq!(form_fields(&u).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "bcustom"], "Create Uberbot asks for a name and a colour");
+        assert!(form_enter(&u, "name", false).is_some() && form_enter(&d, "name", false).is_none(), "only an uberbot may be left unnamed");
         let d = j(r#"{"newRoom":{"name":"x","picks":[]},"bot":{"kind":"remote"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["rname", "rtext"]); assert!(form_fields(&Value::Null).is_empty());
         assert!(form_fields(&d).iter().all(|f| !f.vault && !f.secret));

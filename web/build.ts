@@ -32,6 +32,10 @@ function buildProviderMarksBundle(): string {
   return `export const PROVIDER_MARKS: Record<string, { viewBox: string; d: string }> = ${JSON.stringify(marks)};\n`;
 }
 
+// The design tools' own logos, whole pictures in their own colours: files of their own, asked for only by setup (src/provider-mark.ts makeToolLogo).
+const TOOLS_DIR = join(ROOT, "assets/tools");
+const TOOL_LOGO_NAMES = ["kicad", "tscircuit", "kicad-blood", "solidcraft", "freecad"];
+
 function walkFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
   const out: string[] = [];
@@ -579,6 +583,7 @@ async function buildInto(outDir: string): Promise<void> {
     const src = join(ROOT, "assets/web", icon);
     if (existsSync(src)) writeFileSync(join(assetsDir, icon), readFileSync(src));
   }
+  for (const name of TOOL_LOGO_NAMES) writeFileSync(join(assetsDir, `tool-${name}.svg`), readFileSync(join(TOOLS_DIR, `${name}.svg`)));
   const notifyMp3 = join(ROOT, "assets/sounds/notify.mp3");
   if (existsSync(notifyMp3)) writeFileSync(join(assetsDir, "notify.mp3"), readFileSync(notifyMp3));
 
@@ -589,6 +594,7 @@ async function buildInto(outDir: string): Promise<void> {
     ...walkFiles(join(WEB_DIR, "vendor")),
     join(WEB_DIR, "build.ts"),
     ...PROVIDER_MARK_NAMES.map((n) => join(PROVIDERS_DIR, `${n}.svg`)),
+    ...TOOL_LOGO_NAMES.map((n) => join(TOOLS_DIR, `${n}.svg`)),
     join(ROOT, "assets/web/favicon.svg"),
     join(ROOT, "assets/web/favicon-light.svg"),
     join(ROOT, "assets/sounds/notify.mp3"),
