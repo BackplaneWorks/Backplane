@@ -7459,5 +7459,6 @@ onboard.step.open.project = Abrir mi proyecto
 onboard.step.settings.steps = Tres pasos cortos: tus herramientas y agentes, tu primer proyecto y tus bots.
 onboard.step.fact.working = Funciona
 onboard.step.fact.setup = Configurado
+onboard.step.checking = Comprobando
 onboard.step.fact.yes = Sí
 onboard.step.fact.no = No
