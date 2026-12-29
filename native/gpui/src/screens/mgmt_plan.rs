@@ -180,18 +180,51 @@ pub(super) fn send(app: &mut Backplane, m: &str, mut p: Value, cx: &mut Context<
     let _ = app.tx.try_send(Command::Rpc(m.into(), Secret(p), tag));
     app.ui_epoch += 1; cx.notify();
 }
-/// The inspector's steering note, sent for the item selected; its box empties and shuts.
-fn send_note(app: &mut Backplane, field: &Entity<Composer>, cx: &mut Context<Backplane>) {
-    let txt = field.read(cx).content.trim().to_string();
-    if txt.is_empty() { return }
-    if let Some(target_id) = app.screens.mgmt.plan_sel.clone() {
-        let mut payload = json!({"ops": [{"op": "note", "target": target_id, "text": txt}]});
-        if let Some(b) = app.screens.mgmt.data("plan")["revision"].as_u64() { payload["base"] = json!(b); }
-        send(app, "plan.update", payload, cx);
+const NOTE_PREFIX: u64 = 0x706e << 48;
+
+fn note_target(ui: &mut mgmt_plan_canvas::State, id: &str, name: &str, empty: bool) -> String {
+    if ui.note_target.is_none() || (empty && ui.note_pending.is_none()) {
+        ui.note_target = Some((id.to_owned(), if name.is_empty() { id } else { name }.to_owned()));
     }
-    field.update(cx, |comp, cx| comp.set(String::new(), cx));
-    app.screens.mgmt.plan_ui.note_open = false;
+    ui.note_target.as_ref().unwrap().1.clone()
+}
+
+fn send_note(app: &mut Backplane, field: &Entity<Composer>, cx: &mut Context<Backplane>) {
+    static TAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(NOTE_PREFIX);
+    let text = field.read(cx).content.to_string();
+    let m = &app.screens.mgmt;
+    if text.trim().is_empty() || m.project.is_empty() || m.plan_ui.note_pending.is_some() { return }
+    let Some((target, _)) = &m.plan_ui.note_target else { return };
+    let mut payload = json!({"pro":m.project,"ops":[{"op":"note","target":target,"text":text.trim()}]});
+    if let Some(b) = m.data("plan")["revision"].as_u64() { payload["base"] = json!(b); }
+    let tag = TAG.fetch_add(1, Ordering::Relaxed);
+    if app.tx.try_send(Command::Ask("plan.update".into(), payload, tag)).is_ok() {
+        app.screens.mgmt.plan_ui.note_pending = Some((tag, text));
+    } else {
+        *REFUSED.lock().unwrap() = Some(trs("Connection busy. Try again."));
+    }
     cx.notify();
+}
+
+pub fn note_answer(app: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
+    if tag >> 48 != NOTE_PREFIX >> 48 { return false }
+    let ui = &mut app.screens.mgmt.plan_ui;
+    let Some((_, sent)) = ui.note_pending.take_if(|(id, _)| *id == tag) else { return true };
+    if reply["ok"] == true {
+        *REFUSED.lock().unwrap() = None;
+        if let Some(f) = &ui.note_input {
+            if f.read(cx).content.as_ref() == sent {
+                f.update(cx, |comp, cx| comp.set(String::new(), cx));
+                ui.note_open = false;
+                ui.note_target = None;
+            }
+        }
+    } else {
+        *REFUSED.lock().unwrap() = Some(crate::hub::rpc_error(reply));
+    }
+    app.ui_epoch += 1;
+    cx.notify();
+    true
 }
 pub fn approve(app: &mut Backplane, layer: &str, ids: &[String], yes: bool, cx: &mut Context<Backplane>) { *REFUSED.lock().unwrap() = None; send(app, "plan.approve", json!({"layer": layer, "ids": ids, "approve": yes}), cx) }
 /// KiCad's refusal of the last Approve or Reject (the hub's words: a dialog KiCad shows, named with the way out), until the next press.
@@ -878,7 +911,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                     .items_center()
                     .gap(px(6.))
                     .child(div().flex_shrink_0().size(px(10.)).bg(rgb(col)))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).text_color(c("text")).child(name))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).text_color(c("text")).child(name.clone()))
                     .child(div().flex_shrink_0().text_color(c("dim")).child(cur_layer_title.clone()))
                     .when(edited, |x| x.child(div().flex_shrink_0().px_1().border_1().border_color(c("warn")).text_size(crate::scale::tpx(10.)).text_color(c("warn")).child(trs("Edited"))))
                     .when(locked, |x| x.child(div().flex_shrink_0().px_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(trs("Locked"))))
@@ -977,11 +1010,14 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 app.screens.mgmt.plan_ui.note_input = Some(f);
             }
             if let Some(field) = app.screens.mgmt.plan_ui.note_input.clone() {
+                let label = note_target(&mut app.screens.mgmt.plan_ui, &id, &name, field.read(cx).content.is_empty());
+                let ready = app.screens.mgmt.plan_ui.note_pending.is_none();
                 let f_sub = field.clone();
                 box_el = box_el.child(
                     div().flex().items_center().gap_1()
+                        .child(div().max_w(px(96.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
                         .child(div().flex_1().min_w_0().bg(c("bg")).border_1().border_color(c("line")).px_1().child(field))
-                        .child(btn(cx, light, "mgmt:plan:ins:notesend".into(), trs("Add note"), true, move |this, cx| {
+                        .child(btn(cx, light, "mgmt:plan:ins:notesend".into(), trs("Add note"), ready, move |this, cx| {
                             send_note(this, &f_sub, cx);
                         })),
                 );
@@ -1172,3 +1208,55 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     div().size_full().flex().flex_col().children(head).child(stepper).child(guide_el).child(view_bar).children(layer_bar).children(ask_banner).children(refused).children(keys).children(stackup_box).children(sel_inspector).child(main_body).into_any_element()
 }
 
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn note_stays_with_item_until_accepted() {
+        let home = crate::tmp::dir("note_stays_with_item_until_accepted");
+        let out = crate::screens::size_matrix::child("screens::mgmt_plan::owner_tests::note_stays_with_item_until_accepted_window", &home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "launched in an isolated home"]
+    fn note_stays_with_item_until_accepted_window() {
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                crate::screens::text_bounds::test_app(w, cx, home.join("token"))
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                a.tx = tx;
+                a.screens.mgmt.project = "board".into();
+                let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+                let ui = &mut a.screens.mgmt.plan_ui;
+                ui.note_input = Some(f.clone());
+                note_target(ui, "A", "first", true);
+                f.update(cx, |c,cx| c.set("draft".into(), cx));
+                a.screens.mgmt.plan_sel = Some("B".into());
+                assert_eq!(note_target(ui, "B", "second", false), "first");
+                send_note(a, &f, cx);
+                let Command::Ask(_, p, tag) = rx.try_recv().unwrap() else { panic!() };
+                assert_eq!(p["ops"][0]["target"], "A");
+                assert_eq!(f.read(cx).content.as_ref(), "draft");
+                note_answer(a, tag, &json!({"ok":false,"error":"busy"}), cx);
+                assert_eq!(f.read(cx).content.as_ref(), "draft");
+                send_note(a, &f, cx);
+                let Command::Ask(_, _, next) = rx.try_recv().unwrap() else { panic!() };
+                note_answer(a, tag, &json!({"ok":true}), cx);
+                assert_eq!(f.read(cx).content.as_ref(), "draft");
+                note_answer(a, next, &json!({"ok":true}), cx);
+                assert!(f.read(cx).content.is_empty());
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}

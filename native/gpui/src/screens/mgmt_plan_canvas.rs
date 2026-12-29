@@ -202,6 +202,8 @@ pub struct State {
     pub draw_tool: DrawTool,
     pub zone_rail_idx: usize,
     pub note_open: bool,
+    pub note_target: Option<(String, String)>,
+    pub note_pending: Option<(u64, String)>,
     pub move_layer_open: bool,
     pub note_input: Option<Entity<super::composer::Composer>>,
     pub focus: Option<FocusHandle>,
@@ -236,6 +238,8 @@ impl Default for State {
             draw_tool: DrawTool::Select,
             zone_rail_idx: 0,
             note_open: false,
+            note_target: None,
+            note_pending: None,
             move_layer_open: false,
             note_input: None,
             focus: None,
@@ -266,6 +270,8 @@ impl State {
         self.hydrated_placements = None;
         self.draw_tool = DrawTool::Select;
         self.note_open = false;
+        self.note_target = None;
+        self.note_pending = None;
         self.move_layer_open = false;
         self.note_input = None;
     }
