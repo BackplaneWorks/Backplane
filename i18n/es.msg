@@ -7484,3 +7484,6 @@ cat.lounge.pets = {n, plural, one {# caricia} other {# caricias}}
 cat.lounge.call = psps psps
 # ---- a button pressed in one thread, read after the view went to another ----
 gpui.press.elsewhere = No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.
+# ---- a press while the hub is away (GPUI) ----
+gpui.press.away = El hub no estaba disponible y algo que pulsaste no se hizo. Vuelve a pulsarlo.
+gpui.press.moved = Algunos cambios no se hicieron: esperaban al hub que dejaste.

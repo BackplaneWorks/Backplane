@@ -11,6 +11,7 @@ mod delta;
 mod json_budget;
 mod hub;
 mod reconnect;
+mod presses;
 mod i18n;
 #[cfg(test)]
 mod i18n_scan;
@@ -351,6 +352,8 @@ impl Backplane {
             Event::Data(tag, v) if tag == "dock-watch" => self.dock_watch(&v, cx),
             Event::Data(tag,v) if tag==streamer::TAG => self.streamer_ids(&v,cx),
             Event::Data(tag,v) if tag=="hubupd" => { if self.hub_upd_ready && selfupdate::hub_said(&v) { self.app_check(cx); } cx.notify(); }
+            // a press that was given up (presses.rs): in Settings where the person looks, else over the message box
+            Event::Data(tag,text) if tag=="press-lost" =>{let text=text.as_str().unwrap_or("").to_string();eprintln!("GPUI_LOG {}",serde_json::json!({"press_lost":text}));if screens::settings::is_open(self){self.screens.settings_ui.in_flight.on_refused();self.screens.settings_ui.refused=Some(text);}else{self.note=text;}self.ui_epoch+=1;cx.notify();},
             Event::Data(tag,v) if tag=="names" => { screens::xprobe::got_names(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel" => { screens::xprobe::got_select(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel-tap" => { eprintln!("GPUI_LOG {}",serde_json::json!({"event":"xprobe_tap","ok":v["ok"],"kicad":v["kicad"],"found":v["found"],"error":v["error"]})); }

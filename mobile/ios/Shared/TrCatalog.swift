@@ -7295,6 +7295,8 @@ cat.lounge.purrs	{name} is purring	{name}がゴロゴロいっています	{name
 cat.lounge.pets	{n, plural, one {# pet} other {# pets}}	{n, plural, other {#なで}}	{n, plural, one {# caricia} other {# caricias}}
 cat.lounge.call	pspsps	にゃ？	psps psps
 gpui.press.elsewhere	Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.	何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。	No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.
+gpui.press.away	The hub was away, so something you pressed was not done. Press it again.	ハブに接続できなかったため、押した操作の一部が実行されませんでした。もう一度押してください。	El hub no estaba disponible y algo que pulsaste no se hizo. Vuelve a pulsarlo.
+gpui.press.moved	Some changes were not made: they were waiting for the hub you left.	一部の変更は実行されませんでした。切り替える前のハブへの接続を待っていたものです。	Algunos cambios no se hicieron: esperaban al hub que dejaste.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

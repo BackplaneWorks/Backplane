@@ -7507,3 +7507,6 @@ cat.lounge.pets = {n, plural, other {#なで}}
 cat.lounge.call = にゃ？
 # ---- a button pressed in one thread, read after the view went to another ----
 gpui.press.elsewhere = 何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。
+# ---- a press while the hub is away (GPUI) ----
+gpui.press.away = ハブに接続できなかったため、押した操作の一部が実行されませんでした。もう一度押してください。
+gpui.press.moved = 一部の変更は実行されませんでした。切り替える前のハブへの接続を待っていたものです。
