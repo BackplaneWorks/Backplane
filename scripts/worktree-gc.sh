@@ -20,6 +20,131 @@
 # Never touches the main checkout, a locked worktree, a worktree with unlanded commits or edits (only its target/), a file not this user's, or across a mount.
 # Dry run unless --apply. Every run prints what it frees (or would) and a total; --quiet prints the total only. One run at a time (a second one leaves at once).
 # Env for tests: GC_REPO (the clone), GC_UPSTREAM (default origin/main, else main), GC_TMP_BASES (default "/tmp $BP_TMP"), GC_LOCK, SCCACHE_DIR, GC_CTIME=0 (count only mtimes: a test cannot age a ctime).
+# Separate from the asynchronous sweeps. The builder takes a shared flock on the target
+# directory for the entire gate. Take it exclusively here, even for a manual invocation.
+# worktree-gc.sh --main-incremental-only [--dry-run|--apply]
+if [[ " $* " == *" --main-incremental-only "* ]]; then
+  case "$*" in "--main-incremental-only"|"--main-incremental-only --dry-run"|"--dry-run --main-incremental-only") mode=dry-run;;
+    "--main-incremental-only --apply") mode=apply;; *) echo "bad main trim arguments" >&2; exit 2;; esac
+  data=${BP_DATA:-/data}
+  [ "${MAIN_TARGET:-$data/main-build}" = "$data/main-build" ] || exit 0
+  exec python3 -I - "$data/main-build" "$mode" <<'PY'
+import collections, fcntl, os, re, shutil, stat, sys, time
+from pathlib import Path
+
+root, mode = Path(sys.argv[1]), sys.argv[2]
+apply = mode == "apply"
+cutoff = time.time() - 7 * 86400
+# Fixtures can backdate mtime but not ctime. Never relax the rules on the builder.
+fixture = root.parent.name.startswith("main-trim.") and os.getenv("GC_CTIME") == "0"
+if root != Path("/data/main-build") and not fixture: sys.exit(0)
+
+def pressure():
+    return fixture or shutil.disk_usage(root).free < 150 * 2**30
+
+def directory(d):
+    s = d.lstat()
+    return stat.S_ISDIR(s.st_mode) and s.st_uid == os.getuid() and ".bp-keep" not in os.listdir(d)
+
+def lock(p, folder=False):
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if folder else os.O_NONBLOCK))
+    s = os.fstat(fd)
+    if not folder and (not stat.S_ISREG(s.st_mode) or s.st_nlink != 1 or s.st_uid != os.getuid()):
+        raise OSError("unsafe lock")
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # retained to process exit
+    return fd
+
+def inspect(d):
+    stamp = size = 0
+    if not directory(d): return None
+    entries = [d]
+    for p in d.iterdir():
+        if re.fullmatch(r"s-[a-z0-9]+-[a-z0-9]+-[a-z0-9]{25}", p.name):
+            if not directory(p): return None
+            entries.extend(p.iterdir())
+        elif not re.fullmatch(r"s-[a-z0-9]+-[a-z0-9]+\.lock", p.name):
+            return None  # includes -working and unexpected files
+        entries.append(p)
+    for f in entries:
+        s = f.lstat()
+        if s.st_uid != os.getuid(): return None
+        stamp = max(stamp, s.st_mtime, 0 if fixture else s.st_ctime)
+        if f == d or (f.parent == d and f.suffix != ".lock"): continue
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink != 1: return None
+        if f.parent != d and not re.fullmatch(r"[a-z0-9]{25}\.o|(?:dep-graph|work-products|query-cache)\.bin", f.name): return None
+        stamp = max(stamp, s.st_atime)
+        size += s.st_blocks * 512
+    return stamp, size, d
+
+# Also protect readers outside Cargo. Inspect only this user's processes.
+def held():
+    busy = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if proc.stat().st_uid != os.getuid() or int(proc.name) == os.getpid(): continue
+            names = []
+            for p in [proc/"cwd", proc/"exe", *(proc/"fd").iterdir()]:
+                try: names.append(os.readlink(p))
+                except FileNotFoundError: pass
+            for part in ("cmdline", "environ"):
+                names.extend((proc/part).read_text(errors="replace").split("\0"))
+            names.extend((proc/"maps").read_text(errors="replace").splitlines())
+            for name in names:
+                if str(root) in name: busy.add(name)
+        except PermissionError:
+            # Non-dumpable login services. An inaccessible worker must stop the sweep.
+            if (proc/"stat").read_text().rsplit(")", 1)[1].split()[0] == "Z": continue
+            if (proc/"comm").read_text().strip() not in ("systemd", "(sd-pam)", "ssh-agent", "apport"): raise
+        except (FileNotFoundError, ProcessLookupError): continue
+    return busy
+
+def trim():
+    if sys.version_info < (3, 11) or not shutil.rmtree.avoids_symlink_attacks: return
+    if not root.is_absolute() or ".." in root.parts or any(p.is_symlink() for p in reversed(root.parents)): return
+    if not directory(root) or (apply and not pressure()): return
+    root_fd = lock(root, True)
+    if any(row.split()[4].startswith(str(root)+"/") for row in Path("/proc/self/mountinfo").read_text().splitlines()): return
+    groups = collections.defaultdict(list)
+    for target in ("host", "host-guard", "gpui", "voice"):
+        for profile in ("debug", "fast"):
+            base = root/target/profile
+            inc = base/"incremental"
+            try:
+                if not all(directory(d) for d in (base.parent, base, inc)): continue
+                for name in (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"): lock(base/name)
+                for d in inc.iterdir():
+                    m = re.fullmatch(r"(\w+)-[a-z0-9]{13}", d.name)
+                    if m:
+                        item = inspect(d)
+                        if item: groups[inc, m[1]].append(item)
+            except FileNotFoundError: continue
+    candidates = sorted(item for rows in groups.values() for item in sorted(rows, reverse=True)[2:])
+    busy = held()
+    count = total = 0
+    for item in candidates:
+        stamp, size, d = item
+        if stamp >= cutoff or any(str(d) in name for name in busy): continue
+        if apply:
+            if not pressure(): break
+            if not all(directory(p) for p in reversed(list(d.parents)[:4])) or inspect(d) != item: continue
+            # Anchor deletion under the locked root, refusing even a switched parent.
+            fd = os.dup(root_fd)
+            try:
+                for part in d.parent.relative_to(root).parts:
+                    child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    os.close(fd)
+                    fd = child
+                shutil.rmtree(d.name, dir_fd=fd)
+            finally: os.close(fd)
+        print(mode, size, d)
+        total += size
+        count += 1
+    print("main incremental", mode, count, "groups", total, "bytes")
+
+try: trim()
+except OSError as error: print("main incremental stopped", error)
+PY
+fi
 set -u; HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd); . "$HERE/lib-bptmp.sh"   # (the guard runs it through the link $DEV/janitor: beside the link is no lib-bptmp.sh and no clone)
 renice -n 19 $$ > /dev/null 2>&1; ionice -c3 -p $$ > /dev/null 2>&1   # never in the way of a build or the hub
 # caps: larger on a data drive (BP_DATA=/data, 2.2 TB: lib-bptmp.sh), as on a home disk before it
