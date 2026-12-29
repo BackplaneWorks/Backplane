@@ -184,7 +184,8 @@ async fn a_storm_of_restarts_mid_turn_never_fails_a_start_on_the_accounts() {
     let b = bins("storm"); let n = 10;
     let mut home = fresh("storm-home-0");
     let ps = saved_home(&home, &b, n, &[]).await;
-    b.mode("w@x.com", "slow:1.2");
+    // a turn is at work until the restart cuts it (or Bub's next message waits). With turns that ended by themselves after 1.2 s, a loaded machine came to a round with nothing left to carry on
+    b.mode("w@x.com", "until:600");
     let ths = threads(n); let mut homes = vec![];
     for r in 0..ROUNDS {
         if r % 2 == 1 { std::fs::write(b.rec.join("authslow"), "0.8").unwrap() } else { let _ = std::fs::remove_file(b.rec.join("authslow")); }
@@ -205,8 +206,8 @@ async fn a_storm_of_restarts_mid_turn_never_fails_a_start_on_the_accounts() {
         // world.rs carry_twice_once), and Bub has its mail
         let t0 = Instant::now(); let mut held = false; let mut last_n = usize::MAX; let mut steady = Instant::now();
         loop {
-            // past the first look, no further carry starts: the restart comes only once the carried set has stopped growing and every one of them has said something
-            if !held && t0.elapsed() > Duration::from_millis(700) { up.ag.carry_hold(); held = true; steady = Instant::now(); }
+            // past the first carry (Bub's: there is one in every round, every thread being cut or still in line; held before it, none would ever come), no further one starts: the restart comes only once the carried set has stopped growing and every one of them has said something
+            if !held && t0.elapsed() > Duration::from_millis(700) && last_n != usize::MAX && last_n > 0 { up.ag.carry_hold(); held = true; steady = Instant::now(); }
             // taken before the log: once held, a carry still on its way is counted, and zero before the look means every carry there will be is in the look. (A carry that was posted
             // after the steady window, on a loaded box with the account's slow check, was cut before it said anything and left stopped by design: the stuck threads of the final wait.)
             let drained = held && up.ag.carrying() == 0;
@@ -226,7 +227,7 @@ async fn a_storm_of_restarts_mid_turn_never_fails_a_start_on_the_accounts() {
         up.ag.shutdown();
         let next = fresh(&format!("storm-home-{}", r + 1)); restart_copy(&home, &next); homes.push(home); home = next;
     }
-    let _ = std::fs::remove_file(b.rec.join("authslow"));
+    let _ = std::fs::remove_file(b.rec.join("authslow")); b.mode("w@x.com", "slow:1.2"); // the last start: every turn may end
     let up = boot(&home, &b).await;
     all(&up.hub, &ths, "completed", 300).await;
     for h in homes.iter().chain([&home]) { let t = std::fs::read_to_string(h.join("events.jsonl")).unwrap(); assert!(!t.contains(NOT_AVAILABLE), "{}: a start failed on the accounts", h.display()); }
