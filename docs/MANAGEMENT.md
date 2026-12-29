@@ -26,22 +26,28 @@ projects, the oldest dropped). A press on a tab is drawn at once and confirmed b
 `{badge, source, at, parts, missing_mpn, dnp, more, lines: [{id, refs, qty, value, footprint, mpn, mfr, fab, dnp}]}`
 
 - `source`: `kicad` while the project's GUI KiCad has its schematic open (GetItems over its API once a second: an edit in KiCad, or an
-  agent's through it, shows before it is saved), else `file` (the saved schematic and every sheet it reaches, read again within a second of
+  agent's through it, shows before it is saved), else `file` (the saved schematic and its child sheets, up to 64 files in all, read again within a second of
   a save).
-- Lines group parts with the same value, footprint, MPN and DNP (`kicad/bom.rs group`), in natural order of their first reference; `id` is
-  that reference. `fab` is the fab's part number (the symbol's `LCSC` field). At most 400 lines; `more` counts the rest.
-- The badge counts lines without an MPN (DNP lines excepted) once some line has an MPN or a fab number.
+- Parts share a line only when value, footprint, manufacturer, MPN, DNP and supplier code agree. The code (`fab`) comes
+  from the symbol's `LCSC` field. Case differences in the code are ignored and a blank assignment stays separate.
+  Lines are in natural order of their first reference (`id`). The panel sends at most 400 lines within 64 KiB.
+  `more` counts omitted lines. Totals, lifecycle checks and design review use the full list.
+- Once a populated line has a part number or supplier code, the badge counts missing MPNs on populated lines.
 - A press on a line selects its parts in the open KiCad and lights them in the viewers (`editor.kicad.select`).
-- Each line that has an MPN or a fab number carries `key` (`mpn:<MPN>` or `fab:<number>`) and `stock`: `{status, stock, class, price,
-  need, fab, at}`, `status` one of `in`, `low` (under five builds' worth), `out` (fewer than `need`: the line's quantity on every board),
-  `unknown` (with `why`), `checking`. `boards` is the board fab file's `qty`; `cost` is one board's parts at the prices for `need`, over
-  `priced` of `lookups` lines. The badge counts lines without an MPN and lines out of stock (`bad` when any is out).
+- Each populated line with an MPN or a fab number carries `key` (`mpn:<MPN>` or `fab:<number>`) and `stock`. A quote includes
+  `model` when the catalogue supplies it. Status is `in`, `low` (under five builds' worth), `out` (fewer than `need`), `unknown` or `checking`.
+  `boards` is the first ordered board fab file's `qty` (`order != false`), defaulting to one. Stock and price breaks use the combined `need` across
+  all boards and all populated lines drawing from the same catalogue item. `readiness.extended_fee_est` counts each distinct
+  extended item once. `cost` is for one board, over `priced` of `lookups` lines.
+  A conflicting supplier code, model or manufacturer leaves the quote unpriced and records `stock.conflict` with
+  `field`, `asked` and `got`. The badge also counts lines out of stock, mismatched quotes and codes assigned to different MPNs.
+  `readiness.conflicts` counts those disputed codes. Their lines carry `ambiguous_mpn: true` and stay out of lifecycle checks.
 - What a line says of its part, each with `checked` (unix seconds of the reading; the design review reads these, never the parts search;
   a field is absent while the part was never checked):
   - `stock: {status, stock, need, price, class, fab, at, checked}`: the fab's stock at the project's quantity (`need`);
   - `library: {class, checked}`: the fab's library class, `basic`, `preferred` or `extended`;
   - `lifecycle: {status, words, source, checked}`: `status` is `active`, `nrnd`, `eol` (EOL, obsolete, discontinued) or `unknown`;
-    `words` are the distributor's own ("Obsolete", "Not Recommended for New Designs", "" when it states none); `source` is `mouser`.
+    `words` are the distributor's own ("Obsolete", "Not Recommended for New Designs", "" when it states none). The `source` is `mouser` or `digikey`.
 
 ## BOM edits
 
@@ -55,6 +61,10 @@ the DNP attribute are written; a new MPN or LCSC field is hidden.
   (`agents/design.rs`, one writer); an agent holding the lock gets the edit refused with its name.
 
 ## Stock
+
+For example, C1, C2 and C3 resolve to the same catalogue item and C4 is DNP. Five boards need 15 units.
+With 12 available, all three populated lines show `out`. At the 15-unit price of $0.01 each, these parts cost
+$0.03 per board. The estimated extended fee applies once for the item.
 
 The fab's stock comes from the `pcbparts` MCP server (Settings > MCP servers can turn it off: `mcp.pcbparts`; the tests' stand-in is
 `BACKPLANE_PCBPARTS_URL`), through the hub (`kicad/parts.rs`): a fab number by `jlc_get_part`; an MPN by `jlc_get_part`, then
@@ -75,6 +85,10 @@ package}]}` asks `jlc_find_alternatives` on demand.
 last}], bom: {cost: [[day, $ a board]], instock: [[day, lines in stock]], lines}}`; `mgmt.life.part {project, key}` → `{key, samples:
 [{at, stock, price, lifecycle, class}]}`.
 
+- The panel puts EOL and NRND parts first before applying its limits of 400 rows and 64 KiB. `more` counts hidden rows.
+  Very long charts retain the same recent days for stock and cost. `bom.earlier` counts earlier days omitted from the message.
+  Lifecycle readings record the queried `life_mpn` and `life_mfr` (when known). A supplier code must match the requested model before enrollment.
+  Older supplier readings without a known MPN are checked again. A lifecycle reading does not refresh the stock quote.
 - History: `<home>/parts/history/<key digest>.jsonl` (`kicad/parthist.rs`), one sample a line, appended at every fresh stock answer and
   lifecycle reading, and the fab's own recorded stock changes (`jlc_stock_history`, once a week a part, through the same limits;
   `source: "fab_history"`, stock only: the service records changes that leave 1,000 or fewer, so the graphs have a past from the first

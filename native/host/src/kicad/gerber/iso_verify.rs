@@ -91,14 +91,16 @@ pub fn cap_inner_ok(a: Pt, b: Pt, d: i64, g: i64) -> bool {
     let (ux, uy) = ((b.x - a.x) as i128, (b.y - a.y) as i128); let l = ux * ux + uy * uy;
     g >= 0 && l > 0 && match (4 * (g as i128 * g as i128), (d as i128 * d as i128).checked_mul(l)) { (x, Some(y)) => x <= y, _ => false }
 }
-/// The square inside a disc: side `2 s` about the centre, `8 s^2 <= d^2`. (Lean: `discInner`, `discInnerOK`.)
-pub fn disc_inner(c: Pt, s: i64) -> Vec<HP> { vec![HP { a: 1, b: 0, c: (c.x + s) as i128 }, HP { a: -1, b: 0, c: -((c.x - s) as i128) }, HP { a: 0, b: 1, c: (c.y + s) as i128 }, HP { a: 0, b: -1, c: -((c.y - s) as i128) }] }
-pub fn disc_inner_ok(d: i64, s: i64) -> bool { s >= 0 && 8 * (s as i128 * s as i128) <= d as i128 * d as i128 }
+/// A rectangle inside a disc, with all four corners checked. (Lean: `discInner`, `discInnerOK`.)
+pub fn disc_inner(c: Pt, s: i64, t: i64) -> Vec<HP> { vec![HP { a: 1, b: 0, c: (c.x + s) as i128 }, HP { a: -1, b: 0, c: -((c.x - s) as i128) }, HP { a: 0, b: 1, c: (c.y + t) as i128 }, HP { a: 0, b: -1, c: -((c.y - t) as i128) }] }
+pub fn disc_inner_ok(d: i64, s: i64, t: i64) -> bool {
+    s >= 0 && t >= 0 && (s as i128).pow(2) <= (d as i128).pow(2) / 4 - (t as i128).pow(2)
+}
 impl Prim {
     /// A polygon inside the primitive, when the check says it is. (Lean: `Prim.inner`, `inner_sub`.)
-    pub fn inner(&self, g: i64) -> Option<Vec<HP>> {
+    pub fn inner(&self, g: i64, t: i64) -> Option<Vec<HP>> {
         match self {
-            Prim::Cap { a, b, d } => if a == b { disc_inner_ok(*d, g).then(|| disc_inner(*a, g)) } else { cap_inner_ok(*a, *b, *d, g).then(|| cap_inner(*a, *b, g)) },
+            Prim::Cap { a, b, d } => if a == b { disc_inner_ok(*d, g, t).then(|| disc_inner(*a, g, t)) } else { cap_inner_ok(*a, *b, *d, g).then(|| cap_inner(*a, *b, g)) },
             Prim::Poly(hs) => Some(hs.clone()),
             Prim::Clip { .. } => None,
         }
@@ -332,13 +334,26 @@ fn isqrt_ceil(n: u128) -> u128 {
     while (x + 1).checked_mul(x + 1).map_or(false, |s| s <= n) { x += 1 }
     if x * x == n { x } else { x + 1 }
 }
-/// The largest polygon of the kernel's kind inside a clear stroke: what is cut out in its place for MAY.
-fn inner_of_cap(c: &Prim) -> Option<Vec<HP>> {
+/// An inscribed rectangle cut out for MAY. Fit it across the copper's narrow
+/// dimension when a round tool can cut all the way across but a square cannot.
+fn inner_of_cap(c: &Prim, bb: &Box4) -> Option<Vec<HP>> {
     let Prim::Cap { a, b, d } = c else { return None };
     let fl = |n: u128| { let s = isqrt_ceil(n); if s * s == n { s } else { s - 1 } };
-    let g = if a == b { fl((*d as u128 * *d as u128) / 8) } else { let (ux, uy) = ((b.x - a.x) as i128, (b.y - a.y) as i128); fl((*d as u128 * *d as u128).checked_mul((ux * ux + uy * uy) as u128)?) / 2 };
-    if g == 0 { return None }
-    c.inner(g as i64)
+    let d2 = (*d as u128).pow(2);
+    if a == b {
+        let square = fl(d2 / 8) as i64;
+        let x = (a.x - bb[0]).max(bb[2] - a.x);
+        let y = (a.y - bb[1]).max(bb[3] - a.y);
+        let wide = x.min(y);
+        if wide > square && wide <= d / 2 {
+            let narrow = fl(d2 / 4 - (wide as u128).pow(2)) as i64;
+            return if x < y { c.inner(wide, narrow) } else { c.inner(narrow, wide) }
+        }
+        return c.inner(square, square)
+    }
+    let (ux, uy) = ((b.x - a.x) as i128, (b.y - a.y) as i128);
+    let g = fl(d2.checked_mul((ux * ux + uy * uy) as u128)?) / 2;
+    c.inner(g.try_into().ok()?, 0)
 }
 /// The least half-plane of normal `n` the kernel accepts around a stroke.
 fn cap_support(a: Pt, b: Pt, d: i64, n: (i64, i64)) -> Option<HP> {
@@ -492,7 +507,8 @@ pub struct Hole { pub prim: Prim, pub bb: Box4, pub plated: bool, pub lo: u32, p
 /// A fab output set as the engine takes it.
 #[derive(Clone, Debug, Default)]
 pub struct Board { pub layers: Vec<LayerIn>, pub holes: Vec<Hole>, pub notes: Vec<String>, /// coordinates moved onto the nm lattice (arc chords, formats finer than nm)
-    pub off_grid: usize }
+    pub off_grid: usize, /// First reason a partial image cannot decide connectivity.
+    pub incomplete: Option<String> }
 
 /// Millimetres as the parsers have them to nm. A file's coordinates are decimal with at most 6 places (FSLAX46: integer nm), so the
 /// product is within a rounding of an integer and `round` gives that integer back; arc chords (the parser's) fall between and are moved.
@@ -620,13 +636,10 @@ fn is_drill_name(n: &str) -> bool { let n = n.to_ascii_lowercase(); n.ends_with(
 /// file when the set has one (else "").
 pub fn board_from_files(files: &[(String, String)], function_of: &dyn Fn(&str) -> String) -> Board {
     let mut b = Board::default();
-    let mut drills: Vec<(String, excellon::Drills, Option<(u32, u32)>)> = vec![];
+    let mut drills = vec![];
     for (name, text) in files {
         if is_drill_name(name) {
-            let d = excellon::parse(text);
-            // "; #@! TF.FileFunction,Plated,1,4,PTH": the layers it goes through
-            let span = text.lines().take(40).find_map(|l| l.split("TF.FileFunction,").nth(1)).and_then(|f| { let p: Vec<&str> = f.split(',').collect(); Some((p.get(1)?.trim().parse().ok()?, p.get(2)?.trim().parse().ok()?)) });
-            drills.push((name.clone(), d, span));
+            drills.push((name.clone(), excellon::parse(text)));
             continue
         }
         let low = name.to_ascii_lowercase();
@@ -635,7 +648,9 @@ pub fn board_from_files(files: &[(String, String)], function_of: &dyn Fn(&str) -
         let job = function_of(name);
         let Some(index) = copper_index(if job.is_empty() { &g.function } else { &job }, name) else { continue };
         if g.negative { b.notes.push(format!("{name}: a negative copper layer: read as the complement inside the set's extent")) }
+        let before = b.notes.len();
         let mut l = layer_in(index, name, &g, &mut b.notes, &mut b.off_grid);
+        if let Some(problem) = b.notes.get(before) { b.incomplete.get_or_insert_with(|| problem.clone()); }
         if g.negative { l.name.push_str(" (negative)") }
         b.layers.push(l);
     }
@@ -650,14 +665,26 @@ pub fn board_from_files(files: &[(String, String)], function_of: &dyn Fn(&str) -
         for o in l.objs.iter_mut() { o.dark = !o.dark }
         l.objs.insert(0, ObjIn { dark: true, pieces: vec![(Prim::Poly(box_hps(&ext).to_vec()), ext)], net: String::new(), part: String::new(), pin: String::new(), line: 0 });
     }
-    for (name, d, span) in drills {
-        let plated = d.plated.unwrap_or_else(|| !name.to_ascii_uppercase().contains("NPTH"));
-        let (l0, l1) = span.map_or((lo, hi), |(x, y)| (x.min(y), x.max(y)));
-        for (h, line) in &d.holes {
+    for (name, d) in drills {
+        let fallback = d.file_plating(&name);
+        if let Some((line, e)) = d.errors.first() { b.incomplete.get_or_insert_with(|| format!("{name}:{line}: {e}")); }
+        let (l0, l1) = d.span.unwrap_or((lo, hi));
+        for (h, line, tool) in &d.holes {
+            let Some(plated) = tool.or(fallback) else {
+                b.incomplete.get_or_insert_with(|| format!("{name}:{line}: unknown tool plating. Export separate plated and non-plated drill files"));
+                continue
+            };
             let (a, c, dia) = match h { excellon::Hole::Drill { c, d } => (*c, *c, *d), excellon::Hole::Slot { a, b, d } => (*a, *b, *d) };
+            if [a.0, a.1, c.0, c.1, dia].iter().any(|v| !v.is_finite() || v.abs() * 1e6 > LIMIT as f64) {
+                b.incomplete.get_or_insert_with(|| format!("{name}:{line}: drill outside the kernel's range"));
+                continue
+            }
             let (a, c, dia) = (Pt { x: nm(a.0, &mut b.off_grid), y: nm(a.1, &mut b.off_grid) }, Pt { x: nm(c.0, &mut b.off_grid), y: nm(c.1, &mut b.off_grid) }, nm(dia, &mut b.off_grid));
             let bb = cap_box(a, c, dia);
-            if bb.iter().any(|v| v.abs() > LIMIT - 4) { continue }
+            if dia <= 0 || bb.iter().any(|v| v.abs() > LIMIT - 4) {
+                b.incomplete.get_or_insert_with(|| format!("{name}:{line}: drill outside the kernel's range"));
+                continue
+            }
             b.holes.push(Hole { prim: Prim::Cap { a, b: c, d: dia }, bb, plated, lo: l0, hi: l1, file: name.clone(), line: *line });
         }
         for (line, e) in d.errors.iter().take(8) { b.notes.push(format!("{name}:{line}: {e}")) }
@@ -690,15 +717,20 @@ fn outer_of_cap(a: Pt, b: Pt, d: i64) -> Option<Vec<HP>> {
 /// dropped, a clear with a certificate that it is apart is skipped: neither changes the points covered; a stroke no clear reaches
 /// stays `Cap`, which is `Clip` with no half-planes). Under a clear STROKE the cut is not exact, and the result is two sets: MUST
 /// pieces that are copper for certain, MAY pieces that hold all the copper there is.
-pub fn layer_atoms(li: usize, l: &LayerIn, out: &mut Vec<Atom>) {
-    let has_clear = l.objs.iter().any(|o| !o.dark);
+pub fn layer_atoms(li: usize, l: &LayerIn, holes: &[Hole], out: &mut Vec<Atom>) {
+    // Drilling follows all polarity changes, including dark objects drawn over a clear.
+    // Index just the cuts so a single tooling hole doesn't make a dark layer quadratic.
+    let cuts: Vec<_> = l.objs.iter().enumerate().filter(|(_, o)| !o.dark)
+        .flat_map(|(i, o)| o.pieces.iter().map(move |(p, bb)| (i, p, bb)))
+        .chain(holes.iter().filter(|h| !h.plated && h.lo <= l.index && l.index <= h.hi)
+            .map(|h| (usize::MAX, &h.prim, &h.bb))).collect();
     let node = |prim: Prim| Node { barrel: false, lo: l.index, hi: l.index, prim };
     for (oi, o) in l.objs.iter().enumerate() {
         if !o.dark { continue }
         for (prim, bb) in &o.pieces {
-            if !has_clear { out.push(Atom { node: node(prim.clone()), bb: *bb, kind: Kind::Both, src: Some((li, oi)) }); continue }
+            let mut clears = cuts.iter().filter(|(i, _, cb)| *i > oi && boxes_meet(bb, cb)).peekable();
+            if clears.peek().is_none() { out.push(Atom { node: node(prim.clone()), bb: *bb, kind: Kind::Both, src: Some((li, oi)) }); continue }
             let centre = Pt { x: (bb[0] + bb[2]) / 2, y: (bb[1] + bb[3]) / 2 };
-            let clears = l.objs[oi + 1..].iter().filter(|c| !c.dark).flat_map(|c| c.pieces.iter()).filter(|(_, cb)| boxes_meet(bb, cb));
             // the piece as half-planes, about a stroke when it is one: a clear cuts the half-planes, the stroke stays
             let (base, q): (Option<(Pt, Pt, i64)>, Vec<HP>) = match prim { Prim::Cap { a, b, d } => (Some((*a, *b, *d)), vec![]), Prim::Poly(q) => (None, q.clone()), Prim::Clip { a, b, d, hs } => (Some((*a, *b, *d)), hs.clone()) };
             let mk = |r: Vec<HP>| match base { Some((a, b, d)) => if r.is_empty() { Prim::Cap { a, b, d } } else { Prim::Clip { a, b, d, hs: r } }, None => Prim::Poly(r) };
@@ -711,7 +743,7 @@ pub fn layer_atoms(li: usize, l: &LayerIn, out: &mut Vec<Atom>) {
                 }
                 *list = next;
             };
-            for (c, _) in clears {
+            for &(_, c, _) in clears {
                 match c {
                     Prim::Poly(chs) => { cut(&mut must, c, chs); if split { cut(&mut may, c, chs) } }
                     // a clear stroke (were it a clipped one, the same: its whole stroke out of MUST, nothing out of MAY)
@@ -721,7 +753,7 @@ pub fn layer_atoms(li: usize, l: &LayerIn, out: &mut Vec<Atom>) {
                         split = true;
                         // MUST: an enclosing polygon cut out (more than the stroke: what is left is copper); MAY: a polygon inside it (less: all the copper is left)
                         match outer_of_cap(*a, *b, *d) { Some(o) => cut(&mut must, &Prim::Poly(o.clone()), &o), None => must.clear() }
-                        if let Some(i) = inner_of_cap(c) { cut(&mut may, &Prim::Poly(i.clone()), &i) }
+                        if let Some(i) = inner_of_cap(c, bb) { cut(&mut may, &Prim::Poly(i.clone()), &i) }
                     }
                 }
             }
@@ -765,6 +797,8 @@ pub struct Extraction {
     pub touch: Vec<(u32, u32, Pt)>,
     /// pairs neither witnessed nor separated
     pub marginal: Vec<(u32, u32)>,
+    /// Marginal pairs joined by another path. That path might run through a net tie.
+    redundant: Vec<(u32, u32)>,
     /// candidate pairs with a separation certificate the kernel passed
     pub apart: usize,
     pub pairs: usize,
@@ -803,9 +837,17 @@ impl Extraction {
 /// The conductors of a board and how they stand to each other.
 pub fn extract(b: &Board) -> Extraction {
     let mut x = Extraction::default();
-    for (li, l) in b.layers.iter().enumerate() { layer_atoms(li, l, &mut x.atoms) }
+    for (li, l) in b.layers.iter().enumerate() { layer_atoms(li, l, &b.holes, &mut x.atoms) }
     let first_barrel = x.atoms.len();
-    for h in b.holes.iter().filter(|h| h.plated) { x.atoms.push(Atom { node: Node { barrel: true, lo: h.lo, hi: h.hi, prim: h.prim.clone() }, bb: h.bb, kind: Kind::Both, src: None }) }
+    let tools: Vec<_> = b.holes.iter().filter(|h| !h.plated).collect();
+    for h in b.holes.iter().filter(|h| h.plated) {
+        // A drill through a barrel can interrupt its plating. Keep the whole barrel only
+        // in the upper bound, so it can prove neither a connection nor a disconnection.
+        let damaged = tools.iter().any(|t| t.lo <= h.hi && h.lo <= t.hi && boxes_meet(&t.bb, &h.bb)
+            && find_sep(&h.prim, &t.prim, Pt { x: h.bb[0], y: h.bb[1] }).is_none());
+        let kind = if damaged { Kind::MayOnly } else { Kind::Both };
+        x.atoms.push(Atom { node: Node { barrel: true, lo: h.lo, hi: h.hi, prim: h.prim.clone() }, bb: h.bb, kind, src: None })
+    }
     let n = x.atoms.len();
     // candidates: the atoms of a layer with each other and with the barrels through it; the barrels with each other
     let mut cands: Vec<(usize, usize)> = vec![];
@@ -856,7 +898,11 @@ pub fn extract(b: &Board) -> Extraction {
     x.may = (0..n).map(|i| uf.find(i)).collect();
     // a pair left undecided between two conductors that are joined for certain some other way decides nothing
     let lab = &x.must.lab;
-    x.marginal.retain(|&(i, j)| !(ok_must(i as usize) && ok_must(j as usize) && lab[i as usize] == lab[j as usize]));
+    x.marginal.retain(|&(i, j)| {
+        let joined = ok_must(i as usize) && ok_must(j as usize) && lab[i as usize] == lab[j as usize];
+        if joined { x.redundant.push((i, j)) }
+        !joined
+    });
     x.exact = x.marginal.is_empty() && x.atoms.iter().all(|a| a.kind == Kind::Both);
     x
 }
@@ -924,12 +970,14 @@ pub struct Hop { pub node: usize, pub layer: String, pub at: Pt, /// the net the
 /// A short: two pads on different schematic nets and the chain of conductors that joins them, a witness point (nm) at each link.
 #[derive(Clone, Debug)]
 pub struct Short { pub a: String, pub b: String, pub net_a: String, pub net_b: String, pub from: usize, pub hops: Vec<Hop>, /// the part whose own etched copper (a closed solder jumper, a net tie) is in the chain, "" when none is
-    pub tie: String, /// the kernel's `check_short` passed
+    pub tie: String, /// the chain joins two tied nets without going through their bridges
+    pub bypass: bool, /// the kernel's `check_short` passed
     pub checked: bool }
 /// An open: two pads on one schematic net with no chain of conductors between them.
 #[derive(Clone, Debug)]
 pub struct Open { pub net: String, pub a: String, pub b: String, pub islands: usize, /// the nearest the two islands come (nm, for the reader: the proof is the certificates), and where
-    pub gap_nm: Option<f64>, pub at: Option<Pt>, pub node_a: usize, pub node_b: usize }
+    pub gap_nm: Option<f64>, pub at: Option<Pt>, /// Non-plated tool at the break, if identified (file, line).
+    pub drill: Option<(String, usize)>, pub node_a: usize, pub node_b: usize }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict { /// the copper and barrels connect the pads exactly as the schematic does
     Certified, /// at least one verified short, open or missing pad
@@ -1007,42 +1055,113 @@ pub const AUDIT_MAX: usize = 1500;
 /// chain and witness points, each open with its two pads (Lean: `short_sound`, `open_sound`).
 pub fn verify_gerber_netlist_iso(b: &Board, sch: &Netlist) -> Report { verify_with(b, &extract(b), sch, None) }
 
-/// Net ties. A part whose own etched copper (copper the file gives to the component and to no pin: a closed solder jumper's bridge, a
-/// net-tie footprint's link) joins pads of that same part on different nets is a join the design means. Only that is a tie: the
-/// part's pads that its own pin-less copper reaches through the part's own copper, and no further. The nets of those pads are taken as
-/// one, and the tie is said in the report. A short anywhere else stays a short, whether or not its chain passes a tie.
-pub fn net_ties(b: &Board, x: &Extraction, sch: &Netlist) -> Vec<(usize, usize, String)> {
-    let obj = |i: usize| x.atoms[i].src.map(|(li, oi)| &b.layers[li].objs[oi]);
-    let own = |i: usize| obj(i).filter(|o| !o.part.is_empty() && x.atoms[i].kind != Kind::MayOnly);
-    // the joins inside one part
-    let mut uf = Uf::new(x.atoms.len());
-    for &(i, j, _) in &x.touch { if let (Some(p), Some(q)) = (own(i as usize), own(j as usize)) { if p.part == q.part { uf.union(i as usize, j as usize); } } }
-    let mut linked: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
-    for i in 0..x.atoms.len() { if own(i).map_or(false, |o| o.pin.is_empty()) { linked.insert(uf.find(i)); } }
-    let mut by: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-    if !linked.is_empty() { for i in 0..x.atoms.len() { if own(i).map_or(false, |o| !o.pin.is_empty()) { let r = uf.find(i); if linked.contains(&r) { by.entry(r).or_default().push(i) } } } }
-    let mut out = vec![];
-    for pads in by.values() {
-        let o0 = obj(pads[0]).unwrap();
-        let mut nets: Vec<usize> = pads.iter().filter_map(|&i| { let o = obj(i)?; sch.pin_net.get(&(o.part.clone(), o.pin.clone())).copied() }).collect();
-        nets.sort_unstable(); nets.dedup();
-        for n in nets.iter().skip(1) { out.push((nets[0], *n, o0.part.clone())) }
+/// A bridge is a connected piece of one footprint's pin-less copper touching its own pads on
+/// different nets. Pads are terminals here. Joining *through* a pad would swallow e.g. a separate
+/// sense spur on that pad, making an external short to the spur disappear with the bridge.
+/// A pin-less piece that touches external copper outside its own pads is never lifted as a bridge;
+/// if a tie cannot be lifted without such a piece, the tie is marked ambiguous so it cannot certify.
+fn tie_groups(b: &Board, x: &Extraction, sch: &Netlist) -> (Vec<(usize, usize, String)>, Vec<bool>, Vec<usize>, Vec<String>) {
+    let own = |i: usize| x.atoms[i].src.map(|(li, oi)| &b.layers[li].objs[oi])
+        .filter(|o| !o.part.is_empty() && x.atoms[i].kind != Kind::MayOnly);
+    if !(0..x.atoms.len()).any(|i| own(i).is_some_and(|o| o.pin.is_empty())) { return (vec![], vec![], vec![], vec![]) }
+    let mut own_pads: HashMap<&str, Vec<usize>> = HashMap::new();
+    for i in 0..x.atoms.len() {
+        if let Some(o) = own(i) { if !o.pin.is_empty() { own_pads.entry(o.part.as_str()).or_default().push(i); } }
     }
-    out
+    let covered_by_own_pad = |part: &str, layer: u32, p: Pt| {
+        own_pads.get(part).is_some_and(|ps| ps.iter().any(|&k| x.atoms[k].node.lo == layer && x.atoms[k].node.prim.covers(p)))
+    };
+    let mut dirty = vec![false; x.atoms.len()];
+    let mut uf = Uf::new(x.atoms.len());
+    let mut contacts = vec![];
+    for &(i, j, p) in &x.touch {
+        let (i, j) = (i as usize, j as usize);
+        let (oa, ob) = (own(i), own(j));
+        if let Some(a) = oa {
+            if a.pin.is_empty() && ob.is_none_or(|o| o.part != a.part) && !covered_by_own_pad(&a.part, x.atoms[i].node.lo, p) {
+                dirty[i] = true;
+            }
+        }
+        if let Some(b_obj) = ob {
+            if b_obj.pin.is_empty() && oa.is_none_or(|o| o.part != b_obj.part) && !covered_by_own_pad(&b_obj.part, x.atoms[j].node.lo, p) {
+                dirty[j] = true;
+            }
+        }
+        let (Some(a), Some(b_obj)) = (oa, ob) else { continue };
+        if a.part != b_obj.part { continue }
+        match (a.pin.is_empty(), b_obj.pin.is_empty()) {
+            (true, true) => { uf.union(i, j); }
+            (true, false) => contacts.push((i, b_obj)),
+            (false, true) => contacts.push((j, a)),
+            (false, false) => {}
+        }
+    }
+    // A concave Gerber polygon is decomposed into multiple convex atoms sharing `src`.
+    // If any piece touches external copper outside the part's pads, the whole object does.
+    let dirty_srcs: std::collections::HashSet<(usize, usize)> = dirty.iter().enumerate()
+        .filter(|(_, d)| **d).filter_map(|(i, _)| x.atoms[i].src).collect();
+    if !dirty_srcs.is_empty() {
+        for (i, a) in x.atoms.iter().enumerate() {
+            if a.src.is_some_and(|s| dirty_srcs.contains(&s)) { dirty[i] = true; }
+        }
+    }
+    let mut by = std::collections::BTreeMap::<_, Vec<usize>>::new();
+    let mut atom_nets: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, pad) in contacts {
+        if let Some(&net) = sch.pin_net.get(&(pad.part.clone(), pad.pin.clone())) {
+            by.entry((uf.find(i), &pad.part)).or_default().push(net);
+            atom_nets.entry(i).or_default().push(net);
+        }
+    }
+    for ns in atom_nets.values_mut() { ns.sort_unstable(); ns.dedup(); }
+    let mut comp_atoms: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..x.atoms.len() {
+        if own(i).is_some_and(|o| o.pin.is_empty()) { comp_atoms.entry(uf.find(i)).or_default().push(i); }
+    }
+    let mut out = vec![];
+    let mut bridges = vec![false; x.atoms.len()];
+    let mut ambiguous_nets = vec![];
+    let mut ambiguous_parts = vec![];
+    let mut any_bridge = false;
+    for ((root, part), mut nets) in by {
+        nets.sort_unstable(); nets.dedup();
+        if nets.len() <= 1 { continue }
+        for n in nets.iter().skip(1) { out.push((nets[0], *n, part.clone())) }
+        let members = comp_atoms.get(&root).map(Vec::as_slice).unwrap_or(&[]);
+        let has_dirty = members.iter().any(|&i| dirty[i]);
+        if !has_dirty {
+            for &i in members { bridges[i] = true; any_bridge = true; }
+        } else {
+            // Only lift clean atoms that themselves bridge distinct nets; leave branches
+            // reaching external copper in place so any bypass remains visible.
+            let mut clean_nets = vec![];
+            for &i in members {
+                if !dirty[i] {
+                    if let Some(ns) = atom_nets.get(&i) {
+                        if ns.len() > 1 {
+                            bridges[i] = true; any_bridge = true;
+                            clean_nets.extend_from_slice(ns);
+                        }
+                    }
+                }
+            }
+            clean_nets.sort_unstable(); clean_nets.dedup();
+            if clean_nets != nets {
+                ambiguous_nets.extend_from_slice(&nets);
+                if !ambiguous_parts.contains(part) { ambiguous_parts.push(part.clone()); }
+            }
+        }
+    }
+    if !any_bridge { bridges.clear(); }
+    (out, bridges, ambiguous_nets, ambiguous_parts)
 }
 
-/// The same over an extraction already made; `audit`: Some(true) to run the quadratic audit whatever the size, Some(false) never.
-/// Nets tied by a part's own copper (`net_ties`) are taken as one before the check.
-pub fn verify_with(b: &Board, x: &Extraction, sch: &Netlist, audit: Option<bool>) -> Report {
-    let (sch, ties) = tied(b, x, sch);
-    Report { ties, ..verify_once(b, x, &sch, audit) }
-}
 /// The netlist with its tied nets made one, and the ties as said in a report ("A = B (JP1)").
-pub fn tied(b: &Board, x: &Extraction, sch: &Netlist) -> (Netlist, Vec<String>) {
+fn tied(sch: &Netlist, pairs: Vec<(usize, usize, String)>) -> (Netlist, Vec<String>, Vec<usize>) {
     let (mut sch, mut ties) = (sch.clone(), vec![]);
     // each tie against the nets as they stand (an earlier tie may have moved one of its two)
     let mut now: Vec<usize> = (0..sch.nets.len()).collect();
-    for (a, c, part) in net_ties(b, x, &sch) {
+    for (a, c, part) in pairs {
         let (ka, kb) = (now[a], now[c]);
         if ka == kb { continue }
         ties.push(format!("{} = {} ({})", sch.nets[ka], sch.nets[kb], part));
@@ -1052,46 +1171,111 @@ pub fn tied(b: &Board, x: &Extraction, sch: &Netlist) -> (Netlist, Vec<String>) 
         sch.nets[keep] = format!("{} = {}", sch.nets[keep], sch.nets[gone]);
         sch.nets[gone] = format!("(tied) {}", sch.nets[gone]);
     }
-    (sch, ties)
+    (sch, ties, now)
 }
-fn verify_once(b: &Board, x: &Extraction, sch: &Netlist, audit: Option<bool>) -> Report {
-    let nodes = x.nodes();
-    let n = nodes.len();
-    let (pads, missing, unlisted) = pads_of(b, x, sch);
-    let forest_ok = tree_ok(&nodes, &x.must);
-    let layer_name = |i: usize| -> String { let a = &x.atoms[i]; match a.src { Some((li, _)) => b.layers[li].name.clone(), None => format!("barrel L{}-L{}", a.node.lo, a.node.hi) } };
-    let must_ok = |p: &PadAtom| x.atoms[p.node].kind != Kind::MayOnly;
-    let may_ok = |p: &PadAtom| x.atoms[p.node].kind != Kind::MustOnly;
-    let (mut shorts, mut opens, mut undecided) = (vec![], vec![], vec![]);
-    // shorts: a class of what is certainly connected holding pads of two nets
-    let mut by_must: HashMap<usize, Vec<&PadAtom>> = HashMap::new();
-    for p in pads.iter().filter(|p| must_ok(p)) { by_must.entry(x.must.lab[p.node]).or_default().push(p) }
+fn layer_name(b: &Board, x: &Extraction, i: usize) -> String {
+    let a = &x.atoms[i];
+    match a.src { Some((li, _)) => b.layers[li].name.clone(), None => format!("barrel L{}-L{}", a.node.lo, a.node.hi) }
+}
+
+/// Search exactly the graph used to form the classes. A shorter route through a legitimate
+/// tie would prove continuity but would say nothing about the extra connection.
+fn short_paths<'a>(b: &Board, x: &Extraction, nodes: &[Node], sch: &Netlist, classes: impl Iterator<Item = Vec<&'a PadAtom>>, bridges: &[bool]) -> Vec<Short> {
+    let mut shorts = vec![];
+    let allowed = |i: usize| x.atoms[i].kind != Kind::MayOnly && (bridges.is_empty() || !bridges[i]);
     let mut adj: Option<Vec<Vec<(u32, Pt)>>> = None;
-    let mut classes: Vec<(&usize, &Vec<&PadAtom>)> = by_must.iter().collect(); classes.sort_by_key(|c| *c.0);
-    for (_, ps) in classes {
+    for ps in classes {
         let first = ps[0];
         let mut nets_seen = vec![first.net];
         for q in ps.iter().filter(|q| q.net != first.net) {
             if nets_seen.contains(&q.net) { continue }
             nets_seen.push(q.net);
             // the shortest chain, over every witnessed join
-            let adj = adj.get_or_insert_with(|| { let mut a = vec![vec![]; n]; for &(i, j, p) in &x.touch { if x.atoms[i as usize].kind != Kind::MayOnly && x.atoms[j as usize].kind != Kind::MayOnly { a[i as usize].push((j, p)); a[j as usize].push((i, p)) } } a });
+            let adj = adj.get_or_insert_with(|| { let mut a = vec![vec![]; nodes.len()]; for &(i, j, p) in &x.touch { if allowed(i as usize) && allowed(j as usize) { a[i as usize].push((j, p)); a[j as usize].push((i, p)) } } a });
             let mut prev: HashMap<usize, (usize, Pt)> = HashMap::new();
             let mut queue = std::collections::VecDeque::from([first.node]);
             while let Some(i) = queue.pop_front() { if i == q.node { break } for &(j, p) in &adj[i] { let j = j as usize; if j != first.node && !prev.contains_key(&j) { prev.insert(j, (i, p)); queue.push_back(j) } } }
             let mut hops = vec![]; let mut at = q.node;
             while at != first.node { let Some(&(i, p)) = prev.get(&at) else { break }; hops.push((at, p)); at = i }
             hops.reverse();
-            let checked = check_short(&nodes, Pad { node: first.node, net: first.net }, Pad { node: q.node, net: q.net }, &hops);
+            let checked = check_short(nodes, Pad { node: first.node, net: first.net }, Pad { node: q.node, net: q.net }, &hops);
             let part_of = |k: usize| x.atoms[k].src.map(|(li, oi)| &b.layers[li].objs[oi]).filter(|o| !o.part.is_empty() && o.pin.is_empty()).map(|o| o.part.clone());
-            let tie = hops.iter().find_map(|(k, _)| part_of(*k)).unwrap_or_default();
-            shorts.push(Short { a: first.name.clone(), b: q.name.clone(), net_a: sch.nets[first.net].clone(), net_b: sch.nets[q.net].clone(), from: first.node, tie,
-                hops: hops.iter().map(|(k, p)| Hop { node: *k, layer: layer_name(*k), at: *p, claims: x.atoms[*k].src.map_or(String::new(), |(li, oi)| b.layers[li].objs[oi].net.clone()) }).collect(), checked });
+            let tie = if bridges.is_empty() { hops.iter().find_map(|(k, _)| part_of(*k)).unwrap_or_default() } else { String::new() };
+            shorts.push(Short { a: first.name.clone(), b: q.name.clone(), net_a: sch.nets[first.net].clone(), net_b: sch.nets[q.net].clone(), from: first.node, tie, bypass: !bridges.is_empty(),
+                hops: hops.iter().map(|(k, p)| Hop { node: *k, layer: layer_name(b, x, *k), at: *p, claims: x.atoms[*k].src.map_or(String::new(), |(li, oi)| b.layers[li].objs[oi].net.clone()) }).collect(), checked });
         }
     }
+    shorts
+}
+
+/// Only the intentional bridge nodes are lifted. Keep pads, traces and plated barrels.
+fn lifted(x: &Extraction, bridges: &[bool]) -> Uf {
+    let mut uf = Uf::new(x.atoms.len());
+    for &(i, j, _) in &x.touch {
+        let (i, j) = (i as usize, j as usize);
+        if !bridges[i] && !bridges[j] && x.atoms[i].kind != Kind::MayOnly && x.atoms[j].kind != Kind::MayOnly { uf.union(i, j); }
+    }
+    uf
+}
+
+/// The full closure already checked every pair with different full labels. A lifted
+/// bridge can split one of those classes. Check the newly separated pairs as well.
+fn split(bridges: &[bool], labels: &[usize], i: usize, j: usize) -> bool {
+    !bridges[i] && !bridges[j] && labels[i] != labels[j]
+}
+
+/// The full graph checks continuity and shorts to unrelated nets. Check the original
+/// nets within each tied group for a second connection, independent of the bridges.
+fn bypasses(b: &Board, x: &Extraction, nodes: &[Node], original: &Netlist, group: &[usize], bridges: &[bool], skip_groups: &std::collections::HashSet<usize>, mut uf: Uf) -> (Vec<Short>, bool) {
+    let (pads, _, _) = pads_of(b, x, original);
+    let mut classes = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for p in pads.iter().filter(|p| x.atoms[p.node].kind != Kind::MayOnly && !skip_groups.contains(&group[p.net])) {
+        classes.entry((uf.find(p.node), group[p.net])).or_default().push(p);
+    }
+    let shorts = short_paths(b, x, nodes, original, classes.into_values(), bridges);
+    // A contact redundant in the full graph can be the only possible bypass.
+    if x.exact && shorts.is_empty() && !x.redundant.is_empty() {
+        for &(i, j) in &x.redundant {
+            if !bridges[i as usize] && !bridges[j as usize] { uf.union(i as usize, j as usize); }
+        }
+        let mut seen = HashMap::new();
+        for p in pads.iter().filter(|p| !skip_groups.contains(&group[p.net])) {
+            if seen.insert((uf.find(p.node), group[p.net]), p.net).is_some_and(|n| n != p.net) { return (shorts, true) }
+        }
+    }
+    (shorts, false)
+}
+
+/// The same over an extraction already made; `audit`: Some(true) to run the quadratic audit whatever the size, Some(false) never.
+/// Check joined nets for continuity, then look for independent paths around their bridges.
+pub fn verify_with(b: &Board, x: &Extraction, original: &Netlist, audit: Option<bool>) -> Report {
+    // Missing geometry can invent both shorts (a lost cut) and opens (a lost barrel).
+    if let Some(problem) = &b.incomplete {
+        return Report { verdict: Verdict::Inconclusive, undecided: vec![format!("incomplete fab output: {problem}")],
+            shorts: vec![], opens: vec![], missing: vec![], unlisted: vec![], ties: vec![], notes: b.notes.clone(),
+            atoms: x.atoms.iter().filter(|a| !a.node.barrel).count(), barrels: x.atoms.iter().filter(|a| a.node.barrel).count(),
+            pairs: x.pairs, touch: x.touch.len(), apart: x.apart, marginal: x.marginal.len(), pads: 0, pad_atoms: 0,
+            nets_schematic: 0, nets_copper: 0, exact: false, forest_ok: false, audited: None }
+    }
+    let (pairs, bridges, ambiguous_nets, ambiguous_parts) = tie_groups(b, x, original);
+    let (merged, ties, group) = tied(original, pairs);
+    let sch = &merged;
+    let nodes = x.nodes();
+    let n = nodes.len();
+    let (pads, missing, unlisted) = pads_of(b, x, sch);
+    let forest_ok = tree_ok(&nodes, &x.must);
+    let must_ok = |p: &PadAtom| x.atoms[p.node].kind != Kind::MayOnly;
+    let may_ok = |p: &PadAtom| x.atoms[p.node].kind != Kind::MustOnly;
+    let (mut opens, mut undecided) = (vec![], vec![]);
+    // shorts: a class of what is certainly connected holding pads of two nets
+    let mut by_must = std::collections::BTreeMap::<usize, Vec<&PadAtom>>::new();
+    for p in pads.iter().filter(|p| must_ok(p)) { by_must.entry(x.must.lab[p.node]).or_default().push(p) }
+    let mut shorts = short_paths(b, x, &nodes, sch, by_must.into_values(), &[]);
     // opens: a net whose pads are in more than one class of what may be connected
     let mut by_net: HashMap<usize, Vec<&PadAtom>> = HashMap::new();
-    for p in pads.iter().filter(|p| may_ok(p)) { by_net.entry(p.net).or_default().push(p) }
+    // A MAY-only remnant of a clipped pad need not exist. Prove an open between
+    // intact terminals only, using the full MAY graph for every possible path.
+    for p in pads.iter().filter(|p| may_ok(p) && must_ok(p)) { by_net.entry(p.net).or_default().push(p) }
     let mut nets: Vec<(&usize, &Vec<&PadAtom>)> = by_net.iter().collect(); nets.sort_by_key(|c| *c.0);
     for (net, ps) in nets {
         let mut islands: Vec<(usize, &PadAtom)> = vec![];
@@ -1100,15 +1284,26 @@ fn verify_once(b: &Board, x: &Extraction, sch: &Netlist, audit: Option<bool>) ->
         let (a, c) = (islands[0].1, islands[1].1);
         // the nearest the two islands come
         let (ia, ib): (Vec<usize>, Vec<usize>) = ((0..n).filter(|&i| x.may[i] == islands[0].0).collect(), (0..n).filter(|&i| x.may[i] == islands[1].0).collect());
-        let mut best: Option<(f64, Pt)> = None;
+        let mut best: Option<(f64, Pt, usize, usize)> = None;
         if ia.len() * ib.len() <= 4_000_000 { for &i in &ia { for &j in &ib {
             let (p, q) = (&x.atoms[i], &x.atoms[j]);
             if !compat(&p.node, &q.node) { continue }
             let far = ((p.bb[0] - q.bb[2]).max(q.bb[0] - p.bb[2]).max(0) as f64).hypot((p.bb[1] - q.bb[3]).max(q.bb[1] - p.bb[3]).max(0) as f64);
             if best.map_or(false, |b| far >= b.0) { continue }
-            let g = gap(p, q); if best.map_or(true, |b| g.0 < b.0) { best = Some(g) }
+            let g = gap(p, q); if best.map_or(true, |b| g.0 < b.0) { best = Some((g.0, g.1, i, j)) }
         } } }
-        opens.push(Open { net: sch.nets[*net].clone(), a: a.name.clone(), b: c.name.clone(), islands: islands.len(), gap_nm: best.map(|b| b.0), at: best.map(|b| b.1), node_a: a.node, node_b: c.node });
+        // The distance between MAY polygons is not the physical width of a cut.
+        // Point at the drill if both sides of the break belong to the same clipped object.
+        let mut at = best.map(|g| g.1);
+        let drill = best.and_then(|(_, near, i, j)| {
+            let (p, q) = (&x.atoms[i], &x.atoms[j]);
+            if p.src.is_none() || p.src != q.src || p.kind != Kind::MayOnly || q.kind != Kind::MayOnly { return None }
+            let h = b.holes.iter().find(|h| !h.plated && h.lo <= p.node.lo && p.node.lo <= h.hi && h.prim.covers(near))?;
+            if let Prim::Cap { a, b, .. } = &h.prim { if a == b { at = Some(*a) } }
+            Some((h.file.clone(), h.line))
+        });
+        opens.push(Open { net: sch.nets[*net].clone(), a: a.name.clone(), b: c.name.clone(), islands: islands.len(),
+            gap_nm: best.filter(|_| x.exact).map(|g| g.0), at, drill, node_a: a.node, node_b: c.node });
     }
     // what is neither: one net, may be joined, not certainly; or a pad not certainly there
     if !x.exact {
@@ -1130,22 +1325,50 @@ fn verify_once(b: &Board, x: &Extraction, sch: &Netlist, audit: Option<bool>) ->
                 undecided.push(format!("nets {} and {} ({} and {}): may be joined, but not for certain", sch.nets[first.net], sch.nets[q.net], first.name, q.name))
             }
         }
-        for &(i, j) in x.marginal.iter().take(6) { let g = gap(&x.atoms[i as usize], &x.atoms[j as usize]); undecided.push(format!("marginal contact on {} at ({}, {}) nm", layer_name(i as usize), g.1.x, g.1.y)) }
+        for &(i, j) in x.marginal.iter().take(6) { let g = gap(&x.atoms[i as usize], &x.atoms[j as usize]); undecided.push(format!("marginal contact on {} at ({}, {}) nm", layer_name(b, x, i as usize), g.1.x, g.1.y)) }
     }
     let exact_pads: Vec<Pad> = pads.iter().map(|p| Pad { node: p.node, net: p.net }).collect();
     let iso = x.exact && verify_iso(&x.must.lab, &exact_pads);
     // the kernel's word and the grouping above must agree
     debug_assert!(!x.exact || iso == (shorts.is_empty() && opens.is_empty()));
-    let audited = match audit { Some(false) => None, Some(true) => Some(x.audit()), None => (x.exact && n <= AUDIT_MAX).then(|| x.audit()) };
+    let mut audited = match audit { Some(false) => None, Some(true) => Some(x.audit()), None => (x.exact && n <= AUDIT_MAX).then(|| x.audit()) };
+    if pads.is_empty() && missing.is_empty() {
+        undecided.push("no pads could be compared with the netlist".into());
+    }
+    if !ties.is_empty() {
+        for part in &ambiguous_parts {
+            undecided.push(format!("net tie {part} touches external copper outside its pads"));
+        }
+        if !bridges.is_empty() {
+            let mut uf = lifted(x, &bridges);
+            if x.exact && audited == Some(true) {
+                let labels: Vec<_> = (0..n).map(|i| uf.find(i)).collect();
+                let closed = (0..n).all(|i| (0..n).all(|j| x.must.lab[i] != x.must.lab[j] ||
+                    !split(&bridges, &labels, i, j) || sep_ok(&nodes, &|a, b| x.cert(a, b), i, j)));
+                if !closed {
+                    audited = Some(false);
+                    undecided.push("could not prove separation with the net ties lifted".into());
+                }
+            }
+            let skip_groups: std::collections::HashSet<usize> = ambiguous_nets.iter().map(|&n| group[n]).collect();
+            let (extra, uncertain) = bypasses(b, x, &nodes, original, &group, &bridges, &skip_groups, uf);
+            shorts.extend(extra);
+            if uncertain { undecided.push("a marginal contact may bypass a net tie".into()) }
+        }
+    }
     let failed = !shorts.is_empty() || !opens.is_empty() || !missing.is_empty();
-    let verdict = if failed { Verdict::Failed } else if iso && forest_ok && audited != Some(false) && shorts.iter().all(|s| s.checked) { Verdict::Certified } else { Verdict::Inconclusive };
-    if !failed && !iso && undecided.is_empty() { undecided.push("the extraction is not exact".into()) }
+    let verdict = if failed { Verdict::Failed } else if iso && undecided.is_empty() && forest_ok && audited != Some(false) && shorts.iter().all(|s| s.checked) { Verdict::Certified } else { Verdict::Inconclusive };
+    if !failed && !iso && undecided.is_empty() {
+        undecided.push(if b.holes.iter().any(|h| !h.plated) && x.atoms.iter().any(|a| a.kind != Kind::Both) {
+            "copper is bounded by a round cut. Inspect non-plated drills, slots and clear strokes".into()
+        } else { "the extraction is not exact".into() })
+    }
     let labs: std::collections::HashSet<usize> = pads.iter().map(|p| x.must.lab[p.node]).collect();
     let names: std::collections::HashSet<&str> = pads.iter().map(|p| p.name.as_str()).collect();
     let nets_s: std::collections::HashSet<usize> = pads.iter().map(|p| p.net).collect();
     Report { verdict, shorts, opens, undecided, missing, unlisted, atoms: x.atoms.iter().filter(|a| !a.node.barrel).count(), barrels: x.atoms.iter().filter(|a| a.node.barrel).count(),
         pairs: x.pairs, touch: x.touch.len(), apart: x.apart, marginal: x.marginal.len(), pads: names.len(), pad_atoms: pads.len(), nets_schematic: nets_s.len(), nets_copper: labs.len(),
-        exact: x.exact, forest_ok, audited, ties: vec![], notes: b.notes.clone() }
+        exact: x.exact, forest_ok, audited, ties, notes: b.notes.clone() }
 }
 
 // ================================================================== Reading a set, saying a verdict, and the Lean witness ==================================================================
@@ -1154,11 +1377,19 @@ fn verify_once(b: &Board, x: &Extraction, sch: &Netlist, audit: Option<bool>) ->
 pub fn board_from_dir(dir: &std::path::Path) -> Board {
     let mut files: Vec<(String, String)> = vec![];
     let mut job = String::new();
+    let mut unread = None;
     let mut names: Vec<std::path::PathBuf> = std::fs::read_dir(dir).map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect()).unwrap_or_default();
     names.sort();
     for p in names {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let bytes = match std::fs::read(&p) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+                if is_drill_name(&name) || ext.starts_with('g') { unread.get_or_insert_with(|| format!("{name}: {e}")); }
+                continue
+            }
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if name.to_ascii_lowercase().ends_with(".gbrjob") { job = text } else { files.push((name, text)) }
     }
@@ -1168,7 +1399,9 @@ pub fn board_from_dir(dir: &std::path::Path) -> Board {
         let rest = &job[p..job[p..].find('}').map_or(job.len(), |e| p + e)];
         rest.split("\"FileFunction\"").nth(1).and_then(|r| r.split('"').nth(1)).unwrap_or("").to_string()
     };
-    board_from_files(&files, &function_of)
+    let mut b = board_from_files(&files, &function_of);
+    b.incomplete = b.incomplete.or(unread);
+    b
 }
 
 /// Whether the board's copper layers carry any Gerber X2 pad attributes (`TO.P,<ref>,<pin>`).
@@ -1194,6 +1427,7 @@ pub fn describe(r: &Report) -> String {
     let mm = |p: Pt| format!("({:.6}, {:.6}) mm", p.x as f64 / 1e6, p.y as f64 / 1e6);
     for x in r.shorts.iter().take(12) {
         s.push_str(&format!("\n  SHORT {} [{}] -- {} [{}]: {} conductors{}", x.a, x.net_a, x.b, x.net_b, x.hops.len() + 1, if x.checked { ", chain checked" } else { ", CHAIN NOT CHECKED" }));
+        if x.bypass { s.push_str(", bypasses the net tie") }
         // the links where the file's own net claim changes are where the short is; the rest are said in brief
         let mut prev = x.net_a.clone(); let mut shown = 0;
         for (k, h) in x.hops.iter().enumerate() {
@@ -1205,6 +1439,7 @@ pub fn describe(r: &Report) -> String {
     for x in r.opens.iter().take(12) {
         s.push_str(&format!("\n  OPEN  net {}: {} | {} ({} islands)", x.net, x.a, x.b, x.islands));
         if let (Some(g), Some(p)) = (x.gap_nm, x.at) { s.push_str(&format!(": nearest {:.0} nm apart by x={} y={} nm {}", g, p.x, p.y, mm(p))) }
+        if let (Some((file, line)), Some(p)) = (&x.drill, x.at) { s.push_str(&format!(": non-plated tool {file}:{line} at {}", mm(p))) }
     }
     for u in r.undecided.iter().take(8) { s.push_str(&format!("\n  UNDECIDED {u}")) }
     for t in &r.ties { s.push_str(&format!("\n  TIE   {t}: joined by the part's own copper, taken as one net")) }
@@ -1226,7 +1461,14 @@ pub fn lean_export(b: &Board, x: &Extraction, sch: &Netlist, name: &str) -> Resu
     if n > LEAN_MAX { return Err(format!("{n} conductors: more than {LEAN_MAX}")) }
     let r = verify_with(b, x, sch, Some(true));
     if r.audited != Some(true) { return Err("the audit did not pass".into()) }
-    let (tied_sch, _) = tied(b, x, sch);
+    if r.verdict == Verdict::Inconclusive || !r.missing.is_empty() { return Err("incomplete connectivity or missing pads".into()) }
+    let (pairs, bridges, _, _) = tie_groups(b, x, sch);
+    let (tied_sch, _, _) = tied(sch, pairs);
+    let labels: Vec<_> = if !bridges.is_empty() && r.verdict == Verdict::Certified {
+        let mut uf = lifted(x, &bridges);
+        (0..n).map(|i| uf.find(i)).collect()
+    } else { vec![] };
+    let original = sch;
     let sch = &tied_sch;
     let (pads, _, _) = pads_of(b, x, sch);
     let int = |v: i128| if v < 0 { format!("({v})") } else { v.to_string() };
@@ -1247,7 +1489,8 @@ pub fn lean_export(b: &Board, x: &Extraction, sch: &Netlist, name: &str) -> Resu
     s.push_str("def certTable : List (List (Option SepCert)) := [\n");
     for i in 0..n {
         let row: Vec<String> = (0..n).map(|j| {
-            if x.must.lab[i] == x.must.lab[j] || !compat(&x.atoms[i].node, &x.atoms[j].node) { return "none".to_string() }
+            let apart = x.must.lab[i] != x.must.lab[j] || (!labels.is_empty() && split(&bridges, &labels, i, j));
+            if !apart || !compat(&x.atoms[i].node, &x.atoms[j].node) { return "none".to_string() }
             match x.cert(i, j) { Some(c) => format!("some ⟨{}, {}⟩", lh(&c.ha), lh(&c.hb)), None => "none".to_string() }
         }).collect();
         s.push_str(&format!("  [{}]{}\n", row.join(", "), if i + 1 < n { "," } else { "" }));
@@ -1258,16 +1501,38 @@ pub fn lean_export(b: &Board, x: &Extraction, sch: &Netlist, name: &str) -> Resu
         sch.nets.iter().enumerate().map(|(k, nme)| format!("{k} = {nme}")).collect::<Vec<_>>().join(", ").replace("-/", "- /"),
         list(pads.iter().map(|p| format!("⟨{}, {}⟩", p.node, p.net)).collect())));
     s.push_str("theorem certificates_check : (treeOK X.nodes X.forest && closedOK X.nodes X.forest.labOf X.certs) = true := by decide +kernel\n\n");
-    if r.shorts.is_empty() && r.opens.is_empty() {
+    let bypass = r.shorts.iter().any(|sh| sh.bypass);
+    let mismatch = r.shorts.iter().any(|sh| !sh.bypass) || !r.opens.is_empty();
+    let original_pads = if bypass || !labels.is_empty() {
+        s.push_str(&format!("def bridges : List Nat := {}\n\n", list(bridges.iter().enumerate().filter(|(_, v)| **v).map(|(i, _)| i.to_string()).collect())));
+        pads_of(b, x, original).0
+    } else { vec![] };
+    if !mismatch && !bypass {
         s.push_str("/-- The verdict: certified. By `verify_sound`, two pads are connected exactly when the schematic has them on one net. -/\ntheorem certified : verifyGerberNetlistIso X pads = true := by decide +kernel\n\n");
         s.push_str("theorem meaning : ∀ p ∈ pads, ∀ q ∈ pads, Conn X.nodes p.node q.node ↔ p.net = q.net := (verify_sound certified).1\n\n");
+        if !labels.is_empty() {
+            s.push_str(&format!("def originalPads : List Pad := {}\n", list(original_pads.iter().map(|p| format!("⟨{}, {}⟩", p.node, p.net)).collect())));
+            s.push_str(&format!("def liftedLabel (i : Nat) : Nat := ({} : List Nat).getD i i\n\n", list(labels.iter().map(|i| i.to_string()).collect())));
+            s.push_str("theorem isolated : checkIsolation nodes bridges liftedLabel certs originalPads = true := by decide +kernel\n");
+            s.push_str("theorem isolation : ∀ p ∈ originalPads, ∀ q ∈ originalPads, WithoutBridges nodes bridges p.node q.node → p.net = q.net := isolation_sound isolated\n\n");
+        }
     } else {
-        s.push_str("/-- The verdict: not isomorphic. -/\ntheorem not_isomorphic : verifyGerberNetlistIso X pads = false := by decide +kernel\n\n");
+        if mismatch { s.push_str("/-- The verdict: not isomorphic. -/\ntheorem not_isomorphic : verifyGerberNetlistIso X pads = false := by decide +kernel\n\n"); }
         for (k, sh) in r.shorts.iter().enumerate() {
+            let pads = if sh.bypass { &original_pads } else { &pads };
+            let mut chain = list(sh.hops.iter().map(|h| format!("({}, {})", h.node, pt(h.at))).collect());
+            if sh.bypass {
+                s.push_str(&format!("def hops_{k} : List (Nat × Pt) := {chain}\n"));
+                s.push_str(&format!("theorem avoids_ties_{k} : ({} :: hops_{k}.map Prod.fst).all (fun i => decide (i ∉ bridges)) = true := by decide +kernel\n\n", sh.from));
+                chain = format!("hops_{k}");
+            }
             let (p, q) = (pads.iter().find(|p| p.node == sh.from).unwrap(), sh.hops.last().map_or(sh.from, |h| h.node));
             let qn = pads.iter().find(|p| p.node == q).unwrap();
             s.push_str(&format!("/-- A verified short: {} [{}] and {} [{}], joined through {} conductors; each link's witness point in nm. -/\ntheorem short_{k} : checkShort nodes ⟨{}, {}⟩ ⟨{}, {}⟩ {} = true := by decide +kernel\ntheorem short_{k}_real : ({} : Nat) ≠ {} ∧ Conn nodes {} {} := short_sound short_{k}\n\n",
-                sh.a, sh.net_a, sh.b, sh.net_b, sh.hops.len() + 1, p.node, p.net, qn.node, qn.net, list(sh.hops.iter().map(|h| format!("({}, {})", h.node, pt(h.at))).collect()), p.net, qn.net, p.node, qn.node));
+                sh.a, sh.net_a, sh.b, sh.net_b, sh.hops.len() + 1, p.node, p.net, qn.node, qn.net, chain, p.net, qn.net, p.node, qn.node));
+            if sh.bypass {
+                s.push_str(&format!("theorem bypass_{k} : ({} : Nat) ≠ {} ∧ WithoutBridges nodes bridges {} {} := bypass_sound short_{k} avoids_ties_{k}\n\n", p.net, qn.net, p.node, qn.node));
+            }
         }
         for (k, op) in r.opens.iter().enumerate() {
             let (p, q) = (pads.iter().find(|p| p.node == op.node_a).unwrap(), pads.iter().find(|p| p.node == op.node_b).unwrap());
@@ -1276,7 +1541,14 @@ pub fn lean_export(b: &Board, x: &Extraction, sch: &Netlist, name: &str) -> Resu
         }
     }
     let mut audit = vec!["certificates_check".to_string()];
-    if r.shorts.is_empty() && r.opens.is_empty() { audit.push("meaning".into()) } else { audit.push("not_isomorphic".into()); audit.extend((0..r.shorts.len()).map(|k| format!("short_{k}_real"))); audit.extend((0..r.opens.len()).map(|k| format!("open_{k}_real"))) }
+    if !mismatch && !bypass { audit.push("meaning".into()) }
+    if !labels.is_empty() { audit.push("isolation".into()) }
+    if mismatch { audit.push("not_isomorphic".into()) }
+    for (k, sh) in r.shorts.iter().enumerate() {
+        audit.push(format!("short_{k}_real"));
+        if sh.bypass { audit.push(format!("bypass_{k}")) }
+    }
+    audit.extend((0..r.opens.len()).map(|k| format!("open_{k}_real")));
     for a in audit { s.push_str(&format!("#print axioms {a}\n")) }
     s.push_str(&format!("end GerberIso.Export.{name}\n"));
     Ok(s)
@@ -1291,7 +1563,7 @@ fn lean_export_may(b: &Board, x: &Extraction, sch: &Netlist, name: &str) -> Resu
     if r.audited != Some(true) { return Err("the audit did not pass".into()) }
     if r.opens.is_empty() { return Err("the extraction is not exact (must/may) and has no open to state".into()) }
     let pos = |node: usize| idx.iter().position(|&i| i == node);
-    let (tied_sch, _) = tied(b, x, sch);
+    let (tied_sch, _, _) = tied(sch, tie_groups(b, x, sch).0);
     let sch = &tied_sch;
     let (pads, _, _) = pads_of(b, x, sch);
     let int = |v: i128| if v < 0 { format!("({v})") } else { v.to_string() };
@@ -1351,7 +1623,8 @@ pub(crate) mod synth {
         pub fn track(&mut self, net: &str, pts: &[(i64, i64)], w: i64) { self.own(net, "", ""); self.ap(format!("C,{}", mm(w))); let _ = writeln!(self.s, "X{}Y{}D02*", pts[0].0, pts[0].1); for p in &pts[1..] { let _ = writeln!(self.s, "X{}Y{}D01*", p.0, p.1); } }
         pub fn region(&mut self, net: &str, pts: &[(i64, i64)]) { self.own(net, "", ""); self.s.push_str("G36*\n"); let _ = writeln!(self.s, "X{}Y{}D02*", pts[0].0, pts[0].1); for p in pts[1..].iter().chain(std::iter::once(&pts[0])) { let _ = writeln!(self.s, "X{}Y{}D01*", p.0, p.1); } self.s.push_str("G37*\n"); }
         /// copper of a part that is no pin of it (a closed solder jumper's bridge): `TO.C`
-        pub fn part_copper(&mut self, part: &str, b: Box4) { let _ = writeln!(self.s, "%TD*%\n%TO.C,{part}*%"); self.s.push_str("G36*\n"); let _ = writeln!(self.s, "X{}Y{}D02*\nX{}Y{}D01*\nX{}Y{}D01*\nX{}Y{}D01*\nX{}Y{}D01*", b[0], b[1], b[2], b[1], b[2], b[3], b[0], b[3], b[0], b[1]); self.s.push_str("G37*\n"); }
+        pub fn part_copper(&mut self, part: &str, b: Box4) { self.part_poly(part, &[(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]) }
+        pub fn part_poly(&mut self, part: &str, pts: &[(i64, i64)]) { let _ = writeln!(self.s, "%TD*%\n%TO.C,{part}*%"); self.s.push_str("G36*\n"); let _ = writeln!(self.s, "X{}Y{}D02*", pts[0].0, pts[0].1); for p in pts[1..].iter().chain(std::iter::once(&pts[0])) { let _ = writeln!(self.s, "X{}Y{}D01*", p.0, p.1); } self.s.push_str("G37*\n"); }
         pub fn boxr(&mut self, net: &str, b: Box4) { self.region(net, &[(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]) }
         pub fn dark(&mut self, d: bool) { self.s.push_str(if d { "%LPD*%\n" } else { "%LPC*%\n" }) }
         pub fn end(mut self) -> String { self.s.push_str("%TD*%\nM02*\n"); self.s }
@@ -1568,7 +1841,9 @@ mod tests {
                 let h = HP { a: r.range(-5, 5), b: r.range(-5, 5), c: r.range(-60, 60) as i128 };
                 if cap_in_half(*ca, *cb, *d, &h) { assert!(window(-40, 40).filter(|p| a.covers(*p)).all(|p| h.test(p))) }
                 // and a polygon the kernel says is inside it is
-                for g in 0..6 { if let Some(i) = a.inner(g) { assert!(window(-40, 40).filter(|p| poly_cov(&i, *p)).all(|p| a.covers(p)), "{a:?} inner {g}") } }
+                for g in 0..6 { for t in [g, 5 - g] { if let Some(i) = a.inner(g, t) {
+                    assert!(window(-40, 40).filter(|p| poly_cov(&i, *p)).all(|p| a.covers(p)), "{a:?} inner {g} {t}")
+                } } }
             }
         }
         eprintln!("certificates: {touch} touch, {apart} apart, {marginal} undecided ({missed} of them with a lattice point in common the search missed; {truly_apart} pairs have none)");
@@ -1591,7 +1866,7 @@ mod tests {
             let l = LayerIn { index: 1, name: "t".into(), objs };
             let image: Vec<Obj> = l.objs.iter().map(|o| Obj { dark: o.dark, pieces: o.pieces.iter().map(|p| p.0.clone()).collect() }).collect();
             let mut atoms = vec![];
-            layer_atoms(0, &l, &mut atoms);
+            layer_atoms(0, &l, &[], &mut atoms);
             // exact whenever every clear is a polygon, whatever the dark pieces are
             if l.objs.iter().all(|o| o.dark || matches!(o.pieces[0].0, Prim::Poly(_))) { assert!(atoms.iter().all(|a| a.kind == Kind::Both)) }
             for p in window(-30, 30) {
@@ -1630,6 +1905,290 @@ mod tests {
         assert_eq!((r.verdict, r.ties.len()), (Verdict::Certified, 0));
     }
 
+    #[test] fn a_second_connection_outside_the_net_tie_is_a_short() {
+        use synth::{G, U};
+        let set = |bypass: bool, second_tie: bool| {
+            let mut g = G::new("Copper,L1,Top");
+            for (y, part) in [(0, "NT1"), (10000 * U, "NT2")] {
+                g.disc("AGND", &format!("{part}.1"), 0, y, 500 * U);
+                g.disc("DGND", &format!("{part}.2"), 1000 * U, y, 500 * U);
+                if y == 0 || second_tie { g.part_copper(part, [0, y - 250 * U, 1000 * U, y + 250 * U]) }
+            }
+            g.track("AGND", &[(0, 0), (0, 10000 * U)], 200 * U);
+            g.track("DGND", &[(1000 * U, 0), (1000 * U, 10000 * U)], 200 * U);
+            if bypass { g.track("AGND", &[(0, 7000 * U), (1000 * U, 7000 * U)], 200 * U) }
+            synth::board(&[("tie-F_Cu.gbr".to_string(), g.end())])
+        };
+        let sch = Netlist::parse("AGND: NT1.1 NT2.1\nDGND: NT1.2 NT2.2\n");
+        for second_tie in [false, true] {
+            let clean = verify_gerber_netlist_iso(&set(false, second_tie), &sch);
+            assert_eq!(clean.verdict, Verdict::Certified, "{}", describe(&clean));
+            let b = set(true, second_tie);
+            let x = extract(&b);
+            let r = verify_with(&b, &x, &sch, Some(true));
+            assert_eq!((r.verdict, r.shorts.len()), (Verdict::Failed, 1), "{}", describe(&r));
+            let s = &r.shorts[0];
+            assert!(s.checked && s.tie.is_empty(), "the witness must avoid both intentional bridges");
+            assert_eq!((&*s.net_a, &*s.net_b), ("AGND", "DGND"));
+            assert!(s.hops.iter().any(|h| (h.at.y - 7000 * U).abs() <= 100 * U));
+            let lean = lean_export(&b, &x, &sch, "Bypass").unwrap();
+            assert!(lean.contains("theorem short_0") && !lean.contains("theorem certified"));
+            // Lose both candidate edges on the remote cross-track, but keep the full forest.
+            // Its single label is still valid. The lifted closure has to reject the omission.
+            let mut lost = x;
+            lost.touch.retain(|(_, _, p)| (p.y - 7000 * U).abs() > 100 * U);
+            assert!(lost.audit());
+            let r = verify_with(&b, &lost, &sch, Some(true));
+            assert_eq!((r.verdict, r.audited), (Verdict::Inconclusive, Some(false)));
+            assert!(lean_export(&b, &lost, &sch, "Omitted").is_err());
+        }
+    }
+
+    // A plated barrel may connect layers. A non-plated tool removes copper even on one layer.
+    fn drilled(drill: String) -> Board {
+        use synth::{G, U};
+        let mut g = G::new("Copper,L1,Top");
+        g.disc("SIG", "J1.1", -3000 * U, 0, 600 * U);
+        g.disc("SIG", "J2.1", 3000 * U, 0, 600 * U);
+        g.track("SIG", &[(-3000 * U, 0), (3000 * U, 0)], 200 * U);
+        synth::board(&[("link-F_Cu.gbr".into(), g.end()), ("holes.drl".into(), drill)])
+    }
+
+    #[test] fn a_non_plated_tool_can_sever_a_track() {
+        use synth::{drill, U};
+        let hit = |y| drill(false, 1, 2, &[(0, y * U, 1000 * U)]);
+        let slot = drill(false, 1, 2, &[(0, -1000 * U, 400 * U)])
+            .replace("Y-1.000000", "Y-1.000000G85X0.000000Y1.000000");
+        for (d, want) in [(hit(800), Verdict::Certified), (hit(0), Verdict::Failed),
+            (drill(false, 1, 2, &[(0, -399999, 1000 * U)]), Verdict::Failed),
+            (hit(400), Verdict::Failed), (drill(false, 1, 2, &[(0, 400001, 1000 * U)]), Verdict::Inconclusive),
+            (hit(550), Verdict::Inconclusive), (slot, Verdict::Failed),
+            (drill(false, 2, 3, &[(0, 0, 1000 * U)]), Verdict::Certified),
+            (format!("{}{}", "; note\n".repeat(40), drill(false, 3, 2, &[(0, 0, 1000 * U)])), Verdict::Certified),
+            (drill(true, 1, 2, &[(0, 0, 1000 * U)]), Verdict::Certified)] {
+            let b = drilled(d);
+            let sch = Netlist::from_attrs(&b);
+            let x = extract(&b);
+            let r = verify_with(&b, &x, &sch, Some(true));
+            assert_eq!(r.verdict, want, "{}", describe(&r));
+            assert_eq!(r.audited, Some(true));
+            assert!(r.shorts.is_empty() && r.missing.is_empty());
+            assert_eq!(r.opens.len(), usize::from(want == Verdict::Failed));
+            if want == Verdict::Failed {
+                assert_eq!(r.opens[0].net, "SIG");
+                assert_eq!(r.opens[0].gap_nm, None);
+                assert_eq!(r.opens[0].drill.as_ref().unwrap().0, "holes.drl");
+                assert!(lean_export(&b, &x, &sch, "Severed").is_ok());
+            }
+        }
+    }
+
+    #[test] fn mixed_drills_follow_the_tool_even_for_equal_diameters() {
+        let mixed = "M48\n; #@! TF.FileFunction,MixedPlating,1,2\nMETRIC\n\
+            ; #@! TA.AperFunction,Plated,PTH,ComponentDrill\nT1C1.000\n\
+            ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\nT2C1.000\n%\n\
+            T2\nX0.0Y0.0\nT1\nX0.0Y2.0\nM30\n";
+        let b = drilled(mixed.into());
+        let sch = Netlist::from_attrs(&b);
+        let r = verify_gerber_netlist_iso(&b, &sch);
+        assert_eq!(r.verdict, Verdict::Failed, "{}", describe(&r));
+        assert_eq!((r.barrels, r.opens.len()), (1, 1));
+        assert_eq!(r.opens[0].drill, Some(("holes.drl".into(), 10)));
+        for variant in [mixed.replace("; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\n", ""),
+            mixed.replace("T2\nX", "T9\nX"), mixed.replace("X0.0Y0.0", "X600.0Y0.0")] {
+            let b = drilled(variant);
+            let r = verify_gerber_netlist_iso(&b, &sch);
+            assert_eq!(r.verdict, Verdict::Inconclusive, "{}", describe(&r));
+            assert!(!r.undecided.is_empty() && r.undecided[0].contains("holes.drl"));
+            assert!(lean_export(&b, &extract(&b), &sch, "Incomplete").is_err());
+        }
+    }
+
+    #[test] fn unsupported_or_incomplete_drilling_cannot_certify_the_uncut_track() {
+        let header = "M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nMETRIC\nT1C0.4\n";
+        for body in ["%\nT1\nG00X0.0Y-1.0\nM15\nG02X0.0Y1.0I0.0J1.0\nM16", "%\nT1\nG00X?Y1.0",
+            "T1\nX0.0Y0.0", "%\nT1\nG91\nX1.0Y1.0", "ICI,ON\n%\nT1\nX1.0Y1.0\nX-1.0Y-1.0",
+            "G91\n%\nT1\nX1.0Y1.0\nX-1.0Y-1.0", "%\nT1\nG00X0.0Y-1.0\nM15\nG01X0.0Y1.0"] {
+            let b = drilled(format!("{header}{body}\nM30\n"));
+            let r = verify_gerber_netlist_iso(&b, &Netlist::from_attrs(&b));
+            assert_eq!(r.verdict, Verdict::Inconclusive, "{body}: {}", describe(&r));
+            assert!(r.undecided[0].contains("holes.drl"));
+        }
+        // Truncated (no M30/M00) and empty drill files must not certify an uncut track.
+        for truncated in [format!("{header}%\nT1\n"), String::new()] {
+            let b = drilled(truncated.clone());
+            let r = verify_gerber_netlist_iso(&b, &Netlist::from_attrs(&b));
+            assert_eq!(r.verdict, Verdict::Inconclusive, "{truncated:?}: {}", describe(&r));
+            assert!(r.undecided[0].contains("holes.drl"));
+        }
+        // An explicitly ended empty drill program still certifies cleanly.
+        let empty_ok = drilled(format!("{header}%\nG90\nG05\nM30\n"));
+        let r = verify_gerber_netlist_iso(&empty_ok, &Netlist::from_attrs(&empty_ok));
+        assert_eq!(r.verdict, Verdict::Certified, "{}", describe(&r));
+    }
+
+    #[test] fn a_drill_over_a_barrel_cannot_prove_a_short_or_an_open() {
+        use synth::{drill, G, U};
+        let mut top = G::new("Copper,L1,Top");
+        let mut bot = G::new("Copper,L2,Bot");
+        top.disc("A", "J1.1", -2000 * U, 0, 500 * U);
+        bot.disc("B", "J2.1", 2000 * U, 0, 500 * U);
+        top.track("A", &[(-2000 * U, 0), (0, 0)], 300 * U);
+        bot.track("B", &[(0, 0), (2000 * U, 0)], 300 * U);
+        let b = synth::board(&[("top.gbr".into(), top.end()), ("bot.gbr".into(), bot.end()),
+            ("via.drl".into(), drill(true, 1, 2, &[(0, 0, 500 * U)])),
+            ("tool.drl".into(), drill(false, 1, 2, &[(0, 0, 200 * U)]))]);
+        for sch in [Netlist::from_attrs(&b), Netlist::parse("A: J1.1 J2.1")] {
+            let r = verify_with(&b, &extract(&b), &sch, Some(true));
+            assert_eq!(r.verdict, Verdict::Inconclusive, "{}", describe(&r));
+            assert!(r.shorts.is_empty() && r.opens.is_empty());
+        }
+    }
+
+    #[test] fn skipped_copper_cannot_certify_the_remaining_image() {
+        use synth::{G, U};
+        let mut g = G::new("Copper,L1,Top");
+        g.disc("SIG", "J1.1", 0, 0, 500 * U);
+        g.disc("SIG", "J2.1", 600000 * U, 0, 500 * U);
+        let b = synth::board(&[("far.gbr".into(), g.end())]);
+        let x = extract(&b);
+        let sch = Netlist::from_attrs(&b);
+        let r = verify_with(&b, &x, &sch, Some(true));
+        assert_eq!(r.verdict, Verdict::Inconclusive);
+        assert!(r.undecided[0].contains("far.gbr") && r.audited.is_none());
+        assert!(lean_export(&b, &x, &sch, "Partial").is_err());
+    }
+
+    #[test] fn lifting_a_bridge_preserves_plated_paths_but_never_invents_a_contact() {
+        use synth::{G, U};
+        let set = |plated| {
+            let mut top = G::new("Copper,L1,Top");
+            top.disc("SENSE", "NT1.1", 0, 0, 500 * U);
+            top.disc("LOAD", "NT1.2", 2000 * U, 0, 500 * U);
+            top.part_copper("NT1", [0, -200 * U, 2000 * U, 200 * U]);
+            let mut bot = G::new("Copper,L2,Bot");
+            bot.track("", &[(0, 0), (2000 * U, 0)], 200 * U);
+            synth::board(&[("top-F_Cu.gbr".into(), top.end()), ("bot-B_Cu.gbr".into(), bot.end()),
+                ("link.drl".into(), synth::drill(plated, 1, 2, &[(0, 0, 200 * U), (2000 * U, 0, 200 * U)]))])
+        };
+        let b = set(true);
+        let r = verify_gerber_netlist_iso(&b, &Netlist::from_attrs(&b));
+        assert_eq!(r.verdict, Verdict::Failed, "{}", describe(&r));
+        assert!(r.shorts[0].bypass && r.shorts[0].checked);
+        assert_eq!(r.shorts[0].hops.iter().filter(|h| h.layer.starts_with("barrel")).count(), 2);
+        let mut b = set(false);
+        let sch = Netlist::from_attrs(&b);
+        let r = verify_gerber_netlist_iso(&b, &sch);
+        assert!(r.shorts.is_empty() && r.opens.is_empty());
+        assert_eq!(r.verdict, Verdict::Inconclusive);
+        b.holes.clear();
+        let mut x = extract(&b);
+        assert_eq!(verify_with(&b, &x, &sch, None).verdict, Verdict::Certified);
+        let (ps, _, _) = pads_of(&b, &x, &sch);
+        // Model a marginal contact discarded because the full graph already connects these two pads.
+        x.redundant.push((ps[0].node as u32, ps[1].node as u32));
+        let r = verify_with(&b, &x, &sch, None);
+        assert_eq!(r.verdict, Verdict::Inconclusive);
+        assert!(r.shorts.is_empty() && lean_export(&b, &x, &sch, "Uncertain").is_err());
+    }
+
+    // A separate strip of the footprint reaches the sense pad, but never the
+    // intended link. Extending it half a millimetre reaches the FORCE trace.
+    fn kelvin(bypass: bool) -> Board {
+        use synth::{G, U};
+        let mut g = G::new("Copper,L1,Top");
+        g.disc("SENSE", "NT1.1", 0, 0, 500 * U);
+        g.disc("FORCE", "NT1.2", 1000 * U, 0, 500 * U);
+        g.disc("FORCE", "J1.1", -1000 * U, 3000 * U, 500 * U);
+        g.part_copper("NT1", [0, -100 * U, 1000 * U, 100 * U]);
+        let end = if bypass { 3100 } else { 2600 };
+        g.part_copper("NT1", [-100 * U, 200 * U, 100 * U, end * U]);
+        g.track("FORCE", &[(1000 * U, 0), (1000 * U, 3000 * U), (-1000 * U, 3000 * U)], 200 * U);
+        synth::board(&[("sense-F_Cu.gbr".to_string(), g.end())])
+    }
+
+    #[test] fn a_spur_touching_the_bridge_inside_the_pad_still_catches_a_bypass() {
+        use synth::{G, U};
+        // Spur starts at y=0 (inside NT1.1 pad), so it overlaps the intentional bridge directly.
+        let build = |bypass: bool, two_hop: bool, sense_trace: bool| {
+            let mut g = G::new("Copper,L1,Top");
+            g.disc("SENSE", "NT1.1", 0, 0, 500 * U);
+            g.disc("FORCE", "NT1.2", 1000 * U, 0, 500 * U);
+            g.disc("FORCE", "J1.1", -1000 * U, 3000 * U, 500 * U);
+            g.part_copper("NT1", [0, -100 * U, 1000 * U, 100 * U]);
+            if two_hop {
+                g.part_copper("NT1", [-100 * U, 0, 100 * U, 1500 * U]);
+                g.part_copper("NT1", [-100 * U, 1400 * U, 100 * U, 3100 * U]);
+            } else {
+                let end = if bypass { 3100 } else { 2600 };
+                g.part_copper("NT1", [-100 * U, 0, 100 * U, end * U]);
+            }
+            if sense_trace {
+                g.disc("SENSE", "TP1.1", 0, 2600 * U, 400 * U);
+                g.track("SENSE", &[(0, 2000 * U), (0, 2600 * U)], 200 * U);
+            }
+            g.track("FORCE", &[(1000 * U, 0), (1000 * U, 3000 * U), (-1000 * U, 3000 * U)], 200 * U);
+            synth::board(&[("sense-F_Cu.gbr".into(), g.end())])
+        };
+        for two_hop in [false, true] {
+            let b = build(true, two_hop, false);
+            let sch = Netlist::from_attrs(&b);
+            let x = extract(&b);
+            let r = verify_with(&b, &x, &sch, Some(true));
+            assert_eq!((r.verdict, r.shorts.len()), (Verdict::Failed, 1), "two_hop={two_hop}: {}", describe(&r));
+            assert!(r.shorts[0].bypass && r.shorts[0].checked && r.shorts[0].tie.is_empty());
+            let lean = lean_export(&b, &x, &sch, "TouchBypass").unwrap();
+            assert!(lean.contains("theorem bypass_0") && !lean.contains("theorem certified"));
+        }
+        // Clean spur touching the bridge inside the pad (with or without a benign SENSE trace) still certifies.
+        for sense_trace in [false, true] {
+            let b = build(false, false, sense_trace);
+            let sch = Netlist::from_attrs(&b);
+            let r = verify_with(&b, &extract(&b), &sch, Some(true));
+            assert_eq!(r.verdict, Verdict::Certified, "sense_trace={sense_trace}: {}", describe(&r));
+        }
+        // A single merged concave L-shaped polygon (decomposed into multiple bands sharing `src`)
+        // touching both pads AND external copper outside the pads cannot certify.
+        let mut g = G::new("Copper,L1,Top");
+        g.disc("SENSE", "NT1.1", 0, 0, 500 * U);
+        g.disc("FORCE", "NT1.2", 1000 * U, 0, 500 * U);
+        g.disc("FORCE", "J1.1", -1000 * U, 3000 * U, 500 * U);
+        g.part_poly("NT1", &[(-100 * U, -100 * U), (1000 * U, -100 * U), (1000 * U, 300 * U),
+            (100 * U, 300 * U), (100 * U, 3100 * U), (-100 * U, 3100 * U)]);
+        g.track("FORCE", &[(1000 * U, 0), (1000 * U, 3000 * U), (-1000 * U, 3000 * U)], 200 * U);
+        let merged = synth::board(&[("merged-F_Cu.gbr".into(), g.end())]);
+        let r = verify_gerber_netlist_iso(&merged, &Netlist::from_attrs(&merged));
+        assert_eq!(r.verdict, Verdict::Inconclusive, "{}", describe(&r));
+    }
+
+    #[test] fn a_spur_on_a_kelvin_pad_is_not_part_of_the_bridge() {
+        use synth::U;
+        for bypass in [false, true] {
+            let b = kelvin(bypass);
+            let r = verify_gerber_netlist_iso(&b, &Netlist::from_attrs(&b));
+            assert_eq!(r.ties.len(), 1);
+            if bypass {
+                assert_eq!(r.verdict, Verdict::Failed, "{}", describe(&r));
+                assert!(r.shorts[0].bypass && r.shorts[0].checked && r.shorts[0].tie.is_empty());
+                assert!(r.shorts[0].hops.iter().any(|h| h.at.y >= 2900 * U && h.at.x.abs() <= 100 * U));
+            } else {
+                assert_eq!(r.verdict, Verdict::Certified, "{}", describe(&r));
+            }
+        }
+    }
+
+    #[test] fn no_certificate_without_any_compared_pads() {
+        let mut g = synth::G::new("Copper,L1,Top");
+        g.disc("GND", "TP1.1", 0, 0, 500 * synth::U);
+        let b = synth::board(&[("test-F_Cu.gbr".into(), g.end())]);
+        let empty = Netlist::parse("invalid input");
+        assert_eq!(verify_gerber_netlist_iso(&b, &empty).verdict, Verdict::Inconclusive);
+        assert!(lean_export(&b, &extract(&b), &empty, "Empty").is_err());
+        let missing = Netlist::parse("GND: TP1.1 TP2.1");
+        assert_eq!(verify_gerber_netlist_iso(&b, &missing).verdict, Verdict::Failed);
+        assert!(lean_export(&b, &extract(&b), &missing, "Missing").is_err());
+    }
+
     /// The Lean witness files of the small cases (GERBER_ISO_LEAN=<formal/gerber_iso/GerberIso/Export>): written for `lake build` to check.
     #[test] fn lean_witnesses() {
         let Ok(dir) = std::env::var("GERBER_ISO_LEAN") else { eprintln!("skipped: no GERBER_ISO_LEAN"); return };
@@ -1643,6 +2202,12 @@ mod tests {
                 Ok(s) => { std::fs::write(format!("{dir}/{name}.lean"), s).unwrap(); names.push(name) }
                 Err(e) => eprintln!("case {}: no Lean witness: {e}", c.id),
             }
+        }
+        let cut = drilled(synth::drill(false, 1, 2, &[(0, 399999, 1000 * synth::U)]));
+        for (name, b) in [("CaseKelvin", kelvin(false)), ("CaseKelvinBypass", kelvin(true)), ("CaseDrillCut", cut)] {
+            let s = lean_export(&b, &extract(&b), &Netlist::from_attrs(&b), name).unwrap();
+            std::fs::write(format!("{dir}/{name}.lean"), s).unwrap();
+            names.push(name.into());
         }
         eprintln!("lean witnesses: {names:?}");
         assert!(names.len() >= 5);

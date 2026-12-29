@@ -66,6 +66,20 @@ fn quote_of(it: &Value, at: u64) -> Quote {
 }
 /// Two part numbers that are the same part ("RC0603FR-0710KL" and "rc0603fr 0710kl").
 pub fn same_mpn(a: &str, b: &str) -> bool { let n = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase(); !a.is_empty() && n(a) == n(b) }
+/// Normalized manufacturer name for catalogue identity checks. Some catalogues append a full
+/// manufacturer name in parentheses after the brand printed on the part.
+pub fn maker(name: &str) -> String {
+    let s: String = name.split('(').next().unwrap_or("").chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    match s.as_str() {
+        "ti" | "texasinstrumentsinc" | "texasinstrumentsincorporated" => "texasinstruments".into(),
+        "adi" | "analogdevicesinc" => "analogdevices".into(),
+        "st" => "stmicroelectronics".into(),
+        "onsemiconductor" => "onsemi".into(),
+        _ => s,
+    }
+}
+/// Whether two manufacturer names refer to the same maker.
+pub fn same_maker(a: &str, b: &str) -> bool { let (na, nb) = (maker(a), maker(b)); !na.is_empty() && na == nb }
 /// The part an answer names: an object with `lcsc`, or the `results` entry whose model is `mpn` (any results' first for a fab number).
 pub fn pick(v: &Value, mpn: &str, at: u64) -> Option<Quote> {
     if v["lcsc"].is_string() { return Some(quote_of(v, at)) }
@@ -217,12 +231,14 @@ pub fn bump() { GEN.fetch_add(1, Ordering::Relaxed); }
 static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
 fn wake() -> &'static tokio::sync::Notify { WAKE.get_or_init(tokio::sync::Notify::new) }
 
-/// A key's last history sample as an answer (Quote, its age), None without one.
+/// Lifecycle readings copy stock fields for the graph. They do not refresh a quote.
 pub fn from_history(home: &std::path::Path, k: &str, now_s: u64) -> Option<(Quote, Duration)> {
-    let s = super::parthist::read(home, k).into_iter().rev().find(|s| s["stock"].is_i64())?;
+    let s = super::parthist::read(home, k).into_iter().rev().find(|s| s["stock"].is_i64() && !s["life_at"].is_u64())?;
     let at = s["at"].as_u64()?;
     let breaks = s["breaks"].as_array().into_iter().flatten().filter_map(|b| Some((b[0].as_u64()?, b[1].as_f64()?))).collect();
-    Some((Quote { fab: s["fab"].as_str().unwrap_or("").into(), model: s["model"].as_str().unwrap_or("").into(), mfr: String::new(), stock: s["stock"].as_i64().unwrap_or(-1), class: s["class"].as_str().unwrap_or("").into(), breaks, at, err: String::new(), missing: false }, Duration::from_secs(now_s.saturating_sub(at))))
+    Some((Quote { fab: s["fab"].as_str().unwrap_or("").into(), model: s["model"].as_str().unwrap_or("").into(), mfr: s["mfr"].as_str().unwrap_or("").into(),
+        stock: s["stock"].as_i64().unwrap_or(-1), class: s["class"].as_str().unwrap_or("").into(), breaks, at, err: String::new(), missing: s["missing"] == true },
+        Duration::from_secs(now_s.saturating_sub(at))))
 }
 /// Queue lookups for a BOM's keys (cheap; answers come later). A key the book has no answer for takes its history's last one first.
 pub fn want(keys: &[String]) {
@@ -262,7 +278,19 @@ pub async fn fetch(call: &Call, key: &str, at: u64, known: Option<&Quote>) -> Qu
     }
     let Some(mut q) = q else { return Quote { stock: -1, at, missing: true, ..Default::default() } };
     if q.breaks.len() <= 1 && !q.fab.is_empty() {
-        if let Ok(v) = call("jlc_get_part".into(), json!({"lcsc": q.fab})).await { if let Some(full) = pick(&v, "", at) { if full.breaks.len() > q.breaks.len() { q.breaks = full.breaks } if full.stock >= 0 { q.stock = full.stock } } }
+        if let Ok(v) = call("jlc_get_part".into(), json!({"lcsc": q.fab})).await {
+            if let Some(full) = pick(&v, "", at) {
+                let same_fab = !full.fab.trim().is_empty() && full.fab.trim().eq_ignore_ascii_case(q.fab.trim());
+                let same_model = full.model.trim().is_empty() || q.model.trim().is_empty() || same_mpn(&full.model, &q.model);
+                let same_mfr = full.mfr.trim().is_empty() || q.mfr.trim().is_empty() || same_maker(&full.mfr, &q.mfr);
+                if same_fab && same_model && same_mfr {
+                    if q.model.trim().is_empty() && !full.model.trim().is_empty() { q.model = full.model }
+                    if q.mfr.trim().is_empty() && !full.mfr.trim().is_empty() { q.mfr = full.mfr }
+                    if full.breaks.len() > q.breaks.len() { q.breaks = full.breaks }
+                    if full.stock >= 0 { q.stock = full.stock }
+                }
+            }
+        }
     }
     q
 }
@@ -632,5 +660,49 @@ mod tests {
         let (f, _, _) = run(&snap, &[], "", false, &keys[..2]).await;
         assert_eq!(f.log.lock().unwrap().iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["jlc_get_part", "jlc_stock_history", "jlc_get_part", "jlc_stock_history"]);
         let (f, _, _) = run(&snap, &[], "", true, &keys[..1]).await; assert_eq!((f.count("jlc_get_parts"), f.count("jlc_get_part")), (0, 1));
+    }
+    #[tokio::test] async fn fetch_enrichment_rejects_mismatched_catalogue_identity() {
+        for (bad_lcsc, bad_model, bad_mfr) in [
+            ("C20", "ABC", "Texas Instruments"),
+            ("C10", "XYZ", "Texas Instruments"),
+            ("C10", "ABC", "TECH PUBLIC"),
+        ] {
+            let (lcsc, model, mfr) = (bad_lcsc.to_string(), bad_model.to_string(), bad_mfr.to_string());
+            let call: Call = Arc::new(move |_tool, args| {
+                let (lcsc, model, mfr) = (lcsc.clone(), model.clone(), mfr.clone());
+                Box::pin(async move {
+                    if args.get("mpn").is_some() {
+                        Ok(json!({"lcsc": "C10", "model": "ABC", "manufacturer": "Texas Instruments", "stock": 0, "price": 0.5}))
+                    } else {
+                        Ok(json!({"lcsc": lcsc, "model": model, "manufacturer": mfr, "stock": 1000, "prices": [{"qty": 1, "price": 0.1}, {"qty": 10, "price": 0.05}]}))
+                    }
+                })
+            });
+            let q = fetch(&call, "mpn:ABC", 10, None).await;
+            assert_eq!(q.stock, 0, "mismatched enrichment ({bad_lcsc}/{bad_model}/{bad_mfr}) must not overwrite stock");
+            assert_eq!(q.breaks, vec![(1, 0.5)]);
+        }
+        // Matching enrichment (including normalized TI alias) updates stock and price breaks.
+        let call: Call = Arc::new(|_tool, args| Box::pin(async move {
+            if args.get("mpn").is_some() {
+                Ok(json!({"lcsc": "C10", "model": "ABC", "manufacturer": "Texas Instruments", "stock": 0, "price": 0.5}))
+            } else {
+                Ok(json!({"lcsc": "c10", "model": "abc", "manufacturer": "TI", "stock": 50, "prices": [{"qty": 1, "price": 0.4}, {"qty": 10, "price": 0.2}]}))
+            }
+        }));
+        let q = fetch(&call, "mpn:ABC", 10, None).await;
+        assert_eq!(q.stock, 50);
+        assert_eq!(q.breaks, vec![(1, 0.4), (10, 0.2)]);
+        // When the initial quote lacks manufacturer, enrichment must preserve the returned manufacturer
+        // so downstream BOM checks can catch a maker conflict (e.g. schematic TI vs catalogue TECH PUBLIC).
+        let call: Call = Arc::new(|_tool, args| Box::pin(async move {
+            if args.get("mpn").is_some() {
+                Ok(json!({"lcsc": "C10", "model": "ABC", "manufacturer": "", "stock": 0, "price": 0.5}))
+            } else {
+                Ok(json!({"lcsc": "C10", "model": "ABC", "manufacturer": "TECH PUBLIC", "stock": 1000, "prices": [{"qty": 1, "price": 0.1}, {"qty": 10, "price": 0.05}]}))
+            }
+        }));
+        let q = fetch(&call, "mpn:ABC", 10, None).await;
+        assert_eq!(q.mfr, "TECH PUBLIC");
     }
 }

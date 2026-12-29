@@ -9,7 +9,7 @@ pub struct Fld { pub k: String, pub v: String }
 pub struct Part { pub reference: String, pub value: String, pub footprint: String, pub mpn: String, pub mfr: String, pub fields: Vec<Fld>, pub dnp: bool, pub inbom: bool, pub lib: String, pub sheet: String, pub unit: u128 }
 pub struct Sheet { pub path: String, pub text: Vec<u8> }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Line { pub refs: Vec<String>, pub qty: usize, pub value: String, pub footprint: String, pub mpn: String, pub mfr: String, pub dnp: bool }
+pub struct Line { pub refs: Vec<String>, pub qty: usize, pub value: String, pub footprint: String, pub mpn: String, pub mfr: String, pub fab: String, pub dnp: bool }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dl { pub field: String, pub was: String, pub now: String }
 #[derive(Clone, Debug, PartialEq)]
@@ -166,20 +166,22 @@ pub fn parts(project: &str, shs: &[Sheet]) -> Vec<Part> {
 }
 
 // BOM lines
-fn cmp_key(a: &Part, b: &Part) -> Ordering { a.value.cmp(&b.value).then_with(|| a.footprint.cmp(&b.footprint)).then_with(|| a.mpn.cmp(&b.mpn)).then(a.dnp.cmp(&b.dnp)) }
-fn line_of(p: &Part) -> Line { Line { refs: vec![p.reference.clone()], qty: 1, value: p.value.clone(), footprint: p.footprint.clone(), mpn: p.mpn.clone(), mfr: p.mfr.clone(), dnp: p.dnp } }
-/// Bom.group: parts with the same value, footprint, MPN and DNP together, the lines by their first reference. The finished lines build
+fn fab(p: &Part) -> &str { get(&p.fields, "lcsc").trim() }
+fn cmp_key(a: &Part, b: &Part) -> Ordering {
+    fn key(p: &Part) -> impl Iterator<Item = u8> + '_ { fab(p).bytes().map(|c| c.to_ascii_uppercase()) }
+    a.value.cmp(&b.value).then_with(|| a.footprint.cmp(&b.footprint)).then_with(|| a.mpn.cmp(&b.mpn))
+        .then_with(|| a.mfr.cmp(&b.mfr)).then(a.dnp.cmp(&b.dnp)).then_with(|| key(a).cmp(key(b)))
+}
+/// Bom.group: only parts with the same value, footprint, maker, MPN, fab number and DNP share a line. The finished lines build
 /// newest first, so lines whose first references compare equal ("R1", "R01") come out as Bom.group.go leaves them.
 pub fn group(ps: &[Part]) -> Vec<Line> {
     let mut v = uniq(sorted(ps)); v.sort_by(|a, b| cmp_key(a, b).then_with(|| cmp_part(a, b)));
-    let mut it = v.iter();
-    let Some(p0) = it.next() else { return vec![] };
-    let (mut cur, mut acc): (Line, Vec<Line>) = (line_of(p0), vec![]);
-    for p in it {
-        let same = cur.value == p.value && cur.footprint == p.footprint && cur.mpn == p.mpn && cur.dnp == p.dnp;
-        if same { cur.refs.push(p.reference.clone()); cur.qty += 1 } else { acc.push(std::mem::replace(&mut cur, line_of(p))) }
-    }
-    acc.push(cur); acc.reverse();
+    let mut acc: Vec<Line> = v.chunk_by(|a, b| cmp_key(a, b).is_eq()).map(|group| {
+        let p = &group[0];
+        Line { refs: group.iter().map(|p| p.reference.clone()).collect(), qty: group.len(), value: p.value.clone(),
+            footprint: p.footprint.clone(), mpn: p.mpn.clone(), mfr: p.mfr.clone(), fab: fab(p).to_ascii_uppercase(), dnp: p.dnp }
+    }).collect();
+    acc.reverse();
     acc.sort_by(|a, b| cmp_ref(a.refs.first().map(String::as_str).unwrap_or(""), b.refs.first().map(String::as_str).unwrap_or("")));
     acc
 }

@@ -39,6 +39,8 @@ namespace GerberIso
 #print axioms iso_inverse
 #print axioms verify_sound
 #print axioms short_sound
+#print axioms isolation_sound
+#print axioms bypass_sound
 #print axioms open_sound
 #print axioms diff_sound
 #print axioms edgeWit_point

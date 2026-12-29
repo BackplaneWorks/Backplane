@@ -162,21 +162,75 @@ pub fn stale(sel: &[Sel], today: &str) -> Vec<Finding> {
 
 // ---- (c) the BOM ----
 
-/// The BOM lines (the hub's published `mgmt.bom.<digest>` lines) against what ordering needs: an MPN on every line that is placed; with
+/// The complete BOM against what ordering needs: an MPN on every line that is placed; with
 /// stock data (`stock`, `lifecycle`, `library` on a line, from the BOM's own publisher; never asked of the parts service here) the
 /// stock at the project's quantity, a lifecycle that is not ending, and extended parts named. Answers the findings and what it could not check.
 pub fn bom(lines: &[Value], boards: u64) -> (Vec<Finding>, Vec<String>) {
     let mut v = vec![]; let mut skipped = vec![];
     let refs = |l: &Value| l["refs"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>()).unwrap_or_default();
     let anchors = |l: &Value| refs(l).into_iter().map(|r| Anchor { doc: "sch".into(), text: format!("Symbol {r}"), reference: r, ..Default::default() }).collect::<Vec<_>>();
+    let describe = |ls: &[&Value], field: &str| ls.iter().map(|l| format!("{} ({})", l[field].as_str().unwrap_or(""), refs(l).join(", "))).collect::<Vec<_>>().join(", ");
+    for (fab, group) in crate::files::kicad::bompanel::conflicting_mpns(lines) {
+        v.push(finding("bom", "error", "bom_fab_mpn", format!("{fab} is assigned to different part numbers"),
+            describe(&group, "mpn"), group.into_iter().flat_map(anchors).collect(),
+            "Check the manufacturer's part number against the supplier listing and correct the LCSC or MPN field"));
+    }
+    let mut footprints = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for l in lines.iter().filter(|l| l["dnp"] != true) {
+        let mpn = l["mpn"].as_str().unwrap_or("").trim();
+        let fp = l["footprint"].as_str().unwrap_or("").trim();
+        if !mpn.is_empty() && !fp.is_empty() {
+            let maker = l["mfr"].as_str().unwrap_or("").trim();
+            footprints.entry((maker, mpn)).or_default().push(l);
+        }
+    }
+    for ((_, mpn), group) in footprints {
+        // Alternative land patterns can be intentional. The library name alone cannot prove a bad package.
+        if group.iter().skip(1).any(|l| l["footprint"] != group[0]["footprint"]) {
+            v.push(finding("bom", "warning", "bom_mpn_footprint", format!("{mpn} has different footprints"),
+                describe(&group, "footprint"), group.into_iter().flat_map(anchors).collect(),
+                "Check the package dimensions and pin numbering against the datasheet for each footprint"));
+        }
+    }
     let has_stock = lines.iter().any(|l| l["stock"].is_object() || l["lifecycle"].is_object());
+    // Recompute pooled demand at the review's authoritative board quantity so a BOM snapshot
+    // published for a different quantity (or unpooled) cannot hide a parts shortage.
+    let boards = boards.max(1);
+    let mut pool_need: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for l in lines.iter().filter(|l| l["dnp"] != true && !l["stock"]["conflict"].is_object()) {
+        if let Some(pool) = crate::files::kicad::bompanel::stock_key(l) {
+            let line_need = l["qty"].as_u64().unwrap_or(1).saturating_mul(boards);
+            let e = pool_need.entry(pool).or_insert(0);
+            *e = e.saturating_add(line_need);
+        }
+    }
     let mut unchecked = 0usize; let mut pending: Vec<String> = vec![];
     for l in lines.iter().filter(|l| l["dnp"] != true) {
         let rs = refs(l).join(", "); let mpn = l["mpn"].as_str().unwrap_or("").trim();
         if mpn.is_empty() { v.push(finding("bom", "error", "bom_no_mpn", format!("{rs}: no manufacturer part number"), format!("{} {} has no MPN field, so it cannot be bought or assembled.", l["value"].as_str().unwrap_or(""), l["footprint"].as_str().unwrap_or("")), anchors(l), "Find the part (prefer the fab's basic or preferred parts: pcbparts jlc_search) and set the symbol's MPN field")); continue }
         let s = &l["stock"];
-        let need = s["need"].as_u64().unwrap_or(l["qty"].as_u64().unwrap_or(1) * boards.max(1));
-        match s["status"].as_str().unwrap_or("") {
+        let fallback_need = l["qty"].as_u64().unwrap_or(1).saturating_mul(boards);
+        let pooled = crate::files::kicad::bompanel::stock_key(l).and_then(|k| pool_need.get(&k).copied()).unwrap_or(fallback_need);
+        if let Some(field) = s["conflict"]["field"].as_str() {
+            let (rule, severity) = match field {
+                "LCSC" => ("bom_catalog_fab", "error"),
+                "manufacturer" => ("bom_catalog_mfr", "warning"),
+                _ => ("bom_catalog_mpn", "error"),
+            };
+            let (asked, got) = (s["conflict"]["asked"].as_str().unwrap_or(""), s["conflict"]["got"].as_str().unwrap_or(""));
+            v.push(finding("bom", severity, rule, format!("{rs}: supplier part and {field} disagree"),
+                format!("The catalogue lists {got}. The schematic specifies {field} {asked}."),
+                anchors(l), "Verify the manufacturer and exact orderable part, including its package suffix, against the supplier listing"));
+            continue
+        }
+        let published_need = s["need"].as_u64();
+        let (need, status) = match s["stock"].as_i64() {
+            Some(stock) if stock >= 0 && (published_need != Some(pooled) || (stock as u64) < pooled) => {
+                (pooled, crate::files::kicad::parts::status(stock, pooled))
+            }
+            _ => (published_need.unwrap_or(pooled), s["status"].as_str().unwrap_or("")),
+        };
+        match status {
             "out" => v.push(finding("bom", "error", "bom_stock", format!("{rs} ({mpn}) is out of stock: {need} needed"), format!("Checked {}.", s["checked"]), anchors(l), "Choose an alternative in stock (pcbparts jlc_find_alternatives) and update the MPN")),
             "low" => v.push(finding("bom", "info", "bom_stock_low", format!("{rs} ({mpn}): {} in stock, under five builds' worth", s["stock"]), format!("{need} needed for this order. Checked {}.", s["checked"]), anchors(l), "Order soon, or choose an alternative with more stock")),
             "in" => {}
@@ -296,6 +350,35 @@ pub fn mech(files: &[(String, Value)]) -> (Vec<Finding>, Vec<String>) {
 mod tests {
     use super::*;
     
+    #[test] fn review_check_bom_keeps_conflicting_part_numbers_and_footprints_visible() {
+        let lines = vec![
+            json!({"refs":["U1","U2"],"mpn":"IC-123","fab":"C12","footprint":"Lib:QFN-32"}),
+            json!({"refs":["U3"],"mpn":"IC-456","fab":" c12 ","footprint":"Lib:QFN-32"}),
+            json!({"refs":["U4"],"mpn":"IC-123","fab":"C13","footprint":"Lib:SO-8"}),
+            json!({"refs":["U5"],"mpn":"IC-123","fab":"C12","footprint":"Lib:TSSOP-8","dnp":true}),
+            json!({"refs":["U6"],"mpn":"IC-123","fab":"C14","footprint":"Lib:QFN-32"}),
+        ];
+        let (fs, _) = bom(&lines, 1);
+        let refs = |rule: &str| fs.iter().find(|f| f.rule == rule).unwrap().anchors.iter().map(|a| a.reference.clone()).collect::<Vec<_>>();
+        assert_eq!(fs.len(), 2);
+        assert_eq!(refs("bom_fab_mpn"), ["U1", "U2", "U3"]);
+        assert_eq!(refs("bom_mpn_footprint"), ["U1", "U2", "U4", "U6"]);
+        assert!(fs.iter().any(|f| f.severity == "error" && f.detail.contains("IC-456")));
+        assert!(fs.iter().any(|f| f.severity == "warning" && f.detail.contains("SO-8")));
+    }
+    #[test] fn review_check_bom_recomputes_pooled_stock_for_authoritative_board_count() {
+        // BOM panel published for 1 board (need 3 vs 12 stock -> "in"), while review checks 5 boards (need 15 > 12 -> "out").
+        let lines = vec![
+            json!({"refs":["C1"],"qty":1,"mpn":"CAP1","fab":"C10","dnp":false,"stock":{"status":"in","stock":12,"need":3,"fab":"C10","checked":1}}),
+            json!({"refs":["C2"],"qty":1,"mpn":"CAP1","fab":"C10","dnp":false,"stock":{"status":"in","stock":12,"need":3,"fab":"C10","checked":1}}),
+            json!({"refs":["C3"],"qty":1,"mpn":"CAP1","fab":"","dnp":false,"stock":{"status":"in","stock":12,"need":3,"fab":"C10","checked":1}}),
+            json!({"refs":["C4"],"qty":1,"mpn":"CAP1","fab":"C10","dnp":true}),
+        ];
+        let (fs, _) = bom(&lines, 5);
+        let stock_errs: Vec<_> = fs.iter().filter(|f| f.rule == "bom_stock").collect();
+        assert_eq!(stock_errs.len(), 3, "{fs:?}");
+        assert!(stock_errs.iter().all(|f| f.severity == "error" && f.title.contains("15 needed")));
+    }
     #[test] fn review_check_the_bom_needs_mpns_and_says_what_it_could_not_check() {
         let lines = vec![json!({"refs": ["R1", "R2"], "qty": 2, "value": "10k", "mpn": "", "dnp": false}), json!({"refs": ["R9"], "qty": 1, "mpn": "", "dnp": true}), json!({"refs": ["U1"], "qty": 1, "mpn": "NRF54", "dnp": false})];
         let (fs, sk) = bom(&lines, 5);

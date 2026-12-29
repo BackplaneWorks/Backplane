@@ -28,7 +28,12 @@ one() { # name, board file, root schematic, [shipped gerber dir]
   kicad-cli pcb export drill --format excellon --excellon-separate-th -o "$d/gerbers/" "$b" >> "$d/export.log" 2>&1 || echo "$name: drill export failed"
   if [ -f "$s" ]; then kicad-cli sch export netlist --format kicadsexpr -o "$d/netlist.net" "$s" >> "$d/export.log" 2>&1 || echo "$name: netlist export failed"; fi
   cp "$b" "$d/board.kicad_pcb"
-  echo "$name: layers $cu; $(ls "$d/gerbers" | wc -l) files; netlist $( [ -f "$d/netlist.net" ] && grep -c '(net (code' "$d/netlist.net" || echo none) nets"
+  local nets=none
+  if [ -f "$d/netlist.net" ]; then
+    # KiCad 10 puts the code on the following line. A valid empty netlist still has a count.
+    nets=$(awk '/^[[:space:]]*\(net([[:space:]]|$)/ {n++} END {print n+0}' "$d/netlist.net")
+  fi
+  echo "$name: layers $cu; $(ls "$d/gerbers" | wc -l) files; netlist $nets nets"
   if [ -n "$shipped" ] && [ -d "$shipped" ]; then
     mkdir -p "$d/shipped"
     cp "$shipped"/* "$d/shipped/" 2>/dev/null || true
