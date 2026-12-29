@@ -1560,12 +1560,13 @@ pub async fn retire(project: &str) -> Value {
 tokio::task_local! { static SHEET_OWNER: (String, String); }
 
 pub(crate) async fn sheet_boundary(hub: &Arc<Hub>, path: &str) -> Option<PathBuf> {
+    let p_trim = super::clean_path_for_under(path)?;
     let mirror = super::far_kicad_mirror_root(&hub.cfg.home, path);
-    let m = hub.model().await;
-    let root = m.projects.values().filter(|p| !p.removed).map(|p| p.root.as_str())
-        .chain(m.threads.values().map(|t| t.worktree.as_str()))
+    let roots = super::kicad_roots(hub).await;
+    let root = roots.iter().map(String::as_str)
         .chain(mirror.as_deref())
-        .filter(|r| super::is_under(path, r)).max_by_key(|r| r.len())?;
+        .filter(|r| super::is_under_clean(p_trim, r))
+        .max_by_key(|r| r.len())?;
     Some(PathBuf::from(root))
 }
 

@@ -204,25 +204,95 @@ pub struct ZoneOption {
     pub abbr: String,
 }
 
-/// All built-in IANA zones with their UTC offset at `now_secs`, sorted by `(offset_secs, name)`.
-pub fn options_at(now_secs: u64) -> Vec<ZoneOption> {
-    let mut out: Vec<ZoneOption> = table::ZONES.iter().map(|&(name, posix)| {
-        let r = crate::present::tz::Rule::parse(posix).unwrap_or_else(crate::present::tz::Rule::utc);
-        let offset_secs = r.offset_secs(now_secs);
+struct ParsedZone {
+    name: &'static str,
+    rule: crate::present::tz::Rule,
+    abbr: String,
+}
+
+fn parsed_zones() -> &'static [ParsedZone] {
+    static PARSED: std::sync::OnceLock<Vec<ParsedZone>> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| {
+        table::ZONES.iter().map(|&(name, posix)| ParsedZone {
+            name,
+            rule: crate::present::tz::Rule::parse(posix).unwrap_or_else(crate::present::tz::Rule::utc),
+            abbr: crate::present::tz::rule_abbrs(posix),
+        }).collect()
+    })
+}
+
+struct ZoneOptionsCache {
+    lo: u64,
+    hi: u64,
+    options: Arc<Vec<ZoneOption>>,
+    json: Arc<Value>,
+}
+
+static ZONE_OPTIONS_CACHE: std::sync::Mutex<Option<ZoneOptionsCache>> = std::sync::Mutex::new(None);
+
+fn cached_options_entry(now_secs: u64) -> (Arc<Vec<ZoneOption>>, Arc<Value>) {
+    if let Ok(guard) = ZONE_OPTIONS_CACHE.lock() {
+        if let Some(c) = guard.as_ref() {
+            if now_secs >= c.lo && now_secs < c.hi {
+                return (Arc::clone(&c.options), Arc::clone(&c.json));
+            }
+        }
+    }
+    let zones = parsed_zones();
+    let mut lo = 0u64;
+    let mut hi = u64::MAX;
+    let mut out: Vec<ZoneOption> = Vec::with_capacity(zones.len());
+    for z in zones {
+        let (offset_secs, zlo, zhi) = z.rule.offset_window(now_secs);
+        lo = lo.max(zlo);
+        hi = hi.min(zhi);
         let offset = crate::present::tz::format_utc_offset(offset_secs);
-        let label = format!("{name} ({offset})");
-        let abbr = crate::present::tz::rule_abbrs(posix);
-        ZoneOption { name, offset_secs, offset, label, abbr }
-    }).collect();
+        let label = format!("{} ({offset})", z.name);
+        out.push(ZoneOption {
+            name: z.name,
+            offset_secs,
+            offset,
+            label,
+            abbr: z.abbr.clone(),
+        });
+    }
     out.sort_by(|a, b| a.offset_secs.cmp(&b.offset_secs).then_with(|| a.name.cmp(b.name)));
-    out
+    let json_arr = Value::Array(
+        out.iter()
+            .map(|o| json!({"value": o.name, "label": o.label, "offset": o.offset, "abbr": o.abbr}))
+            .collect(),
+    );
+    let options = Arc::new(out);
+    let json = Arc::new(json_arr);
+    if lo <= now_secs && now_secs < hi {
+        if let Ok(mut guard) = ZONE_OPTIONS_CACHE.lock() {
+            *guard = Some(ZoneOptionsCache {
+                lo,
+                hi,
+                options: Arc::clone(&options),
+                json: Arc::clone(&json),
+            });
+        }
+    }
+    (options, json)
+}
+
+/// All built-in IANA zones with their UTC offset at `now_secs`, sorted by `(offset_secs, name)`.
+#[allow(dead_code)]
+pub fn options_at(now_secs: u64) -> Vec<ZoneOption> {
+    cached_options_entry(now_secs).0.as_ref().clone()
+}
+
+/// Pre-built JSON array of Settings time-zone dropdown options at `now_secs`, cached across the exact DST validity window.
+pub fn options_json_at(now_secs: u64) -> Arc<Value> {
+    cached_options_entry(now_secs).1
 }
 
 /// Display label for `name` at `now_secs`, e.g. `America/New_York (UTC-05:00)`, or `name` alone if unknown.
 pub fn option_label_at(name: &str, now_secs: u64) -> String {
-    let Some(posix) = known(name) else { return name.to_string() };
-    let r = crate::present::tz::Rule::parse(posix).unwrap_or_else(crate::present::tz::Rule::utc);
-    let offset = crate::present::tz::format_utc_offset(r.offset_secs(now_secs));
+    let zones = parsed_zones();
+    let Ok(idx) = zones.binary_search_by(|z| z.name.cmp(name)) else { return name.to_string() };
+    let offset = crate::present::tz::format_utc_offset(zones[idx].rule.offset_secs(now_secs));
     format!("{name} ({offset})")
 }
 /// `rule` against one zoneinfo folder (the tests pass their own: the environment variable is process-wide, and tests that set it race).
@@ -323,6 +393,98 @@ mod tests {
         let r = call(json!({"zone":"Europe/Helsinki"}), "zone.set").await;
         assert_eq!(r["ok"], true);
         assert_eq!(hub.setting("tz.rule.Europe/Helsinki").await.as_deref(), Some("EET-2EEST,M3.5.0/3,M10.5.0/4"));
+    }
+
+    fn options_at_uncached(now_secs: u64) -> Vec<ZoneOption> {
+        let mut out: Vec<ZoneOption> = table::ZONES.iter().map(|&(name, posix)| {
+            let r = crate::present::tz::Rule::parse(posix).unwrap_or_else(crate::present::tz::Rule::utc);
+            let offset_secs = r.offset_secs(now_secs);
+            let offset = crate::present::tz::format_utc_offset(offset_secs);
+            let label = format!("{name} ({offset})");
+            let abbr = crate::present::tz::rule_abbrs(posix);
+            ZoneOption { name, offset_secs, offset, label, abbr }
+        }).collect();
+        out.sort_by(|a, b| a.offset_secs.cmp(&b.offset_secs).then_with(|| a.name.cmp(b.name)));
+        out
+    }
+
+    #[test]
+    fn options_at_and_json_match_uncached_across_dst_transitions() {
+        // Test winter, summer, US spring-forward/fall-back, EU spring-forward/fall-back,
+        // Auckland southern-hemisphere DST, year boundary, and near-epoch timestamps.
+        let timestamps: &[u64] = &[
+            100,
+            1_767_225_599, // 2025-12-31 23:59:59 UTC
+            1_767_225_600, // 2026-01-01 00:00:00 UTC
+            1_772_953_199, // 2026-03-08 06:59:59 UTC (1s before US Eastern spring forward)
+            1_772_953_200, // 2026-03-08 07:00:00 UTC (exact US Eastern spring forward)
+            1_772_953_201, // 1s after
+            1_774_745_999, // 2026-03-29 00:59:59 UTC (1s before EU spring forward)
+            1_774_746_000, // 2026-03-29 01:00:00 UTC (exact EU spring forward)
+            1_775_397_599, // 2026-04-05 13:59:59 UTC (Auckland fall back window)
+            1_775_397_600,
+            1_782_907_200, // 2026-07-01 12:00:00 UTC
+            1_790_431_199, // 2026-09-26 13:59:59 UTC (Auckland spring forward window)
+            1_790_431_200,
+            1_792_889_999, // 2026-10-25 00:59:59 UTC (1s before EU fall back)
+            1_792_890_000, // 2026-10-25 01:00:00 UTC (exact EU fall back)
+            1_793_512_799, // 2026-11-01 05:59:59 UTC (1s before US Eastern fall back)
+            1_793_512_800, // 2026-11-01 06:00:00 UTC (exact US Eastern fall back)
+            1_793_512_801,
+        ];
+        for &ts in timestamps {
+            let expected = options_at_uncached(ts);
+            let actual = options_at(ts);
+            assert_eq!(actual, expected, "options_at mismatch at ts={ts}");
+            let expected_json = Value::Array(
+                expected.iter()
+                    .map(|o| json!({"value": o.name, "label": o.label, "offset": o.offset, "abbr": o.abbr}))
+                    .collect(),
+            );
+            let actual_json = options_json_at(ts);
+            assert_eq!(*actual_json, expected_json, "options_json_at mismatch at ts={ts}");
+            for name in ["America/New_York", "Europe/Helsinki", "Pacific/Auckland", "UTC", "Asia/Kolkata", "No/SuchZone"] {
+                let exp_lbl = known(name).map_or_else(
+                    || name.to_string(),
+                    |p| {
+                        let r = crate::present::tz::Rule::parse(p).unwrap_or_else(crate::present::tz::Rule::utc);
+                        format!("{name} ({})", crate::present::tz::format_utc_offset(r.offset_secs(ts)))
+                    },
+                );
+                assert_eq!(option_label_at(name, ts), exp_lbl, "option_label_at({name}, {ts})");
+            }
+        }
+    }
+
+    #[test]
+    fn bench_zone_options_json_at() {
+        let now = 1_782_907_200u64;
+        // Warm cache
+        let _ = options_json_at(now);
+        let iters = 50;
+        let t0 = std::time::Instant::now();
+        let mut ref_len = 0usize;
+        for _ in 0..iters {
+            let opts: Vec<Value> = options_at_uncached(now).into_iter().map(|o| {
+                json!({"value": o.name, "label": o.label, "offset": o.offset, "abbr": o.abbr})
+            }).collect();
+            ref_len += opts.len();
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        let mut opt_len = 0usize;
+        for _ in 0..iters {
+            let opts = options_json_at(now);
+            opt_len += opts.as_array().map_or(0, Vec::len);
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        assert_eq!(ref_len, opt_len);
+        eprintln!(
+            "BENCH zone::options_json_at ({} zones): before={before_ms:.3} ms, after={after_ms:.4} ms ({:.1}x faster)",
+            table::ZONES.len(),
+            before_ms / after_ms.max(0.0001)
+        );
     }
 
 }
