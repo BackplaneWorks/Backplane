@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 947475,
+  "totalAssetGzipBytes": 947731,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1398,7 +1398,7 @@
     "web/src/viewers/diff-pane.ts": "bbaa4a0f10e49aa81535891ec46950364d9429682e38b72eaab79c875af037a9",
     "web/src/viewers/diff.css": "fa20f836918c39f9f01fc723997ef7ba1b18ff6693cc2c60db5f988300620405",
     "web/src/viewers/editor.ts": "ef17c38f2c7c409e048e97c38d73fd908ff56c94dd3f37738bce66c24f647984",
-    "web/src/viewers/files-explorer.ts": "b344f9a4278ddb864a0a0353bae5d01cf7dae00f6240d51a918fe361fb80262c",
+    "web/src/viewers/files-explorer.ts": "e51ecb8ff457579945ac7c3e73c040ec0f3e44a2076b4fd29079c0e0381c1ba9",
     "web/src/viewers/files-model.ts": "7d8f0fe4c6d59f2963873c8bbcc42990cf938163f7ecdbaff488edf6fa2b68e8",
     "web/src/viewers/files.css": "37f026d9f9a78d35c4231e04cadeafb98084e35c14960f58df22a8a1bff949fd",
     "web/src/viewers/inline-terminal.ts": "a020f14be6b84bc33942e1e4131ebc788b62825148cc30d5dcfa34ab8c875ca3",
@@ -1560,9 +1560,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 234872,
-      "gzipBytes": 79040,
-      "sha256": "d1959c42d0c98db94e2116a6d7c84ac5c8de63bfd4de0ce8e7d0fd62701dae6e"
+      "bytes": 235573,
+      "gzipBytes": 79296,
+      "sha256": "df98756c76dc196c1b5874d0395f7e71ff9be2681c37c050a2999a6425c0a41a"
     },
     "assets/wasm.css": {
       "bytes": 15137,
