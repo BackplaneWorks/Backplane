@@ -46,6 +46,8 @@ The first start after a failed one holds cut turns back for as long as it takes 
 
 The hub serves, the log and the views work, and nothing acts by itself: no agent starts (a turn is refused with the reason), no turn carries on, no routine, wake, mail run or policy. Tailscale and pairing stay up, so the person can reach it to bring it back. Places in the carry line are kept for the normal start that follows.
 
+On Linux x64 the hub in safe mode takes its memory from glibc, not from jemalloc (`native/host/src/alloc.rs`), so a hub that kept dying of a fault there comes up. `BACKPLANE_ALLOCATOR=system` or `=jemalloc` goes before that. The hub's log names the one in use (`heap ...`).
+
 ## Bad state
 
 - **A line that is not JSON** stays in the log, skipped as before, and is noted in `quarantine/bad-lines.jsonl`.

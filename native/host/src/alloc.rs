@@ -4,6 +4,7 @@
 //! they are short, and one that restricts itself must have no thread it did not make.
 //! Which of the two it is gets decided once, before main, and holds for the life of the process: a block goes back to the allocator it came from.
 //! `BACKPLANE_ALLOCATOR=system` is the way back without a new build; `=jemalloc` gives it to any run of the program, the test runs too.
+//! Safe mode (`BACKPLANE_SAFE=1`, what the guard starts a hub with that keeps dying) is on glibc: were jemalloc ever the reason, that start comes up without it.
 //! Not on arm64: not measured there, and jemalloc is built for one page size, while arm64 kernels have pages of 4, 16 or 64 KB.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::{c_char, c_int, c_void, CStr};
@@ -32,17 +33,18 @@ static CONF: Option<&'static c_char> = Some(unsafe { &*SETTINGS.as_ptr() });
 static DECIDE: extern "C" fn(c_int, *const *const c_char) = {
     extern "C" fn decide(n: c_int, v: *const *const c_char) {
         let arg = |i: usize| unsafe { CStr::from_ptr(*v.add(i)) };
-        let said = unsafe { let p = libc::getenv(c"BACKPLANE_ALLOCATOR".as_ptr()); (!p.is_null()).then(|| CStr::from_ptr(p)) };
-        settle(choose((1..n.max(1) as usize).map(arg), said));
+        let env = |k: &CStr| unsafe { let p = libc::getenv(k.as_ptr()); (!p.is_null()).then(|| CStr::from_ptr(p)) };
+        settle(choose((1..n.max(1) as usize).map(arg), env(c"BACKPLANE_ALLOCATOR"), env(c"BACKPLANE_SAFE")));
     }
     decide
 };
 
 /// jemalloc for the hub itself (`--home DIR --port N`, which no helper run has both of).
-/// `said`: BACKPLANE_ALLOCATOR, which goes first.
-fn choose<'a>(args: impl Iterator<Item = &'a CStr>, said: Option<&CStr>) -> u8 {
+/// `said`: BACKPLANE_ALLOCATOR, which goes first. `safe`: BACKPLANE_SAFE, on when it is "1" (guard.rs `safe`).
+fn choose<'a>(args: impl Iterator<Item = &'a CStr>, said: Option<&CStr>, safe: Option<&CStr>) -> u8 {
     if said == Some(c"system") { return SYSTEM }
     if said == Some(c"jemalloc") { return JEMALLOC }
+    if safe == Some(c"1") { return SYSTEM }
     let (mut home, mut port) = (false, false);
     for a in args { home |= a == c"--home"; port |= a == c"--port"; }
     if home && port { JEMALLOC } else { SYSTEM }
@@ -80,7 +82,7 @@ unsafe impl GlobalAlloc for Heap {
 mod tests {
     use super::*;
 
-    fn picks(args: &[&CStr], said: Option<&CStr>) -> u8 { choose(args.iter().copied(), said) }
+    fn picks(args: &[&CStr], said: Option<&CStr>) -> u8 { choose(args.iter().copied(), said, None) }
 
     #[test]
     fn only_the_hub_itself_gets_jemalloc() {
@@ -89,6 +91,10 @@ mod tests {
         assert_eq!(picks(&hub, Some(c"anything else")), JEMALLOC);
         assert_eq!(picks(&hub, Some(c"system")), SYSTEM);
         assert_eq!(picks(&[], Some(c"jemalloc")), JEMALLOC);
+        let safe = |said, safe| choose(hub.iter().copied(), said, Some(safe));
+        assert_eq!(safe(None, c"1"), SYSTEM);
+        assert_eq!(safe(Some(c"jemalloc"), c"1"), JEMALLOC);
+        for off in [c"0", c""] { assert_eq!(safe(None, off), JEMALLOC, "{off:?}"); }
         for helper in [&[c"--prefold", c"--home", c"/h", c"--check"][..], &[c"--sandbox-exec", c"job", c"--", c"claude"], &[c"--mcp-stdio"], &[c"--agent-reaper"], &[c"--render", c"a.step"], &[]] {
             assert_eq!(picks(helper, None), SYSTEM, "{helper:?}");
         }
