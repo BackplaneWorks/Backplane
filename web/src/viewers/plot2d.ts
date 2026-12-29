@@ -5,6 +5,7 @@ import {Redline, type PostMarkup} from "./redline";
 
 import type { Plot2DFrame, PlotChunk } from "./cbor";
 import { aeCanvasBgCss, aeChunkColor, aeProbeDimCss } from "./ae-theme";
+import { pickSheetHit, shouldEnterSheetOnClick, type SheetHit } from "./sheets-model";
 
 export interface LayerMasks {
   off: number;
@@ -308,6 +309,7 @@ function pointInPoly2D(pts: Float32Array, at: number, n: number, x: number, y: n
 export interface PickHit {
   at: number;
   idx: number;
+  layer?: number;
   /** A stroke's point nearest the click, in plot units (a track's: where Optimize tracks names it). */
   on?: [number, number];
 }
@@ -316,6 +318,7 @@ export interface Plot2DCallbacks {
   onMarkup?: PostMarkup;
   markupKey?: () => string;
   onPick?: (hit: PickHit | null) => void;
+  onSheet?: (id: string) => void;
   onUserMove?: () => void;
   onToolPointer?: (ev: ToolPointerEvent) => void;
   onHoverWorldMm?: (xMm: number, yMm: number, snappedMm: [number, number]) => void;
@@ -341,6 +344,10 @@ export class Plot2DViewer {
   private masks: LayerMasks = { off: 0, dim: 0, lift: NO_LIFT };
   private highlights = new Set<string>();
   private lightTheme = false;
+  private sheetHits: SheetHit[] = [];
+  private downKey = "";
+  private toolDownPos: { x: number; y: number; key: string } | null = null;
+  private navigatingFrom: { key: string; at: number } | null = null;
 
   // Interactive EDA overlays & tool state (all pure data; redraws only on change, zero idle loops)
   private toolMode: PlotToolMode = "pan";
@@ -417,6 +424,10 @@ export class Plot2DViewer {
       this.lightTheme = light;
       this.scheduleDraw();
     }
+  }
+
+  setSheetHits(hits: SheetHit[]): void {
+    this.sheetHits = hits;
   }
 
   setFrame(frame: Plot2DFrame | null): void {
@@ -1535,7 +1546,7 @@ export class Plot2DViewer {
           bestOn = on;
           bestArea = area;
           bestLayer = ch.layer;
-          best = near ? { at: ci, idx: p.info, on: near } : { at: ci, idx: p.info };
+          best = near ? { at: ci, idx: p.info, layer: ch.layer, on: near } : { at: ci, idx: p.info, layer: ch.layer };
         }
       }
     }
@@ -1570,12 +1581,14 @@ export class Plot2DViewer {
     // In interactive tool modes, left-button drives the active EDA tool; middle/right button pans.
     if (!this.markup?.drawing && this.toolMode !== "pan" && ev.button === 0 && this.pointers.size === 1) {
       this.toolDragging = true;
+      this.toolDownPos = { x: ev.clientX, y: ev.clientY, key: this.frame?.key ?? "" };
       this.dragStart = null;
       this.emitToolPointer("down", ev);
       return;
     }
 
     if (this.pointers.size === 1) {
+      this.downKey = ev.button === 0 ? (this.frame?.key ?? "") : "";
       this.dragStart = { x: ev.clientX, y: ev.clientY, cx: this.cx, cy: this.cy, moved: false };
       this.pinchStart = null;
     } else if (this.pointers.size === 2) {
@@ -1666,18 +1679,51 @@ export class Plot2DViewer {
   private onPointerUp = (ev: PointerEvent): void => {
     if(this.markup?.event(ev))return;
     if (this.toolDragging) {
+      const down = this.toolDownPos;
+      this.toolDownPos = null;
       this.toolDragging = false;
       this.pointers.delete(ev.pointerId);
       this.emitToolPointer("up", ev);
+      // In Edit `select` mode, a stationary left-click on a schematic sheet symbol enters that sub-sheet.
+      if (
+        ev.type === "pointerup" &&
+        ev.button === 0 &&
+        this.toolMode === "select" &&
+        !this.markup?.drawing &&
+        down &&
+        Math.hypot(ev.clientX - down.x, ev.clientY - down.y) <= 3 &&
+        this.cbs.onSheet &&
+        this.sheetHits.length > 0 &&
+        this.frame &&
+        down.key === this.frame.key
+      ) {
+        const now = performance.now();
+        if (!this.navigatingFrom || now - this.navigatingFrom.at >= 600 || this.navigatingFrom.key !== this.frame.key) {
+          const rect = this.canvas.getBoundingClientRect();
+          const sx = ev.clientX - rect.left;
+          const sy = ev.clientY - rect.top;
+          const hit = this.hitTest(sx, sy);
+          const [xMm, yMm] = this.screenToWorldMm(sx, sy);
+          const sheetId = pickSheetHit(this.sheetHits, xMm * 1000, yMm * 1000);
+          if (sheetId && shouldEnterSheetOnClick(false, hit?.layer ?? null)) {
+            this.navigatingFrom = { key: this.frame.key, at: now };
+            this.cbs.onSheet(sheetId);
+          }
+        }
+      }
       return;
     }
 
-    const wasClick = this.dragStart && !this.dragStart.moved && this.pointers.size === 1;
+    const wasClick = ev.type === "pointerup" && ev.button === 0 && this.dragStart && !this.dragStart.moved && this.pointers.size === 1;
     this.pointers.delete(ev.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
     if (this.pointers.size === 0) this.dragStart = null;
 
     if (wasClick && !this.markup?.drawing) {
+      const curKey = this.frame?.key ?? "";
+      if (this.downKey && curKey && this.downKey !== curKey) return;
+      const now = performance.now();
+      if (this.navigatingFrom && now - this.navigatingFrom.at < 600 && this.navigatingFrom.key === curKey) return;
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
@@ -1697,8 +1743,17 @@ export class Plot2DViewer {
           return;
         }
       }
+      const hit = this.hitTest(sx, sy);
+      if (this.cbs.onSheet && this.sheetHits.length > 0 && this.frame) {
+        const [xMm, yMm] = this.screenToWorldMm(sx, sy);
+        const sheetId = pickSheetHit(this.sheetHits, xMm * 1000, yMm * 1000);
+        if (sheetId && shouldEnterSheetOnClick(false, hit?.layer ?? null)) {
+          this.navigatingFrom = { key: curKey, at: now };
+          this.cbs.onSheet(sheetId);
+          return;
+        }
+      }
       if (this.cbs.onPick) {
-        const hit = this.hitTest(sx, sy);
         this.cbs.onPick(hit);
       }
     }
@@ -1722,8 +1777,25 @@ export class Plot2DViewer {
     this.scheduleDraw();
   };
 
-  private onDblClick = (): void => {
-    if(!this.markup?.drawing)this.fit();
+  private onDblClick = (ev: MouseEvent): void => {
+    if (this.markup?.drawing) return;
+    if (this.toolMode !== "pan" && this.toolMode !== "select") return;
+    const now = performance.now();
+    if (this.navigatingFrom && now - this.navigatingFrom.at < 600) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = ev.clientX - rect.left;
+    const sy = ev.clientY - rect.top;
+    if (this.cbs.onSheet && this.sheetHits.length > 0 && this.frame) {
+      const [xMm, yMm] = this.screenToWorldMm(sx, sy);
+      const sheetId = pickSheetHit(this.sheetHits, xMm * 1000, yMm * 1000);
+      if (sheetId) {
+        this.navigatingFrom = { key: this.frame.key, at: now };
+        this.cbs.onSheet(sheetId);
+        return;
+      }
+    }
+    if (this.hitTest(sx, sy)) return;
+    this.fit();
   };
 
   destroy(): void {

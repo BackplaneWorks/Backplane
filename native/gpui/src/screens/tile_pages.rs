@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     hub::Command,
-    i18n::{t, trs},
+    i18n::{t, tf, trs},
     Backplane,
 };
 use gpui::{prelude::*, *};
@@ -49,8 +49,9 @@ pub(super) fn focused_files(thread: &Value) -> &Value {
 }
 
 pub(super) fn tools(
-    cx: &Context<Backplane>,
-    screens: &Screens,
+    cx: &mut Context<Backplane>,
+    screens: &mut Screens,
+    light: bool,
     thread: &Value,
     row: &Value,
 ) -> Vec<Tool> {
@@ -61,33 +62,65 @@ pub(super) fn tools(
         let Some(id) = row["id"].as_str() else {
             return vec![];
         };
-        let Some(frame) = screens.tile_frame(id) else {
-            return vec![];
-        };
         let Some(slot) = screens.plots.tile_slot(id) else {
             return vec![];
         };
-        if row["error"].is_string() || row["empty"].is_string() || !frame.none.is_empty() {
+        let (frame_none, fkey, present) = match screens.tile_frame(id) {
+            Some(frame) => {
+                let present = frame
+                    .chunks
+                    .iter()
+                    .map(|chunk| (chunk.layer, chunk.color))
+                    .collect();
+                (frame.none.clone(), frame.key.clone(), present)
+            }
+            None => return vec![],
+        };
+        if row["error"].is_string() || row["empty"].is_string() || !frame_none.is_empty() {
             return vec![];
         }
-        let present = frame
-            .chunks
-            .iter()
-            .map(|chunk| (chunk.layer, chunk.color))
-            .collect();
+        let mut out = Vec::new();
         let strip = crate::viewers::layers::strip(row, &present);
-        if strip.rows.is_empty() {
-            return vec![];
+        if !strip.rows.is_empty() {
+            let mut layers = super::pane_header::button(
+                cx,
+                format!("tile:{id}:layers"),
+                trs(&strip.head),
+                super::pane_header::Press::TileLayers(id.to_owned()),
+            );
+            layers.icon = Some("layers");
+            layers.active = (focused(thread, row) && screens.plots[slot].layers_open) || strip.mode > 0;
+            out.push(layers);
         }
-        let mut layers = super::pane_header::button(
-            cx,
-            format!("tile:{id}:layers"),
-            trs(&strip.head),
-            super::pane_header::Press::TileLayers(id.to_owned()),
-        );
-        layers.icon = Some("layers");
-        layers.active = (focused(thread, row) && screens.plots[slot].layers_open) || strip.mode > 0;
-        return vec![layers];
+        if row["kind"] == "schematic" {
+            let sheets: Vec<_> = screens.plot.sheets_for(Some(id), &fkey).0.to_vec();
+            if sheets.len() > 1 {
+                let pv = &mut screens.plots[slot];
+                let here = super::sheets::active(&sheets, &fkey, pv.sheet_ordinal);
+                let menu = if pv.sheets_open {
+                    let menu = super::sheets::menu(cx, light, slot, &sheets, &mut pv.sheets, here);
+                    Some(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(crate::scale::tpx(super::head::BTN_H))
+                            .child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3))
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                };
+                out.push(super::pane_header::picker(
+                    cx,
+                    &format!("tile:{id}:sheets"),
+                    tf("gpui.c.sheets.count", &[("n", sheets.len().into())]),
+                    pv.sheets_open,
+                    menu,
+                    super::pane_header::Press::TileSheets(id.to_owned()),
+                ));
+            }
+        }
+        return out;
     }
     if row["kind"] == "mech"
         && !super::viewer::mech_native(thread)

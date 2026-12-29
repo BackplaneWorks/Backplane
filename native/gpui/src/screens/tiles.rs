@@ -210,8 +210,10 @@ pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Bac
                 });
                 let reg = app.screens.reg.clone();
                 let pv = &mut app.screens.plots[slot];
+                let fkey = frame.map(|f| f.key.as_str()).unwrap_or("");
+                let (sheets, refs) = if kind == "schematic" { plot.sheets_for(Some(id), fkey) } else { (&[][..], &[][..]) };
                 super::viewer::plot_pane_inner(cx,light,slot,if kind == "gerbers" { "board" } else { kind },
-                    &picture,frame,pv,focused,&plot.sheets,&plot.sheet_refs,None,false,None,Some(&plot.retrying),pv.last_retry,Some(&reg))
+                    &picture,frame,pv,focused,sheets,refs,None,false,None,Some(&plot.retrying),pv.last_retry,Some(&reg))
             } else { panestate::view(light,&PaneState::loading(panestate::loading_for(kind,kind == "gerbers")),None) }
         } else if let Some(page) = super::tile_pages::body_with_panel(&mut app.screens, thread, row, light, cx,
             if focused && kind == "review" { review_panel.take() } else { None }) {
@@ -238,7 +240,7 @@ pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Bac
             }))
             .child(app.screens.tile_menu.bounds_probe(thread["id"].as_str().unwrap_or_default(),id))
             .child(if sc_tile == Some(id.as_str()) { super::viewer::exit_solidcraft(cx,light) }
-                else { pane_header(light,header.identity,super::tile_pages::tools(cx,&app.screens,thread,row),header.controls) }).child(body);
+                else { pane_header(light,header.identity,super::tile_pages::tools(cx,&mut app.screens,light,thread,row),header.controls) }).child(body);
         leaves.insert(id.clone(),tile.into_any_element());
     }
     if let Some(id) = effective_max {

@@ -85,7 +85,7 @@ extension DataClient {
     /// a 3D view shows its own cached model once the hub names that model's file among the view's.
     func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "") async throws {
         var p: [String: Any] = ["thread": thread, "kind": kind]; if !path.isEmpty { p["path"] = path }; if !board.isEmpty { p["board"] = board }; if !tree.isEmpty { p["tree"] = tree }
-        if kind == "schematic" { p["sheets"] = true }
+        if kind == "schematic" || kind == "split" { p["sheets"] = true }
         let slot = kind.hasPrefix("3d") ? [hubName, thread, kind, path].joined(separator: "|") : ""
         let begun = plots.begin(slot), serial = begun.serial
         if !begun.kept.isEmpty { p["kept"] = begun.kept }
@@ -225,6 +225,7 @@ struct DataViewerView: View {
     }
     @State private var sheetPick = ""
     @State private var instance = ""
+    @State private var standaloneRoot = ""
     @State private var choosing: String?
     @State private var mgmtOpen = ""
     @State private var focus: DesignFocus?
@@ -233,8 +234,10 @@ struct DataViewerView: View {
     @State private var pendingSheet: String?
     private var sheets: [DSheet] {
         guard let files else { return [] }
-        let top = files.board(boardPick)?.sch ?? ""
-        return client.hierarchy.sheets(root: files.root, top: top.isEmpty ? files.sch : top)
+        let boardTop = files.board(boardPick)?.sch ?? ""
+        let top = standaloneRoot.isEmpty ? (boardTop.isEmpty ? files.sch : boardTop) : standaloneRoot
+        let cur = target?.tab == "Schematic" ? target!.path : sheetPick
+        return client.hierarchy.sheets(root: files.root, top: top, current: cur)
     }
 
     private func selectBoard(for path: String, in files: DProjectFiles) {
@@ -250,11 +253,25 @@ struct DataViewerView: View {
     }
 
     private func openSheet(_ id: String) {
+        let root = files?.root ?? ""
+        let boardTop = files?.board(boardPick)?.sch ?? ""
+        let topSch = boardTop.isEmpty ? (files?.sch ?? "") : boardTop
+        if standaloneRoot.isEmpty, target?.tab == "Schematic",
+           let first = sheets.first, !DSheet.fileMatches(first.file, topSch, root: root) {
+            standaloneRoot = first.file
+        }
         let row = sheets.first { $0.id == id }
+            ?? sheets.first { !$0.cycle && DSheet.fileMatches($0.file, id, root: root) }
+            ?? sheets.first { DSheet.fileMatches($0.file, id, root: root) }
         let file = row?.file ?? id
         instance = row?.id ?? ""
         target = nil
-        sheetPick = file == sheets.first?.file ? "" : file
+        let isTop = row?.ordinal == 0 || (sheets.first.map { DSheet.fileMatches($0.file, file, root: root) } ?? false)
+        if isTop {
+            sheetPick = standaloneRoot.isEmpty ? "" : standaloneRoot
+        } else {
+            sheetPick = file
+        }
         if pendingSheet != nil || focus?.point != nil || focus?.name == "g" { focus = nil }
         pendingSheet = nil
     }
@@ -499,9 +516,17 @@ struct DataViewerView: View {
                         let bn = boardName(on.label)
                         DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
                     }
-                    if tab == "Schematic", sheets.count > 1 {
-                        let on = sheets.first { $0.id == instance && $0.file == schPath } ?? sheets.first { $0.file == schPath } ?? sheets[0]
-                        DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
+                    if (tab == "Schematic" || tab == "Split"), sheets.count > 1 {
+                        let root = files?.root ?? ""
+                        let on = DSheet.active(sheets, path: schPath, instanceId: instance, root: root) ?? sheets[0]
+                        let parent = DSheet.parent(sheets, of: on)
+                        DataPickerHead(
+                            what: Tr.t("Sheet"),
+                            name: on.name,
+                            sub: Tr.ios_viewer_sheets_n(n: sheets.count),
+                            upAction: parent.map { p in { openSheet(p.id) } },
+                            upLabel: parent?.name ?? ""
+                        ) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
                     }
                 }
             }
@@ -526,7 +551,7 @@ struct DataViewerView: View {
                     }
                 case "Schematic":
                     ZStack(alignment: .bottom) {
-                        DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: board?.sch ?? "", openSheet: openSheet, sheets: sheets, awaitingSheet: pendingSheet, file: schPath.isEmpty ? files?.sch ?? "" : schPath, root: files?.root ?? "", focus: $focus, drafts: $drafts)
+                        DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: standaloneRoot.isEmpty ? (board?.sch ?? "") : standaloneRoot, openSheet: openSheet, sheets: sheets, sheetInstance: instance, awaitingSheet: pendingSheet, file: schPath.isEmpty ? files?.sch ?? "" : schPath, root: files?.root ?? "", focus: $focus, drafts: $drafts)
                             .id("sch|" + schPath)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .padding(.bottom, client.has("mgmt") ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
@@ -537,7 +562,7 @@ struct DataViewerView: View {
                 // unknown files (no hub yet) still open the 3D view: it shows the model it showed last
                 case "3D": DataPlotTab(client: client, thread: thread, kind: "3d", path: board?.pcb ?? "", has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil, none: "No board in this project yet", focus: $focus, drafts: $drafts)
                 case "Gerbers": DataPlotTab(client: client, thread: thread, kind: "gerbers", path: "", has: true, none: "No Gerber files in this project yet", focus: $focus, drafts: $drafts)
-                case "Split": DataSplitTab(client: client, thread: thread, files: files, board: board)
+                case "Split": DataSplitTab(client: client, thread: thread, files: files, board: board, sheetPick: sheetPick, sheetInstance: instance, standaloneRoot: standaloneRoot, sheets: sheets, openSheet: openSheet)
                 case "Diff": DataDiffTab(client: client, thread: thread)
                 case "Review": DataReviewTab(client: client, thread: thread)
                 case "Mech": DataMechTab(client: client, thread: thread, open: target?.tab == "Mech" ? target!.path : nil)
@@ -652,7 +677,7 @@ struct DataViewerView: View {
             }
         }
         .onChange(of: focus) { _, next in if next == nil { pendingSheet = nil } }
-        .onChange(of: boardPick) { _, _ in pendingSheet = nil; sheetPick = ""; instance = ""; focus = nil; mgmtOpen = "" }
+        .onChange(of: boardPick) { _, _ in pendingSheet = nil; sheetPick = ""; instance = ""; standaloneRoot = ""; focus = nil; mgmtOpen = "" }
         .onChange(of: tab) { _, _ in mgmtOpen = ""; if let f = focus, f.point != nil && tab != f.page { focus = nil } }
         .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
             if choosing == "boards", let on = files?.board(boardPick) {
@@ -660,11 +685,11 @@ struct DataViewerView: View {
                     defer { choosing = nil }
                     guard scope == loadedScope, scope == preference, let files, files.boards.contains(where: { $0.value == v }) else { return }
                     scope.pick(v, available: files.boards.map(\.value))
-                    linkedBoard = ""; boardPick = v; target = nil; sheetPick = ""; instance = ""
+                    linkedBoard = ""; boardPick = v; target = nil; sheetPick = ""; instance = ""; standaloneRoot = ""
                 }
             } else {
                 let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
-                let current = sheets.first { $0.id == instance && $0.file == cur } ?? sheets.first { $0.file == cur } ?? sheets.first
+                let current = DSheet.active(sheets, path: cur, instanceId: instance, root: files?.root ?? "") ?? sheets.first
                 DataPickerList(title: Tr.t("Sheets"), search: sheets.count > 10, rows: sheets.enumerated().map { i, s in DataPickerRow(id: s.id, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.id == current?.id, depth: s.depth, path: DSheet.path(sheets, i)) }) { v in openSheet(v); choosing = nil }
             }
         }
@@ -780,19 +805,36 @@ struct DViewerRailBadgeView: View {
 
 /// The bar a picker shows on the page: what it is, the choice whole, a line under it, and Change.
 struct DataPickerHead: View {
-    let what: String; let name: String; let sub: String; let press: () -> Void
+    let what: String; let name: String; let sub: String
+    var upAction: (() -> Void)? = nil
+    var upLabel: String = ""
+    let press: () -> Void
     var body: some View {
-        Button(action: press) {
-            HStack(spacing: 10) {
-                Text(what.uppercased()).dmono(10).foregroundStyle(BackplaneDesign.dim)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(name).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(2)
-                    if !sub.isEmpty { Text(sub).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.head) }
+        HStack(spacing: 0) {
+            if let upAction {
+                Button(action: upAction) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(BackplaneDesign.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                Spacer(minLength: 0)
-                Text(Tr.t("Change")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent)
-            }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).overlay(alignment: .bottom) { DLine() }
+                .buttonStyle(.plain)
+                .accessibilityLabel(upLabel)
+                .accessibilityIdentifier("data.viewer.sheets.up")
+            }
+            Button(action: press) {
+                HStack(spacing: 10) {
+                    Text(what.uppercased()).dmono(10).foregroundStyle(BackplaneDesign.dim)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(name).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(2)
+                        if !sub.isEmpty { Text(sub).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.head) }
+                    }
+                    Spacer(minLength: 0)
+                    Text(Tr.t("Change")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent)
+                }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }.overlay(alignment: .bottom) { DLine() }
     }
 }
 /// `path`: a sheet's parent path ("Power / Regulators"), shown in place of `sub` while a search lists the rows flat.
@@ -867,6 +909,7 @@ struct DataPlotTab: View {
     var tree: String = ""
     var openSheet: (String) -> Void = { _ in }
     var sheets: [DSheet] = []
+    var sheetInstance = ""
     var awaitingSheet: String?
     var file = ""
     var root = ""
@@ -916,7 +959,7 @@ struct DataPlotTab: View {
                 }, sheet: openSheet, onNote: { x, y in
                     if reviewing { note = DesignNote(x: x, y: y) }
                 }, onPin: { note = DesignNote(parent: $0) }, pins: reviewing ? pins : [], draft: draft,
-                    highlights: hits, focusID: jump, focusPoint: point, childSheets: kind == "schematic" ? DSheet.children(sheets, of: path.isEmpty ? (sheets.first?.file ?? file) : path) : [])
+                    highlights: hits, focusID: jump, focusPoint: point, childSheets: kind == "schematic" ? DSheet.children(sheets, of: path.isEmpty ? (sheets.first?.file ?? file) : path, instanceId: sheetInstance, root: root) : [])
                 .accessibilityIdentifier("data.viewer.surface")
                 .accessibilityValue([frame?.key, mesh?.mesh == nil ? nil : mesh?.key].compactMap { $0 }.joined(separator: "\n")) // what is on show, by the hub's keys (the switch tests read it)
             }
@@ -957,8 +1000,13 @@ struct DataPlotTab: View {
                 }.padding(.top, 54)
             }
             if !info.isEmpty && draft == nil && !menu && refs == nil {
+                let openTarget = kind == "schematic" ? DSheet.sheetTarget(info: info, sheets: sheets, currentFile: path.isEmpty ? (sheets.first?.file ?? file) : path, instanceId: sheetInstance, root: root) : nil
                 GeometryReader { geo in
-                    DesignInspector(info: info, source: frame?.key ?? "") { next in
+                    DesignInspector(
+                        info: info,
+                        source: frame?.key ?? "",
+                        onOpenSheet: openTarget.map { targetId in { clearPick(); openSheet(targetId) } }
+                    ) { next in
                         clearPick()
                         focus = next
                     }
@@ -2657,30 +2705,40 @@ struct DataSplitTab: View {
     let thread: DThread
     let files: DProjectFiles?
     var board: DBoardRow? = nil
+    var sheetPick: String = ""
+    var sheetInstance: String = ""
+    var standaloneRoot: String = ""
+    var sheets: [DSheet] = []
+    var openSheet: (String) -> Void = { _ in }
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let root = files?.root ?? ""
         // a board picked in the viewer: its file and the schematic beside it are the panes' sources, keyed by their paths ("" the project's own)
         let bp = board?.pcb ?? "", sp = board?.sch ?? ""
+        let schPath = sheetPick.isEmpty ? sp : sheetPick
+        let schKeyPath = sheetPick.isEmpty ? sp : sheetPick
+        let watchTree = standaloneRoot.isEmpty ? sp : standaloneRoot
         let plots = client.plots
         let _ = (plots.frame?.at, plots.mesh?.at)   // the store changes on each frame: read it so the panes follow
-        let sch = plots.cachedFrame("1|\(root)|\(sp)"), brd = plots.cachedFrame("0|\(root)|\(bp)"), mdl = plots.cachedMesh("2|\(root)|\(bp)")
+        let sch = plots.cachedFrame("1|\(root)|\(schKeyPath)"), brd = plots.cachedFrame("0|\(root)|\(bp)"), mdl = plots.cachedMesh("2|\(root)|\(bp)")
+        let curSchFile = schPath.isEmpty ? (sheets.first?.file ?? files?.sch ?? "") : schPath
+        let kids = DSheet.children(sheets, of: curSchFile, instanceId: sheetInstance, root: root)
         GeometryReader { geo in
             let panes = Group {
-                pane("Schematic", "sch", sch, nil, "schematic", (files?.sch ?? "").isEmpty && board == nil ? "No schematic in this project yet" : "")
-                pane("Board", "brd", brd, nil, "board", (files?.pcb ?? "").isEmpty && board == nil ? "No board in this project yet" : "")
-                pane("3D", "3d", brd, mdl, "3d", (files?.pcb ?? "").isEmpty && board == nil ? "No board in this project yet" : "")
+                pane("Schematic", "sch", sch, nil, "schematic", (files?.sch ?? "").isEmpty && board == nil ? "No schematic in this project yet" : "", source: "split|sch|\(schPath)", childSheets: kids, onSheet: openSheet)
+                pane("Board", "brd", brd, nil, "board", (files?.pcb ?? "").isEmpty && board == nil ? "No board in this project yet" : "", source: "split|brd|\(bp)")
+                pane("3D", "3d", brd, mdl, "3d", (files?.pcb ?? "").isEmpty && board == nil ? "No board in this project yet" : "", source: "split|3d|\(bp)")
             }
             if geo.size.width > geo.size.height { HStack(spacing: 0) { panes } } else { VStack(spacing: 0) { panes } }
         }
         // asked again once the line is back: the hub forgets what a connection watched when it closes
-        .task(id: root + "|" + bp + "|\(client.conn == .online)") { if !root.isEmpty { try? await client.watch(thread.id, kind: "split", board: bp) } }
+        .task(id: root + "|" + bp + "|" + schPath + "|" + watchTree + "|\(client.conn == .online)") { if !root.isEmpty { try? await client.watch(thread.id, kind: "split", path: sheetPick, board: bp, tree: watchTree) } }
         .accessibilityIdentifier("data.split")
     }
-    @ViewBuilder private func pane(_ label: String, _ id: String, _ frame: PlotFrame?, _ mesh: MeshFrame?, _ open: String, _ none: String) -> some View {
+    @ViewBuilder private func pane(_ label: String, _ id: String, _ frame: PlotFrame?, _ mesh: MeshFrame?, _ open: String, _ none: String, source: String, childSheets: [DSheet] = [], onSheet: @escaping (String) -> Void = { _ in }) -> some View {
         ZStack(alignment: .topLeading) {
-            if let v = plainViewer(open: open, source: "split|" + id, picked: "", off: 0, dim: 0, lift: 255, light: scheme == .light) {
-                PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: mesh.flatMap { client.plots.parts.parts($0.key) }, scope: thread.id + "|split", viewer: v, pick: { _ in }).accessibilityIdentifier("data.split." + id)
+            if let v = plainViewer(open: open, source: source, picked: "", off: 0, dim: 0, lift: 255, light: scheme == .light) {
+                PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: mesh.flatMap { client.plots.parts.parts($0.key) }, scope: thread.id + "|split", viewer: v, pick: { _ in }, sheet: onSheet, childSheets: childSheets).accessibilityIdentifier("data.split." + id)
             }
             Text(Tr.t(label).uppercased()).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).padding(6)
             let say = !none.isEmpty ? none : (frame?.none ?? "")

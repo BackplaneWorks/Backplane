@@ -411,6 +411,14 @@ pub struct Screens {
     pub runs_at: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
+#[derive(Clone, Debug)]
+pub struct PendingSheetNav {
+    pub ordinal: Option<usize>,
+    pub dest_file: String,
+    pub from_key: String,
+    pub at: std::time::Instant,
+}
+
 /// Cameras and input state belong to the selected thread and its mounted slots.
 #[derive(Default)]
 pub struct PlotSlots {
@@ -421,6 +429,8 @@ pub struct PlotSlots {
     tiles: HashMap<String, TileSlot>,
     next_tile: usize,
     previous: Option<(String, HashMap<usize, plotview::PlotView>, HashMap<String, TileSlot>)>,
+    /// Preserves sheet instance ordinal and double-click guard across tile PlotView remounts.
+    pending_sheet_nav: HashMap<String, PendingSheetNav>,
 }
 
 struct TileSlot {
@@ -445,6 +455,7 @@ impl PlotSlots {
             let old = std::mem::replace(&mut self.slots, slots);
             let old_tiles = std::mem::replace(&mut self.tiles, tiles);
             for tile in self.tiles.values_mut() { tile.keys.clear(); tile.pending.clear(); }
+            self.pending_sheet_nav.clear();
             self.previous = Some((std::mem::replace(&mut self.owner, owner.into()), old, old_tiles));
         }
         if open {
@@ -464,9 +475,27 @@ impl PlotSlots {
             if !self.tiles.contains_key(id) {
                 self.next_tile = self.next_tile.max(2) + 1;
                 let slot = self.next_tile;
-                self.slot(slot);
+                let pending = self.pending_sheet_nav.get(id).cloned();
+                let pv = self.slot(slot);
+                if let Some(p) = pending {
+                    if p.at.elapsed() < std::time::Duration::from_secs(5) {
+                        let tile_src = row["source"].as_str().unwrap_or("");
+                        if p.dest_file.is_empty() || tile_src.is_empty() || plot::sheet_path_matches(&p.dest_file, tile_src, "") || p.dest_file.ends_with(tile_src) {
+                            pv.sheet_ordinal = p.ordinal;
+                        }
+                    }
+                    if p.at.elapsed() < std::time::Duration::from_millis(600) {
+                        pv.navigating_from = Some((p.from_key, p.at));
+                    }
+                }
                 self.tiles.insert(id.clone(), TileSlot { slot, source: tile_source(row), keys: Vec::new(), pending: Vec::new() });
             }
+        }
+    }
+
+    pub fn record_sheet_nav(&mut self, slot: usize, ordinal: Option<usize>, dest_file: String, from_key: String) {
+        if let Some(tid) = self.tile_for_slot(slot).map(str::to_owned) {
+            self.pending_sheet_nav.insert(tid, PendingSheetNav { ordinal, dest_file, from_key, at: std::time::Instant::now() });
         }
     }
 
@@ -491,7 +520,12 @@ impl PlotSlots {
             let keys: Vec<_> = watch["tiles"][id].as_array().into_iter().flatten()
                 .filter_map(|key| key.as_str().filter(|k| !k.is_empty()).map(str::to_owned)).collect();
             if !tile.keys.is_empty() && tile.keys.first() != keys.first() {
-                self.slots.insert(tile.slot, plotview::PlotView { measure: self.measure, ..Default::default() });
+                let mut pv = plotview::PlotView { measure: self.measure, ..Default::default() };
+                if let Some(p) = self.pending_sheet_nav.get(id) {
+                    if p.at.elapsed() < std::time::Duration::from_secs(5) { pv.sheet_ordinal = p.ordinal; }
+                    if p.at.elapsed() < std::time::Duration::from_millis(600) { pv.navigating_from = Some((p.from_key.clone(), p.at)); }
+                }
+                self.slots.insert(tile.slot, pv);
             }
             if watch["pending"] == true {
                 tile.keys.retain(|k| keys.contains(k));

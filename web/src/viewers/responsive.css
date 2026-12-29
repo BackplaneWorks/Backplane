@@ -208,6 +208,7 @@
 .bp-viewer-pane[hidden],
 .bp-v-overlay[hidden],
 .bp-v-layers[hidden],
+.bp-v-sheet-bar[hidden],
 .bp-v-info[hidden],
 .bp-v-banner[hidden],
 .bp-vh-sep[hidden],
@@ -611,6 +612,17 @@ html.light .bp-v-overlay {
   border: 1px solid var(--rule);
   z-index: 10;
   overflow: hidden;
+}
+
+.bp-v-sheet-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
 }
 
 .bp-v-layers-head {

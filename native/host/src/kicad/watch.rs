@@ -1292,8 +1292,8 @@ impl Plots {
             };
             if file.is_empty() { return }
             if native() {
-                let f = file.clone();
-                let Ok(Ok(t)) = tokio::task::spawn_blocking(move || std::panic::catch_unwind(|| plotread::tree(&f))).await else { return };
+                let (f, r) = (file.clone(), root.clone());
+                let Ok(Ok(t)) = tokio::task::spawn_blocking(move || std::panic::catch_unwind(|| plotread::tree_in(&f, &r))).await else { return };
                 if hub.push(client, json!({"t":"sheets","root":root,"slot":slot,"gen":gen.to_string(),"rows":t.rows,"boxes":t.boxes,"ids":t.ids,"top":t.top,"refs":t.refs})) { if let Some((k, v)) = mark { me.st.lock().unwrap().sheet_sent.insert(k, v); } }
                 return
             }

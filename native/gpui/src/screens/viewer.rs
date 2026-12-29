@@ -1170,10 +1170,12 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
     pv.present = strip.present;
     // Sheets: a schematic of several sheets opens a menu of them under the button (screens::sheets: the tree indented by depth, a search
     // field for a long list); a press shows that sheet, the root first
+    let here_sheet = if open == "schematic" && !sheets.is_empty() {
+        super::sheets::active(sheets, &frame.key, pv.sheet_ordinal)
+    } else { 0 };
     if actions.is_some() && sheets.len() > 1 && open == "schematic" && layers {
-        let here = super::sheets::current(sheets, &frame.key);
         let menu = if pv.sheets_open {
-            let menu = super::sheets::menu(cx, light, 0, sheets, &mut pv.sheets, here);
+            let menu = super::sheets::menu(cx, light, 0, sheets, &mut pv.sheets, here_sheet);
             Some(div().absolute().left_0().top(crate::scale::tpx(super::head::BTN_H)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3)).into_any_element())
         } else { None };
         tools.push(picker(cx, "sheets-btn", tf("gpui.c.sheets.count", &[("n", sheets.len().into())]), pv.sheets_open, menu,
@@ -1223,6 +1225,11 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
         col = col.child(div().px_3().py_2().bg(c("panel")).text_color(c("warn"))
             .text_size(crate::scale::tpx(12.)).child(frame.note.clone()));
     }
+    if open == "schematic" && !editing && here_sheet > 0 {
+        if let Some(bar) = super::sheets::breadcrumb_bar(cx, light, slot, sheets, here_sheet, &frame.key) {
+            col = col.child(bar);
+        }
+    }
     if !gerbers && matches!(open,"board"|"schematic") && !editing {
         col=col.child(super::redline::toolbar(cx,slot,pv,light,&frame.key,crate::viewers::layers::masks(viewer)));
     }
@@ -1243,7 +1250,11 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
     }
     // Legacy Split's panes (slots 1 and 2) show the probe chip in their top bar; standalone (slot 0) and docked tiles (slot >= 3) show the bottom-left inspector card.
     if let Some(card) = pv.card.clone().filter(|_| !pv.markup.open && shows_pick_card(slot)) {
-        area = area.child(pick_card_overlay(cx, reg, light, &slot.to_string(), Some(slot), &card));
+        let open_sheet = (open == "schematic").then(|| {
+            super::sheets::card_target(&card, sheets, here_sheet, &frame.key)
+                .map(|(idx, file, _)| (slot, idx, file, frame.key.clone()))
+        }).flatten();
+        area = area.child(pick_card_overlay_with_sheet(cx, reg, light, &slot.to_string(), Some(slot), &card, open_sheet));
     }
     col = col.child(area.when(slot == 0 && !editing, |d| main_body(d)));
     if hb { col = col.child(super::histbar::bar_el(cx, light, pv, &vkey)); }
@@ -1274,6 +1285,10 @@ pub(super) fn solid_probe_card(viewer: &Value, mounted_cards: impl IntoIterator<
 /// select and copy as a document's do; each row has a copy button under the pointer, the head one copies the whole card, and a part with a
 /// datasheet or a part number gets Datasheet and Search part, opened in the system browser (issue #2581).
 pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, reg: Option<&Reg>, light: bool, id_suffix: &str, slot: Option<usize>, card: &super::plot::Card) -> Stateful<Div> {
+    pick_card_overlay_with_sheet(cx, reg, light, id_suffix, slot, card, None)
+}
+
+fn pick_card_overlay_with_sheet(cx: &mut Context<Backplane>, reg: Option<&Reg>, light: bool, id_suffix: &str, slot: Option<usize>, card: &super::plot::Card, open_sheet: Option<(usize, Option<usize>, String, String)>) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let words = probe_words(card);
     let full = std::iter::once(trs(&card.title)).chain(card.rows.iter().map(|(k, v)| format!("{}: {v}", trs(k)))).collect::<Vec<_>>().join("\n");
@@ -1302,8 +1317,17 @@ pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, reg: Option<&Reg>, 
             .child(div().flex_1().min_w_0().child(super::copyable::value(light, format!("pick-{k}-{id_suffix}"), shown, v, false, cx))));
     }
     let links = card_links(card);
-    if !links.is_empty() {
+    if open_sheet.is_some() || !links.is_empty() {
         let mut row = div().flex().gap_1().pt(px(2.));
+        if let Some((sh_slot, sh_idx, sh_file, sh_fkey)) = open_sheet {
+            row = row.child(div().id(SharedString::from(format!("pick-open-sheet-{id_suffix}"))).flex().items_center().gap_1().px_2().py(px(1.)).border_1().border_color(c("accent")).bg(c("raise")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("panel")))
+                .child(crate::art::icon("chevron-right", 11., c("accent"))).child(t("viewer.sheet.open"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    super::sheets::open_sheet(this, sh_slot, sh_idx, sh_file.clone(), &sh_fkey, cx);
+                })));
+        }
         for (i, (label, url)) in links.into_iter().enumerate() {
             let tip = url.clone();
             row = row.child(div().id(SharedString::from(format!("pick-link-{i}-{id_suffix}"))).flex().items_center().gap_1().px_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
@@ -1335,7 +1359,9 @@ pub fn card_links(card: &super::plot::Card) -> Vec<(&'static str, String)> {
 /// Board or schematic: the plot the hub sent for this file.
 fn plot_page(cx: &mut Context<Backplane>, reg: Option<&Reg>, light: bool, open: &str, viewer: &Value, plot: &super::plot::Store, pv: &mut super::plotview::PlotView, actions: Header) -> AnyElement {
     let last_retry = pv.last_retry;
-    plot_pane_inner(cx, light, 0, open, viewer, plot.frame.as_ref(), pv, true, &plot.sheets, &plot.sheet_refs, Some(actions), false, None, Some(&plot.retrying), last_retry, reg)
+    let fkey = plot.frame.as_ref().map(|f| f.key.as_str()).unwrap_or("");
+    let (sheets, refs) = if open == "schematic" { plot.sheets_for(None, fkey) } else { (&[][..], &[][..]) };
+    plot_pane_inner(cx, light, 0, open, viewer, plot.frame.as_ref(), pv, true, sheets, refs, Some(actions), false, None, Some(&plot.retrying), last_retry, reg)
 }
 
 /// Split's panes by the words 0.14 kept (split.hide): "sch" the schematic, "pcb" the board, "3d" its 3D model.
@@ -1428,7 +1454,7 @@ fn split_sheets(cx: &mut Context<Backplane>, light: bool, sheets: &[super::plot:
     if sheets.len() < 2 { return None }
     let c = |n: &str| theme::color(light, n);
     let open = pv.sheets_open;
-    let here = super::sheets::current(sheets, key);
+    let here = super::sheets::active(sheets, key, pv.sheet_ordinal);
     let cur = if here == 0 { trs("Top sheet") } else { sheets[here].name.clone() };
     let btn = div().id("split-sheets").flex().items_center().gap_1().px_1().text_size(crate::scale::tpx(11.)).cursor_pointer().border_1().border_color(c(if open { "accent" } else { "line" })).hover(|s| s.bg(c("raise")))
         .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(cur)).child(crate::art::icon("chevron-down", 11., c("dim")))
@@ -1499,8 +1525,10 @@ fn split_page(cx: &mut Context<Backplane>, light: bool, studio: Option<AnyElemen
     let [sch_pv, brd_pv] = pvs;
     let pane = |id: &str, head: Div, body: AnyElement| crate::ui::with_rect(div().flex().flex_col().min_w_0().min_h_0().child(head).child(crate::ui::with_rect(div().relative().flex_1().min_h_0().min_w_0().child(body), || format!("tile-body:{id}"))), || format!("tile:{id}"));
     // the schematic pane's sheets (0.14's combo-sheets): the sheet on show in its head, the hierarchy in a menu under it
-    let sheets_el = split_sheets(cx, light, &plot.sheets, &string(panes[0], "key"), sch_pv);
-    let sch = s_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "sch", "Schematic", sheets_el); let b = plot_pane_inner(cx, light, 1, "schematic", panes[0], plot.frame_for(&string(panes[0], "key")), sch_pv, false, &plot.sheets, &plot.sheet_refs, None, false, Some(&mut *clock), Some(&plot.retrying), last_retry, None); pane("sch", h, b) });
+    let sch_key = string(panes[0], "key");
+    let (sch_sheets, sch_refs) = plot.sheets_for(None, &sch_key);
+    let sheets_el = split_sheets(cx, light, sch_sheets, &sch_key, sch_pv);
+    let sch = s_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "sch", "Schematic", sheets_el); let b = plot_pane_inner(cx, light, 1, "schematic", panes[0], plot.frame_for(&sch_key), sch_pv, false, sch_sheets, sch_refs, None, false, Some(&mut *clock), Some(&plot.retrying), last_retry, None); pane("sch", h, b) });
     let brd = b_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "pcb", "Board", None); let b = plot_pane_inner(cx, light, 2, "board", panes[1], plot.frame_for(&string(panes[1], "key")), brd_pv, false, &[], &[], None, false, Some(&mut *clock), Some(&plot.retrying), last_retry, None); pane("pcb", h, b) });
     let d3 = t_on.then(|| {
         let want3 = string(panes[2], "key");

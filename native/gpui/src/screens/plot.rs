@@ -343,6 +343,13 @@ fn fan_normalized(p: &[f32], tris: &mut Vec<f32>) {
 /// `note`: the line the hub sends with a plot (a Gerber set's: where it is, its age against the board, what did not read, how it compares), `warn` amber.
 pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub chunks: Vec<Arc<Chunk>>, pub none: String, pub retryable: Option<bool>, pub note: String, pub warn: bool }
 
+#[derive(Clone, Debug, Default)]
+struct SheetTree {
+    seq: u64,
+    rows: Vec<Sheet>,
+    refs: Vec<(String, Vec<String>)>,
+}
+
 /// The chunks this client holds per source (a delta names its `base` source; a Split watches a schematic and a board at once), the newest frame
 /// (`frame`, the one Board and Schematic draw) and each source's own (`frames`, what a Split's panes draw).
 #[derive(Default)]
@@ -355,6 +362,9 @@ pub struct Store {
     pub sheets: Vec<Sheet>,
     /// Each sheet file's component references, for locating a component by name.
     pub sheet_refs: Vec<(String, Vec<String>)>,
+    /// Sheet hierarchies keyed by `(norm_root, slot)` so late frames from another project root
+    /// or tile never overwrite the active project's hierarchy.
+    sheet_trees: HashMap<(String, String), SheetTree>,
     held: HashMap<String, Vec<Arc<SavedChunk>>>,
     held_key: String,
     held_order: VecDeque<String>,
@@ -491,6 +501,68 @@ impl Store {
     }
     /// A frame the client will not take (over its size limit): said, not left on Loading.
     /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub fn too_big(&mut self, bytes: usize) { self.fail(String::new(), String::new(), &format!("This plot is {} MB, too large to show here.", bytes >> 20), Some(false)); }
+    /// Apply a `sheets` frame from the hub, guarding against stale out-of-order generations
+    /// and keying hierarchies by `(norm_root, slot)` so late frames from another root never clobber the active tree.
+    pub fn receive_sheets(&mut self, root: String, slot: String, seq: u64, rows: &str, boxes: &str, refs: &str) {
+        let parsed_rows = sheet_rows_with_boxes(rows, boxes);
+        let parsed_refs = sheet_refs(refs);
+        let key = (norm_root(&root), slot.clone());
+        if let Some(prev) = self.sheet_trees.get(&key) {
+            if seq > 0 && prev.seq > 0 && seq < prev.seq {
+                return;
+            }
+        } else if self.sheet_trees.len() >= 64 {
+            self.sheet_trees.clear();
+        }
+        if slot.is_empty() {
+            self.sheets = parsed_rows.clone();
+            self.sheet_refs = parsed_refs.clone();
+        }
+        self.sheet_trees.insert(key, SheetTree { seq, rows: parsed_rows, refs: parsed_refs });
+    }
+    /// Reset generation floors on hub reconnect/restart so fresh `gen=1` sheet frames are accepted.
+    pub fn reset_sheet_gens(&mut self) {
+        for t in self.sheet_trees.values_mut() { t.seq = 0; }
+    }
+    /// Sheets and refs applicable to a live schematic canvas (`tile_id` if docked in a tile, and `frame_key`).
+    /// Returns empty for historical (`git\t...`) and comparison (`diff\n...`) frames so sheet actions never
+    /// silently jump from a revision/diff view to live artwork, and avoids falling back to unrelated trees.
+    pub fn sheets_for(&self, tile_id: Option<&str>, frame_key: &str) -> (&[Sheet], &[(String, Vec<String>)]) {
+        let mut it = frame_key.splitn(3, '|');
+        let kind = it.next().unwrap_or("");
+        let frame_root = it.next().unwrap_or("");
+        let frame_path = it.next().unwrap_or("");
+        if kind != "1" || frame_path.starts_with("git\t") || frame_path.starts_with("diff\n") {
+            return (&[], &[]);
+        }
+        let rk = norm_root(frame_root);
+        let fits = |rows: &[Sheet]| -> bool {
+            if rows.is_empty() { return false; }
+            if frame_path.is_empty() { return true; }
+            rows.iter().any(|s| sheet_path_matches(&s.file, frame_path, frame_root))
+        };
+        if let Some(tid) = tile_id {
+            if let Some(t) = self.sheet_trees.get(&(rk.clone(), tid.to_string())) {
+                if fits(&t.rows) { return (&t.rows, &t.refs); }
+            }
+            // Only fall back to the same root's standalone tree if the frame's actual file belongs to it.
+            if !frame_path.is_empty() {
+                if let Some(t) = self.sheet_trees.get(&(rk, String::new())) {
+                    if fits(&t.rows) { return (&t.rows, &t.refs); }
+                }
+            }
+            return (&[], &[]);
+        }
+        if let Some(t) = self.sheet_trees.get(&(rk, String::new())) {
+            if fits(&t.rows) { return (&t.rows, &t.refs); }
+        }
+        if frame_root.is_empty() || self.sheet_trees.len() == 1 {
+            if let Some(t) = self.sheet_trees.get(&(String::new(), String::new())) {
+                if fits(&t.rows) { return (&t.rows, &t.refs); }
+            }
+        }
+        (&[], &[])
+    }
     /// The newest frame of the source named `key`.
     pub fn frame_for(&self, key: &str) -> Option<&Frame> { self.frames.get(key) }
     /// Apply one plot frame. Err names a frame that cannot be used; the store is then empty, as on the phones.
@@ -690,9 +762,94 @@ pub fn refs_of(r: &serde_json::Value) -> Option<Refs> {
     Some(Refs { git: g("git"), top: g("top"), pcb: g("pcb"), sch: g("sch"), rows })
 }
 
-/// A sheet of the schematic's hierarchy (Hier.show's line: depth, leaf, name, file; the root is the first row).
+/// A sheet of the schematic's hierarchy (Hier.show's line: depth, leaf/cycle, name, file; the root is the first row).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Sheet { pub depth: u32, pub leaf: bool, pub name: String, pub file: String }
+pub struct Sheet {
+    pub depth: u32,
+    pub leaf: bool,
+    pub name: String,
+    pub file: String,
+    /// Pre-order row index, distinguishing repeated multi-instance uses of the same file.
+    pub ordinal: usize,
+    /// Bounding box of this sheet symbol on its parent sheet, in micrometres `[x0, y0, x1, y1]`.
+    pub bbox_um: Option<[f32; 4]>,
+}
+
+fn norm_root(root: &str) -> String {
+    root.replace('\\', "/").trim_end_matches('/').to_string()
+}
+
+pub fn is_abs_sheet_path(p: &str) -> bool {
+    let s = p.replace('\\', "/");
+    s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/')
+}
+
+/// Normalize a sheet path cleanly (converting `\` to `/`, resolving `.` and `..` without escaping root prefix).
+pub fn clean_sheet_path(raw: &str) -> Option<String> {
+    let norm = raw.trim().replace('\\', "/");
+    if norm.is_empty() || norm.contains('\0') { return None; }
+    let (prefix, rest) = if let Some(r) = norm.strip_prefix("//") { ("//", r) }
+        else if let Some(r) = norm.strip_prefix('/') { ("/", r) }
+        else if norm.len() >= 3 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':' && norm.as_bytes()[2] == b'/' { (&norm[..3], &norm[3..]) }
+        else { ("", norm.as_str()) };
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => { stack.pop()?; }
+            s => stack.push(s),
+        }
+    }
+    if stack.is_empty() { return None; }
+    Some(format!("{prefix}{}", stack.join("/")))
+}
+
+/// Resolve a sheet path (absolute, or relative to `current_file` / `root`) and verify it stays inside `root` when `root` is non-empty.
+pub fn resolve_card_sheet_path(raw_file: &str, current_file: &str, root: &str) -> Option<String> {
+    let trimmed = raw_file.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.contains('\0') { return None; }
+    let joined = if is_abs_sheet_path(&trimmed) {
+        trimmed
+    } else {
+        let abs_cur = if current_file.is_empty() {
+            String::new()
+        } else if is_abs_sheet_path(current_file) || root.is_empty() {
+            current_file.replace('\\', "/")
+        } else {
+            format!("{}/{}", norm_root(root), current_file.replace('\\', "/").trim_start_matches('/'))
+        };
+        let base_dir = abs_cur.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        if !base_dir.is_empty() {
+            format!("{base_dir}/{trimmed}")
+        } else if !root.is_empty() {
+            format!("{}/{}", norm_root(root), trimmed.trim_start_matches('/'))
+        } else {
+            trimmed
+        }
+    };
+    let cleaned = clean_sheet_path(&joined)?;
+    if !root.is_empty() {
+        let r = norm_root(root);
+        if cleaned != r && !cleaned.starts_with(&format!("{r}/")) {
+            return None;
+        }
+    }
+    Some(cleaned)
+}
+
+/// Whether `sheet_file` refers to the same file as `path` (normalized against `root` if relative).
+pub fn sheet_path_matches(sheet_file: &str, path: &str, root: &str) -> bool {
+    if sheet_file.is_empty() || path.is_empty() { return false; }
+    let a = clean_sheet_path(sheet_file).unwrap_or_else(|| sheet_file.replace('\\', "/"));
+    let b_raw = if is_abs_sheet_path(path) || root.is_empty() {
+        path.replace('\\', "/")
+    } else {
+        format!("{}/{}", norm_root(root), path.replace('\\', "/").trim_start_matches('/'))
+    };
+    let b = clean_sheet_path(&b_raw).unwrap_or(b_raw);
+    a == b || a == path.replace('\\', "/")
+}
+
 /// `file<TAB>ref<TAB>ref...` per line: the references placed on each sheet file.
 pub fn sheet_refs(text: &str) -> Vec<(String, Vec<String>)> {
     text.lines().filter_map(|l| { let mut f = l.split('\t'); let file = f.next()?.to_string(); if file.is_empty() { return None } Some((file, f.map(str::to_string).collect())) }).collect()
@@ -701,13 +858,60 @@ pub fn sheet_refs(text: &str) -> Vec<(String, Vec<String>)> {
 pub fn sheet_of(sheets: &[Sheet], refs: &[(String, Vec<String>)], key: &str, r: &str) -> Option<usize> {
     if r.is_empty() || sheets.len() < 2 { return None }
     let (file, _) = refs.iter().find(|(_, rs)| rs.iter().any(|x| x == r))?;
-    let i = sheets.iter().position(|s| &s.file == file)?;
-    let shown = if i == 0 { key.ends_with('|') || key.ends_with(file.as_str()) } else { key.ends_with(file.as_str()) };
+    let i = sheets.iter().position(|s| sheet_path_matches(&s.file, file, ""))?;
+    let mut it = key.splitn(3, '|');
+    let (_kind, root, path) = (it.next().unwrap_or(""), it.next().unwrap_or(""), it.next().unwrap_or(""));
+    let shown = if i == 0 { path.is_empty() || sheet_path_matches(&sheets[i].file, path, root) } else { sheet_path_matches(&sheets[i].file, path, root) };
     if shown { None } else { Some(i) }
 }
-pub fn sheet_rows(text: &str) -> Vec<Sheet> {
-    text.lines().filter_map(|l| { let f: Vec<&str> = l.split('\t').collect(); if f.len() < 4 { return None } Some(Sheet { depth: f[0].parse().unwrap_or(0), leaf: f[1] == "1", name: f[2].to_string(), file: f[3].to_string() }) }).collect()
+fn parse_box_um(s: &str) -> Option<[f32; 4]> {
+    let mut it = s.split_whitespace().filter_map(|t| t.parse::<f32>().ok());
+    let (x0, y0, x1, y1) = (it.next()?, it.next()?, it.next()?, it.next()?);
+    if it.next().is_some() || ![x0, y0, x1, y1].iter().all(|v| v.is_finite()) { return None; }
+    Some([x0.min(x1) * 1000.0, y0.min(y1) * 1000.0, x0.max(x1) * 1000.0, y0.max(y1) * 1000.0])
 }
+/// Parse pre-order `rows` (`depth<TAB>cycle<TAB>name<TAB>file`) and per-parent `boxes` (`parent<TAB>x0 y0 x1 y1...` in mm).
+pub fn sheet_rows_with_boxes(text: &str, boxes: &str) -> Vec<Sheet> {
+    let mut rect_map: HashMap<String, Vec<String>> = HashMap::new();
+    for line in boxes.lines() {
+        if line.is_empty() { continue; }
+        let mut fields = line.split('\t');
+        let Some(parent) = fields.next().filter(|s| !s.is_empty()) else { continue };
+        let vals: Vec<String> = fields.map(str::to_string).collect();
+        if let Some(clean) = clean_sheet_path(parent) {
+            if clean != parent { rect_map.insert(clean, vals.clone()); }
+        }
+        rect_map.insert(parent.to_string(), vals);
+    }
+    let mut out = Vec::new();
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 4 { continue; }
+        let Ok(depth) = f[0].parse::<usize>() else { continue };
+        if depth > stack.len() { continue; }
+        stack.truncate(depth);
+        let raw_file = f[3];
+        let file = clean_sheet_path(raw_file).unwrap_or_else(|| raw_file.replace('\\', "/"));
+        let bbox_um = if depth > 0 {
+            let (parent_file, next_idx) = &mut stack[depth - 1];
+            let b = rect_map.get(parent_file.as_str())
+                .or_else(|| clean_sheet_path(parent_file).and_then(|c| rect_map.get(&c)))
+                .and_then(|cells| cells.get(*next_idx))
+                .and_then(|s| parse_box_um(s));
+            *next_idx += 1;
+            b
+        } else {
+            None
+        };
+        let ordinal = out.len();
+        stack.push((raw_file.to_string(), 0));
+        out.push(Sheet { depth: depth as u32, leaf: f[1] == "1", name: f[2].to_string(), file, ordinal, bbox_um });
+    }
+    out
+}
+#[allow(dead_code)]
+pub fn sheet_rows(text: &str) -> Vec<Sheet> { sheet_rows_with_boxes(text, "") }
 
 /// An inspected piece's card (Insp.card): its kind, then key = value rows. `g=` (a schematic item's connected group) is cross-probing's business, no row.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1165,6 +1369,43 @@ mod tests {
             }
         }
         assert!(hits > 10, "expected real board hits across sample grid, got {hits}");
+    }
+
+    #[test]
+    fn sheets_store_parses_boxes_scopes_roots_tiles_and_gens() {
+        let mut s = Store::default();
+        let rows_a = "0\t0\tmain.kicad_sch\t/projA/main.kicad_sch\n1\t0\tPower\t/projA/sub/power.kicad_sch\n2\t0\tReg\t/projA/sub/../shared/reg.kicad_sch";
+        let boxes_a = "/projA/main.kicad_sch\t10 20 60 50\n/projA/sub/power.kicad_sch\t40 30 15 10";
+        s.receive_sheets("/projA".into(), String::new(), 5, rows_a, boxes_a, "/projA/sub/power.kicad_sch\tU1");
+        let (sh, refs) = s.sheets_for(None, "1|/projA|");
+        assert_eq!(sh.len(), 3);
+        assert_eq!(sh[1].bbox_um, Some([10_000., 20_000., 60_000., 50_000.]));
+        // Reversed box coordinates are normalized to [min, min, max, max]
+        assert_eq!(sh[2].bbox_um, Some([15_000., 10_000., 40_000., 30_000.]));
+        assert_eq!(sh[2].file, "/projA/shared/reg.kicad_sch");
+        assert_eq!(refs.len(), 1);
+        // Stale older gen for same root is ignored
+        s.receive_sheets("/projA".into(), String::new(), 3, "0\t0\told\t/projA/old.kicad_sch", "", "");
+        assert_eq!(s.sheets_for(None, "1|/projA|").0.len(), 3);
+        // Different project root does not inherit /projA's sheets
+        assert!(s.sheets_for(None, "1|/projB|").0.is_empty());
+        // Unrelated board schematic in same project does not inherit /projA/main's sheets
+        assert!(s.sheets_for(None, "1|/projA|/projA/other_board.kicad_sch").0.is_empty());
+        // Tile slot is isolated from standalone slot
+        s.receive_sheets("/projA".into(), "t2".into(), 1, "0\t0\tb.kicad_sch\t/projA/b.kicad_sch\n1\t0\tSubB\t/projA/sub_b.kicad_sch", "/projA/b.kicad_sch\t5 5 25 25", "");
+        assert_eq!(s.sheets_for(Some("t2"), "1|/projA|/projA/b.kicad_sch").0.len(), 2);
+        assert_eq!(s.sheets_for(None, "1|/projA|").0.len(), 3);
+        // Late frame from another root never overwrites /projA's stored tree
+        s.receive_sheets("/projB".into(), String::new(), 1, "0\t0\tb\t/projB/b.kicad_sch", "", "");
+        assert_eq!(s.sheets_for(None, "1|/projA|").0.len(), 3);
+        assert_eq!(s.sheets_for(None, "1|/projB|").0.len(), 1);
+        // Historical and comparison schematic frames disable live sheet navigation
+        assert!(s.sheets_for(None, "1|/projA|git\t/projA/.git\tabcdef\t6\t/projA/main.kicad_sch").0.is_empty());
+        assert!(s.sheets_for(None, "1|/projA|diff\nold\nnew").0.is_empty());
+        // Reconnect resets generation floors so gen=1 from restarted hub is accepted
+        s.reset_sheet_gens();
+        s.receive_sheets("/projA".into(), String::new(), 1, "0\t0\tnew.kicad_sch\t/projA/new.kicad_sch", "", "");
+        assert_eq!(s.sheets_for(None, "1|/projA|").0.len(), 1);
     }
 }
 

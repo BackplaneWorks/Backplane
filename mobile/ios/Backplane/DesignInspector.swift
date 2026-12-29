@@ -40,6 +40,7 @@ struct DesignSearch: View {
 struct DesignInspector: View {
     let info: String
     let source: String
+    var onOpenSheet: (() -> Void)? = nil
     let focus: (DesignFocus?) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -66,6 +67,14 @@ struct DesignInspector: View {
                                 }.accessibilityIdentifier("design.probe." + row.0)
                             } else { Text(row.1).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                         }.font(.system(.footnote, design: .monospaced)).accessibilityIdentifier("data.viewer.info.row")
+                    }
+                    if let onOpenSheet {
+                        Button(action: onOpenSheet) {
+                            Label(Tr.k("viewer.sheet.open"), systemImage: "arrow.right.square").frame(minHeight: 44)
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(BackplaneDesign.accent)
+                        .accessibilityIdentifier("data.viewer.info.open_sheet")
                     }
                     // the datasheet and a search for the part (issue #2581), in the system browser
                     let links = DPick.links(info)

@@ -11,6 +11,17 @@ import { mountBrowserPane } from "./browser";
 import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from "./panes";
 import { mountSystemPane, type BoardSystem } from "./system-pane";
 import { Plot2DViewer, type LayerMasks } from "./plot2d";
+import {
+  SheetHierarchyState,
+  activeSheetIndex,
+  ancestorIndices,
+  isLiveSchematicKey,
+  parentSheetIndex,
+  sheetFileMatches,
+  sheetHitsFor,
+  sheetTargetFromInfo,
+  type SheetRow,
+} from "./sheets-model";
 import { kicadDocumentPath } from "./kicad-path";
 import { kicadLabel } from "./kicad-icons";
 import type { KicadWebEditor } from "./kicad-editor";
@@ -307,7 +318,25 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   infoEl.className = "bp-v-info";
   infoEl.hidden = true;
 
-  stageWrap.append(stage, overlayEl, layersPop, infoEl);
+  const sheetsPop = document.createElement("div");
+  sheetsPop.className = "bp-v-layers";
+  sheetsPop.setAttribute("data-testid", "viewer-sheets-pop");
+  sheetsPop.hidden = true;
+  const sheetsPopHead = document.createElement("div");
+  sheetsPopHead.className = "bp-v-layers-head";
+  const sheetsPopTitle = document.createElement("span");
+  sheetsPopHead.append(sheetsPopTitle);
+  const sheetsSearchInput = document.createElement("input");
+  sheetsSearchInput.type = "search";
+  sheetsSearchInput.className = "bp-v-select";
+  sheetsSearchInput.style.width = "100%";
+  sheetsSearchInput.style.marginBottom = "6px";
+  sheetsSearchInput.hidden = true;
+  const sheetsPopList = document.createElement("div");
+  sheetsPopList.className = "bp-v-layers-list";
+  sheetsPop.append(sheetsPopHead, sheetsSearchInput, sheetsPopList);
+
+  stageWrap.append(stage, overlayEl, layersPop, sheetsPop, infoEl);
 
   const historyBarEl = document.createElement("div");
   historyBarEl.className = "bp-history-bar";
@@ -319,7 +348,13 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   mechStripEl.className = "bp-mech-strip-host";
   mechStripEl.hidden = true;
 
-  container.replaceChildren(header, mechStripEl, solidBarEl, scInstallBarEl, bannerEl, stageWrap, historyBarEl);
+  // Schematic sub-sheet breadcrumb + Up-to-parent bar (shown when viewing a sub-sheet)
+  const sheetStripEl = document.createElement("div");
+  sheetStripEl.className = "bp-v-sheet-bar";
+  sheetStripEl.setAttribute("data-testid", "viewer-sheet-bar");
+  sheetStripEl.hidden = true;
+
+  container.replaceChildren(header, mechStripEl, sheetStripEl, solidBarEl, scInstallBarEl, bannerEl, stageWrap, historyBarEl);
 
   let threadId = "";
   let page = "";
@@ -393,6 +428,180 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let layerPresent = 0;
   let lastLayers: LayersReply | null = null;
 
+  // Hierarchical schematic sheet state (matching GPUI/Android/iOS)
+  const sheetHierarchy = new SheetHierarchyState();
+  let sheetInstance = "";
+  let sheetNameHint = "";
+  let sheetTreeRoot = "";
+  let sheetsOpen = false;
+  let sheetsQuery = "";
+  // Stale canvas navigation guard lives in the pane controller (survives `startWatch` recreating `Plot2DViewer`).
+  let lastCanvasSheetNavAt = 0;
+
+  sheetsSearchInput.addEventListener("input", () => {
+    sheetsQuery = sheetsSearchInput.value;
+    renderSheetsListOnly();
+  });
+
+  function isHistoricalSchematic(): boolean {
+    return !history.isLive() || !isLiveSchematicKey(activePlotKey);
+  }
+
+  function activeSheets(): SheetRow[] {
+    if (page !== "schematic" || isHistoricalSchematic()) return [];
+    const root = filesInfo.root || "";
+    const top = sheetTreeRoot || filesInfo.sch || "";
+    return sheetHierarchy.sheetsFor(root, selectedPath, top);
+  }
+
+  function currentSheetIndex(sheets: SheetRow[]): number {
+    return activeSheetIndex(sheets, selectedPath, sheetInstance, filesInfo.root || "", sheetNameHint);
+  }
+
+  function syncPlotSheetHits(): void {
+    if (!plot2d) return;
+    if (page !== "schematic" || isHistoricalSchematic()) {
+      plot2d.setSheetHits([]);
+      return;
+    }
+    const sheets = activeSheets();
+    const idx = currentSheetIndex(sheets);
+    plot2d.setSheetHits(idx >= 0 ? sheetHitsFor(sheets, idx) : []);
+  }
+
+  function openSheet(idOrPath: string, nameHint = "", fromCanvas = false): void {
+    if (page !== "schematic" || isHistoricalSchematic()) return;
+    if (fromCanvas) {
+      const now = performance.now();
+      if (now - lastCanvasSheetNavAt < 600) return;
+      lastCanvasSheetNavAt = now;
+    }
+    const sheets = activeSheets();
+    const root = filesInfo.root || "";
+    if (!idOrPath) {
+      selectedPath = sheetTreeRoot && (!filesInfo.sch || !sheetFileMatches(sheetTreeRoot, filesInfo.sch, root)) ? sheetTreeRoot : "";
+      sheetInstance = sheets[0]?.id || "";
+      sheetNameHint = "";
+      sheetsOpen = false;
+      sheetsPop.hidden = true;
+      clearProbe();
+      void startWatch(false);
+      return;
+    }
+    const matched = sheets.find((s) => s.id === idOrPath)
+      ?? sheets.find((s) => !s.cycle && sheetFileMatches(s.file, idOrPath, root) && (!nameHint || s.name === nameHint))
+      ?? sheets.find((s) => !s.cycle && sheetFileMatches(s.file, idOrPath, root))
+      ?? sheets.find((s) => sheetFileMatches(s.file, idOrPath, root));
+    if (matched) {
+      if (sheets[0] && !sheetTreeRoot) sheetTreeRoot = sheets[0].file;
+      selectedPath = matched.ordinal === 0 && (!filesInfo.sch || sheetFileMatches(matched.file, filesInfo.sch, root)) ? "" : matched.file;
+      sheetInstance = matched.id;
+      sheetNameHint = matched.name;
+    } else {
+      selectedPath = idOrPath;
+      sheetInstance = "";
+      sheetNameHint = nameHint;
+    }
+    sheetsOpen = false;
+    sheetsPop.hidden = true;
+    clearProbe();
+    void startWatch(false);
+  }
+
+  function renderSheetsListOnly(): void {
+    const sheets = activeSheets();
+    const here = currentSheetIndex(sheets);
+    const q = sheetsQuery.trim().toLowerCase();
+    const words = q ? q.split(/\s+/).filter(Boolean) : [];
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < sheets.length; i++) {
+      const sh = sheets[i];
+      if (words.length > 0 && !words.every((w) => sh.name.toLowerCase().includes(w) || sh.file.toLowerCase().includes(w))) {
+        continue;
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-v-layer-name" + (i === here ? " is-on" : "");
+      btn.style.display = "block";
+      btn.style.width = "100%";
+      btn.style.textAlign = "left";
+      btn.style.padding = `4px 8px 4px ${words.length > 0 ? 8 : 8 + Math.min(sh.depth, 8) * 12}px`;
+      btn.setAttribute("data-testid", `viewer-sheet-row-${i}`);
+      btn.textContent = sh.name || basename(sh.file) || t("viewer.sheet.top", "Top sheet");
+      if (i === here) btn.style.fontWeight = "600";
+      btn.addEventListener("click", () => openSheet(sh.id, sh.name));
+      frag.append(btn);
+    }
+    sheetsPopList.replaceChildren(frag);
+  }
+
+  function renderSheetsPopover(): void {
+    const sheets = activeSheets();
+    if (!sheetsOpen || sheets.length < 2) {
+      sheetsPop.hidden = true;
+      sheetsPopList.replaceChildren();
+      return;
+    }
+    sheetsPopTitle.textContent = t("gpui.c.sheets.count", `Sheets (${sheets.length})`, { n: sheets.length });
+    const showSearch = sheets.length > 10;
+    sheetsSearchInput.hidden = !showSearch;
+    if (showSearch) {
+      sheetsSearchInput.placeholder = t("gpui.c.sheets.find", "Find a sheet");
+      if (sheetsSearchInput.value !== sheetsQuery) sheetsSearchInput.value = sheetsQuery;
+    }
+    renderSheetsListOnly();
+    sheetsPop.hidden = false;
+  }
+
+  function renderSheetStrip(): void {
+    const sheets = activeSheets();
+    const here = currentSheetIndex(sheets);
+    const parentIdx = parentSheetIndex(sheets, here);
+    if (page !== "schematic" || sheets.length < 2 || here <= 0 || parentIdx < 0) {
+      sheetStripEl.hidden = true;
+      sheetStripEl.replaceChildren();
+      return;
+    }
+    const labelOf = (i: number) => (i === 0 ? sheets[0].name || t("viewer.sheet.top", "Top sheet") : sheets[i].name || basename(sheets[i].file));
+    const upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.className = "bp-v-btn";
+    upBtn.textContent = "↑";
+    upBtn.title = t("gpui.mech.open.parent", `Open ${labelOf(parentIdx)}`, { name: labelOf(parentIdx) });
+    upBtn.setAttribute("data-testid", "viewer-sheet-up");
+    upBtn.addEventListener("click", () => openSheet(sheets[parentIdx].id, sheets[parentIdx].name));
+
+    const trail = ancestorIndices(sheets, here);
+    const frag = document.createDocumentFragment();
+    frag.append(upBtn);
+    trail.forEach((idx, pos) => {
+      if (pos > 0) {
+        const sep = document.createElement("span");
+        sep.textContent = "›";
+        sep.style.opacity = "0.55";
+        frag.append(sep);
+      }
+      const isLast = pos === trail.length - 1;
+      if (isLast) {
+        const cur = document.createElement("span");
+        cur.textContent = labelOf(idx);
+        cur.style.fontWeight = "600";
+        cur.setAttribute("data-testid", `viewer-sheet-crumb-${idx}`);
+        frag.append(cur);
+      } else {
+        const crumb = document.createElement("button");
+        crumb.type = "button";
+        crumb.className = "bp-v-btn";
+        crumb.textContent = labelOf(idx);
+        crumb.setAttribute("data-testid", `viewer-sheet-crumb-${idx}`);
+        crumb.addEventListener("click", () => openSheet(sheets[idx].id, sheets[idx].name));
+        frag.append(crumb);
+      }
+    });
+    sheetStripEl.replaceChildren(frag);
+    sheetStripEl.hidden = false;
+  }
+
   let plot2d: Plot2DViewer | null = null;
   let kicadEditor: KicadWebEditor | null = null;
   let kicadEditMode = true;
@@ -421,15 +630,27 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let activeCompareSig = "";
 
   document.addEventListener("click", (e) => {
-    if (!compareMenuOpen) return;
-    if (e.target instanceof Node && historyBarEl.contains(e.target)) return;
-    compareMenuOpen = false;
-    renderHistoryBar();
-  });
-  document.addEventListener("keydown", (e) => {
-    if (compareMenuOpen && e.key === "Escape") {
+    if (compareMenuOpen && !(e.target instanceof Node && historyBarEl.contains(e.target))) {
       compareMenuOpen = false;
       renderHistoryBar();
+    }
+    if (sheetsOpen && !(e.target instanceof Node && (sheetsPop.contains(e.target) || header.contains(e.target)))) {
+      sheetsOpen = false;
+      sheetsPop.hidden = true;
+      renderHeader();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (compareMenuOpen) {
+        compareMenuOpen = false;
+        renderHistoryBar();
+      }
+      if (sheetsOpen) {
+        sheetsOpen = false;
+        sheetsPop.hidden = true;
+        renderHeader();
+      }
     }
   });
 
@@ -627,6 +848,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       await startWatch(false);
       return;
     }
+    sheetsOpen = false;
+    sheetsPop.hidden = true;
+    renderHeader();
+    syncPlotSheetHits();
     const sig = `${page}|${cmp.commit}|${cmp.bits}|${selectedPath}`;
     if (sig === activeCompareSig && activeKeys.size > 0) {
       setBanner(
@@ -1080,6 +1305,30 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       controlsEl.append(layersBtn);
     }
 
+    const schSheets = activeSheets();
+    if (page === "schematic" && schSheets.length > 1) {
+      const sheetsBtn = document.createElement("button");
+      sheetsBtn.type = "button";
+      sheetsBtn.className = "bp-v-btn" + (sheetsOpen ? " is-on" : "");
+      sheetsBtn.textContent = t("gpui.c.sheets.count", `Sheets (${schSheets.length})`, { n: schSheets.length });
+      sheetsBtn.setAttribute("data-testid", "viewer-sheets-btn");
+      sheetsBtn.addEventListener("click", () => {
+        sheetsOpen = !sheetsOpen;
+        if (sheetsOpen) {
+          layersOpen = false;
+          layersPop.hidden = true;
+          sheetsQuery = "";
+        }
+        sheetsBtn.classList.toggle("is-on", sheetsOpen);
+        renderSheetsPopover();
+      });
+      controlsEl.append(sheetsBtn);
+    } else if (sheetsOpen) {
+      sheetsOpen = false;
+      sheetsPop.hidden = true;
+    }
+    renderSheetStrip();
+
     if (page === "board" || page === "schematic") {
       const editBtn = document.createElement("button");
       editBtn.type = "button";
@@ -1484,6 +1733,22 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
 
     infoEl.replaceChildren(head, ...(rows.length > 0 ? [grid] : []));
+    if (page === "schematic" && !isHistoricalSchematic()) {
+      const sheets = activeSheets();
+      const target = sheetTargetFromInfo(info, sheets, currentSheetIndex(sheets), selectedPath || filesInfo.sch || "", filesInfo.root || "");
+      if (target) {
+        const openRow = document.createElement("div");
+        openRow.className = "bp-v-info-rows";
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "bp-v-info-chip";
+        openBtn.setAttribute("data-testid", "viewer-info-open-sheet");
+        openBtn.textContent = t("viewer.sheet.open", "Open sheet");
+        openBtn.addEventListener("click", () => openSheet(target.idOrPath, target.name));
+        openRow.append(openBtn);
+        infoEl.append(openRow);
+      }
+    }
     infoEl.hidden = false;
     return { ref: ref || undefined, net: net || undefined };
   }
@@ -1601,8 +1866,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         onViolationsChange: (pins) => plot2d?.setViolations(pins),
         onLeasesChange: (leases) => plot2d?.setLeases(leases),
         onOpenSheet: (sheetFile) => {
-          selectedPath = resolveSheetPath(activeKicadDocPath(), sheetFile);
-          void startWatch(false);
+          openSheet(resolveSheetPath(activeKicadDocPath(), sheetFile));
         },
         onOpen3D: () => {
           const pcb = studioBoard(selectedPath, filesInfo.pcb);
@@ -1945,6 +2209,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           }
           void onPick2D(hit);
         },
+        onSheet: (id) => openSheet(id, "", true),
         onUserMove: () => void pauseFollowOnUserMove(),
         onToolPointer: (ev) => kicadEditor?.handleToolPointer(ev),
         onHoverWorldMm: (xMm, yMm) => kicadEditor?.setCursorWorldMm(xMm, yMm),
@@ -1973,6 +2238,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       if (viewerBoard(selectedPath) && (page === "3d" || capture)) params.path = selectedPath;
       if (selectedPath && (page === "board" || page === "schematic")) {
         params.path = selectedPath;
+      }
+      if (page === "schematic") {
+        params.sheets = true;
+        if (sheetTreeRoot) params.tree = sheetTreeRoot;
       }
       if (page === "3d" && !force && solid3d) {
         const kept = solid3d.keptToken();
@@ -2121,6 +2390,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       }
       liveFrame = null;
       plot2d.setFrame(frame);
+      syncPlotSheetHits();
       const present = plot2d.presentMask();
       if (present !== layerPresent && isLayerPage(page)) {
         layerPresent = present;
@@ -2131,6 +2401,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
   const unsubBinary = api.hub.onBinary(handleBinary);
   const unsubFrame = api.hub.onFrame((f) => {
+    if (f.t === "hello") {
+      sheetHierarchy.resetGenerations();
+      if (page === "schematic" && threadId) void startWatch(false);
+      return;
+    }
     if (f.t === "plot" && typeof f.offline === "boolean" && typeof f.link === "string") {
       if (threadId.startsWith(`${f.link}~`)) {
         if (f.offline) {
@@ -2141,6 +2416,22 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           remoteOffline = "";
           setBanner("", false);
           renderHistoryBar();
+        }
+      }
+      return;
+    }
+    if (f.t === "sheets") {
+      const slot = typeof f.slot === "string" ? f.slot : "";
+      const root = typeof f.root === "string" ? f.root : "";
+      const gen = typeof f.gen === "string" || typeof f.gen === "number" ? f.gen : 0;
+      const rows = typeof f.rows === "string" ? f.rows : "";
+      const boxes = typeof f.boxes === "string" ? f.boxes : "";
+      const refs = typeof f.refs === "string" ? f.refs : "";
+      if (sheetHierarchy.receive(slot, root, gen, rows, boxes, refs)) {
+        syncPlotSheetHits();
+        if (page === "schematic") {
+          renderHeader();
+          if (sheetsOpen) renderSheetsPopover();
         }
       }
       return;
@@ -2168,6 +2459,13 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           setBanner("", false);
         }
         filesInfo = {};
+        sheetHierarchy.resetGenerations();
+        sheetInstance = "";
+        sheetNameHint = "";
+        sheetTreeRoot = "";
+        sheetsOpen = false;
+        sheetsPop.hidden = true;
+        sheetStripEl.hidden = true;
         mechParts = [];
         selectedMech = "";
         mechCat = null;
@@ -2199,10 +2497,24 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         layerFocus = "";
         layerPresent = 0;
         lastLayers = null;
+        sheetInstance = "";
+        sheetNameHint = "";
+        sheetTreeRoot = "";
+        sheetsOpen = false;
+        sheetsPop.hidden = true;
+        sheetStripEl.hidden = true;
       }
       // Rule (3): switching pages sends the destination page's viewer.watch directly (no separate stop first).
+      const nextPath = target?.path ?? "";
+      if (kind === "schematic" && nextPath !== selectedPath) {
+        sheetInstance = "";
+        sheetNameHint = "";
+        sheetTreeRoot = "";
+        sheetsOpen = false;
+        sheetsPop.hidden = true;
+      }
       page = kind;
-      selectedPath = target?.path ?? "";
+      selectedPath = nextPath;
       filesTarget = kind === "files" && target?.path ? { path: target.path, line: target.line } : undefined;
       if (kind === "mech" && selectedPath) selectedMech = selectedPath;
       void startWatch(false);
@@ -2229,6 +2541,13 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       solidBarEl.hidden = true;
       scInstallBarEl.hidden = true;
       historyBarEl.hidden = true;
+      sheetStripEl.hidden = true;
+      sheetsOpen = false;
+      sheetsPop.hidden = true;
+      sheetInstance = "";
+      sheetNameHint = "";
+      sheetTreeRoot = "";
+      sheetHierarchy.resetGenerations();
       clearPending();
       if (threadId) {
         void api.hub.rpc("viewer.watch", { thread: threadId, kind: "" }).catch(() => {});

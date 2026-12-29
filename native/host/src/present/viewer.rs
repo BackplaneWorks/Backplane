@@ -1125,36 +1125,95 @@ pub fn sheet_action(st: &State, hub: &str, session: &Value, file: &str) -> Optio
         LayoutOut::Refused { .. } => None,
     }
 }
+/// Normalize a sheet file path for `view-sheet`, verifying it stays strictly inside `root`
+/// and names a KiCad or Altium schematic (handles Windows/Unix separators, UNC server/share
+/// boundaries, drive-letter case, and legitimate in-project `..` segments while rejecting traversal outside `root`).
+fn normalize_sheet_file(root: &str, file: &str) -> Option<String> {
+    if file.is_empty() { return Some(String::new()); }
+    if file.contains('\0') { return None; }
+    let norm = |p: &str| -> Option<(String, Vec<String>, bool)> {
+        let s = p.replace('\\', "/");
+        let (prefix, rest, is_win) = if let Some(after) = s.strip_prefix("//") {
+            let mut parts = after.splitn(3, '/');
+            let srv = parts.next().unwrap_or("");
+            let shr = parts.next().unwrap_or("");
+            if srv.is_empty() || shr.is_empty() { return None; }
+            (format!("//{srv}/{shr}/"), parts.next().unwrap_or(""), true)
+        } else if let Some(r) = s.strip_prefix('/') {
+            ("/".to_string(), r, false)
+        } else if s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/' {
+            (format!("{}:/", s.as_bytes()[0].to_ascii_uppercase() as char), &s[3..], true)
+        } else {
+            return None;
+        };
+        let mut stack: Vec<String> = Vec::new();
+        for seg in rest.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => { stack.pop()?; }
+                x => stack.push(x.to_string()),
+            }
+        }
+        Some((prefix, stack, is_win))
+    };
+    let (r_pre, r_segs, r_win) = norm(root)?;
+    let (f_pre, f_segs, f_win) = norm(file)?;
+    let pre_match = if r_win || f_win { r_pre.eq_ignore_ascii_case(&f_pre) } else { r_pre == f_pre };
+    if !pre_match || f_segs.len() <= r_segs.len() { return None; }
+    for (rs, fs) in r_segs.iter().zip(&f_segs) {
+        let eq = if r_win || f_win { rs.eq_ignore_ascii_case(fs) } else { rs == fs };
+        if !eq { return None; }
+    }
+    let clean_file = format!("{f_pre}{}", f_segs.join("/"));
+    let lower = clean_file.to_ascii_lowercase();
+    if !(lower.ends_with(".kicad_sch") || lower.ends_with(".schdoc")) { return None; }
+    Some(clean_file)
+}
+
 pub fn sheet_action_for(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str, file: &str) -> Option<LayoutOut> {
     let sel = s(session, "sel"); let d = &session["drafts"];
     let kind = s(d, &format!("@view:{sel}"));
-    if !simple(st, session, sel) || !matches!(kind, "schematic" | "split") { return None }
+    let cur_layout = parse_stored_layout(d, sel);
+    if !simple(st, session, sel) { return None }
+    if !matches!(kind, "schematic" | "split")
+        && cur_layout.as_ref().is_none_or(|l| !l.tiles().iter().any(|t| t.kind == super::layout::PageKind::Schematic))
+    {
+        return None
+    }
     let root = root_of(st, sel);
-    if !file.is_empty() && !(file.starts_with(&format!("{root}/")) && (file.ends_with(".kicad_sch") || file.to_ascii_lowercase().ends_with(".schdoc")) && !file.contains("..")) { return None }
+    let file_owned = normalize_sheet_file(&root, file)?;
+    let file = file_owned.as_str();
     let linked = sel.contains('~');
     let picked_board = chosen_board(d, sel, &root);
     let picked_abs = board_file("board", &root, &picked_board);
     // Multi-tile / stored layout mode: guard with hub KiCad runtime; target focused Schematic leaf,
-    // or in stored Split target its Schematic leaf even when a non-Schematic leaf is focused.
-    if let Some(cur_layout) = parse_stored_layout(d, sel) {
+    // or in stored Split / single-Schematic layout target that Schematic leaf even when a non-Schematic leaf is focused.
+    if let Some(cur_layout) = cur_layout {
         let target_id = cur_layout.focus.as_deref()
             .filter(|fid| cur_layout.tile(fid).is_some_and(|t| t.kind == super::layout::PageKind::Schematic))
             .map(str::to_string)
             .or_else(|| {
-                if kind == "split" || is_exact_split_preset(&cur_layout) {
-                    cur_layout.tiles().into_iter().find(|t| t.kind == super::layout::PageKind::Schematic).map(|t| t.id.clone())
+                let sch_tiles: Vec<_> = cur_layout.tiles().into_iter().filter(|t| t.kind == super::layout::PageKind::Schematic).collect();
+                if kind == "split" || is_exact_split_preset(&cur_layout) || sch_tiles.len() == 1 {
+                    sch_tiles.first().map(|t| t.id.clone())
                 } else {
                     None
                 }
             });
         if let Some(tid) = target_id {
             let guard = hub_kicad_guard(&cur_layout, &root, &picked_abs, client_id, None, None, linked);
-            let rel = if file.is_empty() { String::new() } else { super::layout::sanitize_rel(&root, file) };
-            return Some(match super::layout::retarget(&cur_layout, &tid, super::layout::PageKind::Schematic, rel, guard.locked.as_deref()) {
+            let rel = if !file.is_empty() {
+                super::layout::sanitize_rel(&root, file)
+            } else if !picked_board.is_empty() {
+                super::layout::sanitize_rel(&root, &board_file("schematic", &root, &picked_board))
+            } else {
+                String::new()
+            };
+            return Some(match super::layout::retarget(&cur_layout, &tid, super::layout::PageKind::Schematic, rel.clone(), guard.locked.as_deref()) {
                 Err(r) => LayoutOut::Refused { code: r.code(), key: r.i18n_key(), text: r.text_for(locale) },
                 Ok(mut next) => {
                     if let Some(r) = &mut next.root {
-                        set_tile_explicit(r, &tid, !file.is_empty());
+                        set_tile_explicit(r, &tid, !rel.is_empty());
                     }
                     if let Err(r) = limits_ok(&next, &root, linked) { return Some(LayoutOut::Refused { code: r.code(), key: r.i18n_key(), text: r.text_for(locale) }) }
                     LayoutOut::Ok(commit_layout(st, hub, session, sel, &root, &next, false, client_id.unwrap_or(0)))
@@ -1180,14 +1239,24 @@ pub fn sheet_action_for(st: &State, hub: &str, session: &Value, client_id: Optio
         }
     }
     let board = if kind == "split" { board_file("split", &root, &picked_board) } else { String::new() };
-    let want = if kind == "split" { format!("split|{root}|{board}|{file}") } else { format!("1|{root}|{file}") };
+    // When returning to top sheet (`file == ""`) on a non-default selected board or Files-opened schematic,
+    // watch that board's / schematic's actual top file so the watched key matches `page()`'s key.
+    let watch_path = if kind == "schematic" && file.is_empty() {
+        let base_file = s(d, &format!("@view.file:{sel}"));
+        if !picked_board.is_empty() { board_file("schematic", &root, &picked_board) }
+        else if !base_file.is_empty() { base_file.to_string() }
+        else { String::new() }
+    } else {
+        file.to_string()
+    };
+    let want = if kind == "split" { format!("split|{root}|{board}|{file}") } else { format!("1|{root}|{watch_path}") };
     let mut rid = session["rid"].as_u64().unwrap_or(0); let mut before = vec![]; let mut drafts = serde_json::Map::new();
     drafts.insert(format!("@view.sheet:{sel}"), json!(file));
     for k in ["@pick", "@card", "@pick.rid"] { drafts.insert(k.into(), json!("")); }
     if want != s(d, "@view.at") {
-        let tree = watch_tree(kind, &root, &picked_board, file, sel.contains('~'));
+        let tree = watch_tree(kind, &root, &picked_board, &watch_path, sel.contains('~'));
         let p = if kind == "split" { let bd = if board.is_empty() { String::new() } else { format!(",\"board\":{}", jstr(&board)) }; format!("{{\"kind\":\"split\",\"root\":{},\"path\":{},\"tree\":{}{bd}}}", jstr(&root), jstr(file), jstr(&tree)) }
-            else { format!("{{\"kind\":\"schematic\",\"root\":{},\"path\":{},\"tree\":{}}}", jstr(&root), jstr(file), jstr(&tree)) };
+            else { format!("{{\"kind\":\"schematic\",\"root\":{},\"path\":{},\"tree\":{}}}", jstr(&root), jstr(&watch_path), jstr(&tree)) };
         before.push(json!({"type": "send", "hub": hub, "text": format!("{{\"id\":{rid},\"m\":\"kicad.watch\",\"p\":{p}}}")}));
         rid += 1; drafts.insert("@view.at".into(), json!(want));
     }
@@ -1220,7 +1289,7 @@ fn page(template: &Value, kind: &str, root: &str, drafts: &Value, sel: &str, sou
     let file = if !sel.is_empty() && matches!(kind, "board" | "schematic" | "3d") { s(drafts, &format!("@view.file:{sel}")) } else { "" };
     let is_gerbers = kind == "board" && !sel.is_empty() && s(drafts, &format!("@view.gerbers:{sel}")) == "1";
     let net_color = kind == "board" && !is_gerbers && s(drafts, "@view.netcolor") == "1";
-    let k = format!("{}{}", key(if net_color { "board-net" } else { kind }, root), if file.is_empty() { sheet } else { file });
+    let k = format!("{}{}", key(if net_color { "board-net" } else { kind }, root), if !sheet.is_empty() { sheet } else { file });
     let mut v = template.clone();
     let Some(o) = v.as_object_mut() else { return v };
     o.insert("open".into(), json!(kind)); o.insert("key".into(), json!(k));
@@ -4973,5 +5042,106 @@ mod tests {
         let gen3 = newest_scan.gen;
         assert!(install_root_refresh(&mut cache, root.clone(), gen2, newest_scan));
         assert_eq!(cache.get(&root).unwrap().gen, gen3);
+    }
+
+    #[test] fn normalize_sheet_file_handles_windows_parent_relative_and_rejects_escapes() {
+        assert_eq!(normalize_sheet_file("/proj", ""), Some(String::new()));
+        assert_eq!(normalize_sheet_file("/proj", "/proj/sub/power.kicad_sch").as_deref(), Some("/proj/sub/power.kicad_sch"));
+        assert_eq!(normalize_sheet_file("/proj/", "/proj/sub/../shared/reg.kicad_sch").as_deref(), Some("/proj/shared/reg.kicad_sch"));
+        assert_eq!(normalize_sheet_file(r"C:\proj", r"c:\proj\sub\io.kicad_sch").as_deref(), Some("C:/proj/sub/io.kicad_sch"));
+        assert_eq!(normalize_sheet_file(r"C:\proj\", r"C:\proj\sub\..\top.SCHDOC").as_deref(), Some("C:/proj/top.SCHDOC"));
+        assert_eq!(normalize_sheet_file(r"\\srv\share\proj", r"\\srv\share\proj\sub\io.kicad_sch").as_deref(), Some("//srv/share/proj/sub/io.kicad_sch"));
+        assert!(normalize_sheet_file(r"\\srv\share\proj", r"\\srv\other\proj\sub\io.kicad_sch").is_none());
+        assert!(normalize_sheet_file("/proj", "/proj/../etc/evil.kicad_sch").is_none());
+        assert!(normalize_sheet_file("/proj", "/other/power.kicad_sch").is_none());
+        assert!(normalize_sheet_file("/proj", "/proj/not_a_sch.txt").is_none());
+        assert!(normalize_sheet_file("/proj", "/proj/bad\0.kicad_sch").is_none());
+    }
+    #[test] fn sheet_action_on_selected_board_matches_page_key_for_child_and_top() {
+        let (st, th, root) = files_world("sheet-selected-board");
+        std::fs::create_dir_all(root.join("b2/sub")).unwrap();
+        std::fs::write(root.join("b2/b2.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(root.join("b2/b2.kicad_sch"), "(kicad_sch)").unwrap();
+        std::fs::write(root.join("b2/sub/power.kicad_sch"), "(kicad_sch)").unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let top = format!("{r}/b2/b2.kicad_sch");
+        let child = format!("{r}/b2/sub/power.kicad_sch");
+        let mut s = sess(&th, json!({
+            format!("@view:{th}"): "schematic",
+            format!("@view.board:{th}"): "b2/b2.kicad_pcb",
+            format!("@view.file:{th}"): top,
+        }));
+        let out_child = sheet_action(&st, "h", &s, &child).expect("enter child on selected board");
+        crate::session::patch::merge(&mut s, &out_child.patch);
+        let v_child = viewer_json(&st, &json!({}), &s).unwrap();
+        assert_eq!(v_child["key"], format!("1|{r}|{child}"), "page key must match watched child sheet");
+        let w_child: Value = serde_json::from_str(out_child.before[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(w_child["p"]["path"], child);
+
+        let out_top = sheet_action(&st, "h", &s, "").expect("return to top on selected board");
+        crate::session::patch::merge(&mut s, &out_top.patch);
+        let v_top = viewer_json(&st, &json!({}), &s).unwrap();
+        assert_eq!(v_top["key"], format!("1|{r}|{top}"), "returning to top must restore selected board top key");
+        let w_top: Value = serde_json::from_str(out_top.before[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(w_top["p"]["path"], top);
+    }
+    #[test] fn sheet_action_on_tiled_non_default_board_preserves_hierarchy_root() {
+        let (st, th, root) = files_world("sheet-tiled-board");
+        std::fs::create_dir_all(root.join("b2/sub")).unwrap();
+        std::fs::write(root.join("default.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(root.join("default.kicad_sch"), "(kicad_sch)").unwrap();
+        std::fs::write(root.join("b2/b2.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(root.join("b2/b2.kicad_sch"), "(kicad_sch)").unwrap();
+        std::fs::write(root.join("b2/sub/power.kicad_sch"), "(kicad_sch)").unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let b2_top = format!("{r}/b2/b2.kicad_sch");
+        let b2_child = format!("{r}/b2/sub/power.kicad_sch");
+        // Stored tiled layout (2 tiles, as required by parse_stored_layout) showing b2's sub-sheet
+        // while project default is default.kicad_sch.
+        let layout = super::super::layout::Layout {
+            version: 1,
+            root: Some(super::super::layout::Node::Split {
+                id: "s-1".into(),
+                axis: super::super::layout::Axis::Row,
+                ratio: 0.5,
+                a: Box::new(super::super::layout::Node::Tile(super::super::layout::Tile {
+                    id: "t-pcb".into(),
+                    kind: super::super::layout::PageKind::Board,
+                    source: "b2/b2.kicad_pcb".into(),
+                    explicit: true,
+                    version: None,
+                    unresolved_version: false,
+                    overlay: None,
+                })),
+                b: Box::new(super::super::layout::Node::Tile(super::super::layout::Tile {
+                    id: "t-sch".into(),
+                    kind: super::super::layout::PageKind::Schematic,
+                    source: "b2/sub/power.kicad_sch".into(),
+                    explicit: true,
+                    version: None,
+                    unresolved_version: false,
+                    overlay: None,
+                })),
+            }),
+            focus: Some("t-sch".into()),
+            maximized: None,
+        };
+        let mut s = sess(&th, json!({
+            format!("@view:{th}"): "schematic",
+            format!("@view.layout:{th}"): serde_json::to_string(&layout).unwrap(),
+        }));
+        // Navigating Up-to-top from a tile sends the tile's own top sheet (`b2/b2.kicad_sch`), not ""
+        let Some(LayoutOut::Ok(out_up)) = sheet_action_for(&st, "h", &s, None, "en", &b2_top) else { panic!("expected Ok") };
+        crate::session::patch::merge(&mut s, &out_up.patch);
+        let saved: super::super::layout::Layout = serde_json::from_str(s["drafts"][format!("@view.layout:{th}")].as_str().unwrap()).unwrap();
+        let tile = saved.tile("t-sch").unwrap();
+        assert_eq!(tile.source, "b2/b2.kicad_sch", "tiled Up-to-top must stay on b2 hierarchy root, not jump to default.kicad_sch");
+        assert!(tile.explicit);
+
+        // Navigating back down to b2 child works cleanly
+        let Some(LayoutOut::Ok(out_down)) = sheet_action_for(&st, "h", &s, None, "en", &b2_child) else { panic!("expected Ok") };
+        crate::session::patch::merge(&mut s, &out_down.patch);
+        let saved2: super::super::layout::Layout = serde_json::from_str(s["drafts"][format!("@view.layout:{th}")].as_str().unwrap()).unwrap();
+        assert_eq!(saved2.tile("t-sch").unwrap().source, "b2/sub/power.kicad_sch");
     }
 }

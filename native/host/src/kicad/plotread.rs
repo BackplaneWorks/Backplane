@@ -164,10 +164,57 @@ pub fn read_board(path: &str, had: Option<Sum>) -> (Option<Sum>, Option<Read>) {
 
 // A schematic's sheets: core/hier
 pub struct Kids { pub file: String, pub sheets: Vec<(String, String)> }
+/// Platform-independent absolute path check (Unix `/`, Windows drive `C:/`/`C:\`, UNC `//server/share`/`\\server\share`).
+fn is_abs_any(p: &str) -> bool {
+    let s = p.replace('\\', "/");
+    s.starts_with('/') || (s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' && s.as_bytes()[2] == b'/')
+}
+
 /// Hier.dir: the folder of a path, with its trailing slash ("" for a bare name)
-/// (on Windows "\\" separates too: a schematic opened as "C:\\x\\top.kicad_sch" had no folder, and every sub-sheet was looked for in the hub's cwd)
-fn dir(p: &str) -> &str { p.rfind(|c| c == '/' || (cfg!(windows) && c == '\\')).map(|i| &p[..=i]).unwrap_or("") }
-fn resolve(parent: &str, f: &str) -> String { if crate::plat::fs::is_abs(f) { f.to_string() } else { format!("{}{f}", dir(parent)) } }
+fn dir(p: &str) -> &str { p.rfind(|c| c == '/' || c == '\\').map(|i| &p[..=i]).unwrap_or("") }
+
+/// Normalize path separators to `/` and collapse `.` / `..`, preserving Unix `/`, Windows `C:/`, and UNC `//server/share/` prefixes.
+fn clean_path(p: &str) -> String {
+    let slashed = p.replace('\\', "/");
+    let (prefix, rest) = if let Some(after) = slashed.strip_prefix("//") {
+        // UNC: preserve //server/share as the immovable root prefix
+        let mut parts = after.splitn(3, '/');
+        let srv = parts.next().unwrap_or("");
+        let shr = parts.next().unwrap_or("");
+        if !srv.is_empty() && !shr.is_empty() {
+            let lead = 2 + srv.len() + 1 + shr.len();
+            if slashed.len() > lead {
+                (&slashed[..=lead], &slashed[lead + 1..])
+            } else {
+                return format!("//{srv}/{shr}");
+            }
+        } else {
+            ("//", after)
+        }
+    } else if let Some(r) = slashed.strip_prefix('/') {
+        ("/", r)
+    } else if slashed.len() >= 3 && slashed.as_bytes()[0].is_ascii_alphabetic() && slashed.as_bytes()[1] == b':' && slashed.as_bytes()[2] == b'/' {
+        (&slashed[..3], &slashed[3..])
+    } else {
+        ("", slashed.as_str())
+    };
+    let mut stack: Vec<&str> = vec![];
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if !stack.is_empty() && stack.last() != Some(&"..") { stack.pop(); }
+                else if prefix.is_empty() { stack.push(".."); }
+            }
+            s => stack.push(s),
+        }
+    }
+    format!("{prefix}{}", stack.join("/"))
+}
+fn resolve(parent: &str, f: &str) -> String {
+    let raw = if is_abs_any(f) { f.to_string() } else { format!("{}{f}", dir(parent)) };
+    clean_path(&raw)
+}
 fn sheet_forms<'b>(fs: &'b Option<Vec<&'b [u8]>>) -> impl Iterator<Item = &'b [u8]> + 'b { fs.iter().flatten().copied().filter(|f| head(f) == b"sheet") }
 pub fn kids(file: &str, b: &[u8]) -> Kids {
     if super::altium_hook::is_cfb(b) {
@@ -267,25 +314,43 @@ fn rows(tab: &[Kids], root: &str) -> Vec<Row> {
 #[derive(Debug, PartialEq, Default)]
 pub struct Tree { pub rows: String, pub boxes: String, pub ids: String, pub top: String, pub refs: String }
 /// Pv.child.tree: the files the root reaches, read one by one (a sheet that includes an ancestor is listed but never read twice, at most 64 files), and the rows from the root, pre-order
-pub fn tree(root: &str) -> Tree {
+#[allow(dead_code)]
+pub fn tree(root: &str) -> Tree { tree_in(root, "") }
+
+/// Project-root-bounded version of `tree`: when `project_root` is non-empty and live files are being read,
+/// refuses to traverse/read child sheets whose canonical path escapes `project_root`.
+pub fn tree_in(root: &str, project_root: &str) -> Tree {
+    let root_norm = if kind_of(root) == 0 { clean_path(root) } else { root.to_string() };
+    let canon_root = (!project_root.is_empty() && kind_of(root) == 0)
+        .then(|| std::fs::canonicalize(project_root).ok())
+        .flatten();
+    let allowed = |p: &str| -> bool {
+        let Some(ref cr) = canon_root else { return true };
+        if kind_of(p) != 0 { return true }
+        std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(cr))
+    };
     let mut tab: Vec<Kids> = vec![]; // newest last
-    let mut todo: Vec<String> = vec![root.to_string()];
+    let mut todo: Vec<String> = vec![root_norm.clone()];
     let mut bytes: Vec<Vec<u8>> = vec![];
     for _ in 0..64 {
         if todo.is_empty() { break }
         let p = todo.remove(0);
+        if !allowed(&p) { continue }
         let b = version(&p);
         let k = kids(&p, &b);
         let ss: Vec<String> = k.sheets.iter().map(|s| s.1.clone()).collect();
         tab.push(k); bytes.push(b);
-        for f in ss { if !tab.iter().any(|k| k.file == f) && !todo.contains(&f) { todo.push(f) } }
+        for f in ss {
+            if !allowed(&f) { continue }
+            if !tab.iter().any(|k| k.file == f) && !todo.contains(&f) { todo.push(f) }
+        }
     }
     let lines = |g: &dyn Fn(&str, &[u8]) -> String| -> String {
         let mut o = String::new();
         for (k, b) in tab.iter().zip(&bytes).rev() { o.push_str(&g(&family(&k.file), b)); o.push('\n') } // Tree.boxes walks the table newest first
         trim_end(&o).to_string()
     };
-    let rows: Vec<String> = rows(&tab, root).iter().map(|r| format!("{}\t{}\t{}\t{}", r.depth, if r.lp { "1" } else { "0" }, r.name, family(&r.file))).collect();
+    let rows: Vec<String> = rows(&tab, &root_norm).iter().map(|r| format!("{}\t{}\t{}\t{}", r.depth, if r.lp { "1" } else { "0" }, r.name, family(&r.file))).collect();
     Tree { rows: rows.join("\n"), boxes: lines(&boxes_line), ids: lines(&uids_line), top: top(bytes.first().map(|b| &b[..]).unwrap_or(&[])), refs: lines(&refs_line) }
 }
 #[allow(dead_code)] // used by bp-plot via tree_json
@@ -332,5 +397,30 @@ mod tests {
         let r = rows(&[k("/p/b", "a", "/p/a"), k("/p/a", "b", "/p/b")], "/p/a");
         let row = |d, n: &str, f: &str, lp| Row { depth: d, name: n.into(), file: f.into(), lp };
         assert_eq!(r, [row(0, "a", "/p/a", false), row(1, "b", "/p/b", false), row(2, "a", "/p/a", true)]);
+    }
+    #[test] fn resolve_normalizes_parent_relative_and_windows_subsheet_paths() {
+        assert_eq!(resolve("/proj/sub/a.kicad_sch", "../shared/power.kicad_sch"), "/proj/shared/power.kicad_sch");
+        assert_eq!(resolve("/proj/main.kicad_sch", "./sub/io.kicad_sch"), "/proj/sub/io.kicad_sch");
+        assert_eq!(resolve("/proj/main.kicad_sch", r"sub\io.kicad_sch"), "/proj/sub/io.kicad_sch");
+        assert_eq!(resolve("/proj/main.kicad_sch", r"C:\other\io.kicad_sch"), "C:/other/io.kicad_sch");
+        assert_eq!(clean_path(r"C:\proj\sub\..\shared\power.kicad_sch"), "C:/proj/shared/power.kicad_sch");
+        assert_eq!(clean_path(r"\\server\share\a\..\..\b.kicad_sch"), "//server/share/b.kicad_sch");
+    }
+    #[test] fn tree_in_enforces_project_containment_and_reads_nested_sheets() {
+        let outer = crate::plat::tmp::dir("plotread-bounded");
+        let proj = outer.join("proj");
+        std::fs::create_dir_all(proj.join("sub")).unwrap();
+        std::fs::create_dir_all(proj.join("shared")).unwrap();
+        std::fs::write(outer.join("secret.kicad_sch"), r#"(kicad_sch (sheet (at 1 1) (size 5 5) (property "Sheetname" "Leaked") (property "Sheetfile" "never.kicad_sch")))"#).unwrap();
+        std::fs::write(proj.join("main.kicad_sch"), r#"(kicad_sch (sheet (at 10 20) (size 40 30) (uuid "s1") (property "Sheetname" "Power") (property "Sheetfile" "sub/power.kicad_sch")) (sheet (at 60 20) (size 20 20) (uuid "s3") (property "Sheetname" "Escape") (property "Sheetfile" "../secret.kicad_sch")))"#).unwrap();
+        std::fs::write(proj.join("sub/power.kicad_sch"), r#"(kicad_sch (sheet (at 15 25) (size 20 15) (uuid "s2") (property "Sheetname" "Reg") (property "Sheetfile" "../shared/reg.kicad_sch")))"#).unwrap();
+        std::fs::write(proj.join("shared/reg.kicad_sch"), "(kicad_sch)").unwrap();
+        let t = tree_in(&proj.join("main.kicad_sch").to_string_lossy(), &proj.to_string_lossy());
+        assert!(t.rows.contains("\tPower\t") && t.rows.contains("/sub/power.kicad_sch"), "rows: {}", t.rows);
+        assert!(t.rows.contains("\tReg\t") && t.rows.contains("/shared/reg.kicad_sch") && !t.rows.contains(".."), "rows: {}", t.rows);
+        assert!(!t.rows.contains("Leaked"), "escaped sheet outside project root must never be traversed: {}", t.rows);
+        assert!(t.boxes.contains("10 20 50 50"), "boxes: {}", t.boxes);
+        assert!(t.boxes.contains("15 25 35 40"), "boxes: {}", t.boxes);
+        let _ = std::fs::remove_dir_all(&outer);
     }
 }

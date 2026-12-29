@@ -45,6 +45,14 @@ pub struct PlotView {
     pub sheets_open: bool,
     /// Its search, highlighted row and scroll (screens::sheets).
     pub sheets: super::sheets::SheetsUi,
+    /// Active sheet row ordinal in `sheets`, preserving multi-instance sheet selection across repeated files.
+    pub sheet_ordinal: Option<usize>,
+    /// Frame key at the last mouse-down (guards against stale taps across sheet/file switches).
+    pub down_key: Option<String>,
+    /// Recently navigated away from this schematic frame key via sheet click (suppresses click 2 of a fast double-click).
+    pub navigating_from: Option<(String, std::time::Instant)>,
+    /// Pending double-click on an outside-box Sheetname/Sheetfile label `(frame_key, chunk, info)`, resolved when `Event::Pick` arrives.
+    pub pending_dbl_sheet: Option<(String, usize, u32)>,
     /// Compare / History: the menu is open (1 compare, 2 history); the comparison on show (screens::histbar).
     pub menu: u8, pub compare: Option<super::histbar::Cmp>, pub hist: super::histbar::Hist,
     /// Pieces a cross-probe lights (chunk index, piece info index), and the canvas's focus for the keys.
@@ -1179,7 +1187,7 @@ fn right_click_at(app: &mut Backplane, slot: usize, key: &str, off: u32, pos: Po
             app.screens.pick_slot = Some(slot);
             let req = serde_json::json!({"key": key, "at": p.chunk, "idx": p.info});
             if slot >= 3 { dock_request(app, slot, "pick", req); }
-            else { let _ = app.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), "pick")); }
+            else { let _ = app.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), pick_tag(slot))); }
         }
         None => {
             let card = app.screens.pv(slot).card.clone();
@@ -1206,7 +1214,7 @@ pub fn tap_at(app: &mut Backplane, slot: usize, key: &str, off: u32, at: (f32, f
     match next {
         Some(p) => { let req = serde_json::json!({"key": key, "at": p.chunk, "idx": p.info}); pv.picked = Some(p); app.screens.pick_slot = Some(slot);
             if slot >= 3 { dock_request(app, slot, "pick", req); }
-            else { let _ = app.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), "pick")); } }
+            else { let _ = app.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), pick_tag(slot))); } }
         None => {
             pv.picked = None;
             for p in app.screens.plots.mounted() { p.probe_at = format!("{key}\u{1}"); }
@@ -1374,7 +1382,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
     // the hub's masks decide which chunks are drawn, dimmed, and which one is painted last
     let order = crate::viewers::layers::plan(&chunks.iter().map(|c| c.layer).collect::<Vec<_>>(), &masks);
     let this = cx.entity();
-    let (key, off) = (frame.key.clone(), masks.off); let (key2, key3, key_kbd) = (key.clone(), key.clone(), key.clone());
+    let (key, off) = (frame.key.clone(), masks.off); let (key2, key3, key_kbd, key_d1, key_d2, key_d3) = (key.clone(), key.clone(), key.clone(), key.clone(), key.clone(), key.clone());
     let bg = crate::viewers::ae_theme::canvas_bg(light, &fkey);
     // a probe: the rest dims towards the canvas's ground, and what it lights gets an edge in the text's colour (light on the dark ground, dark on the light)
     let (dim, edge): (Hsla, Hsla) = if net_color {
@@ -1488,9 +1496,9 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
             };
             if let Some(nv) = nv { pv.touched = true; pv.view = Some(nv); super::follow::person_input(this, slot); cx.notify(); }
         })))
-        .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, e, window, cx) }))
-        .on_mouse_down(crate::mousecfg::BUTTONS[1], cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, e, window, cx) }))
-        .on_mouse_down(crate::mousecfg::BUTTONS[2], cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, e, window, cx) }))
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, &key_d1, e, window, cx) }))
+        .on_mouse_down(crate::mousecfg::BUTTONS[1], cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, &key_d2, e, window, cx) }))
+        .on_mouse_down(crate::mousecfg::BUTTONS[2], cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, &key_d3, e, window, cx) }))
         .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
             if super::redline::pointer(this.screens.pv(slot),e.position,1){cx.notify();return}
             if plot_drag(this.screens.pv(slot), e) {
@@ -1561,7 +1569,7 @@ fn plot_drag(pv: &mut PlotView, event: &MouseMoveEvent) -> bool {
 }
 
 /// A button went down on the plot: the table says whether it drags (and what the drag does) and whether a click of it selects.
-fn plot_down(this: &mut Backplane, slot: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Backplane>) {
+fn plot_down(this: &mut Backplane, slot: usize, key: &str, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Backplane>) {
     if let Some(f) = this.screens.pv(slot).focus.clone() { window.focus(&f); }
     if e.button==MouseButton::Left && super::redline::pointer(this.screens.pv(slot),e.position,0){ person_moved(this,slot); cx.notify();return }
     let Some(b) = crate::mousecfg::button(e.button) else { return };
@@ -1571,43 +1579,119 @@ fn plot_down(this: &mut Backplane, slot: usize, e: &MouseDownEvent, window: &mut
     let act = scheme.drag(b, m);
     pv.drag = Some(at); pv.drag_act = Some(act); pv.drag_btn = Some(e.button);
     pv.down = scheme.selects(b, m).then_some(at);
+    pv.down_key = Some(key.to_string());
     pv.rdown = (b == crate::mouse::Button::Right).then_some(at);
     pv.pending_ctx = None;
+    pv.pending_dbl_sheet = None;
     super::follow::person_input(this, slot); cx.notify();
 }
+/// Schematic layers on a sheet symbol's border that should still cross-probe on single-click
+/// (bus, bus entry, wire, junction, labels, sheet pin).
+fn is_schematic_net_layer(layer: u32) -> bool {
+    matches!(layer, 12 | 13 | 14 | 16 | 17 | 18 | 19 | 22)
+}
+
+/// Whether a selecting tap inside a child sheet symbol box should immediately enter the sub-sheet.
+/// Double-clicks always enter; single-clicks enter unless directly hitting a sheet pin, wire, bus, or label on the border.
+pub fn should_enter_sheet_on_click(click_count: usize, picked_layer: Option<u32>) -> bool {
+    click_count >= 2 || picked_layer.is_none_or(|l| !is_schematic_net_layer(l))
+}
+
 /// Only double-clicking empty off-board background resets the camera to fit; double-clicking a trace, pad, via, or zone on the board
 /// must never yank the zoom all the way out.
 pub fn should_double_click_fit(selecting: bool, click_count: usize, is_tap: bool, hit_anything: bool) -> bool {
     selecting && click_count >= 2 && is_tap && !hit_anything
 }
 
-/// A button came up: a press and release within 4 px of a selecting button is a tap; double-clicking empty off-board background fits the plot again;
+/// A button came up: a press and release within 4 px of a selecting button is a tap; clicking/double-clicking a schematic sub-sheet
+/// symbol enters that sheet; double-clicking empty off-board background fits the plot again;
 /// a press and release within 4 px of the secondary button opens the PCB/Schematic right-click menu ("Send to chat…").
 fn plot_up(this: &mut Backplane, slot: usize, key: &str, off: u32, e: &MouseUpEvent, cx: &mut Context<Backplane>) {
     if e.button==MouseButton::Left && super::redline::pointer(this.screens.pv(slot),e.position,2){cx.notify();return}
     if this.screens.pv(slot).drag_btn != Some(e.button) { return }
     let up = (f32::from(e.position.x), f32::from(e.position.y));
     let selecting = crate::mousecfg::plot().selects(crate::mousecfg::button(e.button).unwrap_or(crate::mouse::Button::Left), crate::mouse::Mods::NONE);
-    let (tap, rtap, view, bounds) = {
+    let (tap, rtap, view, bounds, down_key, sheet_ordinal, markup_open, nav_guard) = {
         let pv = this.screens.pv(slot);
         pv.drag = None; pv.drag_act = None; pv.drag_btn = None;
         let tap = pv.down.take().filter(|d| (d.0 - up.0).abs() < 4. && (d.1 - up.1).abs() < 4.);
         let rtap = pv.rdown.take().filter(|d| (d.0 - up.0).abs() < 4. && (d.1 - up.1).abs() < 4.);
-        (tap, rtap, pv.view, pv.bounds)
+        let dk = pv.down_key.take();
+        let nav_guard = pv.navigating_from.as_ref().is_some_and(|(from_key, at)| {
+            at.elapsed() < std::time::Duration::from_millis(600) && (from_key == key || e.click_count >= 2)
+        });
+        if pv.navigating_from.as_ref().is_some_and(|(_, at)| at.elapsed() >= std::time::Duration::from_millis(600)) {
+            pv.navigating_from = None;
+        }
+        (tap, rtap, pv.view, pv.bounds, dk, pv.sheet_ordinal, pv.markup.open, nav_guard)
     };
     if rtap.is_some() {
         right_click_at(this, slot, key, off, e.position, view, bounds, cx);
     } else if tap.is_some() {
-        let hit_anything = if selecting && e.click_count >= 2 {
-            match (view, bounds) {
-                (Some(v), Some(b)) => {
-                    let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                    let (x, y) = v.to_plot(up.0 - f32::from(b.origin.x), up.1 - f32::from(b.origin.y), w, h);
-                    this.screens.plot.frame_for(key).and_then(|f| super::plot::hit(f, x, y, 14. / v.scale, off)).is_some()
-                }
-                _ => false,
+        // Ignore stale mouse-up if the plot changed source mid-click or if this is click 2 right after entering a sheet.
+        if down_key.as_deref().is_some_and(|dk| dk != key) || nav_guard {
+            cx.notify();
+            return;
+        }
+        let plot_pt = match (view, bounds) {
+            (Some(v), Some(b)) => {
+                let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                Some((v.to_plot(up.0 - f32::from(b.origin.x), up.1 - f32::from(b.origin.y), w, h), v.scale))
             }
-        } else { false };
+            _ => None,
+        };
+        let picked_hit = plot_pt.and_then(|((x, y), scale)| {
+            this.screens.plot.frame_for(key).filter(|f| f.none.is_empty()).and_then(|f| super::plot::hit(f, x, y, 14. / scale, off))
+        });
+        // Hierarchical schematic sub-sheet entry by clicking or double-clicking a sheet symbol box on the canvas.
+        if selecting && !markup_open && key.starts_with("1|") {
+            let live_ok = this.screens.plot.frame_for(key).is_some_and(|f| f.none.is_empty());
+            if live_ok {
+                if let Some(((x, y), _)) = plot_pt {
+                    let target = {
+                        let (sheets, _) = super::sheets::for_slot(this, slot, key);
+                        let here = super::sheets::active(sheets, key, sheet_ordinal);
+                        super::sheets::hit_child(sheets, here, x, y).map(|idx| (idx, super::sheets::action_file_for_slot(sheets, idx, slot)))
+                    };
+                    if let Some((idx, file)) = target {
+                        if should_enter_sheet_on_click(e.click_count, picked_hit.as_ref().map(|p| p.layer)) {
+                            super::sheets::open_sheet(this, slot, Some(idx), file, key, cx);
+                            return;
+                        }
+                    } else if e.click_count >= 2 {
+                        // Double-clicking a sheet symbol's Sheetname/Sheetfile label (layers 20/21) outside the rectangle opens it too,
+                        // matching the exact clicked piece (or deferring until its `kicad.info` reply arrives).
+                        if let Some(p) = picked_hit.as_ref().filter(|p| matches!(p.layer, 20 | 21)) {
+                            let same_pick = this.screens.pv(slot).picked.as_ref().is_some_and(|prev| prev.chunk == p.chunk && prev.info == p.info);
+                            let card_nav = if same_pick {
+                                this.screens.pv(slot).card.clone().and_then(|card| {
+                                    let (sheets, _) = super::sheets::for_slot(this, slot, key);
+                                    let here = super::sheets::active(sheets, key, sheet_ordinal);
+                                    super::sheets::card_target(&card, sheets, here, key).map(|(idx, file, _)| (idx, file))
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some((idx, file)) = card_nav {
+                                super::sheets::open_sheet(this, slot, idx, file, key, cx);
+                                return;
+                            }
+                            // Card hasn't arrived yet: ask hub for info and open once matching `Event::Pick` arrives.
+                            let pv = this.screens.pv(slot);
+                            pv.pending_dbl_sheet = Some((key.to_string(), p.chunk, p.info));
+                            let req = serde_json::json!({"key": key, "at": p.chunk, "idx": p.info});
+                            pv.picked = Some(p.clone());
+                            this.screens.pick_slot = Some(slot);
+                            if slot >= 3 { dock_request(this, slot, "pick", req); }
+                            else { let _ = this.tx.try_send(Command::Rpc("kicad.info".into(), crate::screens::settings::Secret(req), pick_tag(slot))); }
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let hit_anything = picked_hit.is_some();
         if should_double_click_fit(selecting, e.click_count, true, hit_anything) {
             this.screens.pv(slot).view = None;
             cx.notify();
@@ -1674,7 +1758,7 @@ pub fn probed_part(app: &Backplane) -> String {
 }
 /// The probe this window just told the hub (and when): until the hub's copy says the same (or 3 s pass), the hub's older probe is not drawn over it.
 static PROBE_SENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
-fn slot_key(app: &Backplane, slot: usize) -> Option<String> {
+pub fn slot_key(app: &Backplane, slot: usize) -> Option<String> {
     match slot {
         0 => app.screens.plot.frame.as_ref().map(|f| f.key.clone()),
         1 | 2 => app.data["thread"]["viewer"]["panes"][slot-1]["key"].as_str().map(str::to_owned),
@@ -1691,6 +1775,27 @@ pub fn dock_plot_targets(app: &Backplane) -> Vec<(usize, String)> {
         let slot = app.screens.plots.tile_slot(id)?;
         Some((slot, slot_key(app, slot)?))
     }).collect()
+}
+
+fn pick_tag(slot: usize) -> &'static str {
+    match slot { 1 => "pick:1", 2 => "pick:2", _ => "pick:0" }
+}
+
+/// Correlate an asynchronous `Event::Pick` reply against the currently active slot, frame key,
+/// and selected piece so delayed earlier picks never clobber selection or trigger navigation.
+pub fn pick_reply_matches(
+    pick_slot: Option<usize>,
+    cur_key: &str,
+    picked: Option<&super::plot::Pick>,
+    reply_slot: usize,
+    reply_key: &str,
+    reply_chunk: usize,
+    reply_info: u32,
+) -> bool {
+    pick_slot == Some(reply_slot)
+        && !reply_key.is_empty()
+        && cur_key == reply_key
+        && picked.is_some_and(|p| p.chunk == reply_chunk && p.info == reply_info)
 }
 
 fn dock_request(app: &Backplane, slot: usize, action: &str, params: serde_json::Value) {
@@ -1729,8 +1834,26 @@ pub fn dock_probe_reply(app: &mut Backplane, reply: &serde_json::Value, cx: &mut
     if reply["action"] == "pick" {
         let Some(p) = pv.picked.as_ref() else { return };
         if reply["chunk"].as_u64() != Some(p.chunk as u64) || reply["piece"].as_u64() != Some(p.info as u64) { return; }
-        let Some(card) = reply["result"]["info"].as_str().and_then(super::plot::card) else { return };
+        let Some(card) = reply["result"]["info"].as_str().and_then(super::plot::card) else {
+            pv.pending_dbl_sheet = None;
+            return;
+        };
+        let reply_key = reply["key"].as_str().unwrap_or("");
+        let dbl_target = pv.pending_dbl_sheet.take()
+            .filter(|(k, ch, inf)| k == reply_key && *ch == p.chunk && *inf == p.info)
+            .map(|(k, _, _)| (k, pv.sheet_ordinal));
         pv.card = Some(card.clone());
+        if let Some((fkey, ord)) = dbl_target {
+            let nav = {
+                let (sheets, _) = super::sheets::for_slot(app, slot, &fkey);
+                let here = super::sheets::active(sheets, &fkey, ord);
+                super::sheets::card_target(&card, sheets, here, &fkey).map(|(idx, file, _)| (idx, file))
+            };
+            if let Some((idx, file)) = nav {
+                super::sheets::open_sheet(app, slot, idx, file, &fkey, cx);
+                return;
+            }
+        }
         cross_probe(app, slot, &card);
         flush_pending_ctx(app, slot, cx);
         report_state(app);
@@ -2277,5 +2400,35 @@ mod tests {
         // Outside the concave curved flank must NOT be filled (no naive triangle-fan chord spanning the concavity!).
         assert_eq!(hits_at(1150., -260.), 0, "concave exterior above right curved flank must stay empty");
         assert_eq!(hits_at(-1150., 260.), 0, "concave exterior below left curved flank must stay empty");
+    }
+
+    #[test] fn sheet_click_and_double_click_entry_rules() {
+        // Single-clicking inside sheet body/fill/border/text enters immediately
+        assert!(should_enter_sheet_on_click(1, None));
+        assert!(should_enter_sheet_on_click(1, Some(1)));  // sheet fill
+        assert!(should_enter_sheet_on_click(1, Some(3)));  // sheet border
+        assert!(should_enter_sheet_on_click(1, Some(20))); // sheet name
+        assert!(should_enter_sheet_on_click(1, Some(21))); // sheet file
+        // Single-clicking a sheet pin, wire, bus, junction, or label on the sheet edge still cross-probes
+        for net_layer in [12, 13, 14, 16, 17, 18, 19, 22] {
+            assert!(!should_enter_sheet_on_click(1, Some(net_layer)), "single-click on net layer {net_layer} should cross-probe");
+            assert!(should_enter_sheet_on_click(2, Some(net_layer)), "double-click inside sheet box should always enter");
+        }
+        // Double-clicking a sheet piece must never fit-reset the camera
+        assert!(!should_double_click_fit(true, 2, true, true));
+        assert!(should_double_click_fit(true, 2, true, false));
+        // Asynchronous `Event::Pick` correlation rejects delayed replies for other slots, frames, chunks, or pieces
+        assert_eq!(pick_tag(0), "pick:0");
+        assert_eq!(pick_tag(1), "pick:1");
+        assert_eq!(pick_tag(2), "pick:2");
+        let cur = crate::screens::plot::Pick { chunk: 4, info: 17, layer: 20, area: 0, kind: 0, pts: Vec::new(), r: 0.0 };
+        assert!(pick_reply_matches(Some(0), "1|/proj|top.kicad_sch", Some(&cur), 0, "1|/proj|top.kicad_sch", 4, 17));
+        assert!(pick_reply_matches(Some(2), "0|/proj|board.kicad_pcb", Some(&cur), 2, "0|/proj|board.kicad_pcb", 4, 17));
+        assert!(!pick_reply_matches(Some(2), "0|/proj|board.kicad_pcb", Some(&cur), 0, "0|/proj|board.kicad_pcb", 4, 17));
+        assert!(!pick_reply_matches(Some(0), "1|/proj|top.kicad_sch", Some(&cur), 1, "1|/proj|top.kicad_sch", 4, 17));
+        assert!(!pick_reply_matches(Some(0), "1|/proj|sub.kicad_sch", Some(&cur), 0, "1|/proj|top.kicad_sch", 4, 17));
+        assert!(!pick_reply_matches(Some(0), "1|/proj|top.kicad_sch", Some(&cur), 0, "1|/proj|top.kicad_sch", 5, 17));
+        assert!(!pick_reply_matches(Some(0), "1|/proj|top.kicad_sch", Some(&cur), 0, "1|/proj|top.kicad_sch", 4, 18));
+        assert!(!pick_reply_matches(Some(0), "1|/proj|top.kicad_sch", None, 0, "1|/proj|top.kicad_sch", 4, 17));
     }
 }

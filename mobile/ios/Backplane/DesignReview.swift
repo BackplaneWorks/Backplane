@@ -141,6 +141,95 @@ struct DSheet: Identifiable, Equatable {
     var ordinal = 0
     var id: String { file + "|" + String(ordinal) }
 
+    static func normRoot(_ root: String) -> String {
+        var s = root.replacingOccurrences(of: "\\", with: "/")
+        while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    static func isAbsPath(_ path: String) -> Bool {
+        let p = path.replacingOccurrences(of: "\\", with: "/")
+        if p.hasPrefix("/") { return true }
+        let bytes = Array(p.utf8)
+        return bytes.count >= 3 && ((bytes[0] >= 65 && bytes[0] <= 90) || (bytes[0] >= 97 && bytes[0] <= 122)) && bytes[1] == 58 && bytes[2] == 47
+    }
+
+    /// Clean `.` and `..` segments and convert `\` -> `/` without escaping root prefix.
+    static func cleanPath(_ raw: String) -> String? {
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+        guard !norm.isEmpty, !norm.contains("\0") else { return nil }
+        let prefix: String
+        let rest: Substring
+        if norm.hasPrefix("//") {
+            prefix = "//"; rest = norm.dropFirst(2)
+        } else if norm.hasPrefix("/") {
+            prefix = "/"; rest = norm.dropFirst(1)
+        } else if isAbsPath(norm) {
+            prefix = String(norm.prefix(3)); rest = norm.dropFirst(3)
+        } else {
+            prefix = ""; rest = Substring(norm)
+        }
+        var stack: [String] = []
+        for seg in rest.split(separator: "/", omittingEmptySubsequences: false) {
+            if seg.isEmpty || seg == "." { continue }
+            if seg == ".." {
+                if stack.isEmpty { return nil }
+                stack.removeLast()
+            } else {
+                stack.append(String(seg))
+            }
+        }
+        guard !stack.isEmpty else { return nil }
+        return prefix + stack.joined(separator: "/")
+    }
+
+    static func normalizeWatchPath(_ path: String, root: String) -> String {
+        guard !path.isEmpty else { return "" }
+        let norm = path.replacingOccurrences(of: "\\", with: "/")
+        if isAbsPath(norm) || root.isEmpty { return norm }
+        let trimmed = norm.drop(while: { $0 == "/" })
+        return normRoot(root) + "/" + trimmed
+    }
+
+    static func resolveProjectPath(_ rawFile: String, currentFile: String, root: String = "") -> String? {
+        let norm = rawFile.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\", with: "/")
+        guard !norm.isEmpty, !norm.contains("\0") else { return nil }
+        let joined: String
+        if isAbsPath(norm) {
+            joined = norm
+        } else {
+            let absCur = normalizeWatchPath(currentFile, root: root)
+            if let slash = absCur.lastIndex(of: "/") {
+                joined = String(absCur[..<slash]) + "/" + norm
+            } else if !root.isEmpty {
+                joined = normRoot(root) + "/" + norm.drop(while: { $0 == "/" })
+            } else {
+                joined = norm
+            }
+        }
+        guard let cleaned = cleanPath(joined) else { return nil }
+        if !root.isEmpty {
+            let r = normRoot(root)
+            if cleaned != r && !cleaned.hasPrefix(r + "/") { return nil }
+        }
+        return cleaned
+    }
+
+    static func fileMatches(_ sheetFile: String, _ path: String, root: String = "") -> Bool {
+        guard !sheetFile.isEmpty, !path.isEmpty else { return false }
+        let a = cleanPath(sheetFile) ?? sheetFile.replacingOccurrences(of: "\\", with: "/")
+        let bRaw = normalizeWatchPath(path, root: root)
+        let b = cleanPath(bRaw) ?? bRaw
+        return a == b || a == path.replacingOccurrences(of: "\\", with: "/")
+    }
+
+    /// Bounding box in micrometres `[minX, minY, maxX, maxY]`, normalizing reversed coordinates.
+    var boxUm: [Float]? {
+        let n = box.split(whereSeparator: { $0.isWhitespace }).compactMap { Float($0) }
+        guard n.count == 4, n.allSatisfy(\.isFinite) else { return nil }
+        return [min(n[0], n[2]) * 1000, min(n[1], n[3]) * 1000, max(n[0], n[2]) * 1000, max(n[1], n[3]) * 1000]
+    }
+
     /// The sheets above row `i` (its parent's name, theirs...), outermost first, without the top sheet: "Power / Regulators" (the desktop's sheets.rs `path`).
     static func path(_ sheets: [DSheet], _ i: Int) -> String {
         guard sheets.indices.contains(i) else { return "" }
@@ -154,33 +243,61 @@ struct DSheet: Identifiable, Equatable {
             var result = [String: [String]]()
             for line in text.split(separator: "\n") {
                 let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-                if let key = fields.first { result[String(key)] = fields.dropFirst().map(String.init) }
+                if let key = fields.first, !key.isEmpty {
+                    let rawKey = String(key)
+                    let vals = fields.dropFirst().map(String.init)
+                    result[rawKey] = vals
+                    if let cleaned = cleanPath(rawKey), cleaned != rawKey { result[cleaned] = vals }
+                }
             }
             return result
         }
-        let rectangles = table(boxes), names = table(refs).mapValues { Set($0) }
+        let rectangles = table(boxes), names = table(refs).mapValues { Set($0.filter { !$0.isEmpty }) }
         var result = [DSheet]()
         var stack: [(file: String, next: Int)] = []
         for line in text.split(separator: "\n") {
             let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 4, let depth = Int(f[0]), (0...stack.count).contains(depth) else { continue }
             stack.removeLast(stack.count - depth)
-            var row = DSheet(depth: depth, cycle: f[1] == "1", name: f[2], file: f[3])
+            let rawFile = f[3]
+            let file = cleanPath(rawFile) ?? rawFile.replacingOccurrences(of: "\\", with: "/")
+            var row = DSheet(depth: depth, cycle: f[1] == "1", name: f[2], file: file)
             row.ordinal = result.count
-            row.refs = names[row.file] ?? []
+            row.refs = names[rawFile] ?? names[file] ?? []
             if depth > 0 {
                 let parent = stack[depth - 1]
-                if let cells = rectangles[parent.file], cells.indices.contains(parent.next) { row.box = cells[parent.next] }
+                let cells = rectangles[parent.file] ?? cleanPath(parent.file).flatMap { rectangles[$0] }
+                if let cells, cells.indices.contains(parent.next) { row.box = cells[parent.next] }
                 stack[depth - 1].next += 1
             }
-            stack.append((row.file, 0))
+            stack.append((rawFile, 0))
             result.append(row)
         }
         return result
     }
-    static func match(_ rows: [DSheet], path: String) -> DSheet? {
+
+    static func active(_ rows: [DSheet], path: String, instanceId: String = "", root: String = "", nameHint: String = "") -> DSheet? {
+        guard !rows.isEmpty else { return nil }
+        if path.isEmpty { return rows.first }
+        if !instanceId.isEmpty, let exact = rows.first(where: { $0.id == instanceId && fileMatches($0.file, path, root: root) }) { return exact }
+        if !nameHint.isEmpty, let named = rows.first(where: { !$0.cycle && $0.name == nameHint && fileMatches($0.file, path, root: root) }) { return named }
+        return rows.first(where: { !$0.cycle && fileMatches($0.file, path, root: root) })
+            ?? rows.first(where: { fileMatches($0.file, path, root: root) })
+            ?? rows.first
+    }
+
+    static func parent(_ rows: [DSheet], of current: DSheet) -> DSheet? {
+        guard current.depth > 0, let idx = rows.firstIndex(where: { $0.id == current.id }) else { return nil }
+        for j in stride(from: idx - 1, through: 0, by: -1) {
+            if rows[j].depth < current.depth { return rows[j] }
+        }
+        return nil
+    }
+
+    static func match(_ rows: [DSheet], path: String, root: String = "") -> DSheet? {
         if path.isEmpty || path == "/" { return rows.first }
-        if let file = rows.first(where: { $0.file == path }) { return file }
+        if let file = rows.first(where: { !$0.cycle && fileMatches($0.file, path, root: root) }) { return file }
+        if let file = rows.first(where: { fileMatches($0.file, path, root: root) }) { return file }
         let segments = path.split(separator: "/").map(String.init)
         var trail: [String] = []
         for row in rows where row.depth > 0 {
@@ -191,29 +308,88 @@ struct DSheet: Identifiable, Equatable {
         return nil
     }
 
-    static func children(_ rows: [DSheet], of file: String) -> [DSheet] {
-        guard let index = rows.firstIndex(where: { $0.file == file }) else { return [] }
+    static func children(_ rows: [DSheet], of file: String, instanceId: String = "", root: String = "", nameHint: String = "") -> [DSheet] {
+        guard !rows.isEmpty else { return [] }
+        let index: Int?
+        if file.isEmpty {
+            index = 0
+        } else if !instanceId.isEmpty, let exact = rows.firstIndex(where: { $0.id == instanceId && fileMatches($0.file, file, root: root) }) {
+            index = exact
+        } else if !nameHint.isEmpty, let named = rows.firstIndex(where: { !$0.cycle && $0.name == nameHint && fileMatches($0.file, file, root: root) }) {
+            index = named
+        } else {
+            index = rows.firstIndex(where: { !$0.cycle && fileMatches($0.file, file, root: root) })
+                ?? rows.firstIndex(where: { fileMatches($0.file, file, root: root) })
+        }
+        guard let index else { return [] }
         let depth = rows[index].depth
         return rows.dropFirst(index + 1).prefix { $0.depth > depth }.filter { $0.depth == depth + 1 && !$0.cycle }
     }
+
+    /// Pick the smallest direct child sheet box containing `(xUm, yUm)`.
+    static func pickHit(_ hits: [(value: String, box: [Float])], xUm: Float, yUm: Float) -> String? {
+        guard xUm.isFinite, yUm.isFinite else { return nil }
+        return hits.filter { h in
+            h.box.count >= 4 && xUm >= h.box[0] && xUm <= h.box[2] && yUm >= h.box[1] && yUm <= h.box[3]
+        }.min(by: {
+            ($0.box[2] - $0.box[0]) * ($0.box[3] - $0.box[1]) < ($1.box[2] - $1.box[0]) * ($1.box[3] - $1.box[1])
+        })?.value
+    }
+
+    /// Resolve an "Open sheet" target from a picked `viewer.info` string (`sheet;name=...;file=...`).
+    static func sheetTarget(info: String, sheets: [DSheet], currentFile: String, instanceId: String = "", root: String = "") -> String? {
+        let head = String(info.split(separator: "\0", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        let parts = head.split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let kind = parts.first(where: { !$0.contains("=") }), kind.lowercased() == "sheet" else { return nil }
+        var rawFile = ""
+        var name = ""
+        for p in parts {
+            guard let eq = p.firstIndex(of: "=") else { continue }
+            let k = String(p[..<eq]).trimmingCharacters(in: .whitespaces)
+            let v = String(p[p.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            if k == "file" && rawFile.isEmpty { rawFile = v }
+            if k == "name" && name.isEmpty { name = v }
+        }
+        guard !rawFile.isEmpty, let resolved = resolveProjectPath(rawFile, currentFile: currentFile, root: root) else { return nil }
+        let kids = children(sheets, of: currentFile, instanceId: instanceId, root: root)
+        if let matched = kids.first(where: { !name.isEmpty && $0.name == name && fileMatches($0.file, resolved, root: root) })
+            ?? kids.first(where: { fileMatches($0.file, resolved, root: root) })
+            ?? (kids.isEmpty ? (sheets.first(where: { !$0.cycle && !name.isEmpty && $0.name == name && fileMatches($0.file, resolved, root: root) })
+                ?? sheets.first(where: { !$0.cycle && fileMatches($0.file, resolved, root: root) })) : nil) {
+            return matched.id
+        }
+        return resolved
+    }
 }
 
-/// A connection owns one live sheet tree. A reconnect starts a new generation sequence.
+/// Per-project-root sheet hierarchy store with generation ordering and reconnect reset.
 struct DesignHierarchy {
-    private var root = ""
-    private var generation: Int64 = 0
-    private var rows: [DSheet] = []
+    private struct Entry { var generation: Int64; var rows: [DSheet] }
+    private var byRoot: [String: Entry] = [:]
 
     mutating func receive(_ message: [String: Any]) {
         guard (message["slot"] as? String ?? "").isEmpty,
               let project = message["root"] as? String, let text = message["rows"] as? String,
-              let next = Int64(message["gen"] as? String ?? ""), next >= generation else { return }
-        root = project
-        generation = next
-        rows = DSheet.rows(text, boxes: message["boxes"] as? String ?? "", refs: message["refs"] as? String ?? "")
+              let next = Int64(message["gen"] as? String ?? "") else { return }
+        let key = DSheet.normRoot(project)
+        if let prev = byRoot[key], next > 0, prev.generation > 0, next < prev.generation { return }
+        let rows = DSheet.rows(text, boxes: message["boxes"] as? String ?? "", refs: message["refs"] as? String ?? "")
+        byRoot[key] = Entry(generation: next, rows: rows)
     }
 
-    func sheets(root project: String, top: String) -> [DSheet] {
-        project == root && rows.first?.file == top ? rows : []
+    mutating func resetGenerations() {
+        for k in byRoot.keys { byRoot[k]?.generation = 0 }
+    }
+
+    func sheets(root project: String, top: String, current: String = "") -> [DSheet] {
+        let key = DSheet.normRoot(project)
+        guard let rows = byRoot[key]?.rows ?? (byRoot.count == 1 ? byRoot[""]?.rows : nil), !rows.isEmpty else { return [] }
+        if !current.isEmpty && rows.contains(where: { DSheet.fileMatches($0.file, current, root: project) }) {
+            return rows
+        }
+        if !top.isEmpty, let first = rows.first, DSheet.fileMatches(first.file, top, root: project) {
+            return rows
+        }
+        return top.isEmpty && current.isEmpty ? rows : []
     }
 }

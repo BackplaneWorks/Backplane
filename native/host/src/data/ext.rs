@@ -1285,7 +1285,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let raw_kind = s(p, "kind"); let raw_path = s(p, "path");
                 if raw_kind == "gerbers" && machines::is_far(th) { return Err(err("Gerbers of a project on another machine are not shown yet")) }
                 let root = design_of(hub, th).await?;
-                if raw_path.split('/').any(|x| x == "..") || raw_path.contains('\0') { return Err(err("that path is not in this project")) }
+                if raw_path.split(['/', '\\']).any(|x| x == "..") || raw_path.contains('\0') { return Err(err("that path is not in this project")) }
                 let (kind, path) = if raw_kind == "gerbers" {
                     if !raw_path.is_empty() { return Err(err("that path is not in this project")) }
                     let set = crate::files::kicad::gerber::default_set(std::path::Path::new(&root))

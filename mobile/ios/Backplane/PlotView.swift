@@ -656,6 +656,10 @@ final class PlotCanvas: MTKView {
     // a schematic's sheet symbols (micrometres) and what a tap on one opens
     var sheetHits: [(value: String, box: [Float])] = []
     var onSheet: (String) -> Void = { _ in }
+    private var sourceEpoch = 0
+    private var touchDownEpoch = 0
+    private var lastSheetNavAt: CFTimeInterval = 0
+    func bumpSourceEpoch() { sourceEpoch &+= 1 }
     // review comments: a long press at a place (mm of the file) asks for a
     // note; a pin is a button over the plot that follows the camera
     var onNote: (Double, Double) -> Void = { _, _ in }
@@ -778,6 +782,9 @@ final class PlotCanvas: MTKView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        if (event?.allTouches?.count ?? touches.count) == 1 && CACurrentMediaTime() - lastSheetNavAt >= 0.6 {
+            touchDownEpoch = sourceEpoch
+        }
         fling = .zero
         // Any finger down stops coasting inertia or an in-flight camera preset transition immediately.
         orbitVel = .zero
@@ -1249,6 +1256,15 @@ final class PlotCanvas: MTKView {
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
+        let now = CACurrentMediaTime()
+        guard touchDownEpoch == sourceEpoch, now - lastSheetNavAt >= 0.6 else { return }
+        if !three, let (q, _) = board(g.location(in: self)),
+           let hit = DSheet.pickHit(sheetHits, xUm: q.x, yUm: q.y) {
+            sourceEpoch &+= 1
+            lastSheetNavAt = now
+            onSheet(hit)
+            return
+        }
         if three {
             fitCurrent(animated: true)
             cameraController?.onFitReset?()
@@ -1361,6 +1377,7 @@ final class PlotCanvas: MTKView {
     }
 
     @objc private func picked(_ g: UITapGestureRecognizer) {
+        guard touchDownEpoch == sourceEpoch, CACurrentMediaTime() - lastSheetNavAt >= 0.6 else { return }
         tap(at: g.location(in: self))
     }
 
@@ -1368,9 +1385,10 @@ final class PlotCanvas: MTKView {
     func tap(at p: CGPoint) {
         guard let (q, face) = board(p) else { onPick(nil); return }
         // a sheet symbol opens that sheet (the smallest when they nest)
-        if !three, let hit = sheetHits.filter({ q.x >= $0.box[0] && q.x <= $0.box[2] && q.y >= $0.box[1] && q.y <= $0.box[3] })
-            .min(by: { ($0.box[2] - $0.box[0]) * ($0.box[3] - $0.box[1]) < ($1.box[2] - $1.box[0]) * ($1.box[3] - $1.box[1]) }) {
-            onSheet(hit.value)
+        if !three, let hit = DSheet.pickHit(sheetHits, xUm: q.x, yUm: q.y) {
+            sourceEpoch &+= 1
+            lastSheetNavAt = CACurrentMediaTime()
+            onSheet(hit)
             return
         }
         // the finger's reach, in micrometres
@@ -1505,6 +1523,7 @@ struct PlotCanvasView: UIViewRepresentable {
         if source != context.coordinator.source {
             context.coordinator.source = source; context.coordinator.shown = nil; context.coordinator.mesh = nil; context.coordinator.partsEpoch = -2; context.coordinator.partsCount = -1; context.coordinator.picked = ""
             c.bindSource(source)
+            c.bumpSourceEpoch()
         }
         // the setting and the theme both redraw it at once (AppSettings is observed here)
         c.setGround(AppSettings.shared.viewerBackdrop(dark: scheme == .dark))
@@ -1516,15 +1535,18 @@ struct PlotCanvasView: UIViewRepresentable {
         c.fadeMs = Double(viewer.fade)
         c.onPick = pick
         c.onSheet = sheet
-        c.sheetHits = (viewer.sheets ?? []).compactMap { s in
-            let n = (s.box ?? "").split(separator: " ").compactMap { Float($0) }
-            guard n.count == 4 else { return nil }
-            return (s.value, [min(n[0], n[2]) * 1000, min(n[1], n[3]) * 1000, max(n[0], n[2]) * 1000, max(n[1], n[3]) * 1000])
-        }
-        for child in childSheets {
-            let n = child.box.split(separator: " ").compactMap { Float($0) }
-            guard n.count == 4 else { continue }
-            c.sheetHits.append((child.id, n.map { $0 * 1000 }))
+        if let f = frame, f.none.isEmpty {
+            c.sheetHits = (viewer.sheets ?? []).compactMap { s in
+                let n = (s.box ?? "").split(separator: " ").compactMap { Float($0) }
+                guard n.count == 4 else { return nil }
+                return (s.value, [min(n[0], n[2]) * 1000, min(n[1], n[3]) * 1000, max(n[0], n[2]) * 1000, max(n[1], n[3]) * 1000])
+            }
+            for child in childSheets {
+                guard let box = child.boxUm else { continue }
+                c.sheetHits.append((child.id, box))
+            }
+        } else {
+            c.sheetHits = []
         }
         c.onNote = onNote
         c.onPin = onPin

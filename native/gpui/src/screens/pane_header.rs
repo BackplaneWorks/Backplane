@@ -130,6 +130,7 @@ pub enum Press {
     Download(String, String),
     Edit,
     Sheets,
+    TileSheets(String),
     Layers,
     TileLayers(String),
     Fit(usize),
@@ -182,6 +183,15 @@ impl Press {
             Self::Download(url, name) => this.download(url.clone(), name.clone(), super::dlbar::From::Other, cx),
             Self::Edit => { this.kicad_edit(cx); }
             Self::Sheets => super::sheets::toggle(this, 0, window, cx),
+            Self::TileSheets(id) => {
+                let Some(slot) = this.screens.plots.tile_slot(id) else { return };
+                let focused = this.data["thread"]["viewer"]["layout"]["focus"] == id.as_str();
+                if !focused {
+                    let _ = this.tx.try_send(crate::hub::Command::Action("layout-focus".into(),
+                        serde_json::json!({"tile": id}).to_string()));
+                }
+                super::sheets::toggle(this, slot, window, cx);
+            }
             Self::Layers => crate::viewers::layers::toggle(this, cx),
             Self::TileLayers(id) => {
                 let Some(slot) = this.screens.plots.tile_slot(id) else { return };
@@ -369,7 +379,7 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
     } else if is_follow {
         d.child(viewer::follow_dot(light, tool.active)).child(tool.label.clone())
             .when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
-    } else if matches!(press, Press::Sheets) && !menu {
+    } else if matches!(press, Press::Sheets | Press::TileSheets(_)) && !menu {
         d.child(tool.label.clone()).child(crate::art::icon("chevron-down", 12., icon_color))
             .when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
     } else {
@@ -471,7 +481,7 @@ fn priority(id: &str, pane_action: bool) -> u8 {
     if id == "kicad-edit" { return 1 }
     if matches!(id, "rail-gerbers" | "rail-simulation" | "follow-mode") { return 3 }
     if id.starts_with("tile:") && id.ends_with(":fit") { 3 }
-    else if id == "layers-btn" || id.starts_with("tile:") && id.ends_with(":layers") || id.starts_with("plot-fit-") || id.starts_with("rv-")
+    else if id == "layers-btn" || id == "sheets-btn" || id.starts_with("tile:") && (id.ends_with(":layers") || id.ends_with(":sheets")) || id.starts_with("plot-fit-") || id.starts_with("rv-")
         || id == "fm-up" || id.starts_with("crumb-") { 0 }
     else if pane_action { 2 } else { 3 }
 }
