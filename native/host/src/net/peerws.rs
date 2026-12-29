@@ -776,7 +776,7 @@ pub fn blob_wait(_home: &Path) -> Duration {
 pub static BLOB_WAIT: Mutex<Vec<(std::path::PathBuf, Duration)>> = Mutex::new(Vec::new());
 /// Test-only: the `file.piece` and `files.get` requests of every hub as they went out (`Some`: from where, how many bytes) and as their wait ended (`None`).
 #[cfg(test)]
-pub static PIECES: Mutex<Vec<(std::path::PathBuf, tokio::time::Instant, Option<(u64, u64)>)>> = Mutex::new(Vec::new());
+pub static PIECES: Mutex<Vec<(std::path::PathBuf, Option<(u64, u64)>)>> = Mutex::new(Vec::new());
 
 /// Send a binary blob RPC over `/far/ws` (`TAG_BLOB_RPC = 0x08`, zero base64, adaptive raw-DEFLATE).
 /// Returns `None` when no socket is open or the peer does not advertise `"binBlob"` (transparent fallback).
@@ -806,14 +806,20 @@ pub async fn call_blob_rpc(
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
     let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
     #[cfg(test)]
-    if matches!(method, "file.piece" | "files.get") { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), Some((params["at"].as_u64().unwrap(), params["len"].as_u64().unwrap())))) }
+    if matches!(method, "file.piece" | "files.get") { PIECES.lock().unwrap().push((home.to_path_buf(), Some((params["at"].as_u64().unwrap(), params["len"].as_u64().unwrap())))) }
     if handle.tx.send(frame).await.is_err() {
         handle.pending_blob.lock().unwrap().remove(&id);
         return None;
     }
-    let answer = answer(rx, blob_wait(home), &waiting).await;
+    let wait = blob_wait(home);
     #[cfg(test)]
-    if matches!(method, "file.piece" | "files.get") { PIECES.lock().unwrap().push((home.to_path_buf(), tokio::time::Instant::now(), None)) }
+    let (limit, wait) = (wait, super::farslow::line::wait(home, wait));
+    let answer = answer(rx, wait, &waiting);
+    #[cfg(test)]
+    let answer = super::farslow::line::in_time(home, limit, answer);
+    let answer = answer.await;
+    #[cfg(test)]
+    if matches!(method, "file.piece" | "files.get") { PIECES.lock().unwrap().push((home.to_path_buf(), None)) }
     match answer {
         Some((mut rep_meta, rep_payload)) => {
             if rep_meta["ok"] == true {
@@ -1522,8 +1528,15 @@ where
                                 });
                             }
                             BLOB_RPC_REP => {
-                                if let Some(waiter) = pending_blob.lock().unwrap().remove(&req_id) {
-                                    let _ = waiter.send((meta, payload));
+                                #[cfg(test)]
+                                let line = super::farslow::line::of(&hub.cfg.home);
+                                #[cfg(test)]
+                                if let Some(line) = &line { line.pass(payload.len()).await }
+                                let waiter = pending_blob.lock().unwrap().remove(&req_id);
+                                if let Some(waiter) = waiter {
+                                    let _taken = waiter.send((meta, payload)).is_ok();
+                                    #[cfg(test)]
+                                    if let (true, Some(line)) = (_taken, &line) { line.judged().await }
                                 }
                             }
                             _ => {}

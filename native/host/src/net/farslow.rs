@@ -21,28 +21,38 @@ use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio::time::Instant;
 
+#[cfg(test)]
+#[path = "farslow_line.rs"]
+pub mod line;
+
 const SMALL: u64 = 128 << 10;
 const TURNS: usize = 3;
 const KEEP: Duration = Duration::from_secs(600);
 
-pub struct Line { /** until when it counts as slow; past: the mark has expired; None: no mark */ slow: Mutex<Option<Instant>>, turns: Semaphore, /** bytes asked for and not answered */ under: AtomicU64, /** when the answers so far had left the line (`Asked::came`) */ free: Mutex<Instant> }
+pub struct Line { /** until when it counts as slow; past: the mark has expired; None: no mark */ slow: Mutex<Option<Instant>>, turns: Semaphore, /** bytes asked for and not answered */ under: AtomicU64, /** when the answers so far had left the line (`Asked::came`) */ free: Mutex<Instant>,
+    #[cfg(test)] clock: Option<Arc<line::Line>> }
 
 /// The line to `link`, one for as long as the hub runs.
 pub fn of(home: &Path, link: &str) -> Arc<Line> {
     static LINES: LazyLock<Mutex<HashMap<(PathBuf, String), Arc<Line>>>> = LazyLock::new(Default::default);
     LINES.lock().unwrap().entry((home.to_path_buf(), link.to_string()))
-        .or_insert_with(|| Arc::new(Line { slow: Mutex::new(None), turns: Semaphore::new(TURNS), under: AtomicU64::new(0), free: Mutex::new(Instant::now()) })).clone()
+        .or_insert_with(|| Arc::new(Line { slow: Mutex::new(None), turns: Semaphore::new(TURNS), under: AtomicU64::new(0), free: Mutex::new(Instant::now()), #[cfg(test)] clock: line::of(home) })).clone()
 }
 
 impl Line {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(c) = &self.clock { return c.now() }
+        Instant::now()
+    }
     /// The link has a new socket: a mark expires.
-    pub fn fresh(&self) { if let Some(until) = &mut *self.slow.lock().unwrap() { *until = Instant::now().min(*until) } }
-    fn mark(&self) { *self.slow.lock().unwrap() = Some(Instant::now() + KEEP) }
+    pub fn fresh(&self) { if let Some(until) = &mut *self.slow.lock().unwrap() { *until = self.now().min(*until) } }
+    fn mark(&self) { *self.slow.lock().unwrap() = Some(self.now() + KEEP) }
     /// A large piece came quickly: an expired mark goes.
-    fn quick(&self) { self.slow.lock().unwrap().take_if(|until| *until <= Instant::now()); }
+    fn quick(&self) { self.slow.lock().unwrap().take_if(|until| *until <= self.now()); }
     /// Whether only small pieces may be asked for, with this mark: it holds, or it has expired and a large piece is under way.
     fn small(&self, mark: Option<Instant>) -> bool {
-        mark.is_some_and(|until| until > Instant::now() || self.under.load(SeqCst) > TURNS as u64 * SMALL)
+        mark.is_some_and(|until| until > self.now() || self.under.load(SeqCst) > TURNS as u64 * SMALL)
     }
     /// Counts `len` bytes as under way if they may be asked for without a turn. (Under the lock of the mark: of two large pieces after it expired
     /// one goes.)
@@ -67,7 +77,7 @@ impl Line {
             self.under.fetch_add(len, SeqCst);
             (len, turn)
         };
-        Asked { line: self, len, at: Instant::now(), wait, _turn: turn }
+        Asked { line: self, len, at: self.now(), wait, _turn: turn, #[cfg(test)] open: self.clock.as_ref().map(|c| c.open(wait)) }
     }
 }
 
@@ -80,7 +90,10 @@ pub async fn piece(home: &Path, link: &str, method: &str, q: &Value, at: u64, mu
         let asked = line.ask(len, super::peerws::blob_wait(home)).await;
         let mut q = q.clone();
         (q["at"], q["len"]) = (json!(at), json!(asked.len));
-        if let Some(res) = super::peerws::call_blob_rpc(home, link, method, &q, &[]).await {
+        let call = super::peerws::call_blob_rpc(home, link, method, &q, &[]);
+        #[cfg(test)]
+        let call = line::of_piece(&asked, call);
+        if let Some(res) = call.await {
             if let Ok((_, bytes)) = &res { asked.came(bytes.len() as u64) }
             return Ok(res);
         }
@@ -92,7 +105,7 @@ pub async fn piece(home: &Path, link: &str, method: &str, q: &Value, at: u64, mu
 }
 
 /// One piece under way.
-struct Asked<'a> { line: &'a Line, len: u64, at: Instant, wait: Duration, _turn: Option<SemaphorePermit<'a>> }
+struct Asked<'a> { line: &'a Line, len: u64, at: Instant, wait: Duration, _turn: Option<SemaphorePermit<'a>>, #[cfg(test)] open: Option<line::Open> }
 impl Asked<'_> {
     /// It came, with `bytes`. Only a whole large piece tells the speed. All answers share one ordered line, so its time begins when the one before
     /// it was here. An answer takes from the next no more than its bytes may take on a line that is just quick enough: what brought little or
@@ -101,7 +114,7 @@ impl Asked<'_> {
         let may = (self.wait / 5).mul_f64(bytes as f64 / FAR_PIECE as f64);
         let took = {
             let mut free = self.line.free.lock().unwrap();
-            let (now, from) = (Instant::now(), self.at.max(*free));
+            let (now, from) = (self.line.now(), self.at.max(*free));
             *free = now.min(from + may);
             now - from
         };
@@ -110,7 +123,7 @@ impl Asked<'_> {
     }
     /// No answer. True: it was waited for, so the line is slow; false: the socket went before that.
     fn late(&self) -> bool {
-        let late = self.at.elapsed() >= self.wait / 2;
+        let late = self.line.now() - self.at >= self.wait / 2;
         if late { self.line.mark() }
         late
     }
