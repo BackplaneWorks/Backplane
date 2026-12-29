@@ -427,47 +427,19 @@ impl SidebarMap {
         discarded: &mut Vec<Value>,
         work: &mut Vec<Arc<crate::retained::DeferredPack>>,
     ) -> Self {
+        let Some(prev) = prev else { return Self(crate::retained::Packed::from_hot_batch_into(fields, work)) };
         let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
         let mut fresh = serde_json::Map::new();
         for (k, v) in fields {
-            if k == "sections" {
-                if let Value::Array(arr) = v {
-                    let prev_arr = prev.and_then(|p| p.field("sections")).and_then(crate::retained::Packed::try_get_hot_array);
-                    let mut items: Vec<Arc<Value>> = Vec::with_capacity(arr.len());
-                    for sec in arr {
-                        let mut reused_sec = None;
-                        if let Some(pa) = prev_arr.as_deref() {
-                            if let Some(sid) = sec.get("id").and_then(Value::as_str) {
-                                if let Some(old_sec) = pa.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(sid)) {
-                                    let mut budget = 2048;
-                                    if crate::delta::value_eq_ordered_bounded(old_sec.as_ref(), &sec, &mut budget) {
-                                        reused_sec = Some(Arc::clone(old_sec));
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(old_arc) = reused_sec {
-                            discarded.push(sec);
-                            items.push(old_arc);
-                        } else {
-                            items.push(Arc::new(sec));
-                        }
-                    }
-                    reused.push((k, crate::retained::Packed::new_pending_array(items, work)));
-                    continue;
-                }
-            }
-            if let Some(prev) = prev {
-                let skip_reuse = k == "projects" && !v.as_array().is_some_and(Vec::is_empty);
-                if !skip_reuse {
-                    if let Some(p) = prev.field(&k) {
-                        if let Some(hot) = p.try_get_hot() {
-                            let mut budget = Self::REUSE_NODE_BUDGET;
-                            if crate::delta::value_eq_ordered_bounded(&hot, &v, &mut budget) {
-                                reused.push((k, p.clone()));
-                                discarded.push(v);
-                                continue;
-                            }
+            let skip_reuse = k == "sections" || (k == "projects" && !v.as_array().is_some_and(Vec::is_empty));
+            if !skip_reuse {
+                if let Some(p) = prev.field(&k) {
+                    if let Some(hot) = p.try_get_hot() {
+                        let mut budget = Self::REUSE_NODE_BUDGET;
+                        if crate::delta::value_eq_ordered_bounded(&hot, &v, &mut budget) {
+                            reused.push((k, p.clone()));
+                            discarded.push(v);
+                            continue;
                         }
                     }
                 }
@@ -523,6 +495,15 @@ impl CoreFields {
         discarded: &mut Vec<Value>,
         work: &mut Vec<Arc<crate::retained::DeferredPack>>,
     ) -> Self {
+        Self::from_map_with_prepacked_into(fields, prev, Vec::new(), discarded, work)
+    }
+    fn from_map_with_prepacked_into(
+        fields: serde_json::Map<String, Value>,
+        prev: Option<&SidebarMap>,
+        prepacked: Vec<(String, crate::retained::Packed)>,
+        discarded: &mut Vec<Value>,
+        work: &mut Vec<Arc<crate::retained::DeferredPack>>,
+    ) -> Self {
         let first_bot_name = fields.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
@@ -530,7 +511,7 @@ impl CoreFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let id = NEXT_CORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, fields: SidebarMap::from_reusing_collecting_into(fields, prev, discarded, work), first_bot_name }
+        Self { id, fields: SidebarMap::from_reusing_with_prepacked_into(fields, prev, prepacked, discarded, work), first_bot_name }
     }
 }
 
@@ -860,12 +841,13 @@ struct ChatsCacheKey {
     chats_rev: u64,
     hub: String,
     selected_chat: String,
+    shut: bool,
 }
 
 struct ChatsCacheEntry {
     key: ChatsCacheKey,
     valid_until: u64,
-    value: Value,
+    value: Arc<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1029,6 +1011,7 @@ struct DeferredSidebarPack {
     snap_key: SidebarSnapKey,
     inv_build: Option<DeferredInvBuild>,
     core_build: Option<(SidebarCoreKey, serde_json::Map<String, Value>)>,
+    sections_arcs: Option<Vec<Arc<Value>>>,
     shared_core: Option<Arc<CoreFields>>,
     shared_inv: Option<Arc<InvValues>>,
     fields: serde_json::Map<String, Value>,
@@ -1055,6 +1038,7 @@ fn finish_deferred_pack(
         snap_key,
         inv_build,
         core_build,
+        sections_arcs,
         mut shared_core,
         mut shared_inv,
         fields,
@@ -1171,20 +1155,45 @@ fn finish_deferred_pack(
         inv_store = Some((jump_store, entry));
         shared_inv = Some(inv_vals);
     }
-    let core_entry_store = core_build.map(|(ck, core_map)| {
-        let cf = Arc::new(CoreFields::from_map_collecting_into(core_map, prev_core.as_deref().map(|c| &c.fields), &mut discarded_vals, &mut pending_work));
-        let core_entry = Arc::new(SidebarCore {
-            valid_from,
-            valid_until,
-            key: ck,
-            fields: Arc::clone(&cf),
-            project_page: project_page_base.as_ref().map(|(id, v)| (*id, Arc::clone(v), project_page_valid_until.unwrap_or(valid_until))),
-            _reg_keep: Arc::clone(&reg_keep),
-        });
-        shared_core = Some(cf);
-        core_entry
+    let sections_packed = sections_arcs.map(|items| {
+        crate::retained::Packed::new_pending_array(items, &mut pending_work)
     });
+    let mut snap_prepacked_sections: Option<crate::retained::Packed> = None;
+    let core_entry_store = match core_build {
+        Some((ck, core_map)) => {
+            let mut core_prepacked = Vec::new();
+            if let Some(sp) = sections_packed {
+                core_prepacked.push(("sections".to_string(), sp));
+            }
+            let cf = Arc::new(CoreFields::from_map_with_prepacked_into(
+                core_map,
+                prev_core.as_deref().map(|c| &c.fields),
+                core_prepacked,
+                &mut discarded_vals,
+                &mut pending_work,
+            ));
+            let core_entry = Arc::new(SidebarCore {
+                valid_from,
+                valid_until,
+                key: ck,
+                fields: Arc::clone(&cf),
+                project_page: project_page_base.as_ref().map(|(id, v)| (*id, Arc::clone(v), project_page_valid_until.unwrap_or(valid_until))),
+                _reg_keep: Arc::clone(&reg_keep),
+            });
+            shared_core = Some(cf);
+            Some(core_entry)
+        }
+        None => {
+            if shared_core.is_none() {
+                snap_prepacked_sections = sections_packed;
+            }
+            None
+        }
+    };
     let mut prepacked = Vec::new();
+    if let Some(sp) = snap_prepacked_sections {
+        prepacked.push(("sections".to_string(), sp));
+    }
     let mut projects_store: Option<ProjectsCacheEntry> = None;
     if let Some(pp) = projects_pending {
         let packed = match pp.data {
@@ -1460,7 +1469,13 @@ fn cap_wait(now: u64, until: &mut u64, w: &super::sections::Wait) {
     }
 }
 
-fn cap_rendered_ago(shown: Option<&Value>, sections: Option<&Value>, project_page: Option<&Value>, st: &State, far: &[(String, &State)], hub: &str, now: u64, until: &mut u64) {
+#[derive(Clone, Copy)]
+enum SectionsRef<'a> {
+    Val(&'a Value),
+    Arcs(&'a [Arc<Value>]),
+}
+
+fn cap_rendered_ago(shown: Option<&Value>, sections: Option<SectionsRef<'_>>, project_page: Option<&Value>, st: &State, far: &[(String, &State)], hub: &str, now: u64, until: &mut u64) {
     let cap = |until: &mut u64, t: u64| {
         if t > now && t < *until { *until = t; }
     };
@@ -1501,33 +1516,52 @@ fn cap_rendered_ago(shown: Option<&Value>, sections: Option<&Value>, project_pag
             }
         }
     }
-    if let Some(secs) = sections.or_else(|| shown.and_then(|s| s.get("sections"))).and_then(Value::as_array) {
-        for sec in secs {
-            let kind = sec.get("kind").and_then(Value::as_str).unwrap_or("");
-            if let Some(rows) = sec.get("rows").and_then(Value::as_array) {
-                if kind == "projects" || kind == "waiting" {
-                    for p in rows {
-                        if let Some(la) = p.get("lastActivity").and_then(Value::as_u64) {
-                            if la > 0 { cap(until, day_next_change(now, la)); }
+    let visit_section = |sec: &Value, until: &mut u64| {
+        let kind = sec.get("kind").and_then(Value::as_str).unwrap_or("");
+        if let Some(rows) = sec.get("rows").and_then(Value::as_array) {
+            if kind == "projects" || kind == "waiting" {
+                for p in rows {
+                    if let Some(la) = p.get("lastActivity").and_then(Value::as_u64) {
+                        if la > 0 { cap(until, day_next_change(now, la)); }
+                    }
+                    if let Some(a) = p.get("activity").and_then(Value::as_u64) {
+                        if a > 0 { cap(until, ago_next_change(now, a)); }
+                    }
+                    for k in ["threads", "done"] {
+                        if let Some(arr) = p.get(k).and_then(Value::as_array) {
+                            visit_thread_rows(arr, until);
                         }
-                        if let Some(a) = p.get("activity").and_then(Value::as_u64) {
-                            if a > 0 { cap(until, ago_next_change(now, a)); }
-                        }
-                        for k in ["threads", "done"] {
-                            if let Some(arr) = p.get(k).and_then(Value::as_array) {
+                    }
+                    if let Some(fs) = p.get("folders").and_then(Value::as_array) {
+                        for fld in fs {
+                            if let Some(arr) = fld.get("threads").and_then(Value::as_array) {
                                 visit_thread_rows(arr, until);
                             }
                         }
-                        if let Some(fs) = p.get("folders").and_then(Value::as_array) {
-                            for fld in fs {
-                                if let Some(arr) = fld.get("threads").and_then(Value::as_array) {
-                                    visit_thread_rows(arr, until);
-                                }
-                            }
-                        }
                     }
-                } else {
-                    visit_thread_rows(rows, until);
+                }
+            } else {
+                visit_thread_rows(rows, until);
+            }
+        }
+    };
+    match sections {
+        Some(SectionsRef::Arcs(secs)) => {
+            for sec in secs {
+                visit_section(sec.as_ref(), until);
+            }
+        }
+        Some(SectionsRef::Val(v)) => {
+            if let Some(secs) = v.as_array() {
+                for sec in secs {
+                    visit_section(sec, until);
+                }
+            }
+        }
+        None => {
+            if let Some(secs) = shown.and_then(|s| s.get("sections")).and_then(Value::as_array) {
+                for sec in secs {
+                    visit_section(sec, until);
                 }
             }
         }
@@ -1553,8 +1587,8 @@ fn cap_rendered_ago(shown: Option<&Value>, sections: Option<&Value>, project_pag
 /// Earliest `now_s` strictly greater than `now` at which any time-dependent label or threshold
 /// inside `SidebarSnap` (`ago`, bot talking/resting, snooze, wait, swarm stale, recent/active/quiet cutoffs)
 /// could change without a state mutation. Capped at `now + 60`.
-fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
-    let mut until = sidebar_valid_until_core(st, far, Some(shown), shown.get("sections"), project_page, hub, now);
+fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, sections: Option<SectionsRef<'_>>, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
+    let mut until = sidebar_valid_until_core(st, far, Some(shown), sections.or_else(|| shown.get("sections").map(SectionsRef::Val)), project_page, hub, now);
     for r in un.rows.values() {
         if let Some(arr) = r["off"]["threads"].as_array() {
             for t in arr {
@@ -1580,7 +1614,7 @@ pub(crate) fn sections_valid_until(
     project_page: Option<&Value>,
     now: u64,
 ) -> u64 {
-    let mut until = sidebar_valid_until_core(st, far, None, Some(sections), project_page, "", now);
+    let mut until = sidebar_valid_until_core(st, far, None, Some(SectionsRef::Val(sections)), project_page, "", now);
     for p in reg {
         for t in &p.threads {
             if t.activity > 0 {
@@ -1592,7 +1626,7 @@ pub(crate) fn sections_valid_until(
     until
 }
 
-fn sidebar_valid_until_core(st: &State, far: &[(String, &State)], shown: Option<&Value>, sections: Option<&Value>, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
+fn sidebar_valid_until_core(st: &State, far: &[(String, &State)], shown: Option<&Value>, sections: Option<SectionsRef<'_>>, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
     if crate::net::homemove::moving_note(setting(st, "home.moving"), now).is_some() {
         return now.saturating_add(1);
     }
@@ -4100,6 +4134,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let mut shared_core: Option<Arc<CoreFields>> = None;
         let mut core_valid_until: Option<u64> = None;
         let mut inv_build: Option<DeferredInvBuild> = None;
+        let mut sections_arcs: Option<Vec<Arc<Value>>> = None;
         let mut project_page_base: Option<(u64, Arc<Value>)> = None;
         let mut project_page_valid_until: Option<u64> = None;
         let mut out_project_page: Option<(u64, Arc<Value>)> = None;
@@ -4241,20 +4276,20 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               } else {
                   String::new()
               };
-              Some(ChatsCacheKey { chats_rev: st.chats_rev, hub: hub.to_string(), selected_chat: sel_chat })
+              Some(ChatsCacheKey { chats_rev: st.chats_rev, hub: hub.to_string(), selected_chat: sel_chat, shut: open.contains("sec:chats.shut") })
           } else {
               None
           };
-          let cached_chats_val: Option<Value> = chats_key.as_ref().and_then(|ck| {
+          let cached_chats_val: Option<Arc<Value>> = chats_key.as_ref().and_then(|ck| {
               env.cache.and_then(|cm| cm.lock().ok().and_then(|c| {
-                  c.chats.as_ref().filter(|e| e.key == *ck && now_s < e.valid_until).map(|e| e.value.clone())
+                  c.chats.as_ref().filter(|e| e.key == *ck && now_s < e.valid_until).map(|e| Arc::clone(&e.value))
               }))
           });
           let ppage_key = text(&session["drafts"], "@ppage");
           let page_req = (!ppage_key.is_empty()).then_some((ppage_key, open.contains("page-done")));
           let defer_jump = need_inv_store && zero_clone_inv && inv_key.is_some() && env.cache.is_some() && env.reg_keep.is_some() && cached_jump.is_none() && reused_jump_packed.is_none();
-          let (sections_val, jump_out, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
-              super::sections::build_and_jump_cached_with_page_lazy_far_deferred(
+          let (built_sections_arcs, jump_out, groups_to_val, built_chats, built_page) = if let Some((cm, ref def)) = lazy_deferred {
+              super::sections::build_and_jump_cached_with_page_lazy_far_deferred_arcs(
                   st,
                   far,
                   &mut owned_rows,
@@ -4269,7 +4304,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               )
           } else {
               let rows: &[super::merged::MergedProject<'_>] = pre_merged.unwrap_or(&owned_rows);
-              super::sections::build_and_jump_cached_with_page_deferred_far(st, far, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req, defer_jump)
+              super::sections::build_and_jump_cached_with_page_deferred_far_arcs(st, far, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req, defer_jump)
           };
           let (jump_val_opt, jump_pending_opt) = match jump_out {
               super::sections::JumpOut::Ready(v) => (Some(v), None),
@@ -4291,10 +4326,20 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               }
           }
           // (built whole above for Ctrl+K's list, which finds every machine's threads whatever is picked)
-          shown["sections"]=if mpick.is_empty() { sections_val } else { super::sections::build_picked(st, rows, &bub, &c, &mpick) };
           // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
           let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
-          shown["sideTabs"]=super::sections::tabs_for(st,&shown["sections"],crew_asks);
+          if mpick.is_empty() && defer_snap && snap_key.is_some() && env.cache.is_some() && env.reg_keep.is_some() {
+              shown["sections"] = Value::Null;
+              shown["sideTabs"] = super::sections::tabs_for_arcs(st, &built_sections_arcs, crew_asks);
+              sections_arcs = Some(built_sections_arcs);
+          } else {
+              shown["sections"] = if mpick.is_empty() {
+                  Value::Array(built_sections_arcs.into_iter().map(Arc::unwrap_or_clone).collect())
+              } else {
+                  super::sections::build_picked(st, rows, &bub, &c, &mpick)
+              };
+              shown["sideTabs"] = super::sections::tabs_for(st, &shown["sections"], crew_asks);
+          }
           if !query.is_empty() {
               let n_crew = shown["bots"].as_array().map_or(0, |a| a.len()) + shown["rooms"].as_array().map_or(0, |a| a.len());
               let crew_weight = (16 + n_crew * 4).clamp(18, 34);
@@ -4473,12 +4518,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 } else {
                     project_page_base.as_ref().map(|(_, v)| v.as_ref())
                 };
+                let sec_ref = sections_arcs.as_deref().map(SectionsRef::Arcs).or_else(|| shown.get("sections").map(SectionsRef::Val));
                 let mut vu = if let Some(mut vu) = core_valid_until {
                     // Core valid_until already checked all 8k threads + sections + bots + legacy; only cap against `projects`.
-                    cap_rendered_ago(Some(&shown), shown.get("sections"), pp_val, st, far, hub, now_s, &mut vu);
+                    cap_rendered_ago(Some(&shown), sec_ref, pp_val, st, far, hub, now_s, &mut vu);
                     vu
                 } else {
-                    sidebar_valid_until(st, far, un, &shown, pp_val, hub, now_s)
+                    sidebar_valid_until(st, far, un, &shown, sec_ref, pp_val, hub, now_s)
                 };
                 if let Some(pp_vu) = project_page_valid_until {
                     if pp_vu < vu { vu = pp_vu; }
@@ -4499,6 +4545,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     if defer_snap {
                         if let Some(sm) = shown.as_object_mut() {
                             for &k in CORE_SHOWN_KEYS {
+                                if k == "sections" && sections_arcs.is_some() {
+                                    continue;
+                                }
                                 if let Some(slot) = sm.get_mut(k) {
                                     let val = std::mem::replace(slot, Value::Null);
                                     core_map.insert(k.to_string(), val);
@@ -4535,6 +4584,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                             continue;
                         }
                         if (reused_projects_packed.is_some() || projects_pending.is_some()) && k == "projects" {
+                            continue;
+                        }
+                        if k == "sections" && sections_arcs.is_some() {
                             continue;
                         }
                         if let Some(slot) = sm.get_mut(k) {
@@ -4574,6 +4626,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 snap_key: sk,
                 inv_build,
                 core_build,
+                sections_arcs,
                 shared_core,
                 shared_inv,
                 fields,
@@ -5601,6 +5654,7 @@ mod selected_thread_tests {
                         open_bools: vec![],
                         ppage: "p000".into(),
                     }, core_map)),
+                    sections_arcs: None,
                     shared_core: None,
                     shared_inv: None,
                     fields: snap_map,
@@ -6903,6 +6957,7 @@ mod selected_thread_tests {
                         open_bools: vec![],
                         ppage: "p000".into(),
                     }, core_map)),
+                    sections_arcs: None,
                     shared_core: None,
                     shared_inv: None,
                     fields,
@@ -7115,6 +7170,7 @@ mod selected_thread_tests {
                         query: String::new(), mpick: String::new(), side_sel: "t0".into(),
                         open_bools: vec![], ppage: String::new(),
                     }, core_map)),
+                    sections_arcs: None,
                     shared_core: None,
                     shared_inv: None,
                     fields,
@@ -7740,6 +7796,562 @@ mod selected_thread_tests {
         assert_eq!(s3, rs3, "summary.<pid> sections parity");
         assert_eq!(g3, rg3, "summary.<pid> groupsTo parity");
         assert_eq!(l3, rl3, "summary.<pid> local parity");
+
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+    }
+
+    /// Comprehensive parity + Arc-reuse test for `CachedProjSection` + prepacked `sections_arcs`
+    /// in `present.unified.pack` (`CoreFields` / `SnapFields` -> `HotValue::Array` -> `delta::diff_with_snaps`).
+    /// Verifies exact JSON string (key-order) parity for `shown.sections`, `shown.sideTabs`,
+    /// `sidebar_valid_until`, and `delta::diff_with_snaps` across:
+    /// 1. Unchanged tick (section cache hits + `Arc::ptr_eq` across all cached sections)
+    /// 2. Live-swarm update in one active project (unchanged sections keep `Arc::ptr_eq`, `active` updates)
+    /// 3. Fold toggles (`sec:active.shut`, `sec:all`, `sec:quiet`, `sec:chats.shut`, `project-fold`)
+    /// 4. Project pin / archive / group move / group rename
+    /// 5. Search (`@f.pq`) and machine filter (`@machine`)
+    #[test]
+    fn sections_arc_cache_full_parity_and_delta() {
+        let _lock = super::super::sections::proj_row_cache_test_lock();
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+
+        let now_s = 1_750_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 10_000}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g_hw","value":"Hardware","at":now_s - 10_000}));
+
+        // 16 projects:
+        // - p00, p01: pinned
+        // - p02..p09: active (recent bench)
+        // - p10, p11: group g_hw (visited > ACTIVE ago, < QUIET ago)
+        // - p12, p13: rest ("all" beyond BENCH or grouped)
+        // - p14, p15: quiet (activity > 2w ago)
+        for pi in 0..16usize {
+            let pid = format!("p{pi:02}");
+            let name = format!("Proj{pi:02}");
+            assert!(st.apply(&json!({"$":"ProjectCreated","id":pid,"title":name,"root":format!("/home/user/ws/{pid}"),"at":now_s - 2_000_000})));
+            let base_act = if pi >= 14 {
+                now_s - 20 * 86400
+            } else if pi >= 10 && pi <= 11 {
+                now_s - 4 * 86400
+            } else {
+                now_s - 1000 - (pi as u64 * 120)
+            };
+            for ti in 0..4usize {
+                let tid = format!("t_{pi:02}_{ti:02}");
+                assert!(st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task {pi}-{ti}"),"at":base_act - (ti as u64 * 60)})));
+            }
+        }
+        // Pin p00, p01
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.desk/p00","value":(now_s - 5000).to_string(),"at":now_s - 5000})));
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.desk/p01","value":(now_s - 4000).to_string(),"at":now_s - 4000})));
+        // Put p10, p11 in group g_hw
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.group.of.desk/p10","value":"g_hw","at":now_s - 4 * 86400})));
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.group.of.desk/p11","value":"g_hw","at":now_s - 4 * 86400})));
+        // Add a Quick Chat
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"chat_01","project":crate::sidebar::CHATS,"title":"Quick note","at":now_s - 300})));
+        // Add a live swarm on active project p02
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t_sw02_w1","project":"p02","title":"Worker 1","at":now_s - 400})));
+        assert!(st.apply(&json!({"$":"RoomSet","id":"r_sw02","name":"Swarm P02","kind":"swarm","project":"p02","state":"active","members":"thread:t_sw02_w1","at":now_s - 400})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t_sw02_w1","state":"running","at":now_s - 200})));
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let mirrors = crate::mirror::Mirrors::default();
+        let empty_far: HashMap<String, String> = HashMap::new();
+        let empty_marks: HashMap<String, Value> = HashMap::new();
+        let empty_rows: HashMap<String, Value> = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, rows: &empty_rows, here: "desk" };
+
+        let make_req = |ts: u64, open_map: Value, drafts_map: Value| {
+            json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": ts * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": "t_02_00"},
+                "session": {"sel": "t_02_00", "open": open_map, "drafts": drafts_map, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": "t_02_00", "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            })
+        };
+
+        let materialize_full = |out: &crate::presenter::Presented| -> Value {
+            let mut full = out.value.clone();
+            if let (Some(snap), Some(sm)) = (out.snap.as_ref(), full["shown"].as_object_mut()) {
+                for &k in SNAP_SHOWN_KEYS {
+                    if let Some(slot) = sm.get_mut(k) {
+                        if slot.is_null() {
+                            if let Some(v) = snap.get(k) {
+                                *slot = v.into_owned();
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = sm.get_mut("settingsPages") {
+                    if slot.is_null() {
+                        *slot = palette_pages_cached();
+                    }
+                }
+            }
+            full
+        };
+
+        let run_step = |label: &str, st: &State, ts: u64, open_map: Value, drafts_map: Value, prev: Option<(&crate::presenter::Presented, &Value)>| -> (crate::presenter::Presented, Value, u64) {
+            let merged = super::super::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&merged, st, &[]);
+            let wk = WorldKey::of(st, &[], &mirrors, 0);
+            let req = make_req(ts, open_map.clone(), drafts_map.clone());
+
+            let out = rt.block_on(async {
+                recent_unified_with_merged_env_presented(st, &[], &un, None, &req, ViewEnv {
+                    cache: Some(&cache),
+                    world_key: Some(&wk),
+                    cached_merged: Some(&cm),
+                    mirrors: Some(&mirrors),
+                    reg_keep: Some(&reg_keep),
+                    defer_snap: true,
+                    ..ViewEnv::default()
+                }).unwrap()
+            });
+            let cached_vu = cache.lock().unwrap().sidebar.last().map(|s| s.valid_until).unwrap_or(0);
+            let full_cached = materialize_full(&out);
+
+            // Reference: cold cache, defer_snap=false, ProjRowCache disabled
+            super::super::sections::set_proj_row_cache_disabled(true);
+            let cold_cache = std::sync::Mutex::new(RecentCache::default());
+            let out_ref = recent_unified_with_merged_env_presented(st, &[], &un, None, &req, ViewEnv {
+                cache: Some(&cold_cache),
+                world_key: Some(&wk),
+                cached_merged: Some(&cm),
+                mirrors: Some(&mirrors),
+                reg_keep: Some(&reg_keep),
+                defer_snap: false,
+                ..ViewEnv::default()
+            }).unwrap();
+            let ref_vu = cold_cache.lock().unwrap().sidebar.last().map(|s| s.valid_until).unwrap_or(0);
+            super::super::sections::set_proj_row_cache_disabled(false);
+
+            // Exact JSON string (including preserve_order key order!) for sections & sideTabs
+            assert_eq!(
+                serde_json::to_string(&full_cached["shown"]["sections"]).unwrap(),
+                serde_json::to_string(&out_ref.value["shown"]["sections"]).unwrap(),
+                "{label}: shown.sections JSON/key-order mismatch"
+            );
+            assert_eq!(
+                serde_json::to_string(&full_cached["shown"]["sideTabs"]).unwrap(),
+                serde_json::to_string(&out_ref.value["shown"]["sideTabs"]).unwrap(),
+                "{label}: shown.sideTabs JSON/key-order mismatch"
+            );
+            assert_eq!(cached_vu, ref_vu, "{label}: sidebar_valid_until mismatch");
+
+            if let Some((prev_out, prev_full)) = prev {
+                let sctx = crate::delta::SnapDiffCtx {
+                    old_snap: prev_out.snap.as_deref(),
+                    new_snap: out.snap.as_deref(),
+                    old_bots_in_body: prev_out.snap_bots_in_body,
+                    new_bots_in_body: out.snap_bots_in_body,
+                    ..Default::default()
+                };
+                let ops_snap = crate::delta::diff_with_snaps(&prev_out.value, &out.value, &sctx).unwrap();
+                let ops_full = crate::delta::diff(prev_full, &full_cached).unwrap();
+                assert_eq!(ops_snap, ops_full, "{label}: delta::diff_with_snaps vs full diff mismatch");
+                let applied = crate::delta::apply(&ops_snap, prev_full);
+                assert_eq!(
+                    serde_json::to_string(&applied["shown"]["sections"]).unwrap(),
+                    serde_json::to_string(&full_cached["shown"]["sections"]).unwrap(),
+                    "{label}: delta::apply sections mismatch"
+                );
+            }
+            (out, full_cached, cached_vu)
+        };
+
+        // Pass 1 (cold scope arm) + Pass 2 (populate ProjRowCache & CachedProjSection)
+        let (out0, full0, _) = run_step("cold", &st, now_s, json!({}), json!({}), None);
+        // Clear SidebarSnap/Core so pass 2 actually runs sections.rs
+        cache.lock().unwrap().sidebar.clear();
+        cache.lock().unwrap().core.clear();
+        let (out1, full1, _) = run_step("warm_populate", &st, now_s, json!({}), json!({}), Some((&out0, &full0)));
+
+        // 1. Unchanged tick (force SidebarCore miss via cache clear so sections.rs runs):
+        //    verifies CachedProjSection hits + Arc::ptr_eq on pinned, active, group:g_hw, quiet, chats!
+        cache.lock().unwrap().sidebar.clear();
+        cache.lock().unwrap().core.clear();
+        let sec_hits_before = super::super::sections::proj_section_cache_hits();
+        let (out2, full2, _) = run_step("unchanged_tick", &st, now_s, json!({}), json!({}), Some((&out1, &full1)));
+        let sec_hits_after = super::super::sections::proj_section_cache_hits();
+        assert!(sec_hits_after > sec_hits_before, "unchanged tick must hit CachedProjSection");
+        {
+            let arr1 = out1.snap.as_ref().unwrap().try_get_hot_array("sections").expect("sections hot array 1");
+            let arr2 = out2.snap.as_ref().unwrap().try_get_hot_array("sections").expect("sections hot array 2");
+            for sid in ["pinned", "active", "group:g_hw", "quiet", "chats"] {
+                let a = arr1.iter().find(|s| s["id"] == sid).unwrap_or_else(|| panic!("missing {sid} in arr1"));
+                let b = arr2.iter().find(|s| s["id"] == sid).unwrap_or_else(|| panic!("missing {sid} in arr2"));
+                assert!(Arc::ptr_eq(a, b), "unchanged tick must preserve Arc::ptr_eq for section {sid}");
+            }
+        }
+
+        // 2. Live-swarm update in ONE active project (p02):
+        //    active updates, while pinned / group:g_hw / quiet / chats keep Arc::ptr_eq!
+        assert!(st.apply(&json!({"$":"RoomPosted","room":"r_sw02","id":"rp_sw1","from":"w1","text":"progress update","at":now_s + 2})));
+        let (out3, full3, _) = run_step("live_swarm_update", &st, now_s + 2, json!({}), json!({}), Some((&out2, &full2)));
+        {
+            let arr2 = out2.snap.as_ref().unwrap().try_get_hot_array("sections").expect("sections hot array 2");
+            let arr3 = out3.snap.as_ref().unwrap().try_get_hot_array("sections").expect("sections hot array 3");
+            for sid in ["pinned", "group:g_hw", "quiet", "chats"] {
+                let a = arr2.iter().find(|s| s["id"] == sid).unwrap();
+                let b = arr3.iter().find(|s| s["id"] == sid).unwrap();
+                assert!(Arc::ptr_eq(a, b), "single-project swarm update must preserve Arc::ptr_eq for unchanged section {sid}");
+            }
+        }
+
+        // 3. Fold toggles (sec:active.shut, sec:quiet, sec:chats.shut, project-fold)
+        let (out4, full4, _) = run_step("fold_active_shut", &st, now_s + 3, json!({"sec:active.shut": true}), json!({}), Some((&out3, &full3)));
+        let (out5, full5, _) = run_step("fold_quiet_open", &st, now_s + 3, json!({"sec:quiet": true}), json!({}), Some((&out4, &full4)));
+        let (out6, full6, _) = run_step("fold_chats_shut", &st, now_s + 3, json!({"sec:chats.shut": true}), json!({}), Some((&out5, &full5)));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.fold.desk/p03","value":(now_s + 4).to_string(),"at":now_s + 4}));
+        let (out7, full7, _) = run_step("project_fold", &st, now_s + 4, json!({}), json!({}), Some((&out6, &full6)));
+
+        // 4. Project pin, archive (made quiet), group move, group rename
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.desk/p04","value":(now_s + 5).to_string(),"at":now_s + 5}));
+        let (out8, full8, _) = run_step("project_pin", &st, now_s + 5, json!({}), json!({}), Some((&out7, &full7)));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.archived.desk/p05","value":(now_s + 6).to_string(),"at":now_s + 6}));
+        let (out9, full9, _) = run_step("project_archive_quiet", &st, now_s + 6, json!({}), json!({}), Some((&out8, &full8)));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.group.of.desk/p06","value":"g_hw","at":now_s + 7}));
+        let (out10, full10, _) = run_step("project_group_move", &st, now_s + 7, json!({}), json!({}), Some((&out9, &full9)));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g_hw","value":"Hardware Renamed","at":now_s + 8}));
+        let (out11, full11, _) = run_step("group_rename", &st, now_s + 8, json!({}), json!({}), Some((&out10, &full10)));
+
+        // 5. Search query & machine filter
+        let (out12, full12, _) = run_step("search_query", &st, now_s + 9, json!({}), json!({"@f.pq": "Proj0"}), Some((&out11, &full11)));
+        let (_out13, _full13, _) = run_step("machine_filter", &st, now_s + 10, json!({}), json!({"@machine": "@here"}), Some((&out12, &full12)));
+
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+    }
+
+    /// Release microbenchmark comparing:
+    ///   - `75793cacfd` (pre-3286: `sections` packed as `HotValue::One`, `view.delta` walks full `Value::Array`)
+    ///   - `c980edfaed` (PR #3286: `SidebarMap` runs `value_eq_ordered_bounded(..., 2048)` per section in `pack`, `view.delta` uses `HotValue::Array`)
+    ///   - `this_fix` (`CachedProjSection` + prepacked `sections_arcs` in `pack` with zero deep walk, `view.delta` uses `HotValue::Array`)
+    /// Run with: `scripts/cargo-q test --release --offline --bin backplane-hub bench_sections_pack_delta_3286 -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_sections_pack_delta_3286() {
+        use std::time::Instant;
+        let _lock = super::super::sections::proj_row_cache_test_lock();
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+
+        let now_s = 1_750_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 10_000}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g_hw","value":"Hardware","at":now_s - 10_000}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g_fw","value":"Firmware","at":now_s - 10_000}));
+
+        // 40 projects, 25 threads each = 1000 threads:
+        // 4 pinned, 12 active, 8 in 2 open groups, 10 in all, 6 in quiet + quick chats + live swarms
+        for pi in 0..40usize {
+            let pid = format!("p{pi:02}");
+            assert!(st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:02}"),"root":format!("/home/user/ws/{pid}"),"at":now_s - 2_000_000})));
+            let base_act = if pi >= 34 {
+                now_s - 20 * 86400
+            } else if (16..24).contains(&pi) {
+                now_s - 4 * 86400
+            } else {
+                now_s - 600 - (pi as u64 * 90)
+            };
+            for ti in 0..25usize {
+                let tid = format!("t_{pi:02}_{ti:02}");
+                assert!(st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Work item {pi}-{ti} on board layout"),"at":base_act - (ti as u64 * 30)})));
+            }
+        }
+        for pi in 0..4usize {
+            assert!(st.apply(&json!({"$":"SettingSet","key":format!("sidebar.pin.desk/p{pi:02}"),"value":(now_s - 5000 + pi as u64).to_string(),"at":now_s - 5000})));
+        }
+        for pi in 16..20usize {
+            assert!(st.apply(&json!({"$":"SettingSet","key":format!("sidebar.group.of.desk/p{pi:02}"),"value":"g_hw","at":now_s - 4 * 86400})));
+        }
+        for pi in 20..24usize {
+            assert!(st.apply(&json!({"$":"SettingSet","key":format!("sidebar.group.of.desk/p{pi:02}"),"value":"g_fw","at":now_s - 4 * 86400})));
+        }
+        for ci in 0..5usize {
+            assert!(st.apply(&json!({"$":"ThreadCreated","id":format!("chat_{ci:02}"),"project":crate::sidebar::CHATS,"title":format!("Quick chat {ci}"),"at":now_s - 200 - ci as u64 * 10})));
+        }
+        // Live swarm on active project p05
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t_sw05_w1","project":"p05","title":"Worker 1","at":now_s - 300})));
+        assert!(st.apply(&json!({"$":"RoomSet","id":"r_sw05","name":"Swarm P05","kind":"swarm","project":"p05","state":"active","members":"thread:t_sw05_w1","at":now_s - 300})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t_sw05_w1","state":"running","at":now_s - 150})));
+
+        let open_set: HashSet<String> = ["sec:group:g_hw", "sec:group:g_fw"].into_iter().map(str::to_string).collect();
+        let sc = super::super::sections::Ctx { hub: "h1", now: now_s, query: "", open: &open_set, selected: "t_05_00" };
+
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let iters = 120usize;
+
+        let stats = |mut samples: Vec<f64>| -> (f64, f64, f64) {
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let p50 = samples[samples.len() / 2];
+            let p95 = samples[(samples.len() * 95) / 100];
+            let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+            (p50, p95, mean)
+        };
+
+        // Warm up CachedMerged & ProjRowCache (2 passes)
+        let merged_base = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let cm_base = super::super::merged::CachedMerged::from_merged(&merged_base, &st, &[]);
+        let mut cached_chats_arc: Option<Arc<Value>> = None;
+        for _ in 0..2 {
+            let (mut rows, def) = cm_base.hydrate_lazy_all(&st, &[]);
+            let (_s, _, _, bc, _) = super::super::sections::build_and_jump_cached_with_page_lazy_far_deferred_arcs(
+                &st, &[], &mut rows,
+                super::super::sections::LazySource { cm: &cm_base, deferred: &def },
+                &Value::Null, &sc, Some(Value::Null), Some(Value::Null), cached_chats_arc.clone(), None, false,
+            );
+            if let Some(bc) = bc { cached_chats_arc = Some(bc); }
+        }
+
+        // Use a single mutable State that posts a swarm message each tick so ProjRowScopeKey (`st_ptr`, `state_id`) stays stable, just like the live hub!
+        let body_stub = json!({"shown": {"sections": null, "sideTabs": null, "bots": null}});
+
+        let (sec_new, pack_new, delta_new, sec_old_like, pack_7579, delta_7579, pack_c980, delta_c980) = rt.block_on(async {
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+
+            // --- 1. THIS FIX: CachedProjSection + prepacked sections_arcs (zero value_eq_ordered_bounded) ---
+            let mut sec_new_s = Vec::with_capacity(iters);
+            let mut pack_new_s = Vec::with_capacity(iters);
+            let mut delta_new_s = Vec::with_capacity(iters);
+            let mut prev_snap: Option<Arc<SnapFields>> = None;
+            let mut prev_core_ref: Option<Arc<CoreFields>> = None;
+
+            for i in 0..(iters + 5) {
+                let tick_ts = now_s + 1 + i as u64;
+                let sc_tick = super::super::sections::Ctx { hub: "h1", now: tick_ts, query: "", open: &open_set, selected: "t_05_00" };
+                assert!(st.apply(&json!({"$":"RoomPosted","room":"r_sw05","id":format!("rp_{i}"),"from":"w1","text":format!("msg {i}"),"at":tick_ts})));
+                // Also toggle a thread title in p05 so `active` genuinely changes its JSON every tick
+                // (while pinned, group:g_hw, group:g_fw, all, quiet, chats stay unchanged).
+                assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t_05_01","title":format!("Work item 5-1 rev {i}"),"at":tick_ts})));
+                let merged = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+                let cm = super::super::merged::CachedMerged::from_merged(&merged, &st, &[]);
+                let (mut rows, def) = cm.hydrate_lazy_all(&st, &[]);
+                let t0 = Instant::now();
+                let (secs_arcs, _, _, _, _) = super::super::sections::build_and_jump_cached_with_page_lazy_far_deferred_arcs(
+                    &st, &[], &mut rows,
+                    super::super::sections::LazySource { cm: &cm, deferred: &def },
+                    &Value::Null, &sc_tick, Some(Value::Null), Some(Value::Null), cached_chats_arc.clone(), None, false,
+                );
+                let dt_sec = t0.elapsed().as_secs_f64() * 1000.0;
+
+                let mut core_map = serde_json::Map::new();
+                core_map.insert("sideTabs".into(), json!([{"id":"focus","count":1},{"id":"projects","count":40}]));
+                core_map.insert("bots".into(), json!([]));
+                let t1 = Instant::now();
+                let mut discarded = Vec::new();
+                let mut work = Vec::new();
+                let sp = crate::retained::Packed::new_pending_array(secs_arcs, &mut work);
+                let cf = Arc::new(CoreFields::from_map_with_prepacked_into(
+                    core_map,
+                    prev_core_ref.as_deref().map(|c| &c.fields),
+                    vec![("sections".into(), sp)],
+                    &mut discarded,
+                    &mut work,
+                ));
+                let sf = Arc::new(SnapFields::from_map_with_prepacked_into(
+                    i as u64 + 1, 1, serde_json::Map::new(), Some(Arc::clone(&cf)), None, None, Vec::new(), &mut discarded, &mut work,
+                ));
+                crate::retained::Packed::spawn_deferred_batch(work);
+                let dt_pack = t1.elapsed().as_secs_f64() * 1000.0;
+
+                let mut dt_delta = 0.0;
+                if let Some(ps) = prev_snap.as_deref() {
+                    let sctx = crate::delta::SnapDiffCtx { old_snap: Some(ps), new_snap: Some(sf.as_ref()), ..Default::default() };
+                    let t2 = Instant::now();
+                    let ops = crate::delta::diff_with_snaps(&body_stub, &body_stub, &sctx).unwrap();
+                    dt_delta = t2.elapsed().as_secs_f64() * 1000.0;
+                    std::hint::black_box(ops);
+                }
+                if i >= 5 {
+                    sec_new_s.push(dt_sec);
+                    pack_new_s.push(dt_pack);
+                    delta_new_s.push(dt_delta);
+                }
+                prev_core_ref = Some(cf);
+                prev_snap = Some(sf);
+            }
+
+            // Prepare two materialized section arrays (v0 and v1 differing only in p05 live swarm) for 75793cacfd & c980edfaed comparisons
+            assert!(st.apply(&json!({"$":"RoomPosted","room":"r_sw05","id":"rp_cmp0","from":"w1","text":"cmp 0","at":now_s + 2})));
+            let m0 = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+            let cm0 = super::super::merged::CachedMerged::from_merged(&m0, &st, &[]);
+            let (mut r0, d0) = cm0.hydrate_lazy_all(&st, &[]);
+            let (sec_v0, _, _, _, _) = super::super::sections::build_and_jump_cached_with_page_lazy_far_deferred(
+                &st, &[], &mut r0, super::super::sections::LazySource { cm: &cm0, deferred: &d0 },
+                &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None, None, false,
+            );
+            assert!(st.apply(&json!({"$":"RoomPosted","room":"r_sw05","id":"rp_cmp1","from":"w1","text":"cmp 1","at":now_s + 3})));
+            let m1 = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+            let cm1 = super::super::merged::CachedMerged::from_merged(&m1, &st, &[]);
+            let (mut r1, d1) = cm1.hydrate_lazy_all(&st, &[]);
+            let (sec_v1, _, _, _, _) = super::super::sections::build_and_jump_cached_with_page_lazy_far_deferred(
+                &st, &[], &mut r1, super::super::sections::LazySource { cm: &cm1, deferred: &d1 },
+                &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None, None, false,
+            );
+
+            // Also measure sections build WITHOUT section cache (materializing Value::Array via Value::clone like pre-fix)
+            let mut sec_old_s = Vec::with_capacity(iters);
+            for i in 0..(iters + 5) {
+                let sec_in = if i % 2 == 0 { &sec_v0 } else { &sec_v1 };
+                let t0 = Instant::now();
+                let cloned = sec_in.clone();
+                let dt = t0.elapsed().as_secs_f64() * 1000.0;
+                std::hint::black_box(cloned);
+                if i >= 5 { sec_old_s.push(dt); }
+            }
+
+            // --- 2. 75793cacfd BASELINE: sections skipped in from_reusing -> HotValue::One; delta diffs full Value::Array ---
+            let mut pack_7579_s = Vec::with_capacity(iters);
+            let mut delta_7579_s = Vec::with_capacity(iters);
+            let mut prev_snap_7579: Option<Arc<SnapFields>> = None;
+            let mut prev_core_7579: Option<Arc<CoreFields>> = None;
+            for i in 0..(iters + 5) {
+                let sec_val = if i % 2 == 0 { sec_v0.clone() } else { sec_v1.clone() };
+                let mut core_map = serde_json::Map::new();
+                core_map.insert("sections".into(), sec_val);
+                core_map.insert("sideTabs".into(), json!([{"id":"focus","count":1},{"id":"projects","count":40}]));
+                core_map.insert("bots".into(), json!([]));
+                let t1 = Instant::now();
+                let mut discarded = Vec::new();
+                let mut work = Vec::new();
+                let cf = Arc::new(CoreFields::from_map_collecting_into(
+                    core_map,
+                    prev_core_7579.as_deref().map(|c| &c.fields),
+                    &mut discarded,
+                    &mut work,
+                ));
+                let sf = Arc::new(SnapFields::from_map_with_prepacked_into(
+                    i as u64 + 1, 1, serde_json::Map::new(), Some(Arc::clone(&cf)), None, None, Vec::new(), &mut discarded, &mut work,
+                ));
+                crate::retained::Packed::spawn_deferred_batch(work);
+                let dt_pack = t1.elapsed().as_secs_f64() * 1000.0;
+
+                let mut dt_delta = 0.0;
+                if let Some(ps) = prev_snap_7579.as_deref() {
+                    let sctx = crate::delta::SnapDiffCtx { old_snap: Some(ps), new_snap: Some(sf.as_ref()), ..Default::default() };
+                    let t2 = Instant::now();
+                    let ops = crate::delta::diff_with_snaps(&body_stub, &body_stub, &sctx).unwrap();
+                    dt_delta = t2.elapsed().as_secs_f64() * 1000.0;
+                    std::hint::black_box(ops);
+                }
+                if i >= 5 {
+                    pack_7579_s.push(dt_pack);
+                    delta_7579_s.push(dt_delta);
+                }
+                prev_core_7579 = Some(cf);
+                prev_snap_7579 = Some(sf);
+            }
+
+            // --- 3. c980edfaed (PR #3286): value_eq_ordered_bounded(..., 2048) per section inside pack ---
+            let mut pack_c980_s = Vec::with_capacity(iters);
+            let mut delta_c980_s = Vec::with_capacity(iters);
+            let mut prev_snap_c980: Option<Arc<SnapFields>> = None;
+            let mut prev_core_c980: Option<Arc<CoreFields>> = None;
+            for i in 0..(iters + 5) {
+                let sec_val = if i % 2 == 0 { sec_v0.clone() } else { sec_v1.clone() };
+                let mut core_map = serde_json::Map::new();
+                core_map.insert("sideTabs".into(), json!([{"id":"focus","count":1},{"id":"projects","count":40}]));
+                core_map.insert("bots".into(), json!([]));
+                let t1 = Instant::now();
+                let mut discarded = Vec::new();
+                let mut work = Vec::new();
+                let prev_arr = prev_core_c980.as_deref()
+                    .and_then(|c| c.fields.field("sections"))
+                    .and_then(crate::retained::Packed::try_get_hot_array);
+                let Value::Array(arr) = sec_val else { unreachable!() };
+                let mut items: Vec<Arc<Value>> = Vec::with_capacity(arr.len());
+                for sec in arr {
+                    let mut reused_sec = None;
+                    if let Some(pa) = prev_arr.as_deref() {
+                        if let Some(sid) = sec.get("id").and_then(Value::as_str) {
+                            if let Some(old_sec) = pa.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(sid)) {
+                                let mut budget = 2048;
+                                if crate::delta::value_eq_ordered_bounded(old_sec.as_ref(), &sec, &mut budget) {
+                                    reused_sec = Some(Arc::clone(old_sec));
+                                }
+                            }
+                        }
+                    }
+                    if let Some(old_arc) = reused_sec {
+                        discarded.push(sec);
+                        items.push(old_arc);
+                    } else {
+                        items.push(Arc::new(sec));
+                    }
+                }
+                let sp = crate::retained::Packed::new_pending_array(items, &mut work);
+                let cf = Arc::new(CoreFields::from_map_with_prepacked_into(
+                    core_map,
+                    prev_core_c980.as_deref().map(|c| &c.fields),
+                    vec![("sections".into(), sp)],
+                    &mut discarded,
+                    &mut work,
+                ));
+                let sf = Arc::new(SnapFields::from_map_with_prepacked_into(
+                    i as u64 + 1, 1, serde_json::Map::new(), Some(Arc::clone(&cf)), None, None, Vec::new(), &mut discarded, &mut work,
+                ));
+                crate::retained::Packed::spawn_deferred_batch(work);
+                let dt_pack = t1.elapsed().as_secs_f64() * 1000.0;
+
+                let mut dt_delta = 0.0;
+                if let Some(ps) = prev_snap_c980.as_deref() {
+                    let sctx = crate::delta::SnapDiffCtx { old_snap: Some(ps), new_snap: Some(sf.as_ref()), ..Default::default() };
+                    let t2 = Instant::now();
+                    let ops = crate::delta::diff_with_snaps(&body_stub, &body_stub, &sctx).unwrap();
+                    dt_delta = t2.elapsed().as_secs_f64() * 1000.0;
+                    std::hint::black_box(ops);
+                }
+                if i >= 5 {
+                    pack_c980_s.push(dt_pack);
+                    delta_c980_s.push(dt_delta);
+                }
+                prev_core_c980 = Some(cf);
+                prev_snap_c980 = Some(sf);
+            }
+
+            (
+                stats(sec_new_s),
+                stats(pack_new_s),
+                stats(delta_new_s),
+                stats(sec_old_s),
+                stats(pack_7579_s),
+                stats(delta_7579_s),
+                stats(pack_c980_s),
+                stats(delta_c980_s),
+            )
+        });
+
+        eprintln!("=== bench_sections_pack_delta_3286 (40 projects x 25 threads, single-project swarm tick, N={iters}) ===");
+        eprintln!("present.sections (this_fix):         p50={:.3}ms  p95={:.3}ms  mean={:.3}ms  (sec_clone_saved_ref mean={:.3}ms)", sec_new.0, sec_new.1, sec_new.2, sec_old_like.2);
+        eprintln!("present.unified.pack (75793cacfd):   p50={:.3}ms  p95={:.3}ms  mean={:.3}ms", pack_7579.0, pack_7579.1, pack_7579.2);
+        eprintln!("present.unified.pack (c980edfaed):   p50={:.3}ms  p95={:.3}ms  mean={:.3}ms", pack_c980.0, pack_c980.1, pack_c980.2);
+        eprintln!("present.unified.pack (this_fix):     p50={:.3}ms  p95={:.3}ms  mean={:.3}ms", pack_new.0, pack_new.1, pack_new.2);
+        eprintln!("view.delta (75793cacfd):             p50={:.3}ms  p95={:.3}ms  mean={:.3}ms", delta_7579.0, delta_7579.1, delta_7579.2);
+        eprintln!("view.delta (c980edfaed):             p50={:.3}ms  p95={:.3}ms  mean={:.3}ms", delta_c980.0, delta_c980.1, delta_c980.2);
+        eprintln!("view.delta (this_fix):               p50={:.3}ms  p95={:.3}ms  mean={:.3}ms", delta_new.0, delta_new.1, delta_new.2);
+        eprintln!("COMBINED pack+delta (75793cacfd):    mean={:.3}ms", pack_7579.2 + delta_7579.2);
+        eprintln!("COMBINED pack+delta (c980edfaed):    mean={:.3}ms", pack_c980.2 + delta_c980.2);
+        eprintln!("COMBINED pack+delta (this_fix):      mean={:.3}ms", pack_new.2 + delta_new.2);
+        eprintln!("COMBINED sec+pack+delta (this_fix):  mean={:.3}ms", sec_new.2 + pack_new.2 + delta_new.2);
 
         super::super::sections::clear_proj_row_cache();
         crate::sidebar::clear_plan_caches();

@@ -2179,7 +2179,7 @@ impl State {
                     }
                     let touches_chat = match kind {
                         "ProjectCreated" | "ProjectRemoved" | "ThreadProjectSet" => true,
-                        "UberSet" | "BotSet" | "BotDeleted" => false,
+                        "UberSet" | "BotSet" | "BotDeleted" | "RoomPosted" => false,
                         "RoomSet" => {
                             let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
                             e.get("kind").and_then(Value::as_str) == Some("swarm")
