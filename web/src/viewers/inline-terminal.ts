@@ -3,6 +3,7 @@
 // Shares the hub's live `term.*` session state with the right-side Terminal pane and supports
 // one-click handoff ("Side pane") to dock the same session on the right.
 
+import { restCaret } from "./terminal-caret";
 import { Terminal } from "../../vendor/xterm/xterm.js";
 import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import type { HubClient } from "../ws";
@@ -281,6 +282,7 @@ export function mountInlineTerminalCard(
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
+  const stopCaret = restCaret(host);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   // Shift+Esc returns focus to composer, matching GPUI `term.rs`.
@@ -431,6 +433,7 @@ export function mountInlineTerminalCard(
       resizeObs.disconnect();
       dataDisp.dispose();
       unsub();
+      stopCaret();
       term.dispose();
       if (!handedOff) {
         void opts.hub.rpc("term.unwatch", { key: opts.key }).catch(() => {});

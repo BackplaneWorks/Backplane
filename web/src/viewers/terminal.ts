@@ -10,6 +10,7 @@ import {
   type PendingTermFocus,
 } from "./terminal-state";
 import type { ViewerHostApi } from "../app";
+import { restCaret } from "./terminal-caret";
 import { prefillText } from "../copy-kind";
 
 /** Run in terminal (md.ts): what waits to be typed into the chat's shell, set on `window` by the app (this pane is its own chunk). */
@@ -171,6 +172,7 @@ export function mountTerminalPane(
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
+  const stopCaret = restCaret(host);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   function syncSessionSelect(): void {
@@ -429,6 +431,7 @@ export function mountTerminalPane(
       resizeObs.disconnect();
       dataDisp.dispose();
       unsub();
+      stopCaret();
       term.dispose();
       if (sw.activeKey) {
         void api.hub.rpc("term.unwatch", { key: sw.activeKey }).catch(() => {});
@@ -470,6 +473,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  const stopCaret = restCaret(host);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
   let session = "", generation = 0, ready = false, ended = false;
   const fail = (message: unknown) => {
@@ -565,7 +569,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   dialog.addEventListener("close", () => {
     ++generation;
     ready = false;
-    observer.disconnect(); off(); stateOff(); term.dispose(); dialog.remove();
+    observer.disconnect(); off(); stateOff(); stopCaret(); term.dispose(); dialog.remove();
     if (session) {
       void hub.rpc("term.stop", { key: session }).catch(() => {}).finally(() => {
         void hub.rpc("term.unwatch", { key: session }).catch(() => {});
