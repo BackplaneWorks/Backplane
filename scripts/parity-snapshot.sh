@@ -4,7 +4,7 @@
 #   scripts/parity-snapshot.sh <branch worktree that holds viewer_parity_tests.rs>
 # The generator is `generate_main_snapshot` in the branch's native/host/src/present/viewer_parity_tests.rs, run here with the part of
 # that file above its `// ---- branch-only` line; it refuses when this tree has branch-only code, and the snapshot names this commit and its content hash.
-# PARITY_REMOTE=<lane>: build and run on h@backplane (scripts/bp-build.sh) instead of here.
+# PARITY_REMOTE=<lane>: build and run on the remote Linux builder (scripts/bp-build.sh) instead of here.
 set -euo pipefail
 BRANCH=${1:?usage: parity-snapshot.sh <branch worktree>}
 here=$(git rev-parse --show-toplevel); cd "$here"
@@ -18,9 +18,11 @@ sed '/^\/\/ ---- branch-only/,$d' "$src" > native/host/src/present/viewer_parity
 grep -q 'mod viewer_parity_tests' native/host/src/present/mod.rs || sed -i 's|^pub mod window;|pub mod window;\n#[cfg(test)] mod viewer_parity_tests;|' native/host/src/present/mod.rs
 cmd="cd native/host && PARITY_MAIN_COMMIT=$commit cargo test --bin backplane-hub present::viewer_parity_tests::generate_main_snapshot -- --ignored"
 if [ -n "${PARITY_REMOTE:-}" ]; then
+  . "$here/scripts/lib-fleet.sh"
+  HOST=$(bp_linux_host)
   scripts/bp-build.sh "$PARITY_REMOTE" "$cmd"
   mkdir -p native/host/src/present/testdata
-  rsync -a "h@backplane:bp-gpui-build/$PARITY_REMOTE/native/host/src/present/testdata/" native/host/src/present/testdata/
+  rsync -a "$HOST:bp-gpui-build/$PARITY_REMOTE/native/host/src/present/testdata/" native/host/src/present/testdata/
 else
   (cd native/host && BP_NO_BOAT=1 PARITY_MAIN_COMMIT=$commit ../../scripts/cargo-q test --offline --bin backplane-hub present::viewer_parity_tests::generate_main_snapshot -- --ignored)
 fi

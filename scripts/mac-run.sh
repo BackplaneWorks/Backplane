@@ -3,7 +3,9 @@
 # usage: scripts/mac-run.sh LOGNAME [client args...]   -> logs in ~/bp-gpui-desktop/logs/LOGNAME.{out,err}
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd); L=$1; shift
-exec "$ROOT/build/gpui/mac-ssh" hs-mac-mini "sh -s" -- "$L" "$@" <<'R'
+. "$ROOT/scripts/lib-fleet.sh"
+HOST=$(bp_mac_host)
+exec "$ROOT/build/gpui/mac-ssh" "$HOST" "sh -s" -- "$L" "$@" <<'R'
 set -eu
 L=$1; shift; cd ~/bp-gpui-desktop
 A=BackplaneGPUI.app; mkdir -p $A/Contents/MacOS

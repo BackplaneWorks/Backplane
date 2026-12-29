@@ -6,7 +6,8 @@
 #   TS_KEY_FILE=/path/to/key scripts/winvm/winvm-tailscale.sh bp-winbuild
 set -euo pipefail
 vm=${1:?usage: winvm-tailscale.sh VM}
-rg=${WINVM_RG:-BP-WIN-RG}
+. "$(cd "$(dirname "$0")/.." && pwd)/lib-fleet.sh"
+rg=$(bp_winvm_rg)
 : "${TS_KEY_FILE:?TS_KEY_FILE: a file holding the Tailscale auth key}"
 id=$(az vm show -g "$rg" -n "$vm" --query id -o tsv)
 body=$(mktemp); trap 'rm -f "$body"' EXIT; chmod 600 "$body"

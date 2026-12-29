@@ -7,6 +7,7 @@
 set -u
 . "$(dirname "$0")/../lib-bptmp.sh"
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")}
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 M=${M:-$ROOT/build/gpui/mac-ssh}; [ -x "$M" ] || M=$MAIN/build/gpui/mac-ssh
 U=${SIM_UDID:-E3BC1B9E-AE4D-498C-97AF-B22FE897B41F}; D=${D:-bp-gpui-ios-clone}; OUT=$ROOT/build/mobile/ios-clone; rm -rf "$OUT"; mkdir -p "$OUT"
 PORT=${PORT:-3871}; HOST=${HOST:-$(tailscale ip -4 | head -1)}; HUBBIN=${HUBBIN:-$ROOT/native/host/target/fast/backplane-hub}
@@ -35,10 +36,10 @@ TOK=$(cat "$H/hub/home/token")
 stop() { H=$H/hub sh "$ROOT/scripts/mobile/data-hub.sh" stop; cp "$H/hub/hub.log" "$OUT/hub.log" 2>/dev/null; [ "${KEEP:-}" = 1 ] || rm -rf "$H"; }
 trap stop EXIT
 M=$M D=$D MAIN=$MAIN "$ROOT/scripts/mobile/ios-check.sh" | tail -8
-printf %s "$TOK" > "$OUT/token"; RSYNC_RSH=$M rsync -a "$OUT/token" hs-mac-mini:$D/token; rm -f "$OUT/token"
-RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" hs-mac-mini:$D/e2e/
-$M hs-mac-mini "cd ~/$D/e2e && rm -rf ~/$D/out && SIM_UDID=$U OUT=\$HOME/$D/out HUB_HOST=$HOST HUB_PORT=$PORT HUB_TOKEN_FILE=\$HOME/$D/token CLONE_REPO=file://$H/repos/kit.git CLONE_REPO2=file://$H/repos/notes.git APP=\$HOME/$D/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app sh ./run.sh data-clone; cat ~/$D/out/data-clone.assert.txt; rm -f ~/$D/token; xcrun simctl shutdown $U"
-RSYNC_RSH=$M rsync -a hs-mac-mini:$D/out/ "$OUT/"
+printf %s "$TOK" > "$OUT/token"; RSYNC_RSH=$M rsync -a "$OUT/token" "$MAC_HOST":$D/token; rm -f "$OUT/token"
+RSYNC_RSH=$M rsync -a --delete "$ROOT/test/e2e/ios/" "$MAC_HOST":$D/e2e/
+$M "$MAC_HOST" "cd ~/$D/e2e && rm -rf ~/$D/out && SIM_UDID=$U OUT=\$HOME/$D/out HUB_HOST=$HOST HUB_PORT=$PORT HUB_TOKEN_FILE=\$HOME/$D/token CLONE_REPO=file://$H/repos/kit.git CLONE_REPO2=file://$H/repos/notes.git APP=\$HOME/$D/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app sh ./run.sh data-clone; cat ~/$D/out/data-clone.assert.txt; rm -f ~/$D/token; xcrun simctl shutdown $U"
+RSYNC_RSH=$M rsync -a "$MAC_HOST":$D/out/ "$OUT/"
 ls "$H/user/Documents/" > "$OUT/documents.txt" 2>&1
 python3 -c "
 import json;j=json.load(open('$OUT/data-clone.json'));print(j['status'], j.get('blocked'), j.get('notes'));[print(s['do'],s['ok'],s.get('result_ms')) for s in j['metrics']['steps']]"

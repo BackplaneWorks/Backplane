@@ -6,14 +6,14 @@
 # debug app in its own process (the bpgpui://unpair link: no pm clear, no force-stop), and `ensure` restarts this emulator between runs when
 # it is over a threshold (default 5000 MB), for workloads that must restart processes. 2 GB guest RAM; Bluetooth off (no test uses it).
 # EMU_PORT (default 5584): each worktree that runs an emulator takes its own, or `adb` here reaches another thread's device.
-# EMU_AVD (default bp-gpui-android): the AVD's name, in this worktree's own AVD folder.
+# EMU_AVD (default bp-android): the AVD's name, in this worktree's own AVD folder.
 # Only this instance is ever touched: it runs as its own user service (bp-emu-<port>), so it outlives the job that started it and one
 # boot serves many runs; it gets its own netsimd instance (from its port), so starting or stopping it never restarts the netsimd other
 # emulators use; stop ends this unit and this serial only. Nothing here stops netsimd or an adb server.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd); W=$ROOT/build/gpui/android
 ANDROID_HOME=$HOME/Android-sdk-writable; export ANDROID_HOME ANDROID_SDK_ROOT=$ANDROID_HOME JAVA_HOME=${JAVA_HOME:-/usr/lib/jvm/java-17-openjdk-amd64} ANDROID_AVD_HOME=$W/avd
-PORT=${EMU_PORT:-5584}; AVD=${EMU_AVD:-bp-gpui-android}; UNIT=bp-emu-$PORT; ADB="$ANDROID_HOME/platform-tools/adb -s emulator-$PORT"; IMG="system-images;android-34;google_apis;x86_64"
+PORT=${EMU_PORT:-5584}; AVD=${EMU_AVD:-bp-android}; UNIT=bp-emu-$PORT; ADB="$ANDROID_HOME/platform-tools/adb -s emulator-$PORT"; IMG="system-images;android-34;google_apis;x86_64"
 NETSIM=$(( PORT / 2 % 90 + 10 ))   # this emulator's own netsimd instance (consoles take even ports; the default instance, 0, is left to others)
 booted() { [ "$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; }
 case "${1:-}" in

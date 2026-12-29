@@ -2,7 +2,7 @@
 # iOS size matrix (docs/e2e/SIZES.md): the app's screens on each simulator in sizes.json (phones.ios), portrait and landscape, at several Dynamic Type sizes;
 # the XCUITest LayoutAudit (UITests/LayoutTests.swift) records each screen's accessibility tree and a screenshot, test/e2e/layout/ios_check.py judges them.
 #   layout.sh [--sims "iPhone 16,iPad (10th generation)"] [--orient portrait,landscape] [--text L,XXXL,AX3]      (on the Mac, under the mac-heavy lock; never on a phone)
-# env: HUB_HOST HUB_PORT HUB_TOKEN_FILE (a fixture hub, serve-fixture.mjs on h@backplane), OUT (default ./layout-out), APP (the built Backplane.app), E2E_DD.
+# env: HUB_HOST HUB_PORT HUB_TOKEN_FILE (a fixture hub, serve-fixture.mjs on a remote Linux host), OUT (default ./layout-out), APP (the built Backplane.app), E2E_DD.
 # Writes $OUT/<sim>/<orient>-<text>/layout-<screen>.{json,png}, $OUT/findings.json (ios_check's), $OUT/report.md; exit 1 when a finding is new (ios-known.json).
 # NOT RUN on this branch: written on a Linux desktop; the Mac mini's jobs wait for its owner (see docs/e2e/SIZES.md).
 set -u

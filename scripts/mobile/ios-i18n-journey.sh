@@ -6,18 +6,19 @@
 #   HUBBIN=<a backplane-hub> (default the published build in ~/.backplane-gpui-dev/CURRENT)   PORT (3871)   HOST (this machine's tailnet IPv4)
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 D=${D:-bp-i18n-ios-journey}; OUT=$ROOT/build/mobile/ios-i18n; rm -rf "$OUT"; mkdir -p "$OUT"
 . "$ROOT/scripts/lib-bptmp.sh"
 export PORT=${PORT:-3871} HOST=${HOST:-$(tailscale ip -4 | head -1)} H=${H:-$BP_TMP/bp-i18n-ios-hub}
 export HUBBIN=${HUBBIN:-$HOME/.backplane-gpui-dev/builds/$(cat "$HOME/.backplane-gpui-dev/CURRENT")/backplane-hub}
 [ -x "$HUBBIN" ] || { echo "no hub at $HUBBIN"; exit 1; }
 M=$M D=$D "$ROOT/scripts/mobile/ios-check.sh" | tail -8
-$M hs-mac-mini "test -d ~/$D/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app" || { echo "the app did not build"; exit 1; }
+$M "$MAC_HOST" "test -d ~/$D/ios/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app" || { echo "the app did not build"; exit 1; }
 sh "$ROOT/scripts/mobile/data-hub.sh" start || exit 1
 trap 'sh "$ROOT/scripts/mobile/data-hub.sh" stop; rm -rf "$H"' EXIT
-printf %s "$(cat $H/home/token)" > $OUT/token; RSYNC_RSH=$M rsync -a $OUT/token hs-mac-mini:$D/token; rm -f $OUT/token
-RSYNC_RSH=$M rsync -a --delete $ROOT/test/e2e/ios/ hs-mac-mini:$D/e2e/
-$M hs-mac-mini "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+printf %s "$(cat $H/home/token)" > $OUT/token; RSYNC_RSH=$M rsync -a $OUT/token "$MAC_HOST":$D/token; rm -f $OUT/token
+RSYNC_RSH=$M rsync -a --delete $ROOT/test/e2e/ios/ "$MAC_HOST":$D/e2e/
+$M "$MAC_HOST" "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 U=\$(xcrun simctl create bp-i18n-ios 'iPhone 17' com.apple.CoreSimulator.SimRuntime.iOS-26-5) || exit 1; echo sim \$U
 lang() { xcrun simctl shutdown \$U >/dev/null 2>&1; xcrun simctl boot \$U; xcrun simctl bootstatus \$U -b >/dev/null 2>&1
   xcrun simctl spawn \$U defaults write -g AppleLanguages -array \$1 && xcrun simctl spawn \$U defaults write -g AppleLocale \$2
@@ -29,7 +30,7 @@ rm -rf ~/$D/out
 lang ja-JP ja_JP; run auto
 lang en-US en_US; run settings
 xcrun simctl shutdown \$U; xcrun simctl delete \$U"
-RSYNC_RSH=$M rsync -a --exclude '*.xcresult' --exclude '*.mp4' hs-mac-mini:$D/out/ $OUT/
+RSYNC_RSH=$M rsync -a --exclude '*.xcresult' --exclude '*.mp4' "$MAC_HOST":$D/out/ $OUT/
 for m in auto settings; do python3 -c "
 import json;j=json.load(open('$OUT/$m/data-i18n.json'));print('$m', j['status'], j.get('notes', [])[:-1]);[print(' ', s['do'], s['ok']) for s in j['metrics']['steps']]"; done
 ls $OUT/*/*.png

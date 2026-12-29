@@ -465,7 +465,7 @@ pub(super) fn snapshot_with_link(home: &Path, entry: &str, src: &str, thread: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    // canonical: `source()` refuses a path with a link anywhere on it, so a TMPDIR that is itself a link (h@backplane, macOS /var) must be resolved first
+    // canonical: `source()` refuses a path with a link anywhere on it, so a TMPDIR that is itself a link (symlinked Linux /tmp, macOS /var) must be resolved first
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::canonical(&format!("mi-{n}")) }
     fn png(w: u32, h: u32) -> Vec<u8> { let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; v.extend(w.to_be_bytes()); v.extend(h.to_be_bytes()); v.extend([8, 6, 0, 0, 0]); v.extend([0u8; 16]); v }
     /// Windows: an image an agent names as C:\\x\\y.png (the hub's own attachments are written so) is allowed, a climb under either separator is not.

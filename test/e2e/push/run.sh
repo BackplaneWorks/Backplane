@@ -4,7 +4,7 @@
 #   MODE apns: real APNs sandbox to the simulator's real token
 # Own Mac folder (MAC_DIR), own simulator (bp-push), heavy steps under the Mac lock. No phone is ever involved: the hub's only device is the simulator. Stops what it started, by pid.
 set -u
-MODE=${1:?sink or apns}; HUB=${2:?hub binary}; ROOT=$(cd "$(dirname "$0")/../../.." && pwd); OUT=${3:-$ROOT/build/push-e2e/$MODE}
+MODE=${1:?sink or apns}; HUB=${2:?hub binary}; ROOT=$(cd "$(dirname "$0")/../../.." && pwd); OUT=${3:-$ROOT/build/push-e2e/$MODE}; . "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 mkdir -p "$HOME/.cache/respectful-push"; T=$(mktemp -d "$HOME/.cache/respectful-push/e2e.XXXXXX"); PORT=${PORT:-3860}; MAC_DIR=${MAC_DIR:-backplane-ios-push}; SIM=${SIM:-bp-push}; APP_ID=${APP_ID:-dev.backplane.works}
 M=${MAC_SSH:-$HOME/.cache/respectful-push/mac-ssh}; rm -rf "$OUT"; mkdir -p "$OUT"   # no result of an earlier run is ever read as this one's
 . "$ROOT/test/e2e/lib/own-group.sh"; pids=(); stop() { curl -s -m3 "http://127.0.0.1:$((PORT+1))/stop" >/dev/null 2>&1; sleep 1; for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; own_stop; }
@@ -13,19 +13,19 @@ cd "$ROOT/test/e2e/push"
 MODE=$MODE PERF_REPO=$ROOT own bun ctl.mjs "$T" "$HUB" "$PORT" > "$OUT/ctl.log" 2>&1; pids+=($!)
 for _ in $(seq 60); do grep -q '^ready' "$OUT/ctl.log" && break; sleep 1; done
 grep -q '^ready' "$OUT/ctl.log" || { echo "the hub did not start"; tail -5 "$OUT/ctl.log"; exit 1; }
-$M -N -o ExitOnForwardFailure=yes -R $PORT:127.0.0.1:$PORT -R $((PORT+1)):127.0.0.1:$((PORT+1)) hs-mac-mini & pids+=($!)
+$M -N -o ExitOnForwardFailure=yes -R $PORT:127.0.0.1:$PORT -R $((PORT+1)):127.0.0.1:$((PORT+1)) "$MAC_HOST" & pids+=($!)
 sleep 3; kill -0 "${pids[-1]}" || { echo "the tunnel did not start"; exit 1; }
 TOK=$(cat "$T/home/token")
 export RSYNC_RSH=$M
-rsync -a --delete "$ROOT/test/e2e/ios/" hs-mac-mini:$MAC_DIR/e2e/
-U=$($M hs-mac-mini "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; xcrun simctl list devices available | grep -E '^ +$SIM \(' | grep -o '[0-9A-F-]\{36\}' | head -1 | grep . || xcrun simctl create $SIM 'iPhone 17 Pro'")
+rsync -a --delete "$ROOT/test/e2e/ios/" "$MAC_HOST":$MAC_DIR/e2e/
+U=$($M "$MAC_HOST" "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; xcrun simctl list devices available | grep -E '^ +$SIM \(' | grep -o '[0-9A-F-]\{36\}' | head -1 | grep . || xcrun simctl create $SIM 'iPhone 17 Pro'")
 echo "simulator $U" | tee "$OUT/run.log"
 if [ "$MODE" = sink ]; then # hand each payload the hub wrote to the simulator, unchanged
   ( seen=0; while :; do for f in "$T"/sink/*.json; do [ -e "$f" ] || continue; n=$(basename "$f"); [ -e "$T/done-$n" ] && continue; : > "$T/done-$n"; cp "$f" "$OUT/payload-$n"
-      python3 -c "import json,sys;print(json.dumps(json.load(open(sys.argv[1]))['payload']))" "$f" | $M hs-mac-mini "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; xcrun simctl push $U $APP_ID -" >> "$OUT/simctl-push.log" 2>&1
+      python3 -c "import json,sys;print(json.dumps(json.load(open(sys.argv[1]))['payload']))" "$f" | $M "$MAC_HOST" "export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; xcrun simctl push $U $APP_ID -" >> "$OUT/simctl-push.log" 2>&1
     done; sleep 0.5; done ) & pids+=($!)
 fi
-$M hs-mac-mini "
+$M "$MAC_HOST" "
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; cd ~/$MAC_DIR
 while [ -d /tmp/bp-mac-heavy.lock ]; do sleep 5; done
 xcrun simctl boot $U 2>/dev/null; xcrun simctl bootstatus $U -b >/dev/null 2>&1
@@ -41,7 +41,7 @@ xcrun simctl spawn $U log show --last 15m --predicate 'process == \"Backplane\" 
 xcrun simctl spawn $U log show --last 15m --predicate '(process == \"Backplane\" AND NOT eventMessage CONTAINS \"InterfaceStyle\") OR (process == \"runningboardd\" AND eventMessage CONTAINS \"dev.backplane\" AND (eventMessage CONTAINS[c] \"terminat\" OR eventMessage CONTAINS[c] \"kill\" OR eventMessage CONTAINS[c] \"watchdog\" OR eventMessage CONTAINS[c] \"exit\"))' --style compact > e2e-out/app.log 2>/dev/null
 rm -f e2e-token; rm -rf e2e-out/push.xcresult; xcrun simctl shutdown $U 2>/dev/null; exit \$rc
 " 2>&1 | tail -20 | tee -a "$OUT/run.log"; rc=${PIPESTATUS[0]}
-rsync -a hs-mac-mini:$MAC_DIR/e2e-out/ "$OUT/"
+rsync -a "$MAC_HOST":$MAC_DIR/e2e-out/ "$OUT/"
 # what the hub saw, with no token in it
 python3 - "$T/home/events.jsonl" "$OUT/hub-push-events.jsonl" <<'PY'
 import json,sys

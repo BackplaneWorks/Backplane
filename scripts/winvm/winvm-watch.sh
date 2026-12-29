@@ -15,7 +15,8 @@
 #   scripts/winvm/winvm-watch.sh --dry-run  # say what it would do
 set -uo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:$PATH
-rg=${WINVM_RG:-BP-WIN-RG}
+rg=${WINVM_RG:-$(awk -F= '$1=="WINVM_RG"{gsub(/^["\047]|["\047]$/,"",$2); print $2; exit}' "${BP_CI_RUNNERS_CONF:-$HOME/.config/bp-ci/runners.env}" 2>/dev/null || true)}
+: "${rg:?set WINVM_RG or configure WINVM_RG in ~/.config/bp-ci/runners.env}"
 free_limit_min=${WINVM_FREE_MINUTES:-30}
 state=${WINVM_STATE:-$HOME/.cache/bp-winvm}
 dry=; [ "${1:-}" = --dry-run ] && dry=1

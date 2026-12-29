@@ -50,7 +50,7 @@ Status: **done** (built and driven on the emulator), **built** (iOS: compiled on
 - Hub: Rust `backplane-hub` built here (`cargo build --profile fast`, own target dir), seeded by `scripts/mobile/data-hub.sh` (a project, threads, a bot, a room; stand-in agent).
   `cargo test --profile fast --bin backplane-hub -- data:: notify_for turn_start capabilities`: 12 pass (two new: additions, notify). `bun test/mobile/data_protocol.mjs`: 20 checks pass (base, additions, picture round trip).
 - Android: `scripts/mobile/android-e2e.sh` on the API 34 emulator drives the UI through uiautomator and asserts at every step (pair → search → pin → rename → model picker → settle → mention popup → ask approve → bot thread → room post → add project → attach and send a picture → background notification → Improvements → a thread started). "all steps passed"; screenshots `build/mobile/shots/e2e-*.png`.
-- iOS: `scripts/mobile/ios-check.sh` rsyncs `mobile/ios` to its own folder on hs-mac-mini and runs xcodebuild (Debug simulator, `-DDATA_APP`): the build succeeds and the new views are in the binary. Nothing was run in the simulator.
+- iOS: `scripts/mobile/ios-check.sh` rsyncs `mobile/ios` to its own folder on the macOS builder and runs xcodebuild (Debug simulator, `-DDATA_APP`): the build succeeds and the new views are in the binary. Nothing was run in the simulator.
 - Hub bugs found by driving it: the agents' `turn.start` ignored `attachments`/`agentText` (a picture was never in the history); a model chosen within a provider was not what `thread_json` showed (ModesSet, not ProviderSet); a hub entry without an id crashed the Android list (now keyed by position).
 
 ## Not tested

@@ -1,10 +1,11 @@
 #!/bin/sh
-# Capture real macOS menu bar icon (Dark & Light appearance) + open NSMenu on hs-mac-mini.
-# Must be run under the mac-heavy lock (via lockf -k /tmp/bp-mac-heavy.lockf on hs-mac-mini).
+# Capture real macOS menu bar icon (Dark & Light appearance) + open NSMenu on the macOS build host.
+# Must be run under the mac-heavy lock (via lockf -k /tmp/bp-mac-heavy.lockf on the macOS host).
 # Usage: assets/tray/macos_menubar_capture.sh <out_dir_local>
 set -eu
 OUT_LOCAL=${1:?usage: macos_menubar_capture.sh <out_dir_local>}
-HOST=${MAC_HOST:-hs-mac-mini}
+. "$(cd "$(dirname "$0")/../.." && pwd)/scripts/lib-fleet.sh"
+HOST=$(bp_mac_host)
 SSH="ssh -o BatchMode=yes"
 mkdir -p "$OUT_LOCAL"
 

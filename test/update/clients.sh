@@ -7,11 +7,12 @@
 # Each client gets a hub of its own (a rollback marks v0.0.2 bad). Runs on the desktop. Env: GPUI_LOCAL (the client binary here), APK (installed first when given).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$HERE/../..; HUB=${1:?usage: clients.sh HUB CLIENT...}; shift
-MACSSH=${MACSSH:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel)/build/gpui/mac-ssh hs-mac-mini}
+. "$ROOT/scripts/lib-fleet.sh"
+MACSSH=${MACSSH:-$(git -C "$(dirname "$0")" rev-parse --show-toplevel)/build/gpui/mac-ssh $(bp_mac_host)}
 case $HUB in
   local) RUN="bash -c"; IP=$(ip -4 -o route get 192.168.4.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p'); SRC=$ROOT; BIN=$ROOT/build/e2e-bin; PRE=;;
   mac) RUN="$MACSSH"; IP=${MAC_IP:-10.0.0.166}; SRC='$HOME/bp-remote-op/src'; BIN='$HOME/bp-remote-op/bin'; PRE='export PATH=/opt/homebrew/bin:$PATH;';;
-  backplane) RUN="ssh -o BatchMode=yes h@backplane"; IP=${BP_IP:-192.168.4.23}; SRC='$HOME/bp-remote-op/src'; BIN='$HOME/bp-remote-op/bin'; PRE='export PATH=$HOME/.cargo/bin:$PATH;';;
+  backplane) RUN="ssh -o BatchMode=yes $(bp_linux_host)"; IP=${BP_IP:?set BP_IP}; SRC='$HOME/bp-remote-op/src'; BIN='$HOME/bp-remote-op/bin'; PRE='export PATH=$HOME/.cargo/bin:$PATH;';;
   *) echo "HUB: local, mac or backplane"; exit 2;;
 esac
 W=$ROOT/build/lane/clients-$HUB; mkdir -p "$W"; PORT=${UPD_PORT:-3960}; PASS=0; FAILS=(); PHONE=${PHONE:-52220DLAQ001FC}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# on h@backplane: a hub of our own for the iOS checks, stand-in agents only. usage: run.sh start|stop
+# on the remote Linux host: a hub of our own for the iOS checks, stand-in agents only. usage: run.sh start|stop
 # (the hub binary is ~/bp-gpui-ios-hub/hub; the folder is deleted by the caller)
 set -eu
 H=$HOME/bp-gpui-ios-hub; BUN=$HOME/.bun/bin/bun; IP=100.96.192.111; PORT=3811

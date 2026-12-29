@@ -3,8 +3,9 @@
 # usage: scripts/mobile/ios-check.sh        (needs the ssh wrapper build/gpui/mac-ssh of the main checkout)
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}; D=${D:-bp-gpui-ios-mobile}
-RSYNC_RSH=$M rsync -rlpgoD --checksum --delete --exclude build $ROOT/mobile/ios/ hs-mac-mini:$D/ios/ || exit 1
-$M hs-mac-mini '
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
+RSYNC_RSH=$M rsync -rlpgoD --checksum --delete --exclude build $ROOT/mobile/ios/ "$MAC_HOST":$D/ios/ || exit 1
+$M "$MAC_HOST" '
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/'$D'/ios || exit 1
 S=$(date +%s)

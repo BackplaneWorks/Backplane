@@ -5,13 +5,14 @@
 #        (hold the mac-heavy lock; needs the ssh wrapper build/gpui/mac-ssh of the main checkout; the rig: backplane-enterprise e2e/mobile-hub)
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}
+. "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 D=${D:-bp-enterprise-ios}; OUT=${1:-${BP_TMP:-$HOME/.cache/bp-tmp}/ios-enterprise}; SIM=${SIM:-bp-enterprise}
 SERVER=${SERVER:-http://127.0.0.1:18280}; TOKEN_FILE=${TOKEN_FILE:-/tmp/mobile-rig/token}; PORT=${SERVER##*:}
 [ -s "$TOKEN_FILE" ] || { echo "no account token at $TOKEN_FILE" >&2; exit 2; }
-RSYNC_RSH=$M rsync -a --delete --exclude build $ROOT/mobile/ios/ hs-mac-mini:$D/ios/ || exit 1
-RSYNC_RSH=$M rsync -a $ROOT/scripts/mobile/ios-enterprise-mac.sh hs-mac-mini:$D/ || exit 1
-RSYNC_RSH=$M rsync -a --chmod=600 "$TOKEN_FILE" hs-mac-mini:$D/token || exit 1
-$M -R "$PORT:127.0.0.1:$PORT" hs-mac-mini '
+RSYNC_RSH=$M rsync -a --delete --exclude build $ROOT/mobile/ios/ "$MAC_HOST":$D/ios/ || exit 1
+RSYNC_RSH=$M rsync -a $ROOT/scripts/mobile/ios-enterprise-mac.sh "$MAC_HOST":$D/ || exit 1
+RSYNC_RSH=$M rsync -a --chmod=600 "$TOKEN_FILE" "$MAC_HOST":$D/token || exit 1
+$M -R "$PORT:127.0.0.1:$PORT" "$MAC_HOST" '
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 # signed to run locally (not CODE_SIGNING_ALLOWED=NO): an unsigned app has no Keychain, and the account token lives there
 cd ~/'$D'/ios && xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
@@ -20,5 +21,5 @@ U=$(xcrun simctl list devices | grep "'$SIM' (" | head -1 | sed -E "s/.*\(([0-9A
 [ -n "$U" ] || U=$(xcrun simctl create '$SIM' "iPhone 17")
 sh ~/'$D'/ios-enterprise-mac.sh ~/'$D' "$U" '$SERVER'; r=$?; xcrun simctl shutdown "$U" 2>/dev/null; exit $r
 '; r=$?
-mkdir -p "$OUT"; RSYNC_RSH=$M rsync -a hs-mac-mini:$D/out/ "$OUT/"
+mkdir -p "$OUT"; RSYNC_RSH=$M rsync -a "$MAC_HOST":$D/out/ "$OUT/"
 echo "shots in $OUT"; exit $r

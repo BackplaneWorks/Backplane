@@ -1,5 +1,5 @@
 #!/bin/bash
-# fresh.sh and `tailscale serve`: a throwaway fresh hub touches only its own serve entry. RUN ON A MACHINE WITH NOTHING OF THE PERSON'S ON IT (h@backplane through bp-build),
+# fresh.sh and `tailscale serve`: a throwaway fresh hub touches only its own serve entry. RUN ON A CLEAN REMOTE HOST (through bp-build),
 # never on the desktop: it starts a hub and a window that cannot open (a dead DISPLAY), and edits this node's serve config.
 #   BIN=<folder with backplane-hub and backplane-gpui> bash test/net/fresh-serve-check.sh
 set -u

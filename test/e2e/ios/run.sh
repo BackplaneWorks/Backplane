@@ -1,7 +1,7 @@
 #!/bin/sh
 # iOS journey driver, on the Mac, under the mac-heavy lock (taken by whoever starts it, via work_run lock "mac-heavy").
 #   run.sh JOURNEY|all
-# env: HUB_HOST HUB_PORT HUB_TOKEN_FILE (the fixture hub, serve-fixture.mjs on h@backplane, never the desktop), SIM_UDID, OUT,
+# env: HUB_HOST HUB_PORT HUB_TOKEN_FILE (the fixture hub, serve-fixture.mjs on a remote Linux host), SIM_UDID, OUT,
 #      HUB_CTL (http://host:port+1, for reconnect), LONG_SECS (long-session, default 300), APP (the built Backplane.app)
 # Writes $OUT/<journey>.{json,mp4,-*.png} and $OUT/summary.json.
 set -u

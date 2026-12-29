@@ -168,7 +168,8 @@ started=1
 if [[ $WINBUILD_VM == bp-win ]]; then
     # Session 0 has no DirectX compositor. Use the UI VM's existing
     # test/windows/rig/sessagent.ps1 and verify the package before unpacking.
-    rg=${WINVM_RG:-BP-WIN-RG}
+    . "$(cd "$(dirname "$0")/.." && pwd)/lib-fleet.sh"
+    rg=$(bp_winvm_rg)
     az vm start -g "$rg" -n bp-win -o none
     job=$(basename "$stage")
     digest=$(sha256sum "$stage/package.tar.gz" | cut -d' ' -f1)

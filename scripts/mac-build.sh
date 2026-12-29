@@ -3,14 +3,15 @@
 # usage: scripts/mac-build.sh [cold|check] [extra cargo args...]
 #   MAC_DEST=<dir under ~ on the Mac> (default bp-gpui-desktop): a lane's own copy, so lanes do not build each other's sources
 #   GPUI_FEATURES (default cef, as dev-build.sh): with cef, dist/ also gets the embedded Chromium's framework and helper apps (scripts/cef-mac-helpers.sh)
-# MAC_HOST overrides the SSH destination (default hs-mac-mini).
+# MAC_HOST overrides the SSH destination (or configure BP_MAC_HOST in ~/.config/bp-ci/runners.env).
 # Takes the Mac-side lock itself: lockf -k /tmp/bp-mac-heavy.lockf (the Mac has no flock; the hub has no named locks).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SSH=${MAC_SSH:-$ROOT/build/gpui/mac-ssh}; [ -x "$SSH" ] || SSH=$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")/build/gpui/mac-ssh
 # MAC_SSH may also be a command name (ssh), and a checkout without build/gpui/mac-ssh falls back to the ssh on PATH
 [ -x "$SSH" ] || SSH=$(command -v "${MAC_SSH:-ssh}" 2>/dev/null || command -v ssh)
-HOST=${MAC_HOST:-hs-mac-mini}; DEST=${MAC_DEST:-bp-gpui-desktop}; FEAT=${GPUI_FEATURES-cef}
+. "$ROOT/scripts/lib-fleet.sh"
+HOST=$(bp_mac_host); DEST=${MAC_DEST:-bp-gpui-desktop}; FEAT=${GPUI_FEATURES-cef}
 case "$DEST" in ''|.|..|*[!A-Za-z0-9_.-]*) echo "invalid MAC_DEST" >&2; exit 2;; esac
 COLD=0; CHECK=0; [ "${1:-}" = cold ] && { COLD=1; shift; }; [ "${1:-}" = check ] && { CHECK=1; shift; }
 export RSYNC_RSH="$SSH"

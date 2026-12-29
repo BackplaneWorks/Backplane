@@ -25,7 +25,7 @@ Backplane can run **wholly inside a modern browser** with zero native `backplane
 ## Running Locally
 
 ```sh
-scripts/build-wasm-core.sh          # Compile native/wasm-core -> bp-wasm-core.wasm (offloads to h@backplane)
+scripts/build-wasm-core.sh          # Compile native/wasm-core -> bp-wasm-core.wasm (offloads via scripts/bp-build.sh)
 scripts/fetch-wasm-runtimes.sh      # Optional: serve-wasm.ts fetches occt-import-js (LGPL-2.1 OpenCASCADE WASM, pinned SHA-256) on start; this also stages SolidCraft Web
 scripts/build-web.sh                # Build web/dist/ including wasm.html & assets/wasm.js
 bun scripts/serve-wasm.ts 4173      # Serve with COOP: same-origin & COEP: require-corp

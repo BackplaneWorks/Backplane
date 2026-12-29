@@ -4,8 +4,8 @@
 # built on the Mac (its own folder) and driven in the Simulator by real taps. Checks the save on this disk. Shots land in OUT (default $BP_TMP/ios-files-edit).
 # Run under the mac-heavy lock.   scripts/mobile/ios-files-edit.sh HUB_BIN      env: SIM_UDID (default the booted iPhone 17 Pro), OUT
 set -u
-HUB=$(realpath "${1:?hub binary}"); ROOT=$(cd "$(dirname "$0")/../.." && pwd); . "$ROOT/scripts/lib-bptmp.sh"
-OUT=${OUT:-$BP_TMP/ios-files-edit}; rm -rf "$OUT"; mkdir -p "$OUT"; D=bp-ios-p2files; MAC=hs-mac-mini
+HUB=$(realpath "${1:?hub binary}"); ROOT=$(cd "$(dirname "$0")/../.." && pwd); . "$ROOT/scripts/lib-bptmp.sh"; . "$ROOT/scripts/lib-fleet.sh"
+OUT=${OUT:-$BP_TMP/ios-files-edit}; rm -rf "$OUT"; mkdir -p "$OUT"; D=bp-ios-p2files; MAC=$(bp_mac_host)
 S="ssh -o BatchMode=yes $MAC"; PRE="export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer;"
 U=${SIM_UDID:-$($S "$PRE xcrun simctl list devices booted" | awk -F'[()]' '/iPhone 17 Pro \(/ {print $2; exit}')}
 [ -n "$U" ] || { echo "no booted iPhone 17 Pro"; exit 1; }

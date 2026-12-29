@@ -1,6 +1,6 @@
 # Windows VMs: bp-winbuild (KiCad builds) and bp-win (UI tests)
 
-Both are in Azure, resource group `BP-WIN-RG`, region westus2, on the same VNet and tailnet.
+Both are in Azure, resource group `$WINVM_RG` (configured in `~/.config/bp-ci/runners.env`), on the same VNet and tailnet.
 
 | VM | Size | Use | Compute (only while running) | Disks (always billed) |
 |---|---|---|---|---|
@@ -26,7 +26,7 @@ uses the VM holds the `winbuild-vm` lock for as long as it does. ssh: `bp-winbui
 (`bp-winbuild-gate-ip`, made with `scripts/winvm/winvm-gate-net.sh`); its NSG `bp-winbuild-gate-nsg` lets nothing in from the internet
 but the gate's per-run rule `land-gate-ssh` (TCP 22 from the desktop's address alone, deleted at the end).
 
-bp-win no longer builds KiCad; it stays the UI test box. Lanes start it with `az vm start -g BP-WIN-RG -n bp-win`
+bp-win no longer builds KiCad; it stays the UI test box. Lanes start it with `az vm start -g "$WINVM_RG" -n bp-win`
 when they need it and hold `bp-win-ui` while they use it.
 
 ## Build times (bp.13.1, 7038d2231b, 2026-11-17)
@@ -59,7 +59,7 @@ A stopped VM that is not *deallocated* still bills for compute, so every layer e
    Log: `C:\ProgramData\bp-watchdog\watchdog.log`; state each minute: `status.json`.
 2. **Azure auto-shutdown** (DevTestLab schedule, as bp-win has had): bp-winbuild daily at 05:00 Eastern;
    bp-win daily at 07:00 UTC (unchanged; its backstop). Azure's shutdown deallocates.
-3. **The desktop's watcher** (`scripts/winvm/winvm-watch.sh`, cron every 10 minutes, installed by
+3. **The workstation's watcher** (`scripts/winvm/winvm-watch.sh`, cron every 10 minutes, installed by
    `scripts/winvm/winvm-cron-install.sh` as `~/.local/bin/bp-winvm-watch.sh`; log `~/.cache/bp-winvm/watch.log`).
    A VM that is stopped but not deallocated is deallocated at once. A running VM whose locks have been free for 30
    minutes is deallocated: bp-winbuild's locks are `winbuild-vm` and `bp-win-gate`; bp-win's are `bp-win-ui`, `winbuild` and `bp-win-gate` (`scripts/land.sh`'s Windows gate), and its

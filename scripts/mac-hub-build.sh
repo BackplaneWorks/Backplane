@@ -2,12 +2,13 @@
 # Ship the committed tree (git archive of HEAD; the Mac has only openrsync) (native, assets, docs, test, i18n, deploy, web: the hub include_str!s or include_bytes!s from each; web/dist since Nov 19) to the Mac and build the hub and the client there. Never compiles locally.
 # usage: scripts/mac-hub-build.sh [hub|gpui|both] [test | test:FILTER]   (default both; test:FILTER runs the matching tests only and prints their output)   -> $DEST/dist/{backplane-hub,backplane-gpui}
 # MAC_DEST selects a dedicated build directory under ~ (default bp-e2e). Its src tree is replaced.
-# MAC_HOST overrides the SSH destination (default hs-mac-mini).
+# MAC_HOST overrides the SSH destination (or configure BP_MAC_HOST in ~/.config/bp-ci/runners.env).
 # Takes the Mac-side lock itself: lockf -k /tmp/bp-mac-heavy.lockf (the Mac has no flock; the hub has no named locks). Needs ~/.cargo or /opt/homebrew/bin cargo on the Mac.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WHAT=${1:-both}; TEST=${2:-}
-HOST=${MAC_HOST:-hs-mac-mini}; DEST=${MAC_DEST:-bp-e2e}
+. "$ROOT/scripts/lib-fleet.sh"
+HOST=$(bp_mac_host); DEST=${MAC_DEST:-bp-e2e}
 case "$DEST" in ''|.|..|*[!A-Za-z0-9_.-]*) echo "invalid MAC_DEST" >&2; exit 2;; esac
 SSH="ssh -o BatchMode=yes"; [ -f "$ROOT/build/gpui/mac-ssh" ] && SSH="$ROOT/build/gpui/mac-ssh"
 $SSH $HOST "mkdir -p ~/$DEST/src ~/$DEST/dist ~/$DEST/logs"

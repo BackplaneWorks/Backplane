@@ -1,6 +1,6 @@
 # Bub parity pass 6 (2026-11-06)
 
-Stacked on `gpui-bub-carry` (pass 5's carry lane). Builds ran on h@backplane (`scripts/bp-build.sh`, `bp-fetch.sh`); the window was a real GPUI window on a private Xvfb (:197, D-Bus blanked), XTest clicks and keys, a temp-home hub with stand-in agents (`BACKPLANE_AGENTS` read from `/proc/<pid>/environ`), the order server pointed at a dead local address. No tailnet, no order call.
+Stacked on `gpui-bub-carry` (pass 5's carry lane). Builds ran on the remote Linux builder (`scripts/bp-build.sh`, `bp-fetch.sh`); the window was a real GPUI window on a private Xvfb (:197, D-Bus blanked), XTest clicks and keys, a temp-home hub with stand-in agents (`BACKPLANE_AGENTS` read from `/proc/<pid>/environ`), the order server pointed at a dead local address. No tailnet, no order call.
 
 ## Builds off the desktop
 `bp-slot.sh` links with the system `cc` when the builder has no clang (it sets `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc` and a RUSTFLAGS, which makes cargo skip `.cargo/config.toml`'s mold flags). The window crate resolves the optional `cef` crate even when it is off, and the builder's offline registry lacks it: the window builds online there. `bp-fetch.sh LANE OUTDIR` builds both binaries (fast profile) and copies them back.

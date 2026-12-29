@@ -1,4 +1,4 @@
-// Long-lived fixture hub for device journeys (iOS/Android): run on h@backplane or Boat-class machines, NEVER the desktop.
+// Long-lived fixture hub for device journeys (iOS/Android): run on a remote Linux builder or Boat-class machine.
 //   bun serve-fixture.mjs --hub-bin PATH --root DIR --host 100.x.y.z --port 3850 [--threads 20] [--policy-bin PATH --window-bin PATH]   (the last two for the Rust hub)
 // The hub listens on 127.0.0.1:<port+1000>; a TCP proxy on <host>:<port> sits in front so the app can be cut off like a sleeping phone:
 //   curl -X POST http://<host>:<port+1>/ctl/cut?secs=45     drop every connection and refuse new ones for 45 s

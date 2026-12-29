@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs ON the remote venue (h@backplane), started by test/kicad_embed/remote.sh from the synced tree. Not for local use.
+# Runs ON the remote venue, started by test/kicad_embed/remote.sh from the synced tree. Not for local use.
 #   remote_run.sh RUN_ID LANE SUITE_REL [VAR=value ...]
 set -uo pipefail
 RID=$1; LANE=$2; SUITE=$3; shift 3

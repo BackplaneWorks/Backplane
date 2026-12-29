@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """boat-disk.py guard|report [--home H] [--high PCT] [--low PCT] [--cap-gb N] [--lanes DIR --keep LANE]: keep a build machine's disk from filling (runs ON it).
-Boat build boxes (scripts/lib-boat.sh): ~/target/<slug>. h@backplane (scripts/bp-slot.sh): --lanes ~/bp-gpui-build, one tree per lane with its target in .target;
+Boat build boxes (scripts/lib-boat.sh): ~/target/<slug>. Remote Linux builder (scripts/bp-slot.sh): --lanes ~/bp-gpui-build, one tree per lane with its target in .target;
 there a lane unused for two days goes whole first (after stale incremental state), the job's own lane (--keep) and any lane a running process is in never.
 
 The box keeps ~/target/<slug> (cargo target dirs) and the sccache cache between jobs on purpose, so they grow without bound. Before each job (`guard`):
@@ -173,7 +173,7 @@ def busy(units):
 
 
 def guard(home, high, low, cap_gb, dry=False, now=None, lanes=None, keep=()):
-    """lanes: a dir of lane trees, each with its own target dir in .target (h@backplane's ~/bp-gpui-build, scripts/bp-slot.sh); else the box's ~/target/<slug>"""
+    """lanes: a dir of lane trees, each with its own target dir in .target (remote Linux builder's ~/bp-gpui-build, scripts/bp-slot.sh); else the box's ~/target/<slug>"""
     now = time.time() if now is None else now
     used, size = usage(lanes or home, cap_gb)
     pr = Pruner(home, used, size, low, now, dry)

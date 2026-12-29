@@ -2,7 +2,7 @@
 # The logo and cats on Android vs the web, dark and light, on a seeded stand-in hub with bots (home.bots, port 3814, already running
 # with BACKPLANE_AGENTS checked). Needs the emulator up. usage: android-logo-cats-shots.sh APK
 set -eu
-ROOT=$(cd "$(dirname "$0")/.." && pwd); E=$ROOT/scripts/android-emu.sh; U="python3 $ROOT/scripts/android-ui.py"; H=$HOME/bp-gpui-android-hub
+ROOT=$(cd "$(dirname "$0")/.." && pwd); E=$ROOT/scripts/android-emu.sh; U="python3 $ROOT/scripts/android-ui.py"; H=${ANDROID_HUB_DIR:-$HOME/bp-android-hub}
 S=$ROOT/build/gpui/shots/logo-cats; mkdir -p $S/raw $S/web-raw; APK=$1; TOK=$H/home.bots/token
 for sc in dark light; do
   bun $ROOT/test/set-setting.mjs $H/home.bots 100.64.84.41:3814 ui.theme $sc; sleep 1

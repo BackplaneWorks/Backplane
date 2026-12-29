@@ -9,7 +9,7 @@ trap 'rm -rf "$T"' EXIT
 # Source definitions, replacing external commands before running the unchanged main loop.
 sed '/^for entry in /,$d' "$HERE/scripts/winvm/winvm-watch.sh" > "$T/functions"
 sed -n '/^for entry in /,$p' "$HERE/scripts/winvm/winvm-watch.sh" > "$T/loop"
-export WINVM_STATE=$T/state
+export WINVM_STATE=$T/state WINVM_RG=test-rg
 . "$T/functions"
 held() { [[ ${HELD:-} == "$1" ]]; }
 az() {
