@@ -4,6 +4,7 @@
 //! Hub.agent_gone, Hub.recover, Carry.*) and the Claude paths in src/server/server.
 mod availability;
 pub(crate) mod discovery;
+mod hungstart;
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod halt_wait; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; mod carry; pub mod given; mod toolwait; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod sexcrandr; pub mod tier;
 #[cfg(test)] mod tests;
@@ -120,6 +121,8 @@ pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub
     pace_ms: AtomicU64,
     /// from which write time on finished rows wait out that pause (lines::SLOW_WRITE_US; tests set it)
     slow_us: AtomicU64,
+    /// How long a program that speaks first may say nothing after its start (agents/hungstart.rs); 0: for ever.
+    hung_start_ms: AtomicU64,
     /// the threads that go on by themselves once the shared memory has room (halt_wait.rs)
     pub(crate) halt_wait: Arc<halt_wait::Waits> }
 
@@ -198,7 +201,7 @@ impl Agents {
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)),
             tool_wait_ms: AtomicU64::new(toolwait::THREAD_MAX_MS),
-            pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US), halt_wait: Default::default() });
+            pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US), hung_start_ms: AtomicU64::new(hungstart::limit().as_millis() as u64), halt_wait: Default::default() });
         let _ = hub.agents.set(Arc::downgrade(&ag));
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
@@ -1385,6 +1388,8 @@ struct Actor {
     /// Infinite context (agents/recall.rs): the process being started is a new turn's, in a fresh session that gets the view; `steering`: the Codex-shaped run being
     /// started is a steer of the running turn, which keeps its session
     recall_fresh: bool, steering: bool,
+    /// The process that runs has said nothing yet (agents/hungstart.rs); `relaunch`: the run being started is the second try of one that hung
+    start: Option<hungstart::Start>, relaunch: bool,
     /// When Stop sent a soft `control_request: interrupt` to a Claude process, escalate to a full process-tree kill
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
@@ -1616,7 +1621,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1732,7 +1737,7 @@ impl Actor {
         self.mcp_disconnected = false;
         self.recent_tools.clear();
         self.sched.clear();
-        self.lines = None;
+        self.lines = None; self.start = None;
         let exit = self.exit.take();
         if let Some(Live { input, pid, _busy, .. }) = self.live_proc.take() {
             drop(input);
@@ -1756,7 +1761,7 @@ impl Actor {
         self.mcp_disconnected = false;
         self.recent_tools.clear();
         self.sched.clear();
-        self.lines = None;
+        self.lines = None; self.start = None;
         let exit = self.exit.take();
         if let Some(Live { input, pid, .. }) = self.live_proc.take() {
             drop(input);
@@ -2400,7 +2405,7 @@ impl Actor {
         let acct_codex_home = acct_env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.as_str());
         let codex_home = codex::resolve_codex_home(acct_codex_home, self.ag.cli.test_mode(), self.person, person_home.as_deref(), &self.ag.host.user_home);
         let settings = { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() };
-        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home };
+        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home, no_store: self.relaunch };
         let a = providers::TurnIn { pcbparts_url: a.mcp.parts.clone(), ..a };
         // the speed dial (agents/speed.rs): the mode the thread's model takes, passed the provider's way; recorded for the thread's usage (`turn.tier.<thread>`)
         let a = { let info = speed::info_now();
@@ -2426,6 +2431,7 @@ impl Actor {
                 // a fresh ledger, as a Claude spawn starts with: one a Claude process left (lifecycle mode) would let beat's Stuck end this provider's turns after 120 s of quiet thinking
                 self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = resumed_session; self.spawn_in = Some((String::new(), orig_text.clone(), orig_text)); self.spawn_n += 1;
+                self.start = driver.speaks_first().then(|| hungstart::Start::new(Instant::now(), self.steering, self.relaunch));
                 self.given.sent("", true); for l in start { let _ = p.input.try_send(l); }
                 let live_key = if driver.persistent() { reuse_key } else { String::new() };
                 if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: live_key, speed: "", person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
@@ -2581,7 +2587,7 @@ impl Actor {
     /// One read of a Codex-shaped process's lines (Hub.agent_line for the provider): only while the turn runs.
     async fn codex_batch(&mut self, ls: Vec<String>) {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
-        let at = now_s(); self.heard = Instant::now();
+        let at = now_s(); self.heard = Instant::now(); self.start = None;
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut writer_lock = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         let mut batch_watchdog_why: Option<&'static str> = None;
         for l in ls {
@@ -3399,6 +3405,29 @@ impl Actor {
         if self.mcp_disconnected && !self.cx.running && !self.cmds.open("") {
             self.recycle_mcp_disconnected(at).await;
         }
+        self.start_look().await;
+    }
+
+    /// A program that has said nothing since it started and does no work (agents/hungstart.rs) is ended. The first time the same message starts it again, the same way; the second
+    /// time the turn fails and says so.
+    async fn start_look(&mut self) {
+        let limit = Duration::from_millis(self.ag.hung_start_ms.load(Relaxed));
+        let (Some(pid), Some(s)) = (self.live_proc.as_ref().map(|p| p.pid), self.start.as_mut()) else { return };
+        if !self.cx.running || !s.hung(Instant::now(), limit, || hungstart::look(pid)) { return }
+        let (n, second, steering) = (s.minutes(), s.second, s.steering); let Some((_, _, text)) = self.spawn_in.clone() else { return };
+        let (t, cwd) = { let w = self.ag.world().await; (w.threads.get(&self.th).cloned(), w.cwd(&self.th)) };
+        let Some(t) = t.filter(|t| !t.archived && !t.deleted) else { return }; if self.ag.stopped.load(Relaxed) { return }
+        let store = if self.ag.cli.test_mode() || crate::copy::on() { None } else { hungstart::store_says().await };
+        if let Some(rx) = self.lines.as_mut() { if let Ok(Some(b)) = tokio::time::timeout(Duration::ZERO, next_batch(rx)).await { return self.codex_batch(b).await } } // it spoke just now
+        let cli = if self.prov == "codex" { "Codex" } else { &self.prov }; let now = now_s(); let act = hub_id("hs", now, self.ag.seq());
+        let say = if second { hungstart::over_say(cli, n, store) } else { hungstart::again_say(cli, n, store) };
+        self.ag.stats.procs_exited.fetch_add(1, Relaxed); self.queue_stop(); self.wait_pending_stop().await;
+        self.driver = None; self.asked.clear(); self.cmds = cmds::Cmds::new(); self.wait.clear();
+        if second { self.spawn_in = None; return self.fail_k(say, "hung-start", &act, true, None).await }
+        self.commit(vec![json!({"$":"ActivityLogged","thread":self.th,"act":act,"tone":"info","kind":"hung-start","summary":say,"at":now})]).await;
+        let was = (std::mem::replace(&mut self.steering, steering), std::mem::replace(&mut self.relaunch, true));
+        self.codex_run(&t, &cwd, &text).await;
+        (self.steering, self.relaunch) = was;
     }
 
     /// A turn that could not start because its account's sign-in is dead (accounts_io `EXPIRED`): read as the failed login it is, so it fails over, or waits for the sign-in,
@@ -3423,7 +3452,7 @@ impl Actor {
         self.interrupt_deadline = None;
         self.mcp_disconnected = false;
         self.recent_tools.clear();
-        self.sched.clear();
+        self.sched.clear(); self.start = None;
         self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed); let mut held = self.tools.holding(); self.tools.clear(); // no turn's end to come: what waited starts the next one below
         if self.cx.running && codex_active_writer_conflict(&e.stderr) && self.can_retry_writer_lock() && self.retry_writer_lock().await { return } // transient active-writer lock race on stderr (#2382)
         if self.cx.running && session_gone(&e.stderr) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only

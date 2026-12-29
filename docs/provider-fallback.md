@@ -44,9 +44,13 @@ alert. Notifications use the existing desktop/web/mobile alert record and
 thread link, rather than pretending a successful switch is blocked work.
 
 Login failures, cancellations, network and tool errors do not cause fallback.
-A locked desktop keyring pauses affected work with one shared unlock alert.
-After a confirmed unlock, at most one held recovery resumes per five-second
-beat, with one probe in flight. Normal launches keep their existing behavior.
+The hub does not hold work back for a locked desktop keyring (the earlier hub
+did). Codex reads the saved sign-in of an MCP server from it and starts without
+that one when it is locked, but waits for ever when it does not answer. A Codex
+that has written no line for 15 minutes and does no work is ended and started
+once more with the same message, that time without asking the keyring; if it
+hangs again, the turn fails and the thread says so (Linux only;
+`BACKPLANE_HUNG_START_S` sets another limit in seconds, 0 turns it off).
 Stop cancels automatic recovery while keeping its input available for manual
 Resume. No credentials are cached or moved to another storage backend.
 

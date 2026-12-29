@@ -33,6 +33,8 @@ pub struct TurnIn {
     pub speed: String, pub speed_args: Vec<String>,
     /// Codex's active CODEX_HOME directory (account's own, `~/.codex`, or a private run dir in tests) for per-turn profile files.
     pub codex_home: String,
+    /// Codex: this run does not ask the desktop's password store (agents/hungstart.rs).
+    pub no_store: bool,
 }
 /// The settings the actor copies into `TurnIn.settings` (add a key here when a driver needs one).
 pub const SETTINGS: &[&str] = &["agy.auth", "agy.account", "agy.gcp.project", "agy.gcp.location", "agy.oauth.optin"];
@@ -81,6 +83,8 @@ pub trait Driver: Send {
     /// The process reads nothing after its start lines: its stdin is closed once they are written. Codex: `codex exec` (0.167) reads a piped
     /// stdin to its end as more prompt ("Reading additional input from stdin..."), so an open pipe kept every Codex turn waiting forever.
     fn closes_stdin(&self) -> bool { false }
+    /// Its first line comes before it asks a model anything: a start with none has done nothing yet, and may be made again (agents/hungstart.rs). Codex: `thread.started`.
+    fn speaks_first(&self) -> bool { false }
     /// Private per-turn files the process reads at startup (e.g. Codex's Windows profile TOML), handed to `proc::spawn_holding`
     /// so they are removed as soon as the process exits.
     fn take_files(&mut self) -> Vec<crate::agents::proc::RunFile> { vec![] }
