@@ -226,15 +226,15 @@ fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
     #[cfg(windows)]
     {
         let s = c.to_string_lossy();
-        if let Some(r) = s.strip_prefix(r"\\?\UNC\") { return Ok(norm(&PathBuf::from(format!(r"\\{r}")))) }
-        if let Some(r) = s.strip_prefix(r"\\?\") { return Ok(norm(&PathBuf::from(r))) }
+        if let Some(r) = s.strip_prefix(r"\\?\UNC\") { return Ok(norm(&PathBuf::from(format!(r"\\{r}")))) } // i18n-ok: Windows path prefix
+        if let Some(r) = s.strip_prefix(r"\\?\") { return Ok(norm(&PathBuf::from(r))) } // i18n-ok: Windows path prefix
     }
     Ok(norm(&c))
 }
 
 /// Walk `rel` under `real_root` with `symlink_metadata`/`read_link`, returning `true` if any link escapes `real_root`
 /// or points to a forbidden UNC/device target. Never follows escaping links.
-fn link_escapes(real_root: &Path, rel: &Path) -> bool {
+fn link_escapes(root: &Path, real_root: &Path, rel: &Path) -> bool {
     let mut pending: std::collections::VecDeque<std::ffi::OsString> = rel.components().filter_map(|c| match c {
         Component::Normal(s) => Some(s.to_os_string()),
         _ => None,
@@ -255,7 +255,7 @@ fn link_escapes(real_root: &Path, rel: &Path) -> bool {
             } else {
                 norm(&cur.parent().unwrap_or(real_root).join(&link))
             };
-            let Some(new_rel) = strip_inside(real_root, &resolved) else { return true };
+            let Some(new_rel) = strip_inside(real_root, &resolved).or_else(|| strip_inside(root, &resolved)) else { return true };
             let mut next_parts: Vec<std::ffi::OsString> = new_rel.components().filter_map(|c| match c {
                 Component::Normal(s) => Some(s.to_os_string()),
                 _ => None,
@@ -282,7 +282,7 @@ pub fn path_unsafe(root: Option<&Path>, file: &Path) -> bool {
     if let Some(root) = root {
         let Some(rel) = strip_inside(root, file) else { return true };
         if let Ok(real_root) = canonicalize_clean(root) {
-            if link_escapes(&real_root, &rel) { return true }
+            if link_escapes(root, &real_root, &rel) { return true }
         }
     }
     false
@@ -313,7 +313,9 @@ fn unsafe_refs_inner(root: Option<&Path>, file: &Path, text: &str, follow_linked
         let rel_norm = if cfg!(windows) { rel.to_owned() } else { rel.replace('\\', "/") };
         let resolved = if is_abs_any(&rel_norm) { norm(Path::new(&rel_norm)) } else { norm(&base.join(&rel_norm)) };
         let Some(sub) = strip_inside(boundary, &resolved) else { return true };
-        if real_root.as_deref().is_some_and(|rr| link_escapes(rr, &sub)) { return true }
+        if let (Some(r), Some(rr)) = (root, real_root.as_deref()) {
+            if link_escapes(r, rr, &sub) { return true }
+        }
         if is_sch_link && follow_linked_sch {
             linked_schs.push(resolved);
         }
@@ -445,6 +447,12 @@ mod tests {
             std::os::unix::fs::symlink(&ext, root.join("sub/escape")).unwrap();
             assert!(unsafe_refs(Some(&root), &sch, r#"(kicad_mbsch (module "m" (pcb "escape/b.kicad_pcb")))"#));
             assert!(super::path_unsafe(Some(&root), &root.join("sub/escape/sys.kicad_mbsch")));
+            // Absolute symlink targeting an unresolved root alias (e.g. macOS `/var/...` -> `/private/var/...`) must stay allowed.
+            let alias_root = dir.path().join("alias_project");
+            std::os::unix::fs::symlink(&root, &alias_root).unwrap();
+            std::os::unix::fs::symlink(alias_root.join("sub"), root.join("sub/abs_in")).unwrap();
+            let aliased_sch = alias_root.join("sub/sys.kicad_mbsch");
+            assert!(!unsafe_refs(Some(&alias_root), &aliased_sch, r#"(kicad_mbsch (module "m" (pcb "abs_in/b.kicad_pcb")))"#));
         }
     }
 }

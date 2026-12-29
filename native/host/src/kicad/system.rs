@@ -223,7 +223,9 @@ fn inspect_inside_with(root: &Path, real_root: Option<&Path>, target: &Path) -> 
             } else {
                 norm(&cur.parent().unwrap_or(real_root).join(&link))
             };
-            let Some(new_rel) = strip_inside(real_root, &resolved) else { return Inside::Outside };
+            // Accept targets anchored under either the canonical root or the caller's unresolved root
+            // (e.g. macOS `/var/...` symlinked to `/private/var/...`).
+            let Some(new_rel) = strip_inside(real_root, &resolved).or_else(|| strip_inside(root, &resolved)) else { return Inside::Outside };
             let mut next_parts: Vec<OsString> = new_rel.components().filter_map(|c| match c {
                 Component::Normal(s) => Some(s.to_os_string()),
                 _ => None,
@@ -752,5 +754,15 @@ mod tests {
         let safe_wire = w.as_array().unwrap().iter().find(|s| s["sch"] == "s.kicad_mbsch").unwrap();
         assert_eq!(safe_wire["asm_file"], "");
         assert_eq!(safe_wire["sch_file"], "", "schematic referencing escaping symlink assembly must not expose sch_file");
+
+        // Absolute in-project symlink targeting an unresolved root alias (e.g. macOS `/var/...` -> `/private/var/...`) must still work.
+        let alias_root = d.0.join("alias_p");
+        std::os::unix::fs::symlink(&root, &alias_root).unwrap();
+        std::os::unix::fs::symlink(alias_root.join("main"), root.join("abs_in")).unwrap();
+        d.put("p/mac_alias.kicad_mbsch", r#"(kicad_mbsch (title "Alias") (module "m" (pcb "abs_in/main.kicad_pcb")))"#);
+        let aliased = systems(&alias_root, &["mac_alias.kicad_mbsch".into()]);
+        let ab = &aliased[0].boards[0];
+        assert!(!ab.outside && !ab.missing, "unresolved-root absolute symlink inside project must stay allowed: {ab:?}");
+        assert_eq!(openable(&alias_root, &aliased, &ab.full), Ok("abs_in/main.kicad_pcb".into()));
     }
 }
