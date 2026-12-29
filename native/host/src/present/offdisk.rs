@@ -8,8 +8,8 @@
 //! folder that does not answer: the page says so (`waited`) and nobody looks a second time. The views are told of a look's end only when somebody was
 //! left without an answer or has an older one, and a look that took long rests as long before the next.
 //!
-//! A press (a request with an action) is not drawn twice, for an action may be done only once. Its folder is asked before the state is locked, and it
-//! looks by itself only when the folder has just answered; in a silent folder it takes what is kept, as a drawing does.
+//! An action is done once. Edits to the view alone use kept answers and start missing or overdue looks in the background. Other presses
+//! ask the folder before the state is locked and look by themselves only when it has just answered. A silent folder uses kept answers.
 use std::{any::Any, cell::RefCell, collections::HashMap, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 /// How long a picture, or a press, waits for the folder in all.
@@ -33,7 +33,20 @@ static KEPT: Mutex<Option<HashMap<Key, Kept>>> = Mutex::new(None);
 fn all<R>(f: impl FnOnce(&mut HashMap<Key, Kept>) -> R) -> R { f(KEPT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default)) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mode { /** no action: never looks */ Draw, /** an action, its folder has just answered: looks */ Press, /** an action, its folder has not answered for so long: never looks */ Silent(Duration) }
+pub enum Mode {
+    Draw,             // may draw again after reading missing answers
+    Cached,           // one pass, even on a miss
+    Press,            // the folder has just answered
+    Silent(Duration), // how long the folder has not answered
+}
+/// Only actions whose result is independent of the project files can skip asking the folder.
+pub(super) fn for_action(action: &str, ask: impl FnOnce() -> Option<Duration>) -> Mode {
+    match action {
+        "" => Mode::Draw,
+        "draft" | "fold" | "proj-find-q" | "native-sidebar-page" => Mode::Cached,
+        _ => ask().map_or(Mode::Press, Mode::Silent),
+    }
+}
 struct Now { mode: Mode, tell: Option<Tell>, missed: Vec<Look> }
 thread_local! { static NOW: RefCell<Option<Now>> = const { RefCell::new(None) }; }
 fn mode() -> Option<Mode> { NOW.with(|n| n.borrow().as_ref().map(|n| n.mode)) }
@@ -65,14 +78,15 @@ pub fn kept_at<T: PartialEq + Clone + Send + Sync + 'static>(what: &'static str,
     let Some(mode) = mode() else { return Some(look()) };
     if mode == Mode::Press { let t = Instant::now(); let v = look(); put(&k, rev, v.clone(), t.elapsed(), None); return Some(v) }
     let silent = matches!(mode, Mode::Silent(_));
+    let can_wait = mode == Mode::Draw;
     // (value, whether to look now, whether the picture may wait for that, when a newer count may be read)
     let (value, due, waits, wake) = all(|m| {
-        let Some(e) = m.get_mut(&k) else { return (None, true, !silent, None) };
+        let Some(e) = m.get_mut(&k) else { return (None, true, can_wait, None) };
         let value = e.value.clone().and_then(|v| v.downcast::<T>().ok());
         if e.looking.is_some() { if value.is_some() { e.old = true } else { e.owed = true } return (value, false, false, None) }
-        if value.is_none() { return (None, true, !silent, None) }
+        if value.is_none() { return (None, true, can_wait, None) }
         let (age, rest) = (e.at.elapsed(), if e.took > SLOW { e.took.min(SAY) } else { Duration::ZERO });
-        if silent || age >= rest && (e.rev != rev || age >= every) { return (value, true, !silent && e.rev != rev && e.took < LATE, None) }
+        if silent || age >= rest && (e.rev != rev || age >= every) { return (value, true, can_wait && e.rev != rev && e.took < LATE, None) }
         let wake = (e.rev != rev && !e.woken).then(|| rest.saturating_sub(age)); if wake.is_some() { e.woken = true }
         (value, false, false, wake)
     });
@@ -82,7 +96,7 @@ pub fn kept_at<T: PartialEq + Clone + Send + Sync + 'static>(what: &'static str,
     let Some(look) = begin(k, rev, look) else { return value };
     // (an answer of before the caller's count is no answer, unless the folder takes long: the next picture has it then)
     if waits { NOW.with(|n| if let Some(n) = n.borrow_mut().as_mut() { n.missed.push(look) }); return None }
-    // (a press in a silent folder says so, or shows what may be old: it is told in any case)
+    // A one-pass view keeps even a listing from before a watcher change until its replacement is ready.
     all(|m| if let Some(e) = m.get_mut(&look.key) { if silent || value.is_none() { e.owed = true } else { e.old = true } });
     behind(look); value
 }
@@ -151,7 +165,7 @@ pub fn waited(what: &'static str, key: &str) -> bool {
 /// Whom to tell of what a drawing had to do without, for a place that has its own way to read it.
 pub fn teller() -> Option<Tell> { NOW.with(|n| n.borrow().as_ref().and_then(|n| n.tell.clone())) }
 /// Whether this thread may look itself (no drawing, or a press whose folder has answered).
-pub fn looks() -> bool { !matches!(mode(), Some(Mode::Draw | Mode::Silent(_))) }
+pub fn looks() -> bool { matches!(mode(), None | Some(Mode::Press)) }
 /// Whether the file is there; a file nobody could look at yet counts as there, so a page never says that it is gone.
 pub fn is_file(path: &str) -> bool { let p = path.to_string(); kept("there", path, LATE, move || std::path::Path::new(&p).is_file()).unwrap_or(true) }
 /// The words for a folder that does not answer.
@@ -215,6 +229,46 @@ mod tests {
             for _ in 0..3 { assert_eq!(kept_at("t-rest", "a", LONG, 1, slow), Some(5)); } assert!(d.missed().is_empty() && !looking("t-rest")); }).await.unwrap();
         let t = Instant::now(); while n.load(SeqCst) == 0 { assert!(t.elapsed() < Duration::from_secs(20)); tokio::time::sleep(Duration::from_millis(5)).await }
         tokio::task::spawn_blocking(move || { let _d = Drawing::start(Mode::Draw, tell); assert_eq!(kept_at("t-rest", "a", LONG, 1, slow), Some(5)); assert!(looking("t-rest"), "read behind the picture") }).await.unwrap();
+    }
+
+    #[test]
+    fn editing_a_warm_view_skips_the_folder_but_a_file_press_still_looks() {
+        let (_, tell) = told();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let look = || { let c = calls.clone(); move || { c.fetch_add(1, SeqCst); true } };
+        { let _d = Drawing::start(Mode::Press, tell.clone()); assert_eq!(kept("t-edit", "a", LONG, look()), Some(true)); }
+        calls.store(0, SeqCst);
+        for action in std::iter::repeat_n("draft", 12).chain(["fold", "proj-find-q", "native-sidebar-page"]) {
+            let d = Drawing::start(for_action(action, || panic!("asked the folder for {action}")), tell.clone());
+            assert!(!looks());
+            assert_eq!(kept("t-edit", "a", LONG, look()), Some(true));
+            assert!(d.missed().is_empty());
+        }
+        assert_eq!(calls.load(SeqCst), 0);
+        for action in ["fm-open", "mech-refresh", "view", "view-board", "system-board", "unknown"] {
+            let _d = Drawing::start(for_action(action, || None), tell.clone());
+            assert!(looks());
+            assert_eq!(kept("t-edit", "a", LONG, look()), Some(true));
+            assert_eq!(for_action(action, || Some(SAY)), Mode::Silent(SAY));
+        }
+        assert_eq!(calls.load(SeqCst), 6);
+    }
+
+    #[test]
+    fn a_draft_never_replays_on_a_miss_or_a_changed_listing() {
+        let (n, tell) = told();
+        let me = std::thread::current().id();
+        let d = Drawing::start(for_action("draft", || None), tell);
+        let look = |v: u32| move || { assert_ne!(me, std::thread::current().id()); v };
+        assert_eq!(kept("t-draft", "a", LONG, look(1)), None);
+        assert!(d.missed().is_empty());
+        until("first answer", || n.load(SeqCst) == 1);
+        assert_eq!(kept_at("t-draft", "a", LONG, 1, look(2)), Some(1));
+        assert!(d.missed().is_empty());
+        until("watcher change", || n.load(SeqCst) == 2);
+        assert_eq!(kept_at("t-draft", "a", Duration::ZERO, 1, look(3)), Some(2));
+        until("aged answer", || n.load(SeqCst) == 3);
+        assert_eq!(kept_at("t-draft", "a", LONG, 1, look(4)), Some(3));
     }
 
     /// A press looks itself when its folder has answered. In a silent folder it takes what is kept, one look is made behind it, and the page is told of its end.
