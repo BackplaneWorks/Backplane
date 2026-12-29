@@ -13,13 +13,12 @@ import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
 import {
   badgeOf, baseName, dragPayload, ext, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
-  cellValue, isTextKind, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type MenuItem, type ViewerKind,
+  cellValue, isTextKind, loadIfChanged, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type Loaded, type MenuItem, type ViewerKind,
 } from "./files-model";
 import { mountMediaPlayer, type MediaPlayerHandle } from "./media-player";
 import { mountArchiveView, mountFontView, mountHexView, mountHtmlView, mountJsonView, rangeSource, type RichView } from "./rich-views";
 
 interface Entry { dir: boolean; size: number; name: string }
-interface Loaded { text: string; sha: string; size: number; binary: boolean; truncated: boolean }
 interface Doc {
   path: string;
   kind: ViewerKind;
@@ -1056,8 +1055,8 @@ export function mountFilesExplorer(
     const d = docs[active];
     if (d && d.loaded && !d.conflict && (isTextKind(d.kind) || d.mode === "edit")) {
       try {
-        const r = await rpc<Loaded>("files.load", { path: d.path });
-        if (r.sha !== d.sha && docs[active] === d) {
+        const r = await loadIfChanged((p) => rpc("files.load", p), d.path, d.sha);
+        if (r && r.sha !== d.sha && docs[active] === d) {
           if (d.dirty) { d.conflict = r.sha; drawConflict(d); }
           else { d.sha = r.sha; d.saved = r.text; d.text = r.text; d.size = r.size; if (editor) { editor.replace(r.text); editor.saved(r.text); } else void drawDoc(); note(`${baseName(d.path)} changed on disk: reloaded`); }
         }

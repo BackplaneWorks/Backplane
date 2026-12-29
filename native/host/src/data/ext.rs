@@ -482,7 +482,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "viewer.redline" | "viewer.optimize" | "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.probe" | "viewer.resync" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => Box::pin(viewers(hub, c, m, p, is_browser)).await?,
         // the side explorer and the editor (files/explore.rs): a file loaded with its hash, the guarded save, trash, duplicate, new file and
         // the other `files.op`s (`files.act {thread, op, path, to?, text?, base?}`), git's badges, and the OS's reveal / open on this machine
-        "files.load" => rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":"load","path":s(p, "path")})).await.map(result),
+        "files.load" => rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":"load","path":s(p, "path"),"have":s(p, "have")})).await.map(result),
         "files.act" => { let op = s(p, "op");
             if !matches!(op, "save" | "trash" | "duplicate" | "newfile" | "mkdir" | "rename") { return Some(Err(err("op: save, trash, duplicate, newfile, mkdir or rename"))) }
             rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":op,"path":s(p, "path"),"to":s(p, "to"),"text":s(p, "text"),"base":s(p, "base")})).await.map(result) }

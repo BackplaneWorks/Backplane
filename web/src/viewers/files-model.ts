@@ -81,6 +81,13 @@ export function viewModes(kind: ViewerKind, name = ""): { view: string; viewTitl
 export function isTextKind(kind: ViewerKind): boolean {
   return kind === "code" || kind === "markdown" || kind === "csv" || kind === "json";
 }
+export interface Loaded { text: string; sha: string; size: number; binary: boolean; truncated: boolean }
+/** Asks for an open file again, naming the version the page holds: the file when it changed on disk, null when not. A hub that knows
+ * `have` leaves the text out of an unchanged answer; an older one sends it, and its hash says the same. */
+export async function loadIfChanged(load: (p: { path: string; have: string }) => Promise<Loaded & { same?: boolean }>, path: string, have: string): Promise<Loaded | null> {
+  const r = await load({ path, have });
+  return r.same || r.sha === have ? null : r;
+}
 /** The Backplane tab a design file hands off to ("" for none). */
 export function handoffOf(name: string): { kind: string; label: string } | null {
   const v = viewerOf(name);

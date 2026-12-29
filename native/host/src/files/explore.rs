@@ -1,6 +1,7 @@
 //! The side explorer's and the editor's file operations, beyond `ops.rs`'s create/rename/delete/upload:
 //!
 //! * `load`: a text file whole (bounded) with its SHA-256, size and whether it is binary: the version an editor edits;
+//!   with `have` (the SHA an open editor holds) and the file unchanged, `same` instead of the text;
 //! * `save`: the editor's write, guarded: it replaces the file only when its bytes still hash to the `base` the editor
 //!   loaded (another writer, an agent or the person in another app, is never overwritten; the reply says `conflict`),
 //!   written beside the file and renamed over it, so a crash never leaves half a file, and the file's mode is kept;
@@ -49,6 +50,15 @@ pub fn load(root: &Path, rel: &str) -> Result<serde_json::Value, String> {
     let text = if binary { String::new() } else { String::from_utf8_lossy(&b[..b.len().min(MAX_EDIT)]).into_owned() };
     Ok(serde_json::json!({"path": rel, "text": text, "sha": sha(&b), "size": lm.len(), "binary": binary, "truncated": truncated,
         "mtime": lm.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)}))
+}
+
+/// An open editor asks again every few seconds and sends the SHA it holds (`have`): a file that still has it answers `same` without its
+/// text. No `have` (an older page, the first load) answers the text, as ever.
+fn unless_held(mut v: serde_json::Value, have: &str) -> serde_json::Value {
+    if !have.is_empty() && v["sha"].as_str() == Some(have) {
+        if let Some(o) = v.as_object_mut() { o.remove("text"); o.insert("same".into(), true.into()); }
+    }
+    v
 }
 
 #[derive(Debug, PartialEq)]
@@ -180,7 +190,7 @@ pub fn run(root: &Path, p: &serde_json::Value) -> Option<Result<serde_json::Valu
     let s = |k: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or("");
     let path = |r: Result<String, String>| r.map(|x| serde_json::json!({"path": x, "op": s("op")}));
     Some(match s("op") {
-        "load" => load(root, s("path")),
+        "load" => load(root, s("path")).map(|v| unless_held(v, s("have"))),
         "save" => match save(root, s("path"), s("text").as_bytes(), s("base")) {
             Ok(sha) => Ok(serde_json::json!({"path": s("path"), "op": "save", "sha": sha})),
             Err(SaveErr::Conflict(cur)) => Ok(serde_json::json!({"path": s("path"), "op": "save", "conflict": true, "sha": cur, "text": SaveErr::Conflict(cur.clone()).text()})),
@@ -197,6 +207,26 @@ pub fn run(root: &Path, p: &serde_json::Value) -> Option<Result<serde_json::Valu
 mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("explore-{n}")) }
+
+    #[test] fn a_load_that_names_the_held_version_answers_no_text_until_the_file_changes() {
+        let r = tmp("have"); let text = "0123456789abcdef\n".repeat(6400); std::fs::write(r.join("a.rs"), &text).unwrap();
+        let ask = |have: Option<&str>| {
+            let mut p = serde_json::json!({"op": "load", "path": "a.rs"}); if let Some(h) = have { p["have"] = h.into(); }
+            run(&r, &p).unwrap().unwrap()
+        };
+        let first = ask(None); let sha = first["sha"].as_str().unwrap().to_string();
+        assert_eq!(first["text"], text.as_str()); assert!(first.get("same").is_none());
+        // held: a few bytes instead of the file, and the rest of the answer as before
+        let held = ask(Some(&sha));
+        assert_eq!(held["same"], true); assert!(held.get("text").is_none());
+        assert!(held.to_string().len() < 300, "{} bytes for an unchanged file of {}", held.to_string().len(), text.len());
+        for k in ["path", "sha", "size", "binary", "truncated", "mtime"] { assert_eq!(held[k], first[k], "{k}") }
+        // no version, or another one: the whole answer
+        assert_eq!(ask(Some("")), first); assert_eq!(ask(Some("00")), first);
+        // changed on disk, the length the same: the new text
+        std::fs::write(r.join("a.rs"), text.replace('0', "x")).unwrap();
+        let new = ask(Some(&sha)); assert_eq!(new["text"], text.replace('0', "x").as_str()); assert!(new.get("same").is_none()); assert_ne!(new["sha"], sha.as_str());
+    }
 
     #[test] fn save_replaces_only_the_version_the_editor_loaded_and_keeps_the_mode() {
         let r = tmp("save"); std::fs::write(r.join("a.rs"), "fn a() {}\n").unwrap();
