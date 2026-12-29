@@ -291,10 +291,32 @@ fn matches_instance(x: &super::sexpr::Sx, t: &Target, project: &str) -> bool {
 }
 
 fn saved_shows(texts: &[String], targets: &[Target], project: &str, field: &str, value: &str) -> bool {
+    verify_blocks(texts, targets, project, field, value, symbol_blocks)
+}
+
+// Walk in file order so an early single-part hit still stops on its own sheet.
+// Only the pending ids survive across sheets, never parsed trees or file data.
+fn verify_blocks(texts: &[String], targets: &[Target], project: &str, field: &str, value: &str,
+                 cut: impl Fn(&str) -> Vec<&str>) -> bool {
+    let mut pending = std::collections::HashMap::<&str, Vec<&Target>>::new();
+    for t in targets { pending.entry(&t.id).or_default().push(t); }
     let esc = value.replace('\\', "\\\\").replace('"', "\\\"");
-    targets.iter().all(|t| texts.iter().any(|text| symbol_blocks(text).into_iter().any(|b| {
-        b.contains(&t.id) && matches_instance(&super::sexpr::parse(b.as_bytes()), t, project) && block_has(b, field, &esc, value)
-    })))
+    for text in texts {
+        for b in cut(text) {
+            let x = super::sexpr::parse(b.as_bytes());
+            let id = x.attr("uuid");
+            let Some(group) = pending.get_mut(id) else { continue };
+            // Copied sheets can reuse a UUID. The first block matching the full
+            // target decides it, so a later duplicate cannot mask a bad field.
+            let before = group.len();
+            group.retain(|t| !matches_instance(&x, t, project));
+            if group.len() == before { continue }
+            if !block_has(b, field, &esc, value) { return false }
+            if group.is_empty() { pending.remove(id); }
+            if pending.is_empty() { return true }
+        }
+    }
+    false
 }
 fn block_has(b: &str, field: &str, esc: &str, value: &str) -> bool {
     match field {
@@ -572,9 +594,44 @@ mod tests {
         let unit = r#"(symbol (lib_id "x") (uuid "U1-2") (property "Value" "A\\B\"C") (property "Reference" "U1"))"#;
         let saved = |first: &str, last: &str| saved_shows(&[first.into(), last.into()], &plan.targets, "here", "value", "A\\B\"C");
         assert!(saved(shared, unit));
+        let cuts = std::cell::Cell::new(0);
+        assert!(verify_blocks(&[shared.into(), unit.into(), String::new()], &plan.targets, "here", "value", "A\\B\"C", |text| {
+            cuts.set(cuts.get() + 1);
+            symbol_blocks(text)
+        }));
+        assert_eq!(cuts.get(), 2, "each needed sheet and its library cut once");
         assert!(!saved(shared, ""));
         assert!(!saved(shared, &unit.replace("U1-2", "U1-3")));
         assert!(!saved(shared, &unit.replace("A", "Z")));
         assert!(!saved(&shared.replace("(reference \"U1\")) (path \"/b\"", "(reference \"U1\")) (path \"/c\""), unit));
+    }
+
+    #[test]
+    fn copied_sheets_share_an_id_but_verify_independently() {
+        let target = |sheet: &str, reference: &str| Target {
+            id: "X".into(), sheet: sheet.into(), reference: reference.into(),
+        };
+        let targets = [target("/a", "R1"), target("/b", "R101")];
+        let a = r#"(symbol (lib_id "R") (uuid "X") (property "Value" "new")
+            (instances (project "here" (path "/a" (reference "R1")))))"#;
+        let b = r#"(symbol (lib_id "R") (uuid "X") (property "Value" "new")
+            (instances (project "here" (path "/b" (reference "R101")))))"#;
+        let stale = b.replace("new", "old");
+        let saved = |first: &str, last: &str, wanted: &[Target]| {
+            saved_shows(&[first.into(), last.into()], wanted, "here", "value", "new")
+        };
+        for (first, last) in [(a, b), (b, a)] {
+            assert!(saved(first, last, &targets[..1]));
+            assert!(saved(first, last, &targets[1..]));
+            assert!(saved(first, last, &targets));
+        }
+        for (first, last) in [(a, stale.as_str()), (stale.as_str(), a)] {
+            assert!(saved(first, last, &targets[..1]));
+            assert!(!saved(first, last, &targets[1..]));
+            assert!(!saved(first, last, &targets));
+        }
+        assert!(!saved(a, "", &targets));
+        assert!(saved(b, &stale, &targets[1..]));
+        assert!(!saved(&stale, b, &targets[1..]));
     }
 }
