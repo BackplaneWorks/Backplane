@@ -51,8 +51,17 @@ enum NotifySound {
     private static var lastPlayed: TimeInterval = -.infinity
     private static let cooldown: TimeInterval = 3.0
 
+    /// Perceptual gain (`0.0...1.0`) for a `0...100` volume percentage (quadratic curve: 50% ≈ -12 dB, 100% = 1.0).
+    static func volumeGain(_ pct: Int) -> Float {
+        let clamped = max(0, min(100, pct))
+        let x = Float(clamped) / 100.0
+        return x * x
+    }
+
     /// Play the bundled chime in-app (ambient mix-with-others so user audio is never interrupted).
-    static func play(force: Bool = false) {
+    static func play(force: Bool = false, volume: Int = 100) {
+        let gain = volumeGain(volume)
+        guard gain > 0 else { return }
         let now = Date().timeIntervalSinceReferenceDate
         if !force {
             guard now - lastPlayed >= cooldown else { return }
@@ -63,6 +72,7 @@ enum NotifySound {
             try AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
             try AVAudioSession.sharedInstance().setActive(true)
             let p = try AVAudioPlayer(contentsOf: url)
+            p.volume = gain
             p.prepareToPlay()
             p.play()
             player = p

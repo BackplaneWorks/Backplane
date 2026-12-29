@@ -39,6 +39,9 @@ pub const MUTE_MAX_S: u64 = 7 * 86400;
 pub const QUIET: &str = "notify.quiet";
 pub const QUIET_URGENT: &str = "notify.quiet.urgent";
 pub const SOUND: &str = "notify.sound";
+/// Notification chime volume percentage (`0..=100`, default `100`; `0` mutes).
+pub const SOUND_VOLUME: &str = "notify.sound.volume";
+pub const SOUND_VOLUME_DEFAULT: u8 = 100;
 /// Active desktop/web session suppression & deferral timeout in seconds (`0` = Off / immediate push).
 pub const DESK_TIMEOUT: &str = "notify.desk.timeout.s";
 pub const DESK_TIMEOUT_DEFAULT_S: u64 = 60;
@@ -54,6 +57,22 @@ pub const CAT_REMINDERS: &str = "notify.reminders";
 pub const CAT_ALL: &str = "notify.all";
 /// Whether notification sounds are enabled (on by default; only explicit `"off"` mutes).
 pub fn sound_on(v: Option<&str>) -> bool { v != Some("off") }
+/// Parse the notification sound volume percentage (`0..=100`, default `100`).
+pub fn sound_volume(v: Option<&str>) -> u8 {
+    match v.map(str::trim) {
+        None | Some("") => SOUND_VOLUME_DEFAULT,
+        Some(s) => s.parse::<i64>().map(|n| n.clamp(0, 100) as u8).unwrap_or(SOUND_VOLUME_DEFAULT),
+    }
+}
+/// Validate a `notify.sound.volume` value (`""` or integer `0..=100`).
+pub fn sound_volume_ok(v: &str) -> bool {
+    let s = v.trim();
+    s.is_empty() || s.parse::<u8>().is_ok_and(|n| n <= 100)
+}
+/// Whether notification sound should audibly chime (enabled and volume > 0).
+pub fn sound_audible(on: Option<&str>, vol: Option<&str>) -> bool {
+    sound_on(on) && sound_volume(vol) > 0
+}
 /// Parse the active desktop/web suppression timeout in seconds (`0` = Off, default `60`, max `3600`).
 pub fn desk_timeout_s(v: Option<&str>) -> u64 {
     match v.map(str::trim) {
@@ -594,6 +613,7 @@ impl Push {
             CAT_REMINDERS: onoff(c_reminders),
             DESK_TIMEOUT: timeout_s.to_string(),
             SOUND: onoff(sound_on(hub.setting(SOUND).await.as_deref())),
+            SOUND_VOLUME: sound_volume(hub.setting(SOUND_VOLUME).await.as_deref()).to_string(),
             QUIET: if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },
             QUIET_URGENT: onoff(hub.setting(QUIET_URGENT).await.as_deref() == Some("on")),
         });
@@ -688,7 +708,7 @@ impl Push {
         };
         let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let badge = book.badge(crate::data::open_ask_total(hub));
-        let sound = sound_on(hub.setting(SOUND).await.as_deref());
+        let sound = sound_audible(hub.setting(SOUND).await.as_deref(), hub.setting(SOUND_VOLUME).await.as_deref());
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
         if let Some((url, token)) = gate {
             let (mut sent, mut failed, mut why, gw_res) = enterprise::send_detailed(hub, &url, &token, &frame, true).await;
@@ -863,7 +883,7 @@ impl crate::api::RpcHandler for PushRpc {
                 let streamer = hub.setting("privacy.streamer").await.as_deref() == Some("on");
                 let home = self.0.bots.world_read().await.triage_thread();
                 let urgent = hub.setting(QUIET_URGENT).await.as_deref() == Some("on");
-                let sound = sound_on(hub.setting(SOUND).await.as_deref());
+                let sound = sound_audible(hub.setting(SOUND).await.as_deref(), hub.setting(SOUND_VOLUME).await.as_deref());
                 let items: Vec<(&String, Say, String)> = {
                     let m = hub.model().await;
                     keys.iter().rev().take(40).map(|key| {
@@ -1137,7 +1157,7 @@ impl Worker {
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
         let through = self.through_quiet(&say.reason).await;
         let badge = self.book.badge(self.asks());
-        let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
+        let sound = sound_audible(self.hub.setting(SOUND).await.as_deref(), self.hub.setting(SOUND_VOLUME).await.as_deref());
         let root = crate::data::thread_root(&*self.hub.model().await, &say.thread);
         let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&root,&say.thread,&say.ask).unwrap_or_default() };
         let (kind, risk) = crate::data::ask_risk(&self.hub, &root, &say.ask);

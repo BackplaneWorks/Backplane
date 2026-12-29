@@ -5385,6 +5385,8 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
 }
 .bp-notify-sec-head:first-of-type { margin-top: 6px; }
 .bp-notify-sec-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bp-vol { width: 160px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.bp-vol-pct { min-width: 36px; text-align: right; font: 12px var(--mono); color: var(--dim); }
 .bp-notify-banner {
   display: flex;
   flex-direction: column;

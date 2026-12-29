@@ -383,6 +383,38 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some("3600"), "a refused one changes nothing");
     assert_eq!(press("notify-desk-timeout", "120").await["ok"], true); assert_eq!(s.hub.setting(push::DESK_TIMEOUT).await.as_deref(), Some("120"));
 }
+#[tokio::test] async fn the_notification_sound_volume_is_validated_clamped_and_mutes_at_zero() {
+    let s = setup("sound-vol").await;
+    let press = |value: &'static str| { let hub = s.hub.hub.clone(); async move { call(&hub, "notify.page.act", json!({"action": "setting", "value": value, "fields": {}})).await } };
+    assert_eq!(push::sound_volume(None), 100);
+    assert_eq!(push::sound_volume(Some("")), 100);
+    assert_eq!(push::sound_volume(Some("45")), 45);
+    assert_eq!(push::sound_volume(Some("0")), 0);
+    assert_eq!(push::sound_volume(Some("150")), 100);
+    assert_eq!(push::sound_volume(Some("-5")), 0);
+    assert_eq!(push::sound_volume(Some("bogus")), 100);
+    assert!(push::sound_audible(None, Some("25")));
+    assert!(!push::sound_audible(None, Some("0")));
+    assert!(!push::sound_audible(Some("off"), Some("100")));
+    assert!(crate::net::settings_sync::is_shared(push::SOUND_VOLUME));
+    assert!(crate::net::settings_sync::value_ok(push::SOUND_VOLUME, "50"));
+    assert!(!crate::net::settings_sync::value_ok(push::SOUND_VOLUME, "101"));
+    for (sent, kept) in [("0", "0"), ("35", "35"), ("100", "100")] {
+        let value: &'static str = Box::leak(format!("notify.sound.volume={sent}").into_boxed_str());
+        assert_eq!(press(value).await["ok"], true, "{value}");
+        assert_eq!(s.hub.setting(push::SOUND_VOLUME).await.as_deref(), Some(kept), "{value}");
+        assert_eq!(call(&s.hub, "push.status", json!({})).await["result"]["settings"][push::SOUND_VOLUME], kept);
+    }
+    for bad in ["notify.sound.volume=101", "notify.sound.volume=-1", "notify.sound.volume=loud"] {
+        assert_eq!(press(bad).await["ok"], false, "{bad}");
+    }
+    assert_eq!(s.hub.setting(push::SOUND_VOLUME).await.as_deref(), Some("100"));
+    // Setting volume to 0% silences push alerts without flipping notify.sound off.
+    assert_eq!(press("notify.sound.volume=0").await["ok"], true);
+    let r = notify(&s, "needs_you", "Quiet check", now_s()).await; assert!(r.0, "{r:?}");
+    let a = s.fake.wait(1).await;
+    assert!(a[0]["aps"]["sound"].is_null(), "0% volume omits APNs sound: {a:?}");
+}
 #[tokio::test] async fn a_glance_says_what_waits_and_streamer_mode_hides_it_before_it_leaves_the_hub() {
     let s = setup("glance").await; placed(&s).await;
     s.hub.commit(&json!({"$":"TurnChanged","thread":"tw","turn":"r1","state":"running","at":now_s()})).await.unwrap();

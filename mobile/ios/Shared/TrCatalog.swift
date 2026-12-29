@@ -7046,6 +7046,10 @@ settings.row.approvals.and.questions	Approvals and questions.	承認と質問。
 settings.row.done.failed.or.merged	Done, failed or merged.	完了、失敗、マージ済み。	Terminado, fallido o fusionado.
 settings.row.every.turn.that.ends	Every turn that ends.	終了したすべてのターン。	Cada turno que termina.
 settings.row.notification.sounds	Notification sounds	通知音	Sonidos de notificación
+settings.notify.volume	Notification volume	通知音量	Volumen de notificaciones
+settings.notify.volume.detail	Adjust alert chime loudness.	通知音の音量を調整します。	Ajusta el volumen del timbre de alerta.
+settings.notify.volume.muted	Muted.	ミュート中。	Silenciado.
+settings.notify.test	Test sound	テスト再生	Probar sonido
 settings.row.use.hour.hh.mm.start.and	Use 24-hour HH:MM (start and end must differ).	24時間制のHH:MMで入力してください(開始と終了は別の時刻)。	Usa HH:MM de 24 horas (el inicio y el fin deben ser distintos).
 settings.row.approvals.that.block.an.agent	Approvals that block an agent.	エージェントを止めている承認。	Aprobaciones que bloquean a un agente.
 settings.row.clears.setup.s.progress.and.starts	Clears setup''s progress and starts it again.	セットアップの進行状況を消して最初から始めます。	Borra el progreso de la configuración y la reinicia.

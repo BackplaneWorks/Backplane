@@ -548,6 +548,7 @@ object DataClient {
                 noProvider = DNoProvider.of(o.opt("noProvider"))
                 heardStreamer(o.opt("streamer") as? Boolean)
                 if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
+                if (o.has("notifySoundVolume")) notifySoundVolume = o.optInt("notifySoundVolume", 100).coerceIn(0, 100)
                 needsSoundTracker.reset()
             }
             "reply" -> {
@@ -918,12 +919,13 @@ object DataClient {
     }
 
     var notifySoundEnabled = true
-    fun playTestSound() { NotifySound.play(app, force = true) }
+    var notifySoundVolume by mutableStateOf(100)
+    fun playTestSound() { NotifySound.play(app, force = true, volume = notifySoundVolume) }
     private val needsSoundTracker = NeedsSoundTracker()
     private fun observeNeedsSound(list: List<DSection>) {
         val ids = list.filter { it.id == "needs" }.flatMap { s -> s.rows.map { it.id } }
-        if (needsSoundTracker.observe(ids, notifySoundEnabled)) {
-            NotifySound.play(app)
+        if (needsSoundTracker.observe(ids, notifySoundEnabled && notifySoundVolume > 0)) {
+            NotifySound.play(app, volume = notifySoundVolume)
         }
     }
     var groupsTo by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
@@ -1487,6 +1489,10 @@ object DataClient {
             "text" -> {
                 val tid = o.optString("thread"); val eid = o.optString("entry"); val add = o.optString("append")
                 if (entries[tid] != null) queueTextDelta(tid, eid, add)
+            }
+            "notifySound" -> {
+                if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
+                if (o.has("notifySoundVolume")) notifySoundVolume = o.optInt("notifySoundVolume", 100).coerceIn(0, 100)
             }
             "notify" -> notify(o)
             "clear" -> cleared(o.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
@@ -2267,9 +2273,10 @@ object DataClient {
     fun channels() = PhonePush.channels(app)
     private fun notify(o: JSONObject) {
         if (streamer) return
-        val soundOn = notifySoundEnabled && o.optBoolean("sound", true)
+        if (o.has("soundVolume")) notifySoundVolume = o.optInt("soundVolume", notifySoundVolume).coerceIn(0, 100)
+        val soundOn = notifySoundEnabled && notifySoundVolume > 0 && o.optBoolean("sound", true)
         if (foreground) {
-            if (needsSoundTracker.takeSlot(soundOn)) NotifySound.play(app)
+            if (needsSoundTracker.takeSlot(soundOn)) NotifySound.play(app, volume = notifySoundVolume)
             PhonePush.mark(app, usingKey, o.optString("key"))
             return
         }

@@ -81,6 +81,7 @@ export interface HelloFrame {
   theme?: string;
   locale?: string;
   notifySound?: boolean;
+  notifySoundVolume?: number;
   favoriteModels?: string[];
   notice?: unknown;
   noProvider?: NoProviderNotice | null;

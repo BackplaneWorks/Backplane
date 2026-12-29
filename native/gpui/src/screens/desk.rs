@@ -681,6 +681,9 @@ pub fn show(f: &Value) {
     if !is_enabled() {
         return;
     }
+    if let Some(v) = f["soundVolume"].as_u64() {
+        super::sound::set_volume(v.min(100) as u8);
+    }
     if f["sound"].as_bool().unwrap_or(true) {
         super::sound::play_alert();
     }

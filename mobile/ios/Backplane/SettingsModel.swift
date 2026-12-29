@@ -285,7 +285,7 @@ enum SettingsCatalog {
         // Notifications (extensible for sibling notifications swarm)
         list += [
             SettingsSearchEntry(.notifications, "alerts", "Alerts on this phone", subtitle: "Push notifications on this device", keywords: ["alerts", "push", "mute", "notifications", "dnd"]),
-            SettingsSearchEntry(.notifications, "sound", "Alert sound", subtitle: "Play chime for incoming alerts", keywords: ["sound", "chime", "audio", "ringtone", "test sound"]),
+            SettingsSearchEntry(.notifications, "sound", "Alert sound", subtitle: "Play chime for incoming alerts", keywords: ["sound", "chime", "audio", "ringtone", "test sound", "volume", "ding", "loud", "quiet"]),
             SettingsSearchEntry(.notifications, "haptics", "Haptics", subtitle: "Tactile feedback on taps", keywords: ["haptics", "vibrate", "vibration", "taptic"]),
             SettingsSearchEntry(.notifications, "quiet", "Quiet hours", subtitle: "Mute alerts during scheduled hours", keywords: ["quiet", "dnd", "do not disturb", "sleep", "schedule", "urgent", "timezone"]),
         ]

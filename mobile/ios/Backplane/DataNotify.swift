@@ -319,7 +319,7 @@ final class NotifyModel {
     /// A press on a row's button; returns the hub's error for the row, if any.
     func act(action: String, value: String, fields: [String: String] = [:]) async -> String {
         if action == "notify-sound-test" {
-            NotifySound.play(force: true)
+            NotifySound.play(force: true, volume: client?.notifySoundVolume ?? 100)
             return ""
         }
         guard let client else { return "" }
@@ -333,6 +333,12 @@ final class NotifyModel {
                 let on = value != "notify.sound=off"
                 client.notifySoundEnabled = on
                 AppSettings.shared.alertSound = on
+            }
+            if action == "setting", value.hasPrefix("notify.sound.volume=") {
+                let raw = String(value.dropFirst("notify.sound.volume=".count))
+                if let n = Int(raw) {
+                    client.notifySoundVolume = max(0, min(100, n))
+                }
             }
             await load()
             return ""
@@ -413,6 +419,35 @@ struct DataNotifySection: View {
                 // the hub's rows this page has no control of its own for: sounds, quiet hours and urgent asks
                 DPageRows(title: "", idPrefix: "notify", rows: PushNotifyHelpers.others(client.notify.rows), highlighted: highlighted) { _, b, fields in
                     await client.notify.act(action: b.action, value: b.value, fields: fields)
+                }
+
+                // Notification volume slider (synced via `notify.sound.volume`)
+                VStack(alignment: .leading, spacing: 6) {
+                    let storedVol = Int(st.settings["notify.sound.volume"] ?? "") ?? client.notifySoundVolume
+                    let curVol = max(0, min(100, storedVol))
+                    HStack {
+                        Text(Tr.k("settings.notify.volume")).dui(14).foregroundStyle(BackplaneDesign.text)
+                        Spacer()
+                        Text("\(client.notifySoundVolume)%").dmono(12).foregroundStyle(BackplaneDesign.dim)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(client.notifySoundVolume) },
+                            set: { v in client.notifySoundVolume = max(0, min(100, Int((v / 5.0).rounded() * 5))) }
+                        ),
+                        in: 0...100,
+                        step: 5,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                let v = client.notifySoundVolume
+                                Task { _ = await client.notify.act(action: "setting", value: "notify.sound.volume=\(v)") }
+                            }
+                        }
+                    )
+                    .tint(BackplaneDesign.accent)
+                    .accessibilityIdentifier("notify.sound.volume")
+                    .onAppear { client.notifySoundVolume = curVol }
+                    .onChange(of: curVol) { _, v in client.notifySoundVolume = v }
                 }
 
                 DLine()

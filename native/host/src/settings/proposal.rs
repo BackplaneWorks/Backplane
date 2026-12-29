@@ -24,6 +24,7 @@ pub struct Ctx<'a> { pub caps: &'a Value, pub provider: &'a str }
 pub struct Spec { pub key: &'static str, pub label: &'static str, pub page: &'static str, pub default: &'static str, pub check: fn(&str, &Ctx) -> bool }
 
 fn on_off(v: &str, _: &Ctx) -> bool { v == "on" || v == "off" }
+fn sound_vol(v: &str, _: &Ctx) -> bool { !v.is_empty() && crate::push::sound_volume_ok(v) }
 fn theme(v: &str, _: &Ctx) -> bool { v == "dark" || v == "light" }
 fn quiet(v: &str, _: &Ctx) -> bool { v == "off" || crate::push::window(v).is_some() }
 fn mech(v: &str, _: &Ctx) -> bool { v == "solidcraft" || v == "backplane" }
@@ -47,6 +48,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "notify.reminders", label: "Reminders", page: "Notifications", default: "on", check: on_off },
     Spec { key: "notify.all", label: "Everything", page: "Notifications", default: "off", check: on_off },
     Spec { key: "notify.sound", label: "Notification sounds", page: "Notifications", default: "on", check: on_off },
+    Spec { key: "notify.sound.volume", label: "Notification volume", page: "Notifications", default: "100", check: sound_vol },
     Spec { key: "notify.quiet", label: "Quiet hours", page: "Notifications", default: "off", check: quiet },
     Spec { key: "notify.quiet.urgent", label: "Urgent asks come through", page: "Notifications", default: "on", check: on_off },
     Spec { key: "agent.provider", label: "Provider", page: "Agents", default: "claude", check: provider },
@@ -89,6 +91,7 @@ pub fn shown(key: &str, v: &str) -> String {
         ("kicad.engine", "auto") => "Automatic (KiCad Blood when installed)".into(), ("kicad.engine", "blood") => "KiCad Blood (Experimental)".into(), ("kicad.engine", "legacy") => "Regular KiCad".into(),
         ("viewer.mech", "solidcraft") => "SolidCraft".into(), ("viewer.mech", "backplane") => "Backplane's viewer".into(),
         ("files.max.mb", n) => format!("{n} MB"),
+        ("notify.sound.volume", n) => format!("{n}%"),
         ("update.channel", c) => { let mut s = c.to_string(); if let Some(f) = s.get_mut(0..1) { f.make_ascii_uppercase() } s }
         ("notify.quiet", w) => w.replacen('-', "–", 1),
         ("fallback.chain", c) => c.split(',').collect::<Vec<_>>().join(" → "),

@@ -13,6 +13,14 @@ export const NOTIFY_SOUND_URL = "/assets/notify.mp3";
 export const NOTIFY_SOUND_REST_MS = 500;
 /** How long a sleeping context gets to wake up before the sound is played without it. */
 export const NOTIFY_SOUND_WAKE_MS = 300;
+export function clampNotifyVolume(pct: number): number {
+  return Number.isFinite(pct) ? Math.max(0, Math.min(100, Math.round(pct))) : 100;
+}
+
+export function notifyVolumeGain(pct: number): number {
+  const x = clampNotifyVolume(pct) / 100;
+  return x * x;
+}
 
 /** Pure tracker for newly arrived "needs" items and alert frames with cooldown coalescing. */
 export class NeedsSoundTracker {
@@ -106,6 +114,7 @@ export class NotifySoundPlayer {
   /** Plays instead of the context, or when that will not. Loaded once in a gesture: WebKit lets no other element play later without one. */
   private spare: HTMLAudioElement | null = null;
   private restTimer: ReturnType<typeof setTimeout> | null = null;
+  private volumePct = 100;
 
   public setEnabled(on: boolean): void {
     this.tracker.setEnabled(on);
@@ -113,6 +122,14 @@ export class NotifySoundPlayer {
 
   public isEnabled(): boolean {
     return this.tracker.isEnabled();
+  }
+
+  public setVolume(pct: number): void {
+    this.volumePct = clampNotifyVolume(pct);
+  }
+
+  public getVolume(): number {
+    return this.volumePct;
   }
 
   public reset(): void {
@@ -125,7 +142,8 @@ export class NotifySoundPlayer {
     }
   }
 
-  public onNotifyFrame(frame: { sound?: unknown }): void {
+  public onNotifyFrame(frame: { sound?: unknown; soundVolume?: unknown; [k: string]: unknown }): void {
+    if (typeof frame.soundVolume === "number") this.setVolume(frame.soundVolume);
     if (this.tracker.observeNotifyFrame(frame)) {
       void this.playNow();
     }
@@ -234,10 +252,12 @@ export class NotifySoundPlayer {
     return this.loading;
   }
 
-  private async playPlain(): Promise<boolean> {
+  private async playPlain(gain: number): Promise<boolean> {
+    if (gain <= 0) return true;
     try {
       const el = this.spareElement();
       if (!el) return false;
+      el.volume = Math.max(0, Math.min(1, gain));
       if (el.currentTime > 0) el.currentTime = 0;
       await el.play();
       return true;
@@ -247,7 +267,9 @@ export class NotifySoundPlayer {
   }
 
   private async playNow(): Promise<void> {
-    if (this.unlocked && !this.stayAwake && playsPlainly() && await this.playPlain()) return;
+    const gain = notifyVolumeGain(this.volumePct);
+    if (gain <= 0) return;
+    if (this.unlocked && !this.stayAwake && playsPlainly() && await this.playPlain(gain)) return;
     const ctx = this.ensureContext();
     if (ctx) {
       this.busy++;
@@ -258,7 +280,14 @@ export class NotifySoundPlayer {
           if (buf) {
             const src = ctx.createBufferSource();
             src.buffer = buf;
-            src.connect(ctx.destination);
+            if (typeof ctx.createGain === "function") {
+              const gainNode = ctx.createGain();
+              gainNode.gain.value = gain;
+              src.connect(gainNode);
+              gainNode.connect(ctx.destination);
+            } else {
+              src.connect(ctx.destination);
+            }
             src.onended = () => this.soundDone();
             src.start(0);
             started = true;
@@ -271,6 +300,6 @@ export class NotifySoundPlayer {
         if (!started) this.soundDone();
       }
     }
-    await this.playPlain();
+    await this.playPlain(gain);
   }
 }

@@ -59,6 +59,11 @@ pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields:
             let (k, v) = value.split_once('=').ok_or("setting: key=value")?;
             // the delay while the person is active: every client sends it as a `setting`, with its seconds
             if k == super::DESK_TIMEOUT { desk_timeout(v)? }
+            else if k == super::SOUND_VOLUME {
+                if !super::sound_volume_ok(v) { return Err("volume must be 0..100".to_string()) }
+                let norm = super::sound_volume(Some(v)).to_string();
+                set(super::SOUND_VOLUME, &norm)
+            }
             else if !TOGGLES.contains(&k) || !matches!(v, "on" | "off") { return Err("that setting is not one of Notifications".into()) }
             else { set(k, v) }
         }

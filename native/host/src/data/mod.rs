@@ -2776,6 +2776,11 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let favs = crate::settings::models::parse_favorite_keys(s(&e, "value"));
                 for &sub in &lists { out.push(d(sub, "favorites", json!({"favorites": favs}))); }
             }
+            "SettingSet" if matches!(s(&e, "key"), crate::push::SOUND | crate::push::SOUND_VOLUME) => {
+                let on = crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref());
+                let vol = crate::push::sound_volume(hub.setting(crate::push::SOUND_VOLUME).await.as_deref());
+                for &sub in &lists { out.push(d(sub, "notifySound", json!({"notifySound": on, "notifySoundVolume": vol}))); }
+            }
             "ProjectCreated" | "ProjectRenamed" => projects.push((s(&e, "id").to_string(), true)),
             "ProjectRemoved" => projects.push((s(&e, "id").to_string(), false)),
             // Assistant blocks enter the timeline only when posted, including blocks before a tool.
@@ -3496,7 +3501,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let favorite_models = crate::settings::models::parse_favorite_keys(&hub.setting(crate::settings::models::FAVORITES_KEY).await.unwrap_or_default());
     let streamer = hub.setting("privacy.streamer").await.as_deref() == Some("on");
     let notify_sound = crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref());
-    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":s(&hub.info_arc(), "hub.back"),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"streamer":streamer,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
+    let notify_sound_volume = crate::push::sound_volume(hub.setting(crate::push::SOUND_VOLUME).await.as_deref());
+    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":s(&hub.info_arc(), "hub.back"),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"streamer":streamer,"notifySound":notify_sound,"notifySoundVolume":notify_sound_volume,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
     if browser.as_ref().is_some_and(|(id, reg)| reg.browser_machine_setup(id)) {
         hello["features"].as_array_mut().unwrap().push(json!("machineSetupOwner"));
     }
