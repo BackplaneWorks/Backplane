@@ -369,7 +369,14 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             Ok(r) }
         "history.list" => Box::pin(history(hub, p)).await,
         // setup on a phone (present/onboard.rs): the hub's own step list, `step` held by the app
-        "onboard.view" | "onboard.act" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
+        "onboard.view" | "onboard.act" => {
+            // Desktop web uses data/1 instead of GPUI's view.open handshake.
+            // Grant the same access as account.act for a trusted account pick.
+            if !is_browser && m == "onboard.act" && p["web"] == true && p["action"] == "ob-star" {
+                crate::settings::accounts_hub::grant_client(&c.gen, c.client);
+            }
+            rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone())
+        }
         "composer.complete" => Ok(super::positional::complete(hub, p).await),
         "composer.run" => Box::pin(composer_run(hub, c, p)).await,
         // the value goes from this frame to the vault and nowhere else: no log, no message, no argv

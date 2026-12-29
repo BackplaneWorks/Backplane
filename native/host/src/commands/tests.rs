@@ -442,3 +442,32 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
 
 // a new thread and the fetch before its worktree, against origins that are slow, silent or refuse
 #[cfg(unix)] #[path = "fetch_tests.rs"] mod fetch;
+
+#[tokio::test]
+async fn onboarding_star_selects_the_login_for_new_threads_and_rejects_stale_picks() {
+    use crate::settings::{accounts, accounts_hub, set};
+    let h = hub("onboard-star").await;
+    h.register_rpc(Arc::new(set::SettingSet { agents: None }));
+    h.register_rpc(Arc::new(accounts::AccountsDefault));
+    let (mut c, _) = h.connect(true);
+    let inventory = json!({"profiles":[
+        {"provider":"codex","id":"other","epoch":2,"state":"connected"},
+        {"provider":"codex","id":"work","epoch":3,"state":"connected"}
+    ]});
+    for (key, value) in [("accounts.inventory", inventory.to_string()), ("agent.provider", "claude".into()), ("agent.model", "opus".into())] {
+        h.commit(&json!({"$":"SettingSet","key":key,"value":value,"at":9})).await.unwrap();
+    }
+    let star = |epoch: u64| json!({"provider":"codex","profile":"work","epoch":epoch,"agentDefault":true});
+    assert_eq!(ask_on(&h, &mut c, "accounts.default", star(3)).await.1["ok"], false);
+    accounts_hub::grant_client(&c.gen, c.client);
+    let (events, reply) = ask_on(&h, &mut c, "accounts.default", star(2)).await;
+    assert_eq!(reply["ok"], false);
+    assert!(events.is_empty(), "a stale pick must not change either default");
+    assert_eq!(ask_on(&h, &mut c, "accounts.default", star(3)).await.1, ok());
+    accounts_hub::revoke_client(c.client);
+    assert_eq!(h.setting("agent.model").await, None);
+    let (events, reply) = ask(&h, "thread.create", json!({"project":"p1"})).await;
+    assert_eq!(events[0]["provider"], "codex");
+    assert_eq!(events[1]["key"], accounts::binding_key(reply["thread"].as_str().unwrap(), "codex"));
+    assert_eq!(events[1]["value"], accounts::binding_show("work", 3));
+}
