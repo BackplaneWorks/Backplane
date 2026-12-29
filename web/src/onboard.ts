@@ -645,11 +645,11 @@ export function gateOpen(tour: Pick<OnboardTour, "gate"> | null): boolean {
   return tour?.gate?.ok !== false;
 }
 
-function rowButtons(list: OnboardButton[] | undefined, press: (action: string, value: string) => void, cls = "bp-ob-btn bp-ob-btn-sm"): HTMLElement | null {
+function rowButtons(list: OnboardButton[] | undefined, press: (action: string, value: string) => void, quiet = false): HTMLElement | null {
   if (!list?.length) return null;
   const wrap = el("div", "bp-ob-row-btns");
   for (const b of list) {
-    const btn = el("button", `${cls}${b.on ? " is-primary" : ""}`, trs(b.label));
+    const btn = el("button", `bp-ob-btn bp-ob-btn-sm${b.on && !quiet ? " is-primary" : ""}`, trs(b.label));
     btn.type = "button";
     btn.setAttribute("data-action", b.action);
     btn.setAttribute("data-value", b.value);
@@ -682,7 +682,8 @@ function renderTools(groups: OnboardToolGroup[], press: (action: string, value: 
       row.setAttribute("data-testid", `ob-tool-${tool.id}`);
       row.setAttribute("data-state", tool.state);
       const mark = el("span", `bp-ob-toolmark is-${tool.state}`);
-      mark.setAttribute("aria-hidden", "true");
+      mark.setAttribute("role", "img");
+      mark.setAttribute("aria-label", trs(tool.state === "ready" ? "Installed" : "Not installed"));
       if (tool.state === "ready") mark.append(svgIcon("check", 11));
       const text = el("div", "bp-ob-tool-text");
       const line = el("div", "bp-ob-tool-line");
@@ -690,7 +691,8 @@ function renderTools(groups: OnboardToolGroup[], press: (action: string, value: 
       if (tool.version) line.append(el("span", "bp-ob-tool-version", tool.version));
       text.append(line);
       if (tool.desc) text.append(el("div", "bp-ob-tool-note", trs(tool.desc)));
-      if (tool.note) text.append(el("div", `bp-ob-tool-note${tool.state === "failed" ? " is-bad" : ""}`, trs(tool.note)));
+      // the box and the button already say installed or not; a note that only repeats them, or the line above, is left out
+      if (tool.note && !["Installed", "Not installed"].includes(tool.note) && !tool.desc?.startsWith(tool.note)) text.append(el("div", `bp-ob-tool-note${tool.state === "failed" ? " is-bad" : ""}`, trs(tool.note)));
       if (tool.path) {
         const where = el("div", "bp-ob-tool-path", tool.path);
         where.title = tool.path;
@@ -698,7 +700,7 @@ function renderTools(groups: OnboardToolGroup[], press: (action: string, value: 
       }
       if (typeof tool.progress === "number" && Number.isFinite(tool.progress)) text.append(progressBar(tool.progress));
       row.append(mark, text);
-      const btns = rowButtons(tool.buttons, press);
+      const btns = rowButtons(tool.buttons, press, true);
       if (btns) row.append(btns);
       box.append(row);
     }
@@ -723,7 +725,8 @@ function renderAgent(a: OnboardAgent, press: (action: string, value: string) => 
   id.append(el("div", "bp-ob-agent-name", a.name));
   if (a.status) id.append(el("div", "bp-ob-agent-status", trs(a.status)));
   top.append(logo, id);
-  const btns = rowButtons(a.buttons, press);
+  // the accent is for Continue and for what an agent already here still needs
+  const btns = rowButtons(a.buttons, press, !a.installed);
   if (btns) top.append(btns);
   card.append(top);
   // not on this computer: its mark, name and Install are all there is to say
@@ -747,7 +750,7 @@ function renderAgent(a: OnboardAgent, press: (action: string, value: string) => 
       row.setAttribute("data-testid", `ob-account-${acc.id}`);
       const text = el("div", "bp-ob-account-text");
       text.append(el("div", "bp-ob-account-label", acc.label));
-      if (acc.detail) text.append(el("div", "bp-ob-account-detail", trs(acc.detail)));
+      if (acc.detail && acc.detail !== acc.label) text.append(el("div", "bp-ob-account-detail", trs(acc.detail)));
       row.append(text);
       if (acc.default || acc.star) {
         const star = el("button", `bp-ob-star${acc.default ? " is-on" : ""}`);
@@ -1141,7 +1144,7 @@ export function renderOnboardTour(
         for (const a of list) grid.append(renderAgent(a, triggerBtn));
         sec.append(grid);
       }
-      if (tour.add_account?.buttons?.length) {
+      if (tour.add_account && (tour.add_account.buttons?.length || tour.add_account.note)) {
         const add = el("div", "bp-ob-add");
         add.setAttribute("data-testid", "ob-add-account");
         const text = el("div", "bp-ob-add-text");
@@ -1166,7 +1169,8 @@ export function renderOnboardTour(
       body.append(box);
     }
 
-    const rows = tour.rows || [];
+    // `rows` repeats `extras` for clients from before the three steps
+    const rows = tour.extras ? [] : tour.rows || [];
     const hasMakeRow = rows.some((r) => r.label === "Make it");
     const starters = Array.isArray(tour.starters) ? tour.starters : [];
 
@@ -1307,6 +1311,11 @@ export class OnboardOverlay {
   private tour: OnboardTour | null = null;
   private resumeBanner: OnboardResumeBanner | null = null;
   private wantOpen = false;
+  /** Presses so far: an answer to a view asked before the last one is old, and is dropped. */
+  private presses = 0;
+  private drawn = "";
+  private poll: ReturnType<typeof setInterval> | undefined;
+  private typing: ReturnType<typeof setTimeout> | undefined;
   private rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
   private onClose: (land: OnboardLandTarget | null) => void;
   private onOpenAccounts: () => void;
@@ -1349,8 +1358,10 @@ export class OnboardOverlay {
   }
 
   public async refresh(force = false): Promise<void> {
+    const asked = this.presses;
     try {
       const res = await this.rpc("onboard.view", { web: true, drafts: this.drafts, force });
+      if (asked !== this.presses) return;
       const tour = (res?.tour ?? null) as OnboardTour | null;
       const resume = (res?.resume && typeof res.resume === "object" ? res.resume : null) as OnboardResumeBanner | null;
       this.setResume(resume);
@@ -1362,6 +1373,9 @@ export class OnboardOverlay {
 
   public close(): void {
     this.tour = null;
+    this.drawn = "";
+    clearInterval(this.poll);
+    this.poll = undefined;
     this.host.classList.add("bp-hidden");
     this.host.innerHTML = "";
   }
@@ -1398,6 +1412,9 @@ export class OnboardOverlay {
     const prev = this.tour;
     this.tour = tour;
     if (!tour) {
+      clearInterval(this.poll);
+      this.poll = undefined;
+      this.drawn = "";
       this.host.classList.add("bp-hidden");
       this.host.innerHTML = "";
       return;
@@ -1408,6 +1425,11 @@ export class OnboardOverlay {
     } else if (tour.id !== "welcome" && tour.id !== "cloud") {
       this.wantOpen = false;
     }
+    // The hub sends this page no word when a check, an install or a sign-in ends, so it is asked while setup is up. What has not changed is not drawn again.
+    this.poll ??= setInterval(() => { if (!document.hidden) void this.refresh(); }, 1500);
+    const drawn = JSON.stringify(tour);
+    if (drawn === this.drawn) return;
+    this.drawn = drawn;
     this.host.classList.remove("bp-hidden");
     const keep = prev?.id === tour.id ? this.place() : null;
     renderOnboardTour(this.host, tour, {
@@ -1416,6 +1438,11 @@ export class OnboardOverlay {
         this.drafts[`@f.${name}`] = text;
         // a new name: what the last one was refused for is no longer kept
         if (name === "obubername") delete this.drafts["@ob.uber.err"];
+        // the project's folder follows its name until a folder is typed: the hub says it, so ask once the typing pauses
+        if (name === "obname") {
+          clearTimeout(this.typing);
+          this.typing = setTimeout(() => { if (this.tour) void this.refresh(); }, 200);
+        }
       },
       onOpenAccounts: () => {
         this.close();
@@ -1427,7 +1454,7 @@ export class OnboardOverlay {
   }
 
   /** Where the person is on the page: a check that comes back redraws it, and must not scroll it to the top or take the keyboard. */
-  private place(): { top: number; focus: string; caret: number | null } {
+  private place(): { top: number; focus: string; caret: number | null; text: string } {
     const at = document.activeElement as HTMLInputElement | null;
     const mine = at && this.host.contains(at) ? at : null;
     const attr = ["data-testid", "data-field"].find((n) => mine?.getAttribute(n));
@@ -1435,18 +1462,24 @@ export class OnboardOverlay {
       top: this.host.querySelector(".bp-ob-scroll")?.scrollTop ?? 0,
       focus: attr ? `[${attr}="${CSS.escape(mine!.getAttribute(attr)!)}"]` : "",
       caret: mine?.tagName === "INPUT" ? mine.selectionStart : null,
+      text: mine?.value ?? "",
     };
   }
 
-  private putBack(p: { top: number; focus: string; caret: number | null }): void {
+  private putBack(p: { top: number; focus: string; caret: number | null; text: string }): void {
     const scroll = this.host.querySelector(".bp-ob-scroll");
     if (scroll) scroll.scrollTop = p.top;
     const at = p.focus ? this.host.querySelector<HTMLInputElement>(p.focus) : null;
     at?.focus({ preventScroll: true });
-    if (at && p.caret !== null) at.setSelectionRange(p.caret, p.caret);
+    if (at && p.caret !== null) {
+      // what was typed since the hub was asked stays
+      at.value = p.text;
+      at.setSelectionRange(p.caret, p.caret);
+    }
   }
 
   private async act(action: string, value: string): Promise<void> {
+    this.presses++;
     if (action === "ob-cloud-signin") this.wantOpen = true;
     if (action === "ob-cloud-cancel" || action === "ob-cloud-local") this.wantOpen = false;
     try {
