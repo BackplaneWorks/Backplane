@@ -73,6 +73,86 @@ const COLD_BODY_BYTES: usize = 1 << 20;
 
 use crate::hub::{Picture, SentBody, SentPicture};
 
+/// Immutable, `Arc`-shared payload produced by `Hub::enrich_shown` (`home`, `presence`, `fleet`,
+/// optional `secondMachinePrompt`, and optional `memoryConflicts` / `memoryConflictUid`).
+/// Carried as a sidecar on `SentPicture` while `body["shown"]` holds `Value::Null` placeholders,
+/// so unchanged `view.update` ticks skip both deep cloning and deep diffing via `Arc::ptr_eq`.
+pub struct EnrichPayload {
+    pub home: Value,
+    pub presence: Value,
+    pub fleet: Value,
+    pub second_machine_prompt: Option<Value>,
+    pub conflicts: Option<(Value, Value)>,
+    bytes: usize,
+}
+
+impl EnrichPayload {
+    pub fn new(
+        home: Value,
+        presence: Value,
+        fleet: Value,
+        second_machine_prompt: Option<Value>,
+        conflicts: Option<(Value, String)>,
+    ) -> Self {
+        let conflicts = conflicts.map(|(c, uid)| (c, Value::String(uid)));
+        let mut bytes = 64
+            + crate::hub::frame_bytes(&home)
+            + crate::hub::frame_bytes(&presence)
+            + crate::hub::frame_bytes(&fleet);
+        if let Some(sm) = &second_machine_prompt {
+            bytes += 24 + crate::hub::frame_bytes(sm);
+        }
+        if let Some((c, uid)) = &conflicts {
+            bytes += 40 + crate::hub::frame_bytes(c) + crate::hub::frame_bytes(uid);
+        }
+        Self { home, presence, fleet, second_machine_prompt, conflicts, bytes }
+    }
+
+    #[inline]
+    pub fn est_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[inline]
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match key {
+            "home" => Some(&self.home),
+            "presence" => Some(&self.presence),
+            "fleet" => Some(&self.fleet),
+            "secondMachinePrompt" => self.second_machine_prompt.as_ref(),
+            "memoryConflicts" => self.conflicts.as_ref().map(|(c, _)| c),
+            "memoryConflictUid" => self.conflicts.as_ref().map(|(_, u)| u),
+            _ => None,
+        }
+    }
+
+    pub fn place_placeholders(&self, o: &mut Map<String, Value>) {
+        o.insert("home".into(), Value::Null);
+        o.insert("presence".into(), Value::Null);
+        o.insert("fleet".into(), Value::Null);
+        if self.second_machine_prompt.is_some() {
+            o.insert("secondMachinePrompt".into(), Value::Null);
+        }
+        if self.conflicts.is_some() {
+            o.insert("memoryConflicts".into(), Value::Null);
+            o.insert("memoryConflictUid".into(), Value::Null);
+        }
+    }
+
+    pub fn hydrate_in_place(&self, o: &mut Map<String, Value>) {
+        o.insert("home".into(), self.home.clone());
+        o.insert("presence".into(), self.presence.clone());
+        o.insert("fleet".into(), self.fleet.clone());
+        if let Some(sm) = &self.second_machine_prompt {
+            o.insert("secondMachinePrompt".into(), sm.clone());
+        }
+        if let Some((conflicts, uid)) = &self.conflicts {
+            o.insert("memoryConflicts".into(), conflicts.clone());
+            o.insert("memoryConflictUid".into(), uid.clone());
+        }
+    }
+}
+
 // The private fields change with each request. The large shared fields
 // already have compact, immutable storage. Preserve their IDs, including
 // across an A -> B -> A transition and a stale pipelined offer.
@@ -88,6 +168,7 @@ struct Frozen {
     usage: Option<(u64, Arc<Value>)>,
     window: Option<Arc<Value>>,
     thread_parts: Option<crate::present::thread::DeferredThreadParts>,
+    enrich: Option<Arc<EnrichPayload>>,
 }
 
 type Freeze = std::sync::LazyLock<Option<Frozen>, Box<dyn FnOnce() -> Option<Frozen> + Send>>;
@@ -157,6 +238,7 @@ impl SentPicture {
             usage: self.usage,
             window: self.window,
             thread_parts: self.thread_parts,
+            enrich: self.enrich,
         })
     }
 
@@ -174,6 +256,7 @@ impl SentPicture {
             usage: old.usage.clone(),
             window: old.window.clone(),
             thread_parts: old.thread_parts.clone(),
+            enrich: old.enrich.clone(),
         })
     }
 }
@@ -191,7 +274,8 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
         + old.project_page.as_ref().map_or(0, |pp| cached_arc_frame_bytes(pp.base_id, &pp.base) + pp.est_bytes())
         + old.usage.as_ref().map_or(0, |(id, u)| cached_arc_frame_bytes(*id, u))
         + old.window.as_ref().map_or(0, |w| cached_arc_frame_bytes(Arc::as_ptr(w) as u64, w))
-        + old.thread_parts.as_ref().and_then(|tp| tp.keys.as_ref()).map_or(0, |tk| cached_arc_map_frame_bytes(tk.id, &tk.map));
+        + old.thread_parts.as_ref().and_then(|tp| tp.keys.as_ref()).map_or(0, |tk| cached_arc_map_frame_bytes(tk.id, &tk.map))
+        + old.enrich.as_ref().map_or(0, |e| e.est_bytes());
     if bytes > COLD_BODY_BYTES {
         crate::present::screen::drop_off_thread(old);
         return None;
@@ -257,7 +341,7 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
     let mut sent = Vec::new();
     for i in 1..=16 {
         let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
-            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None };
+            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None, enrich: None };
         keep_sent(&mut sent, SentBody { token: i.to_string(), picture: Picture::Current(Box::new(picture)) }, "");
     }
     assert_eq!(sent.len(), SENT_KEEP);
@@ -277,7 +361,7 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     let reply = |c: &mut Conn, rev, token: &str, text: &str| {
         let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
         let result = json!({"remoteReady":true,"shown":{"text":text},"window":{"older":"cursor"}});
-        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None, None)
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None, None, None)
     };
     let large = "x".repeat(COLD_BODY_BYTES);
     assert_eq!(reply(&mut conn, 1, "", &large)["shown"]["text"], large);
@@ -287,6 +371,103 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     assert_eq!(full["shown"]["text"], "full");
     assert_eq!(full["window"]["older"], "cursor");
     assert_eq!(full["viewDelta"]["token"], "3");
+}
+
+#[test]
+fn deferred_enrich_delta_reply_and_freeze_thaw_round_trip() {
+    let e1 = Arc::new(EnrichPayload::new(
+        json!({"here": "box1", "linked": [{"id": "p1", "online": true}]}),
+        json!({"away": false, "home": "box1"}),
+        json!({"label_key": "fleet.ok"}),
+        None,
+        None,
+    ));
+    let e2 = Arc::new(EnrichPayload::new(
+        json!({"here": "box1", "linked": [{"id": "p1", "online": false}]}),
+        json!({"away": true, "home": "box1"}),
+        json!({"label_key": "fleet.ok"}),
+        Some(json!({"bot": "Alex", "link": "p1"})),
+        Some((json!([{"id": "c1"}]), "uber".into())),
+    ));
+
+    let make_res = |text: &str, en: &EnrichPayload| -> Value {
+        let mut sm = Map::new();
+        sm.insert("text".into(), json!(text));
+        en.place_placeholders(&mut sm);
+        json!({"remoteReady": true, "shown": Value::Object(sm), "window": {"older": "cursor"}})
+    };
+
+    let mut conn = Conn {
+        local_view_socket: false, sent: Vec::new(), client: 0, gen: "1".into(),
+        view_id: String::new(), target: Value::Null, cbor: true, lastrev: 0,
+    };
+
+    // 1. Non-delta full reply must hydrate enrich fields in place.
+    let full = Hub::delta_reply(
+        &mut conn,
+        &json!({"requestRevision": 1}),
+        make_res("v0", &e2),
+        None, false, 0, None, None, None, None, None, None, None,
+        Some(Arc::clone(&e2)),
+    );
+    assert_eq!(full["shown"]["home"], e2.home);
+    assert_eq!(full["shown"]["presence"], e2.presence);
+    assert_eq!(full["shown"]["fleet"], e2.fleet);
+    assert_eq!(full["shown"]["secondMachinePrompt"], e2.second_machine_prompt.as_ref().unwrap().clone());
+    assert_eq!(full["shown"]["memoryConflicts"], e2.conflicts.as_ref().unwrap().0);
+    assert_eq!(full["shown"]["memoryConflictUid"], e2.conflicts.as_ref().unwrap().1);
+
+    // 2. Initial delta reply (unknown/empty base): hydrates full body and records SentPicture with enrich.
+    let r1 = Hub::delta_reply(
+        &mut conn,
+        &json!({"requestRevision": 1, "viewDelta": {"version": 1, "token": ""}}),
+        make_res("v1", &e1),
+        None, false, 0, None, None, None, None, None, None, None,
+        Some(Arc::clone(&e1)),
+    );
+    assert_eq!(r1["shown"]["home"], e1.home);
+    assert_eq!(r1["shown"]["presence"], e1.presence);
+    assert_eq!(r1["viewDelta"]["token"], "1");
+
+    // 3. Unchanged enrich (same Arc) + changed text: emits ONLY text op, zero enrich ops.
+    let r2 = Hub::delta_reply(
+        &mut conn,
+        &json!({"requestRevision": 2, "viewDelta": {"version": 1, "token": "1"}}),
+        make_res("v2", &e1),
+        None, false, 0, None, None, None, None, None, None, None,
+        Some(Arc::clone(&e1)),
+    );
+    assert_eq!(r2["viewDelta"]["base"], "1");
+    assert_eq!(r2["viewDelta"]["ops"], json!([["s", ["shown", "text"], "v2"]]));
+
+    // 4. Freeze -> thaw round-trip preserves `enrich` sidecar.
+    let pic = SentPicture {
+        body: json!({"shown": {"text": "v2", "home": null, "presence": null, "fleet": null}}),
+        snap: None, snap_bots_in_body: false, inv_id: 0, picker_agents: None,
+        thread_entries: None, viewer_mech: None, project_page: None, usage: None,
+        window: None, thread_parts: None, enrich: Some(Arc::clone(&e1)),
+    };
+    let frozen = pic.freeze().expect("freeze");
+    let archive = Archive {
+        bytes: 1024,
+        frozen: Arc::new(std::sync::LazyLock::new(Box::new(move || Some(frozen)))),
+    };
+    let thawed = SentPicture::thaw(&archive).expect("thaw");
+    assert!(Arc::ptr_eq(thawed.enrich.as_ref().unwrap(), &e1));
+
+    // 5. Enrich changed + optional keys added: delta updates shown cleanly.
+    let r3 = Hub::delta_reply(
+        &mut conn,
+        &json!({"requestRevision": 3, "viewDelta": {"version": 1, "token": "2"}}),
+        make_res("v2", &e2),
+        None, false, 0, None, None, None, None, None, None, None,
+        Some(Arc::clone(&e2)),
+    );
+    assert_eq!(r3["viewDelta"]["base"], "2");
+    let ops_str = serde_json::to_string(&r3["viewDelta"]["ops"]).unwrap();
+    assert!(ops_str.contains("secondMachinePrompt"));
+    assert!(ops_str.contains("memoryConflicts"));
+    assert!(ops_str.contains("memoryConflictUid"));
 }
 
 #[test]
@@ -1114,9 +1295,11 @@ impl Hub {
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
         let mut result = { prof!("view.assemble"); self.assemble(p, &view_id, rev, pol) };
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
-        if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
-            Box::pin(self.enrich_shown(o, presented_snap.as_deref())).await;
-        }
+        let presented_enrich = if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
+            Some(Box::pin(self.enrich_shown_deferred(o, presented_snap.as_deref())).await)
+        } else {
+            None
+        };
         let presented_window = if let (Some(w), Some(o)) = (window, result.as_object_mut()) {
             if o.contains_key("window") {
                 o.insert("window".into(), Value::Null);
@@ -1127,7 +1310,7 @@ impl Hub {
         } else {
             None
         };
-        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_usage, presented_window, presented_thread_parts));
+        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_usage, presented_window, presented_thread_parts, presented_enrich));
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -1178,15 +1361,8 @@ impl Hub {
         out
     }
 
-    pub(crate) async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
+    pub(crate) async fn enrich_shown_deferred(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) -> Arc<EnrichPayload> {
         prof!("view.enrich");
-        struct EnrichPayload {
-            home: Value,
-            presence: Value,
-            fleet: Value,
-            second_machine_prompt: Option<Value>,
-            conflicts: Option<(Value, String)>,
-        }
         struct EnrichCached {
             hub_key: std::path::PathBuf,
             policy_rev: u64,
@@ -1228,17 +1404,8 @@ impl Hub {
             }).map(|c| Arc::clone(&c.payload))
         };
         if let Some(hit) = hit_payload {
-            o.insert("home".into(), hit.home.clone());
-            o.insert("presence".into(), hit.presence.clone());
-            o.insert("fleet".into(), hit.fleet.clone());
-            if let Some(sm) = &hit.second_machine_prompt {
-                o.insert("secondMachinePrompt".into(), sm.clone());
-            }
-            if let Some((conflicts, uid)) = &hit.conflicts {
-                o.insert("memoryConflicts".into(), conflicts.clone());
-                o.insert("memoryConflictUid".into(), Value::String(uid.clone()));
-            }
-            return;
+            hit.place_placeholders(o);
+            return hit;
         }
 
         let me = self.arc();
@@ -1335,14 +1502,14 @@ impl Hub {
             let fleet_timed = matches!(fleet_val["label_key"].as_str(), Some("fleet.soak" | "fleet.probation"));
             (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining && !fleet_timed)
         };
+        let payload = Arc::new(EnrichPayload::new(
+            home_val,
+            presence_val,
+            fleet_val,
+            second_machine_prompt,
+            conflicts_val,
+        ));
         if cacheable {
-            let payload = Arc::new(EnrichPayload {
-                home: home_val.clone(),
-                presence: presence_val.clone(),
-                fleet: fleet_val.clone(),
-                second_machine_prompt: second_machine_prompt.clone(),
-                conflicts: conflicts_val.clone(),
-            });
             let mut cache = ENRICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             cache.retain(|c| !(c.hub_key == hub_key && c.bot_name == bot_name));
             if cache.len() >= 16 { cache.remove(0); }
@@ -1355,19 +1522,11 @@ impl Hub {
                 enrich_net_gen,
                 bot_name,
                 at: std::time::Instant::now(),
-                payload,
+                payload: Arc::clone(&payload),
             });
         }
-        o.insert("home".into(), home_val);
-        o.insert("presence".into(), presence_val);
-        o.insert("fleet".into(), fleet_val);
-        if let Some(sm) = second_machine_prompt {
-            o.insert("secondMachinePrompt".into(), sm);
-        }
-        if let Some((conflicts, uid)) = conflicts_val {
-            o.insert("memoryConflicts".into(), conflicts);
-            o.insert("memoryConflictUid".into(), json!(uid));
-        }
+        payload.place_placeholders(o);
+        payload
     }
 
     /// The window object for a thread target (newest page); None for other targets or without program.
@@ -1812,6 +1971,7 @@ impl Hub {
         usage: Option<(u64, std::sync::Arc<Value>)>,
         window: Option<std::sync::Arc<Value>>,
         thread_parts: Option<crate::present::thread::DeferredThreadParts>,
+        enrich: Option<std::sync::Arc<EnrichPayload>>,
     ) -> Value {
         prof!("view.delta");
         let offered = p["viewDelta"]["version"] == json!(1);
@@ -1843,6 +2003,9 @@ impl Hub {
                 }
                 if let Some(tp) = thread_parts.as_ref() {
                     crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
+                }
+                if let Some(en) = enrich.as_ref() {
+                    en.hydrate_in_place(sm);
                 }
             }
             return result;
@@ -1891,6 +2054,8 @@ impl Hub {
                 new_window: window.as_deref(),
                 old_thread_parts: old_s.thread_parts.as_ref(),
                 new_thread_parts: thread_parts.as_ref(),
+                old_enrich: old_s.enrich.as_deref(),
+                new_enrich: enrich.as_deref(),
             };
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
@@ -1901,7 +2066,7 @@ impl Hub {
             }
             None if crate::delta::draft_is_long(draft) => {
                 let hydrated;
-                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || usage.is_some() || window.is_some() || thread_parts.is_some() {
+                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || usage.is_some() || window.is_some() || thread_parts.is_some() || enrich.is_some() {
                     let mut b = body.clone();
                     if let (Some(w), Some(bo)) = (window.as_deref(), b.as_object_mut()) {
                         if bo.contains_key("window") {
@@ -1929,6 +2094,9 @@ impl Hub {
                         }
                         if let Some(tp) = thread_parts.as_ref() {
                             crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
+                        }
+                        if let Some(en) = enrich.as_ref() {
+                            en.hydrate_in_place(sm);
                         }
                     }
                     hydrated = b;
@@ -1970,6 +2138,9 @@ impl Hub {
                         if let Some(tp) = thread_parts.as_ref() {
                             crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
                         }
+                        if let Some(en) = enrich.as_ref() {
+                            en.hydrate_in_place(sm);
+                        }
                     }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
                     o.insert("viewDelta".into(), Value::Object(meta));
@@ -1978,7 +2149,7 @@ impl Hub {
             }
         };
         keep_sent(&mut c.sent, SentBody { token, picture: Picture::Current(Box::new(SentPicture {
-            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, usage, window, thread_parts
+            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, usage, window, thread_parts, enrich
         })) }, base);
         out
     }

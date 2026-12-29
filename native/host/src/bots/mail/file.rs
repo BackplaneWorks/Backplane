@@ -262,19 +262,59 @@ impl Bots {
             all_headers.extend(tokio::task::spawn_blocking(move || store::headers(&p)).await.unwrap_or_default());
         }
         if all_headers.is_empty() { return 0 }
+        // Deduplicate journal headers by message id strictly off-lock before touching `bots.world` or `tx_lock`.
+        let mut deduped: Vec<(Conv, Hdr)> = Vec::with_capacity(all_headers.len());
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(all_headers.len());
+        for (c, m) in all_headers {
+            if seen_ids.insert(m.id.clone()) {
+                deduped.push((c, m));
+            }
+        }
+        // Fast off-tx check in bounded chunks under `world_read()` so large mail journals (e.g. 20k+ headers)
+        // never stall writers or `tx_lock()` on boot when nothing needs recovery (the 99.99% case).
+        const CHUNK: usize = 1024;
+        let mut missing: Vec<(Conv, Hdr)> = Vec::new();
+        let mut iter = deduped.into_iter();
+        loop {
+            let mut batch: Vec<(Conv, Hdr)> = Vec::new();
+            for _ in 0..CHUNK {
+                match iter.next() {
+                    Some(item) => batch.push(item),
+                    None => break,
+                }
+            }
+            if batch.is_empty() { break }
+            {
+                let w = self.world_read().await;
+                for item in batch {
+                    if !w.mail.has(&item.1.id) {
+                        missing.push(item);
+                    }
+                }
+            }
+            if iter.len() > 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+        if missing.is_empty() { return 0 }
+
         let _tx = self.tx_lock().await;
-        let (mut ev, mut seen, mut convs): (Vec<Value>, std::collections::HashSet<String>, std::collections::HashSet<String>) = (vec![], Default::default(), Default::default());
+        let (mut ev, mut convs): (Vec<Value>, std::collections::HashSet<String>) = (vec![], Default::default());
         let mut to_track: Vec<Body> = vec![];
         let owner_snap = {
             let w = self.world_read().await;
-            for (c, m) in all_headers {
-                if w.mail.has(&m.id) || !seen.insert(m.id.clone()) { continue }
+            for (c, m) in missing {
+                if w.mail.has(&m.id) { continue }
                 if w.mail.conv(&c.id).id.is_empty() && convs.insert(c.id.clone()) { ev.push(conv_event(&c)) }
                 ev.push(header_event(&m));
                 to_track.push(Body { conv: c, mail: m, text: String::new() });
             }
-            let ub = w.uber_bot();
-            if w.triage_owner(&ub) { Some((ub, w.uid(), w.me(), w.lease().1)) } else { None }
+            if to_track.is_empty() {
+                None
+            } else {
+                let ub = w.uber_bot();
+                if w.triage_owner(&ub) { Some((ub, w.uid(), w.me(), w.lease().1)) } else { None }
+            }
         };
         if let Some((ub, uid, me, term)) = owner_snap {
             for b in &to_track {
@@ -284,5 +324,166 @@ impl Bots {
         let n = ev.iter().filter(|e| e["$"] == "MailPosted").count();
         if n > 0 && self.hub.commit_many(&ev).await.is_err() { return 0 }
         n
+    }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::hub::{Cfg, Hub};
+    use crate::presenter::Canned;
+    use std::sync::Arc;
+
+    struct NoInbox;
+    impl crate::bots::rpc::Inbox for NoInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    }
+
+    #[tokio::test]
+    async fn mail_recover_dedups_chunks_short_circuits_and_recovers_missing() {
+        let dir = crate::plat::tmp::dir("mail-recover-chunked");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.17.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+
+        let mail_dir = dir.join("mail");
+        std::fs::create_dir_all(&mail_dir).unwrap();
+        let journal = mail_dir.join("m-2026-12.jsonl");
+
+        // Pre-populate 2,400 known headers (> 2x CHUNK=1024) in both hub log and mail journal,
+        // plus duplicate journal entries and 3 genuinely missing headers.
+        let known_n = 2_400usize;
+        let conv1 = Conv {
+            id: "c1".into(),
+            subject: "Inbox".into(),
+            kind: "person".into(),
+            parts: vec!["person".into(), "bot:b1".into()],
+            made: 1,
+            last: 1,
+            n: 0,
+            ..Default::default()
+        };
+        let mut evs = Vec::with_capacity(known_n + 1);
+        evs.push(conv_event(&conv1));
+        let mut lines = String::new();
+        for i in 0..known_n {
+            let hdr = Hdr {
+                id: format!("msg-{i:05}"),
+                conv: "c1".into(),
+                from: "person".into(),
+                to: "bot:b1".into(),
+                kind: "person".into(),
+                want: "fyi".into(),
+                head: "Subj".into(),
+                size: 4,
+                at: 1_000_000 + i as u64,
+                ..Default::default()
+            };
+            evs.push(header_event(&hdr));
+            let line = super::super::body_line(&Body { conv: conv1.clone(), mail: hdr, text: "body".into() });
+            lines.push_str(&line);
+            if i % 4 == 0 {
+                // Duplicate entry in journal to exercise off-lock dedup.
+                lines.push_str(&line);
+            }
+        }
+        hub.commit_many(&evs).await.unwrap();
+        std::fs::write(&journal, &lines).unwrap();
+
+        // Measure baseline single-lock scan (old behavior: hold tx_lock + world_read over all raw journal headers with inline HashSet dedup)
+        // vs new chunked off-lock dedup + bounded world_read chunks (<=1024/lock, 0 tx_lock when 0 missing).
+        let raw_headers = store::headers(&journal);
+        assert_eq!(raw_headers.len(), known_n + known_n / 4);
+        let t_old = std::time::Instant::now();
+        {
+            let _tx = bots.tx_lock().await;
+            let w = bots.world_read().await;
+            let mut seen = std::collections::HashSet::new();
+            let mut missing_old = 0usize;
+            for (_c, m) in &raw_headers {
+                if w.mail.has(&m.id) || !seen.insert(m.id.clone()) { continue }
+                missing_old += 1;
+            }
+            assert_eq!(missing_old, 0);
+        }
+        let old_hold_us = t_old.elapsed().as_secs_f64() * 1e6;
+
+        // Measure max single world_read() chunk hold with the new algorithm (off-lock dedup + CHUNK=1024).
+        let mut deduped = Vec::with_capacity(raw_headers.len());
+        let mut seen_ids = std::collections::HashSet::with_capacity(raw_headers.len());
+        for (c, m) in raw_headers {
+            if seen_ids.insert(m.id.clone()) { deduped.push((c, m)); }
+        }
+        let mut max_chunk_hold_us = 0.0f64;
+        for chunk in deduped.chunks(1024) {
+            let tc = std::time::Instant::now();
+            {
+                let w = bots.world_read().await;
+                for (_, m) in chunk {
+                    assert!(w.mail.has(&m.id));
+                }
+            }
+            max_chunk_hold_us = max_chunk_hold_us.max(tc.elapsed().as_secs_f64() * 1e6);
+        }
+
+        // 1. All journal headers already in world: must short-circuit with 0 recovered and 0 new commits.
+        let before_len = hub.store.len();
+        let rec0 = bots.mail_recover().await;
+        assert_eq!(rec0, 0);
+        assert_eq!(hub.store.len(), before_len, "0-missing mail_recover must not commit anything");
+
+        // 2. Append 3 missing headers (each duplicated twice in the journal, one in a new conv c2).
+        let conv2 = Conv {
+            id: "c2".into(),
+            subject: "New".into(),
+            kind: "person".into(),
+            parts: vec!["person".into(), "bot:b1".into()],
+            made: 2,
+            last: 2,
+            n: 0,
+            ..Default::default()
+        };
+        let mut extra = String::new();
+        for k in 0..3u64 {
+            let conv = if k == 2 { conv2.clone() } else { conv1.clone() };
+            let hdr = Hdr {
+                id: format!("msg-missing-{k}"),
+                conv: conv.id.clone(),
+                from: "person".into(),
+                to: "bot:b1".into(),
+                kind: "person".into(),
+                want: "fyi".into(),
+                head: "Missing".into(),
+                size: 14,
+                at: 2_000_000 + k,
+                ..Default::default()
+            };
+            let line = super::super::body_line(&Body { conv, mail: hdr, text: "recovered body".into() });
+            extra.push_str(&line);
+            extra.push_str(&line);
+        }
+        use std::io::Write;
+        std::fs::OpenOptions::new().append(true).open(&journal).unwrap().write_all(extra.as_bytes()).unwrap();
+
+        let rec1 = bots.mail_recover().await;
+        assert_eq!(rec1, 3, "must recover exactly 3 unique missing headers");
+        // Verify all 3 are now in world and a second call returns 0.
+        {
+            let w = bots.world_read().await;
+            for k in 0..3u64 {
+                assert!(w.mail.has(&format!("msg-missing-{k}")));
+            }
+            assert_eq!(w.mail.conv("c2").id, "c2");
+        }
+        assert_eq!(bots.mail_recover().await, 0);
+        eprintln!(
+            "BENCH mail_recover (3000 journal lines / 2400 unique, 0 missing): old_single_lock_hold={old_hold_us:.1}us new_max_chunk_hold={max_chunk_hold_us:.1}us speedup={:.1}x (tx_lock=0)",
+            old_hold_us / max_chunk_hold_us.max(0.001)
+        );
     }
 }
