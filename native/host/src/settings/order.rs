@@ -292,6 +292,73 @@ pub fn is_accepted_order_file(path: &str) -> bool {
     ext.strip_prefix('g').is_some_and(|r| (1..=3).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
+fn norm_csv_col(hdr: &[String], names: &[&str]) -> Option<usize> {
+    hdr.iter().position(|h| {
+        let norm: String = h.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        names.iter().any(|n| norm == *n)
+    })
+}
+fn is_dnp_cell(s: &str) -> bool {
+    matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "yes" | "true" | "dnp" | "dnf" | "do not populate" | "not fitted")
+}
+/// Pre-upload sanity checks on an assembled board's `bom.csv`:
+/// - flags duplicate LCSC part numbers split across multiple rows (ungrouped BOMs cause fabs to auto-uncheck rows)
+/// - flags BOM rows whose `Quantity` disagrees with the number of designators on that row
+/// (BOM vs CPL designator mismatches and DNP marks are checked against the KiCad design in `order_placed.rs`.)
+pub fn validate_assembly_bom(part_name: &str, bom_csv: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(bom_rows) = super::order_view::csv_rows(bom_csv) else { return problems };
+    let Some((bom_hdr, bom_data)) = bom_rows.split_first() else { return problems };
+    let Some(bom_ref_col) = super::order_view::csv_col(bom_hdr, &super::order_view::REF_COLS) else { return problems };
+    let qty_col = norm_csv_col(bom_hdr, &["quantity", "qty"]);
+    let lcsc_col = norm_csv_col(bom_hdr, &["lcsc", "lcscpart", "lcscpartnumber", "lcscnumber", "jlcpcbpart"]);
+    let dnp_col = norm_csv_col(bom_hdr, &["dnp", "dnf", "donotpopulate", "notfitted"]);
+
+    let mut lcsc_rows: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut qty_bad = Vec::new();
+    for (idx, row) in bom_data.iter().enumerate() {
+        if dnp_col.and_then(|c| row.get(c)).is_some_and(|v| is_dnp_cell(v)) { continue }
+        let refs = super::order_view::csv_refs(row.get(bom_ref_col).map(String::as_str).unwrap_or(""));
+        if refs.is_empty() { continue }
+        if let Some(q_str) = qty_col.and_then(|c| row.get(c)).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok(q) = q_str.parse::<usize>() {
+                if q != refs.len() {
+                    qty_bad.push(format!("row {} ({}: qty {} != {} designators)", idx + 2, refs[0], q, refs.len()));
+                }
+            }
+        }
+        if let Some(code) = lcsc_col.and_then(|c| row.get(c)).map(|s| s.trim().to_ascii_uppercase()).filter(|s| s.starts_with('C') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit())) {
+            *lcsc_rows.entry(code).or_insert(0) += 1;
+        }
+    }
+    let dup_lcsc: Vec<String> = lcsc_rows.into_iter().filter(|(_, n)| *n > 1).map(|(c, n)| format!("{c} ({n} rows)")).collect();
+    if !dup_lcsc.is_empty() {
+        let shown: Vec<&str> = dup_lcsc.iter().take(5).map(String::as_str).collect();
+        let more = if dup_lcsc.len() > 5 { format!(" and {} more", dup_lcsc.len() - 5) } else { String::new() };
+        problems.push(format!("{part_name}: ungrouped BOM — {} LCSC part(s) appear on multiple rows ({}{more}); group to one row per unique part before quoting.", dup_lcsc.len(), shown.join(", ")));
+    }
+    if !qty_bad.is_empty() {
+        let shown: Vec<&str> = qty_bad.iter().take(5).map(String::as_str).collect();
+        problems.push(format!("{part_name}: BOM quantity mismatch on {}", shown.join(", ")));
+    }
+    problems
+}
+/// Run `validate_manifest` plus assembled-board BOM grouping/quantity checks on files present inside `abs`.
+pub fn validate_manifest_files(abs: &Path, m: &Value, files: &[String]) -> Vec<String> {
+    let mut problems = validate_manifest(m, files);
+    for p in m["parts"].as_array().into_iter().flatten() {
+        let assemble = p["assemble"].as_u64().or_else(|| p["assemble"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
+        if assemble == 0 { continue }
+        let bom_rel = p["files"]["bom"].as_str().unwrap_or("");
+        if !safe(bom_rel) { continue }
+        if let Ok(bom_csv) = std::fs::read_to_string(abs.join(bom_rel)) {
+            let name = p["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Board");
+            problems.extend(validate_assembly_bom(name, &bom_csv));
+        }
+    }
+    problems
+}
+
 /// Fail-early client validation of `manifest.json` before asking the person to send files:
 /// rejects unsupported `parts[*].options` keys and unaccepted file extensions (e.g. `.xlsx`).
 pub fn validate_manifest(m: &Value, files: &[String]) -> Vec<String> {
@@ -424,7 +491,7 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
         Some((m, ps, h, fp))
     }).await.ok().flatten();
     let Some((m, files, manifest, fp)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
-    let problems = validate_manifest(&m, &files);
+    let problems = validate_manifest_files(&root.join(&dir), &m, &files);
     if !problems.is_empty() { return fail(&problems.join(" | ")) }
     let server = crate::settings::fab::server_of(&ag.hub.setting("order.server").await.unwrap_or_default());
     if server.is_empty() { return fail("the order server setting is not a usable address (https, or http to this machine only): nothing was sent") }
@@ -918,5 +985,26 @@ mod tests {
         assert_eq!(probs.len(), 2, "{probs:?}");
         assert!(probs[0].contains("unknown option for pcb: stackup") && probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
         assert!(probs[1].contains("file type not accepted") && probs[1].contains("Required_impedance_control.xlsx"), "{}", probs[1]);
+    }
+
+    #[test] fn validate_assembly_bom_catches_ungrouped_lcsc_and_qty_mismatch() {
+        let good_bom = "Designator,Quantity,Value,Footprint,MPN,Manufacturer,LCSC\n\"R1, R2\",2,10k,R_0402,RC0402,Yageo,C25744\nU1,1,MCU,QFN-32,RP2350,Raspberry Pi,C12345\n";
+        assert!(validate_assembly_bom("Main", good_bom).is_empty());
+
+        // Range syntax expanded cleanly by csv_refs
+        let range_bom = "Designator,Quantity,Value,LCSC\nR1-R3,3,10k,C25744\n";
+        assert!(validate_assembly_bom("Main", range_bom).is_empty());
+
+        // Ungrouped BOM: same LCSC C25744 split across two rows
+        let ungrouped = "Designator,Quantity,Value,Footprint,LCSC\nR1,1,10k,R_0402,C25744\nR2,1,10k,R_0402,C25744\nU1,1,MCU,QFN-32,C12345\n";
+        let p_dup = validate_assembly_bom("Main", ungrouped);
+        assert_eq!(p_dup.len(), 1, "{p_dup:?}");
+        assert!(p_dup[0].contains("ungrouped BOM") && p_dup[0].contains("C25744"), "{}", p_dup[0]);
+
+        // Qty mismatch caught while DNP rows are ignored
+        let bad_qty = "Designator,Quantity,Value,LCSC,DNP\n\"R1, R2\",3,10k,C25744,\nTP1,2,TP,C25744,yes\n";
+        let p_mis = validate_assembly_bom("Main", bad_qty);
+        assert_eq!(p_mis.len(), 1, "{p_mis:?}");
+        assert!(p_mis[0].contains("quantity mismatch") && !p_mis[0].contains("TP1"), "{p_mis:?}");
     }
 }
