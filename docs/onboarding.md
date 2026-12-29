@@ -32,7 +32,7 @@ The first window asks where Backplane keeps your data. That is one folder on thi
 
 Press Use this folder to take the default, or Choose a folder for another. A folder that already has a hub's data opens as it is. The hub takes the first free port from 3800 to 3899 and keeps running when you close the window, so agents finish their work. Later launches go straight to the same home.
 
-To change it, open Settings, Setup, go to step 1 and press Choose another. The old home stays as it is.
+To change it, open Settings, About, Setup & migration, go to step 1 and press Choose another. The old home stays as it is.
 
 Connect to a hub on another computer connects this window to a hub that is already running. On that machine, open Settings, Devices, Add a device. Paste the pairing link here, or type the address and the short code.
 
@@ -55,11 +55,11 @@ Setup opens after the hub starts. A top bar tracks the three steps (`1 of 3` to 
 | Continue / Next | Moves to the next step. On step 1, Continue stays disabled until at least one agent or account is set up. |
 | Back | Returns to the step before. |
 | Finish later | Closes setup and keeps your place. Esc does the same. Setup returns at the next launch, and Finish setup in the sidebar brings it back sooner. |
-| End setup | Stops setup for good. Settings, Setup still runs it. |
+| End setup | Stops setup for good. Settings, About, Setup & migration still runs it. |
 
 Setup checks this machine each time you reach a step, so anything you install in another window shows as ready when you press Check again. It only reads: it runs `--version`, `claude auth status` and `codex login status`, and it never installs or signs in unless you press a button.
 
-Setup does not open by itself on a home that already has projects and never ran it. Settings, Setup runs it there. A home that finished the setup of an earlier version stays finished. One that stopped halfway opens at the mapped step of this setup.
+Setup does not open by itself on a home that already has projects and never ran it. Settings, About, Setup & migration runs it there. A home that finished the setup of an earlier version stays finished. One that stopped halfway opens at the mapped step of this setup.
 
 ## 1. Hardware tools and agents
 
@@ -99,7 +99,7 @@ A hub installed from a release checks for a new build every hour on its channel 
 
 ## Run setup again
 
-Open Settings, Setup. It lists each step as done, skipped or not done, with Go beside each, and Run setup again starts over. It detects what is done each time. On a phone, Settings, Setup only says that setup runs on a computer.
+Open Settings, About, Setup & migration. It lists each step as done, skipped or not done, with Go beside each, and Run setup again starts over. It detects what is done each time. On a phone, Settings, About, Setup & migration only says that setup runs on a computer.
 
 ## For developers
 
