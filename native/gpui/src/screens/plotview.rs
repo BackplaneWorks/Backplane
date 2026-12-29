@@ -56,6 +56,10 @@ pub struct PlotView {
     /// frame that only turned layers on or off, moved the plot (a drag) or dimmed one. `tess_ahead`: the plot is being tessellated around
     /// the camera off the window's thread.
     pub tess: Option<Geo>, pub tess_ahead: std::rc::Rc<std::cell::Cell<bool>>,
+    /// While a wheel or a pinch turns: the plot of an earlier zoom that reaches further than `tess` (zooming out needs it), let go once the
+    /// plot around the camera is there; whether the exact shapes of the new zoom are being made off the window's thread; and how long the
+    /// last making of the canvas alone took (ms): a plot made faster than `CHEAP_MS` is made in the paint, as ever.
+    pub held: Option<Geo>, pub zoom_pass: std::rc::Rc<std::cell::Cell<bool>>, pub canvas_ms: f32,
     /// The paint list last composited from `tess`, and the order it was composited for: a paint of the same layers submits these again,
     /// moved to where the camera is now, instead of walking the chunks once more.
     pub flat: Option<(Vec<(usize, u32)>, std::rc::Rc<Vec<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla)>>)>,
@@ -94,6 +98,8 @@ impl TessKey {
         TessKey { chunks: chunks.iter().map(|c| std::sync::Arc::as_ptr(c) as usize).collect(), scale: v.scale.to_bits(),
             size: [f32::from(b.size.width).to_bits(), f32::from(b.size.height).to_bits()], at: [v.cx, v.cy, f32::from(b.origin.x), f32::from(b.origin.y)], pad }
     }
+    /// The plot of `of`, asked for by the camera `v` on the canvas `b`.
+    fn at(of: &TessKey, v: &View, b: Bounds<Pixels>) -> TessKey { TessKey { chunks: of.chunks.clone(), ..TessKey::of(&[], v, b, 0.0) } }
     /// The same plot drawn the same way (chunks, zoom, canvas size): only where the camera and the canvas are may differ.
     pub fn same_plot(&self, o: &TessKey) -> bool { self.chunks == o.chunks && self.scale == o.scale && self.size == o.size }
     /// The same zoom and canvas size (the plot's chunks may have changed since: a re-plot): what a kept chunk's paths still serve.
@@ -109,6 +115,86 @@ impl TessKey {
     }
     /// How far the paths made for this exact plot are moved to be the paint `now` asks for, or None when they cannot be.
     pub fn moved(&self, now: &TessKey) -> Option<(f32, f32)> { if self.same_plot(now) { self.shifted(now) } else { None } }
+    /// The same chunks on a canvas of the same size: only the camera differs.
+    fn same_source(&self, o: &TessKey) -> bool { self.chunks == o.chunks && self.size == o.size }
+    /// The factor and the offset (px; position * factor + offset) that draw the paths made for `self` where `now`, another zoom of the same
+    /// plot, wants them. None when they do not reach every edge of the canvas there (a zoom out shows no holes), or the zooms are too far apart
+    /// for the line widths and the simplified outlines to pass for a moment.
+    pub fn zoomed(&self, now: &TessKey) -> Option<(f32, (f32, f32))> {
+        if !self.same_source(now) || self.scale == now.scale { return None }
+        let (s0, s1) = (f32::from_bits(self.scale), f32::from_bits(now.scale));
+        let z = s1 / s0;
+        if !z.is_finite() || !(0.25..=4.0).contains(&z) { return None }
+        let mut off = [0f32; 2];
+        for a in 0..2 {
+            let len = f32::from_bits(now.size[a]);
+            let (corner0, corner1) = (self.at[2 + a], now.at[2 + a]);
+            off[a] = corner1 + len * 0.5 + (self.at[a] - now.at[a]) * s1 - z * (corner0 + len * 0.5);
+            // the canvas's two edges, where they lie among the kept paths (which reach 50 px past `pad`: a rounding error is no hole)
+            let (lo, hi) = ((corner1 - off[a]) / z - corner0, (corner1 + len - off[a]) / z - corner0);
+            if lo < -self.pad - 1.0 || hi > len + self.pad + 1.0 { return None }
+        }
+        Some((z, (off[0], off[1])))
+    }
+    /// `self` zoomed out some more: what a wheel that goes on turning asks for soon.
+    fn further_out(&self) -> TessKey { TessKey { scale: (f32::from_bits(self.scale) * 0.6).to_bits(), ..self.clone() } }
+    /// How far the paths reach from the camera's centre, in the plot's own units.
+    fn reach(&self) -> f32 { (f32::from_bits(self.size[0]).min(f32::from_bits(self.size[1])) * 0.5 + self.pad) / f32::from_bits(self.scale) }
+}
+/// A canvas whose shapes are made within this many ms is made in the paint: its exact picture is there as soon as a scaled one would be.
+const CHEAP_MS: f32 = 8.0;
+/// `BACKPLANE_PLOT_ZOOM_KEPT=0`: every zoom level is made in the paint that shows it, as before.
+fn zoom_kept() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var("BACKPLANE_PLOT_ZOOM_KEPT").map_or(true, |v| v != "0")) }
+/// What a paint draws the plot from.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shapes {
+    /// `tess`, moved by this much: made for this zoom.
+    Exact((f32, f32)),
+    /// `tess` (or `held`), of another zoom, scaled and moved for the moment; `short`: a little further out they would not reach.
+    Scaled { held: bool, zoom: f32, at: (f32, f32), short: bool },
+    /// Nothing kept will do: made in this paint.
+    Make,
+}
+fn shapes(pv: &PlotView, now: &TessKey, keep: bool) -> Shapes {
+    if let Some(d) = pv.tess.as_ref().and_then(|g| g.key.moved(now)) { return Shapes::Exact(d) }
+    if !keep || pv.canvas_ms <= CHEAP_MS { return Shapes::Make }
+    for (held, geo) in [(false, &pv.tess), (true, &pv.held)] {
+        if let Some((zoom, at)) = geo.as_ref().and_then(|g| g.key.zoomed(now)) {
+            let out = now.further_out();
+            let short = ![&pv.tess, &pv.held].into_iter().flatten().any(|g| g.key.zoomed(&out).is_some());
+            return Shapes::Scaled { held, zoom, at, short }
+        }
+    }
+    Shapes::Make
+}
+/// Shapes made off the window's thread arrive while the camera is at `now`: the canvas alone at a new zoom, or (`wide`) the plot around it.
+/// True when the plot is to be painted again.
+fn arrived(pv: &mut PlotView, geo: Geo, wide: bool, now: &TessKey) -> bool {
+    let Some(t) = pv.tess.as_ref() else { pv.tess = Some(geo); pv.flat = None; return true };
+    let exact = t.key.moved(now).is_some();
+    // (a canvas or re-plot that changed meanwhile: this geometry is of the old one, and the paint on show keeps its own)
+    if !t.key.same_source(&geo.key) { return !exact }
+    if t.key.same_plot(&geo.key) || (!exact && geo.key.moved(now).is_some()) {
+        if !wide && exact { return false }
+        let old = pv.tess.replace(geo); pv.flat = None;
+        if wide { pv.held = None } else { hold(pv, old) }
+        return true
+    }
+    if wide {
+        // made for a zoom the wheel has left: it still reaches further than the canvas alone
+        if pv.held.as_ref().map_or(true, |h| geo.key.zoomed(now).is_some() || geo.key.reach() > h.key.reach()) { pv.held = Some(geo) }
+        // (the exact canvas on show has nothing around it yet: the next paint asks for that)
+        return !exact || pv.tess.as_ref().is_some_and(|t| t.key.pad == 0.0)
+    }
+    if exact { return false }
+    let old = pv.tess.replace(geo); pv.flat = None;
+    hold(pv, old);
+    true
+}
+/// Keep the plot `tess` had for zooming out, if it reaches further than the one held.
+fn hold(pv: &mut PlotView, old: Option<Geo>) {
+    let Some(old) = old else { return };
+    if pv.held.as_ref().map_or(true, |h| !h.key.same_source(&old.key) || old.key.reach() > h.key.reach()) { pv.held = Some(old) }
 }
 /// The plot's geometry at one camera, one chunk at a time: chunk `i`'s paths (its colour unfaded; the fade is applied when the paint list is
 /// composited) and whether any of it was culled for lying outside the canvas and the `pad`. A chunk with nothing to draw is `None`.
@@ -358,28 +444,33 @@ pub fn tess_pad(w: f32, h: f32) -> f32 { (w.max(h) * 0.5).clamp(200., 1200.) }
 /// The plot tessellated around where the camera is now, off the window's thread (one at a time): the paints that follow move its paths
 /// (`TessKey::moved`) instead of making them, so a drag costs the window's thread no tessellation. The chunks the plot on show already has
 /// are kept, not made again: a re-plot costs only what it changed.
-fn tess_ahead(this: &Entity<Backplane>, cx: &mut App, slot: usize, chunks: &[std::sync::Arc<Chunk>], v: View, b: Bounds<Pixels>) {
+/// Not `wide`: the canvas alone, for the zoom a wheel or a pinch has just reached; until it is there the paints scale the shapes they have.
+fn tess_ahead(this: &Entity<Backplane>, cx: &mut App, slot: usize, chunks: &[std::sync::Arc<Chunk>], v: View, b: Bounds<Pixels>, wide: bool) {
     this.update(cx, |app, cx| {
         let pv = app.screens.pv(slot);
-        let running = pv.tess_ahead.clone();
+        let running = if wide { pv.tess_ahead.clone() } else { pv.zoom_pass.clone() };
         if running.replace(true) { return }
         let source = pv.key.clone();
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-        let pad = tess_pad(w, h);
+        let pad = if wide { tess_pad(w, h) } else { 0.0 };
         let chunks = chunks.to_vec();
         // the plot on show is kept only if it was made at this very camera: a drag further must re-centre (that is what this pass is for),
         // while a re-plot, whose camera did not move, has only the chunks it changed made again
         let here = TessKey::of(&chunks, &v, b, pad);
         let kept = pv.tess.clone().filter(|g| g.key.shifted(&here) == Some((0.0, 0.0)));
         let owner = app.screens.plots.owner.clone();
+        // (started here: a task of the window's thread first runs when this frame is drawn)
+        let job = cx.background_executor().spawn(async move { let t = std::time::Instant::now(); let (geo, _) = Geo::renew(kept.as_ref(), &chunks, &v, b.origin, w, h, pad, None); (geo, t.elapsed().as_secs_f32() * 1000.0) });
         cx.spawn(async move |weak, cx| {
-            let (geo, _) = cx.background_executor().spawn(async move { Geo::renew(kept.as_ref(), &chunks, &v, b.origin, w, h, pad, None) }).await;
+            let (geo, ms) = job.await;
             let mut geo = geo; if !geo.culled { geo.key.pad = f32::INFINITY; }
             let _ = weak.update(cx, |app, cx| {
                 if !finish_tess(&running, app.screens.plots.owner == owner && app.screens.plots[slot].key == source) { return }
                 let pv = app.screens.pv(slot);
-                // (a zoom, canvas or re-plot that changed meanwhile: this geometry is of the old one, and the paint on show keeps its own)
-                if pv.tess.as_ref().map_or(true, |t| t.key.same_plot(&geo.key)) { pv.tess = Some(geo); pv.flat = None; cx.notify(); }
+                if !wide { pv.canvas_ms = ms; }
+                let (Some(view), Some(b)) = (pv.view, pv.bounds) else { return };
+                let now = TessKey::at(&geo.key, &view, b);
+                if arrived(pv, geo, wide, &now) { cx.notify(); }
             });
         }).detach();
     });
@@ -1287,37 +1378,48 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         let exact = key.clone(); // this very camera: what the probe's light is kept for
         let mut order_sig: Vec<(usize, u32)> = order.iter().map(|&(i, f)| (i, f.to_bits())).collect();
         order_sig.push((usize::MAX, light as u32));
-        let (flat, moved) = match this.update(cx, |app, _| {
+        // A zoom of a plot that is slow to make draws the shapes there are, scaled, and has the exact ones made off this thread.
+        let (flat, moved, zoom) = match this.update(cx, |app, _| {
             let pv = app.screens.pv(slot);
-            let geo = pv.tess.as_ref()?;
-            let d = geo.key.moved(&key)?;
+            let how = shapes(pv, &key, zoom_kept());
+            let geo = match how { Shapes::Make => return None, Shapes::Scaled { held: true, .. } => pv.held.as_ref()?, _ => pv.tess.as_ref()? };
+            // (the list kept is `tess`'s)
+            if matches!(how, Shapes::Scaled { held: true, .. }) { return Some((std::rc::Rc::new(composite_themed(geo, &order, &chunks, &fkey, light)), how, geo.key.pad)) }
             let sig = order_sig.clone();
             let cached = match pv.flat.as_ref() { Some((s, l)) if *s == sig => Some(l.clone()), _ => None };
             let list = match cached {
                 Some(l) => l,
                 None => { let list = std::rc::Rc::new(composite_themed(geo, &order, &chunks, &fkey, light)); pv.flat = Some((sig, list.clone())); list }
             };
-            Some((list, d, geo.key.pad))
+            Some((list, how, geo.key.pad))
         }) {
-            Some((flat, d, pad)) => { if d.0.abs().max(d.1.abs()) > pad * 0.5 || pad == 0.0 { tess_ahead(&this, cx, slot, &chunks, v, b); } (flat, d) }
+            Some((flat, Shapes::Scaled { zoom, at, short, .. }, _)) => {
+                tess_ahead(&this, cx, slot, &chunks, v, b, false);
+                if short { tess_ahead(&this, cx, slot, &chunks, v, b, true); }
+                (flat, at, zoom)
+            }
+            Some((flat, how, pad)) => { let d = if let Shapes::Exact(d) = how { d } else { (0.0, 0.0) }; if d.0.abs().max(d.1.abs()) > pad * 0.5 || pad == 0.0 { tess_ahead(&this, cx, slot, &chunks, v, b, true); } (flat, d, 1.0) }
             None => {
                 // the plot on show is kept chunk by chunk: a re-plot (a save while it is watched) makes only the chunks it changed, and the
                 // paints that follow move the whole plot by the one offset that takes its kept paths to where this camera wants them
                 let kept = this.update(cx, |app, _| app.screens.pv(slot).tess.take());
-                let (mut geo, _made) = Geo::renew(kept.as_ref(), &chunks, &v, b.origin, w, h, 0.0, measure.then_some(&mut sp));
+                let t = std::time::Instant::now();
+                let (mut geo, made) = Geo::renew(kept.as_ref(), &chunks, &v, b.origin, w, h, 0.0, measure.then_some(&mut sp));
+                // (a re-plot that made only some chunks says nothing of what a zoom costs)
+                let ms = (made == chunks.len()).then(|| t.elapsed().as_secs_f32() * 1000.0);
                 // (the whole plot is on the canvas: this geometry serves wherever the camera goes, and none is made ahead)
                 let was_culled = geo.culled;
                 if !was_culled { geo.key.pad = f32::INFINITY; }
                 let now = geo.key.shifted(&key).unwrap_or((0.0, 0.0));
-                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); pv.tess = Some(geo); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
-                if was_culled { tess_ahead(&this, cx, slot, &chunks, v, b); }
-                (flat, now)
+                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); if let Some(ms) = ms { pv.canvas_ms = ms; } if pv.held.as_ref().is_some_and(|h| !h.key.same_source(&geo.key)) { pv.held = None; } pv.tess = Some(geo); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
+                if was_culled { tess_ahead(&this, cx, slot, &chunks, v, b, true); }
+                (flat, now, 1.0)
             }
         };
         let moved = point(px(moved.0), px(moved.1));
         window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
             let t2 = measure.then(std::time::Instant::now);
-            for (paths, color) in flat.iter() { for path in paths.iter() { window.paint_path_at(path, moved, *color); } }
+            for (paths, color) in flat.iter() { for path in paths.iter() { window.paint_path_zoomed(path, moved, zoom, *color); } }
             if let Some(t2) = t2 { sp[2] += t2.elapsed().as_secs_f32() * 1000.0; }
             if !probe.is_empty() {
                 // the probed net or part itself, over the rest dimmed (tessellated once a camera, as the plot is)
@@ -1818,6 +1920,86 @@ mod tests {
         let geo_empty = Geo::tessellate(&empty, &v, b.origin, 500., 400., 0.0, None);
         assert!(geo_empty.chunks[0].is_none());
         assert!(composite(&geo_empty, &[(0, 1.0)]).is_empty());
+    }
+    /// A wheel over a plot that is slow to make: `n` steps of `factor` at `at`, exact shapes arriving every fourth step. Answers how many steps made
+    /// shapes in the paint, after checking that every paint covers the canvas and puts each point where the camera has it.
+    fn turn(pv: &mut PlotView, chunks: &[std::sync::Arc<Chunk>], v: &mut View, bd: Bounds<Pixels>, factor: f32, n: usize, keep: bool) -> usize {
+        let (w, h) = (f32::from(bd.size.width), f32::from(bd.size.height));
+        let mut made = 0; let mut pass: Option<View> = None; let mut around: Option<View> = None;
+        for i in 0..n {
+            *v = v.zoom(factor, 120., 90., w, h, 1.0);
+            let now = TessKey::of(chunks, v, bd, 0.0);
+            match shapes(pv, &now, keep) {
+                Shapes::Exact(_) => panic!("a new zoom has no exact shapes yet"),
+                Shapes::Scaled { held, zoom, at, short } => {
+                    let k = &if held { pv.held.as_ref() } else { pv.tess.as_ref() }.unwrap().key;
+                    let v0 = View { cx: k.at[0], cy: k.at[1], scale: f32::from_bits(k.scale) };
+                    for p in [(0., 0.), (80., -60.)] {
+                        let (a, b) = (v0.to_px(p.0, p.1, w, h), v.to_px(p.0, p.1, w, h));
+                        let (ox, oy) = (f32::from(bd.origin.x), f32::from(bd.origin.y));
+                        assert!(((a.0 + ox) * zoom + at.0 - b.0 - ox).abs() < 0.05 && ((a.1 + oy) * zoom + at.1 - b.1 - oy).abs() < 0.05, "step {i}: {a:?} {b:?}");
+                    }
+                    pass.get_or_insert(*v); if short { around.get_or_insert(*v); }
+                }
+                Shapes::Make => { made += 1; pv.tess = Some(Geo::tessellate(chunks, v, bd.origin, w, h, 0.0, None)); pv.canvas_ms = 100.; around.get_or_insert(*v); }
+            }
+            if i % 4 == 3 {
+                for (p, wide) in [(pass.take(), false), (around.take(), true)] {
+                    if let Some(p) = p { arrived(pv, Geo::tessellate(chunks, &p, bd.origin, w, h, if wide { tess_pad(w, h) } else { 0.0 }, None), wide, &now); }
+                }
+            }
+        }
+        made
+    }
+    fn slow_plot() -> (Vec<std::sync::Arc<Chunk>>, View, Bounds<Pixels>, PlotView) {
+        let mk = |x: f32| std::sync::Arc::new(Chunk { layer: 0, color: 0xc83434, alpha: 1.0, caps: vec![x, 0., x + 100., 0., 2.], ..Default::default() });
+        let chunks = vec![mk(-200.), mk(1e6)];
+        let v = View { cx: 5., cy: -3., scale: 1.0 }; let bd = Bounds::new(point(px(300.), px(40.)), size(px(500.), px(400.)));
+        let pv = PlotView { tess: Some(Geo::tessellate(&chunks, &v, bd.origin, 500., 400., tess_pad(500., 400.), None)), canvas_ms: 100., ..Default::default() };
+        (chunks, v, bd, pv)
+    }
+    #[test] fn a_turning_wheel_makes_no_shapes_in_the_paint() {
+        for factor in [1.07, 1.0 / 1.07] {
+            let (chunks, mut v, bd, mut pv) = slow_plot();
+            assert_eq!(turn(&mut pv, &chunks, &mut v, bd, factor, 24, true), 0, "24 steps of {factor}");
+            // the switch, and a plot that is quick to make: every step makes its shapes, as before
+            let (chunks, mut v, bd, mut pv) = slow_plot();
+            assert_eq!(turn(&mut pv, &chunks, &mut v, bd, factor, 24, false), 24);
+            let (chunks, v, bd, mut pv) = slow_plot(); pv.canvas_ms = CHEAP_MS;
+            assert_eq!(shapes(&pv, &TessKey::of(&chunks, &v.zoom(factor, 0., 0., 500., 400., 1.0), bd, 0.0), true), Shapes::Make);
+        }
+    }
+    #[test] fn a_zoom_out_past_the_kept_shapes_is_made_not_shown_with_holes() {
+        let (chunks, v, bd, pv) = slow_plot();
+        let at = |s: f32| shapes(&pv, &TessKey::of(&chunks, &View { scale: s, ..v }, bd, 0.0), true);
+        // 250 px of canvas and 250 of pad each side: half the zoom is the furthest they reach
+        assert!(matches!(at(0.51), Shapes::Scaled { short: true, .. }));
+        assert!(matches!(at(0.9), Shapes::Scaled { short: false, .. }));
+        assert_eq!(at(0.45), Shapes::Make);
+        assert_eq!(at(4.5), Shapes::Make, "too far apart");
+    }
+    #[test] fn the_wheel_stops_and_the_exact_shapes_take_over_and_stay() {
+        let (chunks, v, bd, mut pv) = slow_plot();
+        let made = |v: &View, pad: f32| Geo::tessellate(&chunks, v, bd.origin, 500., 400., pad, None);
+        let (old, end) = (v.zoom(1.2, 0., 0., 500., 400., 1.0), v.zoom(1.5, 0., 0., 500., 400., 1.0));
+        let now = TessKey::of(&chunks, &end, bd, 0.0);
+        assert!(arrived(&mut pv, made(&old, 0.0), false, &now), "nearer than what there was");
+        assert!(matches!(shapes(&pv, &now, true), Shapes::Scaled { held: false, .. }));
+        assert!(pv.held.is_some(), "the wider one stays for a zoom out");
+        assert!(arrived(&mut pv, made(&end, 0.0), false, &now));
+        assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
+        // a late one of a zoom that is past does not take the exact picture away
+        assert!(!arrived(&mut pv, made(&old, 0.0), false, &now));
+        assert!(arrived(&mut pv, made(&old, 250.0), true, &now), "nothing is around the canvas yet: paint once more, which asks for it");
+        assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
+        // the plot around the camera: the same as today ends with, and nothing else is kept
+        assert!(arrived(&mut pv, made(&end, 250.0), true, &now));
+        assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
+        assert_eq!(pv.tess.as_ref().unwrap().key.pad, 250.0); assert!(pv.held.is_none());
+        // one of another canvas size is not taken
+        let small = Geo::tessellate(&chunks, &end, bd.origin, 300., 400., 0.0, None);
+        assert!(!arrived(&mut pv, small, false, &now));
+        assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
     }
     #[test] fn the_pools_workers_run_at_the_same_time() {
         let pool = TessPool::get();
