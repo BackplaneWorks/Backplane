@@ -357,3 +357,26 @@ async fn two_large_files_opened_at_once_do_not_mark_a_line_that_is_quick_enough(
     assert_eq!(later(&t.asked().0), [(4 * MB, MB); 2], "a line that is quick enough is asked for large pieces");
     assert!(x == a && y == b, "the bytes of the files");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resolve_and_fetch_a_link_on_the_owning_machine() {
+    let t = two("far-links", 0).await;
+    let want = t.file("readme.md", 512);
+    t.file(".env", 32);
+    let thread = format!("{}~t1", t.link);
+    let resolve = async |url: &str| {
+        crate::data::link::resolve(&t.a.hub, &json!({"thread":thread,"url":url})).await.unwrap()
+    };
+    for url in [
+        format!("file://{}/readme.md#L4-L8", t.dir.to_string_lossy()),
+        "readme.md:4".into(),
+        format!("backplane://file/{thread}/readme.md#L4"),
+    ] {
+        let result = resolve(&url).await;
+        assert_eq!(result, json!({"kind":"file","thread":thread,"project":"far-links~p1","path":"readme.md","line":4}), "{url}");
+        assert_eq!(t.get(result["path"].as_str().unwrap()).await, want);
+    }
+    for url in ["%2e%2e/readme.md", "file://server/readme.md", ".env", "backplane://file/far-links~t1/%2e%2e/readme.md"] {
+        assert_eq!(resolve(url).await["kind"], "none", "{url}");
+    }
+}

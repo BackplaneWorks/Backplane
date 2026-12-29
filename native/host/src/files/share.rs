@@ -819,13 +819,19 @@ fn name_of(p: &str) -> String { p.trim_end_matches(['/', '\\']).rsplit(['/', '\\
 /// The owning side of `file.piece {thread, path, at, len}` → `{b64, size, etag}`: the path must pass `check` and be inside that thread's folder.
 struct Piece;
 impl RpcHandler for Piece {
-    fn methods(&self) -> &'static [&'static str] { &["file.piece"] }
-    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+    fn methods(&self) -> &'static [&'static str] { &["file.piece", "files.resolve"] }
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let fail = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
             let th = p["thread"].as_str().unwrap_or("");
             let Some(root) = crate::files::root_of(hub, th).await else { return fail("This thread has no project folder.") };
             if let Err(s) = super::reach::ask(&root.to_string_lossy()).await { return fail(&s.to_string()) }
+            if method == "files.resolve" {
+                return match crate::data::link::peer_file(hub, p).await {
+                    Some(result) => vec![json!({"t":"reply","id":id,"ok":true,"result":result})],
+                    None => fail("not a file of the project"),
+                }
+            }
             if !known(&hub.cfg.home) { refresh(hub).await }
             let asked = p["path"].as_str().unwrap_or("").to_string();
             // a path from the thread's folder (the Files tab's) or an absolute one (a message's)
