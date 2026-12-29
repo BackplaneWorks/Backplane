@@ -60,4 +60,58 @@ describe("DraftStore bot/thread draft isolation", () => {
     const reloaded = new DraftStore<{ name: string }>(storage);
     expect(reloaded.get("bot-bub")).toBe("");
   });
+
+  test("two tabs on one storage preserve each other's thread drafts, last-typed wins for same thread, and MAX_BYTES holds", () => {
+    const storage = memoryStorage();
+    const tab1 = new DraftStore(storage);
+    const tab2 = new DraftStore(storage);
+
+    // Tab 1 types in thread-A; Tab 2 (opened earlier) types in thread-B and clears thread-C
+    tab1.set("thread-A", "draft from tab 1");
+    tab2.set("thread-B", "draft from tab 2");
+    tab2.set("thread-C", "temp");
+    tab2.clear("thread-C");
+
+    const reloaded = new DraftStore(storage);
+    expect(reloaded.get("thread-A")).toBe("draft from tab 1");
+    expect(reloaded.get("thread-B")).toBe("draft from tab 2");
+    expect(reloaded.get("thread-C")).toBe("");
+
+    // Same thread in two tabs: last one typed wins
+    tab1.set("thread-shared", "first version");
+    tab2.set("thread-shared", "second version");
+    expect(new DraftStore(storage).get("thread-shared")).toBe("second version");
+
+    // Size cap (MAX_BYTES = 256 KB) still enforced across merged drafts
+    const bigStore = memoryStorage();
+    const bigTab1 = new DraftStore(bigStore);
+    const bigTab2 = new DraftStore(bigStore);
+    const chunk = "x".repeat(60 * 1024);
+    for (let i = 0; i < 3; i++) bigTab1.set(`t1-${i}`, chunk);
+    for (let i = 0; i < 3; i++) bigTab2.set(`t2-${i}`, chunk);
+    const raw = bigStore.getItem("bp.drafts") ?? "";
+    expect(raw.length).toBeLessThanOrEqual(256 * 1024 + 512);
+
+    // Missing or corrupt storage: next write re-persists all in-memory drafts instead of keeping only the touched one
+    delete storage.data["bp.drafts"];
+    tab1.set("thread-D", "after clear");
+    const afterClear = new DraftStore(storage);
+    expect(afterClear.get("thread-A")).toBe("draft from tab 1");
+    expect(afterClear.get("thread-D")).toBe("after clear");
+
+    // Full storage (setItem throws): unpersisted draft is written on the next successful save
+    let failWrites = true;
+    const quotaData: Record<string, string> = {};
+    const quotaStorage: DraftStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(quotaData, k) ? quotaData[k] : null),
+      setItem: (k, v) => { if (failWrites) throw new Error("QuotaExceededError"); quotaData[k] = v; },
+    };
+    const qTab = new DraftStore(quotaStorage);
+    qTab.set("q-1", "saved while full");
+    failWrites = false;
+    qTab.set("q-2", "saved after space freed");
+    const afterFree = new DraftStore(quotaStorage);
+    expect(afterFree.get("q-1")).toBe("saved while full");
+    expect(afterFree.get("q-2")).toBe("saved after space freed");
+  });
 });
