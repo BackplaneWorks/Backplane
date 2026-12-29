@@ -6281,3 +6281,10 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 @media (max-width: 580px) {
   .bp-app-trigger { min-height: 32px; }
 }
+
+/* the door of the cat lounge (cat-lounge.ts, its room in cat-lounge.css): a faint paw under Settings, Agents */
+.bp-cat-paw { align-self: center; flex: none; width: 30px; height: 30px; margin: 44px 0 2px; padding: 4px; border: 0; background: transparent; color: var(--faint); opacity: .34; cursor: pointer; transition: opacity .25s, color .25s, transform .25s; }
+.bp-cat-paw:hover, .bp-cat-paw:focus-visible { background: transparent; color: var(--accent); opacity: .9; transform: rotate(-10deg) scale(1.08); }
+.bp-cat-paw svg { display: block; width: 100%; height: 100%; fill: currentColor; }
+.bp-settings-body { position: relative; }
+@media (prefers-reduced-motion: reduce) { .bp-cat-paw { transition: none; } .bp-cat-paw:hover { transform: none; } }

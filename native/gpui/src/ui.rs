@@ -1515,6 +1515,7 @@ impl Render for Backplane {
         let t_render = std::time::Instant::now();
         if crate::perf::hooked() { crate::perf::frame_start(); cx.defer(|_| crate::perf::frame_end()); }
         crate::screens::improvements::tick(self, window, cx);
+        crate::screens::catlounge::keep(self, cx);
         // a 3D page not drawn this frame gives its pictures back to the GPU (they stayed in the atlas until the window closed)
         // and its old pictures leave the atlas once the GPU is done with them (SolidPage::collect)
         // the 3D pages' background follows the setting and the theme, live
@@ -2379,7 +2380,7 @@ impl Render for Backplane {
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
                                 crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
-                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher) }).flatten())
+                    .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher, self.screens.lounge.as_ref()) }).flatten())
                     .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))

@@ -1790,6 +1790,8 @@ function mountApp(): void {
 
   connectKeys((method,params)=>hub.rpc(method,{...params}));
   const settings = new SettingsModal(root, {
+    onGetCats: () => ({ bots, first: (bots.find((b) => b.thread === selectedThreadId) ?? bots.find((b) => b.uber))?.id ?? null }),
+    onGetRig: async (look, color, mood) => (await hub.rpc<{ parts?: import("./cat-lounge").RigPart[] }>("cat.rig", { look, color, mood })).parts ?? [],
     onGetApprovalGrants: async () => {
       const res = await hub.rpc<{ grants?: import("./permissions-grants").PersonalApprovalGrantView[] }>("approval.grants.get", {});
       return res.grants ?? [];

@@ -176,9 +176,11 @@ struct Part { name: String, segs: Vec<Seg>, fill: Option<u32>, stroke: Option<u3
 pub struct Rig { parts: Vec<Part>, pub moving: bool }
 /// What an animation does to a whole cat, on top of its rig's own: moved by (`dx`, `dy`), scaled by (`sx`, `sy`) about its feet (32, 62),
 /// its eyes closed by `blink` (0 open, 1 shut), drawn at `alpha`. The cat's arrival and a new look's pop are made of these (screens/catpick.rs).
+/// The cat lounge's (screens/catlounge.rs): leaning `lean` degrees about its feet, its tail turned `tail` degrees more, its pupils moved by `gaze`,
+/// and with `smile` its eyes drawn as two happy arcs in the colour of its outline.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Fx { pub dx: f32, pub dy: f32, pub sx: f32, pub sy: f32, pub blink: f32, pub alpha: f32 }
-impl Fx { pub const NONE: Fx = Fx { dx: 0., dy: 0., sx: 1., sy: 1., blink: 0., alpha: 1. }; }
+pub struct Fx { pub dx: f32, pub dy: f32, pub sx: f32, pub sy: f32, pub blink: f32, pub alpha: f32, pub lean: f32, pub tail: f32, pub gaze: (f32, f32), pub smile: bool }
+impl Fx { pub const NONE: Fx = Fx { dx: 0., dy: 0., sx: 1., sy: 1., blink: 0., alpha: 1., lean: 0., tail: 0., gaze: (0., 0.), smile: false }; }
 
 fn color(v: &Value) -> Option<u32> { v.as_u64().map(|n| n as u32) }
 fn read_rig(dir: &PathBuf, look: u32, mood: &str) -> Option<Value> { serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{look}-{mood}.json"))).ok()?).ok() }
@@ -220,8 +222,10 @@ fn ease(a: &Anim, ms: f32) -> f32 {
     a.from + (a.to - a.from) * e
 }
 /// A point of a part drawn at A1(A2(...An(p))): the last animation applies first.
-fn pose(anims: &[Anim], ms: f32, mut x: f32, mut y: f32) -> (f32, f32) {
-    for a in anims.iter().rev() {
+fn pose(anims: &[Anim], ms: f32, x: f32, y: f32) -> (f32, f32) { pose_of(anims.iter().rev(), ms, x, y) }
+/// `pose` by these animations, the last one first.
+fn pose_of<'a>(anims: impl Iterator<Item = &'a Anim>, ms: f32, mut x: f32, mut y: f32) -> (f32, f32) {
+    for a in anims {
         let v = ease(a, ms);
         match a.kind {
             1 => { let (s, c) = v.to_radians().sin_cos(); let (dx, dy) = (x - a.px, y - a.py); x = a.px + dx * c - dy * s; y = a.py + dx * s + dy * c; }
@@ -237,14 +241,29 @@ fn opacity(anims: &[Anim], ms: f32) -> f32 { anims.iter().filter(|a| a.kind == 6
 /// A cat with an animation's `fx` on top (Fx).
 pub fn paint_cat_fx(window: &mut Window, b: Bounds<Pixels>, rig: &Rig, ms: f32, size: f32, gain: f32, fx: Fx) {
     let s = size / 64.0; let o = b.origin;
+    let turn = |deg: f32, (cx, cy): (f32, f32), (x, y): (f32, f32)| { if deg == 0. { return (x, y) } let (sn, cs) = deg.to_radians().sin_cos(); let (dx, dy) = (x - cx, y - cy); (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs) };
+    let whole = |x: f32, y: f32| { let (x, y) = turn(fx.lean, (32., 62.), (32. + (x - 32.) * fx.sx, 62. + (y - 62.) * fx.sy)); point(o.x + px((x + fx.dx) * s), o.y + px((y + fx.dy) * s)) };
+    let outline = if fx.smile { rig.parts.iter().find(|p| p.name == "head line").and_then(|p| p.stroke) } else { None };
     for p in &rig.parts {
         let al = p.alpha * opacity(&p.anims, ms) * gain * fx.alpha;
         if al <= 0.003 { continue }
+        if let (Some(cy), Some(c)) = (p.eye, outline) {
+            // a happy eye rides the head as the open one does, without its blink (the scale in y)
+            let cx = if p.name == "left eye" { 24.5 } else if p.name == "right eye" { 39.5 } else { continue };
+            let f = |x: f32, y: f32| { let (x, y) = pose_of(p.anims.iter().rev().filter(|a| a.kind != 5), ms, x, y); whole(x, y) };
+            let w = 1.7 * s;
+            let mut pb = PathBuilder::stroke(px(w)).with_style(PathStyle::Stroke(StrokeOptions::default().with_line_width(w).with_line_cap(LineCap::Round).with_line_join(LineJoin::Round).with_tolerance(0.02)));
+            trace(&mut pb, &[Seg::M(cx - 3.7, cy + 1.5), Seg::Q(cx, cy - 4.1, cx + 3.7, cy + 1.5)], 1.0, f);
+            if let Ok(path) = pb.build() { window.paint_path(path, rgb_alpha(c, al)); }
+            continue
+        }
+        let gaze = if p.name.ends_with("pupil") || p.name.ends_with("shine") { fx.gaze } else { (0., 0.) };
+        let tail = if p.name.starts_with("tail") { fx.tail } else { 0. };
         let f = |x: f32, y: f32| {
             let (x, y) = pose(&p.anims, ms, x, y);
             let y = match p.eye { Some(cy) if fx.blink > 0. => cy + (y - cy) * (1. - 0.9 * fx.blink.min(1.)), _ => y };
-            let (x, y) = (32. + (x - 32.) * fx.sx + fx.dx, 62. + (y - 62.) * fx.sy + fx.dy);
-            point(o.x + px(x * s), o.y + px(y * s)) };
+            let (x, y) = turn(tail, (42.5, 60.), (x, y));
+            whole(x + gaze.0, y + gaze.1) };
         if let Some(c) = p.fill {
             let mut pb = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions::even_odd().with_tolerance(0.02)));
             trace(&mut pb, &p.segs, 1.0, f);

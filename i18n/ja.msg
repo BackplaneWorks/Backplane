@@ -7493,3 +7493,11 @@ onboard.step.fact.setup = セットアップ済み
 onboard.step.checking = 確認中
 onboard.step.fact.yes = はい
 onboard.step.fact.no = いいえ
+
+# ---- cat lounge: the secret room under a bot's settings (GPUI, web) ----
+cat.lounge.title = 猫の部屋
+cat.lounge.hint = カーソルで猫をなでてください。
+cat.lounge.likes = {name}がよろこんでいます
+cat.lounge.purrs = {name}がゴロゴロいっています
+cat.lounge.pets = {n, plural, other {#なで}}
+cat.lounge.call = にゃ？

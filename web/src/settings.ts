@@ -200,7 +200,13 @@ export interface EnterpriseStatus {
   sync_result?: { sent?: number; restored?: number } | null;
 }
 
+/** The lounge's paw (cat-lounge.ts `paw`, the desktop's `paint_paw`). */
+const PAW = "M0-.5 2.6.3 5.2 3.4 6.4 6.6 5 9 2.4 9.2 0 8.4-2.4 9.2-5 9-6.4 6.6-5.2 3.4-2.6.3z" + [[-9.9, -1.2], [-5.1, -6.2], [0.9, -6.2], [5.7, -1.2]].map((p) => `M${p}a2.1 2.9 0 1 0 4.2 0a2.1 2.9 0 1 0-4.2 0z`).join("");
+
 export interface SettingsCallbacks {
+  /** The bots as the cats of the lounge (cat-lounge.ts), and the one the person was with: the open thread's bot, else the uberbot. */
+  onGetCats?: () => { bots: readonly { id: string; name: string; look?: number; color?: string }[]; first: string | null };
+  onGetRig?: (look: number, color: string, mood: "idle" | "sleep") => Promise<import("./cat-lounge").RigPart[]>;
   onLoadDevices: () => Promise<SettingsRow[]>;
   onDevicesAct: (action: string, value: string) => Promise<void>;
   onOpenChange?: (open: boolean) => void;
@@ -437,6 +443,9 @@ export class SettingsModal {
   private searchInput: HTMLInputElement;
   private searchClearBtn: HTMLButtonElement;
   private paneEl: HTMLElement;
+  private bodyEl: HTMLElement;
+  private lounge: import("./cat-lounge").CatLounge | null = null;
+  private loungeLoading = false;
   private cb: SettingsCallbacks;
 
   private ownerSetup?: MachineSetup;
@@ -549,7 +558,7 @@ export class SettingsModal {
     this.closeBtn.addEventListener("click", () => this.close());
     head.append(headTitle, this.closeBtn);
 
-    const body = mkEl("div", "bp-settings-body");
+    const body = (this.bodyEl = mkEl("div", "bp-settings-body"));
 
     const nav = mkEl("aside", "bp-settings-nav");
 
@@ -655,7 +664,7 @@ export class SettingsModal {
   }
 
   public handleEscape(): void {
-    if (!this.openState) return;
+    if (!this.openState || this.closeLounge()) return;
     if (this.query.trim().length > 0) {
       this.clearSearch();
       this.searchInput.focus();
@@ -701,6 +710,7 @@ export class SettingsModal {
   }
 
   public close(): void {
+    this.closeLounge();
     this.openState = false;
     this.stopBloodRefresh();
     this.resetMachineSetup();
@@ -1122,6 +1132,7 @@ export class SettingsModal {
         this.renderMcpPage(frag);
         this.appendGroupHeading(frag, "Skills");
         this.renderSkillsPage(frag);
+        this.renderPaw(frag);
         break;
       case "voice":
         this.renderRingPage(frag);
@@ -1206,6 +1217,45 @@ export class SettingsModal {
       const target = this.paneEl.querySelector<HTMLElement>(`[data-setting-row="${targetId}"]`);
       if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
     }
+  }
+
+  /** The secret's door: a paw too faint to notice under the last section, that warms up under the pointer. None without a bot. */
+  private renderPaw(frag: DocumentFragment): void {
+    if (!this.cb.onGetRig || !this.cb.onGetCats?.().bots.length) return;
+    const btn = mkEl("button", "bp-cat-paw", undefined, "cat-paw");
+    btn.type = "button";
+    btn.title = t("cat.lounge.call", "pspsps");
+    btn.setAttribute("aria-label", btn.title);
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "-12 -12 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", PAW);
+    svg.append(path);
+    btn.append(svg);
+    btn.addEventListener("click", () => { void this.openLounge(); });
+    frag.append(btn);
+  }
+
+  private async openLounge(): Promise<void> {
+    if (this.lounge || this.loungeLoading) return;
+    this.loungeLoading = true;
+    const url = ["", "assets", "cat-lounge.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
+    const mod = await (import(/* @vite-ignore */ url) as Promise<typeof import("./cat-lounge")>).catch(() => null);
+    this.loungeLoading = false;
+    const cats = this.cb.onGetCats?.(), rig = this.cb.onGetRig;
+    if (!mod || !cats || !rig || !this.openState || this.activePage !== "agents") return; // (Settings was left while it loaded)
+    this.lounge = mod.make({ locale: getLocale, rig, onClose: () => this.closeLounge() }, mod.whoOf(cats.bots, cats.first));
+    this.lounge.start(this.bodyEl);
+  }
+
+  /** Out of the lounge, back to the page under it. False when it was not open. */
+  private closeLounge(): boolean {
+    if (!this.lounge) return false;
+    this.lounge.stop();
+    this.lounge = null;
+    this.paneEl.querySelector<HTMLElement>(".bp-cat-paw")?.focus({ preventScroll: true });
+    return true;
   }
 
   private renderSearchResults(frag: DocumentFragment, q: string): void {

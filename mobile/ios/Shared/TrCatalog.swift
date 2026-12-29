@@ -7284,6 +7284,12 @@ onboard.step.fact.setup	Set up	セットアップ済み	Configurado
 onboard.step.checking	Checking	確認中	Comprobando
 onboard.step.fact.yes	Yes	はい	Sí
 onboard.step.fact.no	No	いいえ	No
+cat.lounge.title	Cat lounge	猫の部屋	Salón de gatos
+cat.lounge.hint	Pet a cat with your cursor.	カーソルで猫をなでてください。	Acaricia a un gato con el cursor.
+cat.lounge.likes	{name} likes that	{name}がよろこんでいます	A {name} le gusta
+cat.lounge.purrs	{name} is purring	{name}がゴロゴロいっています	{name} ronronea
+cat.lounge.pets	{n, plural, one {# pet} other {# pets}}	{n, plural, other {#なで}}	{n, plural, one {# caricia} other {# caricias}}
+cat.lounge.call	pspsps	にゃ？	psps psps
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11485,4 +11491,13 @@ onboard.step.fact.no	No	いいえ	No
 
     /// onboard.step.update.needed = Update needed: version {found} is older than {need}
     static func onboard_step_update_needed(found: String, need: String) -> String { f("onboard.step.update.needed", ["found": found, "need": need]) }
+
+    /// cat.lounge.likes = {name} likes that
+    static func cat_lounge_likes(name: String) -> String { f("cat.lounge.likes", ["name": name]) }
+
+    /// cat.lounge.purrs = {name} is purring
+    static func cat_lounge_purrs(name: String) -> String { f("cat.lounge.purrs", ["name": name]) }
+
+    /// cat.lounge.pets = {n, plural, one {# pet} other {# pets}}
+    static func cat_lounge_pets(n: Int) -> String { f("cat.lounge.pets", ["n": String(n)]) }
 }
