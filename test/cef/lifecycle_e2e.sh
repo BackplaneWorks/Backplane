@@ -35,8 +35,8 @@ n=0; until [ -e /tmp/.X11-unix/X${DISP#:} ]; do sleep 0.2; n=$((n+1)); [ $n -gt 
 FILEURL="file://$HERE/page/scroll.html"; IDX="http://127.0.0.1:$PPORT/index.html"
 # the script: each `mark` is where this shell looks (the waits after it give it the time)
 # glue.rs keeps BROWSER_KEPT=2 hidden pages across thread switches (3 live pages total), so priming t1..t3 fills the pool and rotating across t4..t1..t2..t3 evicts and drops the oldest page on every cycle.
-cyc() { printf '{"click":"rail:Browser"},{"wait":2500},{"mark":"closed%s"},{"wait":2500},{"click":"rail:Browser"},{"wait":3500},{"cef":{"report":true}},{"mark":"reopened%s"},{"wait":2500},' "$1" "$1"; }
-drop() { printf '{"mark":"dropped%s"},{"wait":1500},{"select":0},{"wait":3500},{"cef":{"goto":"%s"}},{"wait":3000},{"cef":{"report":true}},{"mark":"made%s"},{"wait":2500},{"select":1},{"wait":2500},{"select":2},{"wait":2500},{"select":3},{"wait":2500},' "$1" "$IDX" "$1"; }
+cyc() { printf '{"click":"rail:Browser"},{"wait":2500},{"mark":"closed%s"},{"wait":2500},{"click":"rail:Browser"},{"wait":3500},{"cef":{"report":true}},{"mark":"reopened%s"},{"wait":9000},' "$1" "$1"; }
+drop() { printf '{"mark":"dropped%s"},{"wait":1500},{"select":0},{"wait":3500},{"cef":{"goto":"%s"}},{"wait":3000},{"cef":{"report":true}},{"mark":"made%s"},{"wait":6000},{"select":1},{"wait":2500},{"select":2},{"wait":2500},{"select":3},{"wait":2500},' "$1" "$IDX" "$1"; }
 { printf '[{"select":0},{"wait":1500},{"click":"rail:Browser"},{"wait":3500},'
   [ -n "${E2E_NO_NET:-}" ] || printf '{"cef":{"goto":"%s"}},{"wait":8000},{"cef":{"report":true}},{"mark":"https"},{"wait":1500},' "$HTTPS"
   printf '{"cef":{"goto":"%s"}},{"wait":3500},{"cef":{"report":true}},{"mark":"file"},{"wait":9000},' "$FILEURL"
@@ -49,7 +49,7 @@ drop() { printf '{"mark":"dropped%s"},{"wait":1500},{"select":0},{"wait":3500},{
   drop 1; drop 2; drop 3
   printf '{"mark":"end"},{"wait":2500}]'; } > "$OUT/script.json"
 DISPLAY=$DISP BACKPLANE_CEF=$RT LD_LIBRARY_PATH=$RT BACKPLANE_CEF_CDP_PORT=$CDP BACKPLANE_CEF_NO_GPU=1 BACKPLANE_CEF_PROFILE=$OUT/profile LP_NUM_THREADS=2 \
-  BACKPLANE_GPUI_ASSETS=$ASSETS HOME=$OUT/fh XDG_CACHE_HOME=$OUT/fh/.cache env ${ICD:+VK_ICD_FILENAMES=$ICD} "$CLIENT" --url http://127.0.0.1:$HPORT --token-file "$OUT/home/token" --script "$OUT/script.json" --exit-after 240 > "$OUT/client.log" 2>&1 & CP=$!
+  BACKPLANE_GPUI_ASSETS=$ASSETS HOME=$OUT/fh XDG_CACHE_HOME=$OUT/fh/.cache env ${ICD:+VK_ICD_FILENAMES=$ICD} "$CLIENT" --url http://127.0.0.1:$HPORT --token-file "$OUT/home/token" --script "$OUT/script.json" --exit-after 270 > "$OUT/client.log" 2>&1 & CP=$!
 export DISPLAY=$DISP
 ok=0; fail=0; check() { if [ "$2" = 1 ]; then echo "PASS $1"; ok=$((ok+1)); else echo "FAIL $1 ($3)"; fail=$((fail+1)); fi; }
 waitmark() { n=0; until grep -q "\"name\":\"$1\",\"event\":\"mark\"" "$OUT/client.log" 2>/dev/null; do kill -0 $CP 2>/dev/null || return 1; sleep 0.3; n=$((n+1)); [ $n -gt ${2:-300} ] && return 1; done; return 0; }
@@ -77,7 +77,31 @@ PY
 }
 count() { helpers | wc -l | tr -d ' '; }
 renderers() { helpers | grep -c ' renderer' || true; }
+browsers_created() { grep -c '"cef_created":' "$OUT/client.log" 2>/dev/null || true; }
 ALL=$OUT/all-helpers.txt; : > "$ALL"; seen() { helpers >> "$ALL"; }
+now_s() { read -r up _ < /proc/uptime; printf '%s\n' "${up%.*}"; }
+# Chromium spawns short-lived background helpers (~60 s after startup, around close/reopen 3) that exit on their own.
+# Poll within a bounded monotonic deadline (leaving margin inside the script's post-mark wait window) using one /proc
+# scan per tick to record PIDs and compute N/RN consistently; real leaks stay above the limit until the budget expires.
+settle_helpers() {
+  limit=$1; budget=${2:-5}; end=$(( $(now_s) + budget ))
+  while :; do
+    if ! SNAP=$(helpers); then
+      N=-1; RN=-1
+      return 2
+    fi
+    if [ -n "$SNAP" ]; then
+      printf '%s\n' "$SNAP" >> "$ALL"
+      N=$(printf '%s\n' "$SNAP" | wc -l | tr -d ' ')
+      RN=$(printf '%s\n' "$SNAP" | grep -c ' renderer' || true)
+    else
+      N=0; RN=0
+    fi
+    [ "$N" -le "$limit" ] && return 0
+    [ "$(now_s)" -ge "$end" ] && return 1
+    sleep 0.5
+  done
+}
 if [ -z "${E2E_NO_NET:-}" ]; then
   waitmark https 200 || { echo "FAIL no https mark"; tail -20 "$OUT/client.log"; exit 1; }; seen
   R=$(report); T=$(cdp_title "$HTTPS"); U=$(field "$R" url); E=$(grep -o '"load_error":"[^"]*"' "$OUT/client.log" | tail -1)
@@ -95,19 +119,19 @@ check "real X wheel scrolls the page (title '$T')" "$([ "${Y:-0}" -gt 0 ] && ech
 waitmark nav 200 || { echo "FAIL no nav mark"; exit 1; }; R=$(report); check "navigation to a second page" "$(case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$(field "$R" url)"
 waitmark back 200 || { echo "FAIL no back mark"; exit 1; }; R=$(report); U=$(field "$R" url)
 check "back returns to the file:// page ($U)" "$(case "$U" in file://*scroll.html) echo 1;; *) echo 0;; esac)" "$U"
-seen; N0=$(count); R0=$(renderers); helpers > "$OUT/helpers-open.txt"; echo "helpers with the page open: $N0 ($R0 renderers)"
-check "the open page runs CEF helpers under the client (the count below means something)" "$([ "$N0" -gt 0 ] && echo 1 || echo 0)" "$N0"
+seen; N0=$(count); R0=$(renderers); C0=$(browsers_created); helpers > "$OUT/helpers-open.txt"; echo "helpers with the page open: $N0 ($R0 renderers, $C0 browsers)"
+check "the open page runs CEF helpers under the client (the count below means something)" "$([ "$N0" -gt 0 ] && [ "$C0" -eq 1 ] && echo 1 || echo 0)" "helpers=$N0 browsers=$C0"
 for c in 1 2 3; do
   waitmark closed$c 200 || { echo "FAIL no closed$c mark"; break; }; seen
-  waitmark reopened$c 200 || { echo "FAIL no reopened$c mark"; break; }; sleep 1; seen; N=$(count); R=$(report)
-  check "close and reopen $c: the page is back ($(field "$R" url)), helpers $N (open: $N0)" "$([ "$N" -le "$N0" ] && [ "$(field "$R" non_white_samples)" -gt 0 ] 2>/dev/null && echo 1 || echo 0)" "$(helpers | tr '\n' ' ')"
+  waitmark reopened$c 200 || { echo "FAIL no reopened$c mark"; break; }; sleep 1; settle_rc=0; settle_helpers "$N0" 5 || settle_rc=$?; C=$(browsers_created); R=$(report)
+  check "close and reopen $c: the page is back ($(field "$R" url)), helpers $N (open: $N0), browsers $C (open: $C0)" "$([ "$settle_rc" -eq 0 ] && [ "$N" -ge 0 ] && [ "$N" -le "$N0" ] && [ "$C0" -eq 1 ] && [ "$C" -eq "$C0" ] && [ "$(field "$R" non_white_samples)" -gt 0 ] 2>/dev/null && echo 1 || echo 0)" "$([ "$settle_rc" -eq 2 ] && echo "helpers scan failed" || printf '%s\n' "$SNAP" | tr '\n' ' ')"
 done
 waitmark pooled 200 || echo "FAIL no pooled mark"
 sleep 1; seen; NP=$(count); RP=$(renderers); echo "helpers with full pool (3 threads): $NP ($RP renderers)"
 for c in 1 2 3; do
   waitmark dropped$c 200 || { echo "FAIL no dropped$c mark"; break; }; sleep 1; seen; ND=$(renderers)
-  waitmark made$c 200 || { echo "FAIL no made$c mark"; break; }; sleep 1; seen; N=$(count); RN=$(renderers); R=$(report)
-  check "page evicted and made again $c: renderers $RN (pool: $RP, dropped: $ND), helpers $N (pool: $NP), page $(field "$R" url)" "$([ "$RN" -le "$RP" ] && [ "$N" -le "$NP" ] && case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$(helpers | tr '\n' ' ')"
+  waitmark made$c 200 || { echo "FAIL no made$c mark"; break; }; sleep 1; settle_rc=0; settle_helpers "$NP" 3 || settle_rc=$?; R=$(report)
+  check "page evicted and made again $c: renderers $RN (pool: $RP, dropped: $ND), helpers $N (pool: $NP), page $(field "$R" url)" "$([ "$settle_rc" -eq 0 ] && [ "$RN" -ge 0 ] && [ "$RN" -le "$RP" ] && [ "$N" -ge 0 ] && [ "$N" -le "$NP" ] && case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$([ "$settle_rc" -eq 2 ] && echo "helpers scan failed" || printf '%s\n' "$SNAP" | tr '\n' ' ')"
 done
 waitmark end 200 || echo "FAIL no end mark"
 seen; sort -u "$ALL" | awk '{print $1}' | sort -u > "$OUT/helper-pids.txt"

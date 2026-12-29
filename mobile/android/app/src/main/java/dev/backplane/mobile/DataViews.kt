@@ -281,6 +281,7 @@ internal fun DBar(
     subtitle: String? = null,
     onSubtitleClick: (() -> Unit)? = null,
     subtitleTag: String = "",
+    showDivider: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     // Stay above scrolling siblings (LazyColumn/ScrollView) so clipped list items
@@ -333,7 +334,7 @@ internal fun DBar(
             if (DataClient.streamer) StreamerBadge(streamed(title.ifEmpty { Msg.thread_new }), titleMenu != null || !subtitle.isNullOrBlank())
             trailing()
         }
-        DLine()
+        if (showDivider) DLine()
     }
 }
 
@@ -526,15 +527,24 @@ internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modi
 
 /** The composer's picture tools, the same in a thread and on New thread: Attach (Choose a photo, Take a photo, and what `more` adds) and Draw;
  *  each picture made ready (DataClient.prepared) goes into `pending`; `say` gets the line for the composer's notice ("" clears it). */
+/** Retained state, coroutine scope and activity-result launchers for PhotoTools so hiding the buttons (e.g. under compact landscape IME) never cancels in-flight image/video preparation. */
+internal class PhotoToolsState(
+    val tag: String,
+    val say: (String) -> Unit,
+    val onPaste: () -> Unit,
+    val onPick: () -> Unit,
+    val onCamera: () -> Unit,
+    val onDraw: () -> Unit,
+)
+
 @Composable
-internal fun PhotoTools(
+internal fun rememberPhotoTools(
     pending: androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>,
     say: (String) -> Unit,
     tag: String,
     onVideos: ((List<android.net.Uri>) -> Unit)? = null,
     trackJob: ((kotlinx.coroutines.Job) -> Unit)? = null,
-    more: @Composable (close: () -> Unit) -> Unit = {},
-) {
+): PhotoToolsState {
     val ctx = androidx.compose.ui.platform.LocalContext.current; val scope = rememberCoroutineScope()
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         if (uris.isNotEmpty()) {
@@ -571,34 +581,63 @@ internal fun PhotoTools(
     val camAsk = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) { say(""); takePhoto() } else say(Msg.android_camera_off)
     }
-    var attachMenu by remember { mutableStateOf(false) }
     var drawing by remember { mutableStateOf(false) }
     if (drawing) DrawPadSheet({ drawing = false }) { pending.add(it); say("") }
-    Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) attachMenu = true else say(Msg.android_pictures_old) }.testTag("$tag.attach"), contentAlignment = Alignment.Center) {
+    return PhotoToolsState(
+        tag = tag,
+        say = say,
+        onPaste = {
+            val clipboard = ctx.getSystemService(android.content.ClipboardManager::class.java)
+            val clip = clipboard?.primaryClip
+            val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }.filter { it.scheme == "content" }
+            if (uris.isEmpty()) say(Msg.android_picture_bad)
+            val job = scope.launch {
+                for (uri in uris.take((4 - pending.size).coerceAtLeast(0))) {
+                    val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { DataClient.prepared(ctx, uri) }.getOrNull() }
+                    if (b != null && pending.size < 4) pending.add(b) else say(Msg.android_picture_bad)
+                }
+            }
+            trackJob?.invoke(job)
+        },
+        onPick = {
+            pick.launch(androidx.activity.result.PickVisualMediaRequest(if (onVideos == null) androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly else androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+        },
+        onCamera = {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto() else camAsk.launch(android.Manifest.permission.CAMERA)
+        },
+        onDraw = { drawing = true },
+    )
+}
+
+@Composable
+internal fun PhotoToolsButtons(
+    state: PhotoToolsState,
+    more: @Composable (close: () -> Unit) -> Unit = {},
+) {
+    var attachMenu by remember { mutableStateOf(false) }
+    Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) attachMenu = true else state.say(Msg.android_pictures_old) }.testTag("${state.tag}.attach"), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.AttachFile, Msg.composer_attach, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
         DropdownMenu(attachMenu, { attachMenu = false }) {
-            DropdownMenuItem({ Text(Msg.native_attach_paste) }, {
-                attachMenu = false
-                val clipboard = ctx.getSystemService(android.content.ClipboardManager::class.java)
-                val clip = clipboard?.primaryClip
-                val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }.filter { it.scheme == "content" }
-                if (uris.isEmpty()) say(Msg.android_picture_bad)
-                val job = scope.launch {
-                    for (uri in uris.take((4 - pending.size).coerceAtLeast(0))) {
-                        val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { DataClient.prepared(ctx, uri) }.getOrNull() }
-                        if (b != null && pending.size < 4) pending.add(b) else say(Msg.android_picture_bad)
-                    }
-                }
-                trackJob?.invoke(job)
-            }, Modifier.testTag("$tag.attach.paste"))
-            DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(if (onVideos == null) androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly else androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
-            DropdownMenuItem({ Text(Msg.android_photo_take, fontFamily = BpUi) }, { attachMenu = false
-                if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto() else camAsk.launch(android.Manifest.permission.CAMERA)
-            }, Modifier.testTag("$tag.attach.camera"), leadingIcon = { Icon(Icons.Default.PhotoCamera, null) })
+            DropdownMenuItem({ Text(Msg.native_attach_paste) }, { attachMenu = false; state.onPaste() }, Modifier.testTag("${state.tag}.attach.paste"))
+            DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; state.onPick() }, Modifier.testTag("${state.tag}.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
+            DropdownMenuItem({ Text(Msg.android_photo_take, fontFamily = BpUi) }, { attachMenu = false; state.onCamera() }, Modifier.testTag("${state.tag}.attach.camera"), leadingIcon = { Icon(Icons.Default.PhotoCamera, null) })
             more { attachMenu = false }
         }
     }
-    Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) drawing = true else say(Msg.android_pictures_old) }.testTag("$tag.draw"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Draw, Msg.draw_title, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
+    Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) state.onDraw() else state.say(Msg.android_pictures_old) }.testTag("${state.tag}.draw"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Draw, Msg.draw_title, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
+}
+
+@Composable
+internal fun PhotoTools(
+    pending: androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>,
+    say: (String) -> Unit,
+    tag: String,
+    onVideos: ((List<android.net.Uri>) -> Unit)? = null,
+    trackJob: ((kotlinx.coroutines.Job) -> Unit)? = null,
+    more: @Composable (close: () -> Unit) -> Unit = {},
+) {
+    val state = rememberPhotoTools(pending, say, tag, onVideos, trackJob)
+    PhotoToolsButtons(state, more)
 }
 
 /** The pictures waiting to go with a message: tap for a full preview, × to remove. */
@@ -1753,10 +1792,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     fun pickCommand(index: Int) {
         commandMenu?.pick(field.text, index)?.let { DataClient.setField(id, it, typed = false) }
     }
+    val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, imeUp)
     var hintsDismissed by remember(id, field.text, field.selection) { mutableStateOf(false) }
     var imeWasUp by remember(id) { mutableStateOf(imeUp) }
-    LaunchedEffect(imeUp) {
-        if (imeWasUp && !imeUp) hintsDismissed = true
+    LaunchedEffect(imeUp, chrome.compactHeight) {
+        if (imeWasUp && !imeUp && !chrome.compactHeight) hintsDismissed = true
         imeWasUp = imeUp
     }
     val predicted = thread?.suggest ?: ""
@@ -1764,16 +1804,18 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     LaunchedEffect(id, predicted, turnRuns) { DataClient.suggestAway = DataClient.suggestAway.heard(id, predicted, turnRuns) }
     // (offline, the kept row may be about a turn another device has gone past)
     val suggestion = if (DataClient.conn == DataClient.Conn.ONLINE) DataClient.suggestAway.offer(id, predicted, draft, turnRuns) else ""
+    val showCommandMenu = !hintsDismissed && chrome.showSecondaryComposerChrome
+    val showSuggestion = suggestion.isNotEmpty() && chrome.showSecondaryComposerChrome
     val commandKeys = Modifier.onPreviewKeyEvent { event ->
-        val count = commandMenu?.items?.size ?: 0
+        val count = if (showCommandMenu) commandMenu?.items?.size ?: 0 else 0
         if (event.type != KeyEventType.KeyDown || field.composition != null) false
-        else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Escape) {
+        else if (count == 0 && showSuggestion && event.key == Key.Escape) {
             DataClient.suggestAway = DataClient.suggestAway.put(id, predicted)
             true
-        } else if (count == 0 && suggestion.isNotEmpty() && event.key == Key.Tab && !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
+        } else if (count == 0 && showSuggestion && event.key == Key.Tab && !event.isShiftPressed && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
             put(suggestion)
             true
-        } else if (hintsDismissed) false
+        } else if (!showCommandMenu) false
         else if (event.key == Key.Escape && (commandMenu != null || mentionToken(field) != null)) {
             hintsDismissed = true
             true
@@ -1789,13 +1831,52 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             else -> false
         }
     }
+    val photoTools = rememberPhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }, trackJob = { DataClient.trackUpload(id, it) })
+    val asked = DataClient.secretAsks[id]?.firstOrNull()
+    var dismissedAsk by remember(id, asked?.name) { mutableStateOf(false) }
+    val secretDialogOpen = chrome.modalSecretEditor && (box != null || (asked != null && !dismissedAsk))
+    if (secretDialogOpen) {
+        // Keyed on compactHeight (never imeUp) so tapping the secret input on landscape never unmounts SecretBox or discards its value.
+        // Back, outside dismissal, and Cancel locally dismiss an agent request without blocking the thread; a reopen strip remains in the thread body.
+        val closeSecret = {
+            box = null
+            if (asked != null) dismissedAsk = true
+        }
+        androidx.compose.ui.window.Dialog(onDismissRequest = closeSecret) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, closeSecret)
+            }
+        }
+    }
+    val voiceAsk = if (dictate) DataVoice.views[id]?.optJSONObject("ask") else null
+    val voiceFixing = voiceAsk != null && voiceAsk.optBoolean("fixing") && voiceAsk.optJSONObject("field") != null
+    val voiceAskKey = voiceAsk?.optString("text") ?: ""
+    var dismissedVoiceFix by remember(id, voiceAskKey, voiceFixing) { mutableStateOf(false) }
+    val voiceFixDialogOpen = chrome.modalSecretEditor && voiceFixing && !dismissedVoiceFix
+    if (voiceFixDialogOpen) {
+        // Give active voice spelling correction its own scrollable surface on short landscape so tapping its input keeps focus and never displaces Send.
+        androidx.compose.ui.window.Dialog(onDismissRequest = { dismissedVoiceFix = true }) {
+            Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.primary), dShapeCard).padding(12.dp).verticalScroll(rememberScrollState())) {
+                VoiceStrip(id)
+            }
+        }
+    }
+    val replyBox = remember { androidx.compose.ui.focus.FocusRequester() }
+    val replyAt = DataClient.replyFocus; LaunchedEffect(replyAt) { if (replyAt > 0 && id in DataClient.replying) runCatching { replyBox.requestFocus() } }
+    val planMode = effectivePlanMode(thread)
+    val planActive = planMode?.isActive == true
+    val planTint = planModeTint(planMode)
+    val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
+    var planMenu by remember { mutableStateOf(false) }
+    val findActive = finding && DataClient.has("find")
     Column(Modifier.fillMaxSize()) {
         DBar(
             thread?.title ?: "",
             back,
-            subtitle = projTarget?.title,
+            subtitle = if (chrome.tightIme) null else projTarget?.title,
             onSubtitleClick = projTarget?.let { target -> { openProject(target.toSecRow()) } },
             subtitleTag = "thread.project",
+            showDivider = chrome.showBarDivider,
         ) {
             // Buy it when there is something to buy; the thread's menu; the viewers in the corner (the person's order, 11-04)
             ChatTermButton(chatTerm)
@@ -1804,182 +1885,161 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (thread != null && DataClient.has("actions")) IconButton(onClick = { menu = true }, modifier = Modifier.testTag("thread.more")) { Icon(Icons.Default.MoreVert, Msg.native_thread_menu, tint = dcs.onSurfaceVariant) }
             if (thread != null && DataClient.has("viewers")) IconButton(onClick = viewer, modifier = Modifier.testTag("thread.viewer")) { Icon(Icons.Default.Dashboard, Msg.thread_viewer, tint = dcs.onSurfaceVariant) }
         }
-        // Defer optional prompts while typing. On short landscape viewports, also fold the state strip and usage meter so Send stays above the keyboard.
-        val compactIme = imeUp && androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 520
-        ConnBanner(hub, settings, showOffers = !imeUp)
-        if (!compactIme) thread?.let { StateStrip(it, hub) }
-        thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
-        if (finding && DataClient.has("find")) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
-        DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }?.let { WorkPanel(id, it) }
-        if (DataClient.has("tasks")) DataClient.bots.firstOrNull { it.thread == id }?.let { bot ->
-            key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
-        }
-        if (thread != null && DataClient.has("browser")) BrowserEntry(thread, openBrowser)
-        PushBar(id, all)
-        // Keep a pending question near the composer when the conversation is shorter than the pane.
-        val openQuestion = list.lastOrNull()?.ask?.let { it.open && it.kind == "input" } == true
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-        LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state,
-            contentPadding = PaddingValues(vertical = 8.dp),
-            verticalArrangement = if (openQuestion) Arrangement.Bottom else Arrangement.Top) {
-            items(rows.size, key = { rowKeys[it] }, contentType = { rows[it] is DRow.Fold }) { i ->
-                val r = rows[i]
-                Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
-                // Reset a deep offset in the shrinking lazy item on its next
-                // measure. Leave a header already on screen where it is.
-                val reveal: (Int) -> Unit = { offset ->
-                    val first = state.firstVisibleItemIndex
-                    if (state.layoutInfo.visibleItemsInfo.any { it.index == first && it.key == rowKeys[i] } &&
-                        state.firstVisibleItemScrollOffset > offset) {
-                        state.requestScrollToItem(first, offset)
-                    }
+        // Keep FindBar outside the weighted area so its auto-focused input stays visible above the keyboard on 360 dp landscape.
+        if (findActive) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
+        // Reserve height for DBar and the active input (FindBar or composer) first: everything optional sits in this weighted Column so panels, footers, voice strips, and previews can never displace Send.
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            // Defer optional prompts on short landscape viewports and while typing so the composer stays reachable; fold the state strip and usage meter while the keyboard is up.
+            ConnBanner(hub, settings, showOffers = chrome.showOffers)
+            if (!chrome.compactIme) thread?.let { StateStrip(it, hub) }
+            thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
+            if (!chrome.compactIme) {
+                DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }?.let { WorkPanel(id, it) }
+                if (DataClient.has("tasks")) DataClient.bots.firstOrNull { it.thread == id }?.let { bot ->
+                    key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
                 }
-                when (r) {
-                    is DRow.Entry -> EntryRow(id, r.entry, reveal = reveal, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
-                    is DRow.Fold -> FoldRow(id, r.fold, openRuns, reveal) { key -> openRuns = DataFold.toggle(openRuns, key); splitRuns = splitRuns + key }
-                }
-                }
+                if (thread != null && DataClient.has("browser")) BrowserEntry(thread, openBrowser)
+                PushBar(id, all)
             }
-            items(paras.size, key = { "para:" + paras[it].id }, contentType = { "para" }) { ParaRow(id, paras[it]) }
-            if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
-            if (thread?.state == "working") item("working") { WorkingRow() }
-        }
-        OlderNotice(id, Modifier.align(Alignment.TopCenter))
-        }
-        ChatFooter(id, state, list, "thread", follow) { it.id }
-        DLine()
-        if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
-        review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
-        order?.let { o -> OrderCard(id, o, cancellingOrder, onRequote = { DataClient.send(id, it) }, onCancel = {
-            if (!cancellingOrder) {
-                cancellingOrder = true
-                scope.launch { try { DataClient.cancelOrder(id); order = null } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
-            }
-        }) }
-        if (!hintsDismissed) commandMenu?.let { CommandBar(it, selectedCommand, ::pickCommand) }
-        if (!hintsDismissed && commandMenu?.mentions != false) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
-        DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
-        if (queue.isNotEmpty()) {
-            // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
-            val recipient = DataClient.bots.firstOrNull { it.thread == id }?.name
-            QueueStrip(id, queue, recipient) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
-        }
-        val asked = DataClient.secretAsks[id]?.firstOrNull()
-        if (box != null || asked != null) SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, { box = null })
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
-            existing?.let { dir -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
-            thread?.mark?.let { m -> DMono(SidebarText.machineLine(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
-            DataClient.sendError[id]?.let {
-                DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
-                if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
-            }
-            val messages = LocalEditorNotices.current
-            if (!DataClient.streamer && messages.currentSnackbarData != null) SnackbarHost(messages)
-            PendingPics(pending, "thread")
-            if (pendingFiles.isNotEmpty() || uploading.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                pendingFiles.toList().forEach { f ->
-                    if (VideoMedia.isVideoName(f.name)) VideoChip(f, Modifier.testTag("thread.pending.video")) { pendingFiles.remove(f) }
-                    else FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) }
-                }
-                if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
-            }
-            if (dictate) VoiceStrip(id)
-            // Reply on a message: the strip over the box (who wrote it, its first line; a tap goes to it, × drops it), and the box takes the keyboard
-            val replyBox = remember { androidx.compose.ui.focus.FocusRequester() }
-            val replyAt = DataClient.replyFocus; LaunchedEffect(replyAt) { if (replyAt > 0 && id in DataClient.replying) runCatching { replyBox.requestFocus() } }
-            DataClient.replying[id]?.let { r -> ReplyStrip(r, go = { jump(r.id, true) }) { DataClient.dropReply(id) } }
-            val planMode = effectivePlanMode(thread)
-            val planActive = planMode?.isActive == true
-            val planTint = planModeTint(planMode)
-            val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
-            var planMenu by remember { mutableStateOf(false) }
-            if (planMode != null && planActive) {
-                Row(
-                    Modifier.fillMaxWidth().clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, planTint.copy(alpha = 0.45f)), dShape).padding(horizontal = 8.dp, vertical = 5.dp).testTag("thread.plan.banner"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(Modifier.width(2.dp).height(14.dp).background(planTint))
-                    DMono(planBannerText(planMode), planTint, 10, Modifier.weight(1f), lines = 2)
-                    if (planMode.phase == "armed" || planMode.phase == "planning") {
-                        val isOnce = planMode.scope == "once"
-                        DMono(
-                            if (isOnce) Msg.gpui_planmode_scope_always else Msg.gpui_planmode_scope_once,
-                            planTint,
-                            10,
-                            Modifier.clip(dShape).border(BorderStroke(1.dp, planTint.copy(alpha = 0.6f)), dShape).clickable {
-                                scope.launch { runCatching { DataClient.setPlanMode(id, if (isOnce) PlanModeTarget.ALWAYS else PlanModeTarget.ONCE) } }
-                            }.padding(horizontal = 6.dp, vertical = 2.dp),
-                            bold = true,
-                        )
-                        DMono(
-                            Msg.settings_lang_off,
-                            dcs.onSurfaceVariant,
-                            10,
-                            Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable {
-                                scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } }
-                            }.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-            if (suggestion.isNotEmpty()) SuggestStrip(suggestion, take = { put(suggestion); runCatching { replyBox.requestFocus() } }) { DataClient.suggestAway = DataClient.suggestAway.put(id, predicted) }
-            ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, commandKeys.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
-            thread?.memory?.let { MemoryBar(it) }
-            // the context & usage meter over the composer: tapping opens the Usage & Models sheet
-            if (!compactIme) thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
-                val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
-                Row(
-                    // With the 8 dp gaps, the expanded Usage target stays clear of the field and the action row.
-                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { usageOpen = true }.testTag("thread.ctx"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.width(48.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(dcs.outlineVariant)) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth((pct.coerceIn(0, 100)) / 100f).background(tone))
-                    }
-                    DMono(Msg.android_ctx_pct(pct), if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.onSurfaceVariant, 11)
-                    Spacer(Modifier.weight(1f))
-                    DMono(Tr.t("Usage") + " ›", dcs.onSurfaceVariant, 11)
-                }
-            }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt) { models = true } else Spacer(Modifier.weight(1f))
-                if (DataClient.has("plan") && planMode != null) {
-                    val pcol = if (planActive) planTint else dcs.onSurfaceVariant
-                    Box(
-                        Modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (planActive) planTint else dcs.outlineVariant), dShape)
-                            .combinedClickable(
-                                onClick = {
-                                    val nxt = nextPlanModeCycle(planMode)
-                                    scope.launch { runCatching { DataClient.setPlanMode(id, nxt) } }
-                                },
-                                onLongClick = { planMenu = true },
-                            )
-                            .padding(horizontal = 8.dp).testTag("thread.plan.toggle"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.Checklist, Msg.gpui_planmode_tip, tint = pcol, modifier = Modifier.size(16.dp))
-                            DMono(if (planActive) planPhaseLabel(planMode) else Msg.gpui_mgmt_plan_tab, pcol, 10, bold = planActive)
-                        }
-                        DropdownMenu(planMenu, { planMenu = false }) {
-                            DropdownMenuItem({ Text(Msg.settings_lang_off, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } } })
-                            DropdownMenuItem({ Text(Msg.gpui_planmode_scope_once, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ONCE) } } })
-                            DropdownMenuItem({ Text(Msg.gpui_planmode_scope_always, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ALWAYS) } } })
+            // Keep a pending question near the composer when the conversation is shorter than the pane.
+            val openQuestion = list.lastOrNull()?.ask?.let { it.open && it.kind == "input" } == true
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state,
+                    contentPadding = PaddingValues(vertical = 8.dp),
+                    verticalArrangement = if (openQuestion) Arrangement.Bottom else Arrangement.Top) {
+                    items(rows.size, key = { rowKeys[it] }, contentType = { rows[it] is DRow.Fold }) { i ->
+                        val r = rows[i]
+                        Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
+                            // Reset a deep offset in the shrinking lazy item on its next
+                            // measure. Leave a header already on screen where it is.
+                            val reveal: (Int) -> Unit = { offset ->
+                                val first = state.firstVisibleItemIndex
+                                if (state.layoutInfo.visibleItemsInfo.any { it.index == first && it.key == rowKeys[i] } &&
+                                    state.firstVisibleItemScrollOffset > offset) {
+                                    state.requestScrollToItem(first, offset)
+                                }
+                            }
+                            when (r) {
+                                is DRow.Entry -> EntryRow(id, r.entry, reveal = reveal, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
+                                is DRow.Fold -> FoldRow(id, r.fold, openRuns, reveal) { key -> openRuns = DataFold.toggle(openRuns, key); splitRuns = splitRuns + key }
+                            }
                         }
                     }
+                    items(paras.size, key = { "para:" + paras[it].id }, contentType = { "para" }) { ParaRow(id, paras[it]) }
+                    if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
+                    if (thread?.state == "working") item("working") { WorkingRow() }
                 }
-                PhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }, trackJob = { DataClient.trackUpload(id, it) }) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
-                if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
-                if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
-                    if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
-                    else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
+                OlderNotice(id, Modifier.align(Alignment.TopCenter))
+            }
+            if (!chrome.compactIme) ChatFooter(id, state, list, "thread", follow) { it.id }
+            if (!chrome.tightIme) DLine()
+            if (chrome.showSecondaryComposerChrome) {
+                if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
+                review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
+                order?.let { o -> OrderCard(id, o, cancellingOrder, onRequote = { DataClient.send(id, it) }, onCancel = {
+                    if (!cancellingOrder) {
+                        cancellingOrder = true
+                        scope.launch { try { DataClient.cancelOrder(id); order = null } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
+                    }
+                }) }
+                if (showCommandMenu) commandMenu?.let { CommandBar(it, selectedCommand, ::pickCommand) }
+                if (showCommandMenu && commandMenu?.mentions != false) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
+                DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
+                if (queue.isNotEmpty()) {
+                    // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
+                    val recipient = DataClient.bots.firstOrNull { it.thread == id }?.name
+                    QueueStrip(id, queue, recipient) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
                 }
+            }
+            if ((box != null || asked != null) && !chrome.modalSecretEditor) {
+                SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, { box = null })
+            }
+            if (chrome.showSecondaryComposerChrome) {
+                if (chrome.modalSecretEditor && asked != null && dismissedAsk && box == null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DMono(Msg.android_secret_named(asked.name), dcs.onSurface, 12, Modifier.weight(1f), lines = 1)
+                        DBtn(Msg.android_open, true, true, Modifier.testTag("thread.secret.reopen"), small = true) { dismissedAsk = false }
+                    }
+                }
+                val hasSecondary = notice.isNotEmpty() || existing != null || thread?.mark != null ||
+                    DataClient.sendError[id] != null || (!DataClient.streamer && LocalEditorNotices.current.currentSnackbarData != null) ||
+                    pending.isNotEmpty() || pendingFiles.isNotEmpty() || uploading.isNotEmpty() ||
+                    (dictate && !voiceFixDialogOpen) ||
+                    DataClient.replying[id] != null || (planMode != null && planActive) || showSuggestion
+                if (hasSecondary) {
+                    Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
+                        existing?.let { dir -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
+                        thread?.mark?.let { m -> DMono(SidebarText.machineLine(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
+                        DataClient.sendError[id]?.let {
+                            DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
+                            if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
+                        }
+                        val messages = LocalEditorNotices.current
+                        if (!DataClient.streamer && messages.currentSnackbarData != null) SnackbarHost(messages)
+                        PendingPics(pending, "thread")
+                        if (pendingFiles.isNotEmpty() || uploading.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            pendingFiles.toList().forEach { f ->
+                                if (VideoMedia.isVideoName(f.name)) VideoChip(f, Modifier.testTag("thread.pending.video")) { pendingFiles.remove(f) }
+                                else FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) }
+                            }
+                            if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
+                        }
+                        if (dictate && chrome.modalSecretEditor && voiceFixing && dismissedVoiceFix) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DMono(Tr.t(voiceAskKey), dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 1)
+                                DBtn(Msg.android_open, true, true, Modifier.testTag("voice.fix.reopen"), small = true) { dismissedVoiceFix = false }
+                            }
+                        } else if (dictate && !voiceFixDialogOpen) VoiceStrip(id)
+                        // Reply on a message: the strip over the box (who wrote it, its first line; a tap goes to it, × drops it), and the box takes the keyboard
+                        DataClient.replying[id]?.let { r -> ReplyStrip(r, go = { jump(r.id, true) }) { DataClient.dropReply(id) } }
+                        if (planMode != null && planActive) {
+                            Row(
+                                Modifier.fillMaxWidth().clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, planTint.copy(alpha = 0.45f)), dShape).padding(horizontal = 8.dp, vertical = 5.dp).testTag("thread.plan.banner"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(Modifier.width(2.dp).height(14.dp).background(planTint))
+                                DMono(planBannerText(planMode), planTint, 10, Modifier.weight(1f), lines = 2)
+                                if (planMode.phase == "armed" || planMode.phase == "planning") {
+                                    val isOnce = planMode.scope == "once"
+                                    DMono(
+                                        if (isOnce) Msg.gpui_planmode_scope_always else Msg.gpui_planmode_scope_once,
+                                        planTint,
+                                        10,
+                                        Modifier.clip(dShape).border(BorderStroke(1.dp, planTint.copy(alpha = 0.6f)), dShape).clickable {
+                                            scope.launch { runCatching { DataClient.setPlanMode(id, if (isOnce) PlanModeTarget.ALWAYS else PlanModeTarget.ONCE) } }
+                                        }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        bold = true,
+                                    )
+                                    DMono(
+                                        Msg.settings_lang_off,
+                                        dcs.onSurfaceVariant,
+                                        10,
+                                        Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable {
+                                            scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } }
+                                        }.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (showSuggestion) SuggestStrip(suggestion, take = { put(suggestion); runCatching { replyBox.requestFocus() } }) { DataClient.suggestAway = DataClient.suggestAway.put(id, predicted) }
+                    }
+                }
+            }
+        }
+        if (!(findActive && chrome.compactIme)) {
+            Column(
+                Modifier.fillMaxWidth().padding(
+                    horizontal = 12.dp,
+                    vertical = if (chrome.tightIme) 0.dp else if (chrome.compactIme) 4.dp else 8.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (chrome.compactIme) 4.dp else 8.dp),
+            ) {
                 val blank = draft.isBlank() && pending.isEmpty() && pendingFiles.isEmpty()
-                if (running && blank) DBtn(Msg.composer_stop, false, modifier = Modifier.height(40.dp).testTag("thread.stop"), danger = true) { DataClient.interrupt(id) }
-                else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty(), Modifier.height(40.dp).testTag("thread.send")) {
+            val sendOrStop: @Composable (Modifier) -> Unit = { btnMod ->
+                if (running && blank) DBtn(Msg.composer_stop, false, modifier = btnMod.testTag("thread.stop"), danger = true) { DataClient.interrupt(id) }
+                else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty(), btnMod.testTag("thread.send")) {
                     notice = ""; existing = null
                     // sent: the keyboard goes away, so the reply has the screen (a tap on the box brings it back)
                     // (focus first: the keyboard's word in progress is committed before the box empties, never after it)
@@ -1995,6 +2055,93 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                     else runCommand()
                 }
+            }
+            // Keep ComposerField at one composition site across IME transitions so focus never drops when compact landscape inlines Send/Stop.
+            // Focusing the composer closes FindBar so reopening the keyboard never unmounts the newly focused composer.
+            val voiceView = if (dictate) DataVoice.views[id] else null
+            val voiceCounting = dictate && DataVoice.countdown == id
+            val voicePending = if (dictate) DataVoice.pending?.takeIf { it.tid == id } else null
+            val voiceRecording = dictate && voiceView?.optBoolean("on") == true
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                ComposerField(
+                    id,
+                    field,
+                    { DataClient.setField(id, it) },
+                    if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint,
+                    Modifier.weight(1f).then(commandKeys).focusRequester(replyBox).onFocusChanged {
+                        if (it.isFocused && finding) { finding = false; jumping?.cancel(); found = "" }
+                    }.testTag("thread.composer"),
+                    if (chrome.tightIme) 1 else if (chrome.compactIme) 2 else 6,
+                    if (planActive) planTint else dcs.primary,
+                )
+                if (chrome.inlineComposer) {
+                    if (voiceCounting) {
+                        DBtn(Msg.voice_eot_hold, true, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp).testTag("voice.hold")) { DataVoice.hold() }
+                    } else if (voicePending != null) {
+                        DBtn(Msg.voice_cmd_undo, true, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp).testTag("voice.undo")) { DataVoice.undo() }
+                    }
+                    if (voiceRecording) {
+                        val stopLabel = voiceView?.optString("stop")?.takeIf { it.isNotEmpty() }?.let(Tr::t) ?: Msg.composer_stop
+                        DBtn(stopLabel, false, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp).testTag("voice.stop"), danger = true) { DataVoice.stop(id) }
+                    }
+                    sendOrStop(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp))
+                }
+            }
+            if (!chrome.inlineComposer) {
+                thread?.memory?.let { MemoryBar(it) }
+                // the context & usage meter over the composer: tapping opens the Usage & Models sheet
+                thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
+                    val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
+                    Row(
+                        // With the 8 dp gaps, the expanded Usage target stays clear of the field and the action row.
+                        Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { usageOpen = true }.testTag("thread.ctx"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.width(48.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(dcs.outlineVariant)) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth((pct.coerceIn(0, 100)) / 100f).background(tone))
+                        }
+                        DMono(Msg.android_ctx_pct(pct), if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.onSurfaceVariant, 11)
+                        Spacer(Modifier.weight(1f))
+                        DMono(Tr.t("Usage") + " ›", dcs.onSurfaceVariant, 11)
+                    }
+                }
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt) { models = true } else Spacer(Modifier.weight(1f))
+                    if (DataClient.has("plan") && planMode != null) {
+                        val pcol = if (planActive) planTint else dcs.onSurfaceVariant
+                        Box(
+                            Modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (planActive) planTint else dcs.outlineVariant), dShape)
+                                .combinedClickable(
+                                    onClick = {
+                                        val nxt = nextPlanModeCycle(planMode)
+                                        scope.launch { runCatching { DataClient.setPlanMode(id, nxt) } }
+                                    },
+                                    onLongClick = { planMenu = true },
+                                )
+                                .padding(horizontal = 8.dp).testTag("thread.plan.toggle"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Icon(Icons.Default.Checklist, Msg.gpui_planmode_tip, tint = pcol, modifier = Modifier.size(16.dp))
+                                DMono(if (planActive) planPhaseLabel(planMode) else Msg.gpui_mgmt_plan_tab, pcol, 10, bold = planActive)
+                            }
+                            DropdownMenu(planMenu, { planMenu = false }) {
+                                DropdownMenuItem({ Text(Msg.settings_lang_off, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } } })
+                                DropdownMenuItem({ Text(Msg.gpui_planmode_scope_once, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ONCE) } } })
+                                DropdownMenuItem({ Text(Msg.gpui_planmode_scope_always, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ALWAYS) } } })
+                            }
+                        }
+                    }
+                    PhotoToolsButtons(photoTools) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
+                    if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
+                    if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
+                        if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
+                        else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                    sendOrStop(Modifier.height(40.dp))
+                }
+            }
             }
         }
     }
@@ -2961,6 +3108,7 @@ internal fun FolderBrowser(start: String?, label: String, tag: String, refusal: 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NewThreadScreen(project: String, back: () -> Unit, created: (String) -> Unit) {
     val scope = rememberCoroutineScope()
@@ -2999,36 +3147,75 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     if (pickRun && owner != null) ActionSheet(title, owner.newOn, { it.label }, { it.displayLabel }, { pickRun = false }) { target = it.value }
     LaunchedEffect(choice) { if (DataClient.has("picker")) runCatching { DataClient.picker(null, choice) }.onSuccess { chip = it.chip } }
     if (picking) PickerSheet(null, choice, { choice = it }) { picking = false }
-    val compactHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 520
+    val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, WindowInsets.isImeVisible)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
+    val photoTools = rememberPhotoTools(pending, { err = it }, "new", onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) { DataClient.takeBack(box); pendingVideos.add(v) } })
+    val startOrEdit: @Composable (Modifier) -> Unit = { btnMod ->
+        if (goes && !starting) DBtn(Msg.queue_edit, false, modifier = btnMod.testTag("new.edit")) { DataClient.takeBack(box); runCatching { focus.requestFocus() } }
+        else DBtn(if (starting) Msg.state_starting else Msg.android_start, true, !starting, btnMod.testTag("new.start")) {
+            err = ""
+            if (pendingVideos.isEmpty()) DataClient.start(box, target, choice, pending.toList())
+            else { DataClient.takeBack(box); busy = true; scope.launch { // videos go up from this page, so this one does not wait
+                try {
+                    val t = DataClient.createThread(target, "", choice, emptyList(), box)
+                    val uploaded = mutableListOf<DAttachedFile>()
+                    for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
+                    DataClient.send(t.id, text, pending.toList(), files = uploaded); DataClient.boxSent(box, text)
+                    created(t.id)
+                } catch (e: Exception) { err = e.message ?: ""; busy = false }
+            } }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        DBar(if (project == DataClient.CHATS) Msg.chats_new else Msg.android_thread_new_title(title), back)
-        Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
-            DField(text, { DataClient.typedNew(box, text, it, starting); text = it }, Msg.android_thread_new_hint, Modifier.weight(1f, fill = false).heightIn(min = if (compactHeight) 48.dp else 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
-            if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
-            else if (wait != null && !starting) DMono(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
-            PendingPics(pending, "new")
-            if (pendingVideos.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pendingVideos.toList().forEach { u -> PendingVideoThumb(u) { pendingVideos.remove(u) } }
+        DBar(if (project == DataClient.CHATS) Msg.chats_new else Msg.android_thread_new_title(title), back, showDivider = chrome.showBarDivider)
+        Column(
+            Modifier.weight(1f).padding(
+                horizontal = 12.dp,
+                vertical = if (chrome.tightIme) 0.dp else if (chrome.compactIme) 4.dp else 12.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (chrome.compactIme) 4.dp else 8.dp),
+        ) {
+            if (!chrome.compactIme && where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
+            // Keep DField at one composition site across IME transitions so auto-focus never drops when compact landscape inlines Start.
+            Row(
+                Modifier.fillMaxWidth().let { m -> if (chrome.inlineComposer) m else m.weight(1f, fill = false) },
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                DField(
+                    text,
+                    { DataClient.typedNew(box, text, it, starting); text = it },
+                    Msg.android_thread_new_hint,
+                    Modifier.weight(1f)
+                        .let { m ->
+                            if (chrome.tightIme) m.heightIn(min = 48.dp, max = 48.dp)
+                            else if (chrome.compactIme) m.heightIn(min = 48.dp, max = 72.dp)
+                            else m.heightIn(min = if (chrome.compactHeight) 48.dp else 120.dp)
+                        }
+                        .focusRequester(focus)
+                        .testTag("new.text"),
+                    if (chrome.tightIme) 1 else if (chrome.compactIme) 2 else 8,
+                    dcs.primary,
+                    single = chrome.tightIme,
+                )
+                if (chrome.inlineComposer) {
+                    startOrEdit(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp))
+                }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (DataClient.has("picker")) ModelChip(chip.ifEmpty { " " }, "new.model", Modifier.weight(1f), provider = choice.provider ?: "") { picking = true } else Spacer(Modifier.weight(1f))
-                PhotoTools(pending, { err = it }, "new", onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) { DataClient.takeBack(box); pendingVideos.add(v) } })
-                if (goes && !starting) DBtn(Msg.queue_edit, false, modifier = Modifier.testTag("new.edit")) { DataClient.takeBack(box); runCatching { focus.requestFocus() } }
-                else DBtn(if (starting) Msg.state_starting else Msg.android_start, true, !starting, Modifier.testTag("new.start")) {
-                    err = ""
-                    if (pendingVideos.isEmpty()) DataClient.start(box, target, choice, pending.toList())
-                    else { DataClient.takeBack(box); busy = true; scope.launch { // videos go up from this page, so this one does not wait
-                        try {
-                            val t = DataClient.createThread(target, "", choice, emptyList(), box)
-                            val uploaded = mutableListOf<DAttachedFile>()
-                            for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
-                            DataClient.send(t.id, text, pending.toList(), files = uploaded); DataClient.boxSent(box, text)
-                            created(t.id)
-                        } catch (e: Exception) { err = e.message ?: ""; busy = false }
-                    } }
+            if (chrome.showSecondaryComposerChrome) {
+                if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+                else if (wait != null && !starting) DMono(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
+            }
+            if (!chrome.inlineComposer) {
+                PendingPics(pending, "new")
+                if (pendingVideos.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pendingVideos.toList().forEach { u -> PendingVideoThumb(u) { pendingVideos.remove(u) } }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (DataClient.has("picker")) ModelChip(chip.ifEmpty { " " }, "new.model", Modifier.weight(1f), provider = choice.provider ?: "") { picking = true } else Spacer(Modifier.weight(1f))
+                    PhotoToolsButtons(photoTools)
+                    startOrEdit(Modifier)
                 }
             }
         }

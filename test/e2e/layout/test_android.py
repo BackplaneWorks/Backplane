@@ -413,13 +413,13 @@ class AndroidTest(unittest.TestCase):
 
     def test_stream(self):
         draft = 'stream a long turn for the layout check'
-        args = 'streaming', composer(1), composer(1, draft)
+        args = 'streaming', composer(1), composer(1, draft), composer(1, draft)
         busy, idle = composer(1, working=True), composer(1)
         self.assertEqual(drive(*args, busy, busy, busy, busy, idle)[:2], (0, []))
         status, errors, actions, _ = drive('streaming', busy)
         self.assertEqual((status, errors), (1, ['streaming']))
         self.assertNotIn('input tap 110 260', actions)   # unrelated pre-existing turn
-        status, errors, actions, _ = drive('streaming', idle, composer(2, draft), *([composer(2)] * 6))
+        status, errors, actions, _ = drive('streaming', idle, composer(1, draft), composer(2, draft), *([composer(2)] * 6))
         self.assertEqual((status, errors), (1, ['streaming', 'cleanup']))
         self.assertNotIn('input tap 110 260', actions)
         wrong = composer(2, working=True).replace('</hierarchy>', node('e2e thread 1', 300) + '</hierarchy>')
@@ -478,11 +478,11 @@ class AndroidTest(unittest.TestCase):
 
         draft = 'stream a long turn for the layout check'
         s_idle, s_draft, s_busy = z_composer(1), z_composer(1, draft), z_composer(1, working=True)
-        self.assertEqual(drive('streaming', s_idle, s_draft, s_busy, s_busy, s_busy, s_busy, s_idle)[:2], (0, []))
+        self.assertEqual(drive('streaming', s_idle, s_draft, s_draft, s_busy, s_busy, s_busy, s_busy, s_idle)[:2], (0, []))
         # A message inside the scroller naming e2e thread 1 must not fool toolbar_title on e2e thread 2,
         # nor may a non-scrollable short body emitted before DBar.
         wrong = z_composer(2, working=True, msg='e2e thread 1')
-        self.assertEqual(drive('streaming', s_idle, s_draft, wrong, wrong, *([wrong] * 6))[:2], (1, ['e2e thread 1', 'cleanup']))
+        self.assertEqual(drive('streaming', s_idle, s_draft, s_draft, wrong, wrong, *([wrong] * 6))[:2], (1, ['e2e thread 1', 'cleanup']))
         flat_wrong = page(
             node('e2e thread 1', 150),
             node('working', 100),
@@ -490,7 +490,7 @@ class AndroidTest(unittest.TestCase):
             node('Stop', 250),
             node('e2e thread 2', 30),
         )
-        self.assertEqual(drive('streaming', s_idle, s_draft, flat_wrong, flat_wrong, *([flat_wrong] * 6))[:2], (1, ['e2e thread 1', 'cleanup']))
+        self.assertEqual(drive('streaming', s_idle, s_draft, s_draft, flat_wrong, flat_wrong, *([flat_wrong] * 6))[:2], (1, ['e2e thread 1', 'cleanup']))
 
         k_idle, k_typed = z_composer(2), z_composer(2, 'typing with the keyboard open')
         self.assertEqual(drive('composer-keyboard', k_idle, k_typed, k_typed, k_idle)[:2], (0, []))
@@ -730,7 +730,7 @@ class AndroidTest(unittest.TestCase):
         focused_partial = composer(1, partial)
         # 1) type waits for keyboard_up (dumpsys input_method) *between* tapping EditText and input text.
         busy = composer(1, working=True)
-        status, errors, actions, _ = drive('streaming', idle, composer(1, draft), busy, busy, busy, busy, idle)
+        status, errors, actions, _ = drive('streaming', idle, composer(1, draft), composer(1, draft), busy, busy, busy, busy, idle)
         self.assertEqual((status, errors), (0, []))
         field_tap_idx = actions.index('input tap 110 160')
         type_idx = next(i for i, a in enumerate(actions) if a.startswith('input text'))
@@ -740,7 +740,7 @@ class AndroidTest(unittest.TestCase):
         #    streaming fails on this combo, but cleanup refocuses EditText (second tap on 110 160)
         #    and clears both sides of the caret (KEYCODE_DEL + KEYCODE_FORWARD_DEL) so subsequent
         #    font-scale runs do not inherit a stale draft.
-        status, errors, actions, _ = drive('streaming', idle, unfocused_partial, unfocused_partial, focused_partial, idle)
+        status, errors, actions, _ = drive('streaming', idle, *([unfocused_partial] * 8), unfocused_partial, unfocused_partial, focused_partial, idle)
         self.assertEqual((status, errors), (1, ['streaming']))
         self.assertEqual(actions.count('input tap 110 160'), 2)  # initial EditText tap + cleanup refocus tap
         del_cmds = [a for a in actions if 'KEYCODE_DEL' in a]
@@ -752,7 +752,7 @@ class AndroidTest(unittest.TestCase):
         #    cleanup still refocuses the EditText and clears the full draft cleanly.
         no_send_unfocused = unfocused_full.replace('Send', 'Gone')
         status, errors, actions, _ = drive(
-            'streaming', idle, no_send_unfocused, unfocused_full, composer(1, draft), idle,
+            'streaming', idle, composer(1, draft), no_send_unfocused, unfocused_full, composer(1, draft), idle,
         )
         self.assertEqual((status, errors), (1, ['streaming']))
         self.assertEqual(actions.count('input tap 110 160'), 2)
@@ -773,26 +773,97 @@ class AndroidTest(unittest.TestCase):
         self.assertNotEqual(busy_a, busy_b)
         dup_item = node('1 tool call · Bash', 300) + node('Some words of an answer', 330)
         torn = busy_a.replace('</hierarchy>', dup_item + dup_item + '</hierarchy>')
-        status, errors, _, _ = drive('streaming', idle, composer(1, draft), torn, busy_a, busy_b, busy_a, idle)
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), composer(1, draft), torn, busy_a, busy_b, busy_a, idle)
         self.assertEqual((status, errors), (0, []))
         # Even if all 8 settle tries differ (slow emulator racing 3 s appends) and the final dump
         # is a transient torn dump, an overlap absent from the preceding dump is not reported.
         changing = [busy_a.replace('</hierarchy>', node('msg %d' % i, 300 + i * 2) + '</hierarchy>') for i in range(7)]
-        status, errors, _, _ = drive('streaming', idle, composer(1, draft), *changing, torn, busy_a, idle)
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), composer(1, draft), *changing, torn, busy_a, idle)
         self.assertEqual((status, errors), (0, []))
         # A persistent real overlap (present in two agreeing dumps, or in both of the last two
         # differing dumps when settle runs out of tries) still fails overlap.
-        status, errors, _, _ = drive('streaming', idle, composer(1, draft), torn, torn, busy_a, idle)
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), composer(1, draft), torn, torn, busy_a, idle)
         self.assertEqual(status, 1)
         self.assertIn('1 tool call · Bash | 1 tool call · Bash', errors)
         torn_prev = busy_a.replace('</hierarchy>', node('msg 6', 360) + dup_item + dup_item + '</hierarchy>')
-        status, errors, _, _ = drive('streaming', idle, composer(1, draft), *changing[:6], torn_prev, torn, busy_a, idle)
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), composer(1, draft), *changing[:6], torn_prev, torn, busy_a, idle)
         self.assertEqual(status, 1)
         self.assertIn('1 tool call · Bash | 1 tool call · Bash', errors)
         # Two app-less dumps (only system UI) do not falsely count as settled; settle keeps waiting
         # until the app window returns and settles.
         sys_only = '<displays><display id="0"><window bounds="[0,0][360,640]" layer="0"><hierarchy rotation="0"><node index="0" text="12:04" resource-id="" class="android.widget.TextView" package="com.android.systemui" content-desc="" clickable="false" scrollable="false" enabled="true" bounds="[0,0][80,20]"/></hierarchy></window></display></displays>'
-        status, errors, _, _ = drive('streaming', idle, composer(1, draft), sys_only, sys_only, busy_a, busy_b, busy_a, idle)
+        status, errors, _, _ = drive('streaming', idle, composer(1, draft), composer(1, draft), sys_only, sys_only, busy_a, busy_b, busy_a, idle)
         self.assertEqual((status, errors), (0, []))
+
+    def test_streaming_chunks_text_and_waits_for_trailing_chars_before_hide_keyboard(self):
+        # Slow software-rendered high-res emulators (e.g. large landscape 1440x3120) can still be
+        # draining the final characters of `input text` when hide_keyboard runs. Chunk `input text`
+        # and wait for the EditText value to finish growing before KEYCODE_BACK dismisses the IME.
+        draft = 'stream a long turn for the layout check'
+        in_flight = 'stream a long turn for the layou'
+        idle = composer(1)
+        busy = composer(1, working=True)
+        # Repeated identical partial snapshots must not terminate polling early while the final
+        # chunk is still draining onto the slow emulator.
+        status, errors, actions, _ = drive(
+            'streaming',
+            idle,
+            composer(1, in_flight),  # hide_keyboard poll 1: partial
+            composer(1, in_flight),  # hide_keyboard poll 2: same partial (must keep polling)
+            composer(1, draft),      # hide_keyboard poll 3: caught up
+            composer(1, draft),      # tap ^Send$ check
+            busy, busy, busy, busy, idle,
+        )
+        self.assertEqual((status, errors), (0, []))
+        typed_cmds = [a for a in actions if a.startswith('input text ')]
+        self.assertGreater(len(typed_cmds), 1)
+        reconstructed = ''.join(a[len("input text '"):-1].replace('%s', ' ') for a in typed_cmds)
+        self.assertEqual(reconstructed, draft)
+        self.assertIn('input keyevent KEYCODE_BACK', actions)
+
+        # The 4-second polling deadline must cap each dump timeout to exact remaining time (never
+        # min-clamped above rem) and stop immediately when elapsed.
+        # Calls to time.monotonic(): hub_link (1), hide_keyboard deadline (1), pre-dump rem (1 -> 4.0s),
+        # post-dump rem (1 -> 0.1s left, sleeps 0.1s), next pre-dump rem (1 -> 0.05s left -> timeout=0.05),
+        # post-dump rem (1 -> -0.05s -> breaks), then cleanup.
+        clock = iter([100.0, 100.0, 100.0, 103.9, 103.95, 104.05])
+        with patch('time.monotonic', side_effect=lambda: next(clock, 104.05)):
+            status, errors, _, _ = drive(
+                'streaming',
+                idle,
+                composer(1, in_flight),  # poll 1 at t=100.0 -> 3.9s elapsed -> sleeps 0.1s
+                composer(1, in_flight),  # poll 2 at t=103.95 (timeout=0.05) -> t=104.05 >= 104.0 -> stops
+                composer(1, in_flight),  # tap ^Send$ sees incomplete draft -> fails
+                composer(1, in_flight),  # cleanup sees draft and clears it
+                idle,
+            )
+        self.assertEqual((status, errors), (1, ['streaming']))
+
+    def test_enterprise_clipped_edittext_with_compose_touch_expansion(self):
+        # On regular landscape (420 dpi, ScrollView top = 72 dp = 189 px), Compose expands a
+        # top-clipped single-line BasicTextField by (48 - line_h)/2, reporting t in [top-24dp, top]
+        # (e.g. y=58 dp at f0.85, y=60 dp at f1.0, y=63 dp at f1.3) rather than exact top or top-24dp.
+        url = 'https://enterprise.backplaneworks.com'
+        def ent(url_bounds, org_bounds):
+            scroll = (
+                f'<node package="{PKG}" class="android.widget.ScrollView" scrollable="true" bounds="[0,189][2339,1079]">'
+                f'<node package="{PKG}" class="android.widget.EditText" clickable="true" enabled="true" text="{url}" bounds="{url_bounds}"/>'
+                f'<node package="{PKG}" class="android.widget.EditText" clickable="true" enabled="true" text="" bounds="{org_bounds}"/>'
+                '</node>'
+            )
+            return ck.parse(page(node('Enterprise &amp; Cloud', 63), scroll), PKG, 420, (2339, 1079))
+
+        full = ent('[205,823][2260,949]', '[231,975][2234,1079]')
+        for clipped_top, clipped_bottom in ((152, 265), (158, 236), (165, 218)):  # 58dp, 60dp, 63dp
+            dy = 949 - clipped_bottom
+            clipped = ent(f'[205,{clipped_top}][2260,{clipped_bottom}]', f'[231,{975 - dy}][2234,{1101 - dy}]')
+            findings = [f['text'] for f in ck.check_pages([full, clipped], {'name': 'settings-enterprise'}) if f['rule'] == 'touch' and f['text'] == url]
+            self.assertEqual(findings, [], (clipped_top, clipped_bottom))
+
+        # A genuinely short (< 48 dp) EditText on the unclipped page must still fail touch on both pages.
+        short_full = ent('[205,840][2260,949]', '[231,975][2234,1079]')  # 109 px = 41.5 dp
+        clipped = ent('[205,158][2260,236]', '[231,262][2234,388]')
+        findings = [f['text'] for f in ck.check_pages([short_full, clipped], {'name': 'settings-enterprise'}) if f['rule'] == 'touch' and f['text'] == url]
+        self.assertEqual(findings, [url, url])
 
 if __name__ == '__main__': unittest.main()
