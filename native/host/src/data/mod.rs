@@ -3516,13 +3516,32 @@ fn waits_far(v: &Value) -> bool {
 /// opened meanwhile does not wait for it. The presses of one connection run one after the other in the order they came (two quick ones on a switch: the last one
 /// stands; the key's Save and its Remove too), and the queued ones run to their end when the phone leaves, as they did in the loop.
 fn is_press(m: &str) -> bool { matches!(m, "notify.page.act" | "voice.page.act" | "voice.key") }
+/// Review's Checks page runs KiCad's checks, and the project's own, each time it is opened: seconds. It runs beside the loop as well, one after the other on a
+/// connection, so another thread opens meanwhile; those still queued when the phone leaves are dropped. (Another machine's: `waits_far`.)
+/// A box ticked meanwhile (`is_tick`) goes behind the checks of its thread, beside the loop too: a run that has read the checklist would show the tick gone.
+fn is_checks(m: &str, p: &Value) -> bool { m == "review.page" && s(p, "page") == "checks" && !machines::is_far(s(p, "thread")) }
+fn is_tick(m: &str, p: &Value) -> bool { m == "review.tick" && !machines::is_far(s(p, "thread")) }
+/// The checks and ticks of a connection that are not finished, each with its thread; one ends when its `watch::Sender` is dropped, however that happens.
+#[derive(Default)] struct Reviews(Vec<(String, tokio::sync::watch::Receiver<()>)>);
+impl Reviews {
+    /// What a request about `thread` asked now waits for, and what to drop when it has ended.
+    fn next(&mut self, thread: &str) -> After {
+        self.0.retain(|(_, e)| e.has_changed().is_ok());
+        let before = self.0.iter().filter(|(t, _)| t == thread).map(|(_, e)| e.clone()).collect();
+        let (end, e) = tokio::sync::watch::channel(()); self.0.push((thread.to_string(), e));
+        After { before, _end: Some(end) }
+    }
+}
+#[derive(Default)] struct After { before: Vec<tokio::sync::watch::Receiver<()>>, _end: Option<tokio::sync::watch::Sender<()>> }
+impl After { async fn turn(&mut self) { for mut e in std::mem::take(&mut self.before) { while e.changed().await.is_ok() {} } } }
 /// The most presses of a connection that wait; past it the loop waits for a place, as it waited for every press before. None is dropped.
 const PRESSES: usize = 32;
-/// (id, method, params)
-type Press = (Value, String, Value);
+/// (id, method, params, what it goes behind)
+type Press = (Value, String, Value, After);
 async fn ordered_calls(hub: Arc<Hub>, mut c: Conn, is_browser: bool, mut rx: tokio::sync::mpsc::Receiver<Press>, late: tokio::sync::mpsc::UnboundedSender<Value>) {
-    while let Some((id, m, p)) = rx.recv().await {
-        if m.starts_with("viewer.") && late.is_closed() { break }
+    while let Some((id, m, p, mut after)) = rx.recv().await {
+        after.turn().await;
+        if (m.starts_with("viewer.") || is_checks(&m, &p)) && late.is_closed() { break }
         // (`answered`: one that panics is answered too, and the next ones run)
         for r in wire::beside::answered(id.clone(), async { vec![rpc_reply(id, call(&hub, &mut c, &m, &p, is_browser).await)] }).await { let _ = late.send(r); }
     }
@@ -3684,6 +3703,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     // parallel lets a slow earlier sheet (or stop) overwrite a later tab.
     let mut watch_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
+    let mut checks_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
+    let mut reviews = Reviews::default();
     let mut subs = Subs::default(); subs.live.seen = seen;
     let mut grew = hub.paras.grew.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
@@ -3752,13 +3773,23 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 // Opt in per watch. Clients predating this field keep their old frame set.
                 if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
                 let watch = matches!(method, "viewer.watch" | "viewer.resync" | "viewer.compare");
-                if watch || is_press(method) {
-                    let lane = if watch { &mut watch_tx } else { &mut press_tx };
+                let checks = is_checks(method, params);
+                if watch || checks || is_press(method) {
+                    let lane = if watch { &mut watch_tx } else if checks { &mut checks_tx } else { &mut press_tx };
                     let q = lane.get_or_insert_with(|| {
                         let (q, rx) = tokio::sync::mpsc::channel(PRESSES);
                         tokio::spawn(ordered_calls(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
                     });
-                    if q.send((v["id"].clone(), method.to_string(), params.clone())).await.is_ok() { continue }
+                    let after = if checks { reviews.next(s(params, "thread")) } else { After::default() };
+                    if q.send((v["id"].clone(), method.to_string(), params.clone(), after)).await.is_ok() { continue }
+                }
+                if is_tick(method, params) {
+                    let after = reviews.next(s(params, "thread"));
+                    if !after.before.is_empty() {
+                        // a lane for this one; it is ticked also when the phone has left
+                        let (q, rx) = tokio::sync::mpsc::channel(1); let _ = q.try_send((v["id"].clone(), method.to_string(), params.clone(), after));
+                        tokio::spawn(ordered_calls(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); continue
+                    }
                 }
                 if waits_far(&v) {
                     let is_browser = browser.is_some();
