@@ -920,6 +920,34 @@ pub async fn report_after(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     } }
     Some(report)
 }
+/// The `audit` op's ERC: the kept report of these very files (an edit's own check after its save, or the last audit), else a new one, kept.
+/// Never the background check's, which may have run without the library checks.
+pub async fn report_kept(hub: &Arc<Hub>, path: &str) -> Option<Value> {
+    if KEPT.lock().unwrap().iter().any(|(p, ..)| p == path) { if let Some(v) = rev_of(hub, path).await.and_then(|r| kept(path, &r)) { return Some(v) } }
+    report_after(hub, path).await
+}
+/// The netlists the `nets` op exported last, as `KEPT` keeps reports and by the same revision: the export opens no file that ERC does not
+/// (traced). What is kept is what the op answers from, the parts and each net's pins, a small part of the file.
+static KEPT_NETS: Mutex<Vec<(String, String, std::time::Instant, Arc<Nets>)>> = Mutex::new(vec![]);
+/// The parts of a netlist, and the pins on each of its nets.
+pub type Nets = (Vec<String>, std::collections::BTreeMap<String, Vec<String>>);
+/// The largest netlist file whose nets are kept.
+const NETLIST_MOST: usize = 32 << 20;
+/// `export_netlist` read, or what was kept of it when no file it reads changed. A failed or incomplete export is never kept.
+pub async fn netlist_kept(hub: &Arc<Hub>, path: &str) -> Result<Arc<Nets>, String> {
+    let rev = rev_of(hub, path).await;
+    if let Some(rev) = &rev { if let Some(b) = KEPT_NETS.lock().unwrap().iter().find(|(p, r, at, _)| p == path && r == rev && at.elapsed() < KEPT_FOR).map(|(.., b)| b.clone()) { return Ok(b) } }
+    let file = export_netlist(hub, path).await?;
+    let (bytes, nets) = tokio::task::spawn_blocking(move || { let b = std::fs::read(&file).unwrap_or_default(); let _ = std::fs::remove_file(&file); (b.len(), Arc::new(super::sch_audit::read_netlist(&b))) }).await.map_err(|e| e.to_string())?;
+    if let Some(rev) = rev.filter(|_| bytes > 0 && bytes <= NETLIST_MOST) { if rev_of(hub, path).await.as_ref() == Some(&rev) {
+        let p = path.to_string();
+        if tokio::task::spawn_blocking(move || followed(&p)).await.unwrap_or(false) {
+            let mut k = KEPT_NETS.lock().unwrap(); k.retain(|(p, ..)| p != path); if k.len() >= KEPT_MOST { k.remove(0); }
+            k.push((path.into(), rev, std::time::Instant::now(), nets.clone()));
+        }
+    } }
+    Ok(nets)
+}
 /// KiCad's check of one saved document, reusing the background check's finished report when its revision matches the files on disk
 /// right now (`cached_report`), else the last edit's own check of these files (`report_after`), otherwise running kicad-cli
 /// (`report_of`). Used for `kicad_edit`'s "before" check.
@@ -1705,7 +1733,7 @@ mod tests {
         let (cli, log) = (d.join("kicad/bin/kicad-cli"), d.join("runs.log")); std::fs::create_dir_all(d.join("kicad/bin")).unwrap();
         // A synthetic version so rev_of never reads the host user's live ~/.config/kicad/10.99 tables against this stub runtime.
         std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"99.99.0-test\"}").unwrap();
-        let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nn=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && echo \"{{\\\"n\\\": $n}}\" > \"$2\"; shift; done\n", log = log.display());
+        let script = |mark: &str| format!("#!/bin/sh\n# {mark}\n[ \"$1\" = --version ] && {{ echo 10.0.9; exit 0; }}\nkind=$3; n=$(($(wc -l < '{log}') + 1)); echo \"$2\" >> '{log}'\n[ \"$kind\" = netlist ] && [ -e '{fail}' ] && exit 3\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && {{ if [ \"$kind\" = netlist ]; then echo \"(export (design (sheet) (sheet) (sheet)) (nets (net (name N$n))))\"; else echo \"{{\\\"n\\\": $n}}\"; fi > \"$2\"; }}; shift; done\n", log = log.display(), fail = d.join("fail").display());
         std::fs::write(&log, "").unwrap(); crate::plat::tmp::exe(&cli, script("a"));
         let cfg = crate::hub::Cfg { home, version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
@@ -1730,6 +1758,24 @@ mod tests {
             std::fs::write(p.join(f), t).unwrap();
             report_of_cached(&hub, &doc).await.unwrap(); assert_eq!(runs(), n + 1, "{f} changed");
         }
+        // `audit` and `nets` of the schematic: one run each until a file it reads changes, whichever; an edit's own check serves the next audit
+        let sch = p.join("a.kicad_sch"); let sch = sch.to_string_lossy();
+        for (f, t) in [("a.kicad_sch", "(kicad_sch (y))"), ("sheets/io.kicad_sch", "(kicad_sch (y))"), ("new2.kicad_sch", "(kicad_sch)"), ("a.kicad_pro", "{\"y\":1}"), ("page.kicad_wks", "(kicad_wks (y))"), ("a.kicad_prl", "{\"y\":1}"),
+            ("a.kicad_sch.backplane.json", "{\"y\":1}"), ("own.kicad_sym", "(kicad_symbol_lib (y))"), ("own.pretty/R.kicad_mod", "(footprint (y))"), ("sym-lib-table", "(sym_lib_table (version 8))"), ("fp-lib-table", "(fp_lib_table (version 8))"), ("../kicad/bin/kicad-cli", &script("c"))] {
+            report_after(&hub, &sch).await.unwrap(); let first = netlist_kept(&hub, &sch).await.unwrap(); let n = runs();
+            for _ in 0..3 { report_kept(&hub, &sch).await.unwrap(); assert_eq!(netlist_kept(&hub, &sch).await.unwrap(), first); }
+            assert_eq!(runs(), n, "nothing changed: no program is started");
+            std::fs::write(p.join(f), t).unwrap();
+            assert_eq!(report_kept(&hub, &sch).await.unwrap()["n"], n + 1, "{f} changed");
+            assert_ne!(netlist_kept(&hub, &sch).await.unwrap(), first, "{f} changed"); assert_eq!(runs(), n + 2);
+        }
+        // a run that failed is not kept, and what cannot be followed is run each time
+        std::fs::write(d.join("fail"), "").unwrap(); std::fs::write(&*sch, "(kicad_sch (z))").unwrap(); assert!(netlist_kept(&hub, &sch).await.is_err()); std::fs::remove_file(d.join("fail")).unwrap(); netlist_kept(&hub, &sch).await.unwrap();
+        for t in ["(kicad_sch (property \"Sim.Library\" \"m.lib\"))", "(kicad_sch (text \"${CURRENT_DATE}\"))", "(kicad_sch (font (face \"Arial\")))"] {
+            std::fs::write(&*sch, t).unwrap(); let n = runs();
+            for _ in 0..2 { report_kept(&hub, &sch).await.unwrap(); netlist_kept(&hub, &sch).await.unwrap(); } assert_eq!(runs(), n + 4, "{t}");
+        }
+        std::fs::write(&*sch, "(kicad_sch)").unwrap();
         // KiCad's own settings files, each made and then changed
         let (cfg, at) = (d.join("cfg"), |cfg: &Path| check_rev(&doc, &cli.to_string_lossy(), "", "10.0.9", Some(cfg)).unwrap()); std::fs::create_dir_all(cfg.join("10.0")).unwrap();
         for f in ["kicad_common.json", "pcbnew.json", "eeschema.json", "kicad_advanced", "fp-lib-table", "sym-lib-table"] { for t in ["", "(x)"] { let old = at(&cfg); std::fs::write(cfg.join("10.0").join(f), t).unwrap(); assert_ne!(at(&cfg), old, "{f}"); } }

@@ -287,12 +287,11 @@ pub async fn offline(hub: &Arc<Hub>, path: &str, ops: &[Value]) -> (bool, Value)
                         _ => ss::localsym_op(&libs, Path::new(&p).parent().unwrap_or(Path::new("/")), &v) } }).await.unwrap_or_else(|e| Err(e.to_string())) }
             "audit" => {
                 if !Path::new(&root).is_file() { Err(format!("{root} is not there: audit reads the saved schematic")) } else {
-                    let erc = if v["erc"].as_bool() == Some(false) { None } else { Some(super::checkrun::report_of(hub, path).await.ok_or_else(|| if rt.cli.is_empty() { "KiCad is not installed on this machine (no kicad-cli)".to_string() } else { "kicad-cli sch erc gave no report".to_string() })) };
+                    let erc = if v["erc"].as_bool() == Some(false) { None } else { Some(super::checkrun::report_kept(hub, path).await.ok_or_else(|| if rt.cli.is_empty() { "KiCad is not installed on this machine (no kicad-cli)".to_string() } else { "kicad-cli sch erc gave no report".to_string() })) };
                     let (r, max) = (root.clone(), v["max"].as_u64().unwrap_or(0) as usize);
                     tokio::task::spawn_blocking(move || au::audit_answer(&r, erc, max)).await.map_err(|e| e.to_string()) } }
-            "nets" => match load_expect(&v["expect"]) { Err(e) => Err(e), Ok(expect) => match super::checkrun::export_netlist(hub, path).await {
-                Err(e) => Err(e), Ok(tmp) => { let b = std::fs::read(&tmp).unwrap_or_default(); let _ = std::fs::remove_file(&tmp);
-                    let (comps, nets) = au::read_netlist(&b); Ok(au::nets_answer(&comps, &nets, expect.as_deref())) } } },
+            "nets" => match load_expect(&v["expect"]) { Err(e) => Err(e), Ok(expect) => match super::checkrun::netlist_kept(hub, path).await {
+                Err(e) => Err(e), Ok(n) => Ok(au::nets_answer(&n.0, &n.1, expect.as_deref())) } },
             "render" => render(hub, &root, &v, &export).await.map(|(r, p)| { pictures.extend(p); r }),
             _ => Err("not an offline op".into()),
         };
