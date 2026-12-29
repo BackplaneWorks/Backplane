@@ -1171,9 +1171,9 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
             vec![btn("Install", "kicad-install", p.version, true), btn("Cancel", "kicad-install-cancel", "", false)]),
         "failed" => row("Install KiCad", &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
         // why, in what the person sees with the KiCad they have: its own windows, and no agent in it
-        _ if i("kicad.status") == "stock" => row("Install Backplane KiCad", &format!("This computer's KiCad is stock KiCad{}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {}, from {from}, goes beside it and opens inside Backplane.", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version),
+        _ if i("kicad.status") == "stock" => row("Install Backplane KiCad", &format!("This computer's KiCad is stock KiCad{}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {}, from {from}, goes beside it and opens inside Backplane. {}", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version, crate::files::kicad::install::KICAD_FORMAT_NOTE),
             vec![btn("Install Backplane KiCad", "kicad-install-ask", "", true)]),
-        _ => row("Install KiCad", &format!("Backplane KiCad {} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports.", p.version), vec![btn("Install KiCad", "kicad-install-ask", "", true)]),
+        _ => row("Install KiCad", &format!("Backplane KiCad {} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports. {}", p.version, crate::files::kicad::install::KICAD_FORMAT_NOTE), vec![btn("Install KiCad", "kicad-install-ask", "", true)]),
     })
 }
 
@@ -1352,6 +1352,13 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     // a path set below that holds no KiCad is passed over for the next one found (kicad/ipc.rs `runtime`): say so, as FreeCAD's row does
     let kset = set(st, "kicad.path", "").trim().trim_end_matches('/');
     let kicad = if !kset.is_empty() && !i("kicad.cli").is_empty() && !i("kicad.cli").starts_with(kset) { format!("{kicad}. Nothing runs at {kset}, so this one is used.") } else { kicad };
+    let is_backplane = !i("kicad.cli").is_empty()
+        && (i("kicad.status") == "ok" || on_blood || i("kicad.version").contains("-bp."));
+    let kicad = if is_backplane {
+        format!("{kicad}\n{}", crate::files::kicad::install::KICAD_FORMAT_NOTE)
+    } else {
+        kicad
+    };
     let path = if session["drafts"]["@f.kpath"].is_string() { draft(session, "@f.kpath") } else { set(st, "kicad.path", "") };
     let free = if i("freecad").is_empty() { if set(st, "freecad.path", "").is_empty() { "FreeCAD was not found. Mechanical parts are made with it.".to_string() } else { "FreeCAD was not found at that path.".to_string() } } else { i("freecad").to_string() };
     let fpath = if session["drafts"]["@f.fpath"].is_string() { draft(session, "@f.fpath") } else { set(st, "freecad.path", "") };
@@ -2753,6 +2760,19 @@ mod tests {
         assert!(blood_try_row(&s_custom, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), true).is_none());
         let info_custom = json!({"kicad.status": "ok", "kicad.source": "setting", "kicad.cli": "/opt/my-kicad/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.3", "kicad.package_version": "10.99.0-bp.17.3"});
         assert!(blood_try_row(&s0, &json!({}), &info_custom, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), true).is_none());
+        // Settings > Editors surfaces the 10.99 format / Export project for KiCad 10 note on its own line for Backplane KiCad and install offers, not for stock or broken stock KiCad
+        let format_note = crate::files::kicad::install::KICAD_FORMAT_NOTE;
+        let kicad_note = editors_rows.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap();
+        assert!(kicad_note.lines().any(|line| line == format_note), "expected standalone translatable line: {kicad_note}");
+        let info_stock = json!({"kicad.status": "stock", "kicad.cli": "/usr/bin/kicad-cli", "kicad.version": "10.0.9"});
+        let stock_editors = cad_with(&s0, &json!({}), &info_stock, Some(&crate::files::kicad::install::LINUX), None);
+        assert!(!stock_editors.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains(format_note));
+        assert!(stock_editors.iter().find(|r| r["label"] == "Install Backplane KiCad").unwrap()["note"].as_str().unwrap().contains(format_note));
+        let info_broken_stock = json!({"kicad.status": "broken", "kicad.cli": "/usr/bin/kicad-cli", "kicad.version": "10.0.9"});
+        let broken_editors = cad_with(&s0, &json!({}), &info_broken_stock, Some(&crate::files::kicad::install::LINUX), None);
+        assert!(!broken_editors.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains(format_note));
+        let missing_editors = cad_with(&s0, &json!({}), &json!({"kicad.status": "missing"}), Some(&crate::files::kicad::install::LINUX), None);
+        assert!(missing_editors.iter().find(|r| r["label"] == "Install KiCad").unwrap()["note"].as_str().unwrap().contains(format_note));
     }
     #[test] fn usage_adds_the_thread_totals_per_provider() {
         let mut s = st(&[("tok.t.a", "2/100/50/0/30/0/2000000000/2/2"), ("tok.t.b", "1/10/0/0/5/0/0/0/1"), ("tok.t.c", "3/1/1/1/1/0/0/0/3")]);

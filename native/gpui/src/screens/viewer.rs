@@ -883,10 +883,14 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
     tools
 }
 
+/// Whether "Export project for KiCad 10…" applies to the design currently on show.
+pub(crate) fn can_export10(thread: &Value, diff_on: bool) -> bool {
+    let viewer = &thread["viewer"]; let page = viewer["open"].as_str().unwrap_or("");
+    viewer["gerbers"] != true && !diff_on && !is_altium(viewer) && matches!(page, "board" | "schematic") && edit_design(viewer, page) && !crate::viewers::kicad_pane::is_far_thread(thread) // i18n-ok: rail page kinds
+}
 /// "Export project for KiCad 10…", of the design on show: a row of the header's ⋯ menu, in Backplane's own viewer and over the KiCad editor.
 fn export10_tool(cx: &Context<Backplane>, thread: &Value, diff_on: bool) -> Option<Tool> {
-    let viewer = &thread["viewer"]; let page = viewer["open"].as_str().unwrap_or("");
-    (viewer["gerbers"] != true && !diff_on && !is_altium(viewer) && matches!(page, "board" | "schematic") && edit_design(viewer, page) && !crate::viewers::kicad_pane::is_far_thread(thread)) // i18n-ok: rail page kinds
+    can_export10(thread, diff_on)
         .then(|| hint(button(cx, "export10", t("export10.menu"), Press::Export10), t("export10.tip"), ""))
 }
 
