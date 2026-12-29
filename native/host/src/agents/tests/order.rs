@@ -90,7 +90,7 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
 }
 
 // ---- quotes, against a stand-in order server ----
-#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool }
+#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool }
 type Shared = Arc<StdMutex<Fake>>;
 const TOKEN: &str = "tok-0123456789abcdef-secret";
 fn answer_of(f: &mut Fake, line: &str) -> (u16, Value) {
@@ -110,9 +110,10 @@ fn fake_server(ready_after: usize) -> (String, Shared) {
     std::thread::spawn(move || for s in l.incoming() { let Ok(mut s) = s else { return }; let mut b = vec![]; let mut t = [0u8; 8192];
         let (head, len) = loop { let Ok(n) = s.read(&mut t) else { break (0, 0) }; if n == 0 { break (0, 0) } b.extend_from_slice(&t[..n]);
             if let Some(i) = b.windows(4).position(|w| w == b"\r\n\r\n") { let h = String::from_utf8_lossy(&b[..i]).to_lowercase(); break (i + 4, h.lines().find_map(|l| l.strip_prefix("content-length: ")).and_then(|v| v.trim().parse().ok()).unwrap_or(0usize)) } };
+        if let Some(change) = f2.lock().unwrap().during.take() { change() }
         while b.len() < head + len { let Ok(n) = s.read(&mut t) else { break }; if n == 0 { break } b.extend_from_slice(&t[..n]) }
         let text = String::from_utf8_lossy(&b).to_string(); let line = text.lines().next().unwrap_or("").to_string();
-        let (code, body) = { let mut g = f2.lock().unwrap(); g.hits.push(line.clone()); if line.starts_with("POST") { g.upload = text.clone() } answer_of(&mut g, &line) };
+        let (code, body) = { let mut g = f2.lock().unwrap(); g.hits.push(line.clone()); if line.starts_with("POST") { g.upload = text.clone(); if g.mute { continue } if g.broken { let _ = s.write_all(b"HTTP/1.1 504 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"); continue } } answer_of(&mut g, &line) };
         let body = body.to_string(); let _ = s.write_all(format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()); });
     (url, f)
 }
@@ -122,8 +123,9 @@ async fn buy_rig(name: &str, ready_after: usize) -> (super::lost::Rig, Shared, s
     let d = cwd(&r.ag).await; export(&d);
     (r, f, d)
 }
+fn sha(t: &str) -> String { use sha2::Digest; hex::encode(sha2::Sha256::digest(t)) }
 fn export(d: &std::path::Path) { let o = d.join("mfg/1"); std::fs::create_dir_all(&o).unwrap(); std::fs::write(o.join("gerbers.zip"), "ZIPBYTES").unwrap();
-    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"Germany","parts":[{"name":"Main","qty":5}],"files":{"gerbers.zip":"abc"}}).to_string()).unwrap() }
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"Germany","parts":[{"name":"Main","qty":5}],"files":{"gerbers.zip":sha("ZIPBYTES")}}).to_string()).unwrap() }
 async fn ask_of(r: &super::lost::Rig, from: usize) -> Value { let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await; ev.into_iter().find(|e| is(e, "AskOpened")).unwrap() }
 async fn whole_log(hub: &Arc<Hub>) -> String { hub.store.range(0, usize::MAX).unwrap().join("\n") }
 fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "MessagePosted") && e["msg"] == msg).count() }
@@ -170,10 +172,10 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     let (r, f, d) = buy_rig("or-swap", 0).await;
     let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
     // after the card, before the Send: another file joins the manifest
-    std::fs::write(d.join("mfg/1/secret.step"), "x").unwrap(); std::fs::write(d.join("mfg/1/manifest.json"), json!({"ship_to":"Germany","files":{"gerbers.zip":"abc","secret.step":"def"}}).to_string()).unwrap();
+    std::fs::write(d.join("mfg/1/secret.step"), "x").unwrap(); std::fs::write(d.join("mfg/1/manifest.json"), json!({"ship_to":"Germany","files":{"gerbers.zip":sha("ZIPBYTES"),"secret.step":sha("x")}}).to_string()).unwrap();
     let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
     let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
-    assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("The files were not taken") && t.contains("changed after the person approved"))), "{ev:?}"); assert!(f.lock().unwrap().hits.is_empty(), "nothing went");
+    assert!(ev.iter().any(|e| e["text"].as_str().map_or(false, |t| t.contains("nothing was sent") && t.contains("not the ones the person was asked about: manifest.json has changed"))), "{ev:?}"); assert!(f.lock().unwrap().hits.is_empty(), "nothing went");
     r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn what_must_not_go_is_refused_before_the_person_is_asked() {
@@ -555,7 +557,8 @@ async fn assembled_order(r: &super::lost::Rig, d: &std::path::Path, ps: &[crate:
     let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("b")).unwrap(); let _ = std::fs::remove_file(o.join("gerbers.zip"));
     std::fs::write(o.join("b/positions.csv"), format!("Designator,Mid X,Mid Y,Rotation,Layer\n{}", pos.iter().map(|p| format!("{p},1,2,0,top\n")).collect::<String>())).unwrap();
     std::fs::write(o.join("b/bom.csv"), "Designator,Quantity,Value,Footprint,MPN,Manufacturer\n\"R1,R3\",2,\"10k, 1%\",P,MPN-A,X\n").unwrap();
-    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"DE","parts":[{"name":"b","kind":"pcb","qty":5,"assemble":assemble,"files":{"positions":"b/positions.csv","bom":"b/bom.csv"}}],"files":{"b/positions.csv":"h","b/bom.csv":"h"}}).to_string()).unwrap();
+    let of = |f: &str| sha(&std::fs::read_to_string(o.join(f)).unwrap());
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"DE","parts":[{"name":"b","kind":"pcb","qty":5,"assemble":assemble,"files":{"positions":"b/positions.csv","bom":"b/bom.csv"}}],"files":{"b/positions.csv":of("b/positions.csv"),"b/bom.csv":of("b/bom.csv")}}).to_string()).unwrap();
 }
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")] async fn an_order_that_places_a_do_not_populate_part_stops_before_the_person_is_asked() {
@@ -595,10 +598,183 @@ async fn assembled_order(r: &super::lost::Rig, d: &std::path::Path, ps: &[crate:
     use crate::settings::order_placed::tests::{MARKED, PLAIN};
     let (r, f, d) = buy_rig("or-dnp-old", 0).await; assembled_order(&r, &d, &PLAIN, &["R1", "R2", "R3"], 2).await;
     let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "no part is marked: {t}"); let ask = ask_of(&r, from).await;
-    assembled_order(&r, &d, &MARKED, &["R1", "R2", "R3"], 2).await; // the very files the person was shown, and a design that marks R2
+    let shown = std::fs::read(d.join("mfg/1/manifest.json")).unwrap(); assembled_order(&r, &d, &MARKED, &["R1", "R2", "R3"], 2).await; std::fs::write(d.join("mfg/1/manifest.json"), shown).unwrap(); // the very files the person was shown, and a design that marks R2
     let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
     let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
     let said = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap(); assert!(said.contains("nothing was sent: b/positions.csv names R2"), "{said}");
     assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] == ""), "the thread waits no more: {ev:?}");
     assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
+}
+
+// ---- what the person approved is what leaves this computer ----
+
+const DRILL: &str = "M48\nT1C0.3\nX1Y1\nM30\n";
+const PARTS: &str = "Designator,Quantity,Value,MPN,LCSC\n\"R1,R2\",2,10k,MPN-A,C1\n";
+/// An order of a board without a KiCad project, so nothing but the files themselves is looked at. `hashes`: the manifest gives them.
+fn plain_order(d: &std::path::Path, hashes: bool) {
+    let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("b")).unwrap(); let _ = std::fs::remove_file(o.join("gerbers.zip"));
+    std::fs::write(o.join("b/a.drl"), DRILL).unwrap(); std::fs::write(o.join("b/bom.csv"), PARTS).unwrap(); let h = |t: &str| if hashes { sha(t) } else { String::new() };
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"DE","parts":[{"name":"b","kind":"pcb","qty":5,"assemble":2,"options":{"finish":"enig"},"files":{"bom":"b/bom.csv"}}],"files":{"b/a.drl":h(DRILL),"b/bom.csv":h(PARTS)}}).to_string()).unwrap();
+}
+/// The question for that order, and its record on disk.
+async fn asked_for(r: &super::lost::Rig) -> (Value, std::path::PathBuf) {
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(r, from).await;
+    let f = r.hub.cfg.home.join(format!("orders/ask-{}.json", ask["id"].as_str().unwrap())); (ask, f)
+}
+/// A line of the thread about its order (the hub says other things there too: the folder's first snapshot).
+fn is_note(e: &Value) -> bool { is(e, "ActivityLogged") && e["kind"] == "order" && e["thread"] == T1 }
+/// The person presses Send: what the agent is told, and the lines the person reads.
+async fn send(r: &super::lost::Rig, ask: &Value) -> (String, Vec<String>) {
+    let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
+    let ev = until(&r.hub, from, 30, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    let left = r.hub.cfg.home.join("cache/order-send"); assert_eq!(std::fs::read_dir(&left).map_or(0, |d| d.count()), 0, "no private copy stays");
+    (ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string(),
+        ev.iter().filter(|e| is_note(e)).map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect())
+}
+fn posts(f: &Shared) -> usize { f.lock().unwrap().hits.iter().filter(|h| h.starts_with("POST /v1/quotes ")).count() }
+#[tokio::test(flavor = "multi_thread")] async fn a_file_that_changed_after_the_question_is_not_sent() {
+    type Change = fn(&std::path::Path);
+    let named = |says: &str| says.split("; ").map(|w| w.split(' ').next().unwrap()).collect::<Vec<_>>().join(", ");
+    let cases: [(&str, bool, Change, &str); 8] = [
+        ("bom", true, |o| std::fs::write(o.join("b/bom.csv"), PARTS.replace("10k", "22k")).unwrap(), "b/bom.csv has changed"),
+        ("drill", true, |o| std::fs::write(o.join("b/a.drl"), DRILL.replace("0.3", "0.8")).unwrap(), "b/a.drl has changed"),
+        ("gone", true, |o| std::fs::remove_file(o.join("b/a.drl")).unwrap(), "b/a.drl is gone"),
+        ("link", true, |o| { std::fs::rename(o.join("b/a.drl"), o.join("../a.drl")).unwrap(); crate::plat::fs::symlink(o.join("../a.drl"), o.join("b/a.drl")).unwrap() }, "b/a.drl is a link now"),
+        ("nohash", false, |o| std::fs::write(o.join("b/bom.csv"), PARTS.replace("10k", "22k")).unwrap(), "b/bom.csv has changed"),
+        // the agent exported again into the same folder: the manifest fits the files, and nobody was asked about either
+        ("both", true, |o| { let new = PARTS.replace("10k", "22k"); std::fs::write(o.join("b/bom.csv"), &new).unwrap(); let m = std::fs::read_to_string(o.join("manifest.json")).unwrap(); std::fs::write(o.join("manifest.json"), m.replace(&sha(PARTS), &sha(&new))).unwrap() }, "manifest.json has changed; b/bom.csv has changed"),
+        ("added", true, |o| { std::fs::write(o.join("b/c.drl"), DRILL).unwrap(); let mut m: Value = serde_json::from_str(&std::fs::read_to_string(o.join("manifest.json")).unwrap()).unwrap(); m["files"]["b/c.drl"] = json!(sha(DRILL)); std::fs::write(o.join("manifest.json"), m.to_string()).unwrap() }, "manifest.json has changed"),
+        ("restart", true, |o| std::fs::write(o.join("b/bom.csv"), PARTS.replace("10k", "22k")).unwrap(), "b/bom.csv has changed"),
+    ];
+    for (name, hashes, change, says) in cases {
+        let (r, f, d) = buy_rig(&format!("or-bound-{name}"), 0).await; plain_order(&d, hashes); let (ask, _) = asked_for(&r).await; change(&d.join("mfg/1"));
+        if name == "restart" { r.ag.order_asks.lock().unwrap().clear() }
+        let (told, lines) = send(&r, &ask).await;
+        assert!(told.contains("nothing was sent") && told.contains(says) && told.contains("Call order_quote again"), "{name}: {told}");
+        assert_eq!(lines, [format!("Not sent: in mfg/1 these files are no longer as you approved them: {}.", named(says))], "{name}: one line for the person, and it does not say that it was sent");
+        assert!(f.lock().unwrap().hits.is_empty(), "{name}: nothing left this computer"); assert_eq!(r.hub.setting(&format!("order.wait.{T1}")).await.unwrap_or_default(), "", "{name}");
+        r.ag.shutdown();
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_file_beside_the_approved_ones_stays_here() {
+    let (r, f, d) = buy_rig("or-bound-beside", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; std::fs::write(d.join("mfg/1/b/secret.drl"), "SECRET").unwrap();
+    let (_, lines) = send(&r, &ask).await; assert_eq!(lines, ["Sent for a quote: 2 files from mfg/1"]); let up = f.lock().unwrap().upload.clone(); assert!(up.contains("T1C0.3") && !up.contains("secret.drl") && !up.contains("SECRET"), "{up}");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_file_changed_during_the_upload_goes_as_it_was_approved() {
+    let (r, f, d) = buy_rig("or-bound-during", 0).await; plain_order(&d, false);
+    // far more than the connection holds: the server lets it wait, and the end is read after the change
+    let big = |end: &str| format!("{}{end}", "G04 0123456789*\n".repeat(1 << 20)); let at = d.join("mfg/1/b/a.drl"); std::fs::write(&at, big("END-APPROVED")).unwrap();
+    let (ask, _) = asked_for(&r).await; let new = big("END-CHANGED!"); f.lock().unwrap().during = Some(Box::new(move || { std::fs::write(&at, new).unwrap(); std::thread::sleep(Duration::from_millis(200)) }));
+    let (told, _) = send(&r, &ask).await; assert!(told.contains("The quote is posted"), "{told}");
+    let g = f.lock().unwrap(); assert!(g.during.is_none(), "the change was made while it went"); assert!(g.upload.contains("END-APPROVED") && !g.upload.contains("END-CHANGED!"), "the approved file went"); drop(g);
+    assert!(std::fs::read_to_string(d.join("mfg/1/b/a.drl")).unwrap().ends_with("END-CHANGED!")); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_question_without_the_files_hashes_is_asked_again() {
+    let (r, f, d) = buy_rig("or-bound-old", 0).await; plain_order(&d, true); let (ask, kept) = asked_for(&r).await;
+    // the record an earlier Backplane left, found after the update
+    let mut j: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap(); j.as_object_mut().unwrap().remove("sums"); std::fs::write(&kept, j.to_string()).unwrap(); r.ag.order_asks.lock().unwrap().clear();
+    let (told, lines) = send(&r, &ask).await; assert!(told.contains("nothing was sent: the question was opened by an earlier Backplane") && told.contains("Call order_quote again"), "{told}"); assert_eq!(lines, ["Not sent: an earlier Backplane asked you, and it did not note what is in the files. A new question is needed."]);
+    assert!(f.lock().unwrap().hits.is_empty()); let (ask, _) = asked_for(&r).await; let (told, _) = send(&r, &ask).await; assert!(told.contains("The quote is posted"), "asked again it goes: {told}"); assert_eq!(posts(&f), 1);
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn the_parts_list_is_checked_again_on_send() {
+    // a question from before a check: its record is of a parts list this Backplane would not have asked about
+    for (name, bom, says) in [("qty", PARTS.replace(",2,", ",3,"), "qty 3 != 2 designators"), ("rows", format!("{PARTS}R3,1,10k,MPN-A,C1\n"), "ungrouped BOM")] {
+        let (r, f, d) = buy_rig(&format!("or-again-{name}"), 0).await; plain_order(&d, false); let (ask, kept) = asked_for(&r).await;
+        std::fs::write(d.join("mfg/1/b/bom.csv"), &bom).unwrap(); let mut j: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap(); if j["sums"].is_object() { j["sums"]["b/bom.csv"] = json!(sha(&bom)); } std::fs::write(&kept, j.to_string()).unwrap(); r.ag.order_asks.lock().unwrap().clear();
+        let (told, lines) = send(&r, &ask).await; assert!(told.contains("nothing was sent") && told.contains(says), "{name}: {told}"); assert!(lines.len() == 1 && lines[0].starts_with("Not sent: the last check of the files found a problem: ") && lines[0].contains(says), "{lines:?}"); assert!(f.lock().unwrap().hits.is_empty(), "{name}");
+        r.ag.shutdown();
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn eight_answers_at_once_send_once_and_none_is_an_error() {
+    let (r, f, d) = buy_rig("or-twice", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; let from = len(&r.hub).await; let gate = Arc::new(tokio::sync::Barrier::new(8));
+    let all: Vec<_> = (0..8).map(|_| { let (hub, id, gate) = (r.hub.clone(), ask["id"].clone(), gate.clone()); tokio::spawn(async move { gate.wait().await; rpc(&hub, "ask.answer", json!({"id":id,"answer":"accept"})).await }) }).collect();
+    for t in all { let a = t.await.unwrap(); assert!(a["ok"] == true && a["error"].is_null(), "each app hears that it is answered: {a}"); }
+    until(&r.hub, from, 30, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await; tokio::time::sleep(Duration::from_millis(500)).await; let ev = log_from(&r.hub, from).await;
+    assert_eq!(posts(&f), 1); assert_eq!(ev.iter().filter(|e| is(e, "AskClosed")).count(), 1, "{ev:?}"); assert_eq!(ev.iter().filter(|e| is_note(e)).map(|e| e["summary"].as_str().unwrap()).collect::<Vec<_>>(), ["Sent for a quote: 2 files from mfg/1"]);
+    let told: Vec<String> = ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "system").map(|e| e["text"].to_string()).collect(); assert!(told.len() == 1 && told[0].contains("The quote is posted"), "{told:?}");
+    // one that comes later still
+    let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true); tokio::time::sleep(Duration::from_millis(200)).await; assert_eq!((posts(&f), log_from(&r.hub, from).await.iter().filter(|e| is_note(e)).count()), (1, 0));
+    r.ag.shutdown();
+}
+const UNKNOWN: &str = "It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.";
+#[tokio::test(flavor = "multi_thread")] async fn an_upload_without_a_clear_answer_is_not_called_unsent() {
+    for (name, broken) in [("cut", false), ("504", true)] {
+        let (r, f, d) = buy_rig(&format!("or-unclear-{name}"), 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; { let mut g = f.lock().unwrap(); g.mute = !broken; g.broken = broken; }
+        let (told, lines) = send(&r, &ask).await; assert_eq!(lines, [UNKNOWN], "{name}"); assert!(told.contains("it is not known whether the order server took them") && told.contains("call order_quote again only when they ask"), "{name}: {told}");
+        tokio::time::sleep(Duration::from_millis(400)).await; assert_eq!(f.lock().unwrap().hits.len(), 1, "{name}: it went out once and is not sent again"); assert_eq!(r.hub.setting(&format!("order.wait.{T1}")).await.unwrap_or_default(), "", "{name}"); no_note(&r, &ask);
+        r.ag.shutdown();
+    }
+    // nobody there at all, and a plain no: these are known
+    let (r, f, d) = buy_rig("or-unclear-none", 0).await; plain_order(&d, true); let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let none = format!("http://{}", l.local_addr().unwrap()); drop(l); let was = r.ag.hub.setting("order.server").await.unwrap();
+    set(&r.hub, "order.server", &none).await; let (ask, _) = asked_for(&r).await; let (_, lines) = send(&r, &ask).await; assert_eq!(lines, ["Not sent: the order server could not be reached."]);
+    set(&r.hub, "order.server", &was).await; f.lock().unwrap().refuse = true; let (ask, _) = asked_for(&r).await; let (told, lines) = send(&r, &ask).await; assert_eq!(lines, ["Not sent for a quote: the order server did not take the files: unknown file type."]); assert!(told.contains("The files were not taken: unknown file type"), "{told}"); no_note(&r, &ask);
+    r.ag.shutdown();
+}
+fn note_of(r: &super::lost::Rig, ask: &Value) -> std::path::PathBuf { r.hub.cfg.home.join(format!("orders/send-{}.json", ask["id"].as_str().unwrap())) }
+fn no_note(r: &super::lost::Rig, ask: &Value) { assert!(!note_of(r, ask).exists(), "the person was told: the note is gone") }
+/// What a hub's start says, in a thread, of a Send that the last run left.
+async fn started(r: &super::lost::Rig) -> (String, Vec<String>) {
+    r.ag.order_asks.lock().unwrap().clear(); let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
+    let ev = until(&r.hub, from, 30, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    (ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().into(), ev.iter().filter(|e| is_note(e)).map(|e| e["summary"].as_str().unwrap().into()).collect())
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_hub_stopped_after_the_send_was_pressed_says_so_at_its_next_start() {
+    let (r, f, d) = buy_rig("or-stopped", 0).await; plain_order(&d, true);
+    // pressed, and stopped before the card closed: the card is still there, and its Send sends
+    let (ask, kept) = asked_for(&r).await; let id = ask["id"].as_str().unwrap().to_string(); drop(crate::settings::order::claim(&r.ag, &id, "accept")); assert!(!kept.exists() && note_of(&r, &ask).is_file());
+    r.ag.order_asks.lock().unwrap().clear(); let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone()); let end = Instant::now() + Duration::from_secs(20); while !kept.exists() { assert!(Instant::now() < end, "the question has its record again"); tokio::time::sleep(Duration::from_millis(20)).await }
+    assert!(!log_from(&r.hub, from).await.iter().any(|e| is_note(e) || is(e, "MessagePosted")), "nothing to say: the card is open");
+    // pressed, the card closed, and stopped before anything went out
+    drop(crate::settings::order::claim(&r.ag, &id, "accept")); r.hub.commit(&json!({"$":"AskClosed","id":id,"answer":"accept","at":1700000090})).await.unwrap(); tokio::time::sleep(Duration::from_millis(200)).await;
+    let (told, lines) = started(&r).await; assert_eq!(lines, ["Not sent: Backplane was stopped after you pressed Send and before the files went out."]); assert!(told.contains("so nothing was sent. Call order_quote again"), "{told}"); no_note(&r, &ask); assert!(f.lock().unwrap().hits.is_empty());
+    // stopped while the files went: nobody knows
+    std::fs::write(note_of(&r, &ask), json!({"thread":T1,"uploading":true}).to_string()).unwrap(); let (told, lines) = started(&r).await; assert_eq!(lines, [UNKNOWN]); assert!(told.contains("Backplane did not send them again"), "{told}"); no_note(&r, &ask);
+    // and it is said once
+    r.ag.order_asks.lock().unwrap().clear(); let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone()); tokio::time::sleep(Duration::from_millis(400)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is_note(e))); assert!(f.lock().unwrap().hits.is_empty(), "a start sends nothing");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_cut_off_upload_is_said_beside_an_older_quote_of_the_thread() {
+    let (r, _f, _d) = buy_rig("or-older", 0).await; let server = r.ag.hub.setting("order.server").await.unwrap(); let ask = json!({"id":"q1700000001-7"}); let orders = r.hub.cfg.home.join("orders"); std::fs::create_dir_all(&orders).unwrap();
+    // (the older quote's record: as an earlier Backplane kept it, then with another question's id)
+    for (i, (n, of, said)) in [("none", None, 1), ("another", Some("q1700000001-6"), 1), ("this very Send", Some("q1700000001-7"), 0)].into_iter().enumerate() {
+        let mut rec = json!({"id":format!("q_old{i}"),"token":TOKEN,"thread":T1,"server":server,"status":"quoting","boards":true}); if let Some(a) = of { rec["ask"] = json!(a) } std::fs::write(orders.join(format!("q_old{i}.json")), rec.to_string()).unwrap();
+        std::fs::write(note_of(&r, &ask), json!({"thread":T1,"uploading":true}).to_string()).unwrap(); r.ag.order_asks.lock().unwrap().clear(); let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
+        let end = Instant::now() + Duration::from_secs(20); while note_of(&r, &ask).exists() { assert!(Instant::now() < end, "{n}"); tokio::time::sleep(Duration::from_millis(20)).await } tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(log_from(&r.hub, from).await.iter().filter(|e| is_note(e) && e["summary"] == UNKNOWN).count(), said, "{n}");
+    }
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_question_that_was_taken_stays_taken_when_another_thread_asks() {
+    const T2: &str = "t1700009999-9"; let (r, f, d) = buy_rig("or-taken", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; let id = ask["id"].as_str().unwrap();
+    assert!(matches!(crate::settings::order::claim(&r.ag, id, "accept"), Some(Some(_)))); r.hub.commit(&json!({"$":"AskClosed","id":id,"answer":"accept","at":1700000090})).await.unwrap();
+    r.hub.commit(&json!({"$":"ThreadCreated","id":T2,"project":"p1","title":"Buy","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000091})).await.unwrap(); set(&r.hub, &format!("buy.{T2}"), "t0").await; tokio::time::sleep(Duration::from_millis(200)).await;
+    let from = len(&r.hub).await; let (ok, t) = crate::settings::order::call(&r.ag, T2, "order_quote", &json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let other = ask_of(&r, from).await; assert_eq!(other["thread"], T2);
+    // an answer that read the first question before its card closed comes only now
+    assert!(crate::settings::order::claim(&r.ag, id, "accept").is_none(), "it was taken: nothing to say and nothing to send");
+    // and a start's look at what was cut off does not take a Send of this run for an old one
+    let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone()); tokio::time::sleep(Duration::from_millis(400)).await; assert!(note_of(&r, &ask).is_file() && !log_from(&r.hub, from).await.iter().any(is_note)); assert!(f.lock().unwrap().hits.is_empty());
+    assert!(matches!(crate::settings::order::claim(&r.ag, other["id"].as_str().unwrap(), "decline"), Some(Some(_))), "the other thread's own question is there"); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn the_note_that_the_files_are_going_is_there_while_they_go() {
+    let (r, f, d) = buy_rig("or-going", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; let at = note_of(&r, &ask); let seen = Arc::new(StdMutex::new(String::new())); let s2 = seen.clone();
+    f.lock().unwrap().during = Some(Box::new(move || *s2.lock().unwrap() = std::fs::read_to_string(at).unwrap_or_default())); send(&r, &ask).await;
+    assert_eq!(serde_json::from_str::<Value>(&seen.lock().unwrap()).unwrap()["uploading"], true); no_note(&r, &ask); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn the_card_after_the_quote_shows_what_the_question_showed() {
+    let (r, f, d) = buy_rig("or-specs", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; assert!(ask["detail"].as_str().unwrap().contains("b ×5 (2 assembled)"), "{ask}");
+    // the project's manifest says something else by the time the server has the files
+    let m = d.join("mfg/1/manifest.json"); f.lock().unwrap().during = Some(Box::new(move || { let t = std::fs::read_to_string(&m).unwrap(); std::fs::write(&m, t.replace("\"qty\":5", "\"qty\":50").replace("\"assemble\":2", "\"assemble\":0")).unwrap() }));
+    send(&r, &ask).await; let s: Value = serde_json::from_str(&r.ag.hub.setting(&format!("order.specs.{T1}")).await.unwrap()).unwrap(); let row = |l: &str| s[0]["rows"].as_array().unwrap().iter().find(|x| x["label"] == l).unwrap()["value"].clone();
+    assert_eq!((s[0]["name"].clone(), row("Quantity"), row("Assembled"), row("Surface finish")), (json!("b"), json!("5"), json!("2"), json!("ENIG")), "{s}"); assert!(f.lock().unwrap().upload.contains("\"qty\":5,") || f.lock().unwrap().upload.contains("\"qty\":5}")); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_wrong_hash_in_the_manifest_asks_nobody() {
+    let (r, f, d) = buy_rig("or-wrong", 0).await; plain_order(&d, true); let m = d.join("mfg/1/manifest.json"); let t = std::fs::read_to_string(&m).unwrap(); std::fs::write(&m, t.replace(&sha(DRILL), &sha("another drill file"))).unwrap();
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(!ok && t.contains("the sha256 in manifest.json is not that of the file for: b/a.drl"), "{t}");
+    tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened"))); assert!(f.lock().unwrap().hits.is_empty()); r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_start_clears_the_copies_of_a_send_that_was_cut_off() {
+    let (r, _f, _d) = buy_rig("or-left", 0).await; let old = r.hub.cfg.home.join("cache/order-send/1a2b-3c-0"); std::fs::create_dir_all(old.join("b")).unwrap(); std::fs::write(old.join("b/bom.csv"), "x").unwrap();
+    crate::settings::order::resume(r.ag.clone()); assert!(!old.exists()); r.ag.shutdown();
 }

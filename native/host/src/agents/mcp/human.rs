@@ -319,7 +319,7 @@ impl Agents {
                 continue;
             } // the OAuth owner closes its own card
             if tool == "order_quote" {
-                crate::settings::order::answered(self, &id, thread, "");
+                crate::settings::order::dropped(self, &id);
             }
             for key in [
                 super::super::ask::sel_key(&id),

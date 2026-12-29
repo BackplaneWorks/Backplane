@@ -725,6 +725,7 @@ impl Agents {
             if !th.is_empty() { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":format!("Requested plan revision: {}", fb.chars().take(160).collect::<String>()),"at":now})) }
         } else if a.kind == "plan" {
             if !th.is_empty() { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":"Proposed plan dismissed","at":now})) }
+        } else if a.tool == "order_quote" && matches!(answer, "accept" | "session") { // settings/order.rs says it once the files went, or why they did not
         } else if !th.is_empty() && (a.kind == "input" || a.kind == "approval") {
             ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":mcp::ans_line(&a.kind, &a.tool, &a.detail, answer),"at":now}))
         }
@@ -745,6 +746,14 @@ impl Agents {
             self.deliver(&th, &hub_id("m", now, self.seq()), "Implement the proposed plan.", None, ev).await?;
         } else if let Some(fb) = revise {
             self.deliver(&th, &hub_id("m", now, self.seq()), &format!("Revise the proposed plan based on this feedback:\n\n{fb}"), None, ev).await?;
+        } else if a.tool == "order_quote" {
+            // the question whether to send an order's files is taken right before its card closes: a hub that stops in between still knows of it, and of
+            // several answers at once the first counts. The others are told yes, answered: the card they pressed is closed, and nothing went wrong
+            let Some(q) = crate::settings::order::claim(self, ask, answer) else { return Ok(()) };
+            // from here on nothing is left half done, also when the app that pressed is gone before this ends. `answered` is the only thing that sends
+            // the files: the person's own Send
+            let (ag, ask, th, answer) = (self.clone(), ask.to_string(), th.clone(), answer.to_string());
+            let _ = tokio::spawn(async move { ag.commit_events(ev).await; crate::settings::order::answered(&ag, &ask, &th, &answer, q) }).await;
         } else {
             self.commit_events(ev).await;
         }
@@ -754,7 +763,6 @@ impl Agents {
                 permit.send(super::Cmd::Answer { ask: ask.to_string(), answer: answer.to_string() });
             }
         }
-        if a.tool == "order_quote" { crate::settings::order::answered(self, ask, &th, answer) } // the only thing that sends the files: the person's own Send
         Ok(())
     }
 }

@@ -67,6 +67,7 @@ pub mod diagnostics;
 pub mod driver;
 pub mod fab; pub mod skill_install;
 pub mod order;
+pub mod order_files;
 pub mod order_placed;
 pub mod order_view;
 pub mod fallback;
