@@ -324,8 +324,9 @@ async fn render(hub: &Arc<Hub>, root: &str, v: &Value, export: &super::vrender::
         asks.push((format!("box-{}", i + 1), json!({"kind": "schematic", "inline": false, "margin_mm": 0, "focus": {"x_mm": n(0), "y_mm": n(1), "w_mm": n(2).max(1.0), "h_mm": n(3).max(1.0)}})));
     }
     let (mut rows, mut all) = (vec![], vec![]);
-    for (name, a) in asks {
-        match super::vrender::render_with(hub, root, &a, Some(export)).await {
+    let (names, asks): (Vec<String>, Vec<Value>) = asks.into_iter().unzip();
+    for (name, drawn) in names.into_iter().zip(super::vrender::render_together(hub, root, &asks, export).await) {
+        match drawn {
             Ok((meta, _)) => { let paths: Vec<String> = meta["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect(); all.extend(paths.clone()); rows.push(json!({"name": name, "paths": paths})) }
             Err(e) => rows.push(json!({"name": name, "error": e})),
         }

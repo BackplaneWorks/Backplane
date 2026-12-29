@@ -1182,10 +1182,15 @@ fn cairosvg_python_code() -> &'static str {
     "import os, sys; d = os.environ.get('BACKPLANE_CAIRO_DLL_DIR'); (os.add_dll_directory(d) if d and hasattr(os, 'add_dll_directory') and os.path.isdir(d) else None); import cairosvg; cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2], output_width=int(sys.argv[3]))"
 }
 
+/// SVGs drawn at once in this hub, whoever asks: two as ever, and up to `MAX_VIEWS_AT_ONCE` with a core left for the rest of the machine.
+fn drawings_at_once(cores: usize) -> usize {
+    cores.saturating_sub(1).clamp(2, MAX_VIEWS_AT_ONCE)
+}
+
 /// `svgpic::png` on a blocking thread, then written to `part_path`: a drawing given up on writes nothing later. A panic in it is an error
-/// like any other. Two at a time: a dense page takes some 50 MB while it is drawn, all of it given back after.
+/// like any other. A few at a time in the whole hub (`drawings_at_once`): all the memory a drawing takes is given back after.
 async fn draw_builtin(svg_path: &Path, part_path: &Path, px_w: u32) -> Result<(u32, u32), String> {
-    static SEATS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    static SEATS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(drawings_at_once(views_room().0)));
     let svg = svg_path.to_path_buf();
     let drawing = async {
         let seat = SEATS.acquire().await.map_err(|e| e.to_string())?;
@@ -1668,18 +1673,25 @@ async fn render_schematic(
     let mut first_dims = (0u32, 0u32);
     let mut final_vb = None;
     for (idx, svg_path) in selected.iter().enumerate() {
-        let svg_text = std::fs::read_to_string(svg_path)
-            .map_err(|e| format!("could not read {}: {e}", svg_path.display()))?;
-        let svg_text = if settings.enabled() {
-            let stem = svg_path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            plotted_sheet(&root_sch, root_stem, stem)
-                .and_then(|bytes| Some(schematic::hops::svg(&svg_text, &sexpr::forms(&bytes)?, settings)))
-                .unwrap_or(svg_text)
-        } else { svg_text };
-        let (rewritten, vb) = rewrite_svg_viewport(&svg_text, focus_bbox, false)?;
+        // the sheet's text is some MB: read, changed and written off the async threads, so pictures drawn side by side do not wait here for each other
         let cropped_svg = stage.join(format!("crop_{idx}.svg"));
-        std::fs::write(&cropped_svg, rewritten.as_bytes())
-            .map_err(|e| format!("could not write {}: {e}", cropped_svg.display()))?;
+        let (from, to, root, stem) = (svg_path.clone(), cropped_svg.clone(), root_sch.clone(), root_stem.to_string());
+        let vb = tokio::task::spawn_blocking(move || {
+            let svg_text = std::fs::read_to_string(&from)
+                .map_err(|e| format!("could not read {}: {e}", from.display()))?;
+            let svg_text = if settings.enabled() {
+                let name = from.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+                plotted_sheet(&root, &stem, name)
+                    .and_then(|bytes| Some(schematic::hops::svg(&svg_text, &sexpr::forms(&bytes)?, settings)))
+                    .unwrap_or(svg_text)
+            } else { svg_text };
+            let (rewritten, vb) = rewrite_svg_viewport(&svg_text, focus_bbox, false)?;
+            std::fs::write(&to, rewritten.as_bytes())
+                .map_err(|e| format!("could not write {}: {e}", to.display()))?;
+            Ok::<_, String>(vb)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
         let (px_w, _) = target_pixel_size(vb, params.width, params.dpi);
         let stem = sanitize_stem(
             svg_path
@@ -2060,6 +2072,45 @@ fn view_mb(board_bytes: u64) -> u64 {
 /// The cores, and the memory (MB) a new program can have; None: this system cannot say.
 fn views_room() -> (usize, Option<u64>) {
     (std::thread::available_parallelism().map_or(1, |n| n.get()), super::mem::room_mb())
+}
+
+/// What one picture of a schematic takes while it is drawn, in MB, from the sizes of its files: the largest sheet's SVG in memory a few
+/// times over and as a tree.
+fn sheet_picture_mb(root_sch: &Path) -> u64 {
+    let mut files = BTreeSet::new();
+    collect_sch_files(root_sch, 0, &mut files);
+    let most = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).max().unwrap_or(0);
+    SHEET_MB + most * SHEET_MB_PER_MB / (1 << 20)
+}
+const SHEET_MB: u64 = 60;
+const SHEET_MB_PER_MB: u64 = 60;
+
+/// The pictures of one `render` op, `asks` in order, each answered as `render_with` answers it, drawn side by side as far as the cores and
+/// the memory allow: with two cores or little memory, one after another. A picture that fails says so in its place and stops no other.
+pub(super) async fn render_together(hub: &Arc<Hub>, path: &str, asks: &[Value], once: &SheetExport) -> Vec<Result<(Value, bool), String>> {
+    static SHEET_SEATS: Seats = Seats(std::sync::Mutex::new((0, 0)));
+    let root = PathBuf::from(path);
+    let mb = tokio::task::spawn_blocking(move || sheet_picture_mb(&root)).await.unwrap_or(1024);
+    in_order(asks.len(), mb, &SHEET_SEATS, views_room, |i| render_with(hub, path, &asks[i], Some(once))).await
+}
+
+/// `draw(0..n)` through `side_by_side`, every answer kept in its place, an error too.
+async fn in_order<T, F: std::future::Future<Output = T>>(
+    n: usize,
+    mb: u64,
+    seats: &Seats,
+    room: impl Fn() -> (usize, Option<u64>),
+    draw: impl Fn(usize) -> F,
+) -> Vec<T> {
+    let done: Vec<std::sync::Mutex<Option<T>>> = (0..n).map(|_| std::sync::Mutex::new(None)).collect();
+    let (done_in, draw) = (&done, &draw);
+    let _ = side_by_side(n, mb, seats, room, |i| async move {
+        let r = draw(i).await;
+        *done_in[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+        Ok(())
+    })
+    .await;
+    done.into_iter().filter_map(|r| r.into_inner().unwrap_or_else(|e| e.into_inner())).collect()
 }
 
 /// The views being drawn now: how many, and the memory they are expected to take together.
@@ -2890,6 +2941,33 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" vie
         // nothing is left behind
         drop(once);
         assert!(!std::fs::read_dir(d).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".tmp-")));
+    }
+
+    /// The pictures of a `render` op: drawn side by side where cores and memory allow (each of the first three waits for the other two),
+    /// answered in the order asked, a failure in its own place and no other's; one at a time with two cores, or with little or unknown memory.
+    #[tokio::test]
+    async fn a_calls_pictures_are_drawn_together_and_answered_in_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let seats = Seats(std::sync::Mutex::new((0, 0)));
+        let draw = |i: usize| {
+            let (now, most) = (&now, &most);
+            async move {
+                most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(if i == 0 { 60 } else { 20 })).await;
+                now.fetch_sub(1, SeqCst);
+                if i == 2 { Err(format!("{i} broke")) } else { Ok(i) }
+            }
+        };
+        let want: Vec<Result<usize, String>> = (0..7).map(|i| if i == 2 { Err("2 broke".into()) } else { Ok(i) }).collect();
+        for (cores, free, together) in [(32, Some(1 << 20), 4), (4, Some(1 << 20), 3), (2, Some(1 << 20), 1), (1, Some(1 << 20), 1), (32, Some(2100), 1), (32, None, 1)] {
+            most.store(0, SeqCst);
+            assert_eq!(in_order(7, 100, &seats, || (cores, free), draw).await, want, "{cores} cores, {free:?} MB");
+            assert_eq!(most.load(SeqCst), together, "{cores} cores, {free:?} MB");
+            assert_eq!(*seats.0.lock().unwrap(), (0, 0));
+        }
+        assert!(in_order(0, 100, &seats, || (32, Some(1 << 20)), draw).await.is_empty());
+        assert_eq!([1, 2, 3, 4, 5, 64].map(drawings_at_once), [2, 2, 2, 3, 4, 4]);
     }
 
     /// Its seats are its own: another test that draws real views at the same time would take some of the hub's `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts
