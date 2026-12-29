@@ -368,16 +368,27 @@ impl SegmentReader {
         Ok((crate::ckpt::le32(&b, 0), crate::ckpt::le32(&b, 4)))
     }
 
+    fn line_spans_range_into(&self, a: usize, b: usize, buf: &mut Vec<u8>) -> Result<()> {
+        let n = b.saturating_sub(a);
+        if n == 0 {
+            buf.clear();
+            return Ok(());
+        }
+        #[cfg(test)]
+        batch_tests::record(a, n);
+        buf.resize(n * (LINE_ENTRY_BYTES as usize), 0);
+        self.idx_file
+            .read_exact_at(buf, self.lines_off + (a as u64) * LINE_ENTRY_BYTES)?;
+        Ok(())
+    }
+
     fn line_spans_range(&self, a: usize, b: usize) -> Result<Vec<(u32, u32)>> {
         let n = b.saturating_sub(a);
         if n == 0 {
             return Ok(Vec::new());
         }
-        #[cfg(test)]
-        batch_tests::record(a, n);
-        let mut buf = vec![0u8; n * (LINE_ENTRY_BYTES as usize)];
-        self.idx_file
-            .read_exact_at(&mut buf, self.lines_off + (a as u64) * LINE_ENTRY_BYTES)?;
+        let mut buf = Vec::new();
+        self.line_spans_range_into(a, b, &mut buf)?;
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
             out.push((crate::ckpt::le32(&buf, i * 8), crate::ckpt::le32(&buf, i * 8 + 4)));
@@ -386,26 +397,44 @@ impl SegmentReader {
     }
 
     fn decode_frame(&self, frame_idx: usize) -> Result<Arc<Vec<u8>>> {
+        thread_local! {
+            static FRAME_DECODER: std::cell::RefCell<(ruzstd::decoding::FrameDecoder, Vec<u8>)> =
+                std::cell::RefCell::new((ruzstd::decoding::FrameDecoder::new(), Vec::new()));
+        }
         let fe = self
             .frames
             .get(frame_idx)
             .ok_or_else(|| anyhow!("frame {frame_idx} out of range"))?;
-        let mut compressed = vec![0u8; fe.zst_len as usize];
-        self.zst_file.read_exact_at(&mut compressed, fe.zst_off)?;
-        let mut dec = ruzstd::decoding::StreamingDecoder::new(&compressed[..])
-            .map_err(|e| anyhow!("zstd frame init failed: {e}"))?;
-        let mut raw = Vec::with_capacity(fe.raw_len as usize);
-        dec.read_to_end(&mut raw)
-            .with_context(|| format!("zstd decode seg {} frame {frame_idx}", self.meta.id))?;
-        if raw.len() != fe.raw_len as usize {
-            return Err(anyhow!(
-                "zstd frame {} length mismatch: got {}, want {}",
-                frame_idx,
-                raw.len(),
-                fe.raw_len
-            ));
+        let zst_len = fe.zst_len as usize;
+        let raw_len = fe.raw_len as usize;
+        if raw_len == 0 && zst_len == 0 {
+            return Ok(Arc::new(Vec::new()));
         }
-        Ok(Arc::new(raw))
+        FRAME_DECODER.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let (dec, compressed) = &mut *guard;
+            compressed.resize(zst_len, 0);
+            let read_res = self.zst_file.read_exact_at(compressed, fe.zst_off);
+            let res = read_res.map_err(anyhow::Error::from).and_then(|()| {
+                let mut raw = vec![0u8; raw_len];
+                let written = dec.decode_all(compressed, &mut raw).map_err(|e| {
+                    anyhow!("zstd decode seg {} frame {frame_idx}: {e}", self.meta.id)
+                })?;
+                if written != raw_len {
+                    return Err(anyhow!(
+                        "zstd frame {} length mismatch: got {}, want {}",
+                        frame_idx,
+                        written,
+                        raw_len
+                    ));
+                }
+                Ok(Arc::new(raw))
+            });
+            if compressed.capacity() > 4 * 1024 * 1024 {
+                *compressed = Vec::new();
+            }
+            res
+        })
     }
 }
 
@@ -746,28 +775,50 @@ impl Archive {
                 cache.put(key, data);
             }
         }
+        const MAX_IDX_GAP: usize = 128;
+        const MAX_IDX_SPAN: usize = 256;
+        let mut idx_buf: Vec<u8> = Vec::new();
         for (gi, &(seg_idx, _, start, end)) in groups.iter().enumerate() {
             let seg = &self.segments[seg_idx];
             let raw = frames[gi].as_ref().unwrap();
-            // Only join adjacent entries within this frame. Gaps (including held
-            // lines) and duplicates start a new run. Bound each read to 2 KiB.
+            // Coalesce nearby scattered or duplicate index entries within this frame into one
+            // `pread` (up to `MAX_IDX_GAP` lines across a gap and `MAX_IDX_SPAN` lines = 2 KiB total).
             let mut i = start;
             while i < end {
                 let first = grouped[i].2;
+                let mut last = first;
                 let mut j = i + 1;
-                while j < end && j - i < 256 && grouped[j].2 == grouped[j - 1].2 + 1 {
-                    j += 1;
+                while j < end {
+                    let next_l = grouped[j].2;
+                    if next_l - last <= MAX_IDX_GAP && (next_l - first) < MAX_IDX_SPAN {
+                        last = next_l;
+                        j += 1;
+                    } else {
+                        break;
+                    }
                 }
-                let spans: &[_] = if j == i + 1 {
-                    &[seg.line_span(first)?]
-                } else {
-                    &seg.line_spans_range(first, first + (j - i))?
-                };
-                for (&(_, _, _, out_pos), &(off, len)) in grouped[i..j].iter().zip(spans) {
+                let span_len = last - first + 1;
+                if span_len == 1 {
+                    let (off, len) = seg.line_span(first)?;
                     let slice = raw
                         .get(off as usize..(off as usize + len as usize))
                         .ok_or_else(|| anyhow!("line span out of bounds in frame"))?;
-                    out[out_pos] = clean(&String::from_utf8_lossy(slice)).into_owned();
+                    let lossy = String::from_utf8_lossy(slice);
+                    let text = clean(&lossy);
+                    for &(_, _, _, out_pos) in &grouped[i..j] {
+                        out[out_pos] = text.as_ref().to_string();
+                    }
+                } else {
+                    seg.line_spans_range_into(first, last + 1, &mut idx_buf)?;
+                    for &(_, _, local_line, out_pos) in &grouped[i..j] {
+                        let rel = (local_line - first) * 8;
+                        let off = crate::ckpt::le32(&idx_buf, rel);
+                        let len = crate::ckpt::le32(&idx_buf, rel + 4);
+                        let slice = raw
+                            .get(off as usize..(off as usize + len as usize))
+                            .ok_or_else(|| anyhow!("line span out of bounds in frame"))?;
+                        out[out_pos] = clean(&String::from_utf8_lossy(slice)).into_owned();
+                    }
                 }
                 i = j;
             }
@@ -1491,16 +1542,100 @@ mod batch_tests {
         store.quarantine(42, &store.get(42)?);
         assert_eq!(store.get(42)?, QUARANTINED);
         check(&(300..600).rev().collect::<Vec<_>>(), &[(300, 256), (556, 44)])?;
-        check(&[99, 3, 31], &[(3, 1), (31, 1), (99, 1)])?;
-        check(&[12, 11, 10, 11], &[(10, 2), (11, 2)])?;
+        check(&[99, 3, 31], &[(3, 97)])?;
+        check(&[290, 3], &[(3, 1), (290, 1)])?;
+        check(&[12, 11, 10, 11], &[(10, 3)])?;
         check(&[301, 298, 300, 299], &[(298, 2), (300, 2)])?;
-        check(&[42, 44, 41, 42, 40, 43], &[(40, 2), (43, 2)])?;
+        check(&[42, 44, 41, 42, 40, 43], &[(40, 5)])?;
 
         // Truncate after open so startup recovery cannot rebuild the index.
         let idx = OpenOptions::new().write(true).open(archive_dir(&path).join(idx_filename(1)))?;
         idx.set_len(IDX_HEADER_BYTES + 3 * FRAME_ENTRY_BYTES + 302 * LINE_ENTRY_BYTES - 1)?;
         let err = trace(&[(298, 2), (300, 2)], || store.get_many(&[298, 299, 300, 301])).unwrap_err();
         assert_eq!(err.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::UnexpectedEof);
+        Ok(())
+    }
+
+    #[test]
+    fn decode_frame_corrupt_and_scattered_bench() -> Result<()> {
+        use std::time::Instant;
+        let dir = crate::plat::tmp::dir("archive-decode-bench");
+        let path = dir.join("events.jsonl");
+        let mut raw = String::new();
+        for i in 0..2400usize {
+            raw.push_str(&format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"role\":\"user\",\"text\":\"line {i} {}\",\"at\":{}}}\n",
+                i % 32,
+                "x".repeat(120),
+                1700000000 + i
+            ));
+        }
+        std::fs::write(&path, &raw)?;
+        let store = Store::open(&path)?;
+        let report = store.compact(&CompactConfig {
+            trigger_bytes: 1,
+            hot_target_bytes: 0,
+            min_archive_bytes: 1,
+            frame_bytes: 16 * 1024,
+            ..Default::default()
+        })?;
+        assert_eq!(report.lines_archived, 2400);
+
+        // Scattered lines across all frames (every 7th line)
+        let req: Vec<usize> = (0..2400).step_by(7).collect();
+        let expected: Vec<String> = req.iter().map(|&i| store.get(i)).collect::<Result<Vec<_>>>()?;
+
+        // Benchmark old StreamingDecoder::new + per-line line_span vs new reusable FrameDecoder + coalesced index pread
+        let arch = Archive::recover_and_open(&path)?;
+        assert!(arch.segments.len() >= 1);
+        let seg = &arch.segments[0];
+        let n_frames = seg.frames.len();
+        assert!(n_frames >= 8, "expected >= 8 frames, got {n_frames}");
+
+        let iters = 10usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            for fi in 0..n_frames {
+                let fe = &seg.frames[fi];
+                let mut compressed = vec![0u8; fe.zst_len as usize];
+                seg.zst_file.read_exact_at(&mut compressed, fe.zst_off)?;
+                let mut dec = ruzstd::decoding::StreamingDecoder::new(&compressed[..])
+                    .map_err(|e| anyhow!("{e}"))?;
+                let mut out = Vec::with_capacity(fe.raw_len as usize);
+                dec.read_to_end(&mut out)?;
+                std::hint::black_box(out);
+            }
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            for fi in 0..n_frames {
+                let out = seg.decode_frame(fi)?;
+                std::hint::black_box(out);
+            }
+        }
+        let new_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH archive.decode_frame ({n_frames} frames): old={old_ms:.2} ms | new={new_ms:.2} ms ({:.2}x)",
+            old_ms / new_ms.max(0.001)
+        );
+
+        // Verify scattered get_many exact parity
+        let got = store.get_many(&req)?;
+        assert_eq!(got, expected);
+
+        // Corrupt frame bytes -> decode_frame fails cleanly without panic
+        let corrupt_path = archive_dir(&path).join(seg_filename(1));
+        let mut bytes = std::fs::read(&corrupt_path)?;
+        for b in bytes.iter_mut().take(64) {
+            *b ^= 0xFF;
+        }
+        std::fs::write(&corrupt_path, &bytes)?;
+        let corrupt_arch = Archive::recover_and_open(&path)?;
+        assert!(corrupt_arch.segments[0].decode_frame(0).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

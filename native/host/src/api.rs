@@ -209,4 +209,6 @@ pub trait FarView: Send + Sync {
     fn event(&self, _link: &str, _n: usize) -> Option<String> { None }
     /// The machine is no longer linked: its mirror goes, files and all (blocking: call it off the async workers). Whether there was one.
     fn drop_link(&self, _link: &str) -> bool { false }
+    /// O(1) cache key `(mirror_key_path, thread_page_stamp)` for `WINDOW_PAGE_CACHE`; `None` when not cacheable.
+    fn window_stamp(&self, _thread: &str) -> Option<(std::path::PathBuf, crate::model::ThreadPageStamp)> { None }
 }

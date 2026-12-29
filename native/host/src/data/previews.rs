@@ -3,9 +3,70 @@
 //! hold the preview, all threads' rows sorted into shared reads, off the async workers, and once however many clients ask together.
 use super::*;
 use crate::model::{Ent, ThreadEntsSnap, ThreadMeta};
+use serde::Deserialize;
+use std::borrow::Cow;
 
-/// Rows per `get_many`: they are in log order, so a chunk opens at most this many frames (256 KB each) and the next one goes on from the frame cache.
-const CHUNK: usize = 64;
+/// Rows per `get_many`: `Archive::get_many` bounds in-flight unpacked frames to `MAX_UNPACKED = 128` (~32 MiB)
+/// and parallelizes frame decodes via rayon, so larger chunks avoid dozens of sequential round-trips on cold start.
+const CHUNK: usize = 1024;
+
+#[derive(Deserialize)]
+struct PreviewEv<'a> {
+    #[serde(rename = "$", borrow)]
+    t: Cow<'a, str>,
+    #[serde(borrow)]
+    role: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    text: Option<Cow<'a, str>>,
+}
+
+#[inline]
+fn preview_from_msg(role: &str, text: &str) -> Option<String> {
+    let text_cow: Cow<'_, str> = if text.starts_with(crate::model::voice_mark::OPEN) {
+        Cow::Owned(crate::model::voice_mark::split(text).0)
+    } else {
+        Cow::Borrowed(text)
+    };
+    if text_cow.trim().is_empty() {
+        return None;
+    }
+    let body = reply_body(role == "user", &text_cow).unwrap_or(&text_cow);
+    Some(clip(&shown_text(body), PREVIEW))
+}
+
+/// Fast-filter and extract a preview from a raw log line with exact parity to `parse_row` + `message_preview`,
+/// without allocating a full `Row` or polluting `store.row_cache`.
+/// Returns `Ok(Some(preview))` for non-blank `MessagePosted`, `Ok(None)` for non-message / blank rows,
+/// and `Err(())` for invalid JSON lines.
+pub(super) fn preview_from_raw(line: &str) -> Result<Option<String>, ()> {
+    let s = line.trim();
+    if !s.starts_with('{') || !s.ends_with('}') {
+        return Err(());
+    }
+    // O(1) skip for standard compact non-MessagePosted log lines (e.g. giant ActivityLogged tool results).
+    if let Some(rest) = s.strip_prefix("{\"$\":\"") {
+        if let Some(end) = rest.as_bytes().iter().take(40).position(|&b| b == b'"') {
+            let tag = &rest[..end];
+            if !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && tag != "MessagePosted" {
+                return Ok(None);
+            }
+        }
+    }
+    if let Ok(ev) = serde_json::from_str::<PreviewEv<'_>>(s) {
+        if ev.t != "MessagePosted" {
+            return Ok(None);
+        }
+        return Ok(preview_from_msg(ev.role.as_deref().unwrap_or(""), ev.text.as_deref().unwrap_or("")));
+    }
+    let v: Value = serde_json::from_str(s).map_err(|_| ())?;
+    if v["$"].as_str().unwrap_or("") != "MessagePosted" {
+        return Ok(None);
+    }
+    Ok(preview_from_msg(
+        v.get("role").and_then(Value::as_str).unwrap_or(""),
+        v.get("text").and_then(Value::as_str).unwrap_or(""),
+    ))
+}
 
 /// One thread whose preview is to be read.
 pub(super) struct Want { id: String, tip: (usize, u32, usize, u32), ents: ThreadEntsSnap, said: Vec<u32> }
@@ -35,12 +96,41 @@ pub(super) fn read(store: &crate::store::Store, wants: Vec<Want>) -> Vec<(String
         need.dedup_by_key(|e| e.seq);
         let mut words: HashMap<u32, String> = HashMap::new();
         let mut bad: HashSet<u32> = HashSet::new();
-        for c in need.chunks(CHUNK) {
-            let mut take = |r: crate::model::Row| if r.kind == "msg" && !r.text.trim().is_empty() { words.insert(r.seq as u32, message_preview(&r)); };
-            match crate::model::hydrate_rows(store, c, true) {
-                Ok(rows) => rows.into_iter().for_each(&mut take),
+        // Check `store.row_cache` read-only first so warm timeline rows need no I/O, and never insert
+        // preview-only rows into `row_cache` (avoids evicting hot timeline rows on cold start).
+        let cached_batch = store.cached_rows_batch(&need, true);
+        let mut misses: Vec<Ent> = Vec::new();
+        for (&e, cached) in need.iter().zip(cached_batch.into_iter()) {
+            if let Some(r) = cached {
+                if r.kind == "msg" && !r.text.trim().is_empty() {
+                    words.insert(e.seq, message_preview(&r));
+                }
+            } else {
+                misses.push(e);
+            }
+        }
+        for c in misses.chunks(CHUNK) {
+            let idxs: Vec<usize> = c.iter().map(|e| e.seq as usize - 1).collect();
+            match store.get_many(&idxs) {
+                Ok(lines) => {
+                    for (e, line) in c.iter().zip(lines) {
+                        match preview_from_raw(&line) {
+                            Ok(Some(p)) => { words.insert(e.seq, p); }
+                            Ok(None) => {}
+                            Err(()) => { bad.insert(e.seq); }
+                        }
+                    }
+                }
                 // a row that cannot be read costs its own threads their preview, not the rest of the chunk
-                Err(_) => for e in c { match crate::model::hydrate_rows(store, &[*e], true) { Ok(r) => r.into_iter().for_each(&mut take), Err(_) => { bad.insert(e.seq); } } },
+                Err(_) => {
+                    for e in c {
+                        match store.get(e.seq as usize - 1).ok().and_then(|l| preview_from_raw(&l).ok()) {
+                            Some(Some(p)) => { words.insert(e.seq, p); }
+                            Some(None) => {}
+                            None => { bad.insert(e.seq); }
+                        }
+                    }
+                }
             }
         }
         open.retain_mut(|o| {
