@@ -11,8 +11,9 @@ Backplane posts one message when a queued thread is granted:
 `lock_release {name}` releases only the calling thread's lock.
 `lock_cancel {name}` removes only its waiter. Repeating an acquisition keeps
 its original FIFO position, timestamp and note, and appends no event.
-`lock_list {}` lists active locks in name order, including reservations
-and FIFO queues. Use `{name: "build"}` to look up a particular lock even
+`lock_list {}` lists active locks, including reservations and FIFO queues:
+those the caller holds or waits for first, then its project's, then the
+rest, each in name order. Use `{name: "build"}` to look up a particular lock even
 when idle, `{query: "mac"}` for the names that contain a text (free ones too,
 after those in use), or `{includeIdle: true}` to browse all known locks.
 `total` counts matching locks. Repeat the same query with `offset` set

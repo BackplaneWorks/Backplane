@@ -187,14 +187,23 @@ impl Agents {
     }
     /// Who has `name` now: (holder, granted, the queue), for a claim's state on the board.
     pub async fn lock_parties(&self, name: &str) -> (String, bool, Vec<String>) { let l = self.lock_get(name).await; (l.owner().to_string(), l.ready, l.waiters.iter().map(|p| p.id.clone()).collect()) }
-    pub async fn tool_lock_list(&self, args: &Value) -> (bool, Value) {
+    /// What the caller holds or waits for comes first, then its project's, then the rest, each by name: a cut page loses the locks that matter least to it.
+    pub async fn tool_lock_list(&self, thread: &str, args: &Value) -> (bool, Value) {
         let page = super::mcp::page::Page::new(args);
         let name = s(args, "name");
         if !name.is_empty() && !name_ok(name) { return fail(&bad_name(name)) }
         let query = s(args, "query").trim().to_ascii_lowercase();
-        let (st, active_names): (crate::ckpt::DiskMap, Vec<String>) = {
+        // The locks in use, each with how near it is to the caller.
+        let (st, active): (crate::ckpt::DiskMap, std::collections::HashMap<String, u8>) = {
             let w = self.world().await;
-            (w.st.clone(), w.active_lock_names().map(str::to_owned).collect())
+            let home = w.threads.get(thread).map_or("", |t| t.project.as_str());
+            let at_home = |t: &str| !home.is_empty() && w.threads.get(t).is_some_and(|t| t.project == home);
+            let near = |n: &str| {
+                let l = Lock::read(w.st.get(&format!("lock.{n}")).as_deref().unwrap_or(""));
+                let any = |f: &dyn Fn(&Party) -> bool| l.holder.iter().chain(&l.waiters).any(f);
+                if any(&|p| p.id == thread || p.thread == thread) { 0 } else if any(&|p| at_home(&p.thread)) { 1 } else { 2 }
+            };
+            (w.st.clone(), w.active_lock_names().map(|n| (n.to_owned(), near(n))).collect())
         };
         let mut names = if !name.is_empty() {
             // An exact lookup includes an idle lock without scanning the history.
@@ -203,14 +212,11 @@ impl Agents {
             let raw_names = st.get("locks.names");
             bg::lines(raw_names.as_deref().unwrap_or("")).into_iter().filter(|n| n.to_ascii_lowercase().contains(&query)).collect()
         } else {
-            active_names.clone()
+            active.keys().cloned().collect()
         };
         names.sort_unstable();
-        if !query.is_empty() {
-            // The matches in use first, so free ones never push them off the page.
-            let live: std::collections::HashSet<&str> = active_names.iter().map(String::as_str).collect();
-            names.sort_by_key(|n| !live.contains(n.as_str()));
-        }
+        // The free ones last, so they never push one in use off the page.
+        names.sort_by_key(|n| active.get(n).copied().unwrap_or(u8::MAX));
         let total = names.len();
         let records = names.into_iter().skip(page.offset).take(page.limit).map(|n| {
             let raw = st.get(&format!("lock.{n}")).map(|s| s.into_owned()).unwrap_or_default();

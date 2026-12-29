@@ -717,7 +717,7 @@ impl Mcp {
             "lock_acquire" => ag.tool_lock_acquire(thread, &a).await,
             "lock_release" => ag.tool_lock_release(thread, &a).await,
             "lock_cancel" => ag.tool_lock_cancel(thread, &a).await,
-            "lock_list" => ag.tool_lock_list(&a).await,
+            "lock_list" => ag.tool_lock_list(thread, &a).await,
             "thread_launch" => ag.tool_launch(thread, &a).await,
             "delegate_task" => ag.tool_delegate(thread, &a).await,
             "task_status" => ag.tool_task_status(thread, &a).await,
