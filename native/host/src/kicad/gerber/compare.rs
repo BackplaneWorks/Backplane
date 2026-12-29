@@ -13,7 +13,7 @@ const SLACK: usize = 2;
 /// The smallest difference marked (mm, its larger side).
 const MIN: f32 = 0.3;
 
-pub struct Grid { x0: f32, y0: f32, pub w: usize, pub h: usize, bits: Vec<bool>, touched: Bounds }
+pub struct Grid { x0: f32, y0: f32, pub w: usize, pub h: usize, bits: Vec<bool> }
 
 /// Half-open cell bounds. Use the rasterizer's actual clipped spans, including its
 /// minimum stroke width and polygon edge rounding, rather than a second conversion from mm.
@@ -33,18 +33,18 @@ impl Bounds {
 impl Grid {
     pub fn new(b: [f32; 4]) -> Grid {
         let (w, h) = ((((b[2] - b[0]) / CELL).ceil() as usize + 2).min(8000), (((b[3] - b[1]) / CELL).ceil() as usize + 2).min(8000));
-        Grid { x0: b[0] - CELL, y0: b[1] - CELL, w, h, bits: vec![false; w * h], touched: Bounds::EMPTY }
+        Grid { x0: b[0] - CELL, y0: b[1] - CELL, w, h, bits: vec![false; w * h] }
     }
     fn cx(&self, i: usize) -> f32 { self.x0 + (i as f32 + 0.5) * CELL }
     fn cy(&self, j: usize) -> f32 { self.y0 + (j as f32 + 0.5) * CELL }
     fn span(&self, lo: f32, hi: f32, n: usize, o: f32) -> (usize, usize) { (((lo - o) / CELL).floor().max(0.0) as usize, (((hi - o) / CELL).ceil().max(0.0) as usize).min(n)) }
     fn set(&mut self, i: usize, j: usize, v: bool) { self.bits[j * self.w + i] = v }
     /// a round-ended stroke from a to b, r its half width (r of a disc when a == b)
-    fn capsule(&mut self, a: Pt, b: Pt, r: f32, v: bool) {
+    fn capsule<const TRACK: bool>(&mut self, a: Pt, b: Pt, r: f32, v: bool, area: &mut Bounds) {
         let r = r.max(CELL / 2.0);
         let (i0, i1) = self.span(a.x.min(b.x) - r, a.x.max(b.x) + r, self.w, self.x0);
         let (j0, j1) = self.span(a.y.min(b.y) - r, a.y.max(b.y) + r, self.h, self.y0);
-        self.touched.include(i0, j0, i1, j1);
+        if TRACK { area.include(i0, j0, i1, j1) }
         let (dx, dy) = (b.x - a.x, b.y - a.y); let l2 = dx * dx + dy * dy;
         for j in j0..j1 { for i in i0..i1 {
             let (px, py) = (self.cx(i) - a.x, self.cy(j) - a.y);
@@ -54,35 +54,58 @@ impl Grid {
         } }
     }
     /// a filled outline, even-odd, by rows
-    fn poly(&mut self, ps: &[Pt], v: bool) {
+    fn poly<const TRACK: bool>(&mut self, ps: &[Pt], v: bool, area: &mut Bounds) {
         if ps.len() < 3 { return }
         let (ymin, ymax) = ps.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.y), a.1.max(p.y)));
         let (j0, j1) = self.span(ymin, ymax, self.h, self.y0);
         let mut xs: Vec<f32> = vec![];
+        // A candidate can be a whole zone crossing a small difference. Keep only
+        // edges that can cross a row centre in this band. Never clip in x here:
+        // crossings outside the rectangle still determine even-odd parity inside.
+        const ROWS: usize = 32;
+        let filter = TRACK && ps.len() >= 64 && j1.saturating_sub(j0) >= 8;
+        let mut edges = Vec::new();
         for j in j0..j1 {
             let y = self.cy(j); xs.clear();
-            for k in 0..ps.len() {
-                let (a, b) = (ps[k], ps[(k + 1) % ps.len()]);
+            let mut cross = |a: Pt, b: Pt| {
                 if (a.y <= y) != (b.y <= y) { xs.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x)) }
+            };
+            if filter {
+                if (j - j0) % ROWS == 0 {
+                    let last = self.cy((j + ROWS).min(j1) - 1);
+                    edges.clear();
+                    for k in 0..ps.len() {
+                        let (a, b) = (ps[k], ps[(k + 1) % ps.len()]);
+                        if (a.y <= y && b.y <= y) || (a.y > last && b.y > last) { continue }
+                        edges.push((a, b));
+                    }
+                }
+                for &(a, b) in &edges { cross(a, b) }
+            } else {
+                for k in 0..ps.len() { cross(ps[k], ps[(k + 1) % ps.len()]) }
             }
             xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             for pair in xs.chunks_exact(2) {
                 let (i0, i1) = (((pair[0] - self.x0) / CELL - 0.5).ceil().max(0.0) as usize, (((pair[1] - self.x0) / CELL - 0.5).floor() as i64 + 1).clamp(0, self.w as i64) as usize);
-                self.touched.include(i0, j, i1, j + 1);
+                if TRACK { area.include(i0, j, i1, j + 1) }
                 for i in i0..i1.max(i0) { self.set(i, j, v) }
             }
         }
     }
-    pub fn draw(&mut self, p: &Prim, v: bool) {
+    pub fn draw(&mut self, p: &Prim, v: bool) { self.raster::<false>(p, v); }
+
+    fn raster<const TRACK: bool>(&mut self, p: &Prim, v: bool) -> Bounds {
+        let mut area = Bounds::EMPTY;
         match p {
-            Prim::Seg { a, b, w } => self.capsule(*a, *b, w / 2.0, v),
-            Prim::Line { ps, w } => for s in ps.windows(2) { self.capsule(s[0], s[1], w / 2.0, v) },
-            Prim::Circ { c, r, fill: true, .. } => self.capsule(*c, *c, *r, v),
-            Prim::Circ { c, r, w, fill: false } => { let ring: Vec<Pt> = (0..=48).map(|k| { let t = std::f32::consts::TAU * k as f32 / 48.0; Pt { x: c.x + r * t.cos(), y: c.y + r * t.sin() } }).collect(); for s in ring.windows(2) { self.capsule(s[0], s[1], w / 2.0, v) } }
-            Prim::Poly { ps, fill: true, .. } => self.poly(ps, v),
-            Prim::Poly { ps, w, fill: false } => { for k in 0..ps.len() { self.capsule(ps[k], ps[(k + 1) % ps.len()], w / 2.0, v) } }
-            Prim::Tint { ps, .. } => self.poly(ps, v),
+            Prim::Seg { a, b, w } => self.capsule::<TRACK>(*a, *b, w / 2.0, v, &mut area),
+            Prim::Line { ps, w } => for s in ps.windows(2) { self.capsule::<TRACK>(s[0], s[1], w / 2.0, v, &mut area) },
+            Prim::Circ { c, r, fill: true, .. } => self.capsule::<TRACK>(*c, *c, *r, v, &mut area),
+            Prim::Circ { c, r, w, fill: false } => { let ring: Vec<Pt> = (0..=48).map(|k| { let t = std::f32::consts::TAU * k as f32 / 48.0; Pt { x: c.x + r * t.cos(), y: c.y + r * t.sin() } }).collect(); for s in ring.windows(2) { self.capsule::<TRACK>(s[0], s[1], w / 2.0, v, &mut area) } }
+            Prim::Poly { ps, fill: true, .. } => self.poly::<TRACK>(ps, v, &mut area),
+            Prim::Poly { ps, w, fill: false } => { for k in 0..ps.len() { self.capsule::<TRACK>(ps[k], ps[(k + 1) % ps.len()], w / 2.0, v, &mut area) } }
+            Prim::Tint { ps, .. } => self.poly::<TRACK>(ps, v, &mut area),
         }
+        area
     }
 }
 
@@ -206,13 +229,12 @@ fn holder<'a>(b: [f32; 4], g: &Grid, cells: &[bool], cands: &[(&'a Item, [f32; 4
     // Keep the original origin, dimensions and stride. Rebasing on the candidate
     // changes which side of a pixel centre a rounded edge falls on.
     let mut sub = Grid { x0: g.x0 + i0 as f32 * CELL, y0: g.y0 + j0 as f32 * CELL,
-        w: i1 - i0, h: j1 - j0, bits: Vec::new(), touched: Bounds::EMPTY };
+        w: i1 - i0, h: j1 - j0, bits: Vec::new() };
     let mut best: Option<(&Item, usize)> = None;
     for (it, ib) in cands {
         if ib[0] > b[2] || ib[2] < b[0] || ib[1] > b[3] || ib[3] < b[1] { continue }
         if sub.bits.is_empty() { sub.bits.resize(sub.w * sub.h, false) }
-        sub.draw(&it.prim, true);
-        let area = std::mem::replace(&mut sub.touched, Bounds::EMPTY);
+        let area = sub.raster::<true>(&it.prim, true);
         let mut n = 0;
         for j in area.top..area.bottom {
             let start = j * sub.w;

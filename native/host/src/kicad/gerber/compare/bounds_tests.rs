@@ -7,7 +7,7 @@ fn full_scan<'a>(b: [f32; 4], g: &Grid, cells: &[bool], cands: &[(&'a Item, [f32
     let mut best: Option<(&Item, usize)> = None;
     for (it, ib) in cands {
         if ib[0] > b[2] || ib[2] < b[0] || ib[1] > b[3] || ib[3] < b[1] { continue }
-        let mut sub = Grid { x0: g.x0 + i0 as f32 * CELL, y0: g.y0 + j0 as f32 * CELL, w: i1 - i0, h: j1 - j0, bits: vec![false; (i1 - i0) * (j1 - j0)], touched: Bounds::EMPTY };
+        let mut sub = Grid { x0: g.x0 + i0 as f32 * CELL, y0: g.y0 + j0 as f32 * CELL, w: i1 - i0, h: j1 - j0, bits: vec![false; (i1 - i0) * (j1 - j0)] };
         sub.draw(&it.prim, true);
         SCANNED.with(|s| s.set(s.get() + sub.bits.len()));
         let mut n = 0;
@@ -122,6 +122,28 @@ fn random_layers_match_the_full_scan() {
         for i in 0..6 {
             board.push(item(shape(), &format!("track;net=B{i}")));
             export.push(item(shape(), "track"));
+        }
+        if case % 8 == 0 {
+            // A zone with many edges spanning several bands, including crossings
+            // outside the clipped rectangle and shared vertices on row centres.
+            let ps = (0..80).map(|_| {
+                let x = (rand() % 144) as f32 - 16.;
+                let y = (rand() % 128) as f32 + 0.5;
+                pt(offset + x * CELL, y * CELL)
+            }).collect();
+            let zone = Prim::Poly { ps, w: 0., fill: true };
+            let mut regular = Grid::new([offset, 0., offset + 2., 2.5]);
+            let mut bounded = Grid::new([offset, 0., offset + 2., 2.5]);
+            regular.draw(&zone, true);
+            let area = bounded.raster::<true>(&zone, true);
+            assert!(regular.bits == bounded.bits, "zone {case}");
+            for (k, &set) in bounded.bits.iter().enumerate() {
+                if set {
+                    assert!((area.left..area.right).contains(&(k % bounded.w)));
+                    assert!((area.top..area.bottom).contains(&(k / bounded.w)));
+                }
+            }
+            board.push(item(zone, "zone;net=GND"));
         }
         let b = bbox(&board.iter().chain(&export).collect::<Vec<_>>());
         let run = |lookup| {
