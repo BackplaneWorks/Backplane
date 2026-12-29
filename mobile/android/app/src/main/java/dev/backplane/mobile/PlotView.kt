@@ -1531,6 +1531,17 @@ internal fun uploadFloatChunks(
     }
 }
 
+/** A hierarchical sheet symbol's hit target on a 2D schematic canvas (box: [minX, minY, maxX, maxY] in micrometres). */
+internal class SheetHit(val id: String, val box: FloatArray)
+
+/** Pick the smallest sheet symbol box containing (qx, qy) in micrometres, matching iOS PlotCanvas.tap. */
+internal fun pickSheetHit(hits: List<SheetHit>, qx: Float, qy: Float): String? =
+    hits.filter { h ->
+        h.box.size >= 4 && qx >= h.box[0] && qx <= h.box[2] && qy >= h.box[1] && qy <= h.box[3]
+    }.minByOrNull { h ->
+        (h.box[2] - h.box[0]) * (h.box[3] - h.box[1])
+    }?.id
+
 @SuppressLint("ViewConstructor")
 class PlotSurface(context: Context) : GLSurfaceView(context) {
     val renderer = PlotRenderer()
@@ -1544,6 +1555,9 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     var fadeMs = 220f
     var chunks: List<PlotChunk> = emptyList()
     var onPick: (Pair<Int, Int>?) -> Unit = {}
+    // a schematic's child sheet symbols (micrometres) and what a tap on one opens
+    internal var sheetHits: List<SheetHit> = emptyList()
+    var onSheet: (String) -> Unit = {}
     /** Notified on 3D camera draw (update triad state without recomposing parent). */
     var onOrbitBasisChanged: (Orbit) -> Unit = {}
     /** Notified only when active preset changes (avoids per-frame Compose recomposition). */
@@ -1584,6 +1598,8 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     private var shown: PlotFrame? = null
     private var shownMesh: MeshFrame? = null
     private var picked = ""
+    private var sourceEpoch = 0
+    private var tapDownEpoch = 0
 
     private data class Pose(val scale: Float, val x: Float, val y: Float, val orbit: Orbit, val width: Int, val height: Int)
     private companion object { val poses = LinkedHashMap<String, Pose>() }
@@ -1600,6 +1616,8 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         if (key == stateKey) return
         stopMoving2D()
         savePose(); stateKey = key; pendingPose = poses[key]
+        sourceEpoch++
+        sheetHits = emptyList()
         fitted = false; box = FloatArray(0); edge = FloatArray(0); chunks = emptyList(); shown = null; shownMesh = null; picked = ""; lit = emptyList(); shownGen = -1; shownParts = 0; focusBox = null; lastDrawnFam = null
         cancelPendingPick()
         flingX = 0f; flingY = 0f; orbitVelX = 0f; orbitVelY = 0f; orbitAnim = null; setActivePreset(ViewPreset.ISO); touch3d.reset()
@@ -1639,6 +1657,8 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         shown = null; shownMesh = null; chunks = emptyList(); lit = emptyList(); picked = ""; lastDrawnFam = null
         restore.clear()
         onPick = {}
+        sourceEpoch++
+        sheetHits = emptyList(); onSheet = {}
         onOrbitBasisChanged = {}; onPresetChanged = {}; onError = null; onDrawn = null
         renderer.onFade = null; renderer.onCreated = {}; renderer.onFrameDrawn = null
         releaseGlObjects()
@@ -2094,6 +2114,13 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     // what lies under a point, for to pick from (View.pick)
     fun pick(px: Float, py: Float) {
         val (q, face) = board(px, py) ?: run { onPick(null); return }
+        // a sheet symbol opens that sheet (the smallest when they nest), only once the sheet's frame is shown
+        if (!three && shown != null && shown!!.none.isEmpty()) {
+            pickSheetHit(sheetHits, q[0], q[1])?.let { id ->
+                onSheet(id)
+                return
+            }
+        }
         // the finger's reach, in micrometres
         val tol = if (three) tap * density * renderer.orbit.unit(height)
         else tap * density / renderer.scale
@@ -2119,6 +2146,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
+            tapDownEpoch = sourceEpoch
             flingX = 0f
             flingY = 0f
             return true
@@ -2153,11 +2181,19 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         }
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (tapDownEpoch != sourceEpoch) return true
             pick(e.x, e.y)
             return true
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            if (tapDownEpoch != sourceEpoch) return true
+            if (!three && shown != null && shown!!.none.isEmpty()) {
+                board(e.x, e.y)?.let { (q, _) -> pickSheetHit(sheetHits, q[0], q[1]) }?.let { id ->
+                    onSheet(id)
+                    return true
+                }
+            }
             if (three || renderer.scale > fit * 1.5f) refit() else zoom(3f, e.x, e.y)
             requestRender()
             return true

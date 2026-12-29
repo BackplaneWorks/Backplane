@@ -879,7 +879,7 @@ class PlotStore {
         /** The pages whose last picture a watch may name pieces of: the first part of the plot's key (0 board, 1 schematic), the project (its
          *  threads show the same boards) and the file. A board's page and its 3D are one; the hub shows Gerbers as a board, on a page of their own. */
         fun pages(kind: String, project: String, path: String, board: String): List<String> = when (kind) {
-            "split" -> listOf("1|$project|", "0|$project|$board")
+            "split" -> listOf("1|$project|$path", "0|$project|$board")
             "schematic" -> listOf("1|$project|$path"); "gerbers" -> listOf("0|$project|$path|gerbers"); else -> listOf("0|$project|$path")
         }
         /** The keys a view shows by the hub's rule (kicad/watch.rs `key`), for a hub that does not answer them. */
