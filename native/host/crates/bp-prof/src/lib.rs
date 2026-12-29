@@ -361,6 +361,7 @@ mod tests {
     /// drain() takes every thread's values: tests that read it run one at a time
     pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
     #[test] fn async_roots_carry_children_across_polls() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); // (a snapshot's test takes the slow roots away)
         set_slow_ms("testroot", 0.0);
         struct Yield(bool);
         impl std::future::Future for Yield { type Output = (); fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> { if self.0 { std::task::Poll::Ready(()) } else { self.0 = true; cx.waker().wake_by_ref(); std::task::Poll::Pending } } }
