@@ -17,7 +17,7 @@ pub const GUI_REFUSAL: &str = "Backplane: agents do not open KiCad windows. Show
 pub const REFUSALS: &str = "refused.log";
 fn cmd_gui_text(program: &str, log: &Path) -> String {
     let l = log.to_string_lossy();
-    format!("@echo off\r\nrem Backplane: {program} is not for agents\r\npowershell -NoProfile -NonInteractive -Command \"$s=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID); $c=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ParentProcessId); $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.ParentProcessId); Add-Content -LiteralPath '{l}' -Value ('caller '+$p.ProcessId+' '+$p.Name+': '+$p.CommandLine+' :: {program} '+$c.CommandLine)\" >nul 2>&1\r\necho {GUI_REFUSAL} 1>&2\r\nexit /b 1\r\n")
+    format!("@echo off\r\nrem Backplane: {program} is not for agents\r\npowershell -NoProfile -NonInteractive -WindowStyle Hidden -Command \"$s=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID); $c=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ParentProcessId); $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.ParentProcessId); Add-Content -LiteralPath '{l}' -Value ('caller '+$p.ProcessId+' '+$p.Name+': '+$p.CommandLine+' :: {program} '+$c.CommandLine)\" >nul 2>&1\r\necho {GUI_REFUSAL} 1>&2\r\nexit /b 1\r\n")
 }
 /// The POSIX sh refusal (Linux, macOS, and Git Bash / MSYS2 / Cygwin on Windows, where `log` is in sh_path's form): LF line endings only.
 fn sh_gui_text(program: &str, log: &str) -> String {
@@ -275,6 +275,27 @@ mod tests {
         let mut c = std::process::Command::new("/bin/sh").arg(shim).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         c.wait_with_output().unwrap()
+    }
+    #[test] fn a_windows_path_is_in_the_mixed_form_every_posix_sh_on_windows_takes() {
+        assert_eq!(sh_path(r"C:\Users\Jürgen O'Neil\AppData\Local\Backplane\kicad\10.99.0-bp.12\bin\kicad-cli.exe", true), "C:/Users/Jürgen O'Neil/AppData/Local/Backplane/kicad/10.99.0-bp.12/bin/kicad-cli.exe");
+        assert_eq!(sh_path(r"\\?\C:\k\bin\kicad-cli.exe", true), "C:/k/bin/kicad-cli.exe");
+        assert_eq!(sh_path(r"\\?\UNC\srv\share\bin\kicad-cli.exe", true), "//srv/share/bin/kicad-cli.exe");
+        assert_eq!(sh_path(r"\\srv\share\kicad-cli.exe", true), "//srv/share/kicad-cli.exe");
+        assert_eq!(sh_path(r"/a\b", false), r"/a\b", "elsewhere the path as it is");
+    }
+    #[test] fn on_windows_every_cmd_has_an_lf_only_sh_shim_beside_it() {
+        let d = tmp("win-files"); let bin = d.join("bin"); std::fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("kicad-cli.exe"); std::fs::write(&cli, "").unwrap();
+        let shims = d.join("shims"); write_shims_for(&shims, &cli, true).unwrap();
+        for p in PROGRAMS.iter().chain(GUI_PROGRAMS) {
+            let cmd = std::fs::read_to_string(shims.join(format!("{p}.cmd"))).unwrap(); let sh = std::fs::read_to_string(shims.join(p)).unwrap();
+            assert!(cmd.starts_with("@echo off\r\n") && cmd.ends_with("\r\n") && !cmd.replace("\r\n", "").contains('\n'), "{p}.cmd keeps CRLF");
+            assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'), "{p}: LF only, a shebang Git Bash sees: {sh:?}");
+        }
+        assert_eq!(std::fs::read_to_string(shims.join("kicad-cli")).unwrap().lines().last().unwrap(), format!("exec '{}' \"$@\"", cli.display().to_string().replace('\\', "/")), "sh names the program with \"/\" (Windows)");
+        assert!(GUI_PROGRAMS.iter().all(|p| std::fs::read_to_string(shims.join(p)).unwrap().contains("not for agents")), "every GUI sh shim refuses");
+        assert!(GUI_PROGRAMS.iter().all(|p| std::fs::read_to_string(shims.join(format!("{p}.cmd"))).unwrap().contains("-WindowStyle Hidden")), "every GUI cmd shim hides powershell");
+        let _ = std::fs::remove_dir_all(&d);
     }
     /// (1) quoting: an apostrophe, a space, non-ASCII, `$` and a backtick in the runtime's path, run under /bin/sh against a stand-in exe;
     /// (2) exec: argv with spaces and quotes arrives as given, stdin is piped through, stdout, stderr and a non-zero exit come back unchanged.
