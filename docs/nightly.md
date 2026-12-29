@@ -11,8 +11,9 @@ newer nightly with this fix). This is alpha: nightly is for people who choose it
   the nightlies are `v0.15.4-nightly.*`. Once a release or hotfix claims `vX.Y.Z` (or `release/X.Y.Z`), the next nightly advances to `vX.Y.(Z+1)-nightly.*`
   and nightly hubs move straight to it; switching a nightly hub back to `stable` waits for `vX.Y.Z` or a later stable release. Every updater since 0.14
   accepts the shape (`tag_ok`).
-- Built, signed and packaged by `release.yml` exactly as a release (called by `nightly.yml` with `nightly: true`), telemetry baked in (the server sorts
-  the version as nightly), its manifest saying `"channel": "nightly"`.
+- Built, signed and packaged by `release.yml` exactly as a release (called by `nightly.yml` with `nightly: true`), with `"channel": "nightly"` in its manifest.
+  Scheduled and manual builds, including Linux-only builds, require both telemetry secrets. Each runner checks the packaged sender and the publish
+  job verifies every selected native archive before creating the nightly tag. See [the telemetry gates](release-playbook.md#telemetry-is-required-for-publication).
 - Published as a **prerelease of BackplaneWorks/Backplane**, so it is on the releases page (marked Pre-release) and in the one feed every hub reads.
   GitHub's "latest release" (what the README's install line takes) skips prereleases, so a fresh install is still the newest stable.
 - Its signed files are named `nightly-manifest.json`, `.sig`, `.keyid`, not `manifest.json*` (`update/run.rs` `NIGHTLY_SIGNED`), and 0.15.4 on read them

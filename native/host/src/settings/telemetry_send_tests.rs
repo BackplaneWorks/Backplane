@@ -7,7 +7,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
-// ---- the wire ----
+#[test]
+fn packaged_configuration_requires_the_real_endpoint_and_stamped_channel() {
+    let mut c = Cfg { url: ENDPOINT.into(), kid: "rel-test".into(), key: KEY.into(), channel: "release".into() };
+    let nightly = "1.2.3-nightly.20261228.1";
+    assert!(package_config_ok(&c, "1.2.3"));
+    assert!(package_config_ok(&c, "1.2.3-beta.1"));
+    assert!(!package_config_ok(&c, nightly));
+    c.channel = "nightly".into();
+    assert!(package_config_ok(&c, nightly));
+    assert!(!package_config_ok(&c, "1.2.3"));
+    c.url = "http://127.0.0.1:3799/api/v1/events".into();
+    assert!(!package_config_ok(&c, nightly));
+    c.url = ENDPOINT.into();
+    c.key.clear();
+    assert!(!package_config_ok(&c, nightly));
+}
 
 // ---- the planner and the outbox ----
 

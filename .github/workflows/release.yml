@@ -166,12 +166,19 @@ jobs:
           export BACKPLANE_COMMIT=$(git rev-parse --short HEAD)   # compiled into the hub: the guard checks an update against it
           # macOS: the floor the docs and install.sh state (13: CEF and Bun need it), whatever the build machine runs (the mini is on macOS 26); checked after packaging
           [ "${{ runner.os }}" != macOS ] || export MACOSX_DEPLOYMENT_TARGET=13.0
-          if [ "$GITHUB_EVENT_NAME" = push ] || [ -n "$NIGHTLY" ]; then
+          unset BACKPLANE_TELEMETRY_URL BACKPLANE_TELEMETRY_KID BACKPLANE_TELEMETRY_KEY
+          # A manually dispatched nightly also has GITHUB_EVENT_NAME=workflow_dispatch.
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ -n "$NIGHTLY" ]; then
             if [ -z "$TM_KID" ] || [ -z "$TM_KEY" ]; then
-              if [ "$GITHUB_EVENT_NAME" = push ]; then echo "::error::release requires both telemetry secrets"; exit 1; fi
-              echo "::warning::no telemetry key for nightly"
-            elif [[ ! "$TM_KID" =~ ^rel-[a-z0-9-]{1,28}$ ]] || [[ ! "$TM_KEY" =~ ^[0-9a-f]{64}$ ]]; then echo "::error::BACKPLANE_TELEMETRY_KID/KEY are malformed (want rel-..., 64 lowercase hex)"; exit 1
-            else export BACKPLANE_TELEMETRY_URL=https://backplaneworks.com/api/v1/events BACKPLANE_TELEMETRY_KID="$TM_KID" BACKPLANE_TELEMETRY_KEY="$TM_KEY"; echo "telemetry configured"; fi
+              echo "::error::release and nightly builds require both telemetry secrets"
+              exit 1
+            fi
+            if [[ ! "$TM_KID" =~ ^rel-[a-z0-9-]{1,28}$ ]] || [[ ! "$TM_KEY" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::BACKPLANE_TELEMETRY_KID/KEY are malformed (want rel-..., 64 lowercase hex)"
+              exit 1
+            fi
+            export BACKPLANE_TELEMETRY_URL=https://backplaneworks.com/api/v1/events BACKPLANE_TELEMETRY_KID="$TM_KID" BACKPLANE_TELEMETRY_KEY="$TM_KEY"
+            echo "telemetry configured"
           fi
           unset TM_KID TM_KEY
           # Windows installs the guard alone at the shortcut target. Keep its CRT
@@ -573,7 +580,7 @@ jobs:
           (cd pkg && 7z a -tzip -r "../$name" . > /dev/null)
           echo "ARCHIVE=$name" >> $GITHUB_ENV
       - name: verify packaged telemetry on the target
-        if: github.event_name == 'push' && !inputs.nightly
+        if: github.event_name != 'workflow_dispatch' || inputs.nightly
         run: python3 scripts/check-packaged-telemetry.py "$ARCHIVE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -787,15 +794,20 @@ jobs:
             manifest.json.sig
             manifest.json.keyid
           retention-days: 7
-      - name: verify stable release before publication
-        if: github.event_name == 'push' && !inputs.nightly && !contains(github.ref_name, '-')
+      - name: verify signed assets and packaged telemetry before publication
+        id: verify_release
+        if: github.event_name != 'workflow_dispatch' || inputs.nightly
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
-          mkdir -p "$RUNNER_TEMP/verify-release"
-          mv backplane-"$TAG"-*.* install.sh SHA256SUMS manifest.json* "$RUNNER_TEMP/verify-release/"
-          python3 scripts/backplane-verify-release-assets.py "$RUNNER_TEMP/verify-release" --version "${TAG#v}" --expected-commit "$GITHUB_SHA"
+          # Check the entire upload set, including Linux-only nightlies and the
+          # nested native archives in the compatibility bundles.
+          mkdir "$RUNNER_TEMP/verify-release"
+          mv backplane-*.* install.sh SHA256SUMS manifest.json* "$RUNNER_TEMP/verify-release/"
+          python3 scripts/backplane-verify-release-assets.py "$RUNNER_TEMP/verify-release" --version "${TAG#v}" --expected-commit "$GITHUB_SHA" --platforms "$PLATFORMS"
           mv "$RUNNER_TEMP/verify-release/"* .
       - name: publish (tags only, signed only; manifest and signature go last)
-        if: github.event_name == 'push' && !inputs.nightly && steps.sign.outputs.signed == 'true'
+        if: github.event_name == 'push' && !inputs.nightly && steps.sign.outputs.signed == 'true' && steps.verify_release.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -804,6 +816,14 @@ jobs:
           files="backplane-*.tar.gz backplane-*.zip backplane-$TAG-android.apk backplane-$TAG-android.aab install.sh SHA256SUMS"
           # a draft made ahead for this tag (its title and notes written by hand, e.g. "Backplane 0.16.0") is filled and published as it is; else a new one
           if [ -n "$(gh api "repos/$GH_REPO/releases" --paginate -q ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -1)" ]; then
+            # --clobber replaces same-name files but leaves unrelated draft assets intact.
+            gh release view "$TAG" --json assets | python3 -c '
+          import json, sys
+          extra = {a["name"] for a in json.load(sys.stdin)["assets"]
+                   if a["name"].lower().endswith((".tar.gz", ".zip"))} - set(sys.argv[1:])
+          if extra:
+              sys.exit("draft contains unverified archives: " + repr(sorted(extra)))
+          ' $files
             echo "filling the draft release made for $TAG"; gh release upload "$TAG" --clobber $files
           else
             gh release create "$TAG" $pre --draft --title "$TAG" --notes "" $files
@@ -812,7 +832,7 @@ jobs:
           gh release upload "$TAG" manifest.json manifest.json.sig manifest.json.keyid
           gh release edit "$TAG" --draft=false
       - name: publish the nightly (signed only; its signed files under their nightly names, uploaded last)
-        if: inputs.nightly && steps.sign.outputs.signed == 'true'
+        if: inputs.nightly && steps.sign.outputs.signed == 'true' && steps.verify_release.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

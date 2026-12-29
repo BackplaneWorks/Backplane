@@ -2,6 +2,13 @@
 
 This page comes from docs/release-retro-0.16.0.md. Times are relative to the planned tag time, T. A few steps depend on changes still awaiting the person's approval (see the retro's "Approve to implement" list). Those are marked *(pending)*.
 
+## Telemetry is required for publication
+
+- Publish Backplane through `release.yml` for stable and prerelease tags or through `nightly.yml` for scheduled and manual nightlies. The build requires both Actions secrets, `BACKPLANE_TELEMETRY_KID` and `BACKPLANE_TELEMETRY_KEY`. See [telemetry configuration](telemetry.md#endpoint-key-and-builds).
+- Each native runner checks the packaged hub and a signed loopback send. Before publication, the workflow verifies the signed manifest, the exact target set, the telemetry marker in each native hub, and the nested archives in the legacy bundles. Only nightlies support `linux` and `linux-x64` subsets.
+- Run `scripts/release-dispatch.sh watch RUN_ID` through completion. A failed check stops the release. Fix the inputs and rebuild. Never publish local archives or promote a dry run. Only direct `release.yml` dry runs skip the telemetry gates.
+- To repeat the offline check on staged files before the nightly manifest rename, run `python3 scripts/backplane-verify-release-assets.py DIR --version VERSION --expected-commit SHA --platforms all`. Use the version without the leading `v`, the full commit SHA and the exact platform selection.
+
 ## T-48 h: decide the scope
 
 - [ ] **Write down the release bar once**: the platforms, the gate list below and the known-issue policy. Get the person's OK on it. Any change to the bar later goes in writing, with what it costs in time.
