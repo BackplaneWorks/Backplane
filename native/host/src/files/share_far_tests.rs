@@ -30,6 +30,9 @@ async fn two(tag: &str, speed: u64) -> Two {
     let dir = crate::plat::tmp::canonical(&format!("{tag}-proj"));
     b.hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":dir.to_string_lossy(),"at":1})).await.unwrap();
     b.hub.commit(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":2})).await.unwrap();
+    // node_extra starts a bare hub. Binary file.piece calls dispatch directly,
+    // but metadata and message-image requests use the owning hub's RPC table.
+    b.hub.register_rpc(Arc::new(Piece));
     refresh(&b.hub).await;
     // (what `b` shares: without it every request is "not ready")
     let feed = crate::net::feed::Feed::new(); feed.start(&b.hub).await; let _ = sb.feed.set(feed);
