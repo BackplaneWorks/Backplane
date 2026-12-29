@@ -1730,19 +1730,22 @@ object DataClient {
         runCatching { val f = outboxFile(); val tmp = java.io.File(f.path + ".tmp"); tmp.writeText(o.encode()); tmp.renameTo(f) }
     }
     fun outboxRows(tid: String): List<QRow> = hubKey()?.let { outbox.rows(it, tid, going) } ?: emptyList()
-    /** Edit or Remove on an Unsent row of this phone's: out of the outbox; Edit answers the text for the draft. */
-    fun outboxAct(b: QButton): String {
-        val it = outbox.item(b.value) ?: return ""
+    /** Edit or Remove on an Unsent row of this phone's: out of the outbox; Edit puts the text into the draft. */
+    private fun outboxAct(tid: String, b: QButton) {
+        val it = outbox.item(b.value) ?: return
         keepOutbox(outbox.remove(b.value))
-        return if (b.action == Outbox.EDIT) it.text else ""
+        if (b.action == Outbox.EDIT) backToDraft(tid, it.text)
     }
     private fun refused(tid: String, text: String, why: String, reply: Map<String, String>? = null) {
         sendError = sendError + (tid to why)
         // what it answered comes back over the draft too
         val id = reply?.get("id"); val rt = reply?.get("text")
         if (id != null && rt != null && tid !in replying) replying = replying + (tid to DReplyRef(id, rt, (entries[tid] ?: emptyList()).firstOrNull { it.id == id }?.kind ?: "assistant"))
-        val d = field(tid).text
-        val t = if (d.isBlank()) text else d.trimEnd() + "\n\n" + text
+        backToDraft(tid, text)
+    }
+    /** Words come back into this thread's draft, whatever is on show. */
+    private fun backToDraft(tid: String, text: String) {
+        val t = Outbox.draft(field(tid).text, text)
         setField(tid, TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length)), typed = false)
     }
     /** One of the outbox to the hub. False: no answer, it stays. */
@@ -2088,17 +2091,27 @@ object DataClient {
     private fun updateQueue(tid: String, rows: List<QRow>) {
         queues = if (rows.isEmpty()) queues - tid else queues + (tid to rows)
     }
-    /** A queue row's button; q-edit and o-edit answer the message's text (it left the queue, or the far outbox) for the draft. */
-    suspend fun queueAct(tid: String, b: QButton): String {
+    /** why a queue row's button did nothing, shown under the strip until the next press */
+    var queueError by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    /** A queue row's button. In the client's own scope: the hub takes the message out before it answers, and the person may have left the thread by then. */
+    fun queuePress(tid: String, b: QButton) {
+        queueError = queueError - tid
+        if (Outbox.isOwn(b.action)) return outboxAct(tid, b)
+        scope.launch { try { queueAct(tid, b) } catch (e: Exception) { queueError = queueError + (tid to (e.message ?: "")) } }
+    }
+    /** q-edit and o-edit answer the message's text (it left the queue, or the far outbox): into this thread's draft at once, before anything else is asked. */
+    private suspend fun queueAct(tid: String, b: QButton) {
         val row = queues[tid]?.firstOrNull { b in it.buttons }
         val r = call("queue.act", JSONObject().put("thread", tid).put("action", b.action).put("value", b.value))
+        // (a null `text` is a message that was no longer there)
+        val words = if (r.isNull("text")) "" else r.optString("text")
+        if (b.action.endsWith("-edit") && words.isNotEmpty()) backToDraft(tid, words)
         if (row != null && (b.action == "o-remove" || b.action == "o-edit")) {
             entries = entries + (tid to entries[tid].orEmpty().filterNot { it.id == row.msg || it.clientId == row.msg })
             updateQueue(tid, queues[tid].orEmpty().filterNot { it.msg == row.msg })
             save()
         }
         runCatching { loadQueue(tid) }
-        return r.optString("text")
     }
     // a buy thread's Order card (feature order): the hub's, drawn as it says; null for any other thread
     data class OrderStep(val label: String, val mark: String)

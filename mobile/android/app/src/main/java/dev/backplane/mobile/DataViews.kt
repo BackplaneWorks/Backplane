@@ -1957,7 +1957,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 if (queue.isNotEmpty()) {
                     // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
                     val recipient = DataClient.bots.firstOrNull { it.thread == id }?.name
-                    QueueStrip(id, queue, recipient) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
+                    QueueStrip(id, queue, recipient)
                 }
             }
             if ((box != null || asked != null) && !chrome.modalSecretEditor) {

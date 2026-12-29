@@ -45,6 +45,8 @@ class Outbox(val items: List<OItem> = emptyList()) {
         const val EDIT = "u-edit"
         const val REMOVE = "u-remove"
         fun isOwn(action: String) = action == EDIT || action == REMOVE
+        /** words that come back to a draft: under what it holds */
+        fun draft(held: String, adding: String): String = if (held.isBlank()) adding else held.trimEnd() + "\n\n" + adding
         /** what [encode] wrote; anything unreadable is an empty outbox */
         fun decode(s: String?): Outbox {
             if (s.isNullOrBlank()) return Outbox()
