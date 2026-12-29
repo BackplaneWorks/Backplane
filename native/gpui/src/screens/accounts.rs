@@ -261,9 +261,10 @@ pub fn thread_changed(this: &mut Backplane, selected: &str) {
 
 /// Setup's Connect for `provider`: one request, `onboard.connect`, whose answer is the snapshot (it comes back as `acct`): the CLI's own
 /// login is used when there is one, else the account "Default" starts its sign-in and `got` opens its link. No name is asked for.
-pub fn connect(this: &mut Backplane, provider: &str) {
+/// `another` (Add another account) always starts the sign-in of a new account beside the ones there are.
+pub fn connect(this: &mut Backplane, provider: &str, another: bool) {
     this.screens.acct.notice.clear();
-    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("onboard.connect".into(), Secret(json!({"provider": provider})), "acct")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
+    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("onboard.connect".into(), Secret(json!({"provider": provider, "another": another})), "acct")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
 }
 /// The link to open now for setup's Connect: the newest live attempt of the account `opening` that has its link and was not opened yet.
 pub fn link_to_open(snap: &Value, opening: &str, opened: &std::collections::HashSet<String>) -> Option<(String, String)> {
@@ -275,9 +276,9 @@ pub fn link_to_open(snap: &Value, opening: &str, opened: &std::collections::Hash
 pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     if !v.is_object() { return }
     this.screens.acct.notice = v["error"].as_str().unwrap_or("").to_string();
-    // setup's Connect answered: signed in already (the CLI's own login), so setup moves on; or the account whose link is to open
+    // setup's Connect answered: signed in already (the CLI's own login), so setup looks again; or the account whose link is to open
     if v["onboard"].is_object() {
-        if v["onboard"]["connected"] == true { this.screens.acct.opening.clear(); if this.data["tour"]["id"] == "agents" { let _ = this.tx.try_send(Command::Action("ob-next".into(), String::new())); } }
+        if v["onboard"]["connected"] == true { this.screens.acct.opening.clear(); if this.data["tour"].is_object() { let _ = this.tx.try_send(Command::Action("ob-check".into(), String::new())); } }
         else { let pid = string(&v["onboard"], "profile"); for a in attempts_of(&v, &pid) { this.screens.acct.opened.remove(&string(&a, "id")); } this.screens.acct.opening = pid; }
     }
     if let Some((aid, url)) = link_to_open(&v, &this.screens.acct.opening, &this.screens.acct.opened) { cx.open_url(&url); this.screens.acct.opened.insert(aid); this.screens.acct.opening.clear(); }
