@@ -92,8 +92,11 @@ pub fn tokens(s: &str) -> Vec<Tok> {
         if hidden(&name) {
             if !close && !self_closed && name != "embed" {
                 // skip to its closing tag (or the end)
-                let want = format!("</{name}"); let lower = s[i..].to_ascii_lowercase();
-                i += match lower.find(&want) { Some(k) => k + s[i + k..].find('>').map_or(s.len() - i - k, |e| e + 1), None => s.len() - i };
+                let want = format!("</{name}");
+                let end = s[i..].match_indices("</").map(|(k, _)| k).find(|&k| {
+                    s.as_bytes()[i + k..].get(..want.len()).is_some_and(|b| b.eq_ignore_ascii_case(want.as_bytes()))
+                });
+                i += match end { Some(k) => k + s[i + k..].find('>').map_or(s.len() - i - k, |e| e + 1), None => s.len() - i };
             }
             continue;
         }
