@@ -1273,7 +1273,7 @@ struct Actor {
     early: Option<oneshot::Sender<Result<(), String>>>,
     /// The worktree job that ran when the command being handled was sent (`Cmd::Way`).
     wt_job: Option<crate::commands::worktree::Job>,
-    hist_tx: Option<mpsc::Sender<(Option<JobGuard>, HistJob)>>, person: bool, /** the newest turn here is the person's own press (Copy.turns) */ pressed: bool,
+    hist_tx: Option<mpsc::Sender<(Option<JobGuard>, HistJob)>>, /** whether `jobs_start` queued a turn start capture for the current turn */ hist_started: bool, person: bool, /** the newest turn here is the person's own press (Copy.turns) */ pressed: bool,
     guess: crate::present::suggest::Guess, /** the newest turn is one the person's message began, not a wake or a queued start: a process started for it is asked for the next prompt (suggests) */ by_person: bool,
     ag: Arc<Agents>, th: String, cx: Cx, live_proc: Option<Live>,
     lines: Option<proc::Lines>, exit: Option<oneshot::Receiver<Exit>>,
@@ -1503,7 +1503,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -2682,12 +2682,18 @@ impl Actor {
         if self.hist_ends.n.load(Relaxed) > 0 { if let Some(re) = self.early.take() { let _ = re.send(Ok(())); } }
         ends_settled(self.hist_ends.clone(), self.ag.clone(), self.th.clone(), CKPT_SAY, stop_gen).await
     }
-    fn jobs_start(&mut self, cwd: &str, entry: &str) { self.hist(HistJob::Start(cwd.to_string(), entry.to_string())) }
+    fn jobs_start(&mut self, cwd: &str, entry: &str) { self.hist_started = true; self.hist(HistJob::Start(cwd.to_string(), entry.to_string())) }
     /// A tool call ended (Steps.claude): a step after it. A turn ended (Ended.out): a step and a checkpoint.
     fn jobs_step(&mut self, entry: &str) { let cwd = self.cwd.clone(); self.hist(HistJob::Step(cwd, entry.to_string())) }
-    fn jobs_end(&mut self) { let cwd = self.cwd.clone(); self.hist(HistJob::End(cwd)); let (ag, th) = (self.ag.clone(), self.th.clone());
+    fn jobs_end(&mut self) {
+        // Only emit `HistJob::End` when `jobs_start` actually started history tracking for this turn:
+        // a failure inside `guard_turn_start` (e.g. pre-turn snapshot timeout) never ran `jobs_start` or the agent,
+        // so queueing an unmatched `HistJob::End` would capture an initial baseline with `w=""` and display a phantom "1 design change".
+        if std::mem::take(&mut self.hist_started) { let cwd = self.cwd.clone(); self.hist(HistJob::End(cwd)); }
+        let (ag, th) = (self.ag.clone(), self.th.clone());
         let guard = ag.turn_guards.lock().unwrap().remove(&th); // this turn's (#1163), taken now: the next turn's may be in place before the task below runs
-        tokio::spawn(async move { if let Some(g) = guard { ag.turn_guard_end(&th, g).await } ag.design_turn_end(&th).await }); }
+        tokio::spawn(async move { if let Some(g) = guard { ag.turn_guard_end(&th, g).await } ag.design_turn_end(&th).await });
+    }
     /// A thread's design-history captures run one after another, in the order they were asked for: two captures overlapping on one thread's index could see each other's
     /// changes (a step logged against the wrong entry, or an index lock clash), and a turn's end capture must not be overtaken by the next turn's start.
     /// Bounded: a burst of tool-end steps past HIST_STEPS_MAX waiting is dropped (counted), starts and ends always fit. The worker ends after HIST_IDLE with nothing to do
@@ -3561,6 +3567,36 @@ mod remake_tests {
         let eph = super::Actor::new(ag.clone(), "mailcoord-b1-1".into());
         assert!(eph.can_reap_idle(), "ephemeral idle actor without live_proc still arms retirement");
         a.live_proc = None;
+        ag.shutdown();
+    }
+
+    #[tokio::test]
+    async fn jobs_end_skips_hist_end_when_turn_failed_before_jobs_start() {
+        use std::sync::Arc;
+        use serde_json::json;
+        let home = crate::plat::tmp::dir("hist-end-gate");
+        std::fs::write(home.join("events.jsonl"), "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/tmp\",\"at\":1}\n").unwrap();
+        let hub = crate::hub::Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let ag = super::Agents::start_with(hub, super::proc::Cli::standin(&home)).await.unwrap();
+        let mut a = super::Actor::new(ag.clone(), "t1".into());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        a.hist_tx = Some(tx);
+        a.cwd = "/tmp".into();
+
+        // Pre-turn failure (e.g. snapshot timeout in guard_turn_start): jobs_start never ran, so jobs_end must not emit HistJob::End.
+        a.jobs_end();
+        assert!(rx.try_recv().is_err(), "unmatched jobs_end must not queue HistJob::End");
+
+        // Normal turn: jobs_start arms history tracking, and jobs_end emits HistJob::End once.
+        a.jobs_start("/tmp", "u1");
+        a.jobs_end();
+        assert!(matches!(rx.try_recv(), Ok((_, super::HistJob::Start(..)))), "expected HistJob::Start");
+        assert!(matches!(rx.try_recv(), Ok((_, super::HistJob::End(..)))), "expected HistJob::End");
+
+        // A second jobs_end without another jobs_start must not emit another HistJob::End.
+        a.jobs_end();
+        assert!(rx.try_recv().is_err(), "second jobs_end without jobs_start must not queue HistJob::End");
+
         ag.shutdown();
     }
 }
