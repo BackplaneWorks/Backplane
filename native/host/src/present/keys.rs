@@ -1102,9 +1102,20 @@ struct UsageCacheEntry {
     ago_meta: UsageAgoPatchMeta,
     valid_from: u64,
     valid_until: u64,
-    usage: Value,
+    usage_id: u64,
+    usage: Arc<Value>,
     chip: String,
 }
+
+static NEXT_USAGE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn next_usage_id() -> u64 {
+    NEXT_USAGE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+static USAGE_NULL_ARC: std::sync::LazyLock<Arc<Value>> =
+    std::sync::LazyLock::new(|| Arc::new(Value::Null));
 
 static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> =
     std::sync::LazyLock::new(Default::default);
@@ -1258,14 +1269,21 @@ static PROJECT_USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<ProjectUsag
 const PROJECT_USAGE_CACHE_CAP: usize = 16;
 
 pub fn usage(st: &State, id: &str, now: u64) -> Value {
-    usage_and_chip(st, id, now).0
+    let (_, arc, _) = usage_and_chip_arc(st, id, now);
+    (*arc).clone()
 }
 /// Combined `usage` + `tok_chip` sharing a single `task_tree_refs(st, id)` traversal, single `tok` prefix,
 /// single `tv_sum` / `mix` assembly, and single `accounts.inventory` JSON parse, with fine-grained bounded caching
 /// keyed on `(st_ptr, state_id, usage_global_rev, usage_acct_rev_if_bot, usage_thread_rev, id)` and exact `ago`/day validity bounds.
 pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
+    let (_, arc, chip) = usage_and_chip_arc(st, id, now);
+    ((*arc).clone(), chip)
+}
+/// Zero-clone cached `usage` + `tok_chip`: returns `(usage_id, Arc<Value>, chip)` where `usage_id` is a monotonic
+/// non-zero ID that changes whenever `usage` is rebuilt or patched in place (0 when the thread does not exist).
+pub fn usage_and_chip_arc(st: &State, id: &str, now: u64) -> (u64, Arc<Value>, String) {
     use super::tokstats as ts;
-    let Some(t) = st.threads.get(id) else { return (Value::Null, String::new()) };
+    let Some(t) = st.threads.get(id) else { return (0, Arc::clone(&USAGE_NULL_ARC), String::new()) };
     let st_ptr = st as *const State as usize;
     let state_id = st.state_id.0;
     let usage_global_rev = st.usage_global_rev;
@@ -1277,18 +1295,19 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let usage_kids_rev = st.usage_kids_rev(id);
     let running = t.turn == crate::state::Turn::Running;
     let day_num = now / 86_400;
-    let try_hit_entry = |hit: &mut UsageCacheEntry| -> Option<(Value, String)> {
+    let try_hit_entry = |hit: &mut UsageCacheEntry| -> Option<(u64, Arc<Value>, String)> {
         if hit.usage_thread_rev == usage_thread_rev {
             if now >= hit.valid_from && now < hit.valid_until {
-                return Some((hit.usage.clone(), hit.chip.clone()));
+                return Some((hit.usage_id, Arc::clone(&hit.usage), hit.chip.clone()));
             }
             // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
             // boundary while UTC day and quota window resets are unchanged.
             if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
-                hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                hit.ago_meta.patch_in_place(Arc::make_mut(&mut hit.usage), now);
+                hit.usage_id = next_usage_id();
                 hit.valid_from = now;
                 hit.valid_until = hit.ago_meta.compute_valid_until(now).min(hit.next_quota_reset.max(now.saturating_add(1)));
-                return Some((hit.usage.clone(), hit.chip.clone()));
+                return Some((hit.usage_id, Arc::clone(&hit.usage), hit.chip.clone()));
             }
         } else if running
             && now > 0
@@ -1305,7 +1324,8 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             // rebuilding `modelRoles`, `totals`, `sparkBars`, `feeds`/`mems`, `binding_quota_window`,
             // `efficiency`, and `insights`.
             let lv = live(st, id);
-            if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
+            let usage_mut = Arc::make_mut(&mut hit.usage);
+            if let Some(turns) = usage_mut.get_mut("turns").and_then(Value::as_array_mut) {
                 let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
                 match (has_live, ts::live_turn_json(&lv)) {
                     (true, Some(lt)) => turns[0] = lt,
@@ -1315,10 +1335,11 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 }
             }
             if now < hit.valid_from || now >= hit.valid_until {
-                hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                hit.ago_meta.patch_in_place(usage_mut, now);
                 hit.valid_from = now;
                 hit.valid_until = hit.ago_meta.compute_valid_until(now).min(hit.next_quota_reset.max(now.saturating_add(1)));
             }
+            hit.usage_id = next_usage_id();
             let chip = if hit.kid_mix.is_empty() {
                 ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
             } else if hit.self_mix.is_empty() {
@@ -1328,7 +1349,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             };
             hit.usage_thread_rev = usage_thread_rev;
             hit.chip = chip;
-            return Some((hit.usage.clone(), hit.chip.clone()));
+            return Some((hit.usage_id, Arc::clone(&hit.usage), hit.chip.clone()));
         }
         None
     };
@@ -1573,6 +1594,8 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         bot_handed: if bot_id.is_some() && sess_handed > 0 { Some((sess_handed, sess_why.to_string())) } else { None },
     };
     let valid_until = ago_meta.compute_valid_until(now).min(next_quota_reset.max(now.saturating_add(1)));
+    let usage_id = next_usage_id();
+    let usage_arc = Arc::new(out);
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         cache.retain(|e| !(e.st_ptr == st_ptr && e.state_id == state_id && e.id == id));
         if cache.len() >= USAGE_CACHE_CAP {
@@ -1603,11 +1626,12 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             ago_meta,
             valid_from: now,
             valid_until,
-            usage: out.clone(),
+            usage_id,
+            usage: Arc::clone(&usage_arc),
             chip: chip.clone(),
         });
     }
-    (out, chip)
+    (usage_id, usage_arc, chip)
 }
 /// An account's name for the panel: a saved account's label, else the CLI's own login
 fn account_name_with_inv(st: &State, provider: &str, id: &str, inv_parsed: Option<&Value>) -> String {
@@ -2726,6 +2750,74 @@ mod tests {
         }
         let cached_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!("BENCH present.keys: uncached={uncached_us:.1}us cached={cached_us:.1}us speedup={:.1}x", uncached_us / cached_us.max(0.001));
+    }
+
+    #[test]
+    fn usage_and_chip_arc_zero_clone_and_monotonic_id_parity() {
+        let mut st = State::new();
+        let now: u64 = 1_785_000_000;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"u1","project":"p1","title":"T","provider":"claude","model":"claude-opus-5-5","at":10}));
+        st.apply(&json!({"$":"TurnChanged","thread":"u1","state":"running","at":now - 20}));
+        let ring: Vec<String> = (0..30u64).map(|k| {
+            let at = now - 3000 + k * 97;
+            format!("{}/15000000/{}/{}/claude-opus-5-5", 12_000 + k * 500, 40_000 + k * 2000, at)
+        }).collect();
+        st.apply(&json!({"$":"SettingSet","key":"usage.u1","value":"110000/200000","at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.u1","value":"30/50000/800000/40000/25000/0/2500000000/30/30","at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.u1","value":"claude|claude-opus-5-5\t20/30000/500000/25000/15000/0/1800000000/20/20/0/0\nclaude|claude-sonnet-5-5\t10/20000/300000/15000/10000/0/700000000/10/10/0/0","at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tr.u1","value":ring.join(" "),"at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"turn.last.u1","value":format!("1500/40000/2000/800/0/90000000/{}/irwotc/claude|claude-opus-5-5", now - 125),"at":now - 40}));
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.u1","value":"400/12000/500/200/15000000","at":now - 10}));
+
+        USAGE_CACHE.lock().unwrap().clear();
+        let (id1, arc1, chip1) = usage_and_chip_arc(&st, "u1", now);
+        assert_ne!(id1, 0);
+        // 1. Exact cache hit returns identical usage_id and Arc::ptr_eq (zero deep clone)
+        let (id2, arc2, chip2) = usage_and_chip_arc(&st, "u1", now);
+        assert_eq!(id1, id2, "cache hit must preserve usage_id");
+        assert!(Arc::ptr_eq(&arc1, &arc2), "cache hit must return Arc::ptr_eq without cloning Value");
+        assert_eq!(chip1, chip2);
+
+        // 2. `ago`-only patch assigns fresh monotonic usage_id and matches cold rebuild
+        let (id_ago, arc_ago, chip_ago) = usage_and_chip_arc(&st, "u1", now + 120);
+        assert!(id_ago > id1, "ago patch must assign a fresh monotonic usage_id");
+        assert!(!Arc::ptr_eq(&arc1, &arc_ago));
+        USAGE_CACHE.lock().unwrap().clear();
+        let (ref_ago, ref_chip_ago) = usage_and_chip(&st, "u1", now + 120);
+        assert_eq!(*arc_ago, ref_ago, "ago patch must match fresh rebuild");
+        assert_eq!(chip_ago, ref_chip_ago);
+
+        // 3. `turn.live` streaming patch assigns fresh monotonic usage_id and matches cold rebuild
+        let (id_pre, _, _) = usage_and_chip_arc(&st, "u1", now + 120);
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.u1","value":"900/25000/1200/400/30000000","at":now + 121}));
+        let (id_live, arc_live, chip_live) = usage_and_chip_arc(&st, "u1", now + 121);
+        assert!(id_live > id_pre, "turn.live patch must assign a fresh monotonic usage_id");
+        USAGE_CACHE.lock().unwrap().clear();
+        let (ref_live, ref_chip_live) = usage_and_chip(&st, "u1", now + 121);
+        assert_eq!(*arc_live, ref_live, "turn.live patch must match fresh rebuild");
+        assert_eq!(chip_live, ref_chip_live);
+
+        // 4. Missing thread returns (0, Null, "")
+        let (id_miss, arc_miss, chip_miss) = usage_and_chip_arc(&st, "no_such_thread", now);
+        assert_eq!(id_miss, 0);
+        assert!(arc_miss.is_null());
+        assert!(chip_miss.is_empty());
+
+        // 5. Micro-benchmark: deep-cloning usage_and_chip vs zero-clone usage_and_chip_arc on cache hit
+        let _ = usage_and_chip_arc(&st, "u1", now + 121);
+        let iters = 2000usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(usage_and_chip(&st, "u1", now + 121));
+        }
+        let clone_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(usage_and_chip_arc(&st, "u1", now + 121));
+        }
+        let arc_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH present.unified.usage hit: clone={clone_us:.2}us arc={arc_us:.2}us speedup={:.1}x", clone_us / arc_us.max(0.001));
     }
 }
 
