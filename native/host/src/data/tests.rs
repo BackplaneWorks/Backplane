@@ -2860,6 +2860,53 @@ async fn a_slow_sheet_cannot_replace_a_later_board_watch_or_its_resync() {
     assert_eq!(ask(&mut ws, 6, "notify.page", json!({})).await["result"]["rows"], json!(["off"]));
 }
 
+/// Answers `review.checks` when the test lets one go, and counts those that began, and the ticks between them.
+struct Checks { go: tokio::sync::Semaphore, began: Mutex<Vec<String>> }
+impl RpcHandler for Checks {
+    fn methods(&self) -> &'static [&'static str] { &["review.checks", "review.bom", "review.tick"] }
+    fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            if m == "review.checks" { self.began.lock().unwrap().push(s(p, "commit").to_string()); self.go.acquire().await.unwrap().forget(); }
+            if m == "review.tick" { self.began.lock().unwrap().push(format!("tick {}{}", s(p, "thread"), p["index"])); return vec![json!({"t":"reply","id":id,"ok":true,"result":{"ticked":{"tasks":[]}}})] }
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"report":{"page":m,"line":p["commit"]}}})]
+        })
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_reviews_checks_run_and_the_checks_run_one_by_one() {
+    let (hub, port) = up("checks-beside").await; let k = Arc::new(Checks { go: tokio::sync::Semaphore::new(0), began: Mutex::new(vec![]) }); hub.register_rpc(k.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let page = |c: &str| json!({"thread":"t1","page":"checks","commit":c});
+    for (i, c) in [(1, "a"), (2, "b"), (3, "c")] { say(&mut ws, i, "review.page", page(c)).await }
+    let quick = async { say(&mut ws, 4, "thread.entries", json!({"thread":"t1"})).await; say(&mut ws, 5, "review.page", json!({"thread":"t1","page":"bom"})).await; replies(&mut ws, 2).await };
+    let r = tokio::time::timeout(Duration::from_secs(10), quick).await.expect("nothing waits for the checks");
+    assert_eq!(r.iter().map(|r| (r["id"].as_u64(), r["ok"].as_bool())).collect::<Vec<_>>(), [(Some(4), Some(true)), (Some(5), Some(true))], "{r:?}");
+    for _ in 0..500 { if !k.began.lock().unwrap().is_empty() { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    tokio::time::sleep(Duration::from_millis(100)).await; assert_eq!(*k.began.lock().unwrap(), ["a"], "the next one waits for it");
+    k.go.add_permits(1); let r = replies(&mut ws, 1).await; assert_eq!((r[0]["id"].as_u64(), &r[0]["result"]["report"]["line"]), (Some(1), &json!("a")), "{r:?}");
+    for _ in 0..500 { if k.began.lock().unwrap().len() == 2 { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    // the phone leaves: the one that runs ends, the one behind it never starts
+    drop(ws); tokio::time::sleep(Duration::from_millis(300)).await; k.go.add_permits(5); tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*k.began.lock().unwrap(), ["a", "b"]);
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_box_ticked_during_the_checks_goes_behind_them_and_holds_up_nothing() {
+    let (hub, port) = up("checks-tick").await; let k = Arc::new(Checks { go: tokio::sync::Semaphore::new(0), began: Mutex::new(vec![]) }); hub.register_rpc(k.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let began = |n: usize| { let k = k.clone(); async move { for _ in 0..500 { if k.began.lock().unwrap().len() >= n { break } tokio::time::sleep(Duration::from_millis(10)).await } tokio::time::sleep(Duration::from_millis(100)).await; k.began.lock().unwrap().clone() } };
+    let (page, tick) = (|c: &str| json!({"thread":"t1","page":"checks","commit":c}), |t: &str, i: u64| json!({"thread":t,"index":i}));
+    say(&mut ws, 1, "review.page", page("a")).await; assert_eq!(began(1).await, ["a"]);
+    say(&mut ws, 2, "review.tick", tick("t1", 0)).await; say(&mut ws, 3, "review.tick", tick("t1", 1)).await; say(&mut ws, 4, "review.page", page("b")).await;
+    let r = tokio::time::timeout(Duration::from_secs(10), ask(&mut ws, 5, "thread.entries", json!({"thread":"t1"}))).await.expect("a tick that waits holds up nothing"); assert_eq!((r["id"].as_u64(), r["ok"].as_bool()), (Some(5), Some(true)));
+    assert_eq!(began(1).await, ["a"], "the ticks wait for the checks of their thread");
+    k.go.add_permits(1); let r = replies(&mut ws, 3).await;
+    assert_eq!(r.iter().map(|r| (r["id"].as_u64(), r["ok"].as_bool())).collect::<Vec<_>>(), [(Some(1), Some(true)), (Some(2), Some(true)), (Some(3), Some(true))], "{r:?}");
+    assert_eq!(began(4).await, ["a", "tick t10", "tick t11", "b"], "and the checks asked after them read them");
+    // the phone ticks once more and leaves: the box is ticked all the same
+    say(&mut ws, 6, "review.tick", tick("t1", 2)).await; ask(&mut ws, 7, "thread.entries", json!({"thread":"t1"})).await; drop(ws); tokio::time::sleep(Duration::from_millis(200)).await;
+    k.go.add_permits(1); assert_eq!(began(5).await[4..], ["tick t12"]);
+    // with no checks running a tick is answered in the loop, as before
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await; assert_eq!(ask(&mut ws, 8, "review.tick", tick("t1", 3)).await["ok"], true); assert_eq!(began(6).await[5..], ["tick t13"]);
+}
+
 /// Keeps what is set, and answers `thread.budget` and `thread.quota` with ok, remembering what they were asked.
 struct Keeps(Mutex<Vec<(String, Value)>>);
 impl RpcHandler for Keeps {
