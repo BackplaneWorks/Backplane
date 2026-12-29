@@ -86,8 +86,50 @@ pub fn installer_line(p: &WinInstaller, dest: &Path) -> String { if inno(p) { fo
 pub fn uninstall_key(p: &WinInstaller) -> String { if inno(p) { "Git_is1".into() } else { format!("{}{}", p.name, p.version.replace('.', "")) } }
 /// The program a pinned install leaves in its folder, which the hub then uses: FreeCAD's console program, Git's git.exe.
 pub fn placed(p: &WinInstaller, dir: &Path) -> PathBuf { if inno(p) { dir.join("cmd").join("git.exe") } else { dir.join("bin").join("freecadcmd.exe") } }
+/// macOS Homebrew bin dir holding a runnable `git` when no directory ahead of `/usr/bin` already provides one.
+/// Preserves any user-selected `git` preceding `/usr/bin` and ignores non-executable files.
+pub fn mac_git_dir_in_dirs(cur: &[PathBuf], dirs: &[&Path]) -> Option<PathBuf> {
+    let usr_bin = cur.iter().position(|d| d == Path::new("/usr/bin"));
+    let ahead = usr_bin.map_or(cur, |u| &cur[..u]);
+    if ahead.iter().any(|d| is_runnable_file(&d.join("git"), "darwin")) { return None }
+    dirs.iter().copied().find(|d| is_runnable_file(&d.join("git"), "darwin")).map(Path::to_path_buf)
+}
+/// Moves the macOS Homebrew bin dir holding a runnable `git` immediately ahead of `/usr/bin` (Apple's `xcrun` stub)
+/// while keeping directories already ahead of `/usr/bin` (user overrides, managed tools) in front.
+pub fn promote_mac_git_in(mut cur: Vec<PathBuf>, dirs: &[&Path]) -> Vec<PathBuf> {
+    let Some(git_dir) = mac_git_dir_in_dirs(&cur, dirs) else { return cur };
+    cur.retain(|d| d != &git_dir);
+    let pos = cur.iter().position(|d| d == Path::new("/usr/bin")).unwrap_or(0);
+    cur.insert(pos, git_dir);
+    cur
+}
+/// On macOS, applies `promote_mac_git_in` for Homebrew's bin dirs; no-op elsewhere.
+pub fn promote_mac_git(dirs: Vec<PathBuf>) -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") { return dirs }
+    promote_mac_git_in(dirs, &[Path::new("/opt/homebrew/bin"), Path::new("/usr/local/bin")])
+}
+/// On macOS, returns the Homebrew `git` executable path when no runnable `git` precedes `/usr/bin` on `PATH`
+/// (read-only, never mutates the process environment). Returns `None` on other platforms or when `PATH` already resolves a non-stub `git`.
+pub fn mac_git_exe() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") { return None }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let cur: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    mac_git_dir_in_dirs(&cur, &[Path::new("/opt/homebrew/bin"), Path::new("/usr/local/bin")]).map(|d| d.join("git"))
+}
+/// The `git` program to invoke: Homebrew's `git` on macOS when no runnable `git` precedes `/usr/bin` on `PATH`, else `"git"`.
+pub fn git_program() -> PathBuf { mac_git_exe().unwrap_or_else(|| PathBuf::from("git")) }
+/// On macOS, returns a `PATH` with Homebrew's `git` dir promoted immediately ahead of `/usr/bin` when needed; `None` otherwise (read-only).
+pub fn mac_git_promoted_path() -> Option<std::ffi::OsString> {
+    if !cfg!(target_os = "macos") { return None }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let cur: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let cands = [Path::new("/opt/homebrew/bin"), Path::new("/usr/local/bin")];
+    mac_git_dir_in_dirs(&cur, &cands)?;
+    std::env::join_paths(promote_mac_git_in(cur, &cands)).ok()
+}
 /// After an install, or a hub started before one: Git for Windows' `cmd` folder put on this hub's PATH when no git is on it, so the hub and
 /// the agents it starts find git without a restart (winget's and the installer's own PATH change reaches only new logins). Answers the folder.
+/// Windows-only: Unix processes never call `std::env::set_var` while multithreaded; macOS resolves Homebrew git per-command via `mac_git_exe` / `promote_mac_git`.
 pub fn git_pick_up() -> Option<PathBuf> {
     if !cfg!(windows) { return None }
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -1108,7 +1150,7 @@ mod tests {
         std::fs::create_dir_all(&pkg).unwrap();
         exe(&pkg.join(inner_name), body);
         assert!(std::process::Command::new("tar").arg("-czf").arg(serve.join(archive)).arg("-C").arg(&pkg).arg(inner_name).status().unwrap().success());
-        let sum = String::from_utf8(std::process::Command::new("sha256sum").arg(serve.join(archive)).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
+        let sum = crate::files::kicad::install::sha256_file(&serve.join(archive)).unwrap();
         let size = std::fs::metadata(serve.join(archive)).unwrap().len();
         (sum, size)
     }
@@ -1161,7 +1203,7 @@ mod tests {
         let codex_asset_name = "codex-x86_64-pc-windows-msvc.exe";
         std::fs::write(serve.join(codex_asset_name), b"MZcodex").unwrap();
         std::fs::write(serve.join(host_asset), b"MZhost").unwrap();
-        let sha_of = |p: &Path| String::from_utf8(std::process::Command::new("sha256sum").arg(p).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
+        let sha_of = |p: &Path| crate::files::kicad::install::sha256_file(p).unwrap();
         let (cs, cl) = (sha_of(&serve.join(codex_asset_name)), std::fs::metadata(serve.join(codex_asset_name)).unwrap().len());
         let (hs, hl) = (sha_of(&serve.join(host_asset)), std::fs::metadata(serve.join(host_asset)).unwrap().len());
         let bin = serve_curl(&r, &serve);
@@ -1476,7 +1518,7 @@ mod tests {
         exe(&top.join("bin/node"), &format!("#!/bin/sh\ncase \"$1\" in\n*/npm-cli.js) {} while [ $# -gt 1 ]; do [ \"$1\" = --prefix ] && p=$2; shift; done; printf '#!/bin/sh\\necho {says} \"$@\"\\n' > \"$p/bin/pi\"; chmod 755 \"$p/bin/pi\";;\n*) exec sh \"$@\";;\nesac\n", if broken { "echo E404 >&2; exit 1;" } else { "" }));
         let gz = serve.join("node.tar.gz");
         assert!(std::process::Command::new("tar").arg("-czf").arg(&gz).arg("-C").arg(serve.join("pkg")).arg("node-v1").status().unwrap().success());
-        let sum = String::from_utf8(std::process::Command::new("sha256sum").arg(&gz).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
+        let sum = crate::files::kicad::install::sha256_file(&gz).unwrap();
         let bin = serve_curl(r, &serve);
         let o = std::process::Command::new("sh").arg("-c").arg(NPM_SH).arg("sh").arg(r.join("it's my/tools/bin")).args(["pi", "@x/pi", "https://nodejs.org/node.tar.gz"])
             .arg(if digest_ok { sum } else { "0".repeat(64) }).arg(std::fs::metadata(&gz).unwrap().len().to_string())
@@ -1494,6 +1536,33 @@ mod tests {
         let (ok, out) = npm_run(&r, true, "two", true);
         assert!(!ok && out.trim_end().ends_with("npm could not install @x/pi"), "{out}"); assert_eq!((runs(), left()), ("one --mode a b".into(), vec!["bin".into(), "pi".into()]));
         let (ok, out) = npm_run(&r, true, "two", false); assert!(ok, "{out}"); assert_eq!((runs(), left()), ("two --mode a b".into(), vec!["bin".into(), "pi".into()]));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    #[cfg(unix)] #[test] fn mac_git_dir_picks_homebrew_when_missing_or_after_usr_bin() {
+        let r = tmp("mac-git-dir");
+        let brew = r.join("homebrew/bin");
+        let local = r.join("local/bin");
+        let custom = r.join("custom/bin");
+        for d in [&brew, &local, &custom] { std::fs::create_dir_all(d).unwrap(); }
+        let cands = [brew.as_path(), local.as_path()];
+        let finder = vec![PathBuf::from("/usr/bin"), PathBuf::from("/bin")];
+        assert_eq!(mac_git_dir_in_dirs(&finder, &cands), None, "no git installed there yet");
+        // Non-executable file is ignored
+        std::fs::write(brew.join("git"), "").unwrap();
+        assert_eq!(mac_git_dir_in_dirs(&finder, &cands), None, "non-executable git ignored");
+        exe(&brew.join("git"), "#!/bin/sh\necho git version 2.49.0\n");
+        assert_eq!(mac_git_dir_in_dirs(&finder, &cands), Some(brew.clone()), "Finder PATH picks up Homebrew git");
+        assert_eq!(promote_mac_git_in(finder.clone(), &cands), vec![brew.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+        // Homebrew behind /usr/bin is promoted immediately ahead of /usr/bin, preserving earlier user dirs
+        let after_usr = vec![custom.clone(), PathBuf::from("/usr/bin"), brew.clone()];
+        assert_eq!(promote_mac_git_in(after_usr, &cands), vec![custom.clone(), brew.clone(), PathBuf::from("/usr/bin")]);
+        // Custom runnable git ahead of /usr/bin is preserved untouched
+        exe(&custom.join("git"), "#!/bin/sh\necho git version 2.50.0\n");
+        let custom_first = vec![custom.clone(), PathBuf::from("/usr/bin"), brew.clone()];
+        assert_eq!(mac_git_dir_in_dirs(&custom_first, &cands), None, "user-selected git before /usr/bin wins");
+        assert_eq!(promote_mac_git_in(custom_first.clone(), &cands), custom_first);
+        let ahead = vec![brew.clone(), PathBuf::from("/usr/bin")];
+        assert_eq!(mac_git_dir_in_dirs(&ahead, &cands), None, "already ahead of /usr/bin");
         let _ = std::fs::remove_dir_all(&r);
     }
     #[test] fn the_windows_launcher_of_an_npm_agent_starts_node_without_cmd_exe() {

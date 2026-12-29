@@ -408,7 +408,8 @@ fn ssh_is_ours() -> bool {
 /// `git` with the person's credentials and no prompt: GitHub's https through gh (when it is here), ssh through the agent with no question
 /// asked (BatchMode; a host seen the first time is taken, as `accept-new` does), the messages in English (they are read), LFS files later.
 fn git_cmd(url: &str) -> tokio::process::Command {
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, "git");
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Net, crate::settings::tools_install::git_program());
+    if let Some(p) = crate::settings::tools_install::mac_git_promoted_path() { c.env("PATH", p); }
     c.env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").env("GIT_LFS_SKIP_SMUDGE", "1").env("LC_ALL", "C").env("LANGUAGE", "en");
     if ssh_is_ours() { c.env("GIT_SSH_COMMAND", SSH); }
     #[cfg(test)] if let Some(s) = TEST_SSH.lock().unwrap().as_ref() { c.env("GIT_SSH_COMMAND", s); }
@@ -520,7 +521,9 @@ fn uses_lfs(dest: &Path) -> bool {
     std::fs::read_to_string(dest.join(".gitattributes")).map_or(false, |t| t.contains("filter=lfs")) || dest.join(".lfsconfig").is_file()
 }
 async fn lfs_installed() -> bool {
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git"); c.args(["lfs", "version"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, crate::settings::tools_install::git_program());
+    if let Some(p) = crate::settings::tools_install::mac_git_promoted_path() { c.env("PATH", p); }
+    c.args(["lfs", "version"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     matches!(tokio::time::timeout(std::time::Duration::from_secs(10), c.status()).await, Ok(Ok(s)) if s.success())
 }
 

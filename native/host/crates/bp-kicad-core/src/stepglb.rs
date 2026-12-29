@@ -122,7 +122,12 @@ pub fn mac_apps(rel: &str) -> Vec<String> {
 }
 /// KiCad's command line inside its macOS bundle: the unified installer's KiCad/KiCad.app, or a bare KiCad.app.
 pub fn kicad_mac_clis() -> Vec<String> { ["KiCad/KiCad.app/Contents/MacOS/kicad-cli", "KiCad.app/Contents/MacOS/kicad-cli"].iter().flat_map(|r| mac_apps(r)).collect() }
-/// FreeCAD.find: the `freecad.path` setting, BACKPLANE_FREECAD, the managed install under the hub's home, then FreeCAD's command names on PATH, then macOS's app
+/// macOS Homebrew/local bins for tools that `Backplane.app` (launched from Finder without Homebrew on PATH) must still find.
+pub fn mac_homebrew_bins(names: &[&str]) -> Vec<String> {
+    if !cfg!(target_os = "macos") { return vec![] }
+    ["/opt/homebrew/bin", "/usr/local/bin"].iter().flat_map(|d| names.iter().map(move |n| format!("{d}/{n}"))).collect()
+}
+/// FreeCAD.find: the `freecad.path` setting, BACKPLANE_FREECAD, the managed install under the hub's home, then FreeCAD's command names on PATH, then macOS's app and Homebrew bins
 /// The `freecad.path` setting (Settings > CAD), kept here by the watcher in ipc.rs so every launch of FreeCAD reads it without a hub in hand.
 static FC_SETTING: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 pub fn set_freecad_setting(v: &str) { *FC_SETTING.write().unwrap_or_else(|e| e.into_inner()) = v.trim().to_string() }
@@ -132,6 +137,7 @@ pub fn freecad_cmd(home: &Path) -> String {
     let env = std::env::var("BACKPLANE_FREECAD").unwrap_or_default();
     let mut cands: Vec<String> = vec![freecad_setting(), env, managed, "freecadcmd".into(), "FreeCADCmd".into(), "freecad.cmd".into()];
     cands.extend(mac_apps("FreeCAD.app/Contents/Resources/bin/freecadcmd"));
+    cands.extend(mac_homebrew_bins(&["freecadcmd", "FreeCADCmd"]));
     cands.extend(windows_freecad("freecadcmd.exe"));
     cands.iter().filter(|c| !c.is_empty()).find_map(|c| on_path(c)).unwrap_or_default()
 }
@@ -389,5 +395,13 @@ echo 'TRIS 42'
         let said = publish(Ran { code: 0, out: "wrote C:\\elsewhere\\m.glb\n".into() }, &from, &o).out;
         assert_eq!(said, format!("Could not cache 3D model: converter produced no model at {}; the converter said: wrote C:\\elsewhere\\m.glb", from.display()), "the path looked at and what the converter said");
         std::fs::write(&from, "x").unwrap(); assert_eq!(publish(Ran::default(), &from, &o), Ran::default()); assert!(have(&o) && !from.exists());
+    }
+    #[test] fn mac_homebrew_bins_lists_homebrew_and_usr_local_on_macos() {
+        let bins = mac_homebrew_bins(&["freecadcmd", "FreeCADCmd"]);
+        if cfg!(target_os = "macos") {
+            assert_eq!(bins, ["/opt/homebrew/bin/freecadcmd", "/opt/homebrew/bin/FreeCADCmd", "/usr/local/bin/freecadcmd", "/usr/local/bin/FreeCADCmd"]);
+        } else {
+            assert!(bins.is_empty());
+        }
     }
 }

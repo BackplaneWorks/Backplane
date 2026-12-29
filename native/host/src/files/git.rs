@@ -32,6 +32,14 @@ pub struct Ran { pub code: i32, pub out: String }
 /// clone's fetch) sees the wrapper's environment. Any other command, and one given variables that are not git's own, starts `git` as before;
 /// so does everything on Linux.
 fn git_cmd(args: &[&str], env: &[(&str, &str)]) -> tokio::process::Command {
+    // On macOS Finder launches (minimal PATH without Homebrew), prefer Homebrew git ahead of Apple's /usr/bin stub / realgit wrapper,
+    // unless the caller explicitly supplied PATH in `env`.
+    #[cfg(target_os = "macos")]
+    if !env.iter().any(|(k, _)| *k == "PATH") {
+        if let Some(p) = crate::settings::tools_install::mac_git_exe() {
+            return crate::proc::tokio_cmd(crate::proc::Kind::Local, p);
+        }
+    }
     #[cfg(any(target_os = "macos", windows))]
     if past_the_wrapper(args, env) { if let Some(g) = bp_plat::realgit::find() {
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &g.program); c.envs(g.env.iter().map(|(k, v)| (k, v))); return c
@@ -64,6 +72,10 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), cmd.to_string(), args.iter().map(|a| a.to_string()).collect(), std::fs::canonicalize(cwd).ok()));
     let mut c = if cmd == "git" { git_cmd(args, env) } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, cmd) };
     if cmd == "git" { git_in(&mut c, cwd) } else { c.current_dir(cwd); }
+    #[cfg(target_os = "macos")]
+    if cmd == "sh" && !env.iter().any(|(k, _)| *k == "PATH") {
+        if let Some(p) = crate::settings::tools_install::mac_git_promoted_path() { c.env("PATH", p); }
+    }
     c.args(args).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
@@ -140,6 +152,9 @@ pub fn git_binary_exists() -> bool {
         {
             return true;
         }
+    }
+    if cfg!(target_os = "macos") && crate::settings::tools_install::mac_git_exe().is_some() {
+        return true;
     }
     false
 }
@@ -234,7 +249,10 @@ pub async fn probe_git(limit: std::time::Duration) -> GitProbe {
     crate::settings::tools_install::git_pick_up();
     let exists = git_binary_exists();
     let prev = known_git_version().is_some();
-    let res = probe_git_cmd("git", limit, exists, prev).await;
+    let cmd = crate::settings::tools_install::mac_git_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "git".to_string());
+    let res = probe_git_cmd(&cmd, limit, exists, prev).await;
     if let GitProbe::Ok { ref version } = res {
         record_known_git_version(version);
     }
@@ -1143,7 +1161,7 @@ pub async fn repo_dirs(cwd: &str) -> Result<String, Silent> {
 /// Git.show: a file as a commit has it (`git --git-dir G show OBJ`), None when it is not there.
 /// Calls `git` directly (no `sh` wrapper) to avoid shell-spawn overhead on Windows (#2310).
 pub async fn show(gitdir: &str, obj: &str) -> Option<Vec<u8>> {
-    let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git")
+    let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, crate::settings::tools_install::git_program())
         .args(["--git-dir", gitdir, "show", obj])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1319,9 +1337,10 @@ mod tests {
             }
         }
         assert_eq!(seen[0], seen[2], "a filter's"); assert_eq!(seen[1], seen[3], "an alias's");
-        // and the call the hub makes takes that way
-        assert_eq!(git_cmd(&["status"], &[]).as_std().get_program(), real.program.as_os_str());
-        assert_eq!(git_cmd(&["commit"], &[]).as_std().get_program(), "git");
+        // and the call the hub makes takes that way (or Homebrew git on a macOS minimal PATH)
+        let mac_brew = crate::settings::tools_install::mac_git_exe();
+        assert_eq!(git_cmd(&["status"], &[]).as_std().get_program(), mac_brew.as_deref().unwrap_or(&real.program).as_os_str());
+        assert_eq!(git_cmd(&["commit"], &[]).as_std().get_program(), mac_brew.as_deref().map(Path::as_os_str).unwrap_or("git".as_ref()));
         let _ = std::fs::remove_dir_all(&d);
     }
     fn tmp(n: &str) -> crate::plat::tmp::TempStr { crate::plat::tmp::dir_str(&format!("git-{n}")) }
