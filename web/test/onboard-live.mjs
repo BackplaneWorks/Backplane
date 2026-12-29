@@ -127,9 +127,9 @@ try {
   await at("ob-next").click();
   check(!!(await until(async () => (await page.locator(".bp-ob-shell").count()) === 0, 20000)), "the last press closes setup");
   check(setting("onboard.done") === "1", "setup is finished", setting("onboard.done"));
-  const composer = page.locator("textarea").first();
+  const composer = at("composer-input");
   await composer.waitFor({ timeout: 10000 }).catch(() => {});
-  check(await composer.isVisible() && (await page.evaluate(() => document.body.innerText)).includes("Motor driver"), "and the new project's thread is open to type in");
+  check(await composer.isVisible() && (await at("crumb-project").innerText()).includes("Motor driver"), "and the new project's thread is open to type in");
   await Bun.sleep(1500); await shot("5-workspace-dark");
   await page.reload(); await page.getByTestId("sidebar-list").waitFor({ timeout: 20000 }); await Bun.sleep(1500);
   check((await page.locator(".bp-ob-shell").count()) === 0, "and does not come back on the next open");
