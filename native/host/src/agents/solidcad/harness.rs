@@ -45,7 +45,7 @@ pub fn class(tool: &str, args: &Value) -> Class {
         "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
             if matches!(c, "doc.open" | "doc.new" | "file.new" | "document.activate" | "doc.recover" | "file.revert_saved") { Class::Replace }
             else if matches!(c, "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
-            else if READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
+            else if matches!(c, "frame.profile_file.inspect" | "annotation.zone.check") || READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
         _ => Class::Edit, // batch, set_parameter, undo, redo, plugin tools: assume the design changes
     }
 }
@@ -121,12 +121,16 @@ pub fn abs_path(root: &Path, p: &str) -> String {
 pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     let mut a = args.clone();
     let fix = |o: &mut Map<String, Value>, k: &str| { if let Some(s) = o.get(k).and_then(Value::as_str) { let n = abs_path(root, s); o.insert(k.into(), Value::String(n)); } };
+    let fix_params = |p: &mut Map<String, Value>| {
+        fix(p, "path");
+        if let Some(profile) = p.get_mut("profile_file").and_then(Value::as_object_mut) { fix(profile, "path") }
+    };
     let Some(o) = a.as_object_mut() else { return a };
     match tool {
         "open" | "save" | "export" | "finalize_part" | "screenshot" => fix(o, "path"),
         "compare_picture" => fix(o, "reference"),
-        "execute" | "call_command" => { if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } }
-        "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(p) = s.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } } } }
+        "execute" | "call_command" => { if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) { fix_params(p) } }
+        "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(p) = s.get_mut("params").and_then(Value::as_object_mut) { fix_params(p) } } } }
         _ => {}
     }
     a
@@ -261,7 +265,7 @@ pub fn upstream(name: &str) -> Option<&str> {
 }
 
 pub fn active_design_only(tool: &str) -> bool {
-    matches!(tool, "run_script" | "checkpoint" | "restore_checkpoint" | "finalize_part" | "capture_views" | "cross_section")
+    matches!(tool, "new_design" | "run_script" | "checkpoint" | "restore_checkpoint" | "finalize_part" | "capture_views" | "cross_section")
 }
 
 /// Whether a project folder gets the CAD tools up front: it holds CAD files or a `mech` folder, or nothing of KiCad or Altium yet (a new
@@ -297,7 +301,24 @@ mod tests {
     }
 
     #[test]
+    fn frame_profiles_resolve_from_the_project_and_inspections_are_reads() {
+        let root = Path::new("/project");
+        let step = json!({"id":"frame.member","params":{"profile_file":{"path":"rail.dxf"}}});
+        let direct = resolve_paths(root, "call_command", &step);
+        let batch = resolve_paths(root, "batch", &json!({"commands":[step]}));
+        assert_eq!(direct["params"]["profile_file"]["path"], abs_path(root, "rail.dxf"));
+        assert_eq!(batch["commands"][0], direct);
+        for id in ["frame.profile_file.inspect", "annotation.zone.check"] {
+            assert_eq!(class("call_command", &json!({"id":id})), Class::Read);
+        }
+        assert_eq!(class("call_command", &json!({"id":"form.revolve"})), Class::Edit);
+    }
+
+    #[test]
     fn a_new_design_can_be_given_its_own_tab() {
+        let def = listed(&json!({"name":"new_design","inputSchema":{"properties":{"document":{},"new_tab":{}}}})).unwrap();
+        let props = &def["inputSchema"]["properties"];
+        assert!(props.get("document").is_none() && props["new_tab"].is_object());
         for (tool, a) in [("new_design", json!({"name":"x"})), ("execute", json!({"command":"file.new"})), ("call_command", json!({"id":"file.new","params":{"name":"x"}}))] {
             assert!(starts_design(tool, &a) && class(tool, &a) == Class::Replace && !is_in_new_tab(tool, &a), "{tool}");
             assert!(is_in_new_tab(tool, &in_new_tab(tool, a)), "{tool}");
@@ -333,9 +354,10 @@ mod tests {
         assert!(writes_files("run_script", &json!({})));
         assert!(budget("run_script", Class::Edit).as_secs() > 600);
         assert_eq!(class("call_command", &json!({"id":"engine.script_types"})), Class::Read);
-        let d = listed(&json!({"name":"run_script","inputSchema":{"properties":{"source":{},"document":{}}}})).unwrap();
+        let d = listed(&json!({"name":"run_script","inputSchema":{"properties":{"source":{},"document":{},"rollback_on_read_error":{"type":"boolean"}}}})).unwrap();
         assert_eq!(d["name"], "solidcraft_run_script");
         let p = &d["inputSchema"]["properties"];
+        assert_eq!(p["rollback_on_read_error"]["type"], "boolean");
         assert!(p["source"].is_object() && p["design"].is_object() && p.get("document").is_none());
     }
 

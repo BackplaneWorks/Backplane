@@ -19,12 +19,18 @@ A project gets the whole list when it holds a CAD file (`.sc`, `.solidcraft`, `.
 `solidcraft_call` and `solidcraft_status` (`harness::wanted`, applied in `agents/mcp.rs` `tools/list`). The tool definitions are
 read from the program once, when it is installed; before that only the harness's own are listed.
 
-## SolidCraft 0.76 compatibility
+## SolidCraft 0.77 compatibility
 
-The [release](https://github.com/tangency-labs/solidcraft/releases/tag/v0.76.0) keeps the six desktop archive layouts and the web bundle. The desktop app ID is `io.tangencylabs.solidcraft`. The CLI and control channel keep their names. A normal save writes a ZIP (`solidcraft-container/1`) with `document.json` in format 105. Plain JSON is available through Save As JSON. SolidCraft 0.67 writes format 95 and 0.75 writes 104 by default. Neither fully supports format 105. Version 0.67 can open newer files with a warning and preserve unknown content on save, but may skip features it cannot evaluate. Update editing peers before saving a shared design. Packed STEP (`.stpz`, `.stepz`, `.step.gz`, `.stp.gz`) is import-only. Save edits as a design or export plain STEP. SprutCAM `.osd` meshes support import and export. Native Creo imports use `doc.open` on the host.
+The [release](https://github.com/tangency-labs/solidcraft/releases/tag/v0.77.0) keeps the six desktop archive layouts and the web bundle. The desktop app ID is `io.tangencylabs.solidcraft`. The CLI and control channel keep their names. The ZIP container stays at `solidcraft-container/1`. Its `document.json` advances from `solidcraft/105` in 0.76 to `solidcraft/107`. Save As JSON uses the same document version. Upgrade editing peers before saving shared work. See [migration notes](mechanical.md) for tangent sketches and long histories.
 
-The all-tools headless catalog grew from 36 to 42 tools and from 1,181 to 1,268 command IDs. Backplane loads schemas from the installed runtime. For discovery, unfiltered `list_commands` returns IDs by default. Use `compact:false` for details and `describe_command {id, schemas:true}` for full input and output schemas. In particular, `drawing.revision_table` requires `sheet`, and `pointcloud.deviation` can measure a mesh so its output need not include cloud metadata.
+Packed STEP (`.stpz`, `.stepz`, `.step.gz`, `.stp.gz`) is import-only. Save edits as a design or export plain STEP. SprutCAM `.osd` meshes support import and export. Native Creo imports use `doc.open` on the host.
 
+The all-tools headless catalog keeps 42 tools and grows from 1,268 to 1,271 command IDs. Backplane loads schemas from the installed runtime. For discovery, unfiltered `list_commands` returns IDs by default. Use `compact:false` for details and `describe_command {id, schemas:true}` for full input and output schemas. In particular, `drawing.revision_table` requires `sheet`, and `pointcloud.deviation` can measure a mesh so its output need not include cloud metadata.
+
+- `form.revolve` makes an editable Form. `frame.profile_file.inspect` reads a DXF or SolidCraft cross-section. Use `frame.member` with `profile_file.path` relative to the project. `annotation.zone.check` checks measured points against the tolerance on a flat face.
+- Scripts can set custom rib and web growth and note colors. Check the runtime schema before replaying old scripts. `motion.simulate` and `motion.load_case` now fail if a closed mechanism comes apart. Only use `require_closure:false` in simulation for poses. Loads after separation are invalid. Specify `targets` for holes where bodies touch.
+- A dirty tab in a multi-design window requires an explicit `document` target for a destructive replacement. Backplane supplies the verified tab ID on explicit discard and prevents a `new_design` override from bypassing its dirty check. Replacements can return a new `document_id`. Keep the CLI and window on matching releases.
+- Avoid `doc.recover` with `discard:true` inside a batch. A later rollback can lose the only recovery copy. Save the recovered design before a separate `doc.recovery_discard` call ([upstream issue](https://github.com/tangency-labs/solidcraft/issues/43621)).
 - `solidcraft_find_commands {query:"box", fields:["id","input"]}` returns selected fields per match. The available fields are `id`, `label`, `planned`, `input`, `types` and `doc`.
 - STEP XML (`.stpx`) references separate STEP files and is import-only. Keep the parts beside the assembly. The browser stages up to 200 distinct sibling files under temporary names and warns about missing parts while opening the rest. Use the desktop for subfolders. On iOS the hub serves this format so it can stage the parts.
 - For STEP or IGES with the native writer, `solidcraft_export` accepts `sketch_curves:true` for visible sketches or a sketch name or list of names or IDs. Add `sketch_curves_only:true` to omit solids and leave out `bodies`.
@@ -35,15 +41,17 @@ The all-tools headless catalog grew from 36 to 42 tools and from 1,181 to 1,268 
 
 ## Code Mode
 
-SolidCraft 0.76 exposes TypeScript through MCP `run_script`. The desktop Mech pane's **Code Mode** button and agents' `solidcraft_run_script` calls share the project's serialized session. Agents can run scripts with the pane closed. The desktop editor requires an open, local, saved design and rejects a tab switch or stale disk revision. It uses Backplane's multiline code input, so Enter inserts a line and Tab indents. Only **Run** and **Dry run** submit code.
+SolidCraft 0.77 exposes TypeScript through MCP `run_script`. The desktop Mech pane's **Code Mode** button and agents' `solidcraft_run_script` calls share the project's serialized session. Agents can run scripts with the pane closed. The desktop editor requires an open, local, saved design and rejects a tab switch or stale disk revision. It uses Backplane's multiline code input, so Enter inserts a line and Tab indents. Only **Run** and **Dry run** submit code.
 
 ```json
-{"design":"mech/plate.sc","source":"const m = inspect.measure({}); console.log(m.body_count); m.total","dry_run":true}
+{"design":"mech/plate.sc","source":"const m = inspect.measure({summary:true}); console.log(m.body_count); m.total","dry_run":true}
 ```
+
+The summary includes `total.bbox` for the measured page when bounds are available. By default an error rolls back edits. An agent can opt into `rollback_on_read_error:false` to keep valid edits after a pure read fails. Backplane still reports the error and runs the normal guarded save when SolidCraft confirms it retained edits. Check `backplane.saved` before retrying. Dry runs always request rollback.
 
 The default script limit is 120 seconds. Agents can set `timeout_ms` from 1 through 600000. A command in progress finishes before cancellation. A read-only dry run can report `rolled_back:false` with zero commands. On `rollback_refused` or a batch's `restore_error`, inspect the current design before retrying. This protects an intervening user edit.
 
-The last expression supplies `value`, and console messages appear in `output`. A dry run holds the document lock through rollback and skips Backplane's checkpoint and autosave. A normal run keeps the edit safeguards and saves a dirty file. Use separate open, save and export tools for file operations. A rollback restores geometry and cannot undo external writes. See the [upstream guide](https://github.com/tangency-labs/solidcraft/blob/v0.76.0/skills/solidcraft-modeling/code-mode.md).
+The last expression supplies `value`, and console messages appear in `output`. A dry run holds the document lock through rollback and skips Backplane's checkpoint and autosave. A normal run keeps the edit safeguards and saves a dirty file. Use separate open, save and export tools for file operations. A rollback restores geometry and cannot undo external writes. See the [upstream guide](https://github.com/tangency-labs/solidcraft/blob/v0.77.0/skills/solidcraft-modeling/code-mode.md).
 
 Backplane sets `SOLIDCRAFT_MCP_ALL_TOOLS=1` so the catalog includes open, save and export. Runtime changes refresh the catalog. The Web and phone viewers use the WebAssembly bundle. The native MCP runtime on the project hub runs agent scripts.
 

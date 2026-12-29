@@ -29,11 +29,16 @@ impl SolidCraftPane {
             window.focus(&self.focus);
         } else {
             if self.code.editor.is_none() {
+                let example = if self.info["runtime"]["measure_summary"] == true {
+                    "inspect.measure({summary: true})"
+                } else {
+                    "inspect.measure({})"
+                };
                 let ed = cx.new(|cx| {
                     let mut c = Composer::with_context(cx, "CodeInput");
                     c.gutter = 38.;
                     c.max_lines = 10.;
-                    c.set_placeholder("inspect.measure({})");
+                    c.set_placeholder(example);
                     c
                 });
                 cx.observe(&ed, |_, _, cx| cx.notify()).detach();
