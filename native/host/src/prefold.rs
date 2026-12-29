@@ -21,8 +21,7 @@ const EXIT_WRONG: i32 = 3;
 type Step = Box<dyn FnMut(&Store) -> Result<()>>;
 struct Fold { file: &'static str, stamp: u64, start: fn() -> Step }
 /// The folds a start waits for, the ones it waits for longest first. The others are left to the start. `feed` changes as
-/// often as these (7 of 10 releases), but it, `peers` and `term_tasks` fold beside a hub that serves already, and `asks` on first use: no start waits for them. One does wait for `wakes`
-/// (4 of 10 releases): about 1.6 s at 2 million lines.
+/// often as these (7 of 10 releases), but it, `peers` and `term_tasks` fold beside a hub that serves already, and `asks` on first use: no start waits for them.
 /// A step brings the file up to the end of the store it is given (`Store::end_at`) and saves it.
 const FOLDS: &[Fold] = &[
     Fold { file: "agents.json", stamp: stamps::AGENTS, start: || {
@@ -50,6 +49,10 @@ const FOLDS: &[Fold] = &[
     Fold { file: "commands.json", stamp: stamps::COMMANDS, start: || {
         let mut f: Option<crate::commands::fold::Fold> = None;
         Box::new(move |s| { let f = f.get_or_insert_with(|| crate::commands::fold::Fold::load(s)); f.sync(s)?; ckpt::saved("commands", 0); f.save(s); Ok(()) })
+    } },
+    Fold { file: "wakes.json", stamp: stamps::WAKES, start: || {
+        let mut b: Option<crate::agents::wake::Book> = None;
+        Box::new(move |s| { let b = b.get_or_insert_with(|| crate::agents::wake::Book::load(s).unwrap_or_default()); b.sync_to(s, s.len())?; ckpt::saved("wakes", 0); b.save(s); Ok(()) })
     } },
 ];
 /// The model's and the state's own code saves a first fold only past 20,000 lines. A log shorter than this is folded at the start as ever: it takes no time.
@@ -274,6 +277,7 @@ fn plain(s: &Store, f: &Fold, n: usize, home: &str) -> Result<Vec<u8>> {
         "agents.json" => { let mut w = crate::agents::world::World::default(); w.home = home.into(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "bots.json" => { let mut w = crate::bots::world::World::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "commands.json" => { let mut w = crate::commands::fold::Fold::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
+        "wakes.json" => { let mut b = crate::agents::wake::Book::default(); b.sync_to(s, n)?; serde_json::to_vec(&b)? }
         "state.json" => { let mut c = crate::state::fam::policy::Core::new(); s.replay(0, n, |at, lines| for (i, l) in lines.iter().enumerate() { s.fold(at + i, l, |l| c.fold_line(l)) })?; serde_json::to_vec(&c.st)? }
         "model.bin" => { s.end_at(n); let m = crate::model::Model::build(s); s.end_at(usize::MAX); serde_json::to_vec(&m?.digest())? }
         x => return Err(anyhow!("{x}: say how it folds")),
@@ -359,6 +363,9 @@ mod tests {
                 5 => format!(r#"{{"$":"RoomPostDeleted","room":"r{}","id":"rp{}","at":{i}}}"#, i % 3, i.saturating_sub(34)),
                 6 => format!(r#"{{"$":"AskOpened","id":"a{i}","thread":"t{th}","kind":"approval","tool":"Bash","detail":"ls","options":"","at":{i}}}"#),
                 7 if i % 5 == 0 => "not json".into(),
+                7 if i % 5 == 1 => format!(r#"{{"$":"WakeSet","id":"w{}","by":"t{th}","kind":"thread","target":"t{}","events":["end"],"once":false,"note":"n{i}","at":{i}}}"#, i % 9, i % 7),
+                7 if i % 5 == 2 && i % 4 == 0 => format!(r#"{{"$":"WakeDropped","id":"w{}"}}"#, i % 9),
+                7 if i % 5 == 2 => format!(r#"{{"$":"SettingSet","key":"wake.seen.w{}.end","value":"t{}:{}:1","at":{i}}}"#, i % 9, i % 7, i - 5),
                 7 => format!(r#"{{"$":"TurnQueued","thread":"t{th}","msg":"q{i}","text":"later","at":{i}}}"#),
                 _ => format!(r#"{{"$":"MessagePosted","thread":"t{th}","msg":"m{i}","role":"{}","text":"words {i}","at":{i}}}"#, if i % 2 == 0 { "user" } else { "assistant" }),
             });
