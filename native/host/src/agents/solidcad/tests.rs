@@ -144,12 +144,14 @@ async fn read_failure_keeps_the_error_and_only_saves_explicitly_retained_edits()
     let file = r.opened().await;
     let (ok, v) = r.call("run_script", json!({"source":"read_failed"})).await;
     assert!(!ok && bp(&v).get("saved").is_none(), "{v}");
+    assert_eq!(bp(&v)["checkpoint"]["of"], file);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "v0");
     let (ok, v) = r.call("run_script", json!({"source":"read_failed","rollback_on_read_error":false})).await;
     assert!(!ok, "{v}");
     assert_eq!(bp(&v)["saved"], file, "{v}");
-    assert_eq!(bp(&v)["checkpoint"]["of"], file);
+    assert_eq!(r.s.checkpoints().len(), 1, "the pre-edit bytes were unchanged");
     assert_eq!(bp(&v)["design"]["unsaved"], false);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved 1");
 }
 
 #[tokio::test]
