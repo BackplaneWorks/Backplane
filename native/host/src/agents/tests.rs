@@ -449,6 +449,31 @@ fn waiting(ev: &[Value]) -> Vec<String> { let mut m = std::collections::BTreeMap
     for k in BURST..N { assert!(c[k].1 + 1 >= c[k - 1].1 + CARRY_GAP_S, "a gap before {}: {c:?}", c[k].0); }
     assert_eq!(waiting(&ev), Vec::<String>::new(), "nothing left in line"); assert_eq!(ag.stats.procs_spawned.load(Relaxed) as usize, N); ag.shutdown();
 }
+/// With room for all of them the line does not wait for the clock, and keeps its order; when the room goes, the rest go on at the pace again.
+#[tokio::test(flavor = "multi_thread")] async fn with_room_the_line_goes_on_at_once_and_without_it_at_its_pace() {
+    const N: usize = BURST + 8;
+    let sd = dir("cr-bin"); fast_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("cr", |w| cut_log(w, N), |_| Cli::standin(&sd)).await; ag.carry_early.store(true, Relaxed);
+    let ev = until(&hub, 0, 90, |ev| carried(ev).len() >= N - 2).await; ag.carry_early.store(false, Relaxed); let quick = carried(&ev).len();
+    assert!(quick >= N - 2, "the line stopped at {quick}");
+    let ev = until(&hub, 0, 90, |ev| carried(ev).len() == N && ev.iter().filter(|e| turn_is(e, "completed")).count() == N).await; let c = carried(&ev);
+    assert_eq!(c.iter().map(|x| x.0.clone()).collect::<Vec<_>>(), (0..N).rev().map(tid).collect::<Vec<_>>(), "the longest running first, every one of them, once");
+    let gaps: Vec<u64> = c.windows(2).map(|w| w[1].1 - w[0].1).collect();
+    // whole seconds, and a loaded machine stretches a start: a gap of the pace is never under 2 in the log, so any shorter one did not wait for the clock
+    assert!(gaps[BURST - 1..N - 3].iter().filter(|g| **g < CARRY_GAP_S - 1).count() >= 3, "with room: {gaps:?}");
+    if quick < N { assert!(gaps[N - 2] + 1 >= CARRY_GAP_S, "without: {gaps:?}") }
+    assert_eq!(waiting(&ev), Vec::<String>::new(), "nothing left in line"); ag.shutdown();
+}
+/// A shutdown ends the line also while it goes on early: those not reached keep their place for the next start.
+#[tokio::test(flavor = "multi_thread")] async fn a_shutdown_ends_a_quick_line() {
+    const N: usize = BURST + 30;
+    let sd = dir("cs-bin"); fast_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("cs", |w| cut_log(w, N), |_| Cli::standin(&sd)).await; ag.carry_early.store(true, Relaxed);
+    until(&hub, 0, 90, |ev| carried(ev).len() > BURST).await; ag.carry_hold();
+    let end = Instant::now() + Duration::from_secs(30); while ag.carrying() > 0 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(20)).await }
+    let n = carried(&log_from(&hub, 0).await).len(); tokio::time::sleep(Duration::from_millis(1500)).await; let ev = log_from(&hub, 0).await;
+    assert!(n > BURST && n < N, "{n}"); assert_eq!(carried(&ev).len(), n, "nobody after the hold"); assert_eq!(waiting(&ev).len(), N - n, "the rest keep their place"); ag.shutdown();
+}
 fn codex_carry_args_ok(argv: &[&str], stdin: &str, windows: bool) -> bool {
     if windows {
         argv.len() >= 6
