@@ -63,15 +63,15 @@ jobs:
         # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
         include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: build ${{ matrix.target }}
-    # a nightly may build on faster machines, named by repo variables (unset: GitHub's): NIGHTLY_LINUX_RUNNER (Boat CI: boat), NIGHTLY_MAC_RUNNER (the Mac mini's
-    # self-hosted runner label), NIGHTLY_WIN_RUNNER; a RELEASE_* variable below, when set, comes first.
-    # RELEASE_LINUX_RUNNER, RELEASE_MAC_RUNNER and RELEASE_WIN_RUNNER (repo variables, a self-hosted runner's label: this desktop's bp-linux-release, an ubuntu:22.04
-    # container; the Mac mini's bp-mac; bp-winbuild's bp-winbuild-release) build linux-x64, darwin-arm64 and windows-x64 there while they are set, the tag's
-    # included: the secrets come with the job, so the hub gets its telemetry key there as on GitHub. Unset, GitHub's images as before. bp-winbuild takes no
-    # nightly (its guard refuses one; a nightly's windows-x64 skips RELEASE_WIN_RUNNER), and GitHub cannot start it: scripts/release-dispatch.sh starts it
-    # and holds winbuild-vm for the run. linux-arm64 and Android always build on GitHub's. Each runner refuses any job but release.yml's and nightly.yml's from
-    # main or a v* tag (scripts/runner-guard.sh, docs/release-runners.md); the variables are set only while a release uses them.
-    runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_RUNNER) || (matrix.target == 'windows-x64' && !inputs.nightly && vars.RELEASE_WIN_RUNNER) || (inputs.nightly && matrix.target == 'linux-x64' && vars.NIGHTLY_LINUX_RUNNER) || (inputs.nightly && matrix.target == 'darwin-arm64' && vars.NIGHTLY_MAC_RUNNER) || (inputs.nightly && matrix.target == 'windows-x64' && vars.NIGHTLY_WIN_RUNNER) || matrix.os }}
+    # a nightly may build on faster machines, named by repo variables (unset: GitHub's): NIGHTLY_LINUX_RUNNER, NIGHTLY_MAC_RUNNER, NIGHTLY_WIN_RUNNER,
+    # NIGHTLY_ANDROID_RUNNER; a RELEASE_* variable below, when set, comes first.
+    # RELEASE_LINUX_RUNNER (bp-linux-release, ubuntu:22.04 container on h@backplane), RELEASE_MAC_RUNNER (bp-mac01 on backplane-mac01 or bp-mac /
+    # hs-mac-mini), RELEASE_WIN_RUNNER (bp-win01 / bp-win-release on backplane-win01, or Azure fallback bp-winbuild-release) build linux-x64, darwin-arm64
+    # and windows-x64 on our own machines while set, tags included: the secrets come with the job, so the hub gets its telemetry key there as on GitHub.
+    # Unset, GitHub's images as before. bp-winbuild takes no nightly (its guard refuses one; a nightly's windows-x64 skips RELEASE_WIN_RUNNER when it is
+    # bp-winbuild-release). scripts/release-dispatch.sh starts each named machine under its lock and stops it after. Each runner refuses any job outside
+    # its roles (scripts/runner-guard.sh / scripts/runner-guard.ps1, docs/release-runners.md); the variables are set only while a release uses them.
+    runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_RUNNER) || (matrix.target == 'windows-x64' && (!inputs.nightly || vars.RELEASE_WIN_RUNNER != 'bp-winbuild-release') && vars.RELEASE_WIN_RUNNER) || (inputs.nightly && matrix.target == 'linux-x64' && vars.NIGHTLY_LINUX_RUNNER) || (inputs.nightly && matrix.target == 'darwin-arm64' && vars.NIGHTLY_MAC_RUNNER) || (inputs.nightly && matrix.target == 'windows-x64' && vars.NIGHTLY_WIN_RUNNER) || matrix.os }}
     defaults:
       run:
         shell: bash
@@ -633,7 +633,7 @@ jobs:
   android:
     if: ${{ !inputs.platforms || inputs.platforms == 'all' }}
     name: build android
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.RELEASE_ANDROID_RUNNER || (inputs.nightly && vars.NIGHTLY_ANDROID_RUNNER) || 'ubuntu-latest' }}
     env:
       CERT_SHA256: ef21acdb7d2de02106c29caf35eb73e704a152960e8113c8149eca1c305e906e   # CN=Backplane, O=Backplane: what 0.14.1's APK was signed with
       KEYSTORE_B64: ${{ secrets.BACKPLANE_ANDROID_KEYSTORE_BASE64 }}
@@ -902,9 +902,9 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: smoke ${{ matrix.target }}
-    # the smoke draws the client, so it runs only where a session is ours to use: RELEASE_MAC_SMOKE_RUNNER and RELEASE_WIN_SMOKE_RUNNER (bp-win's
-    # bp-win-nightly), never the build runners (bp-winbuild has no desktop; the Mac mini's screen is the person's). Unset, GitHub's images.
-    runs-on: ${{ (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_SMOKE_RUNNER) || (matrix.target == 'windows-x64' && vars.RELEASE_WIN_SMOKE_RUNNER) || matrix.os }}
+    # the smoke draws the client, so it runs only where a session or display is ours to use: RELEASE_LINUX_SMOKE_RUNNER, RELEASE_MAC_SMOKE_RUNNER
+    # (bp-mac-smoke on hs-mac-mini) and RELEASE_WIN_SMOKE_RUNNER (bp-win-smoke on backplane-win01 or bp-win-nightly on bp-win). Unset, GitHub's images.
+    runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_SMOKE_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_SMOKE_RUNNER) || (matrix.target == 'windows-x64' && vars.RELEASE_WIN_SMOKE_RUNNER) || matrix.os }}
     permissions:
       contents: read
       actions: read
