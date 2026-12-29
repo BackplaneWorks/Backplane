@@ -48,6 +48,16 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
         tool["progress"] = json!(bar);
         tool["state"] = json!("installing");
         tool["note"] = json!(note);
+        if progress["cancellable"] != false {
+            tool["buttons"] = if blood {
+                json!([btn("Cancel", "ob-kicad-cancel", "", false)])
+            } else {
+                json!([
+                    btn("Cancel", "ob-kicad-cancel", "", false),
+                    btn("Use a KiCad I already have", "ob-kicad-locate", "", false)
+                ])
+            };
+        }
         return tool;
     }
     let check = &f.checks["kicad"];
@@ -68,6 +78,20 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
                 || version.contains("-bp.");
             if !blood && is_backplane {
                 out["note"] = json!(install::KICAD_FORMAT_NOTE);
+            } else if !blood && status == "stock" {
+                out["note"] = json!("Using your stock KiCad — viewing, checks, and export work. Backplane's patched KiCad (10.99.0-bp.*) is optional for live agent editing.");
+                if progress["state"] != "running" {
+                    if let Some(pkg) = install::regular_package() {
+                        out["buttons"] = json!([btn("Install Backplane KiCad", "ob-kicad-install", pkg.version, false)]);
+                    }
+                }
+            } else if !blood && status == "old" {
+                out["note"] = json!("Older Backplane KiCad build — viewing and export work, but live IPC editing needs 10.99.0-bp.4 or newer.");
+                if progress["state"] != "running" {
+                    if let Some(pkg) = install::regular_package() {
+                        out["buttons"] = json!([btn("Update Backplane KiCad", "ob-kicad-install", pkg.version, false)]);
+                    }
+                }
             }
             return out;
         }
@@ -120,17 +144,18 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
             if !failed {
                 tool["note"] = json!(format!("Not installed. {}", install::KICAD_FORMAT_NOTE));
             }
-            json!([btn(label, "ob-kicad-install", pkg.version, true)])
+            json!([
+                btn(label, "ob-kicad-install", pkg.version, true),
+                btn("Use a KiCad I already have", "ob-kicad-locate", "", false)
+            ])
         }
+    } else if blood {
+        json!([link("Download", "https://github.com/BackplaneWorks/kicad-blood/releases")])
     } else {
-        json!([link(
-            "Download",
-            if blood {
-                "https://github.com/BackplaneWorks/kicad-blood/releases"
-            } else {
-                KICAD_STOCK
-            }
-        )])
+        json!([
+            link("Download", KICAD_STOCK),
+            btn("Use a KiCad I already have", "ob-kicad-locate", "", false)
+        ])
     };
     tool
 }
@@ -328,6 +353,7 @@ mod tests {
             assert_eq!(tools[0]["items"][2]["state"], state);
             if stage == "running" {
                 assert_eq!(tools[0]["items"][2]["progress"], 0.5);
+                assert_eq!(tools[0]["items"][2]["buttons"][0], btn("Cancel", "ob-kicad-cancel", "", false));
             }
         }
     }
@@ -342,7 +368,9 @@ mod tests {
 
         let stock_info = json!({"os": "windows", "arch": "x64", "kicad.status": "stock", "kicad.version": "10.0.9", "kicad.cli": "C:\\Program Files\\KiCad\\10.0\\bin\\kicad-cli.exe"});
         let stock_tools = groups(&Facts::of(&st, &stock_info), &json!({}));
-        assert_eq!(stock_tools[0]["items"][0]["note"], "Installed");
+        let stock_note = s(&stock_tools[0]["items"][0], "note");
+        assert!(!stock_note.contains(install::KICAD_FORMAT_NOTE), "{stock_note}");
+        assert!(stock_note.contains("stock KiCad"), "{stock_note}");
 
         // Fallback probe finding stock KiCad before kicad.status is populated must not get the 10.99 note
         let mut st_probe = State::new();
@@ -354,5 +382,50 @@ mod tests {
         if install::regular_package().is_some() {
             assert!(s(&miss_tools[0]["items"][0], "note").contains(install::KICAD_FORMAT_NOTE));
         }
+    }
+
+    #[test]
+    fn running_regular_kicad_download_exposes_cancel_and_use_existing_and_stock_copy_is_clear() {
+        let running = inventory(
+            json!({}),
+            json!({}),
+            json!({"state":"running","version":"10.99.0-bp.17.3","note":"Downloading","phase":"download","done":100,"total":200}),
+            json!({}),
+            false,
+        );
+        let kicad_run = &running[0]["items"][0];
+        assert_eq!(kicad_run["state"], "installing");
+        assert_eq!(kicad_run["buttons"][0], btn("Cancel", "ob-kicad-cancel", "", false));
+        assert_eq!(kicad_run["buttons"][1], btn("Use a KiCad I already have", "ob-kicad-locate", "", false));
+
+        // Stock KiCad 10.0.9 is shown as ready with clear non-alarming copy and an optional install button.
+        let mut st = State::new();
+        st.settings.insert("onboard.checks".into(), json!({"kicad":{"runs":true,"path":r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe","version":"10.0.9"}}).to_string());
+        let info = json!({
+            "os":"windows", "arch":"x64",
+            "kicad.status":"stock", "kicad.version":"10.0.9", "kicad.cli":r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe",
+            "onboard.hardware":json!({}).to_string(),
+        });
+        let tools = groups(&Facts::of(&st, &info), &json!({}));
+        let kicad_stock = &tools[0]["items"][0];
+        assert_eq!(kicad_stock["state"], "ready");
+        assert_eq!(kicad_stock["version"], "10.0.9");
+        assert_eq!(kicad_stock["path"], r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe");
+        let note = s(kicad_stock, "note");
+        assert!(note.contains("stock KiCad") && note.contains("10.99.0-bp.*") && !note.to_lowercase().contains("too old"), "{note}");
+        if let Some(pkg) = install::regular_package() {
+            assert_eq!(kicad_stock["buttons"][0], btn("Install Backplane KiCad", "ob-kicad-install", pkg.version, false));
+        }
+
+        // Cancelled download returns cleanly to missing (not failed) with Install + Use existing.
+        let cancelled = inventory(
+            json!({}),
+            json!({}),
+            json!({"state":"cancelled","version":"10.99.0-bp.17.3","note":"Download cancelled"}),
+            json!({}),
+            false,
+        );
+        assert_eq!(cancelled[0]["items"][0]["state"], "missing");
+        assert_eq!(cancelled[0]["items"][0]["buttons"][1], btn("Use a KiCad I already have", "ob-kicad-locate", "", false));
     }
 }

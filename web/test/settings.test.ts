@@ -20,6 +20,7 @@ describe("Web Settings model", () => {
       expect(change("kicad.engine=" + engine)).toEqual({ label: "Switch", engine });
     }
     expect(change("kicad.path=test")).toBeUndefined();
+    expect(bloodAction({ ...offer, running: true, buttons: [{ action: "kicad-install-stop", label: "Cancel", value: "" }] })).toEqual({ label: "Cancel", cancel: true });
   });
 
   test("defines clean grouped pages with valid group references and canonical IA order", () => {

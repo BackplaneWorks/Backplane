@@ -32,6 +32,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.blood.review_focus"
         | "kicad.checks.focus"
         | "kicad.checks.run"
+        | "kicad.install.cancel"
         | "message.delete"
         | "message.send"
         | "mgmt.bom.edit"
@@ -391,6 +392,7 @@ mod tests {
             assert_eq!(policy(method, &p), Policy::Denied);
         }
         assert_eq!(policy(method, &json!({"version":"18","consent":true})), Policy::Activity);
+        assert_eq!(policy("kicad.install.cancel", &json!({})), Policy::Activity);
     }
 
     #[test]

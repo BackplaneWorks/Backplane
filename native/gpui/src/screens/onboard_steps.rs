@@ -144,11 +144,18 @@ fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
     if let Some(p) = t["progress"].as_f64() {
         words = words.child(div().mt_1().w_full().h(px(3.)).bg(c("line")).child(div().h_full().w(relative(p.clamp(0., 1.) as f32)).bg(c("accent"))));
     }
+    let btns = buttons(cx, light, &format!("setup-tool-{id}"), &quiet(&t["buttons"]));
+    let inline_btns = if btns.len() > 1 {
+        words = words.child(div().pt_2().flex().flex_wrap().gap_2().children(btns));
+        vec![]
+    } else {
+        btns
+    };
     div().id(SharedString::from(format!("setup-tool-{id}"))).w_full().min_h(crate::scale::tpx(52.)).px_3().py_2().flex().items_center().gap_3()
         .child(match crate::art::tool_logo(&id, 28.) { Some(l) => l.into_any_element(), None => div().size(px(28.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).child(crate::art::icon("wrench", 16., c("dim"))).into_any_element() })
         .child(words)
         .children(mark.map(|(i, tone, word)| div().flex_shrink_0().flex().items_center().gap_1().child(crate::art::icon(i, 13., c(tone))).child(small(light, tone).whitespace_nowrap().child(word))))
-        .children(buttons(cx, light, &format!("setup-tool-{id}"), &quiet(&t["buttons"])))
+        .children(inline_btns)
         .into_any_element()
 }
 
@@ -225,7 +232,7 @@ fn grid(items: Vec<AnyElement>) -> Div { div().w_full().flex().flex_wrap().gap(p
 fn cell(col: f32, n: usize) -> f32 { ((col - GAP * (n as f32 - 1.)) / n as f32).floor() }
 
 /// Step 1: what is on this computer, and which agent does the work.
-pub fn setup(cx: &mut Context<Backplane>, light: bool, tour: &Value, acct: &super::accounts::Accounts, w: f32) -> Div {
+pub fn setup(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, acct: &super::accounts::Accounts, term: &super::term::Term, w: f32) -> Div {
     let c = |n: &str| theme::color(light, n);
     let (col, cards, tiles) = columns(w);
     let refresh = string(tour, "refresh_action");
@@ -239,6 +246,14 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, tour: &Value, acct: &supe
         }
         tools.push(div().w(px(cell(col, tool_n))).flex().flex_col().child(heading(light, trs(&string(g, "title")), String::new())).child(rows).into_any_element());
     }
+    let locate = tour["kicad_locate"].is_object().then(|| {
+        let parsed = settings::parse(&serde_json::json!({"rows": [tour["kicad_locate"]]}));
+        parsed.into_iter().next().map(|r| {
+            div().id("setup-kicad-locate").w_full().px_3().bg(c("panel")).border_1().border_color(c(if r.tone == "warn" { "bad" } else { "line" }))
+                .child(settings::row_el(cx, light, fields, None, None, term, &r, 999, col - 24.))
+                .into_any_element()
+        })
+    }).flatten();
     let (here, missing) = split_agents(tour);
     let here: Vec<AnyElement> = here.into_iter().map(|a| agent_card(cx, light, a, cell(col, cards))).collect();
     let missing: Vec<AnyElement> = missing.into_iter().map(|a| agent_tile(cx, light, a, cell(col, tiles))).collect();
@@ -253,7 +268,7 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, tour: &Value, acct: &supe
     div().w(px(col)).flex().flex_col().gap_6()
         .child(div().w_full().flex().items_start().gap_4().child(hero(light, tour).flex_1().min_w_0())
             .when(!refresh.is_empty(), |d| d.child(button(cx, light, "setup-header-refresh".into(), &serde_json::json!({"label": trs("Refresh"), "action": refresh, "value": ""})))))
-        .child(grid(tools)).child(div().w_full().flex().flex_col().child(head).child(agents))
+        .child(grid(tools)).children(locate).child(div().w_full().flex().flex_col().child(head).child(agents))
 }
 
 /// A labelled box.

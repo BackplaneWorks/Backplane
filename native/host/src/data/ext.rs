@@ -519,6 +519,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 crate::files::kicad::install::install_version(hub, true, Some(version)).await.map(|_| json!({"started":true})).map_err(|e| err(e))
             }
         }
+        "kicad.install.cancel" => {
+            let cancelled = crate::files::kicad::install::cancel(hub).await;
+            Ok(json!({"cancelled": cancelled}))
+        }
         "limits.get" => {
             // Use the same confirmation, progress and rollback actions as native Settings.
             let blood = if p["labs"] == true || p["editors"] == true {

@@ -64,6 +64,7 @@ export type Plain =
   | "kicad.checks.fix"
   | "kicad.checks.focus"
   | "kicad.checks.run"
+  | "kicad.install.cancel"
   | "limits.get"
   | "limits.set"
   | "link.resolve"

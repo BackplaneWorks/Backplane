@@ -206,6 +206,7 @@ export interface SettingsCallbacks {
   onSetLocalePref?: (pref: WebLocalePref) => void;
   /** Hub-synced limits & time zone (via `limits.get` / `limits.set` when supported by the hub). */
   onInstallBlood?: (version: string) => Promise<void>;
+  onCancelBlood?: () => Promise<void>;
   onLoadLimits?: (editors?: boolean, labs?: boolean) => Promise<HubLimitsSnapshot>;
   onSetLimit?: (key: HubLimitKey, value: string) => Promise<HubLimitsSnapshot | void>;
   /** Time zone (empty = Automatic / hub-detected time zone). Only interactive when hub-backed. */
@@ -1904,17 +1905,27 @@ export class SettingsModal {
       label = t("settings.kicad.blood.back", action.label, { version: action.label.slice("Go back to ".length) });
     }
     const btn = mkBtn("bp-settings-btn", label, "kicad-blood-action");
-    btn.disabled = this.bloodBusy || !!this.bloodPending || (action.engine ? !this.cb.onSetLimit : !this.cb.onInstallBlood);
+    const isCancel = "cancel" in action && action.cancel;
+    btn.disabled = this.bloodBusy || (!isCancel && !!this.bloodPending) || (isCancel ? !this.cb.onCancelBlood : "engine" in action && action.engine ? !this.cb.onSetLimit : !this.cb.onInstallBlood);
     btn.onclick = async () => {
-      if (this.bloodBusy || this.bloodPending) return;
-      if (action.version && !window.confirm(detail(action.note))) return;
+      if (this.bloodBusy || (!isCancel && this.bloodPending)) return;
+      if ("version" in action && action.version && !window.confirm(detail(action.note))) return;
       this.bloodBusy = btn.disabled = true;
       this.bloodError = "";
       try {
-        if (action.engine) await this.cb.onSetLimit!("kicad.engine", action.engine);
-        else if (action.version) await this.cb.onInstallBlood!(action.version);
-        if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
-          this.bloodPending = { previous: view, active: action.engine !== "legacy", since: Date.now() };
+        if (isCancel) {
+          this.stopBloodRefresh();
+          await this.cb.onCancelBlood!();
+        } else if ("engine" in action && action.engine) {
+          await this.cb.onSetLimit!("kicad.engine", action.engine);
+          if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
+            this.bloodPending = { previous: view, active: action.engine !== "legacy", since: Date.now() };
+          }
+        } else if ("version" in action && action.version) {
+          await this.cb.onInstallBlood!(action.version);
+          if (this.openState && (this.activePage === "labs" || this.activePage === "editors")) {
+            this.bloodPending = { previous: view, active: true, since: Date.now() };
+          }
         }
       } catch (err) {
         this.bloodError = err instanceof Error ? err.message : String(err);

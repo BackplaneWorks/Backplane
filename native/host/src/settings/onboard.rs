@@ -151,14 +151,28 @@ fn first_of(typed: &str, setting: &str, env: &str, names: &[&str], places: Vec<P
     names.iter().find_map(|n| on_path(n)).or_else(|| places.into_iter().find(|p| p.is_file()))
 }
 
+fn resolve_kicad_cli(given: &str) -> Option<PathBuf> {
+    let cands = crate::files::kicad::ipc::candidates_for_setting(given);
+    if cands.is_empty() { return None }
+    cands.iter().find(|p| p.is_file()).cloned().or_else(|| Some(PathBuf::from(crate::files::kicad::ipc::clean_path_input(given))))
+}
 async fn kicad(hub: &Arc<Hub>, typed: &str) -> Value {
     let set = hub.setting("kicad.path").await.unwrap_or_default();
+    for given in [typed, &set] {
+        if let Some(cli) = resolve_kicad_cli(given) {
+            return kicad_version(&cli, TIMEOUT).await;
+        }
+    }
     let pf = crate::present::onboard::platform(&hub.cfg.os);
     let system = std::env::var("BACKPLANE_KICAD_NO_SYSTEM").map_or(true, |v| v != "1");
-    let mut places: Vec<PathBuf> = if system { pf.kicad_places.iter().map(PathBuf::from).collect() } else { vec![] };
+    let mut places: Vec<PathBuf> = if system {
+        let mut p: Vec<PathBuf> = pf.kicad_places.iter().map(PathBuf::from).collect();
+        p.extend(crate::files::kicad::stepglb::windows_kicad_clis().into_iter().map(PathBuf::from));
+        p
+    } else { vec![] };
     let managed = crate::files::kicad::ipc::runtime(hub).await.cli; if !managed.is_empty() { places.insert(0, managed.into()); }
     let names: &[&str] = if system { pf.kicad_names } else { &[] };
-    let Some(cli) = first_of(typed, &set, "BACKPLANE_KICAD_CLI", names, places) else { return json!({"path": "", "runs": false}) };
+    let Some(cli) = first_of("", "", "BACKPLANE_KICAD_CLI", names, places) else { return json!({"path": "", "runs": false}) };
     kicad_version(&cli, TIMEOUT).await
 }
 /// The KiCad at `cli` asked its version, via the shared single-flight probe cache (`ipc::cli_version_cached_path`) with pre-seeded
@@ -351,6 +365,25 @@ fn save_freecad_command(hub: &Arc<Hub>, typed_f: &str, f: &Value) {
     }
 }
 
+/// Pure decision for whether setup may auto-start the Backplane KiCad download.
+/// Never auto-starts when a KiCad already exists (`action != Auto`), when a custom `kicad.path` is configured,
+/// or after the person explicitly cancelled a download (`onboard.kicad.auto == "cancelled"`).
+pub(crate) fn should_auto_kicad(
+    step: Option<&str>,
+    kicad_path: &str,
+    auto_setting: &str,
+    pkg_ver: &str,
+    partial_bytes: u64,
+    action: crate::files::kicad::install::Action,
+) -> bool {
+    if !matches!(step, Some("setup" | "tools")) { return false }
+    if action != crate::files::kicad::install::Action::Auto { return false }
+    if !crate::files::kicad::ipc::clean_path_input(kicad_path).is_empty() { return false }
+    if auto_setting == "cancelled" || auto_setting.starts_with("cancelled:") { return false }
+    if auto_setting == pkg_ver && partial_bytes == 0 { return false }
+    true
+}
+
 pub struct OnboardRpc;
 impl OnboardRpc {
     async fn publish_hardware(hub: &Arc<Hub>) {
@@ -449,14 +482,16 @@ impl OnboardRpc {
     /// On the Agents & tools step with no KiCad found and a package for this computer, the install starts by itself, once per version (a failure shows Try again
     /// and is not retried): the person reached the step, the step says what is downloaded, and the install checks the digest and stages as before.
     async fn auto_kicad(hub: &Arc<Hub>) {
-        use crate::files::kicad::install::{decide, package, Action};
-        if !matches!(hub.setting("onboard.step").await.as_deref(), Some("setup" | "tools")) { return }
+        use crate::files::kicad::install::{decide, package};
+        let step = hub.setting("onboard.step").await;
         let info = hub.info_now();
         let state: Value = serde_json::from_str(info["kicad.install"].as_str().unwrap_or("")).unwrap_or_default();
         let Some(p) = package() else { return };
-        if decide(Some(p), info["kicad.status"].as_str().unwrap_or(""), info["kicad.version"].as_str().unwrap_or(""), state["state"].as_str().unwrap_or("")) != Action::Auto { return }
-        // once by itself; again only to continue a download a stopped hub left (the person pressed nothing to stop it)
-        if hub.setting("onboard.kicad.auto").await.as_deref() == Some(p.version) && crate::files::kicad::install::partial_bytes(&hub.cfg.home, p) == 0 { return }
+        let action = decide(Some(p), info["kicad.status"].as_str().unwrap_or(""), info["kicad.version"].as_str().unwrap_or(""), state["state"].as_str().unwrap_or(""));
+        let kpath = hub.setting("kicad.path").await.unwrap_or_default();
+        let auto_set = hub.setting("onboard.kicad.auto").await.unwrap_or_default();
+        let partial = crate::files::kicad::install::partial_bytes(&hub.cfg.home, p);
+        if !should_auto_kicad(step.as_deref(), &kpath, &auto_set, p.version, partial, action) { return }
         let _ = hub.commit(&json!({"$":"SettingSet","key":"onboard.kicad.auto","value":p.version,"at":now_ms() / 1000})).await;
         if let Err(why) = crate::files::kicad::install::install(hub, true).await { eprintln!("setup: KiCad install not started: {why}"); }
     }
@@ -843,5 +878,30 @@ echo 10.99.0
         std::fs::write(&brew, "").unwrap();
         assert!(has_pkg_tool_in("darwin", false, None, &[missing.as_path(), brew.as_path()], "brew"));
         assert!(!has_pkg_tool_in("linux", false, None, &[brew.as_path()], "brew"));
+    }
+    #[test] fn auto_kicad_respects_cancel_existing_path_and_stock_status() {
+        use crate::files::kicad::install::{decide, Action, WINDOWS};
+        let v = WINDOWS.version;
+        assert!(should_auto_kicad(Some("setup"), "", "", v, 0, Action::Auto));
+        // Stock KiCad 10.0.9 -> Offer, never Auto
+        assert!(!should_auto_kicad(Some("setup"), "", "", v, 0, decide(Some(&WINDOWS), "stock", "10.0.9", "")));
+        // User cancelled download: never auto-restarts, even if partial bytes remain
+        assert!(!should_auto_kicad(Some("setup"), "", "cancelled", v, 50_000_000, Action::Auto));
+        assert!(!should_auto_kicad(Some("setup"), "", "", v, 50_000_000, decide(Some(&WINDOWS), "missing", "", "cancelled")));
+        // User configured an existing KiCad path: never auto-downloads
+        assert!(!should_auto_kicad(Some("setup"), r"C:\Program Files\KiCad\10.0", "", v, 0, Action::Auto));
+        // Uninterrupted hub restart with partial bytes can still resume if not cancelled
+        assert!(should_auto_kicad(Some("setup"), "", v, v, 50_000_000, Action::Auto));
+        assert!(!should_auto_kicad(Some("setup"), "", v, v, 0, Action::Auto));
+    }
+    #[test] fn resolve_kicad_cli_accepts_windows_install_folder_and_quotes() {
+        let t = crate::plat::tmp::dir("onboard-kicad-dir");
+        let dir = t.join("KiCad/10.0");
+        let cli = dir.join("bin/kicad-cli.exe");
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, b"MZ").unwrap();
+        assert_eq!(resolve_kicad_cli(&dir.to_string_lossy()), Some(cli.clone()));
+        assert_eq!(resolve_kicad_cli(&format!("\"{}\"", dir.display())), Some(cli));
+        assert_eq!(resolve_kicad_cli(""), None);
     }
 }

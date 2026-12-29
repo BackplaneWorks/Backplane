@@ -153,8 +153,8 @@ fn setup_extras(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_clou
     let mut rows = vec![];
     if oc.seat_tier != "bot_only" {
         if let Some(g) = git_row(f) { rows.push(g); }
-        if f.checked && !f.runs("kicad") && !matches!(s(f.info, "kicad.status"), "ok" | "stock" | "old") && !kicad_installing(f.info) {
-            rows.push(locate(f.st, session, "obkicad", "Locate KiCad", "kicad-cli", "kicad.path", "ob-kicad"));
+        if f.checked && draft(session, "@ob.kicadlocate") != "1" && s(f.info, "kicad.status") != "ok" && !kicad_installing(f.info) {
+            rows.push(locate(f.st, session, "obkicad", "Locate KiCad", if f.os == "windows" { "kicad-cli.exe" } else { "kicad-cli" }, "kicad.path", "ob-kicad"));
         }
         if f.checked && !f.runs("freecad") && f.checks["freecad"]["checking"] != true {
             rows.push(locate(f.st, session, "obfreecad", "Locate FreeCAD", "freecadcmd", "freecad.path", "ob-freecad"));
@@ -535,6 +535,52 @@ fn locate(st: &State, session: &Value, field: &str, label: &str, hint: &str, set
     r["fields"] = json!([{"name": field, "hint": format!("Path to {hint}"), "secret": false, "value": path}]);
     r
 }
+/// Inline KiCad path picker opened by "Use a KiCad I already have" (visible directly under Tools, never hidden inside More options).
+/// Shows clear inline feedback if the chosen path could not run or if it is stock KiCad (explaining what works vs Backplane's patched runtime).
+fn kicad_locate_row(f: &Facts, session: &Value) -> Value {
+    if draft(session, "@ob.kicadlocate") != "1" { return Value::Null }
+    let (example, cli_hint) = match f.os.as_str() {
+        "windows" => (r"C:\Program Files\KiCad\10.0", "kicad-cli.exe"),
+        "darwin" => ("/Applications/KiCad/KiCad.app", "kicad-cli"),
+        _ => ("/usr/bin/kicad-cli", "kicad-cli"),
+    };
+    let saved = crate::files::kicad::ipc::clean_path_input(set(f.st, "kicad.path"));
+    let path = if session["drafts"]["@f.obkicad"].is_string() { draft(session, "@f.obkicad").to_string() } else { saved.clone() };
+    let (status, ver, cli) = (s(f.info, "kicad.status"), s(f.info, "kicad.version"), s(f.info, "kicad.cli"));
+    let v = if ver.is_empty() { String::new() } else { format!(" {ver}") };
+    let explicit_failed = !saved.is_empty() && f.checks["kicad"].is_object() && f.checks["kicad"]["runs"] == false
+        && !s(&f.checks["kicad"], "path").is_empty();
+    let fallback_used = !saved.is_empty() && !cli.is_empty() && !super::settings::path_matches_prefix(cli, &saved);
+    let saved_missing = !saved.is_empty() && (explicit_failed || fallback_used || status == "broken" || (cli.is_empty() && status != "checking" && !f.runs("kicad")));
+    let (note, is_warn, ready) = if saved_missing {
+        let why = s(&f.checks["kicad"], "why");
+        let fallback = if fallback_used { format!(" Using {cli} instead.") } else { String::new() };
+        let msg = if !why.is_empty() {
+            format!("Could not run KiCad at {saved}: {why}.{fallback} Enter your KiCad installation folder (for example {example}) or the path to {cli_hint}.")
+        } else {
+            format!("KiCad was not found at {saved}.{fallback} Enter your KiCad installation folder (for example {example}) or the path to {cli_hint}.")
+        };
+        (msg, true, false)
+    } else if status == "stock" && !cli.is_empty() {
+        (format!("Using stock KiCad{v} at {cli}. Viewing, checks, and export work. Live agent editing and the built-in editor are optional and need Backplane's patched KiCad (10.99.0-bp.*)."), false, true)
+    } else if status == "old" && !cli.is_empty() {
+        (format!("Backplane KiCad{v} at {cli} is older than 10.99.0-bp.4 and lacks current IPC editing support. Viewing and export work, or you can update Backplane KiCad."), true, false)
+    } else if status == "ok" && !cli.is_empty() {
+        (format!("Using Backplane KiCad{v} at {cli}. Live editing, checks, and export are ready."), false, true)
+    } else {
+        (format!("Enter your KiCad installation folder (for example {example}) or the path to {cli_hint}."), false, false)
+    };
+    let mut r = row(
+        "Use a KiCad I already have",
+        &note,
+        vec![
+            btn("Use this path", "ob-kicad", "", true),
+            btn(if ready { "Done" } else { "Close" }, "ob-kicad-locate-close", "", false),
+        ],
+    );
+    r["fields"] = json!([{"name": "obkicad", "hint": format!("KiCad folder or {cli_hint}"), "secret": false, "value": path}]);
+    if is_warn { warn(r) } else { r }
+}
 /// Step 1: the hardware tools found here, and the agents with their models and logins. More accounts are added in Settings, Accounts.
 fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Step {
     let bot_only = oc.seat_tier == "bot_only";
@@ -550,6 +596,7 @@ fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud:
     let (title, body) = if form.is_object() { (s(&form, "title").to_string(), s(&form, "body").to_string()) } else { ("Backplane uses your agents to design hardware".to_string(), body) };
     let own = json!({
         "tools": if bot_only { json!([]) } else { hardware::groups(f, session) },
+        "kicad_locate": if bot_only { Value::Null } else { kicad_locate_row(f, session) },
         "agents": agents,
         "enterprise_form": form, "panel": panel, "extras": setup_extras(f, session, c, oc),
     });
@@ -977,13 +1024,22 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             let first = steps[0].id;
             for (k, v) in [("onboard.done", ""), ("onboard.skipped", ""), ("onboard.seen", ""), ("onboard.kicad.auto", ""), ("onboard.cloud", ""), ("onboard.step", first)] { ask.put(k, v); }
             ask.send("onboard.check", json!({}));
-            json!({"drafts": {"@ob.open": "1", "@ob.closed": "", "@ob.step": first, "@ob.cloud.mode": ""}, "open": {"settings": false}})
+            json!({"drafts": {"@ob.open": "1", "@ob.closed": "", "@ob.step": first, "@ob.cloud.mode": "", "@ob.kicadlocate": ""}, "open": {"settings": false}})
         }
         "ob-install" => { if value.is_empty() { return None } ask.send("onboard.install", json!({"tool": value})); json!({}) }
         "ob-kicad-install" => {
             let mut p = json!({"consent": true}); if !value.is_empty() { p["version"] = json!(value); }
             ask.send("kicad.install", p); json!({})
         }
+        "ob-kicad-cancel" => {
+            ask.send("kicad.install.cancel", json!({}));
+            json!({"drafts": {"@ob.blood": ""}})
+        }
+        "ob-kicad-locate" => {
+            if kicad_installing(info) { ask.send("kicad.install.cancel", json!({})); }
+            json!({"drafts": {"@ob.kicadlocate": "1"}})
+        }
+        "ob-kicad-locate-close" => json!({"drafts": {"@ob.kicadlocate": ""}}),
         "ob-blood-ask" => json!({"drafts": {"@ob.blood": "ask"}}),
         "ob-blood-cancel" => json!({"drafts": {"@ob.blood": ""}}),
         "ob-blood-install" => {
@@ -1026,7 +1082,13 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             }
             json!({})
         }
-        "ob-kicad" => { let raw = draft(session, "@f.obkicad").trim().to_string(); ask.put("kicad.path", &raw); ask.send("onboard.check", json!({"kicad": raw})); json!({}) }
+        "ob-kicad" => {
+            let raw = crate::files::kicad::ipc::clean_path_input(draft(session, "@f.obkicad"));
+            if kicad_installing(info) { ask.send("kicad.install.cancel", json!({})); }
+            ask.put("kicad.path", &raw);
+            ask.send("onboard.check", json!({"kicad": raw}));
+            json!({"drafts": {"@f.obkicad": raw, "@ob.kicadlocate": "1"}})
+        }
         "ob-freecad" => { let raw = draft(session, "@f.obfreecad").trim().to_string(); ask.put("freecad.path", &raw); ask.send("onboard.check", json!({"freecad": raw})); json!({}) }
         _ => return None,
     } };
@@ -1291,6 +1353,51 @@ mod tests {
         let (s0, i) = (cst(blank(), &[]), info("linux"));
         let o = act(&s0, "h", &sess(json!({})), &i, &desk(), "/h", "ob-usage", "off").unwrap(); assert_eq!(setting_of(&o, "telemetry.share").as_deref(), Some("off"));
         assert_eq!(extra_of(&at(&cst(blank(), &[("onboard.usage", "on")]), "setup", &i, &desk()), "Share anonymous usage")["buttons"][0]["on"], true);
+    }
+
+    #[test] fn use_existing_kicad_cancels_running_download_opens_inline_picker_and_gives_feedback() {
+        let mut i = info("windows");
+        i["kicad.install"] = json!(json!({"state": "running", "version": "10.99.0-bp.17.3", "phase": "download", "done": 50, "total": 100}).to_string());
+        let s0 = cst(blank(), &[]);
+        // Clicking "Use a KiCad I already have" while downloading immediately sends kicad.install.cancel and opens the inline picker.
+        let o = act(&s0, "h", &sess(json!({})), &i, &desk(), r"C:\Users\ann", "ob-kicad-locate", "").unwrap();
+        assert_eq!(sent(&o, "kicad.install.cancel").len(), 1);
+        assert_eq!(o.patch["drafts"]["@ob.kicadlocate"], "1");
+        // Explicit Cancel sends kicad.install.cancel without opening the picker.
+        let oc = act(&s0, "h", &sess(json!({})), &i, &desk(), r"C:\Users\ann", "ob-kicad-cancel", "").unwrap();
+        assert_eq!(sent(&oc, "kicad.install.cancel").len(), 1);
+        // Submitting a quoted Windows path strips quotes, cancels any active download, sets kicad.path, and checks it.
+        let o_set = act(&s0, "h", &sess(json!({"@f.obkicad": r#""C:\Program Files\KiCad\10.0""#})), &i, &desk(), r"C:\Users\ann", "ob-kicad", "").unwrap();
+        assert_eq!(sent(&o_set, "kicad.install.cancel").len(), 1);
+        assert_eq!(setting_of(&o_set, "kicad.path").as_deref(), Some(r"C:\Program Files\KiCad\10.0"));
+        assert_eq!(sent(&o_set, "onboard.check"), [json!({"kicad": r"C:\Program Files\KiCad\10.0"})]);
+        // Inline picker displays Windows hint when open, warning when path failed, and clear stock KiCad feedback when 10.0.9 is selected.
+        let p_open = at_with(&s0, json!({"@ob.kicadlocate": "1"}), &info("windows"));
+        assert!(s(&p_open["kicad_locate"], "note").contains(r"C:\Program Files\KiCad\10.0"));
+        let mut bad_c = blank(); bad_c["kicad"] = json!({"path": r"C:\Bad\KiCad", "runs": false, "why": "not found"});
+        let p_bad = at_with(&cst(bad_c, &[("kicad.path", r"C:\Bad\KiCad")]), json!({"@ob.kicadlocate": "1"}), &info("windows"));
+        assert_eq!(p_bad["kicad_locate"]["tone"], "warn");
+        assert!(s(&p_bad["kicad_locate"], "note").contains("Could not run KiCad"));
+        let mut i_stock = info("windows");
+        i_stock["kicad.status"] = json!("stock");
+        i_stock["kicad.version"] = json!("10.0.9");
+        i_stock["kicad.cli"] = json!(r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe");
+        let p_stock = at_with(&cst(blank(), &[("kicad.path", r"C:\Program Files\KiCad\10.0")]), json!({"@ob.kicadlocate": "1"}), &i_stock);
+        assert!(p_stock["kicad_locate"]["tone"].is_null());
+        let note = s(&p_stock["kicad_locate"], "note");
+        assert!(note.contains("stock KiCad 10.0.9") && note.contains("10.99.0-bp.*") && !note.to_lowercase().contains("too old"), "{note}");
+        assert_eq!(p_stock["kicad_locate"]["buttons"][1]["label"], "Done");
+        // Invalid custom path still warns even when runtime discovery falls back to another installed KiCad.
+        let mut bad_with_fallback = blank();
+        bad_with_fallback["kicad"] = json!({"path": r"C:\Missing\KiCad", "runs": false, "why": "not found"});
+        let p_fb = at_with(&cst(bad_with_fallback, &[("kicad.path", r"C:\Missing\KiCad")]), json!({"@ob.kicadlocate": "1"}), &i_stock);
+        assert_eq!(p_fb["kicad_locate"]["tone"], "warn");
+        assert!(s(&p_fb["kicad_locate"], "note").contains("Could not run KiCad at C:\\Missing\\KiCad"));
+        assert!(s(&p_fb["kicad_locate"], "note").contains(r"Using C:\Program Files\KiCad\10.0\bin\kicad-cli.exe instead."));
+        assert_eq!(p_fb["kicad_locate"]["buttons"][1]["label"], "Close");
+        // Closing clears the inline picker draft.
+        let o_close = act(&s0, "h", &sess(json!({"@ob.kicadlocate": "1"})), &i_stock, &desk(), r"C:\Users\ann", "ob-kicad-locate-close", "").unwrap();
+        assert_eq!(o_close.patch["drafts"]["@ob.kicadlocate"], "");
     }
 
 }

@@ -29,7 +29,7 @@ impl Update {
 
 /// What the row shows now.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Row { None, Offer { to: String, words: String }, Progress { words: String, fraction: Option<f32> }, Failed(String), Reopen(String),
+pub enum Row { None, Offer { to: String, words: String, stock: bool }, Progress { words: String, fraction: Option<f32>, cancellable: bool }, Failed(String), Reopen(String),
     /// no KiCad found, a package for this computer: Install KiCad (the person's press is the consent) and Set a path…
     Missing { words: String },
     /// no KiCad found and none published for this computer: why, and Set a path…
@@ -61,7 +61,7 @@ pub fn row_for(offer: &Value, install: &Value, refused: &str, later: bool, unsav
         "running" => {
             let (done, total) = (install["done"].as_f64().unwrap_or(0.), install["total"].as_f64().unwrap_or(0.));
             let fraction = (install["phase"] == "download" && total > 0.).then(|| (done / total).clamp(0., 1.) as f32);
-            return Row::Progress { words: string(install, "note"), fraction };
+            return Row::Progress { words: string(install, "note"), fraction, cancellable: install["cancellable"] != false };
         }
         "failed" => return Row::Failed(string(install, "note")),
         // installed: KiCad reopens on it by itself, unless something in it is unsaved (the person's Reopen then)
@@ -79,7 +79,8 @@ pub fn row_for(offer: &Value, install: &Value, refused: &str, later: bool, unsav
     if offer["offer"] != true || to.is_empty() || later { return Row::None }
     let size = string(offer, "size");
     let words = if size.is_empty() { string(offer, "reason") } else { format!("{} ({size})", string(offer, "reason")) }; // i18n-ok: the hub's words joined
-    Row::Offer { to, words }
+    let stock = offer["stock"] == true || string(offer, "from").starts_with("stock KiCad");
+    Row::Offer { to, words, stock }
 }
 
 /// The hub published `kicad.update` or `kicad.install`.
@@ -110,6 +111,10 @@ fn install(app: &mut Backplane) {
     let to = app.screens.kicad_update.offer["to"].as_str().unwrap_or("").trim();
     let payload = if to.is_empty() { json!({"consent": true}) } else { json!({"consent": true, "version": to}) };
     let _ = app.tx.try_send(Command::Rpc("kicad.install".into(), Secret(payload), "kicad"));
+}
+fn cancel_install(app: &mut Backplane) {
+    app.screens.kicad_update.refused.clear();
+    let _ = app.tx.try_send(Command::Rpc("kicad.install.cancel".into(), Secret(json!({})), "kicad"));
 }
 /// Set a path…: Settings → CAD, where the KiCad path field is (no dialog of its own).
 fn set_path(app: &mut Backplane, cx: &mut Context<Backplane>) {
@@ -168,14 +173,16 @@ pub fn view(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyEleme
     let mut row_el = crate::ui::with_rect(div().id("kicad-update"), || "kicad-update".to_string()).flex_shrink_0().flex().items_center().gap_2().px_2().py(px(4.))
         .border_b_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.));
     match r {
-        Row::Offer { to, words } => {
+        Row::Offer { to, words, stock } => {
+            let cta = if stock { trs("Install") } else { trs("Update") };
             row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
-                .child(btn("kicad-update:go", trs("Update"), true).on_click(cx.listener(|this, _, _, cx| { install(this); cx.notify(); })))
+                .child(btn("kicad-update:go", cta, true).on_click(cx.listener(|this, _, _, cx| { install(this); cx.notify(); })))
                 .child(btn("kicad-update:later", trs("Not now"), false).on_click(cx.listener(move |this, _, _, cx| { this.local.kicad_update_later = format!("{to}|{}", now_s()); this.local.save(); cx.notify(); })));
         }
-        Row::Progress { words, fraction } => {
+        Row::Progress { words, fraction, cancellable } => {
             row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
-                .children(fraction.map(|f| div().w(px(160.)).h(px(4.)).bg(c("raise")).child(div().h_full().bg(c("accent")).w(relative(f)))));
+                .children(fraction.map(|f| div().w(px(160.)).h(px(4.)).bg(c("raise")).child(div().h_full().bg(c("accent")).w(relative(f)))))
+                .when(cancellable, |d| d.child(btn("kicad-update:cancel", trs("Cancel"), false).on_click(cx.listener(|this, _, _, cx| { cancel_install(this); cx.notify(); }))));
         }
         Row::Failed(why) => {
             row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("bad")).child(why))
@@ -232,5 +239,10 @@ mod tests {
         assert_eq!(row_for(&m, &json!({"state": "failed", "note": "KiCad install failed: checksum"}), "", false, false, true), Row::Failed("KiCad install failed: checksum".into()));
         // an install running started elsewhere (Settings) still shows its progress on a pane that is not the person's
         assert!(matches!(row_for(&m, &json!({"state": "running", "note": "Unpacking"}), "", false, false, false), Row::Progress { .. }));
+        // cancelled install returns cleanly to the offer/missing row (never Failed)
+        assert!(matches!(row_for(&m, &json!({"state": "cancelled", "note": "Download cancelled"}), "", false, false, true), Row::Missing { .. }));
+        // stock KiCad offer sets stock=true so the CTA says Install rather than Update
+        let stock = json!({"offer": true, "stock": true, "from": "stock KiCad 10.0.9", "to": "10.99.0-bp.17.3", "reason": "Stock KiCad 10.0.9 works for viewing and export.", "size": "about 837 MB"});
+        assert!(matches!(row_for(&stock, &Value::Null, "", false, false, false), Row::Offer { stock: true, .. }));
     }
 }

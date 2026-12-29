@@ -1170,9 +1170,11 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
         _ if draft(session, "@kinstall") == "ask" => row("Install Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {from}, checks its checksum and unpacks it into {into}. It needs no administrator password and changes nothing else on this computer.", p.version, crate::files::kicad::install::size_words(p)),
             vec![btn("Install", "kicad-install", p.version, true), btn("Cancel", "kicad-install-cancel", "", false)]),
         "failed" => row("Install KiCad", &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
-        // why, in what the person sees with the KiCad they have: its own windows, and no agent in it
-        _ if i("kicad.status") == "stock" => row("Install Backplane KiCad", &format!("This computer's KiCad is stock KiCad{}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {}, from {from}, goes beside it and opens inside Backplane. {}", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version, crate::files::kicad::install::KICAD_FORMAT_NOTE),
+        // why, in what the person sees with the KiCad they have: stock works for viewing/export; Backplane's patched build is optional alongside it
+        _ if i("kicad.status") == "stock" => row("Install Backplane KiCad", &format!("Using stock KiCad{}. It works for viewing, checks, and export, but does not include Backplane's IPC editing API. Backplane's patched KiCad {} (from {from}) installs separately alongside it for live agent editing and the built-in editor. {}", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version, crate::files::kicad::install::KICAD_FORMAT_NOTE),
             vec![btn("Install Backplane KiCad", "kicad-install-ask", "", true)]),
+        _ if i("kicad.status") == "old" => row("Update Backplane KiCad", &format!("Backplane KiCad{} is an older patched build (live IPC editing needs 10.99.0-bp.4 or newer). Backplane KiCad {}, from {from}, installs beside it. {}", if i("kicad.version").is_empty() { String::new() } else { format!(" {}", i("kicad.version")) }, p.version, crate::files::kicad::install::KICAD_FORMAT_NOTE),
+            vec![btn("Update Backplane KiCad", "kicad-install-ask", "", true)]),
         _ => row("Install KiCad", &format!("Backplane KiCad {} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports. {}", p.version, crate::files::kicad::install::KICAD_FORMAT_NOTE), vec![btn("Install KiCad", "kicad-install-ask", "", true)]),
     })
 }
@@ -1324,12 +1326,25 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
     v
 }
 
-/// The install row while it runs: setup's words and bar (`onboard::install_progress`).
+/// Whether `actual` CLI path falls under (or equals) a user-configured `kicad.path` (`configured`),
+/// handling Windows backslashes, trailing separators, surrounding quotes, and case-insensitive Windows paths.
+pub(crate) fn path_matches_prefix(actual: &str, configured: &str) -> bool {
+    let cfg = crate::files::kicad::ipc::clean_path_input(configured).replace('\\', "/");
+    let cfg = cfg.trim_end_matches('/');
+    if cfg.is_empty() { return true }
+    let act = actual.trim().replace('\\', "/");
+    let act = act.trim_end_matches('/');
+    let ci = cfg!(windows) || crate::plat::dirs::win_abs(actual) || crate::plat::dirs::win_abs(&cfg);
+    let (a, c) = if ci { (act.to_ascii_lowercase(), cfg.to_ascii_lowercase()) } else { (act.to_string(), cfg.to_string()) };
+    a == c || a.strip_prefix(&c).is_some_and(|rest| rest.starts_with('/'))
+}
+/// The install row while it runs: setup's words and bar (`onboard::install_progress`), with a Cancel button while cancellable.
 fn running_row(label: &str, st: &Value, version: &str, note: &str) -> Value {
     let (words, bar) = super::onboard::install_progress(st, &format!(" {version}"), note);
     // the label names it already: the note is the step alone
     let step = words.split_once(&format!("KiCad {version}. ")).map(|(_, w)| w.to_string()).or_else(|| words.split_once(&format!("KiCad {version}: ")).map(|(_, w)| format!("Downloading: {w}"))).unwrap_or(words);
-    let mut r = row(label, &step, vec![]); if let Some(b) = bar { r["progress"] = json!(b); } r
+    let btns = if st["cancellable"] == false { vec![] } else { vec![btn("Cancel", "kicad-install-stop", "", false)] };
+    let mut r = row(label, &step, btns); if let Some(b) = bar { r["progress"] = json!(b); } r
 }
 /// Settings > CAD: the KiCad the hub found (what it told: `kicad.*`), Install KiCad while none is, the path field, the IPC switch, and FreeCAD.
 fn cad(st: &State, session: &Value, info: &Value) -> Vec<Value> { cad_with(st, session, info, crate::files::kicad::install::package(), freecad_plan(st)) }
@@ -1338,20 +1353,22 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let installed_ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
     let cli_name = std::path::Path::new(i("kicad.cli")).file_name().and_then(|s| s.to_str()).unwrap_or("");
     let on_blood = crate::files::kicad::install::is_blood_version(installed_ver) || cli_name == "blood-kicad-cli" || cli_name == "blood-kicad-cli.exe";
+    let kset = crate::files::kicad::ipc::clean_path_input(set(st, "kicad.path", ""));
     let kicad = match (i("kicad.status"), i("kicad.version"), i("kicad.cli")) {
         ("stock", v, c) if !c.is_empty() => if v.is_empty() { "Stock KiCad".to_string() } else { format!("Stock KiCad {v}") },
+        ("broken", _, c) if !c.is_empty() => format!("Found at {c}, but it could not start."),
         (_, _, c) if !c.is_empty() && on_blood => format!("KiCad Blood {installed_ver} (Experimental){}",
             if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
         (_, v, c) if !c.is_empty() => format!("{}{}", if v.is_empty() { "Found".to_string() } else { format!("Version {v}") },
             if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
         ("checking", _, _) => "Checking…".to_string(),
+        _ if !kset.is_empty() => format!("KiCad was not found at {kset}. Check the path or install below."),
         _ => "Not found. Install below or set a custom path.".to_string(),
     };
     let done: Value = serde_json::from_str(i("kicad.install")).unwrap_or_default();
     let kicad = if done["state"] == "done" && !i("kicad.cli").is_empty() { format!("{kicad}. Installed by Backplane just now.") } else { kicad };
     // a path set below that holds no KiCad is passed over for the next one found (kicad/ipc.rs `runtime`): say so, as FreeCAD's row does
-    let kset = set(st, "kicad.path", "").trim().trim_end_matches('/');
-    let kicad = if !kset.is_empty() && !i("kicad.cli").is_empty() && !i("kicad.cli").starts_with(kset) { format!("{kicad}. Nothing runs at {kset}, so this one is used.") } else { kicad };
+    let kicad = if !kset.is_empty() && !i("kicad.cli").is_empty() && !path_matches_prefix(i("kicad.cli"), &kset) { format!("{kicad}. Nothing runs at {kset}, so this one is used.") } else { kicad };
     let is_backplane = !i("kicad.cli").is_empty()
         && (i("kicad.status") == "ok" || on_blood || i("kicad.version").contains("-bp."));
     let kicad = if is_backplane {
@@ -2265,13 +2282,17 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "device-invite" | "device-revoke" | "device-uninvite" | "device-share-revoke" | "device-addr" | "device-lan-on" | "device-lan-off" => return device_act(action, value).map(|patch| Out { patch, cmds }),
         "kicad-path" => {
             if !session["drafts"]["@f.kpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
-            let raw = draft(session, "@f.kpath").trim().to_string();
+            let raw = crate::files::kicad::ipc::clean_path_input(draft(session, "@f.kpath"));
             send(hub, "setting.set", json!({"key": "kicad.path", "value": raw}), &mut cmds, &mut rid);
             json!({"drafts": {"@f.kpath": raw}})
         }
         // Install KiCad: the first press asks (what, from where, into where); Install is the consent the hub needs; Cancel sends nothing
         "kicad-install-ask" => json!({"drafts": {"@kinstall": "ask"}}),
         "kicad-install-cancel" => json!({"drafts": {"@kinstall": ""}}),
+        "kicad-install-stop" => {
+            send(hub, "kicad.install.cancel", json!({}), &mut cmds, &mut rid);
+            json!({"drafts": {"@kinstall": "", "@kblood": ""}})
+        }
         "kicad-install" => {
             if draft(session, "@kinstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@kinstall": "ask"}}), cmds }) }
             let p = if value.trim().is_empty() { json!({"consent": true}) } else { json!({"consent": true, "version": value.trim()}) };
@@ -2755,6 +2776,22 @@ mod tests {
         assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none());
         let leg174_row = blood_try_row(&s_leg, &json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("Use KiCad Blood on legacy 17.4");
         assert_eq!(leg174_row["buttons"][0]["label"], "Use KiCad Blood");
+        // Running install rows expose a Cancel button that sends kicad.install.cancel.
+        assert_eq!(run_row["buttons"][0], btn("Cancel", "kicad-install-stop", "", false));
+        let o_stop = act("h", &json!({"rid": 7, "drafts": {"@kinstall": "ask"}}), "kicad-install-stop", "").unwrap();
+        assert_eq!(o_stop.cmds[0]["text"].as_str().unwrap(), r#"{"id":7,"m":"kicad.install.cancel","p":{}}"#);
+        // Stock KiCad 10.0.9 copy in Settings clarifies viewing/export work and Backplane's patched runtime is optional alongside it.
+        let info_stock = json!({"kicad.status": "stock", "kicad.version": "10.0.9", "kicad.cli": r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe"});
+        let stock_offer = install_row(&json!({}), &info_stock, Some(&crate::files::kicad::install::WINDOWS)).unwrap();
+        let stock_note = stock_offer["note"].as_str().unwrap();
+        assert!(stock_note.contains("Using stock KiCad 10.0.9") && stock_note.contains("patched KiCad") && !stock_note.to_lowercase().contains("too old"), "{stock_note}");
+        // Windows path prefix matching handles backslashes, trailing slashes, quotes, and case insensitivity without false warnings.
+        assert!(path_matches_prefix(r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe", r"c:\program files\kicad\10.0\"));
+        assert!(path_matches_prefix(r"C:\Program Files\KiCad\10.0\bin\kicad-cli.exe", r#""C:/Program Files/KiCad/10.0""#));
+        assert!(!path_matches_prefix(r"C:\Program Files\KiCad\10.02\bin\kicad-cli.exe", r"C:\Program Files\KiCad\10.0"));
+        let s_win_path = st(&[("kicad.path", r"c:\program files\kicad\10.0\")]);
+        let win_rows = cad_with(&s_win_path, &json!({}), &info_stock, Some(&crate::files::kicad::install::WINDOWS), None);
+        assert!(!win_rows[0]["note"].as_str().unwrap().contains("Nothing runs at"), "{}", win_rows[0]["note"]);
         // Custom kicad.path overrides kicad.engine=auto, so hide the row rather than showing a button that does nothing
         let s_custom = st(&[("kicad.path", "/opt/my-kicad/bin/kicad-cli")]);
         assert!(blood_try_row(&s_custom, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), true).is_none());
