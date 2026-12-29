@@ -143,8 +143,14 @@ impl TessKey {
 }
 /// A canvas whose shapes are made within this many ms is made in the paint: its exact picture is there as soon as a scaled one would be.
 const CHEAP_MS: f32 = 8.0;
-/// `BACKPLANE_PLOT_ZOOM_KEPT=0`: every zoom level is made in the paint that shows it, as before.
-fn zoom_kept() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var("BACKPLANE_PLOT_ZOOM_KEPT").map_or(true, |v| v != "0")) }
+/// Whether a zoom draws the shapes there are, scaled, until the exact ones are made. On a computer with few processors the paints and the making
+/// get in each other's way: held to two, the exact picture of a large board came later than with every zoom made in its paint. Not measured on
+/// three to six, so there it stays as it was; `BACKPLANE_PLOT_ZOOM_KEPT=1` turns it on for any computer, `=0` off.
+fn zoom_kept() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| zoom_kept_on(std::env::var("BACKPLANE_PLOT_ZOOM_KEPT").ok().as_deref(), std::thread::available_parallelism().map_or(1, |n| n.get())))
+}
+fn zoom_kept_on(said: Option<&str>, processors: usize) -> bool { match said { Some("0") => false, Some("1") => true, _ => processors > 6 } }
 /// What a paint draws the plot from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Shapes {
@@ -1976,6 +1982,10 @@ mod tests {
             let (chunks, v, bd, mut pv) = slow_plot(); pv.canvas_ms = CHEAP_MS;
             assert_eq!(shapes(&pv, &TessKey::of(&chunks, &v.zoom(factor, 0., 0., 500., 400., 1.0), bd, 0.0), true), Shapes::Make);
         }
+    }
+    #[test] fn few_processors_make_every_zoom_in_its_paint() {
+        assert_eq!([1, 2, 4, 6, 8, 32].map(|n| zoom_kept_on(None, n)), [false, false, false, false, true, true]);
+        assert!(zoom_kept_on(Some("1"), 2) && !zoom_kept_on(Some("0"), 32));
     }
     #[test] fn a_zoom_out_past_the_kept_shapes_is_made_not_shown_with_holes() {
         let (chunks, v, bd, pv) = slow_plot();
