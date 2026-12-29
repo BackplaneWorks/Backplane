@@ -558,9 +558,8 @@ fun FindInThread(tid: String, close: () -> Unit, go: (String) -> Unit) {
 /** What waits for the agent (the desktop's queue strip over the composer): each message's first line and the buttons the hub gives it (Steer sends it into the running turn now,
  *  Edit takes it back into the draft, Remove drops it). */
 @Composable
-fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String) -> Unit) {
-    val scope = rememberCoroutineScope()
-    var err by remember { mutableStateOf("") }
+fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?) {
+    val err = DataClient.queueError[tid] ?: ""
     Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("thread.queue"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         rows.forEach { r ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -574,10 +573,7 @@ fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String)
                 r.buttons.filter { it.action != "q-up" }.forEach { b ->
                     // q-* the hub's queue, o-* its far outbox, u-* this phone's own outbox (Outbox.kt; never sent to the hub)
                     DMono(r.buttonLabel(b), if (b.action == "q-steer") dcs.primary else if (b.action.endsWith("-remove")) dcs.error else dcs.onSurfaceVariant, 12,
-                        Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { scope.launch { try {
-                            val t = if (Outbox.isOwn(b.action)) DataClient.outboxAct(b) else DataClient.queueAct(tid, b)
-                            if (b.action.endsWith("-edit") && t.isNotEmpty()) edit(t); err = ""
-                        } catch (e: Exception) { err = e.message ?: "" } } }
+                        Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { DataClient.queuePress(tid, b) }
                             .padding(horizontal = 10.dp, vertical = 5.dp).testTag("queue.${b.action}"), bold = b.action == "q-steer")
                 }
             }
