@@ -497,6 +497,7 @@ pub(crate) async fn run_stdout_bytes_ro(cwd: &str, args: &[&str]) -> Result<Vec<
 async fn stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     if cwd.is_empty() { return Err("No working folder: refusing to use the hub working directory".into()) }
     if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
+    #[cfg(test)] STARTED.lock().unwrap().push((cwd.to_string(), "git, bytes".into(), args.iter().map(|a| a.to_string()).collect(), None)); // (not in `started`: files/stepcap.rs counts these too)
     let mut c = git_cmd(args, &[]);
     git_in(&mut c, cwd); c.args(args).envs(GIT_ENV.iter().copied());
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
