@@ -568,6 +568,8 @@ fn html_escape(s: &str) -> String {
 
 /// Self-hosted HTML shell for `solidcraft-web`: zero `solidcraft.io` calls, no upstream `sw.js`, no inline script. The app (0.64+)
 /// finds its own glue and wasm through the `modulepreload` and `preload` links to hand them to its Form CAD worker (`compute-worker.js`).
+/// Keep the worker's link metadata, but suppress automatic fetch. The boot
+/// script starts the download when it can't borrow an existing module.
 pub fn render_index_html(b: &WebBundle) -> String {
     let css_link = if b.css.is_empty() {
         String::new()
@@ -601,7 +603,7 @@ pub fn render_index_html(b: &WebBundle) -> String {
     #solidcraft_canvas {{ width: 100%; height: 100%; display: block; touch-action: none; }}\n\
   </style>\n\
   <link rel=\"modulepreload\" href=\"./{js_esc}\">\n\
-  <link rel=\"preload\" href=\"./{wasm_esc}\" as=\"fetch\" type=\"application/wasm\" crossorigin=\"anonymous\">\n\
+  <link rel=\"preload\" media=\"not all\" href=\"./{wasm_esc}\" as=\"fetch\" type=\"application/wasm\" crossorigin=\"anonymous\">\n\
 {worker_meta}\
 </head>\n\
 <body>\n\
@@ -1181,6 +1183,51 @@ async function fetchWasmWithProgress() {{
   return new Response(stream, {{ status: resp.status, headers: {{ "Content-Type": "application/wasm" }} }});
 }}
 
+// The compiled code is immutable. Each frame still runs its own glue,
+// WebAssembly.Instance, memory, workers, document, canvas and save bridge.
+// Only live siblings may supply code. Nothing on the parent pins a closed
+// frame (or its linear memory). Never share an unhashed development build.
+async function engineInput() {{
+  if (window === window.parent || !/\/solidcraft-web-[a-f0-9]+_bg\.wasm$/.test(WASM_ENTRY) ||
+      typeof WebAssembly.compileStreaming !== "function" || typeof structuredClone !== "function") {{
+    return fetchWasmWithProgress();
+  }}
+  const key = new URL(WASM_ENTRY, location.href).href;
+  for (let i = 0; i < parent.frames.length; i++) {{
+    const other = parent.frames[i];
+    if (other === window) continue;
+    try {{
+      if (other.location.pathname !== location.pathname) continue;
+      const entry = other.__bpSolidCraftModule;
+      if (entry?.key !== key) continue;
+      // Clone into this realm, without keeping the sibling's promise alive.
+      // A removed iframe can stop running JS without rejecting its promises.
+      // Bound the wait from the consumer's own realm.
+      let timer;
+      let module;
+      try {{
+        const timeout = new Promise((resolve) => {{ timer = setTimeout(resolve, 10000); }});
+        module = structuredClone(await Promise.race([entry.compiled, timeout]));
+      }} finally {{
+        clearTimeout(timer);
+      }}
+      if (!(module instanceof WebAssembly.Module)) continue;
+      window.__bpSolidCraftModule = {{ key, compiled: Promise.resolve(module) }};
+      return module;
+    }} catch {{
+      // Cross-origin sibling, failed download, navigation or no module cloning.
+    }}
+  }}
+  const compiled = WebAssembly.compileStreaming(fetchWasmWithProgress());
+  window.__bpSolidCraftModule = {{ key, compiled }};
+  try {{
+    return await compiled;
+  }} catch (error) {{
+    delete window.__bpSolidCraftModule;
+    throw error;
+  }}
+}}
+
 function sliceView(view) {{
   return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
 }}
@@ -1238,6 +1285,10 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       hasWorker: typeof Worker === "function",
     }};
     notifyHost({{ type: "bp:solidcraft:diag", level: "caps", message: JSON.stringify(caps) }});
+    // Start the engine download alongside staging, as the former preload did.
+    // Observe failures immediately, then surface them at the usual init stage.
+    const engine = Promise.all([import(JS_ENTRY), engineInput()]);
+    engine.catch(() => {{}});
     seedPrefs(initialTheme);
     await clearBridgeFiles();
 
@@ -1263,10 +1314,9 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
     }}
 
     reportStage("engine");
-    const mod = await import(JS_ENTRY);
-    const wasmResp = await fetchWasmWithProgress();
+    const [mod, input] = await engine;
     reportStage("init");
-    const wasm = await mod.default({{ module_or_path: wasmResp }});
+    const wasm = await mod.default({{ module_or_path: input }});
     window.wasmBindings = mod;
     window.dispatchEvent(new CustomEvent("TrunkApplicationStarted", {{ detail: {{ wasm }} }}));
     let api;

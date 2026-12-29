@@ -650,6 +650,8 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
                         }
                         ready_notifier(&root).notify_waiters();
                         publish(&hub, &root).await;
+                        drop(_docs);
+                        monitor_ready(&hub, &root, gen, port, &token).await;
                     }
                     return
                 }
@@ -2348,6 +2350,28 @@ async fn check_disk_reload(hub: &Arc<Hub>, root: &str) {
     }
 }
 
+/// Continue the startup task for the lifetime of this process. A slow
+/// import or a missed control reply delays only this project's next check.
+/// Keep disk and health probes ordered within a session, including when a
+/// probe lasts longer than the interval. A restart gets its own task.
+async fn monitor_ready(hub: &Arc<Hub>, root: &str, gen: u64, port: u16, token: &str) {
+    loop {
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let (live, local) = with(root, |s| (
+                s.gen == gen && s.is_live() && !s.closing,
+                s.state == "ready" && s.remote.is_none() && !s.file.is_empty(),
+            ));
+            if !live { return }
+            if local { check_disk_reload(hub, root).await; }
+        }
+        let answered = call(port, token, "control.capabilities", json!({}), Duration::from_secs(4)).await.is_ok();
+        if with(root, |s| s.gen == gen && s.is_live() && !s.closing && health_step(s, answered)) {
+            publish(hub, root).await;
+        }
+    }
+}
+
 pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(EmbedRpc));
     if !crate::copy::on() {
@@ -2358,31 +2382,11 @@ pub fn start(hub: &Arc<Hub>) {
         });
     }
     let hub = hub.clone();
-    // disk-change watcher (every 2 s) + health/parked/install checks (every ~6 s)
+    // Parked sessions and install progress are hub-wide.
     tokio::spawn(async move {
         let mut was_installing = false;
-        let mut tick = 0u64;
         loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            tick = tick.wrapping_add(1);
-            let ready_local: Vec<String> = sessions()
-                .lock()
-                .unwrap()
-                .values()
-                .filter(|s| s.pid != 0 && s.state == "ready" && s.remote.is_none() && !s.file.is_empty())
-                .map(|s| s.root.clone())
-                .collect();
-            for r in ready_local {
-                check_disk_reload(&hub, &r).await;
-            }
-            if tick % 3 != 0 {
-                continue;
-            }
-            let live: Vec<Session> = sessions().lock().unwrap().values().filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive")).cloned().collect();
-            for s in live {
-                let answered = call(s.port, &s.token, "control.capabilities", json!({}), Duration::from_secs(4)).await.is_ok();
-                if with(&s.root, |x| x.gen == s.gen && x.is_live() && health_step(x, answered)) { publish(&hub, &s.root).await; }
-            }
+            tokio::time::sleep(Duration::from_secs(6)).await;
             let limit = parked_limit(std::env::var("BACKPLANE_SOLIDCRAFT_IDLE_S").ok().as_deref());
             let old = parked_victims(&sessions().lock().unwrap(), now_s(), limit);
             for r in old {

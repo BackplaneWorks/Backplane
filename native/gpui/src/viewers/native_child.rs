@@ -671,43 +671,71 @@ mod imp {
         let _ = c.destroy_window(container); let _ = c.flush();
     }
 
-    /// The program `pid`'s top-level frames, wherever the window manager put them (directly under the root, or in its frame window one level
-    /// down): viewable, not override-redirect, no WM_TRANSIENT_FOR (dialogs stay floating), at least 100x100.
-    fn top_levels(c: &RustConnection, pid: u32) -> Vec<Window> {
-        let Some(root) = root(c) else { return vec![] };
-        let pid_atom = atom(c, "_NET_WM_PID");
-        let kids = |w: Window| c.query_tree(w).ok().and_then(|r| r.reply().ok()).map(|t| t.children).unwrap_or_default();
-        let mut out = Vec::new();
-        for a in kids(root) {
-            for w in std::iter::once(a).chain(kids(a)) {
-                if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() != Some(&pid) { continue }
-                let Some(at) = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()) else { continue };
-                if at.override_redirect || at.map_state != MapState::VIEWABLE { continue }
-                if !prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW).is_empty() { continue }
-                let Some(geo) = c.get_geometry(w).ok().and_then(|r| r.reply().ok()) else { continue };
-                if geo.width < 100 || geo.height < 100 { continue }
-                out.push(w);
-            }
+    /// Subscribe on a separate connection owned by this pane. No extra thread, no
+    /// desktop events left on the shared focus connection after the pane closes.
+    /// Drain before discovery so a window arriving during a scan invalidates it.
+    #[derive(Default)]
+    pub struct DesktopWatch {
+        observer: Option<RustConnection>,
+        last: Option<(u32, u64, u64, Instant)>,
+    }
+    impl DesktopWatch {
+        fn subscribe() -> Option<RustConnection> {
+            let (c, n) = RustConnection::connect(None).ok()?;
+            let root = c.setup().roots.get(n)?.root;
+            c.change_window_attributes(root, &ChangeWindowAttributesAux::new()
+                .event_mask(EventMask::SUBSTRUCTURE_NOTIFY)).ok()?.check().ok()?;
+            Some(c)
         }
-        out
+
+        pub fn scan(&mut self, pid: u32, container: u64, top: u64, attached: bool) -> bool {
+            use x11rb::protocol::Event;
+            let now = Instant::now();
+            let mut changed = false;
+            if self.observer.is_none() {
+                self.observer = Self::subscribe();
+                changed = true;
+            }
+            let Some(observer) = &self.observer else { return true };
+            loop {
+                match observer.poll_for_event() {
+                    Ok(Some(Event::CreateNotify(_) | Event::MapNotify(_) | Event::ReparentNotify(_)
+                        | Event::UnmapNotify(_) | Event::DestroyNotify(_))) => changed = true,
+                    Ok(Some(_)) => continue, // including moves and resizes
+                    Ok(None) => break,
+                    Err(_) => { self.observer = None; return true }
+                }
+            }
+            // Some WMs change only their frame's children, or set transient
+            // properties after mapping. Reconcile those even without a root event.
+            if attached && !changed && self.last.is_some_and(|(p, c, t, at)|
+                (p, c, t) == (pid, container, top) && now.duration_since(at).as_secs() < 1) {
+                return false
+            }
+            self.last = Some((pid, container, top, now));
+            true
+        }
     }
 
-    /// The program `pid`'s parked unmapped frames directly on `root` (left there by `destroy` on View or by the XFixes save-set on a client crash).
-    fn parked_on_root(c: &RustConnection, pid: u32) -> Vec<Window> {
-        let Some(root) = root(c) else { return vec![] };
-        let pid_atom = atom(c, "_NET_WM_PID"); // i18n-ok: X11 atom name
-        let kids = c.query_tree(root).ok().and_then(|r| r.reply().ok()).map(|t| t.children).unwrap_or_default();
-        let mut out = Vec::new();
-        for w in kids {
-            if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() != Some(&pid) { continue }
+    /// Ask for the PID of the whole level together. Only the matching
+    /// program's windows need synchronous attributes, hints and geometry.
+    fn adoption_candidates(c: &RustConnection, root: Window, pid: u32) -> (Vec<Window>, Vec<Window>) {
+        let mut visible = Vec::new();
+        let mut parked = Vec::new();
+        for w in windows_of(c, root, 0, 1, pid, atom(c, "_NET_WM_PID")) {
             let Some(at) = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()) else { continue };
-            if at.override_redirect || at.map_state != MapState::UNMAPPED { continue }
+            if at.override_redirect { continue }
+            let list = match at.map_state {
+                MapState::VIEWABLE => &mut visible,
+                // Only directly on the root, left by destroy or the XFixes save-set.
+                MapState::UNMAPPED if c.query_tree(w).ok().and_then(|r| r.reply().ok()).is_some_and(|t| t.parent == root) => &mut parked,
+                _ => continue,
+            };
             if !prop32(c, w, u32::from(AtomEnum::WM_TRANSIENT_FOR), AtomEnum::WINDOW).is_empty() { continue }
             let Some(geo) = c.get_geometry(w).ok().and_then(|r| r.reply().ok()) else { continue };
-            if geo.width < 100 || geo.height < 100 { continue }
-            out.push(w);
+            if geo.width >= 100 && geo.height >= 100 { list.push(w); }
         }
-        out
+        (visible, parked)
     }
 
     /// Stock KiCad, in two steps a tick apart: every new top-level frame of `pid` is first withdrawn from the window manager (unmapped, and a
@@ -717,34 +745,38 @@ mod imp {
     pub fn adopt(pid: u32, container: u64, toplevel: u64) -> Vec<u64> {
         use x11rb::protocol::xfixes::{self, ConnectionExt as _};
         let (container, toplevel) = (container as u32, toplevel as u32);
-        static WITHDRAWN: Mutex<Vec<(u32, std::time::Instant)>> = Mutex::new(Vec::new());
+        static WITHDRAWN: Mutex<Vec<(u32, u32, Instant)>> = Mutex::new(Vec::new());
         let Some(g) = conn() else { return vec![] }; let c = g.as_ref().unwrap();
         let Some(root) = root(c) else { return vec![] };
         dialogs_over(c, pid, container, toplevel);
-        let found = top_levels(c, pid);
+        let (found, parked) = adoption_candidates(c, root, pid);
         if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() && !found.is_empty() { eprintln!("GPUI_LOG {{\"kicad_adopt\":{{\"pid\":{pid},\"found\":{found:?}}}}}"); }
         let mut wd = WITHDRAWN.lock().unwrap();
         for w in found {
-            if wd.iter().any(|(x, _)| *x == w) { continue }
+            if wd.iter().any(|(x, owner, _)| *x == w && *owner == pid) { continue }
             let _ = c.unmap_window(w);
             let ev = UnmapNotifyEvent { response_type: UNMAP_NOTIFY_EVENT, sequence: 0, event: root, window: w, from_configure: false };
             let _ = c.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ev);
-            wd.push((w, std::time::Instant::now()));
+            wd.push((w, pid, Instant::now()));
         }
         let mut took = Vec::new();
         let _ = c.xfixes_query_version(5, 0).ok().and_then(|r| r.reply().ok());
-        for w in parked_on_root(c, pid) {
-            if wd.iter().any(|(x, _)| *x == w) { continue }
+        for w in parked {
+            if wd.iter().any(|(x, owner, _)| *x == w && *owner == pid) { continue }
             let _ = c.change_property32(PropMode::REPLACE, w, AtomEnum::WM_NORMAL_HINTS, AtomEnum::WM_SIZE_HINTS, &[0u32; 18]);
             let _ = c.reparent_window(w, container, 0, 0);
             let _ = c.xfixes_change_save_set(xfixes::SaveSetMode::INSERT, xfixes::SaveSetTarget::ROOT, xfixes::SaveSetMapping::UNMAP, w);
             let _ = c.change_window_attributes(w, &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY));
             took.push(w as u64);
         }
-        wd.retain_mut(|(w, at)| {
+        wd.retain_mut(|(w, owner, at)| {
+            // Another pane can tick between withdrawal and reparenting.
+            // Never move its frame here, even when both timers have expired.
+            if *owner != pid { return at.elapsed().as_secs() < 30 }
             if at.elapsed() < std::time::Duration::from_millis(150) { return true }
             let Some(t) = c.query_tree(*w).ok().and_then(|r| r.reply().ok()) else { return false }; // gone
             if t.parent == container { return false }
+            if prop32(c, *w, atom(c, "_NET_WM_PID"), AtomEnum::CARDINAL).first() != Some(&pid) { return false }
             let viewable = c.get_window_attributes(*w).ok().and_then(|r| r.reply().ok()).map_or(false, |a| a.map_state == MapState::VIEWABLE);
             if viewable { // KiCad showed it again (it raises frames while opening a project): withdrawn again, and another wait
                 let _ = c.unmap_window(*w);

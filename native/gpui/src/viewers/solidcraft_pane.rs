@@ -785,6 +785,8 @@ pub struct SolidCraftPane {
     pub light: bool,
     at_px: Option<Bounds<Pixels>>,
     ticking: bool,
+    #[cfg(target_os = "linux")]
+    desktop: nc::DesktopWatch,
     create_on_attach: bool,
     awaiting_created: bool,
 }
@@ -850,6 +852,8 @@ impl SolidCraftPane {
             light: false,
             at_px: None,
             ticking: false,
+            #[cfg(target_os = "linux")]
+            desktop: Default::default(),
             create_on_attach: false,
             awaiting_created: false,
         }
@@ -1371,10 +1375,16 @@ impl SolidCraftPane {
             return;
         };
         if let Some(pid) = self.info["pid"].as_u64().filter(|p| *p > 0) {
-            if !nc::adopt_window(pid as u32, c, self.toplevel).is_empty() {
+            #[cfg(target_os = "linux")]
+            let discover = self.desktop.scan(pid as u32, c, self.toplevel, !self.frames.is_empty());
+            #[cfg(not(target_os = "linux"))]
+            let discover = true;
+            if discover && !nc::adopt_window(pid as u32, c, self.toplevel).is_empty() {
                 self.placed = None;
                 cx.notify();
             }
+            // X11 adoption already handles transient dialogs in the same pass.
+            #[cfg(not(target_os = "linux"))]
             nc::dialogs(pid as u32, c, self.toplevel);
         }
         let f = nc::frames(c);
@@ -1399,7 +1409,7 @@ impl SolidCraftPane {
             return;
         }
         let pid = self.info["pid"].as_u64().unwrap_or(0) as u32;
-        let in_dialog = has_child && pid != 0 && nc::focus_in_pid(pid) && !has_focus;
+        let in_dialog = has_child && !has_focus && pid != 0 && nc::focus_in_pid(pid);
         if cfg!(windows) && self.in_page && !self.keys && !has_focus && !in_dialog && self.toplevel != 0 {
             nc::keep_focus(self.toplevel);
         }
