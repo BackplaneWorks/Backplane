@@ -914,8 +914,9 @@ impl Accounts {
     /// `cli_within`, with how it failed.
     async fn cli_how(&self, limit: Duration, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), How> {
         let prog = (self.resolve)(program).map_err(|_| How::NotFound)?;
+        let (prog, pre) = unshim_cmd(&prog);
         let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
-        c.args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p).map_err(|_| How::NoStore)?, p.is_some());
+        c.args(&pre).args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p).map_err(|_| How::NoStore)?, p.is_some());
         c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = spawn(c).await.map_err(|e| How::not_started(&e))?;
         let mut out = child.stdout.take().ok_or(How::Unreadable)?;
@@ -938,8 +939,9 @@ impl Accounts {
     }
     async fn claude_read_with(&self, p: Option<&Profile>, want: &str, read_limit: Duration, exit_grace: Duration) -> Result<Value, String> {
         let prog = (self.resolve)("claude").map_err(|_| "The Claude CLI was not found on this machine.".to_string())?;
+        let (prog, pre) = unshim_cmd(&prog);
         let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
-        c.args(claude_pre(p)); c.args(super::models_probe::CLAUDE_PROBE);
+        c.args(&pre).args(claude_pre(p)); c.args(super::models_probe::CLAUDE_PROBE);
         c.current_dir(&self.root); apply_env(&mut c, &self.environment(p).map_err(|_| "This account's private folder could not be verified.".to_string())?, p.is_some());
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = spawn(c).await.map_err(|_| "The Claude CLI could not be started.".to_string())?;
@@ -1711,8 +1713,9 @@ impl Accounts {
             self.run_setup_token(&aid, cand, cmds, deadline).await
         } else {
             let Ok(prog) = (self.resolve)("claude") else { return self.cancel(&aid, "failed", "cli_start") };
+            let (prog, pre) = unshim_cmd(&prog);
             let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
-            c.args(["auth", "login", "--claudeai"]);
+            c.args(&pre).args(["auth", "login", "--claudeai"]);
             let Ok(mut env) = self.environment(Some(&cand)) else { return self.cancel(&aid, "failed", "cli_start") }; env.push(("BROWSER".into(), "/bin/true".into())); // the CLI prints its own authorization link; no browser is opened here
             apply_env(&mut c, &env, true);
             c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
