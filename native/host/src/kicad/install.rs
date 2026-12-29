@@ -1025,7 +1025,7 @@ mod tests {
             std::fs::write(src.join("share/backplane/api.desc"), "x").unwrap();
             let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap(); let asset = format!("{root}.tar.gz");
             assert!(std::process::Command::new("tar").arg("-czf").arg(serve.join(&asset)).arg("-C").arg(r.join("src")).arg(&root).status().unwrap().success());
-            let sum = String::from_utf8(std::process::Command::new("sha256sum").arg(serve.join(&asset)).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
+            let sum = sha256_file(&serve.join(&asset)).unwrap();
             std::fs::write(serve.join("SHA256SUMS"), format!("{sum}  {asset}\n")).unwrap();
             let bin = r.join("bin"); std::fs::create_dir_all(&bin).unwrap();
             exe(&bin.join("curl"), &format!("#!/bin/sh\nhead=; case \"$*\" in *-fsSIL*) head=1;; esac\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && out=$2; shift; done\nf={}/$(basename \"$1\")\n[ -f \"$f\" ] || exit 22\nif [ -n \"$head\" ]; then echo 'HTTP/2 200'; echo \"Content-Length: $(wc -c <\"$f\")\"; exit 0; fi\ncp \"$f\" \"$out\"\n", serve.display()));
@@ -1066,7 +1066,7 @@ mod tests {
         std::fs::write(src.join("share/backplane/api.desc"), "x").unwrap();
         let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap(); let asset = format!("{root}.tar.gz");
         assert!(std::process::Command::new("tar").arg("-czf").arg(serve.join(&asset)).arg("-C").arg(r.join("src")).arg(&root).status().unwrap().success());
-        let sum = String::from_utf8(std::process::Command::new("sha256sum").arg(serve.join(&asset)).output().unwrap().stdout).unwrap().split(' ').next().unwrap().to_string();
+        let sum = sha256_file(&serve.join(&asset)).unwrap();
         std::fs::write(serve.join("SHA256SUMS"), format!("{sum}  {asset}\n")).unwrap();
         let bin = r.join("bin"); std::fs::create_dir_all(&bin).unwrap();
         // curl -fsSL -o OUT URL: the file of that name from serve/ (fails like curl -f for anything else)

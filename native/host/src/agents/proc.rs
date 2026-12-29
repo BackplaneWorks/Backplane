@@ -59,11 +59,8 @@ impl Cli {
             None => {
                 let extra = if cfg!(windows) { windows_store_codex_dirs() } else { vec![] };
                 let front = codex_managed_front();
-                if front.is_none() && extra.is_empty() {
-                    std::env::join_paths(search_dirs()).ok()
-                } else {
-                    std::env::join_paths(effective_dirs_with_front(front, search_dirs(), extra)).ok()
-                }
+                let dirs = crate::settings::tools_install::promote_mac_git(effective_dirs_with_front(front, search_dirs(), extra));
+                std::env::join_paths(dirs).ok()
             }
         }
     }
@@ -889,7 +886,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     // production: the agent runs with the merged PATH (its own children find node, git...); a test's stand-in folder comes first on the hub's own
     let mut path: Option<Vec<PathBuf>> = if person.is_none() && extra_path.is_none() {
         let extra = if cfg!(windows) { windows_store_codex_dirs() } else { vec![] };
-        Some(effective_dirs_with_front(managed_front.clone(), search_dirs(), extra))
+        Some(crate::settings::tools_install::promote_mac_git(effective_dirs_with_front(managed_front.clone(), search_dirs(), extra)))
     } else {
         None
     };

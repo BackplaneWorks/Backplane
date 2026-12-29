@@ -154,9 +154,11 @@ fn first_of(typed: &str, setting: &str, env: &str, names: &[&str], places: Vec<P
 async fn kicad(hub: &Arc<Hub>, typed: &str) -> Value {
     let set = hub.setting("kicad.path").await.unwrap_or_default();
     let pf = crate::present::onboard::platform(&hub.cfg.os);
-    let mut places: Vec<PathBuf> = pf.kicad_places.iter().map(PathBuf::from).collect();
+    let system = std::env::var("BACKPLANE_KICAD_NO_SYSTEM").map_or(true, |v| v != "1");
+    let mut places: Vec<PathBuf> = if system { pf.kicad_places.iter().map(PathBuf::from).collect() } else { vec![] };
     let managed = crate::files::kicad::ipc::runtime(hub).await.cli; if !managed.is_empty() { places.insert(0, managed.into()); }
-    let Some(cli) = first_of(typed, &set, "BACKPLANE_KICAD_CLI", pf.kicad_names, places) else { return json!({"path": "", "runs": false}) };
+    let names: &[&str] = if system { pf.kicad_names } else { &[] };
+    let Some(cli) = first_of(typed, &set, "BACKPLANE_KICAD_CLI", names, places) else { return json!({"path": "", "runs": false}) };
     kicad_version(&cli, TIMEOUT).await
 }
 /// The KiCad at `cli` asked its version, via the shared single-flight probe cache (`ipc::cli_version_cached_path`) with pre-seeded
@@ -305,13 +307,24 @@ pub(crate) fn resolve_git_check(
     }
 }
 
+/// Package-manager lookup for `gitFix`: checks PATH and, on macOS (where Finder launches omit Homebrew from PATH), `brew_bins` (`/opt/homebrew/bin/brew`, `/usr/local/bin/brew`) just like `GIT_MAC_SH`.
+fn has_pkg_tool_in(os: &str, winget: bool, path: Option<&std::ffi::OsStr>, brew_bins: &[&Path], tool: &str) -> bool {
+    if tool == "winget" && winget { return true }
+    if path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join(tool).is_file())) { return true }
+    matches!(os, "darwin" | "macos") && tool == "brew" && brew_bins.iter().any(|p| p.is_file())
+}
+fn has_pkg_tool(os: &str, winget: bool, path: Option<&std::ffi::OsStr>, tool: &str) -> bool {
+    has_pkg_tool_in(os, winget, path, &[Path::new("/opt/homebrew/bin/brew"), Path::new("/usr/local/bin/brew")], tool)
+}
+
 fn build_checks(hub: &Arc<Hub>, info: &Value, a: &Value, k: &Value, f: &Value, winget: bool, node: bool, git_probe: &crate::files::git::GitProbe, prior_git_v: Option<&str>) -> Value {
     let (git, git_v, git_old, git_err) = resolve_git_check(git_probe, prior_git_v);
     let devices = crate::net::start::routes().map_or(0, |r| r.reg.list()["devices"].as_array().map_or(0, |d| d.iter().filter(|x| x["revoked"] != true && x["revoked"] != "true").count()));
     let exe = std::env::current_exe().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
     let on_path = on_path(crate::present::onboard::platform(&hub.cfg.os).launcher).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let path_env = std::env::var_os("PATH");
     json!({"exe": exe, "onPath": on_path, "agents": a, "accounts": accounts(info), "kicad": k, "freecad": f, "devices": devices, "tailscale": info["tailscale"], "winget": winget, "node": node, "git": git, "gitVersion": git_v, "gitOld": git_old, "gitError": git_err,
-        "gitFix": if git || !git_err.is_empty() { String::new() } else { crate::present::onboard::git_fix(&hub.cfg.os, |p| p == "winget" && winget || std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(p).is_file())) }})
+        "gitFix": if git || !git_err.is_empty() { String::new() } else { crate::present::onboard::git_fix(&hub.cfg.os, |p| has_pkg_tool(&hub.cfg.os, winget, path_env.as_deref(), p)) }})
 }
 
 async fn commit_checks(hub: &Arc<Hub>, checks: &Value) {
@@ -815,5 +828,20 @@ echo 10.99.0
             .expect("unshimmed auth status should run");
         assert_eq!(code2, 0, "stderr={err2}");
         assert_eq!(claude_signed(code2, &out2), ("yes", "win@example.com".to_string()));
+    }
+    #[test] fn has_pkg_tool_finds_winget_path_and_homebrew_on_macos() {
+        let t = crate::plat::tmp::dir("onboard-pkg-tool");
+        std::fs::write(t.join("apt-get"), "").unwrap();
+        let brew = t.join("brew");
+        let missing = t.join("missing-brew");
+        let p = std::ffi::OsString::from(t.as_os_str());
+        assert!(has_pkg_tool_in("windows", true, None, &[], "winget"));
+        assert!(!has_pkg_tool_in("windows", false, None, &[], "winget"));
+        assert!(has_pkg_tool_in("linux", false, Some(&p), &[], "apt-get"));
+        assert!(!has_pkg_tool_in("linux", false, Some(&p), &[brew.as_path()], "brew"));
+        assert!(!has_pkg_tool_in("darwin", false, None, &[missing.as_path()], "brew"));
+        std::fs::write(&brew, "").unwrap();
+        assert!(has_pkg_tool_in("darwin", false, None, &[missing.as_path(), brew.as_path()], "brew"));
+        assert!(!has_pkg_tool_in("linux", false, None, &[brew.as_path()], "brew"));
     }
 }
