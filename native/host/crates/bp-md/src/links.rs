@@ -639,8 +639,8 @@ fn href_ok(u: &str, acc: &[char]) -> bool {
         && no_bad_ws
 }
 
-fn lab_raw(acc: &[char], l: &[char]) -> S { let mut a = acc.to_vec(); a.push('['); a.extend_from_slice(l); a }
-fn href_raw(acc: &[char], l: &[char], u: &[char]) -> S { let mut a = lab_raw(acc, l); a.push(']'); a.push('('); a.extend_from_slice(u); a }
+fn lab_raw(mut a: S, l: &[char]) -> S { a.push('['); a.extend_from_slice(l); a }
+fn href_raw(acc: S, l: &[char], u: &[char]) -> S { let mut a = lab_raw(acc, l); a.push(']'); a.push('('); a.extend_from_slice(u); a }
 
 /// Link.go: the scan over the whole text
 fn scan(s: &[char]) -> Vec<Piece> {
@@ -655,12 +655,12 @@ fn scan(s: &[char]) -> Vec<Piece> {
             }
             Scan::Lab(acc, mut l) => {
                 if c == ']' { Scan::Mid(acc, l) }
-                else if c == '\n' || c == '[' { let a = lab_raw(&acc, &l); text_step(a, &mut out, c, t) }
+                else if c == '\n' || c == '[' { let a = lab_raw(acc, &l); text_step(a, &mut out, c, t) }
                 else { l.push(c); Scan::Lab(acc, l) }
             }
             Scan::Mid(acc, l) => {
                 if c == '(' { Scan::Href(acc, l, vec![], 0) }
-                else { let mut a = lab_raw(&acc, &l); a.push(']'); text_step(a, &mut out, c, t) }
+                else { let mut a = lab_raw(acc, &l); a.push(']'); text_step(a, &mut out, c, t) }
             }
             Scan::Href(acc, l, mut u, pd) => {
                 if c == ')' && pd == 0 {
@@ -677,19 +677,19 @@ fn scan(s: &[char]) -> Vec<Piece> {
                             let label = if l.is_empty() { us.clone() } else { st(&l) };
                             let (clean_u, _) = unwrap_angle(&us);
                             out.push(piece(refs::parse(clean_u), label, target(&us))); Scan::Text(vec![])
-                        } else { let mut a = href_raw(&acc, &l, &u); a.push(')'); Scan::Text(a) }
+                        } else { let mut a = href_raw(acc, &l, &u); a.push(')'); Scan::Text(a) }
                     } else if href_ok(&us, &acc) {
                         text(&acc, &mut out);
                         let label = if l.is_empty() { us.clone() } else { st(&l) };
                         let (clean_u, _) = unwrap_angle(&us);
                         out.push(piece(refs::parse(clean_u), label, target(&us))); Scan::Text(vec![])
-                    } else { let mut a = href_raw(&acc, &l, &u); a.push(')'); Scan::Text(a) }
+                    } else { let mut a = href_raw(acc, &l, &u); a.push(')'); Scan::Text(a) }
                 } else if c == '(' {
                     u.push(c); Scan::Href(acc, l, u, pd + 1)
                 } else if c == ')' {
                     u.push(c); Scan::Href(acc, l, u, pd - 1)
                 } else if stops(c) && !(u.first() == Some(&'<') && !u.contains(&'>') && c == ' ') {
-                    let a = href_raw(&acc, &l, &u); text_step(a, &mut out, c, t)
+                    let a = href_raw(acc, &l, &u); text_step(a, &mut out, c, t)
                 } else { u.push(c); Scan::Href(acc, l, u, pd) }
             }
         };
@@ -698,9 +698,9 @@ fn scan(s: &[char]) -> Vec<Piece> {
     match sc {
         Scan::Text(acc) => text(&acc, &mut out),
         Scan::Url(acc, u) => { let a = url_end(acc, u, &mut out); text(&a, &mut out) }
-        Scan::Lab(acc, l) => text(&lab_raw(&acc, &l), &mut out),
-        Scan::Mid(acc, l) => { let mut a = lab_raw(&acc, &l); a.push(']'); text(&a, &mut out) }
-        Scan::Href(acc, l, u, _) => text(&href_raw(&acc, &l, &u), &mut out),
+        Scan::Lab(acc, l) => text(&lab_raw(acc, &l), &mut out),
+        Scan::Mid(acc, l) => { let mut a = lab_raw(acc, &l); a.push(']'); text(&a, &mut out) }
+        Scan::Href(acc, l, u, _) => text(&href_raw(acc, &l, &u), &mut out),
     }
     out
 }
