@@ -88,8 +88,10 @@ pub struct InstantCard {
     pub kind: &'static str,
     /// Structured ref key: `"pr:owner/repo#N"`, `"commit:owner/repo@sha"`, `"release:owner/repo@tag"`, or `"thread:<id>"`
     pub ref_key: String,
-    /// Crisp 1-3 line markdown push card text (headline, concise details, optional `Next:` line)
+    /// Crisp 1-3 line markdown push card text (headline, concise details, optional `Next:` line, plus any trailing report-cap warning)
     pub text: String,
+    /// Whether launch reports were suspended at the loop cap on this turn.
+    pub report_stopped: bool,
 }
 
 fn strip_md_prefix(line: &str) -> &str {
@@ -244,34 +246,93 @@ pub fn synthesize(
     error: &str,
     thread_status: &str,
 ) -> Option<InstantCard> {
+    synthesize_inner(thread, title, state, reply, error, thread_status, false)
+}
+
+/// Pure-Rust deterministic synthesis for a hub-generated launch report (`source == "launch"`).
+/// Recognizes the hub's trailing 20-turn suspension warning (`launch::loop_note`) and preserves it
+/// outside summary line/length limits, marking the card `needs_you` so it delivers promptly and stays
+/// expanded in multi-item burst cards across desktop, iOS, and Android.
+pub fn synthesize_launch(
+    thread: &str,
+    title: &str,
+    state: &str,
+    reply: &str,
+    error: &str,
+    thread_status: &str,
+) -> Option<InstantCard> {
+    synthesize_inner(thread, title, state, reply, error, thread_status, true)
+}
+
+fn synthesize_inner(
+    thread: &str,
+    title: &str,
+    state: &str,
+    reply: &str,
+    error: &str,
+    thread_status: &str,
+    is_launch: bool,
+) -> Option<InstantCard> {
     if thread.is_empty() { return None }
     let title = title.trim();
+    let (reply, loop_warn) = if is_launch {
+        crate::agents::launch::strip_loop_note(reply, thread)
+    } else {
+        (reply, None)
+    };
+    let report_stopped = loop_warn.is_some();
+    let fallback_head = || if title.is_empty() { format!("Thread `{thread}` completed.") } else { format!("{title} completed.") };
     if state == "failed" {
-        if thread_status == "limit" { return None }
+        if thread_status == "limit" && !report_stopped { return None }
         let head = if title.is_empty() { format!("Thread `{thread}` failed") } else { format!("**{title}** failed") };
         let detail = if !error.trim().is_empty() { error.trim() } else { reply.trim() };
         let body = first_lines(detail, 2, 260);
-        let text = if body.is_empty() { head } else { format!("{head}\n{body}") };
-        return Some(InstantCard { kind: "failed", ref_key: format!("thread:{thread}"), text });
+        let mut text = if body.is_empty() { head } else { format!("{head}\n{body}") };
+        if let Some(warn) = loop_warn {
+            text.push_str("\n\n");
+            text.push_str(&warn);
+        }
+        let kind = if report_stopped { "needs_you" } else { "failed" };
+        return Some(InstantCard { kind, ref_key: format!("thread:{thread}"), text, report_stopped });
     }
-    if state != "completed" { return None }
-    if !matches!(thread_status, "" | "done") {
+    if state == "interrupted" {
+        let warn = loop_warn?;
+        let head = if title.is_empty() { format!("Thread `{thread}` was interrupted") } else { format!("**{title}** was interrupted") };
+        let body = first_lines(reply.trim(), 2, 260);
+        let text = if body.is_empty() { format!("{head}\n\n{warn}") } else { format!("{head}\n{body}\n\n{warn}") };
+        return Some(InstantCard { kind: "needs_you", ref_key: format!("thread:{thread}"), text, report_stopped: true });
+    }
+    if state != "completed" && !(state == "waits" && report_stopped) { return None }
+    if !report_stopped && !matches!(thread_status, "" | "done") {
         return None;
     }
     let reply = reply.trim();
-    if reply.is_empty() { return None }
+    if reply.is_empty() {
+        let warn = loop_warn?;
+        return Some(InstantCard {
+            kind: "needs_you",
+            ref_key: format!("thread:{thread}"),
+            text: format!("{}\n\n{warn}", fallback_head()),
+            report_stopped: true,
+        });
+    }
 
-    // Deterministic noise filter: recurring leads and unchanged holds stay silent.
+    // Deterministic noise filter: recurring leads and unchanged holds stay silent,
+    // except when launch reports just stopped at the loop cap (main chat must still see the warning).
     let lead1 = first_lines(reply, 1, 240);
     let lead1_norm = lead1.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
-    if super::gate::quiet_report(&lead1)
+    let quiet = super::gate::quiet_report(&lead1)
         || (lead1_norm.starts_with("nothing new") && lead1_norm.contains("still ") && !lead1_norm.contains('?'))
-    {
-        return None;
-    }
-    if super::gate::tally_only(reply) { return None }
-    if reply.chars().count() <= 320 && super::gate::quiet_report(&first_lines(reply, 2, 320)) {
-        return None;
+        || super::gate::tally_only(reply)
+        || (reply.chars().count() <= 320 && super::gate::quiet_report(&first_lines(reply, 2, 320)));
+    if quiet {
+        let warn = loop_warn?;
+        return Some(InstantCard {
+            kind: "needs_you",
+            ref_key: format!("thread:{thread}"),
+            text: format!("{}\n\n{warn}", fallback_head()),
+            report_stopped: true,
+        });
     }
 
     let (next_idx, explicit_next) = match extract_explicit_next(reply) {
@@ -288,7 +349,7 @@ pub fn synthesize(
     let low_lead = lines.iter().take(2).cloned().collect::<Vec<_>>().join(" ").to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let (rel_ref, pr_ref, commit_ref) = extract_github_refs(reply);
 
-    let (kind, ref_key) = if let Some(r) = rel_ref.filter(|_| has_release_signal(&low)) {
+    let (base_kind, ref_key) = if let Some(r) = rel_ref.filter(|_| has_release_signal(&low)) {
         ("release", r)
     } else if has_landed_signal(&low) {
         let rk = pr_ref.or(commit_ref).unwrap_or_else(|| format!("thread:{thread}"));
@@ -298,10 +359,11 @@ pub fn synthesize(
     } else {
         ("completed", format!("thread:{thread}"))
     };
+    let kind = if report_stopped { "needs_you" } else { base_kind };
 
     let mut headline = lines.first().cloned().unwrap_or_default();
     if headline.is_empty() {
-        headline = if title.is_empty() { format!("Thread `{thread}` completed.") } else { format!("{title} completed.") };
+        headline = fallback_head();
     } else if !ref_key.starts_with("thread:") && !title.is_empty() && headline.chars().count() < 28 && !headline.to_lowercase().contains(&title.to_lowercase()) {
         headline = format!("**{title}** — {headline}");
     }
@@ -332,7 +394,11 @@ pub fn synthesize(
         text.push_str("\nNext: ");
         text.push_str(next.trim());
     }
-    Some(InstantCard { kind, ref_key, text })
+    if let Some(warn) = loop_warn {
+        text.push_str("\n\n");
+        text.push_str(&warn);
+    }
+    Some(InstantCard { kind, ref_key, text, report_stopped })
 }
 fn contains_id(text: &str, id: &str) -> bool {
     if id.is_empty() { return false }
@@ -385,20 +451,43 @@ pub fn fallback_text(title: &str, reply: &str, thread: &str) -> String {
     out
 }
 
-/// Done.report: the launcher's report of a launched thread whose turn completed (`launch::note` with `word` "completed"): (thread, title).
-/// "waits for an answer", "failed", "was interrupted" and "needs the person" are not finishes.
-pub fn done_report(text: &str) -> Option<(String, String)> {
+/// Parse any `launch::note` turn-end header (`completed`, `finished its turn and waits for an answer`,
+/// `failed`, `was interrupted`), returning `(thread, title, state)`.
+fn launch_report_status(text: &str) -> Option<(String, String, &'static str)> {
     let first = text.lines().next()?;
     let rest = first.strip_prefix("[Backplane] Launched thread \"")?;
-    let end = rest.rfind(") completed")?; if !matches!(&rest[end..], ") completed" | ") completed:" | ") completed.") { return None }
-    let open = rest[..end].rfind(" (")?; let title = rest[..open].strip_suffix('"')?; let thread = &rest[open + 2..end];
-    (!thread.is_empty()).then(|| (thread.to_string(), title.to_string()))
+    for (suffix, state) in [
+        (") completed", "completed"),
+        (") finished its turn and waits for an answer", "waits"),
+        (") failed", "failed"),
+        (") was interrupted", "interrupted"),
+    ] {
+        let Some(end) = rest.rfind(suffix) else { continue };
+        let tail = &rest[end + suffix.len()..];
+        if !matches!(tail, "" | ":" | ".") { continue }
+        let open = rest[..end].rfind(" (")?;
+        let title = rest[..open].strip_suffix('"')?;
+        let thread = &rest[open + 2..end];
+        if !thread.is_empty() {
+            return Some((thread.to_string(), title.to_string(), state));
+        }
+    }
+    None
 }
-/// `done_report` of a launch mail. A launcher elsewhere is told by `far_report`: the words name the thread as its own machine does, the sender as this one does.
-pub fn done_report_of(body: &Body) -> Option<(String, String)> {
-    let (th, title) = done_report(&body.text).or_else(|| done_report(&body.mail.head))?;
+fn launch_report_status_of(body: &Body) -> Option<(String, String, &'static str)> {
+    let (th, title, state) = launch_report_status(&body.text).or_else(|| launch_report_status(&body.mail.head))?;
     let from = body.mail.from.strip_prefix("thread:").filter(|f| crate::net::far::is(f) && crate::net::far::local(f) == th);
-    Some((from.map_or(th, str::to_string), title))
+    Some((from.map_or(th, str::to_string), title, state))
+}
+/// Thread id of any launch report `done_admit` handles (completed finishes, plus failed/interrupted/question
+/// turns that tripped the 20-turn suspension cap).
+pub(super) fn launch_report_thread_of(body: &Body) -> Option<String> {
+    let (th, _, state) = launch_report_status_of(body)?;
+    if state != "completed" {
+        let raw_reply = body.text.split_once('\n').map(|(_, r)| r).unwrap_or("").trim();
+        crate::agents::launch::strip_loop_note(raw_reply, &th).1?;
+    }
+    Some(th)
 }
 /// Done.items: the owner's open batch
 fn items(v: &str) -> Vec<Value> { serde_json::from_str::<Value>(v).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default() }
@@ -437,8 +526,14 @@ impl<'a> Ctx<'a> {
             return Some(Step { cs, outs: vec![] }.cat(self.tell_collect(bot, entry)));
         }
         let (thread, title, state, source) = if m.kind == "launch" {
-            let (th, ti) = done_report_of(body)?;
-            (th, ti, "completed", "launch")
+            let (th, ti, st) = launch_report_status_of(body)?;
+            if st != "completed" {
+                let raw_reply = body.text.split_once('\n').map(|(_, r)| r).unwrap_or("").trim();
+                if crate::agents::launch::strip_loop_note(raw_reply, &th).1.is_none() {
+                    return None;
+                }
+            }
+            (th, ti, st, "launch")
         } else if triage_end_thread_of_id(&m.id).is_some() {
             let Some((th, ti, st)) = triage_end_status(m, &body.text) else {
                 let mut cs = self.owner_claim(&m.id);
@@ -473,7 +568,9 @@ impl<'a> Ctx<'a> {
         } else {
             body_reply
         };
-        let error = if !last_error.trim().is_empty() {
+        let error = if source == "launch" {
+            ""
+        } else if !last_error.trim().is_empty() {
             last_error
         } else if state == "failed" {
             body_reply
@@ -497,7 +594,9 @@ impl<'a> Ctx<'a> {
             return Some(Step { cs, outs: vec![] });
         }
 
-        if self.is_actively_viewed(&thread) {
+        let has_loop_warn = source == "launch" && crate::agents::launch::strip_loop_note(reply, &thread).1.is_some();
+
+        if self.is_actively_viewed(&thread) && !has_loop_warn {
             cs.push(set(item_key(&m.id), "viewed", self.now));
             if !turn_tok.is_empty() {
                 cs.push(set(told_at_key(bot, &thread), &format!("{}:{turn_tok}", self.now), self.now));
@@ -519,21 +618,27 @@ impl<'a> Ctx<'a> {
             return Some(Step { cs, outs: vec![] });
         }
 
-        let Some(card) = synthesize(&thread, &title, state, reply, error, thread_status) else {
+        let card_opt = if source == "launch" {
+            synthesize_launch(&thread, &title, state, reply, error, thread_status)
+        } else {
+            synthesize(&thread, &title, state, reply, error, thread_status)
+        };
+        let Some(mut card) = card_opt else {
             cs.push(set(item_key(&m.id), "quiet", self.now));
             self.replay(&cs);
             return Some(Step { cs, outs: vec![] });
         };
 
-        let is_thread_ref = card.ref_key.starts_with("thread:");
-        let end = if card.kind == "failed" { "failed" } else { "ok" };
+        let report_stopped = source == "launch" && card.report_stopped;
+        let mut is_thread_ref = card.ref_key.starts_with("thread:");
+        let end = if state == "failed" { "failed" } else { "ok" };
         let last = self.setting(&end_key(bot, &thread), "");
         let mut last = last.split(':'); let was = last.next().unwrap_or("");
         let [was_at, was_seq] = [(); 2].map(|_| last.next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0));
         let (at, seq) = made(m);
         // mail can come newest first; two of one second are told apart by their sequence when both have one
         let older = at < was_at || at == was_at && seq > 0 && was_seq > 0 && seq < was_seq;
-        let ref_dup = if is_thread_ref {
+        let mut ref_dup = if is_thread_ref {
             // an older end is no news after a newer one. With no turn token to tell turns apart, the other outcome is another turn, and a newer end
             // takes the place of a card that still waits
             let another = turn_tok.is_empty() && (was != end || (at, seq) > (was_at, was_seq) && self.tell_waits(bot, &thread));
@@ -541,7 +646,16 @@ impl<'a> Ctx<'a> {
         } else {
             !self.setting(&private_told_key(bot, &card.ref_key), "").is_empty()
         };
-        let turn_dup = !turn_tok.is_empty() && self.told_same_turn(bot, &thread, &turn_tok);
+        if report_stopped && ref_dup {
+            if !is_thread_ref {
+                card.ref_key = format!("thread:{thread}");
+                is_thread_ref = true;
+            }
+            ref_dup = false;
+        }
+        // `item_key(&m.id)` already deduplicates exact mail redelivery; do not let a stale
+        // mirror turn token or an earlier triage report suppress a genuine suspension warning.
+        let turn_dup = !report_stopped && !turn_tok.is_empty() && self.told_same_turn(bot, &thread, &turn_tok);
         if ref_dup || turn_dup {
             cs.push(set(item_key(&m.id), "dedup", self.now));
             self.replay(&cs);
@@ -549,7 +663,7 @@ impl<'a> Ctx<'a> {
         }
 
         let key = format!("instant:{}", self.id("done"));
-        let entry = json!({
+        let mut entry = json!({
             "key": key,
             "ref": card.ref_key,
             "thread": thread,
@@ -564,6 +678,9 @@ impl<'a> Ctx<'a> {
             "older": older,
             "done": true,
         });
+        if report_stopped {
+            entry["reportStopped"] = json!(true);
+        }
 
         cs.push(set(item_key(&m.id), &key, self.now));
         let tok_val = if turn_tok.is_empty() { self.now.to_string() } else { format!("{}:{turn_tok}", self.now) };

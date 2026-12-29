@@ -82,8 +82,28 @@ pub fn note(id: &str, title: &str, word: &str, reply: &str) -> String { format!(
 pub fn with_why(why: &str, reply: &str) -> String { let why = why.trim(); if reply.trim().is_empty() { why.to_string() } else { format!("{why}\n\nIts last reply:\n\n{reply}") } }
 /// Lr.ask.note
 pub fn ask_note(id: &str, title: &str, ask: &str) -> String { format!("{} needs the person: {}\nIt waits until they answer in that thread.", head(id, title), ask) }
+/// Lr.loop.note body (without leading blank line).
+pub fn loop_note_body(id: &str) -> String {
+    format!("Reports from this thread stop here: it went back and forth with you {LOOPS} times with no word from the person. thread_update {{threadId: {id}, report: true}} starts them again.")
+}
 /// Lr.loop.note
-pub fn loop_note(id: &str) -> String { format!("\n\nReports from this thread stop here: it went back and forth with you {LOOPS} times with no word from the person. thread_update {{threadId: {id}, report: true}} starts them again.") }
+pub fn loop_note(id: &str) -> String { format!("\n\n{}", loop_note_body(id)) }
+/// Strip a trailing `loop_note` appended by `report_plan_to` for `thread` (or its local id on a remote machine),
+/// returning `(reply_without_note, Some(warning))` with `thread` as the `threadId` to pass to `thread_update`.
+pub fn strip_loop_note<'a>(reply: &'a str, thread: &str) -> (&'a str, Option<String>) {
+    let trimmed = reply.trim_end();
+    let local = crate::net::far::local(thread);
+    for id in [thread, local.as_str()] {
+        if id.is_empty() { continue }
+        let suffix = loop_note_body(id);
+        if let Some(rest) = trimmed.strip_suffix(&suffix) {
+            if rest.is_empty() || rest.ends_with("\n\n") || rest.ends_with("\r\n\r\n") {
+                return (rest.trim_end(), Some(loop_note_body(thread)));
+            }
+        }
+    }
+    (reply, None)
+}
 
 /// `to`: Lr.dest of the launcher (a launcher elsewhere is not reached: Lr.far); `coordinated`: `to` is one of the uberbot's threads, and an ask reaches it through triage instead (Lr.ask.send)
 pub fn report_plan_to(w: &super::world::World, thread: &str, events: &[Value], from: &str, now: u64, to: &str, coordinated: bool) -> Option<Report> {

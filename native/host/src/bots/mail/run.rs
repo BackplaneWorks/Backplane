@@ -574,7 +574,7 @@ impl Bots {
     pub async fn route_body(self: &Arc<Self>, body: Body) {
         let report: Vec<String> = super::done::triage_end_thread_of_hdr(&body.mail)
             .or_else(|| {
-                (body.mail.kind == "launch").then(|| super::done::done_report_of(&body).map(|(th, _)| th)).flatten()
+                (body.mail.kind == "launch").then(|| super::done::launch_report_thread_of(&body)).flatten()
             })
             .into_iter().collect();
         let extra: Vec<String> = body.mail.from.strip_prefix("thread:").map(str::to_string).into_iter().collect();

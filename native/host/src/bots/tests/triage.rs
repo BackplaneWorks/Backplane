@@ -899,3 +899,286 @@ async fn facts_from_extra_and_turn_context_batch_and_cache_recent_messages() {
     let f4 = bots.facts_from_extra(input4, &[], &[], now + 16).await;
     assert!(!f4.recent.iter().any(|s| s == "coord msg 3 fresh"), "deleted msg must not stay cached: {:?}", f4.recent);
 }
+
+#[tokio::test]
+async fn mailroom_completion_card_preserves_20_turn_launch_report_stop_warning() {
+    use crate::agents::launch;
+    use crate::bots::mail::done;
+
+    // 1. Direct unit checks on `done::synthesize_launch` vs non-launch `done::synthesize`.
+    let tid = "t-loop-20";
+    let warn = launch::loop_note_body(tid);
+    let long_reply = format!(
+        "Built the firmware image cleanly.\n{}\n{}\nFourth substantive line.\nFifth substantive line.\nNext: confirm flash target?{}",
+        "A".repeat(180),
+        "B".repeat(180),
+        launch::loop_note(tid),
+    );
+    let card = done::synthesize_launch(tid, "Long worker", "completed", &long_reply, "", "done").expect("long reply card");
+    assert!(card.report_stopped);
+    assert_eq!(card.kind, "needs_you", "report-stopped card must be urgent so multi-item bursts stay expanded");
+    assert!(card.text.contains("Built the firmware image cleanly."), "{}", card.text);
+    assert!(card.text.contains("Next: confirm flash target?"), "{}", card.text);
+    assert!(card.text.ends_with(&warn), "warning must survive 4-line and 260-char caps: {}", card.text);
+
+    // Mailpush card exposes both Next: and the unclipped warning outside the folded preview when reportStopped is set.
+    let push_v = crate::present::mailpush::from_batch(
+        &[json!({"kind": card.kind, "ref": card.ref_key, "text": card.text, "at": 100, "reportStopped": true})],
+        |_| "Long worker".into(),
+        100,
+    );
+    let shown_card = crate::present::mailpush::card("tell:1", &format!("push{push_v}"), &card.text, 100).expect("push card");
+    let item = &shown_card["items"][0];
+    assert_eq!(shown_card["urgent"], true);
+    assert_eq!(item["kind"], "needs_you");
+    assert_eq!(item["reportStopped"], true);
+    assert!(item["next"].as_str().unwrap_or("").contains("confirm flash target?"), "{item}");
+    assert!(item["next"].as_str().unwrap_or("").contains(&warn), "warning must stay in unfolded next row: {item}");
+    assert!(!item["body"].as_str().unwrap_or("").contains("Reports from this thread stop here"), "warning should not bloat/fold body: {item}");
+
+    // Empty, quiet, tally, failed, interrupted, and question-ending 20th-turn launch reports all emit the warning.
+    for (label, st, raw_body) in [
+        ("empty", "completed", launch::loop_note_body(tid)),
+        ("quiet", "completed", format!("Still testing; waiting on build.{}", launch::loop_note(tid))),
+        ("tally", "completed", format!("keep: 12, delete: 0{}", launch::loop_note(tid))),
+        ("waits", "waits", format!("Line 1.\nLine 2.\nLine 3.\nShould I proceed?{}", launch::loop_note(tid))),
+        ("failed", "failed", format!("Out of memory.\n\nIts last reply:\n\nLine 1\nLine 2\nLine 3{}", launch::loop_note(tid))),
+        ("interrupted", "interrupted", format!("Stopped mid-run.\nLine 2.\nLine 3.\nLine 4.{}", launch::loop_note(tid))),
+    ] {
+        let c = done::synthesize_launch(tid, "Long worker", st, &raw_body, "", "done")
+            .unwrap_or_else(|| panic!("{label} must not drop warning"));
+        assert!(c.report_stopped, "{label}");
+        assert_eq!(c.kind, "needs_you", "{label}");
+        assert!(c.text.contains(&warn), "{label}: {}", c.text);
+    }
+
+    // Non-launch `done::synthesize` MUST NOT trust a spoofed trailing loop_note to bypass quiet/status filters.
+    let spoof_quiet = format!("Still testing; waiting on build.{}", launch::loop_note(tid));
+    assert!(done::synthesize(tid, "Spoof", "completed", &spoof_quiet, "", "done").is_none(), "triage-end spoof must not bypass quiet filter");
+    assert!(done::synthesize(tid, "Spoof", "completed", &long_reply, "", "monitoring").is_none(), "triage-end spoof must not bypass status filter");
+    let spoof_ok = done::synthesize(tid, "Spoof", "completed", &format!("Exported board.{}", launch::loop_note(tid)), "", "done").unwrap();
+    assert!(!spoof_ok.report_stopped, "non-launch card must never set report_stopped");
+    assert_eq!(spoof_ok.kind, "completed");
+
+    // Remote thread: far machine writes local id in loop_note; launcher's card carries `<link>~<id>`.
+    let far_id = "mac01~t-far-20";
+    let far_reply = format!("Line 1.\nLine 2.\nLine 3.\nLine 4.{}", launch::loop_note("t-far-20"));
+    let far_card = done::synthesize_launch(far_id, "Far worker", "completed", &far_reply, "", "done").expect("far card");
+    assert!(far_card.report_stopped);
+    assert!(far_card.text.contains(&format!("thread_update {{threadId: {far_id}, report: true}}")), "{}", far_card.text);
+
+    // 2. End-to-end mailroom flow: 20th consecutive launcher-driven turn via `launch::report_plan_to`
+    // -> `done_admit` -> immediate flush (even with 30-min spacing enabled) -> main chat & rendered push card.
+    let (hub, bots, _rec, bub, chat) = uber("loop-stop-warn").await;
+    let _desks = crate::settings::alerts::start(&hub);
+    let reply = "Built the firmware image cleanly.\nVerified CRC and flash layout.\nFlashed board rev-3 over SWD.\nCaptured boot log and power draw.\nSaved artifacts to mfg/fw.bin.";
+    hub.commit_many(&[
+        th(tid, "Long worker"),
+        json!({"$":"ThreadLaunched","id":tid,"by":chat,"report":true,"at":2}),
+        json!({"$":"SettingSet","key":format!("launch.n.{tid}"),"value":(launch::LOOPS - 1).to_string(),"at":3}),
+        json!({"$":"MemorySaved","bot":bub,"key":"pref.fewer-progress-notes","kind":"pref","text":"At most one message every 30 minutes.","tags":"","at":3}),
+        json!({"$":"MessagePosted","thread":tid,"msg":format!("t:{chat}:s-20"),"role":"user","text":"continue","at":4}),
+        json!({"$":"MessagePosted","thread":tid,"msg":"a-20","role":"assistant","text":reply,"at":5}),
+        json!({"$":"TurnChanged","thread":tid,"state":"completed","at":6}),
+    ]).await.unwrap();
+
+    // Even if `tid` is actively viewed on a desk, main chat still receives the 20-turn suspension warning.
+    let (mut client, _) = hub.connect(false);
+    let _out = hub.attach(client.client);
+    let r = hub.request(&mut client, &json!({"id":1,"m":"desk.look","p":{"thread":tid,"focused":true}})).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+
+    // Verify `report_plan_to` trips at turn 20 and commits `report: false` + appends `loop_note`.
+    let mut w = crate::agents::world::World::default();
+    for line in log(&hub) {
+        w.apply(&line.to_string());
+    }
+    let plan = launch::report_plan_to(&w, tid, &[json!({"$":"TurnChanged","thread":tid,"state":"completed","at":6})], "", 6, &chat, true)
+        .expect("20th turn emits report plan");
+    assert!(plan.before.iter().any(|e| e["$"] == "ThreadLaunched" && e["id"] == tid && e["report"] == false), "{:?}", plan.before);
+    assert!(plan.text.contains(&warn), "{}", plan.text);
+
+    // Deliver that exact launch report into the mailroom: flushes immediately (needs_you), even while actively viewed.
+    report(&bots, &chat, tid, "launch", &plan.text).await;
+    settle(&bots).await;
+
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "suspension warning flushes immediately even while viewed: {shown:?}");
+    assert!(shown[0].contains("Built the firmware image cleanly."), "{shown:?}");
+    assert!(shown[0].contains(&warn), "main chat must preserve warning & recovery command: {shown:?}");
+    let posted = log(&hub).into_iter().find(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["push"]["items"].is_array()).expect("push card posted");
+    let rendered = crate::present::mailpush::card(
+        posted["msg"].as_str().unwrap(),
+        &format!("push{}", posted["push"]),
+        posted["text"].as_str().unwrap(),
+        posted["at"].as_u64().unwrap(),
+    ).expect("mailpush card");
+    let ritem = &rendered["items"][0];
+    assert_eq!(ritem["kind"], "needs_you");
+    assert!(ritem["next"].as_str().unwrap_or("").contains(&warn), "rendered card next row must expose warning: {ritem}");
+
+    // 3. Failed, interrupted, and question-ending 20th-turn launch reports are also preserved,
+    // AND a thread resumed during the urgent GAP window is not dropped by `tell_fate`.
+    let fail_tid = "t-loop-fail";
+    let fail_warn = launch::loop_note_body(fail_tid);
+    hub.commit_many(&[
+        th(fail_tid, "Failing worker"),
+        json!({"$":"ThreadLaunched","id":fail_tid,"by":chat,"report":true,"at":10}),
+        json!({"$":"MessagePosted","thread":fail_tid,"msg":"a-f20","role":"assistant","text":"Build failed.","at":11}),
+        json!({"$":"TurnChanged","thread":fail_tid,"state":"failed","at":12}),
+    ]).await.unwrap();
+    let fail_raw = format!(
+        "{}{}",
+        launch::note(fail_tid, "Failing worker", "failed", "Out of memory.\n\nIts last reply:\n\nBuild failed."),
+        launch::loop_note(fail_tid),
+    );
+    // Right after the previous urgent card, this waits out GAP; resume the thread AND emit a newer same-thread
+    // tell_person with a fresh turn token before GAP expires — neither `tell_fate` nor `tell_gate_as`'s `older_turn`
+    // pruning may drop the queued suspension warning.
+    report(&bots, &chat, fail_tid, "launch", &fail_raw).await;
+    settle(&bots).await;
+    running(&hub, fail_tid).await;
+    hub.commit_many(&[
+        json!({"$":"MessagePosted","thread":fail_tid,"msg":"a-f21","role":"assistant","text":"Retry build succeeded.","at":13}),
+        json!({"$":"TurnChanged","thread":fail_tid,"state":"completed","at":14}),
+    ]).await.unwrap();
+    let lane = open_escalation_lane(&hub, &bots, &bub, "r-gap-tell").await;
+    let tp = bots.mail_tool(&lane, "tell_person", &json!({
+        "key": "gap-follow-up",
+        "kind": "completed",
+        "ref": format!("thread:{fail_tid}"),
+        "text": "Retry build succeeded cleanly.",
+    })).await;
+    assert!(tp.0, "follow-up tell_person accepted: {tp:?}");
+    let t_gap = crate::bots::mail::gate::GAP + 2;
+    flush(&bots, t_gap).await;
+    let shown_f = shown_lines(&hub, &chat);
+    assert_eq!(shown_f.len(), 2, "failed 20th-turn warning delivered alongside follow-up tell: {shown_f:?}");
+    assert!(shown_f[1].contains(&fail_warn), "queued suspension warning must survive older_turn pruning during GAP: {shown_f:?}");
+    assert!(shown_f[1].contains("Retry build succeeded cleanly."), "{shown_f:?}");
+
+    // Question-ending and interrupted 20th-turn reports also preserve their warnings, while non-cap failed reports still go to triage (not done_admit).
+    let q_tid = "t-loop-q";
+    let q_warn = launch::loop_note_body(q_tid);
+    hub.commit_many(&[
+        th(q_tid, "Question worker"),
+        json!({"$":"ThreadLaunched","id":q_tid,"by":chat,"report":true,"at":13}),
+        json!({"$":"MessagePosted","thread":q_tid,"msg":"a-q20","role":"assistant","text":"Line 1.\nLine 2.\nLine 3.\nShould I flash rev-4?","at":14}),
+        json!({"$":"TurnChanged","thread":q_tid,"state":"completed","at":15}),
+    ]).await.unwrap();
+    let q_raw = format!(
+        "{}{}",
+        launch::note(q_tid, "Question worker", "finished its turn and waits for an answer", "Line 1.\nLine 2.\nLine 3.\nShould I flash rev-4?"),
+        launch::loop_note(q_tid),
+    );
+    report(&bots, &chat, q_tid, "launch", &q_raw).await;
+    settle(&bots).await;
+    running(&hub, q_tid).await;
+    let t_q = t_gap + crate::bots::mail::gate::GAP + 2;
+    flush(&bots, t_q).await;
+    assert!(shown_lines(&hub, &chat).last().unwrap().contains(&q_warn), "question-ending 20th turn must preserve warning even after thread resumes during GAP");
+
+    let int_tid = "t-loop-int";
+    let int_warn = launch::loop_note_body(int_tid);
+    hub.commit_many(&[
+        th(int_tid, "Interrupted worker"),
+        json!({"$":"ThreadLaunched","id":int_tid,"by":chat,"report":true,"at":15}),
+        json!({"$":"MessagePosted","thread":int_tid,"msg":"a-int20","role":"assistant","text":"Interrupted during flash.","at":15}),
+        json!({"$":"TurnChanged","thread":int_tid,"state":"interrupted","at":15}),
+    ]).await.unwrap();
+    let int_raw = format!(
+        "{}{}",
+        launch::note(int_tid, "Interrupted worker", "was interrupted", "Interrupted during flash."),
+        launch::loop_note(int_tid),
+    );
+    report(&bots, &chat, int_tid, "launch", &int_raw).await;
+    let t_int = t_q + crate::bots::mail::gate::GAP + 2;
+    flush(&bots, t_int).await;
+    assert!(shown_lines(&hub, &chat).last().unwrap().contains(&int_warn), "interrupted 20th turn must preserve warning");
+
+    // Non-cap failed launch report must still bypass done_admit and enter triage runs (not emit an instant card).
+    let runs_before = runs(&hub).len();
+    let shown_before_noncap = shown_lines(&hub, &chat).len();
+    let noncap_tid = "t-noncap-fail";
+    hub.commit_many(&[
+        th(noncap_tid, "Normal fail"),
+        json!({"$":"ThreadLaunched","id":noncap_tid,"by":chat,"report":true,"at":15}),
+    ]).await.unwrap();
+    report(&bots, &chat, noncap_tid, "launch", &launch::note(noncap_tid, "Normal fail", "failed", "Transient error.")).await;
+    let t_noncap = t_int + crate::bots::mail::gate::GAP + 2;
+    flush(&bots, t_noncap).await;
+    assert!(runs(&hub).len() > runs_before, "non-cap failed launch report should still spawn a triage run");
+    assert_eq!(shown_lines(&hub, &chat).len(), shown_before_noncap, "non-cap failed launch report should not emit instant card");
+
+    // 4. Stale turn token (`turn_dup`) does NOT suppress a genuine suspension warning (e.g. lagging mirror or earlier report).
+    let stale_tid = "t-loop-stale";
+    let stale_warn = launch::loop_note_body(stale_tid);
+    hub.commit_many(&[
+        th(stale_tid, "Stale mirror worker"),
+        json!({"$":"ThreadLaunched","id":stale_tid,"by":chat,"report":true,"at":16}),
+        json!({"$":"MessagePosted","thread":stale_tid,"msg":"a-stale-19","role":"assistant","text":"Turn 19 finished cleanly.","at":17}),
+        json!({"$":"TurnChanged","thread":stale_tid,"state":"completed","at":18}),
+    ]).await.unwrap();
+    // Simulate turn 19 already told (consumes turn token `a-stale-19`).
+    report(&bots, &chat, stale_tid, "launch", &launch::note(stale_tid, "Stale mirror worker", "completed", "Turn 19 finished cleanly.")).await;
+    let t_s1 = t_noncap + crate::bots::mail::gate::SPACING_FEWER + HELD + 2;
+    flush(&bots, t_s1).await;
+    let before_stale = shown_lines(&hub, &chat).len();
+    // Now turn 20's suspension launch report arrives while `last_entry` is still `a-stale-19`!
+    let stale_20 = format!(
+        "{}{}",
+        launch::note(stale_tid, "Stale mirror worker", "completed", "Turn 20 completed.\nLine 2.\nLine 3.\nLine 4."),
+        launch::loop_note(stale_tid),
+    );
+    report(&bots, &chat, stale_tid, "launch", &stale_20).await;
+    let t_s2 = t_s1 + crate::bots::mail::gate::GAP + 2;
+    flush(&bots, t_s2).await;
+    let after_stale = shown_lines(&hub, &chat);
+    assert_eq!(after_stale.len(), before_stale + 1, "stale turn_tok must not suppress suspension warning");
+    assert!(after_stale.last().unwrap().contains(&stale_warn), "{after_stale:?}");
+
+    // 5. Large burst (> 3 items, brief mode) + previously-told PR ref: warning preserved in main chat text AND floated to top as `needs_you`.
+    let pr_tid = "t-loop-pr";
+    let pr_warn = launch::loop_note_body(pr_tid);
+    hub.commit_many(&[
+        th(pr_tid, "PR worker"),
+        json!({"$":"ThreadLaunched","id":pr_tid,"by":chat,"report":true,"at":20}),
+        json!({"$":"MessagePosted","thread":pr_tid,"msg":"a-pr-1","role":"assistant","text":"PR BackplaneWorks/Backplane#9999 merged on main.","at":21}),
+        json!({"$":"TurnChanged","thread":pr_tid,"state":"completed","at":22}),
+    ]).await.unwrap();
+    report(&bots, &chat, pr_tid, "launch", &launch::note(pr_tid, "PR worker", "completed", "PR BackplaneWorks/Backplane#9999 merged on main.")).await;
+    let t_pr1 = t_s2 + crate::bots::mail::gate::SPACING_FEWER + HELD + 2;
+    flush(&bots, t_pr1).await;
+    let before_burst = shown_lines(&hub, &chat).len();
+
+    // Burst 3 normal completions + `pr_tid` hitting the 20-turn cap while mentioning the already-told PR.
+    for i in 0..3 {
+        let bt = format!("t-burst-{i}");
+        hub.commit(&th(&bt, &format!("Burst {i}"))).await.unwrap();
+        turn_said(&hub, &bt, "completed", &format!("Exported burst board {i}.")).await;
+    }
+    hub.commit_many(&[
+        json!({"$":"MessagePosted","thread":pr_tid,"msg":"a-pr-20","role":"assistant","text":"Verified BackplaneWorks/Backplane#9999 merged on main.\nLine 2.\nLine 3.\nLine 4.","at":now_s() + t_pr1}),
+        json!({"$":"TurnChanged","thread":pr_tid,"state":"completed","at":now_s() + t_pr1}),
+    ]).await.unwrap();
+    let pr_cap_raw = format!(
+        "{}{}",
+        launch::note(pr_tid, "PR worker", "completed", "Verified BackplaneWorks/Backplane#9999 merged on main.\nLine 2.\nLine 3.\nLine 4."),
+        launch::loop_note(pr_tid),
+    );
+    report(&bots, &chat, pr_tid, "launch", &pr_cap_raw).await;
+    flush(&bots, t_pr1 + crate::bots::mail::gate::GAP + 2).await;
+    let shown2 = shown_lines(&hub, &chat);
+    assert_eq!(shown2.len(), before_burst + 1, "burst delivered: {shown2:?}");
+    assert!(shown2.last().unwrap().contains(&pr_warn), "large burst and PR ref dedup must preserve warning: {shown2:?}");
+    let burst_posted = log(&hub).into_iter().rev().find(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["push"]["items"].is_array()).expect("burst push card");
+    let burst_card = crate::present::mailpush::card(
+        burst_posted["msg"].as_str().unwrap(),
+        &format!("push{}", burst_posted["push"]),
+        burst_posted["text"].as_str().unwrap(),
+        burst_posted["at"].as_u64().unwrap(),
+    ).expect("burst rendered card");
+    assert_eq!(burst_card["urgent"], true);
+    assert_eq!(burst_card["items"][0]["kind"], "needs_you", "warning item must float to top & stay expanded in multi-item burst: {burst_card}");
+    assert!(burst_card["items"][0]["next"].as_str().unwrap_or("").contains(&pr_warn), "{burst_card}");
+}
