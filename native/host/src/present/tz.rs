@@ -103,6 +103,40 @@ impl Rule {
         let off = if self.is_dst(t) { self.dst.unwrap_or(self.std) } else { self.std };
         if off.east { off.n as i64 } else { -(off.n as i64) }
     }
+    /// Current UTC offset in seconds at `t`, together with a half-open validity interval `[lo, hi)`
+    /// (`lo <= t < hi`) over which `self.offset_secs(u)` is guaranteed to equal that offset.
+    pub fn offset_window(&self, t: u64) -> (i64, u64, u64) {
+        let std_off = if self.std.east { self.std.n as i64 } else { -(self.std.n as i64) };
+        let Some(dof) = self.dst else {
+            return (std_off, 0, u64::MAX);
+        };
+        // Guard near epoch 0 where `local(self.std, t)` could saturate (`hms` allows up to 167h < 10d).
+        if t < 10 * 86400 {
+            let off = self.offset_secs(t);
+            return (off, t, t.saturating_add(1));
+        }
+        let y = year(local(self.std, t));
+        let y_lo = to_utc(self.std, days(y, 1, 1) * 86400);
+        let y_hi = to_utc(self.std, days(y + 1, 1, 1) * 86400);
+        let s = to_utc(self.std, trans_wall(self.start, y));
+        let e = to_utc(dof, trans_wall(self.end, y));
+        let in_dst = if s < e { t >= s && t < e } else { t >= s || t < e };
+        let off = if in_dst {
+            if dof.east { dof.n as i64 } else { -(dof.n as i64) }
+        } else {
+            std_off
+        };
+        let mut lo = y_lo;
+        let mut hi = y_hi;
+        for boundary in [s, e] {
+            if boundary <= t {
+                lo = lo.max(boundary);
+            } else {
+                hi = hi.min(boundary);
+            }
+        }
+        (off, lo, hi)
+    }
     fn is_dst(&self, t: u64) -> bool {
         let Some(dof) = self.dst else { return false };
         let y = year(local(self.std, t));

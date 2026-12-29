@@ -490,19 +490,20 @@ fn model_select(id: &str, key: &str, current: &str, ids: &[&str], labels: &Value
     })
 }
 /// Settings > Agents, as far as the hub knows it: the default provider and model for new threads and thinking. The page adds the failover order (`fallback`) and the writing model (`writing`) under it, both under Advanced.
-fn agents(st: &State, info: &Value) -> Vec<Value> {
-    let models: Value = info["models"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+fn agents(st: &State, info: &Value, models: &Value, need_select: bool) -> Vec<Value> {
     let prov = set(st, "agent.provider", "claude");
     let cli = models["about"][prov]["cli"].as_str().unwrap_or("");
     let raw_model = set(st, "agent.model", "");
-    let model_clean = crate::settings::models::sanitize_model(prov, raw_model, models.is_object().then_some(&models));
+    let model_clean = crate::settings::models::sanitize_model(prov, raw_model, models.is_object().then_some(models));
     let model = model_clean.as_str();
-    let updates = agent_updates(&models, info);
-    let ids = model_ids(&models, prov, "", model, true);
+    let updates = agent_updates(models, info);
+    let ids = model_ids(models, prov, "", model, true);
     let labels = &models["about"][prov]["labels"];
     let label = labels[if model.is_empty() { "default" } else { model }].as_str().unwrap_or("");
     let mut model_row = row("Model", if label == model { "" } else { label }, chips(&ids, model, "agent.model"));
-    model_row["select"] = model_select("agent-model", "agent.model", model, &ids, labels);
+    if need_select {
+        model_row["select"] = model_select("agent-model", "agent.model", model, &ids, labels);
+    }
     vec![
         head("New threads"),
         row("Provider", &if !super::keys::is_installed(&models, prov) { format!("{prov} is not installed") } else if cli.contains("--version failed") || cli.starts_with('/') { String::new() } else { cli.to_string() }, chips(PROVIDERS, prov, "agent.provider")),
@@ -1019,7 +1020,7 @@ fn rules(st: &State, session: &Value) -> Vec<Value> {
     v
 }
 
-fn timezone(st: &State, session: &Value, info: &Value) -> Vec<Value> {
+fn timezone(st: &State, session: &Value, info: &Value, need_select: bool) -> Vec<Value> {
     let zone = zone_of(st).0;
     let auto = !set(st, "person.tz", "").is_empty();
     let from = if !set(st, "person.tz.device", "").is_empty() { "phone" } else if !set(st, "tz.machine", "").is_empty() { "machine" } else { "utc" };
@@ -1027,22 +1028,22 @@ fn timezone(st: &State, session: &Value, info: &Value) -> Vec<Value> {
         (true, "phone") => "Follow your phone's time zone again", (true, "machine") => "Follow this machine's time zone again", (true, _) => "Go back to UTC until your phone or this machine reports a time zone",
         (false, "phone") => "Automatic: following your phone's time zone", (false, "machine") => "Automatic: following this machine's time zone", (false, _) => "Automatic: UTC until your phone or this machine reports a time zone",
     };
-    let now_secs = info["now"].as_u64().map(|ms| ms / 1000).unwrap_or_else(|| crate::hub::now_ms() / 1000);
-    let options: Vec<Value> = crate::settings::zone::options_at(now_secs).into_iter().map(|o| {
-        json!({"value": o.name, "label": o.label, "offset": o.offset, "abbr": o.abbr})
-    }).collect();
-    let current_label = crate::settings::zone::option_label_at(&zone, now_secs);
     // automatic (nothing set by hand): what that means is the zone's own note, on a line of its own; set by hand, a row offers going back to it
     let note = if auto { "" } else { tip };
     let mut tz_row = row("Time zone", note, vec![]);
-    tz_row["select"] = json!({
-        "id": "tzname",
-        "action": "tz-set",
-        "current": zone,
-        "currentLabel": current_label,
-        "placeholder": "Search time zones…",
-        "options": options,
-    });
+    if need_select {
+        let now_secs = info["now"].as_u64().map(|ms| ms / 1000).unwrap_or_else(|| crate::hub::now_ms() / 1000);
+        let options = crate::settings::zone::options_json_at(now_secs);
+        let current_label = crate::settings::zone::option_label_at(&zone, now_secs);
+        tz_row["select"] = json!({
+            "id": "tzname",
+            "action": "tz-set",
+            "current": zone,
+            "currentLabel": current_label,
+            "placeholder": "Search time zones…",
+            "options": options.as_ref().clone(),
+        });
+    }
     let mut v = vec![tz_row];
     if auto { v.push(row("Automatic", tip, vec![btn("Automatic", "tz-auto", "", false)])); }
     if draft(session, "@tz.err") == "bad" { v.push(row_tone("", "That is not a time zone name (like Europe/Helsinki)", "bad")); }
@@ -1104,17 +1105,18 @@ fn mouse(st: &State) -> Vec<Value> {
 }
 
 /// Settings > Agents, its writing rows (TextGen, under Advanced): the small model that titles threads, names branches and writes commit messages: `text.provider` (claude, codex, grok or muse) and `text.model` ("" is the provider's light model).
-fn writing(st: &State, info: &Value) -> Vec<Value> {
+fn writing(st: &State, models: &Value, need_select: bool) -> Vec<Value> {
     const TEXT: &[&str] = &["claude", "codex", "grok", "muse"];
-    let models: Value = info["models"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
     let prov = { let p = set(st, "text.provider", "claude").trim(); if TEXT.contains(&p) { p } else { "claude" } };
     let raw_model = set(st, "text.model", "").trim();
-    let model_clean = crate::settings::models::sanitize_model(prov, raw_model, models.is_object().then_some(&models));
+    let model_clean = crate::settings::models::sanitize_model(prov, raw_model, models.is_object().then_some(models));
     let model = model_clean.as_str();
-    let ids = model_ids(&models, prov, "", model, true);
+    let ids = model_ids(models, prov, "", model, true);
     let labels = &models["about"][prov]["labels"];
     let mut model_row = row("Model for titles, branch names and commit messages", if model.is_empty() { "The provider's light model." } else { "" }, chips(&ids, model, "text.model"));
-    model_row["select"] = model_select("text-model", "text.model", model, &ids, labels);
+    if need_select {
+        model_row["select"] = model_select("text-model", "text.model", model, &ids, labels);
+    }
     vec![
         row("Writing: provider", "", chips(TEXT, prov, "text.provider")),
         model_row,
@@ -1462,7 +1464,7 @@ fn keys(session: &Value, info: &Value) -> Vec<Value> {
 
 /// The failover order (Fallbackv.rows): one ordered list of providers (or provider/model) per hub, on unless turned off, Claude, Codex, Antigravity and Grok until the person
 /// sets one. Edited with `setting fallback.chain=...` (Move up, Move down, Remove, Add, Default order).
-fn fallback(st: &State, info: &Value) -> Vec<Value> {
+fn fallback(st: &State, info: &Value, need_select: bool) -> Vec<Value> {
     use crate::settings::fallback as fb;
     let caps: Value = info["models"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
     let chain = fb::chain_of(st.settings.get("fallback.chain").map(String::as_str));
@@ -1493,7 +1495,9 @@ fn fallback(st: &State, info: &Value) -> Vec<Value> {
     if !providers.is_empty() {
         v.push(row("Add a provider", "", chips(&providers, ap, "fallback.add.provider")));
         let mut add_model_row = row("Add a model", "", chips(&models, am, "fallback.add.model"));
-        add_model_row["select"] = model_select("fallback-add-model", "fallback.add.model", am, &models, &caps["about"][ap]["labels"]);
+        if need_select {
+            add_model_row["select"] = model_select("fallback-add-model", "fallback.add.model", am, &models, &caps["about"][ap]["labels"]);
+        }
         v.push(add_model_row);
         let target = fb::Target { provider: ap.to_string(), model: if am == "default" { String::new() } else { am.to_string() } };
         let mut next = chain.clone(); next.push(target.clone());
@@ -2004,7 +2008,11 @@ fn quiet_end(rows: &[Value]) -> usize {
     ["Quiet from and until", "Quiet hours"].iter().find_map(|l| rows.iter().position(|r| r["label"] == *l)).map_or(rows.len(), |i| i + 1)
 }
 /// One page's rows (without the way back), the rarely needed (`adv`) last, each part in its own order.
+#[cfg(test)]
 fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
+    rows_of_inner(st, session, info, p, true)
+}
+fn rows_of_inner(st: &State, session: &Value, info: &Value, p: &str, need_select: bool) -> Vec<Value> {
     let rows = match p {
         "general" => {
             let mut r = appearance(st);
@@ -2028,7 +2036,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             let chain = crate::settings::fallback::chain_of(st.settings.get("fallback.chain").map(String::as_str));
             let on = crate::settings::fallback::chain_on(st.settings.get("fallback.on").map(String::as_str));
             r.push(fold("Failover", &if on { chain.iter().map(|t| crate::settings::fallback::provider_name(&t.provider).to_string()).collect::<Vec<_>>().join(" · ") } else { "Off".into() }));
-            r.extend(fallback(st, info).into_iter().map(adv));
+            r.extend(fallback(st, info, need_select).into_iter().map(adv));
             r
         }
         "enterprise" => vec![],
@@ -2036,12 +2044,13 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         "notifications" => {
             let mut r = notifications(st, session, info);
             let at = quiet_end(&r);
-            r.splice(at..at, timezone(st, session, info));
+            r.splice(at..at, timezone(st, session, info, need_select));
             r.extend(webhook(st, session).into_iter().map(adv));
             r
         }
         "agents" => {
-            let mut a = agents(st, info);
+            let models: Value = info["models"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+            let mut a = agents(st, info, &models, need_select);
             a.extend(focus_rows(st));
             a.extend(sandbox_folded(sandbox(st, session, info)));
             let (sk, sk_ask) = asks_folded(skills(session, info), "skill-allow");
@@ -2051,7 +2060,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             a.extend(rules(st, session));
             a.extend(server_changes(mc_ask, sk_ask));
             a.push(fold("Titles & commit messages", &crate::settings::fallback::provider_name(match set(st, "text.provider", "claude").trim() { "" => "claude", p => p })));
-            a.extend(writing(st, info).into_iter().map(adv));
+            a.extend(writing(st, &models, need_select).into_iter().map(adv));
             a
         }
         "voice" => {
@@ -2147,7 +2156,7 @@ fn page_words(st: &State, session: &Value, info: &Value, id: &str) -> (String, S
         r.extend(developer(st));
         r
     } else {
-        rows_of(st, session, info, id)
+        rows_of_inner(st, session, info, id, false)
     };
     // a heading (a label and nothing else: Git, Web UI, Paired devices) is not a setting, and a search does not list it; a page is found by its
     // headings' names through its `aka` (what Devices shows only once browser access is on, or something is paired or shared, too)
@@ -2205,8 +2214,8 @@ pub fn view(st: &State, session: &Value, info: &Value) -> Value {
         let mut back = row(title, "", vec![btn("‹ Settings", "settings-page", "", false)]);
         back["pageId"] = json!(p);
         let mut r = vec![back];
-        let mut rows = rows_of(st, session, info, p);
-        if p != "about" { mark_changed(&mut rows, &rows_of(&State::default(), session, info, p)); }
+        let mut rows = rows_of_inner(st, session, info, p, true);
+        if p != "about" { mark_changed(&mut rows, &rows_of_inner(&State::default(), session, info, p, false)); }
         r.extend(rows);
         r
     };
@@ -3055,5 +3064,72 @@ mod tests {
         assert_eq!(note("23:00-07:00", "23:00"), "", "and once the hub has it");
         assert_eq!(note("", "25:00"), "Use 24-hour HH:MM (start and end must differ).");
         assert_eq!(note("", "07:00"), "Use 24-hour HH:MM (start and end must differ).", "the same as the saved Until");
+    }
+
+    #[test]
+    fn shallow_rows_match_full_rows_for_page_words_and_mark_changed() {
+        let s_custom = st(&[
+            ("person.tz", "America/New_York"),
+            ("agent.provider", "codex"),
+            ("agent.model", "gpt-5"),
+            ("text.provider", "grok"),
+            ("notify.all", "on"),
+            ("ui.theme", "dark"),
+        ]);
+        let session = json!({"open": {"settings": true}, "drafts": {}});
+        let info = json!({
+            "now": 1_782_907_200_000u64,
+            "models": json!({
+                "claude": ["opus", "sonnet"],
+                "codex": ["gpt-5", "o3"],
+                "grok": ["grok-4"],
+                "about": {"claude": {"labels": {}}, "codex": {"labels": {}}, "grok": {"labels": {}}}
+            }).to_string()
+        });
+        let empty = |r: &Value, k: &str| r[k].as_array().map_or(true, Vec::is_empty);
+        let heading = |r: &Value| r["fold"] == true || r["note"].as_str().unwrap_or("").is_empty() && empty(r, "buttons") && empty(r, "fields") && empty(r, "qr") && r["slider"].is_null();
+        let words_from = |rows: &[Value]| {
+            let found: Vec<(&str, String)> = rows.iter().filter(|r| !heading(r)).filter_map(|r| Some((r["label"].as_str().filter(|l| !l.is_empty())?, r["note"].as_str().unwrap_or("").replace('\n', " ")))).collect();
+            (found.iter().map(|(l, _)| *l).collect::<Vec<_>>().join("\n"), found.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join("\n"), found.iter().map(|(l, _)| also(l)).collect::<Vec<_>>().join("\n"))
+        };
+        for &(id, _) in PAGES {
+            if id == "about" { continue }
+            let full = rows_of_inner(&s_custom, &session, &info, id, true);
+            let shallow = rows_of_inner(&s_custom, &session, &info, id, false);
+            assert_eq!(words_from(&shallow), words_from(&full), "page_words parity for {id}");
+
+            let mut marked_full = full.clone();
+            let mut marked_shallow = full;
+            mark_changed(&mut marked_full, &rows_of_inner(&State::default(), &session, &info, id, true));
+            mark_changed(&mut marked_shallow, &rows_of_inner(&State::default(), &session, &info, id, false));
+            assert_eq!(marked_shallow, marked_full, "mark_changed parity for {id}");
+        }
+    }
+
+    #[test]
+    fn bench_present_settings_menu_and_notifications() {
+        let s_custom = st(&[("person.tz", "America/New_York"), ("notify.all", "on")]);
+        let info = json!({"now": 1_782_907_200_000u64});
+        let menu_sess = json!({"open": {"settings": true}, "drafts": {}});
+        let notif_sess = json!({"open": {"settings": true}, "drafts": {"@settings.page": "notifications"}});
+        // Warm cache
+        let _ = view(&s_custom, &notif_sess, &info);
+        let iters = 30;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let v = view(&s_custom, &menu_sess, &info);
+            assert_eq!(v["rows"].as_array().unwrap().len(), PAGES.len());
+        }
+        let menu_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let v = view(&s_custom, &notif_sess, &info);
+            assert!(v["rows"].as_array().unwrap().len() > 5);
+        }
+        let notif_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH present::settings::view: menu={menu_ms:.3} ms, notifications={notif_ms:.3} ms"
+        );
     }
 }

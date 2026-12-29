@@ -311,8 +311,10 @@ impl Agents {
             }
             if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
-                // Read every chunk (up to 4096 lines) OFF-LOCK, and acquire `agents.world.write()`
-                // ONLY to fold the already-loaded in-memory lines (zero disk I/O under lock).
+                // Read every batch (up to 4096 lines) OFF-LOCK, and fold in bounded 256-line
+                // write-lock chunks so `agents.world.write()` never stalls concurrent readers
+                // for 50–200ms during catch-up bursts (zero disk I/O under lock).
+                const WORLD_FOLD_CHUNK: usize = 256;
                 loop {
                     let cur = self.world_seen.load(Acquire);
                     let total = self.hub.store.len();
@@ -322,16 +324,35 @@ impl Agents {
                     let end = (cur + 4096).min(total);
                     let Some(lines) = self.preload_range(cur, end).await else { break };
                     if lines.is_empty() { break; }
-                    let mut g = prof_lock!("agents.world", self.world.write().await);
-                    if g.seen() >= cur && g.seen() < cur + lines.len() {
-                        prof!("agents.world.sync");
-                        g.apply_preloaded(&self.hub.store, cur, &lines);
-                        self.world_seen.store(g.seen(), Release);
-                    } else {
-                        self.world_seen.store(g.seen(), Release);
-                        if g.seen() >= total {
+                    let mut off = 0usize;
+                    let mut caught_up = false;
+                    while off < lines.len() {
+                        let next = (off + WORLD_FOLD_CHUNK).min(lines.len());
+                        let chunk_from = cur + off;
+                        let chunk = &lines[off..next];
+                        {
+                            let mut g = prof_lock!("agents.world", self.world.write().await);
+                            if g.seen() >= chunk_from && g.seen() < chunk_from + chunk.len() {
+                                prof!("agents.world.sync");
+                                g.apply_preloaded(&self.hub.store, chunk_from, chunk);
+                                self.world_seen.store(g.seen(), Release);
+                            } else {
+                                self.world_seen.store(g.seen(), Release);
+                                if g.seen() >= total {
+                                    caught_up = true;
+                                }
+                            }
+                        }
+                        if caught_up {
                             break;
                         }
+                        off = next;
+                        if off < lines.len() {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    if caught_up {
+                        break;
                     }
                 }
                 drop(_claim);

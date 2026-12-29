@@ -256,12 +256,24 @@ impl Agents {
         (true, json!({"providers":self.host.models,"maxDepth":3,"thread":me,"depth":0}))
     }
     pub async fn tool_list(&self, thread: &str, args: &Value) -> (bool, Value) {
-        let project = { let w = self.world().await; match w.threads.get(thread) { Some(t) => t.project.clone(), None => return fail(NOT_HERE) } };
         let bot = match self.mailroom() {
             Some(m) => m.reach(thread, thread).await == Some(true),
             None => false,
         };
-        self.thread_page(thread, (!bot).then_some(project.as_str()), args).await
+        let want_settled = args["settled"] == true;
+        // Combine thread existence + project lookup + active_ids_for_page into ONE `agents.world` read.
+        let (project, preloaded_active) = {
+            let w = self.world().await;
+            let Some(t) = w.threads.get(thread) else { return fail(NOT_HERE) };
+            let proj = (!bot).then(|| t.project.clone());
+            let active = if want_settled {
+                None
+            } else {
+                Some(w.active_ids_for_page(proj.as_deref(), |id| thread.is_empty() && crate::state::is_mail_run_id(id)))
+            };
+            (proj, active)
+        };
+        self.thread_page_with_active(thread, project.as_deref(), args, preloaded_active).await
     }
 
     /// Local and paired-machine listings share ordering, filtering and response
@@ -269,6 +281,16 @@ impl Agents {
     /// Settled and archived threads that own no work are left out unless `settled`
     /// is true: `hidden` counts those the filters would otherwise have matched.
     pub(super) async fn thread_page(&self, caller: &str, project: Option<&str>, args: &Value) -> (bool, Value) {
+        self.thread_page_with_active(caller, project, args, None).await
+    }
+
+    async fn thread_page_with_active(
+        &self,
+        caller: &str,
+        project: Option<&str>,
+        args: &Value,
+        preloaded_active: Option<(bool, std::collections::HashSet<String>)>,
+    ) -> (bool, Value) {
         let page = mcp::page::Page::new(args);
         let query = sv(args, "query").trim().to_lowercase();
         let turn = sv(args, "turn").trim();
@@ -313,6 +335,8 @@ impl Agents {
         // project set (~hundreds) via `World::active_ids_for_page` instead of scanning 14k+ threads.
         let (has_resting, active_ids): (bool, std::collections::HashSet<String>) = if want_settled {
             (false, Default::default())
+        } else if let Some(pre) = preloaded_active {
+            pre
         } else {
             let w = self.world().await;
             w.active_ids_for_page(project, |id| caller.is_empty() && crate::state::is_mail_run_id(id))
@@ -900,6 +924,66 @@ mod threads_json_tests {
             "BENCH agents::threads_json lock-hold (13,962 threads): before={old_ms:.3} ms, after={new_ms:.3} ms ({:.2}x faster)",
             old_ms / new_ms.max(0.0001)
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn world_chunked_catchup_and_tool_list_parity_bench() {
+        let home = crate::plat::tmp::dir("agents-chunk-catchup");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        let ag = Agents::start_with(hub.clone(), crate::agents::Cli::standin(&home)).await.unwrap();
+        // Append 2,048 events so `world()` must catch up across multiple 256-line write-lock chunks
+        let mut evs = vec![json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/work/p1","at":1})];
+        for i in 0..1024usize {
+            evs.push(json!({"$":"ThreadCreated","id":format!("t-{i:04}"),"project":"p1","title":format!("Thread {i}"),"at":10 + i as u64}));
+            if i >= 10 {
+                evs.push(json!({"$":"ThreadSettled","id":format!("t-{i:04}"),"at":20 + i as u64}));
+            }
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Benchmark monolithic 2048-line fold vs max single 256-line chunk fold
+        let lines = hub.store.range(0, hub.store.len()).unwrap();
+        let mut w_mono = crate::agents::world::World::default();
+        let t_mono = std::time::Instant::now();
+        w_mono.apply_preloaded(&hub.store, 0, &lines);
+        let mono_ms = t_mono.elapsed().as_secs_f64() * 1000.0;
+
+        let mut w_chunk = crate::agents::world::World::default();
+        let mut max_chunk_ms = 0.0f64;
+        for (idx, chunk) in lines.chunks(256).enumerate() {
+            let t0 = std::time::Instant::now();
+            w_chunk.apply_preloaded(&hub.store, idx * 256, chunk);
+            max_chunk_ms = max_chunk_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        assert_eq!(w_chunk.seen(), w_mono.seen());
+        assert_eq!(w_chunk.threads.len(), w_mono.threads.len());
+        eprintln!(
+            "BENCH agents::world catch-up write-lock hold ({} lines): before(monolithic)={mono_ms:.3} ms, after(max 256-line chunk)={max_chunk_ms:.3} ms ({:.1}x lower max hold)",
+            lines.len(),
+            mono_ms / max_chunk_ms.max(0.001)
+        );
+
+        // Verify `ag.world().await` + `tool_list` parity (active-only and settled=true)
+        let (ok, active_body) = ag.tool_list("t-0000", &json!({})).await;
+        assert!(ok, "tool_list active failed: {active_body}");
+        assert_eq!(active_body["total"].as_u64(), Some(10));
+        assert_eq!(active_body["hidden"].as_u64(), Some(1014));
+
+        let (ok2, all_body) = ag.tool_list("t-0000", &json!({"settled": true})).await;
+        assert!(ok2, "tool_list settled failed: {all_body}");
+        assert_eq!(all_body["total"].as_u64(), Some(1024));
     }
 }
 
