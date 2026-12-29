@@ -51,7 +51,8 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
         return tool;
     }
     let check = &f.checks["kicad"];
-    let active = matches!(s(f.info, "kicad.status"), "ok" | "stock" | "old");
+    let status = s(f.info, "kicad.status");
+    let active = matches!(status, "ok" | "stock" | "old");
     for (ok, version, exe) in [
         (active, s(f.info, "kicad.version"), s(f.info, "kicad.cli")),
         (f.runs("kicad"), s(check, "version"), s(check, "path")),
@@ -62,7 +63,13 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
                 Some("blood-kicad-cli" | "blood-kicad-cli.exe")
             );
         if ok && kind == blood {
-            return found(tool, version, exe);
+            let mut out = found(tool, version, exe);
+            let is_backplane = (active && status == "ok" && exe == s(f.info, "kicad.cli"))
+                || version.contains("-bp.");
+            if !blood && is_backplane {
+                out["note"] = json!(install::KICAD_FORMAT_NOTE);
+            }
+            return out;
         }
     }
     if blood {
@@ -74,7 +81,9 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
             return found(tool, "", s(b, "path"));
         }
     } else if !s(scan, "regular").is_empty() {
-        return found(tool, s(scan, "regular"), "");
+        let mut out = found(tool, s(scan, "regular"), "");
+        out["note"] = json!(install::KICAD_FORMAT_NOTE);
+        return out;
     } else if !f.checked {
         tool["state"] = json!("checking");
         tool["note"] = json!("Checking…");
@@ -108,6 +117,9 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
         } else if blood {
             json!([btn(label, "ob-blood-ask", "", false)])
         } else {
+            if !failed {
+                tool["note"] = json!(format!("Not installed. {}", install::KICAD_FORMAT_NOTE));
+            }
             json!([btn(label, "ob-kicad-install", pkg.version, true)])
         }
     } else {
@@ -317,6 +329,30 @@ mod tests {
             if stage == "running" {
                 assert_eq!(tools[0]["items"][2]["progress"], 0.5);
             }
+        }
+    }
+
+    #[test]
+    fn kicad_row_surfaces_format_note_for_backplane_kicad_but_not_stock() {
+        let mut st = State::new();
+        st.settings.insert("onboard.checks".into(), json!({"kicad": {}}).to_string());
+        let ok_info = json!({"os": "linux", "arch": "x64", "kicad.status": "ok", "kicad.version": "10.99.0-bp.17.4", "kicad.cli": "/h/kicad/bin/kicad-cli"});
+        let ok_tools = groups(&Facts::of(&st, &ok_info), &json!({}));
+        assert_eq!(ok_tools[0]["items"][0]["note"], install::KICAD_FORMAT_NOTE);
+
+        let stock_info = json!({"os": "windows", "arch": "x64", "kicad.status": "stock", "kicad.version": "10.0.9", "kicad.cli": "C:\\Program Files\\KiCad\\10.0\\bin\\kicad-cli.exe"});
+        let stock_tools = groups(&Facts::of(&st, &stock_info), &json!({}));
+        assert_eq!(stock_tools[0]["items"][0]["note"], "Installed");
+
+        // Fallback probe finding stock KiCad before kicad.status is populated must not get the 10.99 note
+        let mut st_probe = State::new();
+        st_probe.settings.insert("onboard.checks".into(), json!({"kicad": {"runs": true, "version": "10.0.9", "path": "/usr/bin/kicad-cli"}}).to_string());
+        let probe_tools = groups(&Facts::of(&st_probe, &json!({"os": "linux", "arch": "x64"})), &json!({}));
+        assert_eq!(probe_tools[0]["items"][0]["note"], "Installed");
+
+        let miss_tools = inventory(json!({}), json!({}), json!({}), json!({}), false);
+        if install::regular_package().is_some() {
+            assert!(s(&miss_tools[0]["items"][0], "note").contains(install::KICAD_FORMAT_NOTE));
         }
     }
 }

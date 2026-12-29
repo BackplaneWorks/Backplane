@@ -828,7 +828,7 @@ palette.search	Search threads	スレッドを検索	Buscar hilos
 palette.findfile	Find file	ファイルを探す	Buscar archivo
 palette.viewer	Viewer: board, schematic, 3D, Mech, files, diff, browser	ビューア：基板、回路図、3D、Mech、ファイル、差分、ブラウザ	Visor: placa, esquemático, 3D, Mech, archivos, diff, navegador
 palette.kicad	Open in KiCad	KiCadで開く	Abrir en KiCad
-palette.kicad10	Open in KiCad 10 (exported copy)	KiCad 10で開く（書き出したコピー）	Abrir en KiCad 10 (copia exportada)
+palette.kicad10	Export project for KiCad 10…	KiCad 10用にプロジェクトを書き出す…	Exportar proyecto para KiCad 10…
 palette.settings	Settings	設定	Ajustes
 palette.update	Update Backplane	Backplaneを更新	Actualizar Backplane
 menu.snooze.hour	Snooze 1 hour	1時間スヌーズ	Posponer 1 hora
@@ -1456,7 +1456,6 @@ tools.snooze	Snooze	スヌーズ	Posponer
 tools.retry	Retry	再試行	Reintentar
 tools.forkthread	Fork thread	スレッドを分岐	Bifurcar hilo
 google.signature.placeholder	— Sent by Backplane on behalf of {email}	— {email}に代わりBackplaneから送信	— Enviado por Backplane en nombre de {email}
-viewer.kicad10	KiCad 10 copy	KiCad 10のコピー	Copia de KiCad 10
 viewer.unread	This version of the file cannot be read.	このバージョンのファイルは読み込めません。	Esta versión del archivo no se puede leer.
 sidebar.update	update {version}	更新可能：{version}	actualización {version}
 sidebar.path.placeholder	/path/to/project	/path/to/project	/ruta/al/proyecto
@@ -1636,7 +1635,6 @@ mech.turn	Turn the part in the 3D viewer	3Dビューアーでパーツを回転	
 mech.render.tip	Draw the part''s iso, front, top and right views on the hub	ハブでパーツの等角・正面・上面・右側面図を描画	Dibujar las vistas iso, frontal, superior y derecha de la pieza en el hub
 mech.refresh.tip	Look for parts and renders again	パーツとレンダーを再取得	Buscar piezas y renders de nuevo
 viewer.kicad.tip	Open this project in KiCad on the hub''s machine	ハブのKiCadでプロジェクトを開く	Abrir este proyecto en KiCad en la máquina del hub
-viewer.kicad10.tip	Export a separate KiCad 10 copy for stock KiCad	標準KiCad用にKiCad 10形式のコピーを出力	Exportar una copia separada de KiCad 10 para KiCad estándar
 viewer.fit.tip	Show the whole thing (or double-click it)	全体を表示（ダブルクリックでも可）	Mostrar todo completo (o haz doble clic)
 viewer.fit	Fit	全体表示	Ajustar
 viewer.sheet.top	Top sheet	最上位シート	Hoja superior
@@ -3545,12 +3543,12 @@ gpui.e.kicad.installing	Installing Backplane KiCad {version}	Backplane KiCad {ve
 gpui.e.kicad.starting	Starting.	開始しています。	Iniciando.
 gpui.e.kicad.ask	Install Backplane KiCad?	Backplane KiCadをインストールしますか？	¿Instalar Backplane KiCad?
 gpui.e.kicad.ask.note	Downloads Backplane KiCad {version} (about 1 GB) from {from}, checks its checksum and unpacks it into {into}. It needs no administrator password and changes nothing else on this computer.	Backplane KiCad {version}（約1 GB）を{from}からダウンロードし、チェックサムを確認して{into}に展開します。管理者パスワードは不要で、このコンピューターのほかの部分は何も変えません。	Descarga Backplane KiCad {version} (alrededor de 1 GB) desde {from}, verifica su suma de comprobación y lo descomprime en {into}. No necesita contraseña de administrador ni cambia nada más en este ordenador.
-gpui.e.kicad.offer	Backplane KiCad {version} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports.	このコンピューター向けのBackplane KiCad {version}（{from}から）。エージェントはこれで基板を編集し、チェックと書き出しも行います。	Backplane KiCad {version} para este ordenador, desde {from}. Los agentes editan placas con él y ejecuta las comprobaciones y exportaciones.
+gpui.e.kicad.offer	Backplane KiCad {version} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports. Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.	このコンピューター向けのBackplane KiCad {version}（{from}から）。エージェントはこれで基板を編集し、チェックと書き出しも行います。Backplane KiCadはKiCad 10.99形式で保存します。標準のKiCad 10で開くコピーを作るには「KiCad 10用にプロジェクトを書き出す…」を使ってください。	Backplane KiCad {version} para este ordenador, desde {from}. Los agentes editan placas con él y ejecuta las comprobaciones y exportaciones. Backplane KiCad guarda archivos en formato KiCad 10.99; usa Exportar proyecto para KiCad 10… para abrir una copia en KiCad 10 estándar.
 gpui.e.kicad.own	Backplane's own folder	Backplane専用のフォルダ	Carpeta propia de Backplane
 gpui.e.kicad.notfound	KiCad was not found. Install it below, or set the folder of one you have.	KiCadが見つかりません。下でインストールするか、お持ちのKiCadのフォルダを設定してください。	No se encontró KiCad. Instálalo abajo o indica la carpeta de uno que tengas.
 gpui.e.kicad.found.version	version {version} · {path}	バージョン{version} · {path}	versión {version} · {path}
 gpui.e.kicad.found.stock	stock KiCad {version} · {path}	標準の KiCad {version} · {path}	KiCad estándar {version} · {path}
-gpui.e.kicad.offer.stock	This computer's KiCad is stock KiCad {version}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {pin}, from {from}, goes beside it and opens inside Backplane.	このコンピューターのKiCadは標準のKiCad {version}です。独自のウィンドウで開くことがあり、エージェントは編集できません。Backplane KiCad {pin}（{from} から）をその隣に入れると、Backplane の中で開きます。	El KiCad de este ordenador es KiCad estándar {version}. Puede abrirse en sus propias ventanas y los agentes no pueden editar en él. Backplane KiCad {pin}, de {from}, va al lado y se abre dentro de Backplane.
+gpui.e.kicad.offer.stock	This computer's KiCad is stock KiCad {version}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {pin}, from {from}, goes beside it and opens inside Backplane. Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.	このコンピューターのKiCadは標準のKiCad {version}です。独自のウィンドウで開くことがあり、エージェントは編集できません。Backplane KiCad {pin}（{from} から）をその隣に入れると、Backplane の中で開きます。Backplane KiCadはKiCad 10.99形式で保存します。標準のKiCad 10で開くコピーを作るには「KiCad 10用にプロジェクトを書き出す…」を使ってください。	El KiCad de este ordenador es KiCad estándar {version}. Puede abrirse en sus propias ventanas y los agentes no pueden editar en él. Backplane KiCad {pin}, de {from}, va al lado y se abre dentro de Backplane. Backplane KiCad guarda archivos en formato KiCad 10.99; usa Exportar proyecto para KiCad 10… para abrir una copia en KiCad 10 estándar.
 gpui.e.kicad.found	found · {path}	検出 · {path}	encontrado · {path}
 gpui.e.kicad.just	version {version} · {path}. Installed by Backplane just now.	バージョン{version} · {path}。Backplaneが今インストールしました。	versión {version} · {path}. Instalado por Backplane ahora mismo.
 gpui.e.kicad.passed	version {version} · {path}. Nothing runs at {set}, so this one is used.	バージョン{version} · {path}。{set}では何も動かないため、こちらを使います。	versión {version} · {path}. No hay nada ejecutable en {set}, así que se usa este.
@@ -7218,6 +7216,8 @@ onboard.step.rail.bots	Meet your bots	ボットの紹介	Conoce tus bots
 onboard.step.electronics	Electronics	電子回路	Electrónica
 onboard.step.mechanical	Mechanical CAD	機械CAD	CAD mecánico
 onboard.step.tool.kicad	Schematics and PCB layout	回路図と基板レイアウト	Esquemas y diseño de PCB
+onboard.step.tool.kicad.format	Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.	Backplane KiCadはKiCad 10.99形式で保存します。標準のKiCad 10で開くコピーを作るには「KiCad 10用にプロジェクトを書き出す…」を使ってください。	Backplane KiCad guarda archivos en formato KiCad 10.99; usa Exportar proyecto para KiCad 10… para abrir una copia en KiCad 10 estándar.
+onboard.step.tool.kicad.missing.format	Not installed. Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.	未インストール。Backplane KiCadはKiCad 10.99形式で保存します。標準のKiCad 10で開くコピーを作るには「KiCad 10用にプロジェクトを書き出す…」を使ってください。	No instalado. Backplane KiCad guarda archivos en formato KiCad 10.99; usa Exportar proyecto para KiCad 10… para abrir una copia en KiCad 10 estándar.
 onboard.step.tool.tscircuit	Circuit design in TypeScript	TypeScriptによる回路設計	Diseño de circuitos en TypeScript
 onboard.step.tool.blood	Experimental editor	試験版のエディタ	Editor experimental
 onboard.step.tool.experimental	Experimental	試験版	Experimental
@@ -9159,7 +9159,7 @@ gpui.press.moved	Some changes were not made: they were waiting for the hub you l
     /// gpui.e.kicad.ask.note = Downloads Backplane KiCad {version} (about 1 GB) from {from}, checks its checksum and unpacks it into {into}. It needs no administrator password and changes nothing else on this computer.
     static func gpui_e_kicad_ask_note(version: String, from: String, into: String) -> String { f("gpui.e.kicad.ask.note", ["version": version, "from": from, "into": into]) }
 
-    /// gpui.e.kicad.offer = Backplane KiCad {version} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports.
+    /// gpui.e.kicad.offer = Backplane KiCad {version} for this computer, from {from}. Agents edit boards with it, and it runs the checks and exports. Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.
     static func gpui_e_kicad_offer(version: String, from: String) -> String { f("gpui.e.kicad.offer", ["version": version, "from": from]) }
 
     /// gpui.e.kicad.found.version = version {version} · {path}
@@ -9168,7 +9168,7 @@ gpui.press.moved	Some changes were not made: they were waiting for the hub you l
     /// gpui.e.kicad.found.stock = stock KiCad {version} · {path}
     static func gpui_e_kicad_found_stock(version: String, path: String) -> String { f("gpui.e.kicad.found.stock", ["version": version, "path": path]) }
 
-    /// gpui.e.kicad.offer.stock = This computer's KiCad is stock KiCad {version}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {pin}, from {from}, goes beside it and opens inside Backplane.
+    /// gpui.e.kicad.offer.stock = This computer's KiCad is stock KiCad {version}. It can open in windows of its own, and agents cannot edit in it. Backplane KiCad {pin}, from {from}, goes beside it and opens inside Backplane. Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.
     static func gpui_e_kicad_offer_stock(version: String, pin: String, from: String) -> String { f("gpui.e.kicad.offer.stock", ["version": version, "pin": pin, "from": from]) }
 
     /// gpui.e.kicad.found = found · {path}

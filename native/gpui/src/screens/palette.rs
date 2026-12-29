@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, /** back or forward through the places this window showed (navhist.rs) */ Back, Forward, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
+pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Export10, Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, /** back or forward through the places this window showed (navhist.rs) */ Back, Forward, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
     /** the sidebar's "New project" (the hub's folder picker) */ AddProject, /** Find across threads (Ctrl+Shift+F) */ FindAll, /** the sidebar's filter, focused */ Filter, /** the Improvements panel */ Improvements, /** Plan mode's next setting (Shift+Tab) */ PlanMode,
     /** dev-profile builds only: the profiler HUD up or down (devprof.rs) */ #[cfg(feature = "dev-profile")] DevHud,
     /** a Settings page (the hub's `settingsPages`, or this app's own: `@accounts`, `@hubs`, `@keys`) and the other words it is found by, lowercase */ SettingsPage(String, String) }
@@ -90,6 +90,7 @@ fn also(what: &Do) -> &'static str {
         Do::Shortcuts => "keys help hotkeys", Do::Settings => "preferences options", Do::Streamer => "privacy", Do::FindAll | Do::Filter => "search", // i18n-ok: search words the box matches, never drawn
         Do::AddProject => "add project clone git open folder new", Do::Improvements => "feedback bug report idea", // i18n-ok: search words the box matches, never drawn
         Do::Action(a, _) if a == "bot-new" || a == "room-new" => "create add", Do::Action(a, _) if a == "swarm-new" => "agents group team", // i18n-ok: search words the box matches, never drawn
+        Do::Export10 => "kicad 10 export open downgrade stock copy", // i18n-ok: search words the box matches, never drawn
         Do::PlanMode => "plan first", _ => "", // i18n-ok: search words the box matches, never drawn
     }
 }
@@ -150,6 +151,9 @@ fn items(data: &Value, can_embed: bool) -> Vec<Item> {
         v.push(Item { label: trs(row.label), place: if row.id == "terminal" { String::new() } else { trs("viewer") }, kind: "action", what: Do::Rail(row.id.into(), row.key.into()), row: Value::Null });
     }
     if thread.is_object() {
+        if super::viewer::can_export10(thread, thread["diff"].is_object()) {
+            v.push(Item { label: crate::i18n::t("palette.kicad10"), place: trs("viewer"), kind: "action", what: Do::Export10, row: Value::Null });
+        }
         if can_embed {
             v.push(Item { label: trs("Open in SolidCraft"), place: trs("viewer"), kind: "action", what: Do::SolidCraft("open".into()), row: Value::Null });
             v.push(Item { label: trs("New 3D part in SolidCraft"), place: trs("viewer"), kind: "action", what: Do::SolidCraft("new".into()), row: Value::Null });
@@ -410,6 +414,7 @@ impl Backplane {
                 "settings" => self.go("link-open", "backplane://settings/cad".into(), cx),
                 _ => {}
             },
+            Do::Export10 => super::export10::open(self, cx),
             Do::Action(a, _) if a=="studio-open" || a=="studio-png" => self.studio_action(if a=="studio-open" {"open"} else {"png"},cx),
             Do::Action(a, v) => {
                 if super::tools::makes_thread(&a) { self.arm_new(); }
@@ -496,6 +501,7 @@ pub(crate) fn selected_snapshot(data: &Value, p: &Palette) -> Value {
         Do::AddBeside => "add-beside".into(),
         Do::Rail(id, _) => format!("rail:{id}"),
         Do::SolidCraft(a) => format!("solidcraft:{a}"),
+        Do::Export10 => "export10".into(),
         Do::Thread(id) => format!("thread:{id}"),
         Do::Action(a, v) => if v.is_empty() { format!("action:{a}") } else { format!("action:{a}:{v}") },
         Do::Settings => "settings".into(),
@@ -548,6 +554,24 @@ mod tests {
         let mut d = data(); d["active"] = json!([{"id": "h|t1", "title": "Board layout review", "project": "Demo"}]);
         let r = found(items(&d, true), "", 100); assert_eq!(r.iter().filter(|i| i.label == "Board layout review").count(), 1, "the same thread from two lists shows once");
         assert!(found(items(&d, true), "", 3).len() == 3);
+    }
+    #[test] fn export10_is_offered_in_the_palette_for_local_kicad_designs_only() {
+        let mut d = json!({"thread": {"id": "h|t1", "viewer": {"open": "board", "has": {"board": true, "schematic": true}, "hasDesign": true}}});
+        let all = items(&d, true);
+        assert!(all.iter().any(|i| i.what == Do::Export10), "offered on local KiCad board");
+        let hits = found(all, "downgrade", 10);
+        assert!(hits.iter().any(|i| i.what == Do::Export10), "discoverable via search terms");
+        d["thread"]["viewer"]["open"] = json!("schematic");
+        assert!(items(&d, true).iter().any(|i| i.what == Do::Export10), "offered on local KiCad schematic");
+        d["thread"]["diff"] = json!({"files": []});
+        assert!(!items(&d, true).iter().any(|i| i.what == Do::Export10), "hidden while viewing diff");
+        d["thread"]["diff"] = Value::Null;
+        d["thread"]["viewer"]["open"] = json!("board");
+        d["thread"]["viewer"]["gerbers"] = json!(true);
+        assert!(!items(&d, true).iter().any(|i| i.what == Do::Export10), "hidden on gerbers");
+        d["thread"]["viewer"]["gerbers"] = json!(false);
+        d["thread"]["viewer"]["cad"] = json!("altium");
+        assert!(!items(&d, true).iter().any(|i| i.what == Do::Export10), "hidden on Altium designs");
     }
 }
 

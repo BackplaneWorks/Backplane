@@ -90,6 +90,8 @@ pub fn blood_package() -> Option<&'static Package> {
 }
 /// What KiCad Blood does not have, or needs, compared with regular Backplane KiCad.
 pub const BLOOD_LOSSES: &str = "Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.";
+/// Upfront file-format note for Backplane KiCad (10.99 dev format vs stock KiCad 10.0).
+pub const KICAD_FORMAT_NOTE: &str = "Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.";
 /// This hub's package (the hub's own OS, never a connecting client's); None where none is published or this OS is older than the package's
 /// floor (`too_old`): a runtime that would not start is never installed.
 /// The pin is the signed feed's when it has taken a newer one for this platform (`pins::taken`), else the compiled one.
