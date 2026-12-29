@@ -21,7 +21,11 @@ fn src(l: &Limit) -> String { format!("{}, read {}", l.source, l.fetched) }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Part { pub reference: String, pub layer: String, pub x: f64, pub y: f64, pub rot: f64, pub smd: bool, pub value: String,
     /// marked do-not-populate; kept out of placement files
-    pub dnp: bool, pub no_pos: bool }
+    pub dnp: bool, pub no_pos: bool,
+    /// distance (mm) from the footprint origin `(0, 0)` to the bounding-box centroid of its electrical pads
+    pub pad_offset_mm: f64,
+    /// board-space bounding-box centroid `(x, y)` of the footprint's electrical pads, if any pads were parsed
+    pub pad_centroid: Option<(f64, f64)> }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     pub copper_layers: usize, pub thickness: Option<f64>,
@@ -70,12 +74,34 @@ pub fn usage(pcb: &str) -> Usage {
         let value = f.find("(property \"Value\" ").map(|i| f[i + 18..].split('"').nth(1).unwrap_or("").to_string()).unwrap_or_default();
         let attr: Vec<&str> = f.find("(attr ").and_then(|i| f[i + 6..].split(')').next()).unwrap_or("").split_whitespace().collect();
         let (smd, dnp, no_pos) = (attr.contains(&"smd"), attr.contains(&"dnp"), attr.contains(&"exclude_from_pos_files"));
+        let mut pad_bounds: Option<(f64, f64, f64, f64)> = None;
         for p in f.split("(pad ").skip(1) {
             if p.contains(" thru_hole ") || p.contains(" np_thru_hole ") { if let Some(d) = num_after(p, "(drill ").filter(|d| *d > 0.0) {
                 if u.drill_min.as_ref().map_or(true, |(m, _)| d < *m) { u.drill_min = Some((d, Anchor { doc: "pcb".into(), text: format!("Pad {} of {r}", p.split('"').nth(1).unwrap_or("")), reference: r.clone(), pin: format!("{r}.{}", p.split('"').nth(1).unwrap_or("")), ..Default::default() })) }
             } }
+            if !p.contains(" np_thru_hole ") {
+                if let Some(i) = p.find("(at ") {
+                    let mut pit = p[i + 4..].split(|c: char| c.is_whitespace() || c == ')').filter(|s| !s.is_empty());
+                    if let (Some(px), Some(py)) = (pit.next().and_then(|s| s.parse::<f64>().ok()), pit.next().and_then(|s| s.parse::<f64>().ok())) {
+                        pad_bounds = Some(match pad_bounds {
+                            Some((x0, x1, y0, y1)) => (x0.min(px), x1.max(px), y0.min(py), y1.max(py)),
+                            None => (px, px, py, py),
+                        });
+                    }
+                }
+            }
         }
-        if !r.is_empty() { u.parts.push(Part { reference: r, layer, x, y, rot, smd, value, dnp, no_pos }) }
+        let (pad_offset_mm, pad_centroid) = match pad_bounds {
+            Some((x0, x1, y0, y1)) => {
+                let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+                let (s, c) = rot.to_radians().sin_cos();
+                // KiCad board coordinates are Y-down with CCW footprint rotation:
+                // local +X rotates to (cos, -sin), local +Y rotates to (sin, cos).
+                (cx.hypot(cy), Some((x + cx * c + cy * s, y - cx * s + cy * c)))
+            }
+            None => (0.0, None),
+        };
+        if !r.is_empty() { u.parts.push(Part { reference: r, layer, x, y, rot, smd, value, dnp, no_pos, pad_offset_mm, pad_centroid }) }
     }
     u
 }
@@ -293,9 +319,21 @@ pub fn outputs(o: Option<&Outputs>, copper: usize, sel: &[Sel]) -> Vec<Finding> 
 
 // ---- (e) assembly ----
 
+fn parse_mm_cell(s: &str) -> Option<f64> {
+    let trimmed = s.trim().trim_end_matches("mm").trim_end_matches("MM").trim();
+    trimmed.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(|a, b| a.total_cmp(b));
+    let n = v.len();
+    if n == 0 { 0.0 } else if n % 2 == 1 { v[n / 2] } else { 0.5 * (v[n / 2 - 1] + v[n / 2]) }
+}
+
 /// Placements against the board: parts on both sides (the economic service places one), the placement file in the outputs (every
-/// placed part of the board in it, each at the board's side), fiducials when the standard service is needed.
+/// placed part of the board in it, each at the board's side, and off-center footprint origins audited against pad centroids),
+/// fiducials when the standard service is needed.
 pub fn assembly(u: &Usage, pos: Option<(&str, &str)>, assembled: bool) -> Vec<Finding> {
+    const CENTROID_WARN_MM: f64 = 0.5;
     let mut v = vec![];
     if !assembled || u.parts.is_empty() { return v }
     let back: Vec<&Part> = u.parts.iter().filter(|p| p.layer == "B.Cu" && p.smd).collect();
@@ -313,15 +351,68 @@ pub fn assembly(u: &Usage, pos: Option<(&str, &str)>, assembled: bool) -> Vec<Fi
             return v
         };
         let side = csv_col(&table[0], &SIDE_COLS);
+        let x_col = csv_col(&table[0], &["posx", "mid x", "pos x", "x", "center-x(mm)", "midx"]);
+        let y_col = csv_col(&table[0], &["posy", "mid y", "pos y", "y", "center-y(mm)", "midy"]);
         if side.is_none() { v.push(finding("assembly", "warning", "asm_pos_no_side", format!("{name} has no Layer or Side column"), "Which side its parts go on is not said in it, so that was not compared with the board.".into(), vec![file_anchor(name)], AGAIN)) }
         let cell = |r: &Vec<String>, i: usize| r.get(i).map_or(String::new(), |c| c.trim().to_string());
-        let rows: Vec<(String, Option<String>)> = table[1..].iter().map(|r| (cell(r, at), side.map(|i| cell(r, i)))).collect();
-        let off: Vec<&Part> = u.parts.iter().filter(|p| p.dnp && rows.iter().any(|(r, _)| r == &p.reference)).collect();
+        let rows: Vec<(String, Option<String>, Option<(f64, f64)>)> = table[1..].iter().map(|r| {
+            let xy = x_col.and_then(|xi| parse_mm_cell(&cell(r, xi))).zip(y_col.and_then(|yi| parse_mm_cell(&cell(r, yi))));
+            (cell(r, at), side.map(|i| cell(r, i)), xy)
+        }).collect();
+        let off: Vec<&Part> = u.parts.iter().filter(|p| p.dnp && rows.iter().any(|(r, _, _)| r == &p.reference)).collect();
         if !off.is_empty() { v.push(finding("assembly", "warning", "asm_pos_dnp", format!("{name} places {} parts marked do-not-populate: {}", off.len(), off.iter().take(8).map(|p| p.reference.as_str()).collect::<Vec<_>>().join(", ")), "The assembler may fit them.".into(), off.iter().take(12).map(|p| part_anchor(&p.reference, &p.layer, p.x, p.y)).collect(), AGAIN)) }
-        let missing: Vec<&Part> = u.parts.iter().filter(|p| p.smd && !p.dnp && !p.no_pos && !p.reference.to_ascii_uppercase().starts_with("FID") && !rows.iter().any(|(r, _)| r == &p.reference)).collect();
+        let missing: Vec<&Part> = u.parts.iter().filter(|p| p.smd && !p.dnp && !p.no_pos && !p.reference.to_ascii_uppercase().starts_with("FID") && !rows.iter().any(|(r, _, _)| r == &p.reference)).collect();
         if !missing.is_empty() { v.push(finding("assembly", "warning", "asm_pos_missing", format!("{} placed parts are not in {name}: {}", missing.len(), missing.iter().take(8).map(|p| p.reference.as_str()).collect::<Vec<_>>().join(", ")), "The placement file is older than the board.".into(), missing.iter().take(12).map(|p| part_anchor(&p.reference, &p.layer, p.x, p.y)).collect(), "Export the placement file again from the saved board")) }
-        let wrong: Vec<String> = rows.iter().filter_map(|(r, side)| { let p = u.parts.iter().find(|p| &p.reference == r)?; let bot = side.as_ref()?.to_ascii_lowercase().starts_with('b'); ((p.layer == "B.Cu") != bot).then(|| r.clone()) }).collect();
+        let wrong: Vec<String> = rows.iter().filter_map(|(r, side, _)| { let p = u.parts.iter().find(|p| &p.reference == r)?; let bot = side.as_ref()?.to_ascii_lowercase().starts_with('b'); ((p.layer == "B.Cu") != bot).then(|| r.clone()) }).collect();
         if !wrong.is_empty() { v.push(finding("assembly", "error", "asm_pos_side", format!("{name} puts {} on the other side than the board: {}", wrong.len(), wrong.iter().take(8).cloned().collect::<Vec<_>>().join(", ")), String::new(), vec![file_anchor(name)], "Export the placement file again from the saved board")) }
+
+        // Estimate board-to-placement frame transform `(y_sign, dx, dy)` from centered placed SMD parts so we can
+        // distinguish raw off-center footprint origins from placement rows that were already centroid-corrected.
+        let anchors: Vec<(&Part, (f64, f64))> = rows.iter().filter_map(|(r, _, xy)| {
+            let xy = (*xy)?;
+            let p = u.parts.iter().find(|p| &p.reference == r)?;
+            (p.smd && !p.dnp && !p.no_pos && p.pad_centroid.is_some() && p.pad_offset_mm < 0.1).then_some((p, xy))
+        }).collect();
+        let frame: Option<(f64, f64, f64)> = if !anchors.is_empty() {
+            let fit = |y_sign: f64| -> (f64, f64, f64) {
+                let dxs: Vec<f64> = anchors.iter().map(|(p, (px, _))| px - p.x).collect();
+                let dys: Vec<f64> = anchors.iter().map(|(p, (_, py))| py - y_sign * p.y).collect();
+                let (dx, dy) = (median(dxs), median(dys));
+                let err: f64 = anchors.iter().map(|(p, (px, py))| (px - (p.x + dx)).hypot(py - (y_sign * p.y + dy))).sum();
+                (err, dx, dy)
+            };
+            let neg = fit(-1.0);
+            let pos_y = fit(1.0);
+            if neg.0 <= pos_y.0 { Some((-1.0, neg.1, neg.2)) } else { Some((1.0, pos_y.1, pos_y.2)) }
+        } else {
+            None
+        };
+        let mut off_center: Vec<(&Part, f64)> = vec![];
+        for (r, _, xy) in &rows {
+            let Some(p) = u.parts.iter().find(|p| &p.reference == r) else { continue };
+            if !p.smd || p.dnp || p.no_pos || p.pad_offset_mm < CENTROID_WARN_MM { continue }
+            let drift = match (frame, *xy, p.pad_centroid) {
+                (Some((y_sign, dx, dy)), Some((px, py)), Some((bx, by))) => {
+                    (px - (bx + dx)).hypot(py - (y_sign * by + dy))
+                }
+                _ => p.pad_offset_mm,
+            };
+            if drift >= CENTROID_WARN_MM {
+                off_center.push((p, drift));
+            }
+        }
+        if !off_center.is_empty() {
+            let listed = off_center.iter().take(8).map(|(p, d)| format!("{} ({})", p.reference, mm(*d))).collect::<Vec<_>>().join(", ");
+            v.push(finding(
+                "assembly",
+                "warning",
+                "asm_pos_centroid",
+                format!("{} placement centroid{} off-center from pad group in {name}: {listed}", off_center.len(), if off_center.len() == 1 { "" } else { "s" }),
+                "Footprints whose origin is offset from their pads (such as pin-1 origins or asymmetric connectors) export an off-center pick-and-place coordinate that can misalign during assembly.".into(),
+                off_center.iter().take(12).map(|(p, _)| part_anchor(&p.reference, &p.layer, p.x, p.y)).collect(),
+                "Verify each listed part in the exported positions file and renders, and adjust its Mid X/Mid Y to the pad-group centroid (or re-center the footprint origin)",
+            ));
+        }
     }
     v
 }
@@ -403,5 +494,52 @@ mod tests {
         assert_eq!(rules("Designator,Mid X,Mid Y,Rotation,Layer\nR1,25,-20,0,top\nR3,55,-20,90,top\nR5,85,-20,0,top\n"), one("asm_pos_side", "R3"));
         assert_eq!(rules("Designator,Mid X\nR1,25\nR3,55\nR5,85\n"), one("asm_pos_no_side", "p.csv has no Layer or Side column"));
         assert_eq!(rules("R1,25,-20,0,top\n")[0].0, "asm_pos_unread"); assert_eq!(rules("Ref,Side\nR1,top\nR5,top\n"), one("asm_pos_missing", "R3"));
+    }
+
+    #[test] fn review_check_assembly_flags_off_center_cpl_centroids() {
+        let pcb = r#"(kicad_pcb (version 20241229)
+	(footprint "Resistor_SMD:R_0402"
+		(layer "F.Cu")
+		(at 10.0 20.0 0)
+		(attr smd)
+		(property "Reference" "R1")
+		(property "Value" "10k")
+		(pad "1" smd roundrect (at -0.5 0.0) (size 0.5 0.5))
+		(pad "2" smd roundrect (at 0.5 0.0) (size 0.5 0.5))
+	)
+	(footprint "Custom:OffCenterConnector"
+		(layer "F.Cu")
+		(at 30.0 40.0 90)
+		(attr smd)
+		(property "Reference" "J1")
+		(property "Value" "USB-C")
+		(pad "1" smd roundrect (at 0.0 0.0) (size 0.5 0.5))
+		(pad "2" smd roundrect (at 4.0 0.0) (size 0.5 0.5))
+	)
+	(footprint "Capacitor_SMD:C_0402"
+		(layer "B.Cu")
+		(at 15.0 25.0 0)
+		(attr smd)
+		(property "Reference" "C1")
+		(property "Value" "100nF")
+		(pad "1" smd roundrect (at -0.5 0.0) (size 0.5 0.5))
+		(pad "2" smd roundrect (at 0.5 0.0) (size 0.5 0.5))
+	)
+)"#;
+        let u = usage(pcb);
+        let j1 = u.parts.iter().find(|p| p.reference == "J1").unwrap();
+        assert!((j1.pad_offset_mm - 2.0).abs() < 1e-6, "J1 pad centroid is 2.0 mm from origin: {}", j1.pad_offset_mm);
+        let (bx, by) = j1.pad_centroid.unwrap();
+        assert!((bx - 30.0).abs() < 1e-6 && (by - 38.0).abs() < 1e-6, "got ({bx}, {by})");
+
+        let kicad_pos = "Ref,Val,Package,PosX,PosY,Rot,Side\n\"R1\",\"10k\",\"R_0402\",10.0,-20.0,0.0,top\n\"J1\",\"USB-C\",\"OffCenterConnector\",30.0,-40.0,90.0,top\n\"C1\",\"100nF\",\"C_0402\",15.0,-25.0,0.0,top\n";
+        let rules: Vec<String> = assembly(&u, Some(("mfg/board-all-pos.csv", kicad_pos)), true).into_iter().map(|f| f.rule).collect();
+        assert!(rules.iter().any(|r| r == "asm_pos_side"), "must catch C1 wrong side: {rules:?}");
+        assert!(rules.iter().any(|r| r == "asm_pos_centroid"), "must catch J1 uncentered CPL origin: {rules:?}");
+
+        let fixed_cpl = "Designator,Mid X,Mid Y,Layer,Rotation\nR1,10.0mm,-20.0mm,Top,0\nJ1,30.0mm,-38.0mm,Top,90\nC1,15.0mm,-25.0mm,Bottom,0\n";
+        let rules2: Vec<String> = assembly(&u, Some(("mfg/cpl.csv", fixed_cpl)), true).into_iter().map(|f| f.rule).collect();
+        assert!(!rules2.iter().any(|r| r == "asm_pos_side"), "unexpected side warning: {rules2:?}");
+        assert!(!rules2.iter().any(|r| r == "asm_pos_centroid"), "corrected CPL centroid must not false-positive: {rules2:?}");
     }
 }
