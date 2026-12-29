@@ -462,8 +462,30 @@ def run_steps(sc, attempt, approach, home=None):
             time.sleep(0.3)
             attempt['sample'] = st['type']
             attempt['typed'] = True
-            sh("input text '%s'" % st['type'].replace(' ', '%s').replace("'", '')); time.sleep(0.6)
+            text = st['type'].replace("'", '')
+            # Chunk long strings so slow software-rendered emulators drain Compose/IME key events cleanly.
+            for off in range(0, len(text), 16):
+                sh("input text '%s'" % text[off:off + 16].replace(' ', '%s'))
+                if off + 16 < len(text): time.sleep(0.25)
+            time.sleep(0.8)
         elif 'hide_keyboard' in st:
+            if sc.get('composer') and attempt.get('typed'):
+                # Wait for in-flight `input text` characters to reach the EditText before
+                # KEYCODE_BACK dismisses the IME on slow high-resolution emulators. Never stop
+                # early on two identical partial snapshots: keep polling for exact equality until
+                # the bounded deadline expires, capping every dump timeout to the remaining budget.
+                want = attempt.get('sample', '')
+                deadline = time.monotonic() + 4.0
+                for k in range(8):
+                    rem = deadline - time.monotonic()
+                    if rem <= 0: break
+                    try: _, t = tree(attempts=1, timeout=rem)
+                    except (ParseError, subprocess.TimeoutExpired): t = None
+                    field = find(t, 'EditText') if t else None
+                    if field and field['value'] == want: break
+                    rem = deadline - time.monotonic()
+                    if k == 7 or rem <= 0: break
+                    time.sleep(min(0.4, rem))
             if keyboard_up(): sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
         elif 'link' in st: open_link('pair', hub_link())
     return None

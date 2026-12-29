@@ -103,8 +103,8 @@ def touch_edge(tree, win, n):
     left, top, right, bottom = lists[0]['b']
     if l < left or r > right: return None
     pad = round(size / 2)
-    if t in (top, max(0, top - pad)) and b < bottom: return 'top'
-    if b in (bottom, min(tree['win'][1], bottom + pad)) and t > top: return 'bottom'
+    if max(0, top - pad) <= t <= top and b < bottom: return 'top'
+    if bottom <= b <= min(tree['win'][1], bottom + pad) and t > top: return 'bottom'
 
 def scroll_items(tree):
     """Identify a single list and its labelled descendants. Dump window ids and
@@ -319,6 +319,13 @@ if __name__ == '__main__':
     # a scrolled node whose unclipped accessibility bounds extend above its ScrollView does not overlap a fixed header above that ScrollView
     scrolled = root(N('Enterprise &amp; Cloud', [100, 33, 600, 63]), N('', [0, 72, 1080, 2400], 'android.widget.ScrollView', scroll=True, kids=N('https://enterprise.backplaneworks.com', [85, 52, 1010, 100])))
     assert R(D(scrolled)) == [], R(D(scrolled))
+    # a scrolled clickable/EditText whose Compose touch expansion starts partway above ScrollView.top (e.g. top - 12 dp on settings-enterprise) is excused when witnessed full-height on an adjacent page
+    p1 = parse(D(root(N('', [0, 189, 2339, 1079], 'android.widget.ScrollView', scroll=True, kids=N('https://enterprise.backplaneworks.com', [205, 823, 2260, 949], 'android.widget.EditText', click=True) + N('', [231, 975, 2234, 1079], 'android.widget.EditText', click=True)))), 'app', 420, (2339, 1079))
+    p2 = parse(D(root(N('', [0, 189, 2339, 1079], 'android.widget.ScrollView', scroll=True, kids=N('https://enterprise.backplaneworks.com', [205, 158, 2260, 236], 'android.widget.EditText', click=True) + N('', [231, 262, 2234, 388], 'android.widget.EditText', click=True)))), 'app', 420, (2339, 1079))
+    assert [f['text'] for f in check_pages([p1, p2], {'name': 'settings-enterprise'}) if f['rule'] == 'touch' and f['text'] == 'https://enterprise.backplaneworks.com'] == []
+    # if the witness page itself was < 48 dp, both pages still fail touch
+    p1_short = parse(D(root(N('', [0, 189, 2339, 1079], 'android.widget.ScrollView', scroll=True, kids=N('https://enterprise.backplaneworks.com', [205, 839, 2260, 949], 'android.widget.EditText', click=True) + N('', [231, 975, 2234, 1079], 'android.widget.EditText', click=True)))), 'app', 420, (2339, 1079))
+    assert {f['text'] for f in check_pages([p1_short, p2], {'name': 'settings-enterprise'}) if f['rule'] == 'touch' and f['text'] == 'https://enterprise.backplaneworks.com'} == {'https://enterprise.backplaneworks.com'}
     # two nodes inside the same ScrollView whose visible portions overlap still fail
     scrolled_bad = root(N('', [0, 72, 1080, 2400], 'android.widget.ScrollView', scroll=True, kids=N('A', [100, 100, 400, 160]) + N('B', [200, 110, 500, 170])))
     assert R(D(scrolled_bad)) == ['overlap'], R(D(scrolled_bad))
