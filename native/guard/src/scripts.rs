@@ -97,6 +97,12 @@ fn kills_by_name(line: &str) -> bool {
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
 
+#[cfg(target_os = "linux")]
+#[test] fn main_builder_trims_only_idle_caches_and_waits_for_cleanup() {
+    let o = Command::new("bash").arg(root().join("test/main-builder-trim.sh")).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}
+
 /// The disk janitor (scripts/worktree-gc.sh; Nov 11: 157 GB of ~/.cache/bp-tmp and 137 GB of finished lanes' target/ dirs filled the disk): landed worktrees go, idle
 /// build dirs and temp entries go, sccache is trimmed to its cap, and nothing a process holds, nothing unlanded and nothing fresh is touched.
 /// Linux-only: scripts/worktree-gc.sh relies on /proc, flock, ionice, and GNU find/du/rm/touch.

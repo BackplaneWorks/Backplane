@@ -6,7 +6,7 @@
 #   scripts/main-build.sh status     running or not, the tip it built last, the tip that failed
 #   scripts/main-build.sh retry      clear the failed mark so the current tip is built again
 # It builds in a checkout of its own (default <repo>/.backplane/worktrees/main-build, detached at the tip: a worktree of the one clone, like every lane), so no worker's untracked files or half edits are in a build, with one shared
-# target directory per crate (default ~/.cache/main-build). Always the newest tip, never a dropped build: a merge while a build runs lets it finish (and publish if it passed), then the newest tip is built. A tip that failed is not
+# target directory per crate (default /data/main-build with a data drive, else ~/.cache/main-build). Always the newest tip, never a dropped build: a merge while a build runs lets it finish (and publish if it passed), then the newest tip is built. A tip that failed is not
 # tried again (except transient SIGKILL/SIGTERM kills, retried MAIN_TRANSIENT_RETRIES times, default 2); when a tip fails, the bar says why and main-build-notify.mjs launches a dedicated fix thread in Backplane (once per failing SHA; MAIN_NOTIFY=0 disables) so it fixes the failure and reports via the mailroom instead of posting as the person in the uberbot's chat.
 # It fetches origin every MAIN_FETCH s (default 60), so a push made elsewhere (jlcjak's) is built too. Env: MAIN_BRANCH (main), MAIN_REMOTE (origin), MAIN_WT, MAIN_TARGET, GPUI_DEV_DIR, MAIN_POLL (s, default 3), MAIN_MIN_FREE_GB (20), MAIN_JANITOR_EVERY (s, 3600), MAIN_JANITOR_FREE_GB (150), MAIN_TRANSIENT_RETRIES (2), MAIN_RETRY_WAIT (30), MAIN_NOTIFY (1), MAIN_NOTIFY_CMD, and dev-build.sh's
 # (BACKPLANE_DEV_PROFILE=1 scripts/main-build.sh: your own main builds with developer profiling, docs/DEV-PROFILE.md; never a nightly or release).
@@ -50,11 +50,11 @@ mkdir -p "$DEV" "$TG"
 # the target directory can vanish under a running loop (a wipe, a hand clean): make it again before each measure, so df never reads a missing path as "0 G free";
 # empty when it still cannot be measured, and the bar says so instead of a blank number
 free_gb() { mkdir -p "$TG" 2>/dev/null; df -BG --output=avail "$TG" 2>/dev/null | tail -1 | tr -dc 0-9; }
-JAN_EVERY=${MAIN_JANITOR_EVERY:-3600}; JAN_FREE=${MAIN_JANITOR_FREE_GB:-150}; jan_at=0
+JAN_EVERY=${MAIN_JANITOR_EVERY:-3600}; JAN_FREE=${MAIN_JANITOR_FREE_GB:-150}; jan_at=0; trim_at=0
 janitor() { local now a gap; now=$(date +%s); a=$(free_gb); gap=$JAN_EVERY; [ -n "$a" ] && [ "$a" -lt "$JAN_FREE" ] && gap=300
   [ $((now - jan_at)) -ge "$gap" ] || return 0; jan_at=$now
   [ "$(stat -c %s "$DEV/janitor.log" 2>/dev/null || echo 0)" -gt $((8 << 20)) ] && mv -f "$DEV/janitor.log" "$DEV/janitor.log.1"
-  ( setsid nice -n 19 ionice -c3 "$HERE/worktree-gc.sh" --apply >> "$DEV/janitor.log" 2>&1 < /dev/null & ); }
+  ( setsid nice -n 19 ionice -c3 "$HERE/worktree-gc.sh" --apply >> "$DEV/janitor.log" 2>&1 < /dev/null 8<&- & ); }
 case "${1:-}" in
   ensure) running && exit 0
           LOGF=$DEV/main-build.log
@@ -87,6 +87,12 @@ while :; do
   avail=$(free_gb)
   if [ -z "$avail" ]; then status failed "Not building $BR $(printf %s "$t" | cut -c1-10): cannot measure free space at $TG"; [ "${1:-}" = --once ] && exit 1; sleep 30; continue; fi
   if [ "$avail" -lt "$FREE" ]; then "$HERE/worktree-gc.sh" --apply >> "$DEV/janitor.log" 2>&1; avail=$(free_gb); fi   # lanes' merged worktrees and idle target dirs first
+  # Only between builds. A manual trim takes the same directory lock exclusively.
+  if [ "$TG" = /data/main-build ] && [ "${avail:-151}" -le 150 ] && (( SECONDS >= trim_at || avail < FREE )); then
+    trim_at=$((SECONDS + 86400))
+    BP_DATA="$DATA" MAIN_TARGET="$TG" "$HERE/worktree-gc.sh" --main-incremental-only --apply >> "$DEV/janitor.log" 2>&1
+    avail=$(free_gb)
+  fi
   if [ "${avail:-0}" -lt "$FREE" ]; then status failed "Not building $BR $(printf %s "$t" | cut -c1-10): ${avail}G free, need ${FREE}G"; [ "${1:-}" = --once ] && exit 1; sleep 30; continue; fi
   say "building $BR $(printf %s "$t" | cut -c1-10) (tests first)"
   # (the checkout too can vanish under a running loop: make it again rather than fail every tip)
@@ -103,7 +109,10 @@ while :; do
   rm -f "$DEV/.last-failure" "$DEV/.last-failure.log"
   # the build script of the commit being built, not this one's: a gate main adds (the guard, the smoke start) takes effect with the next build, not when this loop is restarted
   DB=$WT/scripts/dev-build.sh; [ -x "$DB" ] || DB=$HERE/dev-build.sh
-  ( exec setsid env BQ_MAIN=1 MAIN_PREV="$b" BUILD_ROOT="$WT" HOST_TARGET="$TG/host" GPUI_TARGET="$TG/gpui" VOICE_TARGET="$TG/voice" "$DB" --gate ) &
+  # Keep the lock in this loop through wait (including stop_build). The PID must be
+  # dev-build itself, and neither its cache servers nor a detached janitor may keep fd 8.
+  if ! exec 8<"$TG" || ! flock --shared 8; then say "cannot lock $TG"; exit 1; fi
+  ( exec setsid env BQ_MAIN=1 MAIN_PREV="$b" BUILD_ROOT="$WT" HOST_TARGET="$TG/host" GPUI_TARGET="$TG/gpui" VOICE_TARGET="$TG/voice" "$DB" --gate ) 8<&- &
   PID=$!
   # a merge while a build runs does not drop it: the build finishes and publishes what passed, then the loop builds the newest tip (one build per burst of merges, never lost work)
   moved=
@@ -112,7 +121,7 @@ while :; do
     if [ -z "$moved" ] && [ "$(tip)" != "$t" ]; then moved=1; say "$BR moved to $(tip | cut -c1-10): finishing the build of $(printf %s "$t" | cut -c1-10) first"; fi
     sleep 2
   done
-  wait "$PID"; rc=$?; PID=
+  wait "$PID"; rc=$?; PID=; exec 8<&-
   if [ "$rc" = 0 ]; then printf '%s\n' "$t" > "$DEV/.main-built"; say "published $(printf %s "$t" | cut -c1-10)"; rm -f "$DEV/.main-bad" "$DEV/.main-notified"; retry_sha=; retry_n=0
     # the always-on Boat hub follows main too (docs/BOAT-HUB.md): copied there and run on probation by its own guard; never holds up this loop
     if [ -s "$HOME/.config/backplane/boat-hub/id" ] && [ "${BP_BOAT_HUB_UPDATE:-1}" != 0 ]; then ( setsid timeout 1200 "$HERE/boat-hub.sh" update --quiet >> "$DEV/boat-hub-update.log" 2>&1 < /dev/null & ); fi
