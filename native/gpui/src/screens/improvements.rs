@@ -51,6 +51,7 @@ pub struct Imp {
     url: String,
     review_open: bool,
     flushing: bool,
+    generation: u64,
     syncing: bool,
     shot: Option<Arc<Image>>,
     auto_shot: bool,
@@ -72,17 +73,34 @@ impl Imp {
     pub fn new(drafts_path: &Path, target: Option<super::attach::Target>) -> Self {
         let scope = target.as_ref().map_or("offline".to_string(), |t| t.addr.clone());
         Self { open: false, draft: Draft::default(), loaded: false, inputs: None, ctx: Value::Null, projects: vec![], note: String::new(), busy: false, hidden: false, xid: None, rec: None, rec_text: String::new(),
-            next: HashMap::new(), seq: 0, dir: drafts_path.with_file_name("gpui-improvements"), scope, target, diag: String::new(), url: String::new(), review_open: false, flushing: false, syncing: false, shot: None, auto_shot: false, origin: (String::new(), String::new()), evidence_ok: false, previewed: false, focus_pending: false, runtime: None, modes_sent: false, picks: vec![], pick_seq: 0, find_q: None }
+            next: HashMap::new(), seq: 0, dir: drafts_path.with_file_name("gpui-improvements"), scope, target, diag: String::new(), url: String::new(), review_open: false, flushing: false, generation: 0, syncing: false, shot: None, auto_shot: false, origin: (String::new(), String::new()), evidence_ok: false, previewed: false, focus_pending: false, runtime: None, modes_sent: false, picks: vec![], pick_seq: 0, find_q: None }
     }
     /// Retarget improvements uploads and local drafts folder when switching hubs in-process.
     pub fn retarget(&mut self, drafts_path: &Path, target: Option<super::attach::Target>) {
-        self.scope = target.as_ref().map_or("offline".to_string(), |t| t.addr.clone());
-        self.dir = drafts_path.with_file_name("gpui-improvements");
-        self.target = target;
-        self.loaded = false;
-        self.projects.clear();
-        self.picks.clear();
-        self.next.clear();
+        if self.flushing {
+            if let Err(why) = self.write_draft() { eprintln!("{why}"); }
+        }
+        let mut next = Self::new(drafts_path, target);
+        next.seq = self.seq;
+        next.generation = self.generation + 1;
+        *self = next;
+    }
+    fn flush_due(&mut self, generation: u64) {
+        if self.generation == generation && std::mem::take(&mut self.flushing) {
+            let _ = self.write_draft();
+        }
+    }
+    fn invalidate_preview(&mut self) {
+        self.next.retain(|_, step| *step != Next::Preview);
+        self.url.clear();
+        self.previewed = false;
+    }
+    fn track(&mut self, next: Next) -> u64 {
+        if next == Next::Preview { self.invalidate_preview(); }
+        self.seq += 1;
+        if self.next.len() >= 32 { self.next.clear(); }
+        self.next.insert(self.seq, next);
+        self.seq
     }
     fn file(&self, name: &str) -> PathBuf { self.dir.join(name) }
     /// The panel's own folder, private to this user.
@@ -151,8 +169,24 @@ fn edited(this: &mut Backplane, which: u8, text: String, cx: &mut Context<Backpl
         _ => { // the report itself, edited: its link is asked of the hub (newest answer wins)
             if imp.draft.issue_body == text { return }
             imp.draft.report = text.clone(); imp.draft.issue_body = text.clone(); imp.draft.opened = false;
+            if text.is_empty() {
+                imp.invalidate_preview();
+                imp.busy = false;
+                touch(this, cx);
+                cx.notify();
+                return
+            }
             let body = text; ask(this, "improvements.preview", json!({"body": body}), Next::Preview, cx);
         }
+    }
+    if which < 3 {
+        let imp = &mut this.screens.imp;
+        // The discarded preview can no longer finish Review. Other steps still own their replies.
+        if imp.next.values().any(|step| *step == Next::Preview) {
+            imp.busy = false;
+            imp.note.clear();
+        }
+        imp.invalidate_preview();
     }
     touch(this, cx); cx.notify();
 }
@@ -170,7 +204,8 @@ fn fill_boxes(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// Persist soon (400 ms after the last change).
 fn touch(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.imp.flushing { return } this.screens.imp.flushing = true;
-    cx.spawn(async move |weak, cx| { cx.background_executor().timer(Duration::from_millis(400)).await; let _ = weak.update(cx, |this, _| { this.screens.imp.flushing = false; let _ = this.screens.imp.write_draft(); }); }).detach();
+    let generation = this.screens.imp.generation;
+    cx.spawn(async move |weak, cx| { cx.background_executor().timer(Duration::from_millis(400)).await; let _ = weak.update(cx, |this, _| { this.screens.imp.flush_due(generation); }); }).detach();
 }
 fn save_now(this: &mut Backplane) -> Result<(), String> { this.screens.imp.write_draft() }
 
@@ -217,8 +252,7 @@ fn format_of(path: &str) -> ImageFormat { match path.rsplit('.').next().unwrap_o
 // ---- asking the hub ---------------------------------------------------------------------------------------------------------------------------
 
 fn ask(this: &mut Backplane, method: &str, params: Value, next: Next, cx: &mut Context<Backplane>) {
-    let imp = &mut this.screens.imp; imp.seq += 1; let id = imp.seq;
-    imp.next.insert(id, next); if imp.next.len() > 32 { imp.next.clear(); imp.next.insert(id, next); }
+    let id = this.screens.imp.track(next);
     /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Ask(method.to_string(), params, id)).is_err() { this.screens.imp.next.remove(&id); fail(this, "The hub is not reachable. Reconnect, then retry.".into(), cx); }
 }
 fn fail(this: &mut Backplane, why: String, cx: &mut Context<Backplane>) { let imp = &mut this.screens.imp; imp.busy = false; imp.note = why; cx.notify(); }
@@ -812,4 +846,93 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, imp: &Imp) -> Option<AnyEl
             .child(button(cx, light, "close", &trs("Close"), true, false, false)))
         .child(div().id("improvements-body").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().items_start().child(col))
         .child(foot)).into_any_element())
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn stale_preview_and_flush_cannot_cross_draft_boundaries() {
+        let a = crate::tmp::dir("improve-first");
+        let b = crate::tmp::dir("improve-second");
+        let mut imp = Imp::new(&a.join("drafts"), None);
+        let first = imp.track(Next::Preview);
+        let second = imp.track(Next::Preview);
+        assert!(!imp.next.contains_key(&first));
+        imp.invalidate_preview();
+        assert!(!imp.next.contains_key(&second));
+        imp.draft.text = "first".into();
+        imp.flushing = true;
+        let old = imp.generation;
+        let mut other = Imp::new(&b.join("drafts"), None);
+        other.draft.text = "second".into();
+        other.write_draft().unwrap();
+        imp.retarget(&b.join("drafts"), None);
+        imp.flushing = true;
+        imp.flush_due(old);
+        assert!(imp.flushing);
+        assert_eq!(imp.read_draft().unwrap().text, "second");
+        assert_eq!(Imp::new(&a.join("drafts"), None).read_draft().unwrap().text, "first");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cleared_report_rejects_preview() {
+        let home = crate::tmp::dir("cleared_report_rejects_preview");
+        let out = crate::screens::size_matrix::child("screens::improvements::owner_tests::cleared_report_rejects_preview_window", &home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "launched in an isolated home"]
+    fn cleared_report_rejects_preview_window() {
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                crate::screens::text_bounds::test_app(w, cx, home.join("token"))
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                a.tx = tx;
+                a.screens.imp.open = true;
+                edited(a,3,"older".into(),cx);
+                let Command::Ask(_,_,tag) = rx.try_recv().unwrap() else { panic!() };
+                edited(a,3,String::new(),cx);
+                answered(a,tag,json!({"ok":true,"result":{"body":"older"}}),cx);
+                assert!(a.screens.imp.draft.issue_body.is_empty());
+
+                a.screens.imp.draft.internal = false;
+                a.screens.imp.draft.inc_diag = false;
+                edited(a, 0, "first".into(), cx);
+                edited(a, 1, "it flickers".into(), cx);
+                act(a, "primary", cx);
+                let Command::Ask(_, _, first) = rx.try_recv().unwrap() else { panic!() };
+                assert!(a.screens.imp.busy);
+                edited(a, 0, "revised".into(), cx);
+                assert!(!a.screens.imp.busy && a.screens.imp.note.is_empty());
+                act(a, "primary", cx);
+                let Command::Ask(method, params, retry) = rx.try_recv().unwrap() else { panic!() };
+                assert_eq!(method, "improvements.preview");
+                assert!(params["text"].as_str().unwrap().starts_with("revised"));
+                answered(a, first, json!({"ok":true,"result":{"body":"first"}}), cx);
+                assert!(a.screens.imp.busy && a.screens.imp.draft.issue_body.is_empty());
+                answered(a, retry, json!({"ok":true,"result":{"body":"revised"}}), cx);
+                assert!(!a.screens.imp.busy);
+                assert_eq!(a.screens.imp.draft.issue_body, "revised");
+
+                a.screens.imp.draft.inc_diag = true;
+                act(a, "primary", cx);
+                let Command::Ask(method, _, _) = rx.try_recv().unwrap() else { panic!() };
+                assert_eq!(method, "improvements.diagnostics");
+                edited(a, 2, "details".into(), cx);
+                assert!(a.screens.imp.busy && !a.screens.imp.note.is_empty());
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 }
