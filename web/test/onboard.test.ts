@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
+mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: { claude: { viewBox: "0 0 24 24", d: "M0 0h1" } } }));
 
 type Listener = (ev: Record<string, unknown>) => void;
 
@@ -9,6 +10,9 @@ class StubEl {
   className = "";
   textContent = "";
   type = "";
+  id = "";
+  disabled = false;
+  open = false;
   title = "";
   src = "";
   alt = "";
@@ -86,9 +90,110 @@ afterEach(() => {
   else g.window = savedWin;
 });
 
-const { OnboardOverlay, renderOnboardTour, recheckOnReturn } = await import("../src/onboard");
+const { OnboardOverlay, gateOpen, renderOnboardTour, recheckOnReturn } = await import("../src/onboard");
+const pages = await import("./onboard-fixtures");
+
+function draw(tour: unknown): { host: StubEl; actions: Array<[string, string]>; fields: Array<[string, string]> } {
+  const host = new StubEl("div");
+  const actions: Array<[string, string]> = [];
+  const fields: Array<[string, string]> = [];
+  renderOnboardTour(host as unknown as HTMLElement, tour as never, { onAction: (a, v) => actions.push([a, v]), onFieldChange: (n, v) => fields.push([n, v]) });
+  return { host, actions, fields };
+}
+const words = (n: StubEl | undefined): string => (n ? n.textContent + n.children.map(words).join(" ") : "");
 
 describe("Web onboarding 3-step parity", () => {
+  test("Step 1 lists the tools in order, and one that is missing has a press that gets it", () => {
+    const { host, actions } = draw(pages.gated);
+    const ids = (g: string) => host.byTestId(`ob-tools-${g}`)!.findAll((n) => (n.attrs["data-testid"] ?? "").startsWith("ob-tool-")).map((n) => n.attrs["data-testid"]);
+    expect(ids("electronics")).toEqual(["ob-tool-kicad", "ob-tool-tscircuit", "ob-tool-kicad-blood"]);
+    expect(ids("mechanical")).toEqual(["ob-tool-solidcraft", "ob-tool-freecad"]);
+    for (const id of ["kicad", "tscircuit", "kicad-blood", "solidcraft", "freecad"]) host.byTestId(`ob-tool-${id}`)!.findAll((n) => n.tagName === "BUTTON")[0].click();
+    expect(actions).toEqual(["kicad", "tscircuit", "kicad-blood", "solidcraft", "freecad"].map((v) => ["ob-install", v]));
+    const found = draw(pages.configured).host.byTestId("ob-tool-kicad")!;
+    expect(found.attrs["data-state"]).toBe("ready");
+    expect(words(found)).toContain("10.0.1");
+    expect(words(found)).toContain("/usr/bin/kicad");
+    expect(found.findAll((n) => n.tagName === "BUTTON")).toEqual([]);
+  });
+
+  test("no agent set up: Continue is off, says why, and no later step can be reached; one set up turns it on", () => {
+    const shut = draw(pages.gated);
+    const next = shut.host.byTestId("ob-next")!;
+    expect(next.disabled).toBe(true);
+    next.click();
+    expect(shut.actions).toEqual([]);
+    expect(shut.host.byTestId("ob-gate")!.textContent).toBe("Set up at least one agent to continue.");
+    expect(["project", "bots"].map((s) => shut.host.byTestId(`ob-rail-${s}`)!.disabled)).toEqual([true, true]);
+
+    const open = draw(pages.configured);
+    expect(open.host.byTestId("ob-next")!.disabled).toBe(false);
+    expect(open.host.byTestId("ob-gate")).toBeUndefined();
+    open.host.byTestId("ob-next")!.click();
+    expect(open.actions).toEqual([["ob-next", ""]]);
+    // a hub without the gate shuts nothing
+    expect([gateOpen({}), gateOpen({ gate: { ok: false } }), gateOpen({ gate: { ok: true } })]).toEqual([true, false, true]);
+  });
+
+  test("Enter never leaves a shut step, nor from a button that has the keyboard", async () => {
+    let tour: unknown = pages.gated;
+    const acts: unknown[] = [];
+    const overlay = new OnboardOverlay({
+      rpc: async (m, p) => { if (m === "onboard.act") acts.push(p.action); return { tour, resume: null }; },
+      onClose: () => {}, onOpenAccounts: () => {},
+    });
+    await overlay.refresh();
+    const enter = (tagName: string) => winListeners.keydown[0]({ key: "Enter", target: { tagName }, preventDefault() {} });
+    enter("BODY");
+    expect(acts).toEqual([]);
+    overlay.close();
+    tour = pages.configured;
+    await overlay.refresh();
+    enter("BUTTON");
+    expect(acts).toEqual([]);
+    enter("BODY");
+    expect(acts).toEqual(["ob-next"]);
+  });
+
+  test("each agent shows installed, working and set up, its models and every account; the star picks the default", () => {
+    const { host, actions } = draw(pages.configured);
+    const facts = (id: string) => host.byTestId(`ob-agent-${id}`)!.findAll((n) => "data-fact" in n.attrs).map((n) => n.attrs["data-ok"]).join("");
+    expect([facts("claude"), facts("antigravity")]).toEqual(["111", "110"]);
+    const claude = words(host.byTestId("ob-agent-claude"));
+    for (const w of ["Opus 5.6", "Sonnet 5.6", "Haiku 5.5", "ann@example.com", "Claude 2"]) expect(claude).toContain(w);
+    const stars = host.findAll((n) => (n.attrs["data-testid"] ?? "").startsWith("ob-star-"));
+    expect(stars.map((n) => n.attrs["aria-pressed"])).toEqual(["true", "false", "false"]);
+    stars.forEach((n) => n.click());
+    expect(actions).toEqual([["ob-star", "claude|2|1"], ["ob-star", "codex|1|1"]]);
+  });
+
+  test("Add another account asks for a new one of that provider", () => {
+    const { host, actions } = draw(pages.configured);
+    host.byTestId("ob-add-account")!.findAll((n) => n.tagName === "BUTTON").forEach((n) => n.click());
+    expect(actions).toEqual([["ob-add-account", "claude"], ["ob-add-account", "codex"]]);
+  });
+
+  test("Step 2 takes a name, a folder and a starting point, and shows why a project was not made", () => {
+    const { host, actions, fields } = draw(pages.project);
+    const name = host.findAll((n) => n.attrs["data-field"] === "obname")[0];
+    name.value = "Motor driver";
+    name.fire("input");
+    expect(fields).toEqual([["obname", "Motor driver"]]);
+    host.byTestId("ob-template-board")!.click();
+    name.fire("keydown", { key: "Enter" });
+    expect(actions).toEqual([["ob-template", "board"], ["ob-next", ""]]);
+    const failed = draw({ ...pages.project, project: { ...pages.project.project, error: "That folder cannot be written." } });
+    expect(words(failed.host.byTestId("ob-error-banner"))).toContain("That folder cannot be written.");
+  });
+
+  test("Step 3 says what bots do, and finishes or opens them", () => {
+    const { host, actions } = draw(pages.bots);
+    expect(host.byTestId("ob-bots")!.children.map((n) => n.attrs["data-testid"])).toEqual(["ob-bot-orders", "ob-bot-email", "ob-bot-followup", "ob-bot-coordinate"]);
+    host.byTestId("ob-manage")!.click();
+    host.byTestId("ob-next")!.click();
+    expect(actions).toEqual([["ob-manage-bots", ""], ["ob-next", ""]]);
+  });
+
 
   test("Step 3 names the assistant in an empty box of its own, and Enter there launches", () => {
     const host = new StubEl("div");

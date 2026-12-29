@@ -4,6 +4,7 @@
 import type { Family } from "./methods";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import { getLocale, t, trs } from "./i18n";
+import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 import {
   formatCloudProgress,
   isSafeAuthUrl,
@@ -140,7 +141,74 @@ export interface OnboardResumeBanner {
   value: string;
 }
 
+/** One design tool of step 1, as the hub found it on its computer. */
+export interface OnboardTool {
+  id: string;
+  name: string;
+  desc?: string;
+  note?: string;
+  state: "ready" | "missing" | "installing" | "checking" | "failed" | string;
+  version?: string;
+  path?: string;
+  progress?: number | null;
+  buttons?: OnboardButton[];
+}
+
+export interface OnboardToolGroup {
+  id: string;
+  title: string;
+  items: OnboardTool[];
+}
+
+export interface OnboardAgentAccount {
+  id: string;
+  label: string;
+  detail?: string;
+  ready: boolean;
+  default?: boolean;
+  star?: OnboardButton | null;
+}
+
+/** One agent of step 1. `setup` is what the gate counts: installed, answering and signed in. */
+export interface OnboardAgent {
+  id: string;
+  name: string;
+  logo?: string;
+  installed: boolean;
+  working: boolean;
+  setup: boolean;
+  state?: "ready" | "signin" | "update" | "missing" | "checking" | "unsure" | string;
+  status?: string;
+  models?: Array<{ id: string; name: string }>;
+  accounts?: OnboardAgentAccount[];
+  buttons?: OnboardButton[];
+}
+
+export interface OnboardProject {
+  fields: Array<OnboardField & { label: string }>;
+  templates?: Array<{ id: string; label: string; desc?: string; on?: boolean; action: string; value: string }>;
+  error?: string;
+  existing?: { title: string; root: string } | null;
+}
+
+export interface OnboardBotCard {
+  id: string;
+  title: string;
+  body: string;
+}
+
 export interface OnboardTour {
+  tools?: OnboardToolGroup[];
+  agents?: OnboardAgent[];
+  add_account?: { label: string; note?: string; buttons: OnboardButton[] } | null;
+  /** Rows behind "More options". Step 1: usage, data folder, Git, the 0.14 import, Enterprise. Step 3: where the assistant lives, Pair a phone. */
+  extras?: OnboardRow[];
+  project?: OnboardProject | null;
+  bots?: OnboardBotCard[];
+  name_field?: (OnboardField & { label: string; error?: string }) | null;
+  manage?: OnboardButton | null;
+  /** Continue waits while `ok` is false; `text` says what for. The hub refuses the press as well. */
+  gate?: { ok: boolean; text?: string } | null;
   id: string;
   step: number;
   count: number;
@@ -233,7 +301,9 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function svgIcon(kind: "cloud" | "laptop" | "check-circle" | "alert-circle" | "clock", size = 18): SVGSVGElement {
+type IconKind = "cloud" | "laptop" | "check-circle" | "alert-circle" | "clock" | "star" | "check" | "minus" | "cpu" | "box" | "package" | "mail" | "message" | "branch" | "plus";
+
+function svgIcon(kind: IconKind, size = 18): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("width", String(size));
@@ -249,6 +319,16 @@ function svgIcon(kind: "cloud" | "laptop" | "check-circle" | "alert-circle" | "c
     laptop: ["M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9", "M2 16h20l-1 3H3l-1-3Z"],
     "check-circle": ["M22 11.08V12a10 10 0 1 1-5.93-9.14", "M22 4 12 14.01l-3-3"],
     "alert-circle": ["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z", "M12 8v4", "M12 16h.01"],
+    star: ["M12 2.6l2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.45 6.2 20.5l1.1-6.47L2.6 9.45l6.5-.95Z"],
+    check: ["M20 6 9 17l-5-5"],
+    minus: ["M6 12h12"],
+    plus: ["M12 5v14", "M5 12h14"],
+    cpu: ["M6 6h12v12H6Z", "M10 10h4v4h-4Z", "M9 2v4", "M15 2v4", "M9 18v4", "M15 18v4", "M2 9h4", "M2 15h4", "M18 9h4", "M18 15h4"],
+    box: ["M12 2.5 20.5 7v10L12 21.5 3.5 17V7Z", "M3.5 7 12 11.7 20.5 7", "M12 11.7v9.8"],
+    package: ["M12 2.5 20.5 7v10L12 21.5 3.5 17V7Z", "M3.5 7 12 11.7 20.5 7", "M12 11.7v9.8", "M8 4.7l8.5 4.6"],
+    mail: ["M3 5h18v14H3Z", "M3 6l9 7 9-7"],
+    message: ["M4 4h16v12H9l-5 4Z", "M8 9h8", "M8 12h5"],
+    branch: ["M6 4v16", "M6 9h7a4 4 0 0 1 4 4v3", "M4 4h4", "M4 20h4", "M15 18h4"],
     clock: ["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z", "M12 6v6l4 2"],
   };
   for (const d of paths[kind] || []) {
@@ -557,6 +637,230 @@ function renderStandardRow(
   return rowEl;
 }
 
+/** The step whose "More options" is open: a redraw (every check that comes back is one) keeps it so. */
+let moreOpen = "";
+
+/** Whether step 1 (or any step with a gate) lets the person go on. A hub that sends no gate has none. */
+export function gateOpen(tour: Pick<OnboardTour, "gate"> | null): boolean {
+  return tour?.gate?.ok !== false;
+}
+
+function rowButtons(list: OnboardButton[] | undefined, press: (action: string, value: string) => void, cls = "bp-ob-btn bp-ob-btn-sm"): HTMLElement | null {
+  if (!list?.length) return null;
+  const wrap = el("div", "bp-ob-row-btns");
+  for (const b of list) {
+    const btn = el("button", `${cls}${b.on ? " is-primary" : ""}`, trs(b.label));
+    btn.type = "button";
+    btn.setAttribute("data-action", b.action);
+    btn.setAttribute("data-value", b.value);
+    btn.addEventListener("click", () => press(b.action, b.value));
+    wrap.append(btn);
+  }
+  return wrap;
+}
+
+function progressBar(v: number): HTMLElement {
+  const bar = el("div", "bp-ob-progress");
+  const fill = el("div", "bp-ob-progress-fill");
+  fill.style.width = `${Math.max(0, Math.min(100, Math.round(v * 100)))}%`;
+  bar.append(fill);
+  return bar;
+}
+
+/** Electronics beside Mechanical CAD: each tool with what was found, or the press that gets it. */
+function renderTools(groups: OnboardToolGroup[], press: (action: string, value: string) => void): HTMLElement {
+  const wrap = el("div", "bp-ob-tools");
+  wrap.setAttribute("data-testid", "ob-tools");
+  for (const g of groups) {
+    const box = el("section", "bp-ob-toolgroup");
+    box.setAttribute("data-testid", `ob-tools-${g.id}`);
+    const head = el("h2", "bp-ob-group-title");
+    head.append(svgIcon(g.id === "electronics" ? "cpu" : "box", 15), el("span", "", trs(g.title)));
+    box.append(head);
+    for (const tool of g.items) {
+      const row = el("div", "bp-ob-tool");
+      row.setAttribute("data-testid", `ob-tool-${tool.id}`);
+      row.setAttribute("data-state", tool.state);
+      const mark = el("span", `bp-ob-toolmark is-${tool.state}`);
+      mark.setAttribute("aria-hidden", "true");
+      if (tool.state === "ready") mark.append(svgIcon("check", 11));
+      const text = el("div", "bp-ob-tool-text");
+      const line = el("div", "bp-ob-tool-line");
+      line.append(el("span", "bp-ob-tool-name", tool.name));
+      if (tool.version) line.append(el("span", "bp-ob-tool-version", tool.version));
+      text.append(line);
+      if (tool.desc) text.append(el("div", "bp-ob-tool-note", trs(tool.desc)));
+      if (tool.note) text.append(el("div", `bp-ob-tool-note${tool.state === "failed" ? " is-bad" : ""}`, trs(tool.note)));
+      if (tool.path) {
+        const where = el("div", "bp-ob-tool-path", tool.path);
+        where.title = tool.path;
+        text.append(where);
+      }
+      if (typeof tool.progress === "number" && Number.isFinite(tool.progress)) text.append(progressBar(tool.progress));
+      row.append(mark, text);
+      const btns = rowButtons(tool.buttons, press);
+      if (btns) row.append(btns);
+      box.append(row);
+    }
+    wrap.append(box);
+  }
+  return wrap;
+}
+
+function renderAgent(a: OnboardAgent, press: (action: string, value: string) => void): HTMLElement {
+  const card = el("article", `bp-ob-agent${a.setup ? " is-setup" : ""}${a.installed ? "" : " is-missing"}`);
+  card.setAttribute("data-testid", `ob-agent-${a.id}`);
+  card.setAttribute("data-setup", a.setup ? "1" : "0");
+
+  const top = el("div", "bp-ob-agent-top");
+  const badge = providerBadge(a.logo || a.id);
+  const logo = el("span", "bp-ob-agent-logo");
+  logo.style.color = badge.color;
+  const svg = badge.mark ? makeProviderMarkSvg(badge.mark) : null;
+  if (svg) logo.append(svg);
+  else logo.textContent = badge.glyph;
+  const id = el("div", "bp-ob-agent-id");
+  id.append(el("div", "bp-ob-agent-name", a.name));
+  if (a.status) id.append(el("div", "bp-ob-agent-status", trs(a.status)));
+  top.append(logo, id);
+  const btns = rowButtons(a.buttons, press);
+  if (btns) top.append(btns);
+  card.append(top);
+  // not on this computer: its mark, name and Install are all there is to say
+  if (!a.installed) return card;
+
+  const facts = el("ul", "bp-ob-facts");
+  for (const [key, label, ok] of [["installed", "Installed", a.installed], ["working", "Working", a.working], ["setup", "Set up", a.setup]] as const) {
+    const f = el("li", `bp-ob-fact is-${ok ? "yes" : "no"}`);
+    f.setAttribute("data-fact", key);
+    f.setAttribute("data-ok", ok ? "1" : "0");
+    f.setAttribute("aria-label", `${trs(label)}: ${trs(ok ? "Yes" : "No")}`);
+    f.append(svgIcon(ok ? "check" : "minus", 11), el("span", "", trs(label)));
+    facts.append(f);
+  }
+  card.append(facts);
+
+  if (a.accounts?.length) {
+    const list = el("div", "bp-ob-accounts");
+    for (const acc of a.accounts) {
+      const row = el("div", `bp-ob-account${acc.ready ? "" : " is-waiting"}`);
+      row.setAttribute("data-testid", `ob-account-${acc.id}`);
+      const text = el("div", "bp-ob-account-text");
+      text.append(el("div", "bp-ob-account-label", acc.label));
+      if (acc.detail) text.append(el("div", "bp-ob-account-detail", trs(acc.detail)));
+      row.append(text);
+      if (acc.default || acc.star) {
+        const star = el("button", `bp-ob-star${acc.default ? " is-on" : ""}`);
+        star.type = "button";
+        star.title = trs(acc.default ? "Default" : "Make this default");
+        star.setAttribute("aria-pressed", acc.default ? "true" : "false");
+        star.setAttribute("aria-label", `${acc.label}: ${star.title}`);
+        star.setAttribute("data-testid", `ob-star-${acc.id}`);
+        star.append(svgIcon("star", 15), el("span", "", trs(acc.default ? "Default" : "Make default")));
+        const b = acc.star;
+        if (b && !acc.default) star.addEventListener("click", () => press(b.action, b.value));
+        row.append(star);
+      }
+      list.append(row);
+    }
+    card.append(list);
+  }
+
+  if (a.models?.length) {
+    const models = el("div", "bp-ob-models");
+    models.setAttribute("aria-label", trs("Models"));
+    for (const m of a.models) models.append(el("span", "bp-ob-model", m.name));
+    card.append(models);
+  }
+  return card;
+}
+
+/** A box with its label over it; Enter goes on, as the footer's button does. */
+function labelledField(f: OnboardField & { label: string }, cb: OnboardCallbacks): HTMLElement {
+  const wrap = el("label", "bp-ob-field-group");
+  const inp = el("input", "bp-input bp-ob-input-full");
+  inp.type = "text";
+  inp.setAttribute("data-field", f.name);
+  inp.placeholder = trs(f.hint);
+  inp.value = f.value ?? "";
+  inp.autocomplete = "off";
+  inp.spellcheck = false;
+  inp.addEventListener("input", () => cb.onFieldChange(f.name, inp.value));
+  inp.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    ev.preventDefault();
+    cb.onAction("ob-next", "");
+  });
+  wrap.append(el("span", "bp-ob-form-label", trs(f.label)), inp);
+  return wrap;
+}
+
+function renderProject(p: OnboardProject, press: (action: string, value: string) => void, cb: OnboardCallbacks): HTMLElement {
+  const form = el("div", "bp-ob-form");
+  form.setAttribute("data-testid", "ob-project");
+  if (p.existing) {
+    const have = el("div", "bp-ob-existing");
+    have.append(svgIcon("check", 14), el("span", "bp-ob-tool-name", p.existing.title), el("span", "bp-ob-tool-path", p.existing.root));
+    form.append(have);
+  }
+  for (const f of p.fields ?? []) form.append(labelledField(f, cb));
+  if (p.templates?.length) {
+    const group = el("div", "bp-ob-templates");
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", trs("Start from"));
+    for (const o of p.templates) {
+      const b = el("button", `bp-ob-template${o.on ? " is-on" : ""}`);
+      b.type = "button";
+      b.setAttribute("role", "radio");
+      b.setAttribute("aria-checked", o.on ? "true" : "false");
+      b.setAttribute("data-testid", `ob-template-${o.id}`);
+      b.append(el("span", "bp-ob-template-label", trs(o.label)));
+      if (o.desc) b.append(el("span", "bp-ob-template-desc", trs(o.desc)));
+      b.addEventListener("click", () => press(o.action, o.value));
+      group.append(b);
+    }
+    const wrap = el("div", "bp-ob-field-group");
+    wrap.append(el("span", "bp-ob-form-label", trs("Start from")), group);
+    form.append(wrap);
+  }
+  if (p.error) form.append(makeErrorBanner("", p.error));
+  return form;
+}
+
+function connectPanel(provider: string, press: (action: string, value: string) => void, cb: OnboardCallbacks): HTMLElement {
+  const panelWrap = el("div", "bp-ob-connect-panel");
+  panelWrap.setAttribute("data-testid", "ob-connect-panel");
+  panelWrap.setAttribute("data-provider", provider);
+  if (cb.mountConnectPanel) {
+    cb.mountConnectPanel(panelWrap, provider);
+  } else {
+    const note = el("div", "bp-ob-row-note", trs("Connect your provider account in Settings → Accounts."));
+    const openBtn = el("button", "bp-ob-btn is-primary", trs("Open Settings → Accounts"));
+    openBtn.type = "button";
+    openBtn.addEventListener("click", () => press("ob-open-accounts", ""));
+    panelWrap.append(note, openBtn);
+  }
+  return panelWrap;
+}
+
+const BOT_ICONS: Record<string, IconKind> = { orders: "package", email: "mail", followup: "message", coordinate: "branch" };
+
+function renderBots(bots: OnboardBotCard[]): HTMLElement {
+  const grid = el("div", "bp-ob-bots");
+  grid.setAttribute("data-testid", "ob-bots");
+  for (const b of bots) {
+    const card = el("article", "bp-ob-bot");
+    card.setAttribute("data-testid", `ob-bot-${b.id}`);
+    const ico = el("span", "bp-ob-bot-icon");
+    ico.append(svgIcon(BOT_ICONS[b.id] ?? "message", 18));
+    const text = el("div", "bp-ob-bot-text");
+    text.append(el("h2", "bp-ob-bot-title", trs(b.title)), el("p", "bp-ob-bot-body", trs(b.body)));
+    card.append(ico, text);
+    grid.append(card);
+  }
+  return grid;
+}
+
 /**
  * Pure renderer for a hub `tour` object into `host`.
  */
@@ -571,28 +875,32 @@ export function renderOnboardTour(
   root.setAttribute("data-testid", "onboard-overlay");
   root.setAttribute("data-step", tour.id);
 
-  // Left step rail (hidden <= 620px via CSS)
-  const rail = el("nav", "bp-ob-rail");
-  rail.setAttribute("aria-label", t("settings.setup", "Setup"));
-  let lastGroup = "";
-  for (const s of tour.steps || []) {
-    if (s.group && s.group !== lastGroup) {
-      rail.append(el("div", "bp-ob-rail-group", trs(s.group)));
-      lastGroup = s.group;
-    }
-    const here = s.id === tour.id;
-    const item = el("button", `bp-ob-rail-step${here ? " is-active" : ""}`);
+  // Top bar: the logo and the three steps
+  const bar = el("header", "bp-ob-bar");
+  const brand = el("img", "bp-ob-brand");
+  brand.src = document.documentElement.classList.contains("light") ? "/assets/favicon-light.svg" : "/assets/favicon.svg";
+  brand.alt = "Backplane";
+  const stepper = el("nav", "bp-ob-stepper");
+  stepper.setAttribute("aria-label", t("settings.setup", "Setup"));
+  const steps = tour.steps || [];
+  const at = steps.findIndex((s) => s.id === tour.id);
+  steps.forEach((s, i) => {
+    const here = i === at;
+    const item = el("button", `bp-ob-step${here ? " is-active" : ""} is-${s.state || "todo"}`);
     item.type = "button";
     item.setAttribute("data-testid", `ob-rail-${s.id}`);
     item.setAttribute("data-state", s.state || "todo");
-    const mark = el("span", `bp-ob-mark is-${s.state || "todo"}${here ? " is-here" : ""}`);
-    if (s.state === "done") mark.textContent = "✓";
-    else if (s.state === "skipped") mark.textContent = "–";
-    const label = el("span", "bp-ob-rail-label", trs(s.title));
-    item.append(mark, label);
+    if (here) item.setAttribute("aria-current", "step");
+    // nothing past a shut gate can be reached from here either
+    item.disabled = i > at && !gateOpen(tour);
+    const mark = el("span", "bp-ob-step-mark");
+    if (s.state === "done" && !here) mark.append(svgIcon("check", 12));
+    else mark.textContent = String(i + 1);
+    item.append(mark, el("span", "bp-ob-step-label", trs(s.title)));
     item.addEventListener("click", () => cb.onAction("ob-go", s.id));
-    rail.append(item);
-  }
+    stepper.append(item);
+  });
+  bar.append(brand, stepper);
 
   const main = el("div", "bp-ob-main");
   const isFocal = tour.focal === true || tour.id === "welcome" || tour.id === "cloud";
@@ -800,9 +1108,9 @@ export function renderOnboardTour(
     scroll.append(col);
   } else {
     // Task steps (Agents & tools, Start building): centered balanced column
-    const body = el("div", "bp-ob-body");
+    const body = el("div", `bp-ob-body${tour.agents ? " is-wide" : ""}`);
     const head = el("header", "bp-ob-head");
-    if (tour.counter) head.append(el("div", "bp-ob-counter", formatCounter(tour.counter)));
+    if (tour.counter && steps.length < 2) head.append(el("div", "bp-ob-counter", formatCounter(tour.counter)));
     const titleRow = el("div", "bp-ob-head-row");
     titleRow.append(el("h1", "bp-ob-title", trs(tour.title)));
     if (tour.refresh_action) {
@@ -819,6 +1127,44 @@ export function renderOnboardTour(
       head.append(el("div", "bp-ob-seat-pill", trs(pricing)));
     }
     body.append(head);
+
+    if (tour.tools?.length) body.append(renderTools(tour.tools, triggerBtn));
+    if (tour.agents) {
+      const sec = el("section", "bp-ob-agents");
+      const gh = el("h2", "bp-ob-group-title", trs("Agents and accounts"));
+      sec.append(gh);
+      for (const [here, cls] of [[true, "bp-ob-agent-grid"], [false, "bp-ob-agent-grid is-tiles"]] as const) {
+        const list = tour.agents.filter((a) => a.installed === here);
+        if (!list.length) continue;
+        const grid = el("div", cls);
+        grid.setAttribute("data-testid", here ? "ob-agents" : "ob-agents-missing");
+        for (const a of list) grid.append(renderAgent(a, triggerBtn));
+        sec.append(grid);
+      }
+      if (tour.add_account?.buttons?.length) {
+        const add = el("div", "bp-ob-add");
+        add.setAttribute("data-testid", "ob-add-account");
+        const text = el("div", "bp-ob-add-text");
+        const label = el("div", "bp-ob-add-label");
+        label.append(svgIcon("plus", 14), el("span", "", trs(tour.add_account.label)));
+        text.append(label);
+        if (tour.add_account.note) text.append(el("div", "bp-ob-tool-note", trs(tour.add_account.note)));
+        add.append(text);
+        const btns = rowButtons(tour.add_account.buttons, triggerBtn);
+        if (btns) add.append(btns);
+        sec.append(add);
+      }
+      if (tour.panel) sec.append(connectPanel(tour.panel, triggerBtn, cb));
+      body.append(sec);
+    }
+    if (tour.project) body.append(renderProject(tour.project, triggerBtn, cb));
+    if (tour.bots?.length) body.append(renderBots(tour.bots));
+    if (tour.name_field) {
+      const box = el("div", "bp-ob-form");
+      box.append(labelledField(tour.name_field, cb));
+      if (tour.name_field.error) box.append(makeErrorBanner("", tour.name_field.error));
+      body.append(box);
+    }
 
     const rows = tour.rows || [];
     const hasMakeRow = rows.some((r) => r.label === "Make it");
@@ -857,22 +1203,7 @@ export function renderOnboardTour(
       body.append(rowsWrap);
     }
 
-    // Inline Connect panel for Claude / Codex when `tour.panel` is set
-    if (tour.panel) {
-      const panelWrap = el("div", "bp-ob-connect-panel");
-      panelWrap.setAttribute("data-testid", "ob-connect-panel");
-      panelWrap.setAttribute("data-provider", tour.panel);
-      if (cb.mountConnectPanel) {
-        cb.mountConnectPanel(panelWrap, tour.panel);
-      } else {
-        const note = el("div", "bp-ob-row-note", trs("Connect your provider account in Settings → Accounts."));
-        const openBtn = el("button", "bp-ob-btn is-primary", trs("Open Settings → Accounts"));
-        openBtn.type = "button";
-        openBtn.addEventListener("click", () => triggerBtn("ob-open-accounts", ""));
-        panelWrap.append(note, openBtn);
-      }
-      body.append(panelWrap);
-    }
+    if (tour.panel && !tour.agents) body.append(connectPanel(tour.panel, triggerBtn, cb));
 
     // Concise 4-card Quick Guide on Step 3
     const guide = Array.isArray(tour.guide) ? tour.guide : [];
@@ -888,6 +1219,19 @@ export function renderOnboardTour(
         guideGrid.append(card);
       }
       body.append(guideGrid);
+    }
+
+    // What few people need on the way in, behind one line
+    if (tour.extras?.length) {
+      const more = el("details", "bp-ob-more");
+      more.setAttribute("data-testid", "ob-more");
+      more.open = moreOpen === tour.id;
+      more.addEventListener("toggle", () => { moreOpen = more.open ? tour.id : moreOpen === tour.id ? "" : moreOpen; });
+      const line = el("summary", "bp-ob-more-line", trs("More options"));
+      const extras = el("div", "bp-ob-rows bp-ob-extras");
+      for (const r of tour.extras) extras.append(r.kind === "cat" ? renderCatRow(r, cb) : renderStandardRow(r, tour.id, triggerBtn, cb));
+      more.append(line, extras);
+      body.append(more);
     }
 
     scroll.append(body);
@@ -911,8 +1255,22 @@ export function renderOnboardTour(
       backBtn.addEventListener("click", () => cb.onAction("ob-back", ""));
       left.append(backBtn);
     }
-    const errEl = el("div", "bp-ob-refused", refused ? trs(refused) : "");
+    // what Continue waits for, beside it; a refusal from the hub takes its place
+    const open = gateOpen(tour);
+    const waits = !refused && !open ? tour.gate?.text || "" : "";
+    const errEl = el("div", `bp-ob-refused${waits ? " is-gate" : ""}`, refused ? trs(refused) : waits ? trs(waits) : "");
+    errEl.id = "bp-ob-gate";
+    errEl.setAttribute("role", "status");
+    if (waits) errEl.setAttribute("data-testid", "ob-gate");
     const right = el("div", "bp-ob-footer-right");
+    if (tour.manage?.label) {
+      const m = tour.manage;
+      const b = el("button", "bp-ob-btn", trs(m.label));
+      b.type = "button";
+      b.setAttribute("data-testid", "ob-manage");
+      b.addEventListener("click", () => triggerBtn(m.action, m.value));
+      right.append(b);
+    }
     if (hasSkip) {
       const skipAct = tour.skip_action || "ob-skip";
       const skipBtn = el("button", "bp-ob-btn", trs(tour.skip));
@@ -925,14 +1283,18 @@ export function renderOnboardTour(
       const nextBtn = el("button", `bp-ob-btn${tour.quiet_next ? "" : " is-primary"}`, trs(tour.next));
       nextBtn.type = "button";
       nextBtn.setAttribute("data-testid", "ob-next");
-      nextBtn.addEventListener("click", () => cb.onAction("ob-next", ""));
+      if (!open) {
+        nextBtn.disabled = true;
+        nextBtn.setAttribute("aria-describedby", "bp-ob-gate");
+      }
+      nextBtn.addEventListener("click", () => { if (open) cb.onAction("ob-next", ""); });
       right.append(nextBtn);
     }
     footer.append(left, errEl, right);
     main.append(footer);
   }
 
-  root.append(rail, main);
+  root.append(bar, main);
   host.append(root);
 }
 
@@ -1013,7 +1375,8 @@ export class OnboardOverlay {
     if (!this.tour) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const tag = (ev.target as HTMLElement | null)?.tagName || "";
-    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    // a focused button or link keeps Enter for itself: a star or Install pressed by keyboard must not also leave the step
+    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A";
     if (ev.key === "Escape") {
       ev.preventDefault();
       if (this.tour.id === "welcome" && this.tour.enterprise_form?.mode === "idle") {
@@ -1023,7 +1386,7 @@ export class OnboardOverlay {
       }
       return;
     }
-    if (ev.key === "Enter" && !inInput) {
+    if (ev.key === "Enter" && !inInput && gateOpen(this.tour)) {
       if (this.tour.next || (this.tour.id === "welcome" && this.tour.choice_cards?.length)) {
         ev.preventDefault();
         void this.act("ob-next", "");
@@ -1032,6 +1395,7 @@ export class OnboardOverlay {
   }
 
   private applyTour(tour: OnboardTour | null): void {
+    const prev = this.tour;
     this.tour = tour;
     if (!tour) {
       this.host.classList.add("bp-hidden");
@@ -1045,6 +1409,7 @@ export class OnboardOverlay {
       this.wantOpen = false;
     }
     this.host.classList.remove("bp-hidden");
+    const keep = prev?.id === tour.id ? this.place() : null;
     renderOnboardTour(this.host, tour, {
       onAction: (action, value) => { void this.act(action, value); },
       onFieldChange: (name, text) => {
@@ -1058,6 +1423,27 @@ export class OnboardOverlay {
       },
       mountConnectPanel: this.mountConnectPanel,
     });
+    if (keep) this.putBack(keep);
+  }
+
+  /** Where the person is on the page: a check that comes back redraws it, and must not scroll it to the top or take the keyboard. */
+  private place(): { top: number; focus: string; caret: number | null } {
+    const at = document.activeElement as HTMLInputElement | null;
+    const mine = at && this.host.contains(at) ? at : null;
+    const attr = ["data-testid", "data-field"].find((n) => mine?.getAttribute(n));
+    return {
+      top: this.host.querySelector(".bp-ob-scroll")?.scrollTop ?? 0,
+      focus: attr ? `[${attr}="${CSS.escape(mine!.getAttribute(attr)!)}"]` : "",
+      caret: mine?.tagName === "INPUT" ? mine.selectionStart : null,
+    };
+  }
+
+  private putBack(p: { top: number; focus: string; caret: number | null }): void {
+    const scroll = this.host.querySelector(".bp-ob-scroll");
+    if (scroll) scroll.scrollTop = p.top;
+    const at = p.focus ? this.host.querySelector<HTMLInputElement>(p.focus) : null;
+    at?.focus({ preventScroll: true });
+    if (at && p.caret !== null) at.setSelectionRange(p.caret, p.caret);
   }
 
   private async act(action: string, value: string): Promise<void> {
