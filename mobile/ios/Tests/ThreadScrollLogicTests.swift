@@ -415,5 +415,34 @@ check(ThreadScrollLogic.unread(0, old: "c", rows: chatRows, atEnd: false) == 0, 
 check(ThreadScrollLogic.unread(1, old: "a", rows: chatRows, atEnd: false) == 3, "detached burst")
 check(ThreadScrollLogic.unread(3, old: "a", rows: chatRows, atEnd: true) == 0, "caught up")
 
+// 14. Empty/short room bounce keeps atEnd pinned, and ChatFeed always allows interactive pull-to-dismiss (#3248).
+check(
+    ThreadScrollLogic.isAtEnd(contentHeight: 33, visibleMaxY: -80, visibleHeight: 310, previouslyAtEnd: true, userScrolling: true),
+    "empty room stays at end even when overscrolling past top beyond userDetachThreshold"
+)
+check(
+    ThreadScrollLogic.settled(offset: -220, contentHeight: 33, viewportHeight: 426, topInset: 116, bottomInset: 0, atEnd: true, wanted: true) == (nil, true),
+    "empty room bounced past top remains at end"
+)
+if let viewsPath = CommandLine.arguments.dropFirst().first {
+    let views = try String(contentsOfFile: viewsPath, encoding: .utf8)
+    if let range = views.range(of: "struct ChatFeed<") {
+        var depth = 0, seenBrace = false, end = views.endIndex
+        var idx = range.lowerBound
+        while idx < views.endIndex {
+            let ch = views[idx]
+            if ch == "{" { depth += 1; seenBrace = true }
+            else if ch == "}" { depth -= 1; if seenBrace && depth == 0 { end = views.index(after: idx); break } }
+            idx = views.index(after: idx)
+        }
+        let chatFeed = String(views[range.lowerBound..<end])
+        check(seenBrace && depth == 0, "parsed balanced ChatFeed block")
+        check(chatFeed.contains(".scrollBounceBehavior(.always, axes: .vertical)"), "ChatFeed always bounces vertically for empty/short rooms")
+        check(chatFeed.contains(".scrollDismissesKeyboard(.interactively)"), "ChatFeed dismisses keyboard interactively on pull")
+    } else {
+        check(false, "ChatFeed definition found in DataViews.swift")
+    }
+}
+
 print("ThreadScrollLogicTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

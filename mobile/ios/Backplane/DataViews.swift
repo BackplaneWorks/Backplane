@@ -5372,6 +5372,8 @@ struct ChatFeed<Row: Identifiable, Rows: View>: View where Row.ID == String {
                 .background(DPrependProbe(position: position))
             }
             .modifier(DStick(position: position, atEnd: $atEnd, userScrolling: $scrolling))
+            .scrollBounceBehavior(.always, axes: .vertical) // Allow a pull even in an empty room.
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: tail, initial: true) { _, _ in
                 if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: scrolling, restoringAnchor: false) {
                     position.wantEnd()
