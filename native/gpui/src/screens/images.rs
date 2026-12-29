@@ -3,7 +3,7 @@
 //! window repaints while any is loading (glue.rs). The credential travels in `Authorization: Bearer` and is never logged.
 use super::attach::Target;
 use gpui::{actions, prelude::*, *};
-use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, sync::{mpsc, Arc, Condvar, Mutex}, time::Duration};
+use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, sync::{mpsc, Arc, Condvar, Mutex}, time::{Duration, Instant}};
 
 pub const MAX_BYTES: usize = 24 << 20;
 /// What the cache may hold, counted as drawn (width x height x 4: GPUI keeps each image decoded, and again in its texture atlas), and how
@@ -12,7 +12,9 @@ pub const CACHE_BYTES: usize = 4 << 20;
 pub const WORKERS: usize = 4;
 
 #[derive(Clone, Default)]
-pub enum Slot { #[default] Loading, Ready(Arc<Image>), Failed }
+pub enum Slot { #[default] Loading, Ready(Arc<Image>), Failed,
+    /// the hub knows the path from the message, but the picture is not written yet (docs/message-images.md): asked for again while it is in view
+    Pending }
 
 struct Job {
     key: String,
@@ -28,7 +30,9 @@ impl Job {
 
 /// `made_for`: the box a thread's picture was made to fit (`Job::keep`).
 #[derive(Default)]
-struct Entry { slot: Slot, used: u64, bytes: usize, made_for: Option<(u32, u32)> }
+struct Entry { slot: Slot, used: u64, bytes: usize, made_for: Option<(u32, u32)>,
+    /// `Slot::Pending`: how often it was asked for, and when to ask again (None while a fetch is out)
+    tries: u32, again: Option<Instant> }
 #[derive(Default)]
 struct State { items: HashMap<String, Entry>, queue: VecDeque<Job>, workers: usize, tick: u64, done: u64, retired: Vec<Arc<Image>>, decoded: HashMap<String, Arc<RenderImage>>, retired_decoded: Vec<Arc<RenderImage>>,
     /// the pictures kept smaller than they came (`shrink`), with their own size: zoom and Save image as fetch those again whole
@@ -296,25 +300,35 @@ fn painted(tree: &resvg::usvg::Tree, at: resvg::tiny_skia::Transform, w: u32, h:
     let frame = image::RgbaImage::from_raw(w, h, buf)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(frame)])))
 }
-fn fetch(t: &Target, url: &str) -> Option<Arc<Image>> {
-    match ask(t, url, None)? { Answer::Came(img, _) => Some(img), Answer::Same => None }
+fn fetch(t: &Target, url: &str) -> Result<Arc<Image>, Missed> {
+    match ask(t, url, None)? { Answer::Came(img, _) => Ok(img), Answer::Same => Err(Missed::Gone) }
+}
+/// Why no picture came: `Later`, the hub says it is not written yet; `Gone`, anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missed { Later, Gone }
+/// How long until a picture that is not written yet is asked for again: 2 s at first, twice as long each fourth time, 15 s at most.
+fn again_in(tries: u32) -> Duration { Duration::from_secs((2u64 << (tries / 4).min(3)).min(15)) }
+/// The hub's word that a picture is still to be written (host files/imgroutes.rs).
+fn says_pending(head: &[u8]) -> bool {
+    /* i18n-ok: an HTTP header */ String::from_utf8_lossy(head).lines().filter_map(|l| l.split_once(':')).any(|(k, v)| k.eq_ignore_ascii_case("x-backplane-image") && v.trim().eq_ignore_ascii_case("pending"))
 }
 /// `Came`: the picture, and whether every byte the hub announced arrived. `Same`: it still has the SHA-256 asked with.
 enum Answer { Came(Arc<Image>, bool), Same }
-fn ask(t: &Target, url: &str, sha: Option<&str>) -> Option<Answer> {
-    let mut s = t.stream().ok()?; s.set_timeouts(Duration::from_secs(30)).ok()?;
-    s.write_all(request_unless(t, url, sha).as_bytes()).ok()?;
-    let mut buf = Vec::new(); s.take((MAX_BYTES + 8192) as u64).read_to_end(&mut buf).ok()?;
-    let (status, body) = split(&buf)?;
-    if status == 304 && sha.is_some() { return Some(Answer::Same) }
-    if status != 200 || body.len() > MAX_BYTES { return None; }
-    let format = sniff(body)?;
+fn ask(t: &Target, url: &str, sha: Option<&str>) -> Result<Answer, Missed> {
+    let gone = |_| Missed::Gone;
+    let mut s = t.stream().map_err(|_| Missed::Gone)?; s.set_timeouts(Duration::from_secs(30)).map_err(|_| Missed::Gone)?;
+    s.write_all(request_unless(t, url, sha).as_bytes()).map_err(gone)?;
+    let mut buf = Vec::new(); s.take((MAX_BYTES + 8192) as u64).read_to_end(&mut buf).map_err(gone)?;
+    let (status, body) = split(&buf).ok_or(Missed::Gone)?;
+    if status == 304 && sha.is_some() { return Ok(Answer::Same) }
+    if status != 200 || body.len() > MAX_BYTES { return Err(if says_pending(&buf[..buf.len() - body.len()]) { Missed::Later } else { Missed::Gone }) }
+    let format = sniff(body).ok_or(Missed::Gone)?;
     let whole = announced(&buf[..buf.len() - body.len()]) == Some(body.len());
     let off = body.as_ptr() as usize - buf.as_ptr() as usize;
     let len = body.len();
     buf.copy_within(off.., 0);
     buf.truncate(len);
-    Some(Answer::Came(Arc::new(Image::from_bytes(format, buf)), whole))
+    Ok(Answer::Came(Arc::new(Image::from_bytes(format, buf)), whole))
 }
 /// The Content-Length of a reply's head.
 fn announced(head: &[u8]) -> Option<usize> {
@@ -461,6 +475,18 @@ impl Images {
         let Ok(mut st) = self.s.0.lock() else { return Slot::Failed };
         let tick = st.tick;
         let keep = keep.then(|| st.shown_box());
+        // not written yet when last asked: asked again when it is time, the card on show until it is here
+        if let Some(e) = st.items.get_mut(key).filter(|e| matches!(e.slot, Slot::Pending)) {
+            e.used = tick;
+            let due = e.again.is_some_and(|at| Instant::now() >= at);
+            let (true, Some(t)) = (due, t.cloned()) else { return Slot::Pending };
+            e.again = None; e.made_for = keep;
+            st.jobs += 1;
+            st.queue.push_back(Job { key: key.to_string(), target: t, url: (key != url).then(|| url.to_string()), keep });
+            if st.workers < WORKERS { st.workers += 1; let me = self.clone(); std::thread::spawn(move || me.work()); }
+            self.s.1.notify_one();
+            return Slot::Pending
+        }
         let mut again = false; // on a display of another scale: made again, and the copy in hand drawn until then
         if let Some(e) = st.items.get_mut(key) {
             e.used = tick;
@@ -492,7 +518,7 @@ impl Images {
             if st.items.get(key).is_some_and(|e|matches!(e.slot,Slot::Failed)) { st.items.remove(key); }
         }
     }
-    pub fn retry(&self) { if let Ok(mut st) = self.s.0.lock() { st.items.retain(|_, e| !matches!(e.slot, Slot::Failed)); } }
+    pub fn retry(&self) { if let Ok(mut st) = self.s.0.lock() { st.items.retain(|_, e| !matches!(e.slot, Slot::Failed | Slot::Pending)); } }
     /// How many fetches have finished (arrived or failed) so far: the window redraws when this moves, not on every poll.
     pub fn done(&self) -> u64 { self.s.0.lock().map_or(0, |st| st.done) }
     /// The images the cache let go of leave GPUI too: its decoded copy (asset cache) and its texture, which otherwise stay for as long as the
@@ -508,6 +534,15 @@ impl Images {
     }
     /// The poll (timeline.rs) has work: a picture is on its way or came since it looked, or one was let go of and its texture is to go.
     pub fn loading(&self) -> bool { self.s.0.lock().map_or(false, |st| st.jobs > 0 || st.asked || !st.retired.is_empty() || !st.retired_decoded.is_empty() || st.items.values().any(|e| matches!(e.slot, Slot::Loading))) }
+    /// The poll is to run: something is on its way, or is waited for.
+    pub fn wanted(&self) -> bool { self.loading() || self.waits().0 }
+    /// A picture in view is still to be written, so the poll keeps an eye on it. `due`: it is time to ask for one again, which the next frame does.
+    /// One that went out of view, or whose window draws nothing, is asked for by nobody.
+    pub fn waits(&self) -> (bool, bool) {
+        let now = Instant::now();
+        self.s.0.lock().map_or((false, false), |st| st.items.values().filter(|e| matches!(e.slot, Slot::Pending) && e.used + 1 >= st.tick)
+            .fold((false, false), |(_, due), e| (true, due || e.again.is_some_and(|at| now >= at))))
+    }
     /// The poll draws what came so far.
     pub fn looked(&self) { if let Ok(mut st) = self.s.0.lock() { st.asked = false; } }
     #[cfg(test)]
@@ -554,7 +589,7 @@ impl Images {
     fn settled(&self, key: &str, url: &str) -> bool { fixed(url) || self.disk.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| d.own(key)) }
     /// A thread's picture no larger than `most`, from the disk: the smaller copy made last time, else made from the file. The hub is asked first
     /// whether the file changed unless it cannot have (`settled`); a new one is fetched and kept.
-    fn kept(&self, t: &Target, url: &str, most: (u32, u32)) -> Option<Made> {
+    fn kept(&self, t: &Target, url: &str, most: (u32, u32)) -> Result<Made, Missed> {
         let key = format!("{}{url}", t.base());
         let sent = self.sent.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         if let Some(held) = sent { self.name(held, Some(&key)); }
@@ -569,18 +604,18 @@ impl Images {
                 Answer::Came(img, whole) => { if whole { self.to_disk(&key, &img.bytes); } (Some(img), whole) }
             }
         };
-        let Some(img) = img else { return small.map(|s| s.1) };
+        let Some(img) = img else { return small.map(|s| s.1).ok_or(Missed::Gone) };
         let made = make(img.clone(), dims(&img.bytes).map_or(MAX_SIDE, |d| side_in(d, most)));
         if let (true, Some(from)) = (whole, made.2) { self.to_disk(&small_key, &pack(&sha256(&img.bytes), from, &made.0.bytes)); }
-        Some(made)
+        Ok(made)
     }
     /// The picture's file, whole: a thread's from the disk (asked about first when it may have changed; as it was when the hub does not
     /// answer), any other from the hub. `sent`: a thread's picture asks, which stays as this window sent it; a document's is the file of now.
     fn whole(&self, t: &Target, url: &str, sent: bool) -> Option<Arc<Image>> {
         let key = format!("{}{url}", t.base());
-        let Some(held) = self.on_disk(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) else { return fetch(t, url) };
+        let Some(held) = self.on_disk(&key).and_then(|b| Some(Arc::new(Image::from_bytes(sniff(&b)?, b)))) else { return fetch(t, url).ok() };
         if fixed(url) || sent && self.settled(&key, url) { return Some(held) }
-        Some(match ask(t, url, Some(&sha256(&held.bytes))) { Some(Answer::Came(img, true)) => img, _ => held })
+        Some(match ask(t, url, Some(&sha256(&held.bytes))) { Ok(Answer::Came(img, true)) => img, _ => held })
     }
     /// The picture as its file is (bytes and format): the copy in hand, or the file again when that one was made smaller (Copy image, Save image as).
     pub fn original(&self, s: &Save) -> Result<Arc<Image>, String> {
@@ -601,7 +636,8 @@ impl Images {
         }
     }
     /// A job ended: what it made goes into the cache.
-    fn took(&self, job: Job, made: Option<Made>) {
+    fn took(&self, job: Job, made: Result<Made, Missed>) {
+        let later = matches!(made, Err(Missed::Later)); let made = made.ok();
         let (img, painted, smaller) = made.map_or((None, None, None), |(i, p, d)| (Some(i), p, d));
         let Ok(mut st) = self.s.0.lock() else { return };
         st.jobs = st.jobs.saturating_sub(1);
@@ -619,7 +655,10 @@ impl Images {
             } else if let Some(old) = st.decoded.remove(&job.key) {
                 st.retired_decoded.push(old);
             }
-            let old = st.items.get_mut(&job.key).map(|e| { e.bytes = bytes; std::mem::replace(&mut e.slot, img.map_or(Slot::Failed, Slot::Ready)) });
+            let old = st.items.get_mut(&job.key).map(|e| { e.bytes = bytes; 
+                // still to be written: asked for again later. A hub that did not answer once does not end the wait for one that was promised.
+                let none = if later || (img.is_none() && e.tries > 0 && e.tries < 200 && matches!(e.slot, Slot::Pending)) { e.tries += 1; e.again = Some(Instant::now() + again_in(e.tries)); Slot::Pending } else { Slot::Failed };
+                std::mem::replace(&mut e.slot, img.map_or(none, Slot::Ready)) });
             if let Some(Slot::Ready(old)) = old { st.retired.push(old); }
         }
         st.done += 1;
@@ -1001,7 +1040,7 @@ mod tests {
                 let _ = s.write_all(&b2);
             });
             let t = Target { addr, token: "t".into(), tls: false };
-            assert_eq!(fetch(&t, "/message-image?entry=e&path=p").is_some(), ok);
+            assert_eq!(fetch(&t, "/message-image?entry=e&path=p").is_ok(), ok);
             srv.join().unwrap();
         }
     }
@@ -1029,7 +1068,7 @@ mod tests {
     /// Each of `urls` scrolls into view (what is painted), then all are out of view and let go.
     fn pass(im: &Images, t: &Target, urls: &[String]) -> Vec<Vec<u8>> {
         let out = urls.iter().map(|u| {
-            for _ in 0..1200 { match im.get_kept(Some(t), u) { Slot::Loading => std::thread::sleep(Duration::from_millis(5)), Slot::Failed => return Vec::new(), Slot::Ready(_) => return im.decoded(&shown_key(u)).map_or(vec![0], |r| r.as_bytes(0).unwrap().to_vec()) } }
+            for _ in 0..1200 { match im.get_kept(Some(t), u) { Slot::Loading | Slot::Pending => std::thread::sleep(Duration::from_millis(5)), Slot::Failed => return Vec::new(), Slot::Ready(_) => return im.decoded(&shown_key(u)).map_or(vec![0], |r| r.as_bytes(0).unwrap().to_vec()) } }
             panic!("still loading after 6 s")
         }).collect();
         for _ in 0..2 { im.every_part(); im.frame(); }
@@ -1090,7 +1129,7 @@ mod tests {
         let urls = ["a", "b", "c"].map(|n| format!("/message-image?entry={n}&path=%2Fa.png"));
         let draw = |shown: &[String]| { im.every_part(); im.frame(); for u in shown { im.get_kept(Some(&t), u); } };
         let arrive = |shade: u8| { let job = im.s.0.lock().unwrap().queue.pop_front().unwrap();
-            im.took(job, Some(make(Arc::new(Image::from_bytes(ImageFormat::Png, screenshot(shade, 1920, 1440))), 960))); };
+            im.took(job, Ok(make(Arc::new(Image::from_bytes(ImageFormat::Png, screenshot(shade, 1920, 1440))), 960))); };
         let here = || urls.iter().map(|u| matches!(im.s.0.lock().unwrap().items.get(&shown_key(u)).map(|e| &e.slot), Some(Slot::Ready(_)))).collect::<Vec<_>>();
         draw(&urls[..2]); im.frame(); arrive(1); im.frame(); im.frame(); arrive(2);
         assert!(im.bytes() > CACHE_BYTES); assert_eq!(here(), [true, true, false]);
@@ -1124,7 +1163,7 @@ mod tests {
         let t = Target { addr: "127.0.0.1:9".into(), token: "t".into(), tls: false }; let url = "/message-image?entry=e&path=%2Fa.png";
         let im = Images::recording(); let file = Arc::new(Image::from_bytes(ImageFormat::Png, screenshot(9, 1920, 1200)));
         let ask = |scale: f32| { im.set_scale(scale); im.frame(); im.get_kept(Some(&t), url); im.s.0.lock().unwrap().queue.pop_front().unwrap() };
-        let end = |job: Job| { let side = side_in((1920, 1200), job.keep.unwrap()); im.took(job, Some(make(file.clone(), side))) };
+        let end = |job: Job| { let side = side_in((1920, 1200), job.keep.unwrap()); im.took(job, Ok(make(file.clone(), side))) };
         let width = || im.decoded(&shown_key(url)).unwrap().size(0).width.0;
         end(ask(1.)); assert_eq!(width(), 480);
         assert!(im.loading(), "here before the poll looked: it still has to be drawn"); im.looked(); assert!(!im.loading());
@@ -1200,7 +1239,7 @@ mod tests {
         for _ in 0..1200 { if !im.loading() { break; } std::thread::sleep(Duration::from_millis(25)); }
         let kept = match im.get(Some(&t), url) {
             Slot::Ready(kept) => kept,
-            Slot::Loading => panic!("not fetched: still loading after 30s"),
+            Slot::Loading | Slot::Pending => panic!("not fetched: still loading after 30s"),
             Slot::Failed => panic!("not fetched: fetch failed"),
         };
         assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 32)), "kept smaller"); assert_eq!(im.shrunk(url), Some((4096, 64)));

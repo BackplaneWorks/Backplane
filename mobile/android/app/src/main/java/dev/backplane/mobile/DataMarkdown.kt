@@ -208,7 +208,9 @@ fun mdInlineContent(r: MdRun, chat: ChatTerm?): Map<String, androidx.compose.fou
     }
 
 private fun AnnotatedString.Builder.link(url: String, p: MdPalette, body: AnnotatedString.Builder.() -> Unit) {
-    withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)))) { body() }
+    // a thread, project, room or bot is a pill: its name on the link colour's tint
+    val pill = refKind(url).isNotEmpty()
+    withLink(LinkAnnotation.Url(url, TextLinkStyles(if (pill) SpanStyle(color = p.link, background = p.link.copy(alpha = .14f)) else SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)))) { body() }
 }
 
 private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx: InlCopy? = null, inLink: Boolean = false, allowRelativePaths: Boolean = true) {
@@ -353,7 +355,7 @@ private fun heading(level: Int) = when (level) { 1 -> 18; 2 -> 16; 3 -> 14 else 
 /** A message's Markdown. `thread` lets a picture at a path on the hub's machine load. Everything in it can be selected. */
 @Composable
 /** [mono]: the whole message in the mono face at [fontSize] (a tool's or the hub's note); else prose is the system face a size up, code staying mono. */
-fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true, fillWidth: Boolean = true, project: String = "", basePath: String = "") {
+fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true, fillWidth: Boolean = true, project: String = "", basePath: String = "", links: List<DNamedLink> = emptyList(), images: List<String> = emptyList()) {
     val dcs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     val resolvedThread = thread?.takeIf { it.isNotEmpty() } ?: if (project.isNotEmpty()) "project-home-$project" else ""
@@ -371,7 +373,8 @@ fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, c
     }
     val dark = dcs.background.red < .5f
     val pal = remember(dcs, dark, color) { MdPalette(color, color, dcs.surfaceContainerHigh, dcs.primary, dark) }
-    val display = streamed(src)
+    val named = remember(src, links, images, soft) { if (soft) src else nameLinks(src, links, images, refWords) }
+    val display = streamed(named)
     val blocks = remember(display, soft) { mdBlocks(display, soft) }
     val chat = LocalChatTerm.current?.takeIf { DataClient.has("termChat") }
     CompositionLocalProvider(LocalUriHandler provides uriHandler) {

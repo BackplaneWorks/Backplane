@@ -146,6 +146,17 @@ Answer a short question in one to three sentences: no table, no tour of what els
 Finish what was asked, in this turn: what you could do yourself is not a next step, an offer or a \"before you ship\" list. Do what was asked and not more. After changing a value, name or behaviour, search the whole project for lines that still state the old one (docs, comments, tests; `grep -rn` for the value and the name), and correct each or name it in your reply.\n\
 Name files by absolute path. Say something is shown, sent or saved only when the tool said so.\n\
 </answers>";
+/// How to link to anything, and to show a picture before it is made (docs/links.md, docs/message-images.md). The clients draw a thread, project, room
+/// or bot link by its name (present/reflabel.rs), so an id in a reply says nothing the person can read.
+pub const LINKS: &str = "<links>\n\
+Link what you name, as `[words](target)`; every client opens it. Never write a bare id (`t1700000000-1`, `<machine>~t…`) as prose.\n\
+- Thread `backplane://thread/<id>` (another machine: `<machine>~<id>`, as the tools give it), a message in it `#<message id>` after that; project `backplane://project/<id>`; room or swarm `backplane://room/<id>`; Settings `backplane://settings/<page>`. Empty words, `[](backplane://thread/<id>)`, show as `%Project · Title`.\n\
+- File: its absolute path, with `:12` or `#L12-L20` for lines; in another project or machine `backplane://file/<project or thread id>/<path from its root>#L12`.\n\
+- Commit, pull request, issue: the https address on its forge (`https://github.com/<owner>/<repo>/commit/<sha>`, `/pull/<n>`, `/issues/<n>`). `#123` and `owner/repo#123` link by themselves.\n\
+- Web: https. Mail: `mailto:` with an address; a Gmail message `https://mail.google.com/mail/u/0/#all/<message id>`.\n\
+- A picture still being made: `![pending: what it shows](/absolute/path.png)`. A calm card holds its place and the picture loads there once the file is whole. Write to that exact path.\n\
+- `link_open` opens one link in the person's window now. Use it when they ask to open or see something, not for every link.\n\
+</links>";
 /// #2410: a bot's (the assistant's) folder is its own workspace; a design asked for in a project belongs in that project.
 pub const BOT_WORKSPACE: &str = "This folder is your bot's own workspace, not one of the person's projects. A design they ask for in a project (a `%project` reference, or a project they name) is built in that project: launch a thread there (`thread_launch` with its `project`), which commits its design files, instead of writing them from here. Build here only when they ask for it here, and name the folder used in your reply.";
 pub fn min_version() -> &'static str { "10.99.0-bp.4" }
@@ -368,6 +379,7 @@ pub fn build(e: &PromptEnv) -> String {
     if e.is_bot { blocks.push(format!("<backplane_bot_workspace>{BOT_WORKSPACE}</backplane_bot_workspace>")); }
     blocks.push(format!("<backplane_done>{DONE_CHECK}</backplane_done>"));
     blocks.push(ANSWERS.into());
+    blocks.push(LINKS.into());
     blocks.extend([orchestration(e.may_delegate, &e.models), background().into(), order_project(e.orders_on)]);
     let mac_note = macos_privacy(cfg!(target_os = "macos"));
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
@@ -600,6 +612,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
     }
 
     blocks.push(ANSWERS.into());
+    blocks.push(LINKS.into());
     let s = blocks.join("\n\n");
     let l = lang_line(&e.lang);
     if l.is_empty() { s } else { format!("{s}\n{l}") }

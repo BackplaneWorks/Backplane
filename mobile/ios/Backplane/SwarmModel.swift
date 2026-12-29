@@ -95,7 +95,9 @@ struct DSwarmPost: Decodable, Equatable, Identifiable {
     var machine = ""
     /// made on a copy while the swarm's home is away: it waits to be sent, and says for which machine
     var pending = false, pendingSay = ""
-    enum CodingKeys: String, CodingKey { case id, from, thread, color, text, tags, reply, mentions, files, images, guardPost = "guard", held, at, copy, machine, pending, pendingSay }
+    enum CodingKeys: String, CodingKey { case id, from, thread, color, text, tags, reply, mentions, files, images, guardPost = "guard", held, at, copy, machine, pending, pendingSay, links }
+    /// what the hub calls the Backplane references of the text (RefLinks.swift)
+    var links: [DNamedLink] = []
     init(id: String, from: String = "", text: String = "", tags: [String] = [], files: [String] = [], images: [String] = [], guardPost: Bool = false, held: String = "", machine: String = "", pending: Bool = false) {
         self.id = id; self.from = from; self.text = text; self.tags = tags; self.files = files; self.images = images; self.guardPost = guardPost; self.held = held; self.machine = machine; self.pending = pending
     }
@@ -105,6 +107,7 @@ struct DSwarmPost: Decodable, Equatable, Identifiable {
         tags = c.list(.tags); mentions = c.list(.mentions); files = c.list(.files); images = c.list(.images); guardPost = c.b(.guardPost); at = c.n(.at)
         copy = try? c.decode([DCopyPiece].self, forKey: .copy)
         machine = c.s(.machine); pending = c.b(.pending); pendingSay = c.s(.pendingSay)
+        links = (try? c.decode([DNamedLink].self, forKey: .links)) ?? []
     }
 }
 struct DSwarmClaim: Decodable, Equatable {

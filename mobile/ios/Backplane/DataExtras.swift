@@ -403,7 +403,7 @@ struct DataRoomView: View {
                                 HStack {
                                     Spacer(minLength: 32)
                                     VStack(alignment: .trailing, spacing: 3) {
-                                        DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false)
+                                        DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false, links: p.links)
                                             .padding(.horizontal, 10).padding(.vertical, 8)
                                             .dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
                                         if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint).dChromeCap() }
@@ -416,7 +416,7 @@ struct DataRoomView: View {
                                         Spacer(minLength: 0)
                                         if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                                     }
-                                    DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false)
+                                    DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, links: p.links)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }.contentShape(Rectangle())

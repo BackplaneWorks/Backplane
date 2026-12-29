@@ -22,8 +22,19 @@ source files cannot be recovered automatically.
 Each image is limited to 24 MiB encoded and 32 megapixels. The hub verifies
 raster signatures and dimensions before retaining or serving it; SVG and HTML
 are rejected. Retained images are immutable snapshots rather than live file
-previews. Web thumbnails load lazily with fixed geometry. Failed images show
-“Image unavailable”; native thumbnails have a text failure state too.
+previews. Web thumbnails load lazily with fixed geometry.
+
+## Pictures that are not made yet
+A message may name a picture before its file is written. An agent says so with `![pending: what it shows](/absolute/path.png)`; a plain path works
+too. While the file is missing, empty or not whole (its header or end is not there) the hub answers that it is pending, not that it failed:
+`/message-image` gives 404 with `X-Backplane-Image: pending` and `no-store`, and `message.image` an error `{pending: true}`. The clients then show
+"Rendering image…" with the file's name in the picture's place, ask again after 1 s, 2 s, 4 s and so on up to 30 s, only while that place is in view,
+and draw the picture there once it is whole. The hub watches nothing.
+
+After 24 hours (7 days with the `pending` marker) from the message, a picture that never came is gone: the clients say "Image not found" with its name.
+
+A message of a linked machine names that machine's files: its pictures are asked for with the entry `<link>~<thread>|<entry>`, and the hub gets them
+from there.
 
 Run `node --test test/tools/message_images_test.cjs desktop/test/image-actions.test.cjs`
 for boundary tests and `test/tools/message_images_verify.sh` for checks,

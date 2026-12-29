@@ -6,6 +6,7 @@ import { editorButton } from "./editor";
 // inline images, safe http(s) links, /s/ shares, file:// and project file links.
 import { t } from "./i18n";
 import { blockIsCommand, inlineKind } from "./copy-kind";
+import { linkPill, pillKind, type MessageLink } from "./ref-links";
 
 export interface MarkdownFileLink {
   path: string;
@@ -23,6 +24,8 @@ export interface RenderMarkdownOptions {
   onEditor?: (path: string) => void;
   onOpenLink?: (href: string, project?: string) => void;
   files?: MarkdownFileLink[];
+  /** What the hub calls the Backplane references of the text (an entry's `links`). */
+  links?: MessageLink[];
   /** Whether bare relative paths (e.g. `mech/case_top.stl`) are auto-linkified. False in bot / unbound conversations. */
   allowRelativePaths?: boolean;
   /** Run in terminal: the chat's terminal opens with the command typed in, not run. Default: the `bp-run-in-terminal` window event. */
@@ -116,6 +119,9 @@ function makeInlineCopyButton(wrap: HTMLElement, rawText: string): HTMLButtonEle
 
 const SHARE_ROUTE_RE = /^\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+$/;
 const BACKPLANE_ID_RE = /^(?:[A-Za-z0-9._-]+~)?([tr])(\d{10,})-(\d+)$/;
+
+/** A mail address and at most a subject, a text and copies: nothing that attaches a file. */
+export const MAILTO_RE = /^mailto:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z0-9-]+(?:\?(?:subject|body|cc|bcc)=[^&\s]*(?:&(?:subject|body|cc|bcc)=[^&\s]*)*)?$/i;
 
 export function parseBackplaneId(raw: string): string | null {
   const m = BACKPLANE_ID_RE.exec(raw);
@@ -233,7 +239,7 @@ function matchFileLink(target: string, files?: MarkdownFileLink[]): MarkdownFile
 }
 
 function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMarkdownOptions): void {
-  const pathRe = /(^|[\s(\["'<])((?:file:\/\/\/?[^\s<>)"']+|\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+(?:[?#][^\s<>)"']*)?|(?:\.\.?\/|~\/|\/(?=[A-Za-z0-9._-]))[A-Za-z0-9._~+/-]+|[A-Za-z_][A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z][A-Za-z0-9]{0,9}|(?:[A-Za-z0-9._-]+~)?[tr]\d{10,}-\d+(?=$|[\s.,;:!?)\]"'>])))/g;
+  const pathRe = /(^|[\s(\["'<])((?:backplane:\/\/[a-z]+[/?][^\s<>)"']+|file:\/\/\/?[^\s<>)"']+|\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+(?:[?#][^\s<>)"']*)?|(?:\.\.?\/|~\/|\/(?=[A-Za-z0-9._-]))[A-Za-z0-9._~+/-]+|[A-Za-z_][A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z][A-Za-z0-9]{0,9}|(?:[A-Za-z0-9._-]+~)?[tr]\d{10,}-\d+(?=$|[\s.,;:!?)\]"'>])))/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = pathRe.exec(text)) !== null) {
@@ -247,20 +253,9 @@ function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMa
     while (path.length > 0 && /[.,;:!?)\]]/.test(path[path.length - 1])) {
       path = path.slice(0, -1);
     }
-    const bpRef = parseBackplaneId(path);
+    const bpRef = parseBackplaneId(path) ?? (pillKind(path) ? path : null);
     if (bpRef) {
-      const a = document.createElement("a");
-      a.className = "bp-md-link bp-md-ref";
-      a.href = "#";
-      a.setAttribute("data-bp-link", bpRef);
-      a.title = bpRef;
-      a.textContent = path;
-      a.addEventListener("click", (ev) => {
-        ev.preventDefault();
-        if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
-        opts?.onOpenLink?.(bpRef);
-      });
-      parent.appendChild(a);
+      parent.appendChild(linkPill(bpRef, "", opts?.links, opts?.onOpenLink));
       if (path.length < raw.length) {
         parent.appendChild(document.createTextNode(raw.slice(path.length)));
       }
@@ -290,7 +285,7 @@ function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMa
       continue;
     }
     const fileUrlTarget = parseFileUrl(path);
-    if (!path || !/[A-Za-z0-9]/.test(path) || (path.includes("://") && !fileUrlTarget)) {
+    if (!path || !/[A-Za-z0-9]/.test(path) || (path.includes("://") && !fileUrlTarget && !path.startsWith("backplane://file/"))) {
       parent.appendChild(document.createTextNode(raw));
       last = start + raw.length;
       continue;
@@ -527,6 +522,12 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
         const bpRef = !inLink
           ? (parseBackplaneId(codeText) ?? (/^backplane:\/\/[^\s<>"'`\0]+$/.test(codeText) ? codeText : null))
           : null;
+        if (bpRef && pillKind(bpRef)) {
+          parent.appendChild(linkPill(bpRef, "", opts?.links, opts?.onOpenLink));
+          i = e + 1;
+          last = i;
+          continue;
+        }
         if (bpRef) {
           const a = document.createElement("a");
           a.className = "bp-md-link bp-md-ref";
@@ -632,6 +633,17 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
               }
             }
             parent.appendChild(img);
+          } else if (!opts?.document && opts?.onOpenLink && !inLink && (parseFileUrl(src) ?? (isAbsoluteOrSelfRootedPath(src) && !/^(?:\/(?:s|blob)\/|backplane:)/.test(src) ? src : null))) {
+            // the picture itself is drawn under the message (`images`), or its card while it is made; here its words open it
+            const target = parseFileUrl(src) ?? src;
+            const a = document.createElement("a");
+            a.className = "bp-md-link bp-md-file";
+            a.href = "#";
+            a.title = target;
+            a.setAttribute("data-bp-link", target);
+            a.textContent = m.label.replace(/^pending(?::\s*|$)/i, "") || target.slice(target.replace(/\\/g, "/").lastIndexOf("/") + 1);
+            a.addEventListener("click", (ev) => { ev.preventDefault(); opts.onOpenLink?.(target); });
+            parent.appendChild(a);
           } else {
             const span = document.createElement("code");
             span.className = "bp-code-inline";
@@ -668,6 +680,14 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
               });
             }
             appendInline(a, m.label || shareRoute, opts, true);
+            parent.appendChild(a);
+          } else if (isBp && pillKind(dest)) {
+            parent.appendChild(linkPill(dest, m.label, opts?.links, opts?.onOpenLink));
+          } else if (MAILTO_RE.test(dest)) {
+            const a = document.createElement("a");
+            a.className = "bp-md-link";
+            a.href = dest;
+            appendInline(a, m.label, opts, true);
             parent.appendChild(a);
           } else if (hubPath) {
             const target = local ? withLineAnchor(local, dest) : fileUrl ?? normalizeHubTarget(dest);

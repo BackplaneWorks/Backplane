@@ -82,8 +82,11 @@ fn shape(k: &str, xs: &[String]) -> bool {
     }
 }
 
+/// `L12` or `L12-L20`: a file link's lines.
+fn line_frag(f: &str) -> bool { let n = |s: &str| s.strip_prefix('L').is_some_and(|d| digits(d) && d.len() < 10); match f.split_once('-') { Some((a, b)) => n(a) && n(b), None => n(f) } }
+
 fn checked(k: &str, xs: Vec<String>, f: String) -> Option<Ref> {
-    if KINDS.contains(&k) && shape(k, &xs) && xs.iter().all(|x| !x.is_empty()) && (f.is_empty() || k == "thread") { Some(Ref { kind: k.into(), rest: xs, frag: f }) } else { None }
+    if KINDS.contains(&k) && shape(k, &xs) && xs.iter().all(|x| !x.is_empty()) && (f.is_empty() || k == "thread" || (k == "file" && line_frag(&f))) { Some(Ref { kind: k.into(), rest: xs, frag: f }) } else { None }
 }
 
 fn parse_path(p: &str, f: &str) -> Option<Ref> {

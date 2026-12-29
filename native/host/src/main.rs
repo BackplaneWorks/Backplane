@@ -356,6 +356,7 @@ async fn run(a: Args) -> Result<()> {
     // the policies (autosettle, alerts, told, summaries, liveness, star nudge...): keep the Arc, the view lane reads it. Safe mode runs them passive
     let passive = if guard::safe() { Some(true) } else { copy::passive_from(copy::person_turn_allowed()) };
     let _policies = statehost::start_with(hub.clone(), passive);
+    present::reflabel::start(&hub);
     if let Some(b) = &bots { let p = _policies.clone(); b.set_star(std::sync::Arc::new(move |msg: &str, now: u64| p.star_prompt(msg, now))); } // the star nudge counts a person's bots.say / bots.post
     let (events, torn) = (hub.store.len(), hub.store.torn_bytes);
     eprintln!("presenter: {}; events: {}; torn tail bytes: {}", hub.presenter.name(), events, torn);
@@ -405,6 +406,7 @@ fn agents_up(hub: &std::sync::Arc<Hub>, ag: &std::sync::Arc<agents::Agents>) {
     settings::order::resume(ag.clone()); // Od.resume: follow every order not yet delivered (a copy follows none)
     files::tools::register(hub, ag);
     files::share::register(hub, ag);
+    files::openlink::register(hub, ag); // link_open: one link for the person, now
     // SolidCraft's MCP tools for agents, through the harness (agents/solidcad.rs): the managed program, bridged to the pane's SolidCraft when one runs
     agents::solidcad::register(hub, ag, agents::solidcad::Seam { cli: Box::new(solidcraft::runtime::cli_path), control: Box::new(|root| solidcraft::embed::control(root).map(|c| (c.port, c.token))) });
     fab::tools(hub, ag); // the agents' fab_profile

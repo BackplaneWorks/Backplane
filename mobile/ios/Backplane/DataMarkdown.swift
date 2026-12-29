@@ -156,7 +156,8 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
         if code { a.backgroundColor = BackplaneDesign.raised }
         if let u = f.link {
             a.link = u
-            if f.showLink { a.foregroundColor = BackplaneDesign.accent; a.underlineStyle = .single }
+            if f.showLink, !dRefKind(u.absoluteString).isEmpty { a.foregroundColor = BackplaneDesign.accent; a.backgroundColor = BackplaneDesign.accent.opacity(0.14) } // a thread, project, room or bot is a pill
+            else if f.showLink { a.foregroundColor = BackplaneDesign.accent; a.underlineStyle = .single }
             else { a.foregroundColor = textColor }
         }
         out.append(a)
@@ -286,6 +287,20 @@ final class DMdPics {
     }
 }
 
+/// The app's own words for a reference the hub has no name for.
+func dRefWords(_ kind: String, _ missing: Bool, _ away: Bool) -> String {
+    switch (kind, missing) {
+    case ("project", false): return Tr.k("pill.kind.project")
+    case ("room", false): return Tr.k("pill.kind.room")
+    case ("bot", false): return Tr.k("pill.kind.bot")
+    case (_, false): return Tr.k("pill.kind.thread")
+    case ("project", true): return Tr.k("ref.project.unknown")
+    case ("room", true): return Tr.k("ref.room.unknown")
+    case ("bot", true): return Tr.k("ref.bot.unknown")
+    default: return Tr.k(away ? "ref.thread.away" : "ref.thread.unknown")
+    }
+}
+
 // MARK: views
 
 struct DataMarkdown: View {
@@ -311,11 +326,14 @@ struct DataMarkdown: View {
     var project = ""
     /// optional project-relative path of the Markdown file being viewed, so document-relative links resolve against its directory
     var basePath = ""
+    /// what the hub calls the Backplane references of the text (data/1 `links`): shown in the id's place
+    var links: [DNamedLink] = []
     @State private var viewer: DReplyOpen?
     @Environment(\.runInTerminal) private var runInTerminal
     var body: some View {
         let layout = dMdLayout(streamed(text), images: images)
-        let blocks = dMdBlocks(layout.text)
+        // a file of the project (basePath) keeps its bytes; a message names what it links
+        let blocks = dMdBlocks(basePath.isEmpty ? dNameLinks(layout.text, links: links, images: layout.loose, words: dRefWords) : layout.text)
         let (entry, all) = (entry, images)
         let show: (String) -> Void = { viewer = DReplyOpen(entry: entry, all: all, start: ReplyImages.start($0, in: all)) }
         let pics = images.isEmpty ? nil : DMdPicPlan(blocks: blocks, entry: entry, layout: layout, open: show)

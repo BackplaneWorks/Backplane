@@ -155,13 +155,15 @@ struct DEntry: Codable, Equatable, Identifiable {
     var queued = false        // queued for an away home machine (docs/PHONE-DATA.md, The home)
     var files: [DFileLink] = []   // the files a reply names that the hub serves (feature fileLinks): a tap on one downloads it (FileFetch.swift, DataDownloads.swift)
     var refs: [DWordRef] = []         // the person's message: its resolved words (data/1 `refs`), each drawn as a pill in the word's place (feature skillrefs)
+    var links: [DNamedLink] = []      // what the hub calls the Backplane references of the text (data/1 `links`): shown in the id's place (RefLinks.swift)
+    var imageEntry = ""               // what `message.image` is asked with for a message of a linked machine; "": its id
     // phone-only, never on the wire: a message sent and not yet confirmed, or one the hub refused
     var sending = false
     var failed = false
     var localImages: [Data] = []   // the pictures of a message this phone is sending (JPEG), shown before the hub has them
     var attached: [DAttachedFile] = []   // the files (not pictures) a person's message carries (data/1 `attached`): chips in the bubble
     var replyParam: [String: String]?   // the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
-    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs }
+    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs, links, imageEntry }
     init(id: String, kind: String, text: String, at: Int, clientId: String? = nil, live: Bool = false) {
         self.id = id; self.kind = kind; self.text = text; self.at = at; self.clientId = clientId; self.live = live
     }
@@ -188,6 +190,8 @@ struct DEntry: Codable, Equatable, Identifiable {
         queued = c.bool(.queued)
         files = ((try? c.decode([DFileLink].self, forKey: .files)) ?? []).filter { !$0.path.isEmpty }
         refs = ((try? c.decode([DWordRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty }
+        links = ((try? c.decode([DNamedLink].self, forKey: .links)) ?? []).filter { !$0.ref.isEmpty && !$0.text.isEmpty }
+        imageEntry = c.str(.imageEntry)
     }
     /// The message's reference words of every kind by the word as written (docs/PHONE-DATA.md, Pills).
     var pills: [String: DWordRef] { refs.isEmpty ? [:] : Dictionary(refs.map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }
@@ -583,8 +587,9 @@ struct DPost: Decodable, Identifiable {
     var id: String; var from: String; var text: String; var at: Int
     var copy: [DCopyPiece]?   // its code to copy, as the hub lists it; nil: the phone's own rules (Copyable.spans)
     var images: [String]
-    enum CodingKeys: String, CodingKey { case id, from, text, at, copy, images }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); from = c.str(.from); text = c.str(.text); at = c.int(.at); images = (try? c.decode([String].self, forKey: .images)) ?? []; copy = try? c.decode([DCopyPiece].self, forKey: .copy) }
+    var links: [DNamedLink]   // what the hub calls the Backplane references of the text (RefLinks.swift)
+    enum CodingKeys: String, CodingKey { case id, from, text, at, copy, images, links }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); from = c.str(.from); text = c.str(.text); at = c.int(.at); images = (try? c.decode([String].self, forKey: .images)) ?? []; links = (try? c.decode([DNamedLink].self, forKey: .links)) ?? []; copy = try? c.decode([DCopyPiece].self, forKey: .copy) }
 }
 struct DPosts: Decodable { let posts: [DPost] }
 struct DThreadOpt: Decodable { var thread: DThread?

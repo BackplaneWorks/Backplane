@@ -8,8 +8,16 @@ use std::ops::Range;
 pub struct Style { pub bold: bool, pub italic: bool, pub code: bool, pub link: Option<Link>,
     /// a document's: struck through, a key (`<kbd>`), a small raised or lowered run (`<sup>`, `<sub>`: drawn dimmer, the line keeps one size)
     pub strike: bool, pub kbd: bool, pub small: bool,
+    /// a link to a thread, project, room or bot under its name (the hub's `pill`, present/reflabel.rs): drawn as a pill
+    pub pill: Option<PillLook>,
     /// a code span's copy button (the hub's `copy`, md/copy.rs): a command also gets Run in terminal
     pub copy: Option<CopyAs> }
+/// How a named reference stands: here, or one no hub knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PillLook { Here, Missing }
+impl PillLook {
+    fn of(n: &Value) -> Option<PillLook> { n["pill"].is_string().then(|| if n["state"] == "missing" { PillLook::Missing } else { PillLook::Here }) }
+}
 /// What a code span is to copy, as the hub says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyAs { Cmd, Path, Url, Hash, Id }
@@ -155,22 +163,33 @@ pub fn word_ranges(s: &str, words: &[String]) -> Vec<(usize, usize)> {
 /// its description, and for a skill how it stands in the thread (`ok`: the agent loads it, `file`: the agent reads its SKILL.md, `missing`: no such skill)
 /// and its SKILL.md (the hub's `refs`: session/mention.rs `refs_in`, agents/skills.rs `chips`).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct RefChip { pub word: String, pub kind: String, pub id: String, pub name: String, pub state: String, pub desc: String, pub path: String }
+pub struct RefChip { pub word: String, pub kind: String, pub id: String, pub name: String, pub state: String, pub desc: String, pub path: String,
+    /// what the pill says when that is not the word itself (an address under its name: `word` is `backplane://thread/…`)
+    pub shown: String }
 impl RefChip {
+    /// A message's address and what it is called (the hub's `links`: present/reflabel.rs).
+    pub fn of_link(l: &serde_json::Value) -> Option<RefChip> {
+        let g = |k: &str| l[k].as_str().unwrap_or("").to_string();
+        let (word, shown) = (g("ref"), g("text"));
+        if word.is_empty() || shown.is_empty() { return None }
+        let open = if g("open").is_empty() { word.clone() } else { g("open") };
+        Some(RefChip { word, kind: "link".into(), id: open, name: shown.clone(), state: g("state"), desc: String::new(), path: String::new(), shown }) // i18n-ok: a kind
+    }
     pub fn of(r: &serde_json::Value) -> Option<RefChip> {
         let g = |k: &str| r[k].as_str().unwrap_or("").to_string();
         let (word, kind) = (g("word"), g("kind"));
         if word.len() < 2 || !word.starts_with(['$', '@', '>', '%', '#', '&', '~']) || !matches!(kind.as_str(), "skill" | "bot" | "thread" | "project" | "room" | "model" | "machine") { return None }
-        if kind != "skill" { return Some(RefChip { name: if g("label").is_empty() { word[1..].to_string() } else { g("label") }, word, kind, id: g("id"), state: "ok".into(), desc: g("desc"), path: String::new() }) }
+        if kind != "skill" { return Some(RefChip { name: if g("label").is_empty() { word[1..].to_string() } else { g("label") }, word, kind, id: g("id"), state: "ok".into(), desc: g("desc"), path: String::new(), shown: String::new() }) }
         // a hub from before `state` (a thread on another machine) says it in its note only
         /* i18n-ok: the hub's notes, compared */ let state = match (g("state"), g("note").as_str()) { (s, _) if !s.is_empty() => s, (_, "no such skill here") => "missing".into(), (_, "read from file") => "file".into(), _ => "ok".into() };
-        Some(RefChip { name: if g("name").is_empty() { word[1..].to_string() } else { g("name") }, word, kind, id: String::new(), state, desc: g("desc"), path: g("path") })
+        Some(RefChip { name: if g("name").is_empty() { word[1..].to_string() } else { g("name") }, word, kind, id: String::new(), state, desc: g("desc"), path: g("path"), shown: String::new() })
     }
     pub fn missing(&self) -> bool { self.state == "missing" }
     /// What a click on the pill opens: a bot, a thread, a project or a room by its id (a skill opens its SKILL.md as a link does; a model and a machine open nothing).
-    pub fn opens(&self) -> Option<(String, String)> { (!self.id.is_empty() && matches!(self.kind.as_str(), "bot" | "thread" | "project" | "room")).then(|| (self.kind.clone(), self.id.clone())) }
+    pub fn opens(&self) -> Option<(String, String)> { (!self.id.is_empty() && matches!(self.kind.as_str(), "bot" | "thread" | "project" | "room" | "link")).then(|| (self.kind.clone(), self.id.clone())) }
     /// What pointing at the pill says: its name over its description and what it is; a skill says how the agent gets it, or that there is no such skill.
     pub fn tip(&self) -> (String, String) {
+        if self.kind == "link" { return (self.name.clone(), super::linkroute::target(&self.id)) }
         /* i18n-ok: drawn through trs */ let what = match (self.kind.as_str(), self.state.as_str()) { ("skill", "missing") => "No such skill here", ("skill", "file") => "The agent reads this skill from its file", ("skill", _) => "", (k, _) => k };
         let body = [self.desc.as_str(), what].into_iter().filter(|x| !x.is_empty()).map(|x| if x == what { crate::i18n::trs(x) } else { x.to_string() }).collect::<Vec<_>>().join("\n");
         (if self.kind == "skill" { format!("${}", self.name) } else { self.name.clone() }, body)
@@ -189,6 +208,10 @@ pub fn user_segments(text: &str, pills: &[RefChip], allow_relative: bool) -> Vec
     if pills.is_empty() { return linked.into_iter().map(UserSeg::Span).collect() }
     let mut out = Vec::new();
     for s in linked {
+        // an address (`t179…`, `backplane://thread/…`) stands under the name the hub gave it
+        if let Some(k) = s.style.link.as_ref().and_then(|l| pills.iter().find(|k| k.kind == "link" && k.word == l.href.split('#').next().unwrap_or(""))) {
+            out.push(UserSeg::Pill(RefChip { word: s.text, ..k.clone() })); continue
+        }
         if s.style != Style::default() { out.push(UserSeg::Span(s)); continue }
         let mut at = 0;
         for r in super::pills::all_tokens(&s.text) {
@@ -233,10 +256,11 @@ fn inline(node: &Value, style: &Style, out: &mut Vec<Span>, depth: usize) {
         "img" => { push(out, node["alt"].as_str().unwrap_or(""), style); return; }
         "picture" => { if let Some(i) = kids(node).iter().find(|k| k["tag"] == "img") { inline(i, style, out, depth + 1) } return; }
         "source" => return,
-        "a" => if let Some(h) = node["href"].as_str().or_else(|| node["ref"].as_str()) { s.link = Some(Link { href: h.to_string(), file: node["file"].as_bool().unwrap_or(false) }); },
+        "a" => if let Some(h) = node["href"].as_str().or_else(|| node["ref"].as_str()) { s.link = Some(Link { href: h.to_string(), file: node["file"].as_bool().unwrap_or(false) }); s.pill = PillLook::of(node); },
         "br" => { push(out, "\n", style); return; }
         _ => {}
     }
+    if s.pill == Some(PillLook::Missing) && node["tag"] == "a" { let mut t = String::new(); text_of(node, &mut t, depth); push(out, &crate::i18n::trs(&t), &s); return; }
     for k in node["kids"].as_array().into_iter().flatten() { inline(k, &s, out, depth + 1); }
 }
 fn push(out: &mut Vec<Span>, text: &str, style: &Style) {
@@ -285,7 +309,7 @@ fn flow_parts(n: &Value, style: &Style, out: &mut Vec<Inline>, depth: usize) {
     let mut s = style.clone();
     match tag {
         "strong" | "b" => s.bold = true, "em" | "i" => s.italic = true, "del" | "s" => s.strike = true,
-        "a" => if let Some(h) = n["href"].as_str().or_else(|| n["ref"].as_str()) { s.link = Some(Link { href: h.to_string(), file: n["file"].as_bool().unwrap_or(false) }); },
+        "a" => if let Some(h) = n["href"].as_str().or_else(|| n["ref"].as_str()) { s.link = Some(Link { href: h.to_string(), file: n["file"].as_bool().unwrap_or(false) }); s.pill = PillLook::of(n); },
         _ => {}
     }
     for k in kids(n) { flow_parts(k, &s, out, depth + 1); }

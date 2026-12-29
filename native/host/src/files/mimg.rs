@@ -356,7 +356,7 @@ fn read_stamped(file: &Path) -> Result<Stamped, &'static str> {
     let f = std::fs::OpenOptions::new().read(true).custom_flags(crate::plat::fs::O_NONBLOCK | crate::plat::fs::O_NOFOLLOW).open(file).map_err(|_| "Image unavailable")?;
     let st = f.metadata().map_err(|_| "Image unavailable")?;
     if !st.is_file() || st.dev() != before.dev() || st.ino() != before.ino() || st.len() != before.len() { return Err("Image changed") }
-    Ok((read_opened_image(f, &st)?, st.modified().unwrap_or_else(std::time::SystemTime::now)))
+    Ok((read_opened_image(f, &st)?, st.modified().unwrap_or_else(|_| std::time::SystemTime::now())))
 }
 /// mi_dir: <home>/message-images, private (0700, ours).
 fn snapshot_dir(home: &Path) -> Result<PathBuf, &'static str> {
@@ -460,7 +460,7 @@ fn read_source_bytes(link: impl FnOnce() -> Result<std::fs::File, &'static str>,
         Err("Image symlink") => {
             let file = link()?;
             let md = file.metadata().map_err(|_| "Image unavailable")?;
-            Ok((read_opened_image(file, &md)?, md.modified().unwrap_or_else(std::time::SystemTime::now)))
+            Ok((read_opened_image(file, &md)?, md.modified().unwrap_or_else(|_| std::time::SystemTime::now())))
         }
         Err(e) => Err(e),
     }

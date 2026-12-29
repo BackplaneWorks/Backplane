@@ -15,6 +15,8 @@ import { Pictures } from "./picture-again";
 import { showSmallPicture } from "./small-picture";
 import { ImageUrlCache } from "./snapshot-cache";
 import { t, trs } from "./i18n";
+import type { MessageLink } from "./ref-links";
+import { pictureState } from "./picture-state";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
 import { renderMarkdown } from "./md";
 import { formatAge } from "./sidebar";
@@ -89,6 +91,8 @@ export interface SwarmPost {
   mentions: string[];
   files: string[];
   images: string[];
+  /** What the hub calls the Backplane references of `text`. */
+  links: MessageLink[];
   guard: boolean;
   held: string;
   at: number;
@@ -129,6 +133,7 @@ export interface SwarmViewCallbacks {
   /** the agents and models a member may be (the hub's `thread.picker` for a member's thread), for Add member's choices */
   onLoadPicker?: (thread: string) => Promise<unknown>;
   onOpenThread: (threadId: string) => void;
+  onOpenLink?: (href: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
 }
 
@@ -215,6 +220,7 @@ export function parseSwarmBoard(raw: unknown): SwarmBoardData {
           mentions: strList(p.mentions),
           files: strList(p.files),
           images: strList(p.images),
+          links: Array.isArray(p.links) ? p.links as MessageLink[] : [],
           guard: Boolean(p.guard),
           held: typeof p.held === "string" ? p.held : p.held === true ? "held" : "",
           at: normMs(p.at),
@@ -372,7 +378,7 @@ export class SwarmView {
     this.renderBoard();
   }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
-  private postPictures = new Pictures(new ImageUrlCache(), showSmallPicture);
+  private postPictures = new Pictures(new ImageUrlCache(), showSmallPicture, pictureState);
 
   private pollTimer: number | null = null;
   private loadingGen = -1;
@@ -1011,7 +1017,7 @@ export class SwarmView {
     }
 
     const body = el("div", "bp-swarm-post-body bp-msg-md");
-    body.appendChild(renderMarkdown(p.text, { allowRelativePaths: Boolean(this.board?.room?.project) }));
+    body.appendChild(renderMarkdown(p.text, { links: p.links, onOpenLink: this.cb.onOpenLink, allowRelativePaths: Boolean(this.board?.room?.project) }));
     highlightSwarmMentions(body, p.mentions, memberMap);
 
     let imgsEl: HTMLElement | null = null;

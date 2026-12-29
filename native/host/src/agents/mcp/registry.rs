@@ -60,6 +60,7 @@ tool_sets! {
     wake::WakeTools => checked(&wake::NAMES, wake::defs(&wake::NAMES)),
     files::tools::Tools => checked(files::tools::NAMES, files::tools::defs()),
     files::share::Tool => files::share::defs(),
+    files::openlink::Tools => vec![files::openlink::def()],
     fab::Tools => vec![fab::tool_def()],
     plan::Tools => checked(plan::NAMES, plan::defs()),
     review::Tools => vec![review::tool_def(), review::judged_def(), review::gerber_verify_def()],

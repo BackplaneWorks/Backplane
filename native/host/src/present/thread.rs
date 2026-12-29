@@ -1499,6 +1499,8 @@ struct CachedTimeline {
     backend: bool,
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
+    /// the references the messages name and what they were called (reflabel.rs)
+    watched_labels: Vec<(md::refs::Ref, Option<super::reflabel::Label>)>,
     watched_projects: Vec<super::mailpush::ProjectWatch>,
     watched_refs: Vec<WatchedRefMsg>,
     has_machine_refs: bool,
@@ -1578,6 +1580,11 @@ fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, proje
         if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
             return false;
         }
+    }
+    if !e.watched_labels.is_empty() {
+        let here = super::reflabel::here();
+        let names = super::reflabel::Names { local: projects.local, far: projects.far, here: &here };
+        if e.watched_labels.iter().any(|(r, l)| names.label(r, &e.key.thread) != *l) { return false; }
     }
     for (tid, title) in &e.watched_titles {
         if st.threads.get(tid).map(|t| t.title.as_str()).unwrap_or("") != title.as_str() {
@@ -2443,6 +2450,17 @@ pub(super) fn thread_with_projects(
             Some(val)
         }).collect()
     };
+    let here_name = super::reflabel::here();
+    let names = super::reflabel::Names { local: projects.local, far: projects.far, here: &here_name };
+    // the reply being written names its references too (its paragraphs are kept by their text, so the names go on a copy)
+    let paras = |backend: bool| -> Vec<std::sync::Arc<Value>> {
+        paras(backend).into_iter().map(|p| {
+            if !p["text"].as_str().is_some_and(super::reflabel::may) { return p }
+            let mut v = std::sync::Arc::unwrap_or_clone(p);
+            if let Some(b) = v.get_mut("blocks").and_then(Value::as_array_mut) { super::reflabel::apply(b, &mut |r| names.label(r, thread)) }
+            std::sync::Arc::new(v)
+        }).collect()
+    };
     let timeline = |cached: &CachedTimeline| {
         let paras = paras(cached.backend);
         let mut tail = Vec::with_capacity(cached.tail_entries.len() + paras.len() + usize::from(running));
@@ -2523,6 +2541,7 @@ pub(super) fn thread_with_projects(
         let fold_open_fn = |id: &str| super::window::fold_choice_with_session(params, session, id);
         let mut watched_titles: Vec<(String, String)> = Vec::new();
         let mut watched_projects: Vec<super::mailpush::ProjectWatch> = Vec::new();
+        let mut watched_labels: Vec<(md::refs::Ref, Option<super::reflabel::Label>)> = Vec::new();
         let mut watched_refs: Vec<WatchedRefMsg> = Vec::new();
         let mut has_machine_refs = false;
         let mut has_model_refs = false;
@@ -2568,6 +2587,25 @@ pub(super) fn thread_with_projects(
                     });
                 }
                 if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
+                // a linked machine's reply: its pictures are files there, asked for through its thread (files/imgroutes.rs)
+                if thread.contains('~') && e["kind"] == "assistant" && e["images"].is_array() {
+                    let paths = crate::files::mimg::peer_paths(e["text"].as_str().unwrap_or(""));
+                    e["images"] = json!(images_for_paths(&format!("{thread}|{}", e["id"].as_str().unwrap_or("")), &paths));
+                }
+                // a thread, project, room or bot the text names is shown by its name (reflabel.rs), looked up again when the cache is
+                if e["text"].as_str().is_some_and(super::reflabel::may) {
+                    let mut name = |r: &md::refs::Ref| {
+                        if let Some((_, l)) = watched_labels.iter().find(|(k, _)| k == r) { return l.clone() }
+                        let l = names.label(r, thread);
+                        watched_labels.push((r.clone(), l.clone()));
+                        l
+                    };
+                    if let Some(b) = e.get_mut("blocks").and_then(Value::as_array_mut) { super::reflabel::apply(b, &mut name) }
+                    else if e["kind"] == "user" {
+                        let links = super::reflabel::links_with(e["text"].as_str().unwrap_or(""), &mut name);
+                        if !links.is_empty() { e["links"] = Value::Array(links) }
+                    }
+                }
                 if e["kind"] == "user" {
                     let text = e["text"].as_str().unwrap_or("");
                     let Some(refs) = try_refs(|| {
@@ -2647,6 +2685,7 @@ pub(super) fn thread_with_projects(
             if let Some(prev) = prev_opt {
                 ws.extend(prev.watched_settings.iter().cloned());
                 watched_titles.extend(prev.watched_titles.iter().cloned());
+                for w in &prev.watched_labels { if !watched_labels.contains(w) { watched_labels.push(w.clone()) } }
                 for w in &prev.watched_refs {
                     if !watched_refs.iter().any(|cur| cur.sigil_text == w.sigil_text) {
                         watched_refs.push(w.clone());
@@ -2688,6 +2727,7 @@ pub(super) fn thread_with_projects(
                 backend,
                 watched_settings: ws,
                 watched_titles,
+                watched_labels,
                 watched_projects,
                 watched_refs,
                 has_machine_refs,
@@ -2749,6 +2789,7 @@ pub(super) fn thread_with_projects(
                     backend,
                     watched_settings: ws,
                     watched_titles,
+                    watched_labels,
                     watched_projects,
                     watched_refs,
                     has_machine_refs,
@@ -3036,6 +3077,7 @@ mod tests {
                 ord.remove("dismissable");
             }
         }, _ => {} }
+        super::super::reflabel::as_recorded(&mut v);
         v
     }
     fn fixture() -> Value { serde_json::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-pair.json")).unwrap()).unwrap() }

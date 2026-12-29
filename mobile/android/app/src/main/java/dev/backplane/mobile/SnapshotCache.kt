@@ -144,6 +144,8 @@ class SnapshotCache(private val rootDir: File) {
                     }))
                 }
                 if (o.images.isNotEmpty()) put("images", JSONArray(o.images))
+                if (o.imageEntry.isNotEmpty()) put("imageEntry", o.imageEntry)
+                if (o.links.isNotEmpty()) put("links", namedLinksJson(o.links))
                 if (o.refs.isNotEmpty()) {
                     put("refs", JSONArray(o.refs.map { r ->
                         JSONObject().put("word", r.word).put("kind", r.kind).put("id", r.id)

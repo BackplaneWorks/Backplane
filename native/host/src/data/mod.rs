@@ -1239,8 +1239,9 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
             with_attached(&mut en, &r.text);
         }
         if crate::present::thread::hidden(bot, &r.id, &r.role, &r.text) || (bot && backend.contains(&r.id)) { en["agentOnly"] = json!(true) }
+        crate::present::reflabel::with_links(&mut en, &r.thread, &mut Default::default());
         if kind == "assistant" {
-            with_images(&mut en, &r.text); with_files(&mut en, &r.text); with_copy(&mut en);
+            with_images(&mut en, &r.text, &r.thread); with_files(&mut en, &r.text, &r.thread); with_copy(&mut en);
             if let Some(mut p) = crate::present::mailpush::card(&r.id, &r.akind, &r.text, r.at) {
                 let acked = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
                     let all_at: u64 = st.settings.get(&crate::present::mailpush::ack_all_key(&r.thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1724,14 +1725,19 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
 }
 /// Feature `replyImages`: the images a reply names (a path on a line, in backticks, a list, bold, `~/`, `![alt](path)`, a folder then its files),
 /// the desktop's own list (`files::mimg::paths`, in the message's spelling), as `images`; the phone draws each and reads it with `message.image`.
-fn with_images(en: &mut Value, text: &str) {
+fn with_images(en: &mut Value, text: &str, thread: &str) {
     if !crate::files::mimg::may(text) { return }
-    let p = crate::files::mimg::paths(text);
+    // a linked machine's message: its paths are that machine's, and the picture is asked for through its thread (`<link>~<thread>|<entry>`)
+    let far = thread.contains('~');
+    let p = if far { crate::files::mimg::peer_paths(text) } else { crate::files::mimg::paths(text) };
+    if far && !p.is_empty() { en["imageEntry"] = json!(format!("{thread}|{}", s(en, "id"))) }
     if !p.is_empty() { en["images"] = json!(p) }
 }
 /// Feature `fileLinks`: the files a reply names that this hub serves (`files::share::linkable`: under a project, no secret), as
 /// `files: [{path, name, size, open}]`; a client draws each `path` in the text as a link and reads it from `/file?path=` (ranged).
-fn with_files(en: &mut Value, text: &str) {
+/// A mirrored thread's paths are another machine's, so a file of the same name here says nothing about them.
+fn with_files(en: &mut Value, text: &str, thread: &str) {
+    if thread.contains('~') { return }
     let f = crate::files::share::linkable(text);
     if !f.is_empty() { en["files"] = json!(f) }
 }
@@ -2971,11 +2977,12 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                     if let Some(a) = desktop_images(&hub.cfg.home, &th, &said) { en["attachments"] = a }
                 }
                 if kind == "assistant" {
-                    with_images(&mut en, s(&e, "text")); with_files(&mut en, s(&e, "text")); with_copy(&mut en);
+                    with_images(&mut en, s(&e, "text"), &th); with_files(&mut en, s(&e, "text"), &th); with_copy(&mut en);
                     let push_raw = e.get("push").filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();
                     if let Some(p) = crate::present::mailpush::card(id, &push_raw, s(&e, "text"), e["at"].as_u64().unwrap_or(0)) { en["push"] = p }
                 }
                 if kind == "user" { with_refs(&mut en); with_skill_refs(&mut en, &th); if let Some(x) = recalled(hub, &th, id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
+                crate::present::reflabel::with_links(&mut en, &th, &mut Default::default());
                 if kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
             }
             "MessageAttached" if subs.watches(&th) => {

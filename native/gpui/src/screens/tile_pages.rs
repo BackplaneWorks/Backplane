@@ -373,7 +373,7 @@ pub(crate) fn settled(
             let image = |url: &str| match screens.images.peek(url)? {
                 super::images::Slot::Ready(_) => Some("ready"),
                 super::images::Slot::Failed => Some("error"),
-                super::images::Slot::Loading => None,
+                super::images::Slot::Pending | super::images::Slot::Loading => None,
             };
             if focused(thread, row) && file.is_object() {
                 if file["error"].as_str().is_some_and(|s| !s.is_empty()) {

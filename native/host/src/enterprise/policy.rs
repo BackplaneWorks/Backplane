@@ -1987,6 +1987,11 @@ impl PolicyState {
             }
             "files_delete" => self.check_capability(Capability::ToolsFilesDelete),
             "files_list" | "files_read" | "files_show" => Ok(()),
+            // a link opened for the person: a web address by the web rules, the rest is Backplane's own screens
+            "link_open" => match args["url"].as_str().map(str::trim).filter(|u| ["http:", "https:"].iter().any(|s| u.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)))) {
+                Some(url) => self.check_web_url(url),
+                None => Ok(()),
+            },
             "file_share" => self.check_capability(Capability::CollabFilesShareExternal),
 
             // Browser / Preview

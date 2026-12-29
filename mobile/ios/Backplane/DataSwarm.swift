@@ -215,7 +215,7 @@ struct DataSwarmPost: View {
                     Spacer(minLength: 32)
                     VStack(alignment: .trailing, spacing: 3) {
                         VStack(alignment: .leading, spacing: 6) {
-                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, fillWidth: false, project: project)
+                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, fillWidth: false, project: project, links: post.links)
                             if !post.files.isEmpty { files }
                         }
                         .padding(.horizontal, 10).padding(.vertical, 8)
@@ -238,7 +238,7 @@ struct DataSwarmPost: View {
                 case .synthesis:
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)); DSwarmMachineBadge(machine: post.machine, off: authorOff) }
-                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project)
+                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links)
                     }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).padding(.vertical, 8)
                 default:
                     HStack(alignment: .top, spacing: 8) {
@@ -251,7 +251,7 @@ struct DataSwarmPost: View {
                                 Spacer(minLength: 0)
                                 Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
                             }
-                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project)
+                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links)
                             if !post.files.isEmpty { files }
                             if !post.held.isEmpty { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                             if post.pending && !post.pendingSay.isEmpty { Text(post.pendingSay).dmono(10).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.swarm.post.pending." + post.id) }

@@ -4,6 +4,9 @@ import UIKit
 // A reply's pictures (feature replyImages): read through the hub (`message.image`, the snapshot the desktop's /message-image serves), drawn
 // where ReplyImages puts them: one picture inline, several as a carousel; a tap opens them all full screen at the one tapped.
 
+/// The hub's answer for a picture whose file is not finished.
+struct DPicturePending: Error {}
+
 struct DReplyPic: Identifiable, Hashable { let entry: String; let path: String; var id: String { entry + "\n" + path } }
 
 /// The viewer asked for: a reply's pictures, from the one tapped.
@@ -20,26 +23,26 @@ struct DReplyOpen: Identifiable { let entry: String; let all: [String]; let star
     static let fulls: NSCache<NSString, DDecodedImage> = { let c = NSCache<NSString, DDecodedImage>(); c.countLimit = 6; return c }()
     /// The longest side a thread's copy is decoded at (points x screen scale are well under it).
     static let thumbSide: CGFloat = 1400
-    static func bytes(_ pic: DReplyPic) async -> Data? {
+    static func bytes(_ pic: DReplyPic) async throws -> Data? {
         #if DEBUG
         if let dir = ProcessInfo.processInfo.environment["BACKPLANE_MDPREVIEW_PICS"] {
             try? await Task.sleep(for: .milliseconds(Int(ProcessInfo.processInfo.environment["BACKPLANE_MDPREVIEW_DELAY"] ?? "") ?? 0))
             return try? Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent(ReplyImages.name(pic.path)))
         }
         #endif
-        return await DataClient.shared.replyImage(entry: pic.entry, path: pic.path)
+        return try await DataClient.shared.replyImage(entry: pic.entry, path: pic.path)
     }
-    static func thumb(_ pic: DReplyPic) async -> DDecodedImage? {
+    static func thumb(_ pic: DReplyPic) async throws -> DDecodedImage? {
         if let i = thumbs.object(forKey: pic.id as NSString) { return i }
-        guard let d = await bytes(pic) else { return nil }
+        guard let d = try await bytes(pic) else { return nil }
         let side = thumbSide
         guard let i = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d, maxPixelSize: side) }).value else { return nil }
         let cost = i.image.cgImage.map { $0.bytesPerRow * $0.height } ?? Int(side * side * 4)
         thumbs.setObject(i, forKey: pic.id as NSString, cost: cost)
         return i
     }
-    static func full(_ pic: DReplyPic) async -> (DDecodedImage, Data)? {
-        guard let d = await bytes(pic) else { return nil }
+    static func full(_ pic: DReplyPic) async throws -> (DDecodedImage, Data)? {
+        guard let d = try await bytes(pic) else { return nil }
         if let i = fulls.object(forKey: pic.id as NSString) { return (i, d) }
         guard let i = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d) }).value else { return nil }
         fulls.setObject(i, forKey: pic.id as NSString); return (i, d)
@@ -119,6 +122,7 @@ struct DReplyTile: View {
     @State private var reservedHeight: CGFloat = 160
     @State private var decoded: DDecodedImage?
     @State private var failed = false
+    @State private var waiting = false   // the file is still being made
     private var name: String { ReplyImages.name(pic.path) }
     var body: some View {
         VStack(spacing: 0) {
@@ -138,9 +142,12 @@ struct DReplyTile: View {
                 Rectangle().fill(BackplaneDesign.panel).frame(height: reservedHeight).dbox(radius: 8)
             } else {
                 VStack(spacing: 8) {
-                    if failed {
-                        Image(systemName: "photo.badge.exclamationmark").font(.title2).foregroundStyle(BackplaneDesign.dim)
-                        Text(Tr.t("Image unavailable")).dmono(12).foregroundStyle(BackplaneDesign.text)
+                    if waiting {
+                        Image(systemName: "photo").font(.title2).foregroundStyle(BackplaneDesign.dim)
+                        Text(Tr.k("image.pending")).dui(13).foregroundStyle(BackplaneDesign.text)
+                    } else if failed {
+                        Image(systemName: "photo").font(.title2).foregroundStyle(BackplaneDesign.dim)
+                        Text(Tr.t("Image unavailable")).dui(13).foregroundStyle(BackplaneDesign.dim)
                     } else { ProgressView() }
                     Text(name).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle)
                 }
@@ -157,8 +164,19 @@ struct DReplyTile: View {
         } action: { if nearby != $0.near { nearby = $0.near } }
         .dPictureTask(nearby || carousel ? pic.id : nil) { [nearby] in // as it was drawn: a row on its way back asks in its own run, not in this one as well
             guard nearby || carousel else { decoded = nil; return true }
-            let result = await DReplyStore.thumb(pic)
+            // still being made: asked again after a while, as long as this row is near (the task ends with it)
+            var result: DDecodedImage?, tries = 0
+            while true {
+                do { result = try await DReplyStore.thumb(pic); break }
+                catch {
+                    guard !Task.isCancelled else { return false }
+                    waiting = true
+                    do { try await Task.sleep(for: .seconds(dPictureAgain(tries))) } catch { return false }
+                    tries += 1
+                }
+            }
             guard !Task.isCancelled else { return false }
+            waiting = false
             decoded = result
             failed = result == nil
             return result != nil
@@ -166,7 +184,7 @@ struct DReplyTile: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(streamed(name))
         .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier(decoded != nil ? "reply.image" : failed ? "reply.image.unavailable" : "reply.image.loading")
+        .accessibilityIdentifier(decoded != nil ? "reply.image" : waiting ? "reply.image.waiting" : failed ? "reply.image.unavailable" : "reply.image.loading")
     }
 }
 
@@ -294,7 +312,7 @@ private struct DReplyPage: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: pic) {
-            if let r = await DReplyStore.full(pic) { decoded = r.0; loaded(r) } else { failed = true }
+            if let r = try? await DReplyStore.full(pic) { decoded = r.0; loaded(r) } else { failed = true }
         }
     }
 }

@@ -32,6 +32,9 @@ pub fn route(href: &str, file: bool) -> Route {
     /* i18n-ok: the note is drawn through trs */ Route::Note("That link does not open here.")
 }
 
+/// Whether a link the hub opens for an agent may open: what goes to the browser, the mail app or the hub's own `link-open`.
+pub fn agent_may(url: &str) -> bool { !url.chars().any(char::is_control) && matches!(route(url, false), Route::Web(_) | Route::Hub(_) | Route::Settings(_)) }
+
 /// A share's file name, when `href` is a share's address on the hub (`/s/<token>/<name>`, the token hex as the hub makes it).
 pub fn share_name(href: &str) -> Option<String> {
     let rest = href.trim().strip_prefix("/s/")?; let rest = rest.split(['?', '#']).next().unwrap_or(rest);
@@ -152,6 +155,10 @@ pub fn target(href: &str) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test] fn an_agents_link_is_web_mail_or_backplane() {
+        for y in ["https://example.com/a", "mailto:person@example.com", "backplane://thread/t1", "backplane://file/p1/a.rs#L3", "backplane://settings/agents"] { assert!(agent_may(y), "{y}"); }
+        for n in ["/home/user/run.sh", "file:///home/user/run.sh", "javascript:alert(1)", "/s/00/a", "backplane://plan/a", "https://example.com/\nx", ""] { assert!(!agent_may(n), "{n}"); }
+    }
     #[test] fn each_kind_of_link_has_its_route() {
         assert_eq!(route("backplane://thread/t1794241204-133", false), Route::Hub("backplane://thread/t1794241204-133".into()));
         assert_eq!(route("backplane://conv/room%3Aabc", false), Route::Hub("backplane://conv/room%3Aabc".into()));

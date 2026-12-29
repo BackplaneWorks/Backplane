@@ -144,7 +144,7 @@ impl View {
     pub(super) fn body(&self, cx: &Context<Backplane>, light: bool, images: &Images, key: &str, slot: Slot) -> AnyElement {
         let img = match slot {
             Slot::Ready(img) => img,
-            Slot::Loading => return column().p_3().text_color(theme::color(light, "dim")).child(trs("Loading…")).into_any_element(),
+            Slot::Loading | Slot::Pending => return column().p_3().text_color(theme::color(light, "dim")).child(trs("Loading…")).into_any_element(),
             Slot::Failed => return column().p_3().text_color(theme::color(light, "bad")).child(trs("Could not load the file")).into_any_element(),
         };
         let dims = images::dims(&img.bytes);

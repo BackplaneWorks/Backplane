@@ -226,6 +226,8 @@ struct SwarmRoomPostsCached {
     ats: Vec<u64>,
     eval_now: u64,
     valid_until: u64,
+    /// what the posts' links were called; a rename renders them again
+    names: Arc<crate::present::reflabel::Seen>,
 }
 
 const SWARM_ROOM_POSTS_CACHE_CAP: usize = 16;
@@ -1648,6 +1650,13 @@ impl Bots {
             _ => None,
         };
 
+        if let Some((_, ref key)) = room_page_key {
+            // looked up without the cache's lock (the names are read under the state's)
+            let names = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.key == *key).map(|e| Arc::clone(&e.names));
+            if let Some(names) = names.filter(|n| !n.current()) {
+                SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.key != *key || !Arc::ptr_eq(&e.names, &names));
+            }
+        }
         let cached_deferred: Option<super::api::DeferredRoomPosts> = if let Some((now, ref key)) = room_page_key {
             let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pos) = g.iter().position(|e| e.key == *key) {
@@ -1682,6 +1691,7 @@ impl Bots {
                 p["images"].as_array_mut().unwrap().extend(images);
                 if !for_agent { p["attachments"] = attachments.clone() }
             };
+            let mut names = crate::present::reflabel::Seen::default();
             let mut ats: Vec<u64> = if room_page_key.is_some() { Vec::with_capacity(n_posts) } else { Vec::new() };
             let mut posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
                 let e = e_arc.as_ref();
@@ -1730,6 +1740,11 @@ impl Bots {
                     }
                 }
                 if !guard { add_images(&mut p, &e["attachments"]); }
+                // what the post names is shown by its name (present/reflabel.rs); an agent's read keeps the ids
+                if !guard && !matches!(mode, BoardMode::Agent) {
+                    if let Some(b) = p.get_mut("blocks").and_then(Value::as_array_mut) { crate::present::reflabel::apply_now(b, th, gs(e, "text"), &mut names) }
+                    crate::present::reflabel::with_links(&mut p, th, &mut names);
+                }
                 p
             }).collect();
             // the posts made here that wait for the swarm's home (it is away): shown last, as waiting, until the home has logged them
@@ -1760,6 +1775,7 @@ impl Bots {
                         ats,
                         eval_now: now,
                         valid_until,
+                        names: Arc::new(names),
                     });
                 }
                 (Vec::new(), Some(super::api::DeferredRoomPosts { id, is_swarm: true, posts: posts_arc }))

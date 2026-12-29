@@ -15,7 +15,8 @@ import { workspacePhase } from "./workspace";
 import { SnapshotCache } from "./snapshot-cache";
 import { parseIds, parseParas } from "./live-paras";
 import { FocusView } from "./focus";
-import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
+import { PicturePending } from "./picture-state";
+import { ChatView, pushLinkTarget, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
 import { ComposerView, holdsParts, tooMuch, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
@@ -723,6 +724,7 @@ function mountApp(): void {
       void refreshSections();
     },
     onOpenThread: (id) => { void openThread(id); },
+    onOpenLink: (href) => { void handleMessageLink(href); },
     onLoadImage: async (entryId, path) => {
       try {
         const params: Record<string, unknown> = { entry: entryId, path };
@@ -730,7 +732,7 @@ function mountApp(): void {
         const res = await hub.rpc<{ mime?: string; data?: string; blob?: string }>("message.image", params);
         if (res.blob && res.blob.startsWith("/blob/")) return { url: res.blob };
         if (res.mime && res.data) return { mime: res.mime, data: res.data };
-      } catch { /* ignore */ }
+      } catch (e) { if (e instanceof HubRpcError && e.pending) throw new PicturePending(); }
       return null;
     },
   });
@@ -1220,7 +1222,7 @@ function mountApp(): void {
         const res = await hub.rpc<{ mime?: string; data?: string; blob?: string }>("message.image", params);
         if (res.blob && res.blob.startsWith("/blob/")) return { url: res.blob };
         if (res.mime && res.data) return { mime: res.mime, data: res.data };
-      } catch { /* ignore */ }
+      } catch (e) { if (e instanceof HubRpcError && e.pending) throw new PicturePending(); }
       return null;
     },
   });
@@ -2430,6 +2432,32 @@ function mountApp(): void {
     if (notifyHub && targetThread && hub.getState() === "connected") {
       void hub.rpc("viewer.watch", { thread: targetThread, kind: "" }).catch(() => {});
     }
+  }
+
+  /** A web or mail address an agent opened. A browser lets a page open one by itself only when the person allows its pop-ups; else a bar holds the link. */
+  function openAgentLink(url: string): void {
+    if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
+    document.querySelector(".bp-agent-link")?.remove();
+    const opened = window.open(url, "_blank");
+    if (opened) { opened.opener = null; return; }
+    const bar = document.createElement("div");
+    bar.className = "bp-agent-link";
+    bar.setAttribute("role", "status");
+    bar.setAttribute("data-testid", "agent-link");
+    const a = document.createElement("a");
+    a.href = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.className = "bp-md-link";
+    a.textContent = url;
+    a.addEventListener("click", () => bar.remove());
+    const x = document.createElement("button");
+    x.type = "button";
+    x.className = "bp-btn-ghost";
+    x.textContent = t("common.close", "Close");
+    x.addEventListener("click", () => bar.remove());
+    bar.append(a, x);
+    document.body.appendChild(bar);
   }
 
   function triggerRouteOpen(url: string, downloadName?: string): void {
@@ -3863,6 +3891,12 @@ function mountApp(): void {
     }
     if (frame.t === "notify.clear") {
       if (typeof frame.key === "string") webNotifier.onClear(frame.key);
+      return;
+    }
+    if (frame.t === "link.open") { // an agent opened a link for the person (the hub's files/openlink.rs)
+      const url = typeof frame.url === "string" ? frame.url : "";
+      if (pushLinkTarget(url) === "hub") { if (url.startsWith("backplane://")) void handleMessageLink(url); }
+      else openAgentLink(url);
       return;
     }
     if (frame.t === "voice") {

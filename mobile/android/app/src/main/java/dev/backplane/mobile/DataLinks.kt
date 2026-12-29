@@ -128,17 +128,18 @@ fun BoxScope.LinkNote() {
 /** Plain text with its links tappable (a user's message, a room post, a note): not Markdown, so `*` and `_` stay as typed. Selectable. */
 /** `refs`: the message's reference words as the hub resolved them (data/1 `refs`): each is drawn as a pill in the word's place (SkillPillViews.kt). */
 @Composable
-fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color: Color = dcs.onSurface, size: Int = 13, lineHeight: Int = 0, mono: Boolean = true, refs: List<DPillRef> = emptyList()) {
+fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color: Color = dcs.onSurface, size: Int = 13, lineHeight: Int = 0, mono: Boolean = true, refs: List<DPillRef> = emptyList(), links: List<DNamedLink> = emptyList()) {
     val ctx = LocalContext.current
     SideEffect { MdLinks.ctx = ctx.applicationContext; if (thread.isNotEmpty()) MdLinks.thread = thread }
     val link = dcs.primary
-    val pills = rememberMessagePills(text, refs)
-    val styled = remember(text, thread, link, pills) {
+    val named = remember(text, links) { nameText(text, links, refWords) }
+    val pills = rememberMessagePills(named.text, refs)
+    val styled = remember(named, thread, link, pills) {
         buildAnnotatedString {
-            linkRuns(text).forEach { (t, u) ->
+            namedRuns(named).forEach { (t, u) ->
                 // (a pill's word is the pill's: what looks like a path inside it is no link)
                 if (u == null || pills?.covers(length, length + t.length) == true) append(t)
-                else withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { MdLinks.open(u, thread) }) { append(t) }
+                else withLink(LinkAnnotation.Clickable(u, TextLinkStyles(if (refKind(u).isNotEmpty()) SpanStyle(color = link, background = link.copy(alpha = .14f)) else SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { MdLinks.open(u, thread) }) { append(t) }
             }
             pills?.style(this)
         }

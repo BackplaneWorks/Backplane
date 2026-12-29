@@ -82,6 +82,8 @@ data class DEntry(
     val images: List<String> = emptyList(), // the images a reply names (feature `replyImages`): drawn inline, fetched via `message.image`
     val replyParam: Map<String, String>? = null, // phone-only: the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
     val refs: List<DPillRef> = emptyList(), // the person's message: its reference words as the hub resolved them (data/1 `refs`): each a pill in the word's place
+    val links: List<DNamedLink> = emptyList(), // what the hub calls the Backplane references of the text (data/1 `links`): shown in the id's place (RefLinks.kt)
+    val imageEntry: String = "", // what `message.image` is asked with for a message of a linked machine; "": its id
 )
 /**
  * A reference word of a message or a draft (data/1 `refs`; docs/PHONE-DATA.md, Pills): the word as written with its sigil, what kind of thing
@@ -339,6 +341,8 @@ fun parseEntry(o: JSONObject) = DEntry(
     h = o.str("h"),
     queued = o.optBoolean("queued", false),
     refs = parsePillRefs(o.optJSONArray("refs")),
+    links = parseNamedLinks(o.optJSONArray("links")),
+    imageEntry = o.optString("imageEntry"),
     files = parseFileLinks(o.optJSONArray("files")),
     images = o.optJSONArray("images")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) } } ?: emptyList(),
 )

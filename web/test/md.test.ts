@@ -33,6 +33,9 @@ interface FakeText {
   textContent: string;
 }
 
+/** All the words in an element (the fake DOM keeps an element's own text and its children apart). */
+function said(n: any): string { return (n.textContent ?? "") + (n.children ?? []).map(said).join(""); }
+
 function makeFakeDom() {
   const mkEl = (tag: string): FakeEl => {
     const classes = new Set<string>();
@@ -236,6 +239,43 @@ describe("web md in-place copy", () => {
     expect(opened).toEqual([{ href: share, project: undefined }]);
   });
 
+  test("a reference shows the hub's name for it, and never its id", () => {
+    makeFakeDom();
+    const T = "t1798070661-6620107";
+    const uri = `backplane://thread/${T}`;
+    const links = [
+      { ref: uri, kind: "thread", id: T, title: "KiCad Parity W3", project: "Backplane", text: "%Backplane · KiCad Parity W3", state: "ok" },
+      { ref: "backplane://thread/lab~t1798070661-1", kind: "thread", text: "Thread on another machine", state: "missing" },
+      { ref: "backplane://project/p1700000000-1", kind: "project", project: "Rover", title: "Rover", text: "%Rover", state: "ok", open: "backplane://project/L~p1700000000-1" },
+    ];
+    const opened: string[] = [];
+    const draw = (md: string) => findAll(renderMarkdown(md, { links, onOpenLink: (h) => opened.push(h) }), (el) => el.tagName === "A");
+    for (const md of [T, `\`${T}\``, uri, `[${T}](${uri})`, `**${T}**`, `[](${uri})`]) {
+      const [a] = draw(`see ${md} now`);
+      expect(said(a)).toBe("%Backplane · KiCad Parity W3");
+      expect(a.classList.contains("bp-ref-pill")).toBe(true);
+    }
+    // the author's words, under the project's name once
+    expect(said(draw(`[the parity run](${uri}#m2)`)[0])).toBe("%Backplane · the parity run");
+    expect(said(draw(`[Backplane parity](${uri})`)[0])).toBe("Backplane parity");
+    const [gone] = draw("lab~t1798070661-1");
+    expect(said(gone)).toBe("Thread on another machine");
+    expect(gone.classList.contains("is-missing")).toBe(true);
+    const [far] = draw("[here](backplane://project/p1700000000-1)");
+    far.click();
+    expect(opened).toEqual(["backplane://project/L~p1700000000-1"]);
+  });
+
+  test("a picture named by its path is words here, and a mail link takes no attachment", () => {
+    makeFakeDom();
+    const opened: string[] = [];
+    const draw = (md: string) => findAll(renderMarkdown(md, { onOpenLink: (h) => opened.push(h) }), (el) => el.tagName === "A");
+    expect(said(draw("![pending: the top side](/home/user/out/top.png)")[0])).toBe("the top side");
+    expect(said(draw("![pending](/home/user/out/top.png)")[0])).toBe("top.png");
+    expect((draw("[Sam](mailto:sam@example.com?subject=Hi)")[0] as any).href).toBe("mailto:sam@example.com?subject=Hi");
+    expect(draw("[Sam](mailto:sam@example.com?attach=/etc/passwd)")).toHaveLength(0);
+  });
+
   test("auto-links bare and inline-code thread/room IDs while leaving fenced code and non-IDs untouched", () => {
     makeFakeDom();
     const opened: Array<{ href: string; project?: string }> = [];
@@ -267,9 +307,8 @@ describe("web md in-place copy", () => {
     for (const a of links) {
       expect(findAll(a, (el) => el.tagName === "A").length).toBe(0);
     }
-    // Inline-code IDs still keep their <code> inside the <a>
-    expect(findAll(links[2], (el) => el.tagName === "CODE").map((c) => c.textContent)).toEqual(["t1796871676-94"]);
-    expect(findAll(links[3], (el) => el.tagName === "CODE").map((c) => c.textContent)).toEqual(["r1796852300-4217245"]);
+    // no id is shown: a reference the hub has not named is its kind, the author's words stay
+    expect(links.map(said)).toEqual(["thread", "room", "thread", "room", "Open", "room"]);
 
     // Fenced code block stays untouched
     const pres = findAll(frag, (el) => el.tagName === "PRE");
