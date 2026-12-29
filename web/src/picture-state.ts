@@ -18,6 +18,8 @@ export function pictureState(img: HTMLImageElement, state: PictureState): void {
   const next = img.nextElementSibling;
   const old = next?.classList.contains("bp-image-wait") ? next as HTMLElement : null;
   img.classList.toggle("bp-hidden", state !== "ready");
+  // a browser never loads a lazy picture that is not laid out, so the one behind the card would never come
+  if (state !== "ready") img.loading = "eager";
   if (state === "ready") { old?.remove(); return; }
   const name = fileName(img.alt);
   const card = old ?? document.createElement("div");

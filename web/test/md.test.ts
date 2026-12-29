@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 const { exactCopyText, renderMarkdown } = await import("../src/md");
+const { linkedText } = await import("../src/ref-links");
 
 interface FakeEl {
   tagName: string;
@@ -274,6 +275,16 @@ describe("web md in-place copy", () => {
     expect(said(draw("![pending](/home/user/out/top.png)")[0])).toBe("top.png");
     expect((draw("[Sam](mailto:sam@example.com?subject=Hi)")[0] as any).href).toBe("mailto:sam@example.com?subject=Hi");
     expect(draw("[Sam](mailto:sam@example.com?attach=/etc/passwd)")).toHaveLength(0);
+  });
+
+  test("plain web and mail addresses are links, without the sentence's punctuation", () => {
+    makeFakeDom();
+    const hrefs = (md: string) => findAll(renderMarkdown(md, {}), (el) => el.tagName === "A").map((a: any) => [a.href, said(a)]);
+    expect(hrefs("See https://example.com/a_b_c?x=*1* and (https://example.com/w_(x)), or person@example.com.")).toEqual([
+      ["https://example.com/a_b_c?x=*1", "https://example.com/a_b_c?x=*1"], ["https://example.com/w_(x)", "https://example.com/w_(x)"], ["mailto:person@example.com", "person@example.com"]]);
+    expect(hrefs("**https://example.com/** and - https://example.com/b")).toHaveLength(2);
+    for (const no of ["pkg left-pad@1.2.3", "git@example.com:o/r.git", "@types/node", "https://good.example@evil.example/x", "https://", "`person@example.com`"]) expect(hrefs(no)).toEqual([]);
+    expect(findAll(linkedText("write person@example.com, see https://example.com") as any, (el) => el.tagName === "A")).toHaveLength(2);
   });
 
   test("auto-links bare and inline-code thread/room IDs while leaving fenced code and non-IDs untouched", () => {

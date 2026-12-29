@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 const { Pictures, againIn } = await import("../src/picture-again");
-const { PicturePending } = await import("../src/picture-state");
+const { PicturePending, pictureState } = await import("../src/picture-state");
 const { ImageUrlCache } = await import("../src/snapshot-cache");
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -42,4 +42,14 @@ test("a picture out of view asks for nothing", async () => {
   await wait(1200);
   expect(asks).toBe(1);
   pics.clear();
+});
+
+test("a picture behind the card is not lazy: a browser would never load it", () => {
+  const cls = { contains: () => false, toggle: () => {}, add: () => {} };
+  (globalThis as any).document ??= {};
+  const make = document.createElement;
+  (document as any).createElement = () => ({ classList: cls, setAttribute() {}, replaceChildren() {}, appendChild() {} });
+  const img: any = { alt: "/a.png", loading: "lazy", classList: cls, nextElementSibling: null, parentElement: { insertBefore() {} } };
+  try { pictureState(img, "waiting"); } finally { (document as any).createElement = make; }
+  expect(img.loading).toBe("eager");
 });

@@ -1017,6 +1017,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-image-wait { display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 220px; min-height: 72px; padding: 8px 12px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font-size: 12px; }
 .bp-image-wait-name { color: var(--dim); font-family: var(--mono); font-size: 11px; overflow-wrap: anywhere; }
 .bp-image-wait.is-gone { min-height: 0; border-style: dashed; background: transparent; color: var(--dim); }
+.bp-image-wait ~ button { display: none; }
 .bp-agent-link { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 12px; max-width: min(640px, 92vw); padding: 8px 12px; border: 1px solid var(--line); background: var(--panel); }
 .bp-agent-link .bp-md-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-video-pill { text-decoration: none; color: inherit; }

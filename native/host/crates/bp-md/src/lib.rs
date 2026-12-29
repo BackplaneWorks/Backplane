@@ -64,7 +64,7 @@ fn href(attrs: &[(&'static str, String)], m: &mut Map<String, Value>) {
         }
     }
     for (k, v) in attrs {
-        if *k == "href" { m.insert("href".into(), json!(v)); m.insert("file".into(), json!(!links::is_web(v))); return }
+        if *k == "href" { m.insert("href".into(), json!(v)); m.insert("file".into(), json!(!links::is_outside(v))); return }
         if *k == "value" { m.insert("n".into(), json!(v)); }
     }
 }
