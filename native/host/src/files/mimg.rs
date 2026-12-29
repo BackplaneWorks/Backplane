@@ -18,7 +18,7 @@ fn sep(c: char) -> bool { matches!(c, ' ' | '\n' | '\t' | '\r' | '(' | ')' | '['
 fn abs_or_home(p: &str) -> bool { crate::plat::fs::is_abs(p) || p.starts_with("~/") }
 /// Img.is_image
 pub fn is_image(p: &str) -> bool {
-    abs_or_home(p)
+    abs_or_home(p) && crate::present::filelink::local_spelling(p)
         && has_ext(p)
         && crate::md::links::share_route(p).is_none()
         && crate::md::links::blob_route(p).is_none()
@@ -93,7 +93,12 @@ fn paths_with_cleaned(cleaned: &str, check_folders: bool) -> Vec<String> {
     for line in cleaned.lines() {
         let mut hit = false;
         for w in line.split(sep).filter(|w| !w.is_empty() && (w.len() <= 1024 || w.chars().count() <= 1024)) {
-            let p = bare(w);
+            let name = bare(w);
+            let decoded;
+            let p = if w.trim_start_matches(['*', '~']).starts_with("file://") {
+                decoded = crate::present::filelink::url_path(name);
+                decoded.as_str()
+            } else { name };
             if is_image(p) {
                 if !out.iter().any(|x| x == p) { out.push(p.to_string()) }
                 hit = true;
@@ -375,7 +380,7 @@ fn normalize_source_path(file: PathBuf) -> PathBuf {
 
 fn source_with(src: &str, normalize: impl FnOnce(PathBuf) -> PathBuf) -> Result<PathBuf, &'static str> {
     // (Windows: a backslash is a separator there, not refused)
-    if src.len() > 1024 || src.contains(['\0', '\r', '\n']) || (cfg!(unix) && src.contains('\\')) || src.split(crate::plat::fs::SEPS).any(|x| x == "." || x == "..") { return Err("Invalid image path") }
+    if src.len() > 1024 || !crate::present::filelink::local_spelling(src) || src.contains(['\0', '\r', '\n']) || (cfg!(unix) && src.contains('\\')) || src.split(crate::plat::fs::SEPS).any(|x| x == "." || x == "..") { return Err("Invalid image path") }
     let file = match src.strip_prefix("~/") { Some(rest) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(rest), None => PathBuf::from(src) };
     let l = file.to_string_lossy().to_lowercase();
     if !file.is_absolute() || !(l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".gif") || l.ends_with(".webp") || l.ends_with(".bmp")) { return Err("Invalid image path") }
@@ -492,6 +497,16 @@ mod tests {
     // canonical: `source()` refuses a path with a link anywhere on it, so a TMPDIR that is itself a link (symlinked Linux /tmp, macOS /var) must be resolved first
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::canonical(&format!("mi-{n}")) }
     fn png(w: u32, h: u32) -> Vec<u8> { let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; v.extend(w.to_be_bytes()); v.extend(h.to_be_bytes()); v.extend([8, 6, 0, 0, 0]); v.extend([0u8; 16]); v.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82"); v }
+    #[test]
+    fn pending_image_urls_decode_once_and_only_grant_local_paths() {
+        let text = "![pending](file:///project/output%20image.png)";
+        assert_eq!(paths(text), ["/project/output image.png"]);
+        assert!(message_allowed(text, "/project/output image.png"));
+        assert!(!message_allowed(text, "/project/output%20image.png"));
+        assert!(paths("![pending](file://server/img.png)").is_empty());
+        assert!(!message_allowed("![pending](file:///root/%2e%2e/img.png)", "/root/../img.png"));
+    }
+
     /// Windows: an image an agent names as C:\\x\\y.png (the hub's own attachments are written so) is allowed, a climb under either separator is not.
     #[cfg(windows)] #[test] fn a_windows_path_is_allowed_and_a_climb_is_not() {
         let p = r"C:\x\home\attachments\t1\a-pasted-1.png";
