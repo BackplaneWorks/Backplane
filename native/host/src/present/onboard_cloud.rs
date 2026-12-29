@@ -227,7 +227,8 @@ fn cloud_fields(f: &Facts, hub: &Value, form: &mut Value) {
     form["one_bub_value"] = json!(link);
 }
 
-/// The sign-in's form with its `title` and `body`, by `mode`; Null while the person neither asked for it nor is signed in.
+/// The sign-in's form with its `title` and `body`, by `mode`; Null while it is closed. Clients draw it instead of the step, so once signed
+/// in it stays only while it is open (`@ob.cloud.mode`): the agents behind it may still need setting up. A blocked policy always shows.
 pub fn form(f: &Facts, session: &Value) -> Value {
     let (signed, email, org, link, _seat, _pricing, _cloud_home) = account(f.info);
     let hub = parsed(f.info, "enterprise");
@@ -248,6 +249,8 @@ pub fn form(f: &Facts, session: &Value) -> Value {
                 "error_title": oc.policy_title,
                 "error_detail": oc.policy_error,
             });
+        } else if draft(session, "@ob.cloud.mode") != "enterprise" {
+            return Value::Null
         } else {
             title = "Backplane Enterprise".into();
             body = if !oc.summary.is_empty() {
