@@ -57,9 +57,9 @@ pub struct PlotView {
     /// the camera off the window's thread.
     pub tess: Option<Geo>, pub tess_ahead: std::rc::Rc<std::cell::Cell<bool>>,
     /// While a wheel or a pinch turns: the plot of an earlier zoom that reaches further than `tess` (zooming out needs it), let go once the
-    /// plot around the camera is there; whether the exact shapes of the new zoom are being made off the window's thread; and how long the
-    /// last making of the canvas alone took (ms): a plot made faster than `CHEAP_MS` is made in the paint, as ever.
-    pub held: Option<Geo>, pub zoom_pass: std::rc::Rc<std::cell::Cell<bool>>, pub canvas_ms: f32,
+    /// plot around the camera is there; whether the exact shapes of the new zoom are being made off the window's thread; and whether
+    /// the canvas alone is slow to make (`slow_to_make`): a plot that is not is made in the paint, as ever.
+    pub held: Option<Geo>, pub zoom_pass: std::rc::Rc<std::cell::Cell<bool>>, pub slow: bool,
     /// The paint list last composited from `tess`, and the order it was composited for: a paint of the same layers submits these again,
     /// moved to where the camera is now, instead of walking the chunks once more.
     pub flat: Option<(Vec<(usize, u32)>, std::rc::Rc<Vec<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla)>>)>,
@@ -141,16 +141,20 @@ impl TessKey {
     /// How far the paths reach from the camera's centre, in the plot's own units.
     fn reach(&self) -> f32 { (f32::from_bits(self.size[0]).min(f32::from_bits(self.size[1])) * 0.5 + self.pad) / f32::from_bits(self.scale) }
 }
-/// A canvas whose shapes are made within this many ms is made in the paint: its exact picture is there as soon as a scaled one would be.
-const CHEAP_MS: f32 = 8.0;
-/// Whether a zoom draws the shapes there are, scaled, until the exact ones are made. On a computer with few processors the paints and the making
-/// get in each other's way: held to two, the exact picture of a large board came later than with every zoom made in its paint. Not measured on
-/// three to six, so there it stays as it was; `BACKPLANE_PLOT_ZOOM_KEPT=1` turns it on for any computer, `=0` off.
+/// Whether making the canvas alone, which just took `ms`, is slow enough for a zoom to draw scaled shapes first: past 40 ms, and then until it
+/// takes less than 25, so that a plot near the limit does not change its way at every step. On a large board the Gerbers take 39 to 110 ms and the
+/// board view 14 to 37 (95th percentile, 2 to 32 processors), an ordinary board 1 to 7: scaled shapes win a board view one frame at best, and its
+/// exact picture came later for them.
+fn slow_to_make(was: bool, ms: f32) -> bool { ms > if was { 25.0 } else { 40.0 } }
+/// Whether a zoom draws the shapes there are, scaled, until the exact ones are made. The paints and the making share the processors, so on a
+/// computer with one or two every zoom is made in its paint. Measured on a large board's Gerbers, 23 or 24 steps each: with 4, 8 and 32 processors
+/// the first picture came 2.3 to 2.6 times sooner and the exact one 10 to 27 ms later (medians; the worst at most half as long again); with 2 the
+/// median was as good, but one exact picture took 477 ms instead of 194 at most. `BACKPLANE_PLOT_ZOOM_KEPT=1` turns it on for any computer, `=0` off.
 fn zoom_kept() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| zoom_kept_on(std::env::var("BACKPLANE_PLOT_ZOOM_KEPT").ok().as_deref(), std::thread::available_parallelism().map_or(1, |n| n.get())))
 }
-fn zoom_kept_on(said: Option<&str>, processors: usize) -> bool { match said { Some("0") => false, Some("1") => true, _ => processors > 6 } }
+fn zoom_kept_on(said: Option<&str>, processors: usize) -> bool { match said { Some("0") => false, Some("1") => true, _ => processors > 2 } }
 /// What a paint draws the plot from.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Shapes {
@@ -163,7 +167,7 @@ enum Shapes {
 }
 fn shapes(pv: &PlotView, now: &TessKey, keep: bool) -> Shapes {
     if let Some(d) = pv.tess.as_ref().and_then(|g| g.key.moved(now)) { return Shapes::Exact(d) }
-    if !keep || pv.canvas_ms <= CHEAP_MS { return Shapes::Make }
+    if !keep || !pv.slow { return Shapes::Make }
     for (held, geo) in [(false, &pv.tess), (true, &pv.held)] {
         if let Some((zoom, at)) = geo.as_ref().and_then(|g| g.key.zoomed(now)) {
             let out = now.further_out();
@@ -481,7 +485,7 @@ fn tess_ahead(this: &Entity<Backplane>, cx: &mut App, slot: usize, chunks: &[std
                     return
                 }
                 let pv = app.screens.pv(slot);
-                if !wide { pv.canvas_ms = ms; }
+                if !wide { pv.slow = slow_to_make(pv.slow, ms); }
                 let (Some(view), Some(b)) = (pv.view, pv.bounds) else { return };
                 let now = TessKey::at(&geo.key, &view, b);
                 if arrived(pv, geo, wide, &now) { cx.notify(); }
@@ -1421,11 +1425,12 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
                 let (mut geo, made) = Geo::renew(kept.as_ref(), &chunks, &v, b.origin, w, h, 0.0, measure.then_some(&mut sp));
                 // (a re-plot that made only some chunks says nothing of what a zoom costs)
                 let ms = (made == chunks.len()).then(|| t.elapsed().as_secs_f32() * 1000.0);
+                let same = kept.as_ref().is_some_and(|k| k.key.same_source(&geo.key));
                 // (the whole plot is on the canvas: this geometry serves wherever the camera goes, and none is made ahead)
                 let was_culled = geo.culled;
                 if !was_culled { geo.key.pad = f32::INFINITY; }
                 let now = geo.key.shifted(&key).unwrap_or((0.0, 0.0));
-                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); if let Some(ms) = ms { pv.canvas_ms = ms; } if pv.held.as_ref().is_some_and(|h| !h.key.same_source(&geo.key)) { pv.held = None; } pv.tess = Some(geo); whole(pv); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
+                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); if let Some(ms) = ms { pv.slow = slow_to_make(pv.slow && same, ms); } if pv.held.as_ref().is_some_and(|h| !h.key.same_source(&geo.key)) { pv.held = None; } pv.tess = Some(geo); whole(pv); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
                 if was_culled { tess_ahead(&this, cx, slot, &chunks, v, b, true); }
                 (flat, now, 1.0)
             }
@@ -1955,7 +1960,7 @@ mod tests {
                     }
                     pass.get_or_insert(*v); if short { around.get_or_insert(*v); }
                 }
-                Shapes::Make => { made += 1; pv.tess = Some(Geo::tessellate(chunks, v, bd.origin, w, h, 0.0, None)); pv.canvas_ms = 100.; around.get_or_insert(*v); }
+                Shapes::Make => { made += 1; pv.tess = Some(Geo::tessellate(chunks, v, bd.origin, w, h, 0.0, None)); pv.slow = true; around.get_or_insert(*v); }
             }
             if i % 4 == 3 {
                 for (p, wide) in [(pass.take(), false), (around.take(), true)] {
@@ -1969,7 +1974,7 @@ mod tests {
         let mk = |x: f32| std::sync::Arc::new(Chunk { layer: 0, color: 0xc83434, alpha: 1.0, caps: vec![x, 0., x + 100., 0., 2.], ..Default::default() });
         let chunks = vec![mk(-200.), mk(1e6)];
         let v = View { cx: 5., cy: -3., scale: 1.0 }; let bd = Bounds::new(point(px(300.), px(40.)), size(px(500.), px(400.)));
-        let pv = PlotView { tess: Some(Geo::tessellate(&chunks, &v, bd.origin, 500., 400., tess_pad(500., 400.), None)), canvas_ms: 100., ..Default::default() };
+        let pv = PlotView { tess: Some(Geo::tessellate(&chunks, &v, bd.origin, 500., 400., tess_pad(500., 400.), None)), slow: true, ..Default::default() };
         (chunks, v, bd, pv)
     }
     #[test] fn a_turning_wheel_makes_no_shapes_in_the_paint() {
@@ -1979,12 +1984,17 @@ mod tests {
             // the switch, and a plot that is quick to make: every step makes its shapes, as before
             let (chunks, mut v, bd, mut pv) = slow_plot();
             assert_eq!(turn(&mut pv, &chunks, &mut v, bd, factor, 24, false), 24);
-            let (chunks, v, bd, mut pv) = slow_plot(); pv.canvas_ms = CHEAP_MS;
+            let (chunks, v, bd, mut pv) = slow_plot(); pv.slow = false;
             assert_eq!(shapes(&pv, &TessKey::of(&chunks, &v.zoom(factor, 0., 0., 500., 400., 1.0), bd, 0.0), true), Shapes::Make);
         }
     }
+    #[test] fn a_plot_near_the_limit_keeps_its_way() {
+        let mut slow = false;
+        let ways: Vec<bool> = [7., 35., 39., 45., 38., 30., 41., 26., 24., 30., 39.].into_iter().map(|ms| { slow = slow_to_make(slow, ms); slow }).collect();
+        assert_eq!(ways, [false, false, false, true, true, true, true, true, false, false, false]);
+    }
     #[test] fn few_processors_make_every_zoom_in_its_paint() {
-        assert_eq!([1, 2, 4, 6, 8, 32].map(|n| zoom_kept_on(None, n)), [false, false, false, false, true, true]);
+        assert_eq!([1, 2, 3, 4, 8, 32].map(|n| zoom_kept_on(None, n)), [false, false, true, true, true, true]);
         assert!(zoom_kept_on(Some("1"), 2) && !zoom_kept_on(Some("0"), 32));
     }
     #[test] fn a_zoom_out_past_the_kept_shapes_is_made_not_shown_with_holes() {
@@ -2015,7 +2025,7 @@ mod tests {
         assert_eq!(shapes(&pv, &now, true), Shapes::Exact((0.0, 0.0)));
         assert_eq!(pv.tess.as_ref().unwrap().key.pad, 250.0); assert!(pv.held.is_none());
         // the whole plot on the canvas: there is nothing around it to wait for, so the set of the zoom before goes at once
-        let (small, mut pv) = (vec![chunks[0].clone()], PlotView { canvas_ms: 100., ..Default::default() });
+        let (small, mut pv) = (vec![chunks[0].clone()], PlotView { slow: true, ..Default::default() });
         let whole = |v: &View| { let mut g = Geo::tessellate(&small, v, bd.origin, 500., 400., 0.0, None); assert!(!g.culled); g.key.pad = f32::INFINITY; g };
         pv.tess = Some(whole(&old));
         assert!(arrived(&mut pv, whole(&end), false, &TessKey::of(&small, &end, bd, 0.0))); assert!(pv.held.is_none(), "one set of shapes at rest");
