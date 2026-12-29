@@ -6,7 +6,7 @@ import { editorButton } from "./editor";
 // inline images, safe http(s) links, /s/ shares, file:// and project file links.
 import { t } from "./i18n";
 import { blockIsCommand, inlineKind } from "./copy-kind";
-import { linkPill, pillKind, type MessageLink } from "./ref-links";
+import { appendAddresses, linkPill, pillKind, trimAddress, type MessageLink } from "./ref-links";
 
 export interface MarkdownFileLink {
   path: string;
@@ -239,6 +239,10 @@ function matchFileLink(target: string, files?: MarkdownFileLink[]): MarkdownFile
 }
 
 function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMarkdownOptions): void {
+  appendAddresses(parent, text, (to, part) => appendPaths(to as HTMLElement, part, opts));
+}
+
+function appendPaths(parent: HTMLElement, text: string, opts?: RenderMarkdownOptions): void {
   const pathRe = /(^|[\s(\["'<])((?:backplane:\/\/[a-z]+[/?][^\s<>)"']+|file:\/\/\/?[^\s<>)"']+|\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+(?:[?#][^\s<>)"']*)?|(?:\.\.?\/|~\/|\/(?=[A-Za-z0-9._-]))[A-Za-z0-9._~+/-]+|[A-Za-z_][A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z][A-Za-z0-9]{0,9}|(?:[A-Za-z0-9._-]+~)?[tr]\d{10,}-\d+(?=$|[\s.,;:!?)\]"'>])))/g;
   let last = 0;
   let m: RegExpExecArray | null;
@@ -494,6 +498,15 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
   while (i < text.length) {
     const c = text[i];
     if (c === "\\") { i += 2; continue; }
+    // a web address is read whole: a `_` or `*` in it is no emphasis
+    if (c === "h" && !inLink && /^https?:\/\//.test(text.slice(i, i + 8)) && !/[A-Za-z0-9]/.test(text[i - 1] ?? "")) {
+      const word = trimAddress(/^[^\s<>"'`\0]+/.exec(text.slice(i))![0]);
+      flushPlain(i);
+      appendAddresses(parent, word, (to, part) => to.appendChild(document.createTextNode(part)));
+      i += word.length;
+      last = i;
+      continue;
+    }
     // a bold run with a code span or a link inside it (`**build (\`123\`)**`): the runs below would split it at the code span and leave both `**`
     // as text, so it is read whole here; a bold run of plain words stays with appendStyledText
     if (c === "*" && text[i + 1] === "*" && i + 2 < text.length && text[i + 2] !== "*" && !/\s/.test(text[i + 2])) {

@@ -12,6 +12,23 @@ fn sv(s: &str) -> S { s.chars().collect() }
 fn starts(s: &[char], p: &str) -> bool { let p: Vec<char> = p.chars().collect(); s.len() >= p.len() && s[..p.len()] == p[..] }
 
 pub fn is_web(s: &str) -> bool { s.starts_with("http://") || s.starts_with("https://") }
+/// An address the browser or the mail app opens: never a file.
+pub fn is_outside(s: &str) -> bool { is_web(s) || s.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:")) }
+/// A plain mail address: `person@example.com` (not `git@host:path`, `pkg@1.2.3` or `@scope/name`).
+fn is_mail(s: &str) -> bool {
+    let Some((who, host)) = s.split_once('@') else { return false };
+    let labels: Vec<&str> = host.split('.').collect();
+    !who.is_empty() && who.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c)) && !who.starts_with('.') && labels.len() > 1
+        && labels.iter().all(|l| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels.last().is_some_and(|l| l.len() > 1 && l.chars().all(|c| c.is_ascii_alphabetic()))
+}
+/// `mailto:` one address, with a subject, a body, cc and bcc at most: no other header (an attachment) comes from a message.
+fn mail_href(u: &str) -> bool {
+    let Some(rest) = u.get(..7).filter(|p| p.eq_ignore_ascii_case("mailto:")).map(|_| &u[7..]) else { return false };
+    let (to, q) = rest.split_once('?').unwrap_or((rest, ""));
+    is_mail(to) && !u.contains(char::is_whitespace)
+        && q.split('&').filter(|p| !p.is_empty()).all(|p| matches!(p.split('=').next().unwrap_or("").to_ascii_lowercase().as_str(), "subject" | "body" | "cc" | "bcc"))
+}
 fn valid(s: &str) -> bool { is_web(s) && s != "http://" && s != "https://" }
 
 /// A single `http://` or `https://` address with a non-empty host and no whitespace or delimiter characters.
@@ -648,6 +665,7 @@ fn href_ok(u: &str, acc: &[char]) -> bool {
     if refs::parse(u).is_some() { return !bang(acc) }
     if valid(u) { return true }
     if bang(acc) { return false }
+    if mail_href(u) { return true }
     if file_url_rest_ok(u, angled) || share_route(u).is_some() { return true }
     let t = target(u);
     if is_ref(&t, true) { return true }
@@ -822,6 +840,13 @@ fn bare_flush(b: &mut Bw) {
             b.txt = w[(l + core.len()).min(n)..].to_vec(); b.bang = false;
             return;
         }
+        if is_mail(&cs) && b.image == 0 {
+            let mut txt = std::mem::take(&mut b.txt); txt.extend_from_slice(&w[..l]);
+            text(&txt, &mut b.out);
+            b.out.push(Piece::Link(cs.clone(), format!("mailto:{cs}")));
+            b.txt = w[(l + core.len()).min(n)..].to_vec(); b.bang = false;
+            return;
+        }
         if is_path(&cs) || is_design(&cs) || file_url(&cs) {
             let mut txt = std::mem::take(&mut b.txt); txt.extend_from_slice(&w[..l]);
             text(&txt, &mut b.out);
@@ -835,7 +860,7 @@ fn bare_flush(b: &mut Bw) {
 }
 
 fn bare_text(s: &str) -> Vec<Piece> {
-    if !(s.contains('/') || s.contains('-') || s.split_whitespace().any(|w| w.contains('.') && is_design(w.trim_matches(|c: char| wrap(c) || after(c))))) { return vec![Piece::Text(s.to_string())] }
+    if !(s.contains('/') || s.contains('-') || s.contains('@') || s.split_whitespace().any(|w| w.contains('.') && is_design(w.trim_matches(|c: char| wrap(c) || after(c))))) { return vec![Piece::Text(s.to_string())] }
     let mut b = Bw { txt: vec![], word: vec![], out: vec![], image: 0, bang: false };
     for c in s.chars() {
         if c.is_ascii_whitespace() || c == '\u{b}' {
@@ -859,6 +884,17 @@ pub fn pieces(s: &str) -> Vec<Piece> {
 mod tests {
     use super::*;
     fn t(s: &str) -> Vec<Piece> { pieces(s) }
+    #[test] fn plain_mail_addresses_are_links() {
+        let m = |s: &str| Piece::Link(s.into(), format!("mailto:{s}"));
+        assert_eq!(t("write (person@example.com), or"), vec![Piece::Text("write (".into()), m("person@example.com"), Piece::Text("), or".into())]);
+        assert_eq!(t("a.b+c@mail.example.org."), vec![m("a.b+c@mail.example.org"), Piece::Text(".".into())]);
+        for s in ["@ada look", "bun install left-pad@1.2.3", "git@example.com:o/r.git", "@types/node", "a@b", "x@@example.com"] { assert!(t(s).iter().all(|p| !matches!(p, Piece::Link(_, u) if u.starts_with("mailto:"))), "{s}: {:?}", t(s)); }
+        assert_eq!(t("[x](mailto:person@example.com?attach=/etc/passwd)").iter().filter(|p| matches!(p, Piece::Link(l, _) if l == "x")).count(), 0);
+        let mut n = crate::nodes_json(&crate::render("[mail](mailto:person@example.com?subject=Hi) and sam@example.com"));
+        filter_file_links(&mut n, &|_| false);
+        let s = serde_json::to_string(&n).unwrap();
+        assert!(s.contains(r#""href":"mailto:person@example.com?subject=Hi","file":false"#) && s.contains(r#""href":"mailto:sam@example.com","file":false"#), "{s}");
+    }
     #[test] fn design_files_named_alone_and_file_addresses_are_links() {
         assert_eq!(t("see main.kicad_sch now"), vec![Piece::Text("see ".into()), Piece::Link("main.kicad_sch".into(), "main.kicad_sch".into()), Piece::Text(" now".into())]);
         assert_eq!(t("(case.STEP)."), vec![Piece::Text("(".into()), Piece::Link("case.STEP".into(), "case.STEP".into()), Piece::Text(").".into())]);

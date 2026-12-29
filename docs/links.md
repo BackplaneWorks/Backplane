@@ -14,7 +14,7 @@ Agents read this in their prompt (`LINKS`, `native/host/src/agents/prompt.rs`). 
 | a file | its absolute path (`/home/user/a.rs`, `C:\work\a.rs`, `file:///…`), `:12`, `#L12` or `#L12-L20` for lines |
 | a file of another project or machine | `backplane://file/<project or thread id>/<path from its root>#L12` |
 | a commit, pull request or issue | its https address; `#123` and `owner/repo#123` link by themselves in a project whose origin is on GitHub |
-| mail | `mailto:person@example.com?subject=…` (`subject`, `body`, `cc`, `bcc` only), or the message's https address |
+| mail | the plain address, `mailto:person@example.com?subject=…` (`subject`, `body`, `cc`, `bcc` only), or the message's https address |
 | the web | `https://…` |
 
 `md/refs.rs` parses and writes the `backplane://` form; a bare id (`t1700000000-1`, `<link>~t1700000000-1`) is read as the same reference.

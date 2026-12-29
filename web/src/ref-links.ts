@@ -106,11 +106,48 @@ export function linkPill(uri: string, label: string, links: MessageLink[] | unde
   return a;
 }
 
+const ADDRESS_RE = /(?<![A-Za-z0-9])https?:\/\/[^\s<>"'`\0]+|(?<![A-Za-z0-9._%+\/:@-])[A-Za-z0-9_%+-][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![A-Za-z0-9@\/-]|:\S)/gi;
+
+/** A web address in running text without the punctuation that ends the sentence; a `)` stays when the address opened it. */
+export function trimAddress(raw: string): string {
+  let u = raw;
+  for (;;) {
+    const c = u[u.length - 1];
+    if (/[.,;:!?*_~\]|]/.test(c) || (c === ")" && u.split(")").length > u.split("(").length)) u = u.slice(0, -1);
+    else return u;
+  }
+}
+
+/** Running text with its web and mail addresses as links; `rest` draws what is between them. */
+export function appendAddresses(parent: Node, text: string, rest: (parent: Node, text: string) => void): void {
+  let at = 0;
+  for (const m of text.matchAll(ADDRESS_RE)) {
+    const web = /^https?:/i.test(m[0]);
+    const word = web ? trimAddress(m[0]) : m[0];
+    let href = "mailto:" + word;
+    if (web) { try { const u = new URL(word); if (!u.hostname || u.username || u.password) continue; href = word; } catch { continue; } }
+    if (m.index > at) rest(parent, text.slice(at, m.index));
+    const a = document.createElement("a");
+    a.className = "bp-md-link";
+    a.href = href;
+    if (web) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+    a.textContent = word;
+    parent.appendChild(a);
+    at = m.index + word.length;
+  }
+  if (at < text.length) rest(parent, text.slice(at));
+}
+
 const REF_RE = /(?<![A-Za-z0-9_\/~.-])(?:backplane:\/\/[a-z]+[/?][^\s<>)"'`]+|(?:[A-Za-z0-9._-]+~)?[tr]\d{10,}-\d+)(?![A-Za-z0-9_-])/g;
 
 /** Plain text (a person's own message) with a pill for each reference in it. */
 export function linkedText(text: string, links?: MessageLink[], open?: (href: string) => void): Node {
   const out = document.createDocumentFragment();
+  appendAddresses(out, text, (to, part) => appendRefs(to, part, links, open));
+  return out;
+}
+
+function appendRefs(out: Node, text: string, links?: MessageLink[], open?: (href: string) => void): void {
   let at = 0;
   for (const m of text.matchAll(REF_RE)) {
     const raw = m[0].replace(/[.,;:!?\]]+$/, "");
@@ -122,5 +159,4 @@ export function linkedText(text: string, links?: MessageLink[], open?: (href: st
     at = m.index + raw.length;
   }
   if (at < text.length) out.appendChild(document.createTextNode(text.slice(at)));
-  return out;
 }
