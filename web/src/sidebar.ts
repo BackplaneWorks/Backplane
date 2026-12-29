@@ -140,6 +140,8 @@ export interface BotItem {
   name: string;
   thread: string;
   color?: string;
+  /** which of the cats it is (the hub's bots/cat.rs) */
+  look?: number;
   uber?: boolean;
   mood?: string;
   note?: string;

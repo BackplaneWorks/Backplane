@@ -498,13 +498,15 @@ fn settings_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     let (id, field) = (string(bot, "id"), persona_field(&string(bot, "id")));
     // its name and cat: the control setup's Meet your bots draws (screens/catpick.rs, the hub's `catpick`); an older hub sends none: the name as words
     let name = if bot["catpick"].is_object() { super::catpick::view(cx, light, fields, &bot["catpick"], 700.) } else { row(&trs("Name"), string(bot, "name")).into_any_element() };
-    div().flex().flex_col().gap_3().p_3().child(name)
+    // (as tall as the pane at least: the paw is at its foot)
+    div().flex_grow().flex_shrink_0().flex().flex_col().gap_3().p_3().child(name)
         .child(div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Persona"))).children(field_box_h(light, fields, &field, 96.)))
         .child(div().flex().gap_2().child(div().id("bot-save").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Save"))
             .on_click(cx.listener(move |this, _, _, cx| save_persona(this, &id, cx)))))
         .children(bot["recall"].is_object().then(|| recall_row(cx, light, &bot["recall"]))) // only with the flag on (Settings > Agents)
         .child(row(&trs("Created"), string(bot, "created")))
-        .children(delete_button(cx, light, bot)).into_any_element()
+        .children(delete_button(cx, light, bot))
+        .child(super::catlounge::paw(cx, light, &string(bot, "id"))).into_any_element()
 }
 /// The bot whose Delete bot was clicked: its confirm is open (Delete bot or Cancel) until one is pressed or another bot's page arms its own.
 static BOT_DEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -818,11 +820,13 @@ fn talk_page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, posts_li
 }
 
 /// The page under a bot's tab strip, or a room's or remote bot's whole page; None for a bot's chat (the thread view) and for no bot.
-pub fn page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, posts_list: &ListState, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, reg: &super::timeline::Reg, imgs: &super::images::Images, attacher: &super::attach::Attacher) -> Option<AnyElement> {
+pub fn page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, posts_list: &ListState, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, reg: &super::timeline::Reg, imgs: &super::images::Images, attacher: &super::attach::Attacher, lounge: Option<&Entity<super::catlounge::Lounge>>) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let kind = bot["kind"].as_str().unwrap_or("");
     let header = |t: String| div().h(crate::scale::tpx(36.)).flex_shrink_0().px_3().flex().items_center().border_b_1().border_color(c("line")).font_weight(FontWeight::BOLD).child(t);
-    let frame = |inner: AnyElement, top: f32, header: Option<Div>| div().id("bot-page").absolute().top(px(top)).left_0().right_0().bottom_0().occlude().bg(c("bg")).flex().flex_col().children(header).child(div().id("bot-body").flex_1().min_h_0().overflow_y_scroll().child(inner)).into_any_element();
+    let frame = |inner: AnyElement, top: f32, header: Option<Div>| div().id("bot-page").absolute().top(px(top)).left_0().right_0().bottom_0().occlude().bg(c("bg")).flex().flex_col().children(header).child(div().id("bot-body").flex_1().min_h_0().overflow_y_scroll()
+        // Settings fills the pane, so that its last row is at the foot of it
+        .when(bot["tab"] == "settings", |d| d.flex().flex_col()).child(inner)).into_any_element();
     match kind {
         // a swarm's room is the cached swarm part (screens::swarm::swarm_part)
         "room" if bot["swarm"].is_object() => None,
@@ -844,6 +848,8 @@ pub fn page(cx: &mut Context<Backplane>, chat: &mut super::chat::Feed, posts_lis
                 "status" => status_page(light, bot),
                 "mail" => mail_page(cx, light, bot),
                 "space" => space_page(cx, light, fields, bot),
+                // the secret under it (catlounge.rs) takes the whole page while the person is there
+                "settings" if lounge.is_some() => return lounge.map(|l| div().id("bot-page").absolute().top(px(bar_h(bot))).left_0().right_0().bottom_0().occlude().child(l.clone()).into_any_element()),
                 "settings" => settings_page(cx, light, fields, bot),
                 // the bot's page as the hub last drew it (a picture, polled while shown); the person's clicks and keys into it, teach mode and the task runs are not here yet
                 "browser" => match browser { Some(b) => div().size_full().child(b.clone()).into_any_element(), None => note(light, &trs("Connecting to the bot's browser page.")) },

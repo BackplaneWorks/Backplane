@@ -7470,3 +7470,11 @@ onboard.step.fact.setup = Set up
 onboard.step.checking = Checking
 onboard.step.fact.yes = Yes
 onboard.step.fact.no = No
+
+# ---- cat lounge: the secret room under a bot's settings (GPUI, web) ----
+cat.lounge.title = Cat lounge
+cat.lounge.hint = Pet a cat with your cursor.
+cat.lounge.likes = {name} likes that
+cat.lounge.purrs = {name} is purring
+cat.lounge.pets = {n, plural, one {# pet} other {# pets}}
+cat.lounge.call = pspsps
