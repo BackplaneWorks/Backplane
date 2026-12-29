@@ -1989,7 +1989,17 @@ impl PolicyState {
             "files_list" | "files_read" | "files_show" => Ok(()),
             // a link opened for the person: a web address by the web rules, the rest is Backplane's own screens
             "link_open" => match args["url"].as_str().map(str::trim).filter(|u| ["http:", "https:"].iter().any(|s| u.get(..s.len()).is_some_and(|h| h.eq_ignore_ascii_case(s)))) {
-                Some(url) => self.check_web_url(url),
+                Some(url) => {
+                    self.check_web_url(url)?;
+                    // The browser and the policy must agree about the destination.
+                    crate::files::openlink::kind(url).map(|_| ()).map_err(|message| PolicyDenial {
+                        capability: Some(Capability::ToolsWebFetch),
+                        source: ResolutionSource::OrgHardDeny,
+                        seat_tier: self.resolved().map(|p| p.seat_tier),
+                        code: "enterprise_web_domain_blocked",
+                        message: message.into(),
+                    })
+                }
                 None => Ok(()),
             },
             "file_share" => self.check_capability(Capability::CollabFilesShareExternal),
@@ -3334,6 +3344,12 @@ mod tests {
         assert!(st.check_web_url("https://docs.rs/serde").is_err()); // narrowed by user allowlist
         assert!(st.check_web_url("https://pastebin.com/raw/1").is_err());
         assert!(st.check_web_url("https://reddit.com/r/rust").is_err());
+
+        let link = |url: &str| st.check_tool("link_open", &json!({"url":url}));
+        assert!(link("https://github.com/org/repo").is_ok());
+        assert!(link("backplane://thread/t1700000000-1").is_ok());
+        assert!(link("HTTPS://pastebin.com/raw/1").is_err());
+        assert!(link("https://github.com:invalid/").is_err());
 
         // Summary has zero boat branding.
         let summary = st.summary_json().to_string().to_ascii_lowercase();

@@ -25,7 +25,31 @@ pub enum Kind {
 fn mail_ok(a: &str) -> bool {
     let Some((name, host)) = a.split_once('@') else { return false };
     !name.is_empty() && host.contains('.') && !host.starts_with('.') && !host.ends_with('.')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c)) && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c)) && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+}
+
+/// Keep the authority seen by the browser identical to the one checked by
+/// enterprise policy. Use ASCII DNS (including punycode) and canonical IPs.
+/// Percent escapes remain fine in the path, query and fragment.
+fn plain_authority(authority: &str) -> bool {
+    let port = |s: &str| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u16>().is_ok();
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((addr, suffix)) = rest.split_once(']') else { return false };
+        return addr.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| ip.to_string() == addr)
+            && (suffix.is_empty() || suffix.strip_prefix(':').is_some_and(port))
+    }
+    let host = match authority.split_once(':') {
+        Some((h, p)) if port(p) => h,
+        Some(_) => return false,
+        None => authority,
+    };
+    if host.parse::<std::net::Ipv4Addr>().is_ok() { return true }
+    // Browsers can interpret shortened, octal and hexadecimal numeric hosts as IPv4.
+    let last = host.rsplit('.').next().unwrap_or("");
+    if last.bytes().all(|b| b.is_ascii_digit()) || last.strip_prefix("0x").is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit())) { return false }
+    host.len() <= 253 && host.split('.').all(|label| !label.is_empty() && label.len() <= 63
+        && !label.starts_with('-') && !label.ends_with('-')
+        && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
 }
 
 /// Which kind of link `raw` is, or in plain words why it does not open. Pure.
@@ -37,7 +61,7 @@ pub fn kind(raw: &str) -> Result<Kind, &'static str> {
     if let Some(rest) = low.strip_prefix("https://").or_else(|| low.strip_prefix("http://")) {
         let host = rest.split(['/', '?', '#']).next().unwrap_or("");
         if host.is_empty() || host.starts_with(':') { return Err("That address has no host.") }
-        if host.contains(['@', '\\']) || u.contains(char::is_whitespace) { return Err("That address is not a plain web address.") }
+        if !plain_authority(host) || u.contains(char::is_whitespace) { return Err("That address is not a plain web address.") }
         return Ok(Kind::Web(u.to_string()))
     }
     if low.starts_with("mailto:") {
@@ -61,6 +85,9 @@ pub fn kind(raw: &str) -> Result<Kind, &'static str> {
     }
     if let Some(r) = crate::md::refs::bare(u) {
         return if matches!(r.kind.as_str(), "thread" | "project" | "room" | "bot") { Ok(Kind::Ref(r)) } else { Err("That is not a Backplane link that opens a screen.") }
+    }
+    if u.contains('@') && u.contains('%') && !u.contains(['/', '\\']) {
+        return Err("That is not a mail address.")
     }
     if mail_ok(u) && !u.contains('/') { return Ok(Kind::Web(format!("mailto:{u}"))) }
     if low.starts_with("file://") { return Ok(Kind::File(u.to_string())) }
@@ -173,6 +200,7 @@ fn allowed(hub: &Arc<Hub>, url: &str) -> bool { crate::enterprise::policy::check
 
 pub async fn open(hub: &Arc<Hub>, thread: &str, raw: &str) -> Result<Value, String> {
     let url = canonical(hub, thread, kind(raw)?).await?;
+    if !allowed(hub, &url) { return Err("That link is blocked by enterprise policy.".into()) }
     if !may(thread) { return Err(format!("That is {MOST} links in a minute. Put the rest in your reply.")) }
     if show(hub, thread, &url, false).await { return Ok(json!({"opened":true, "url":url})) }
     // the thread may be on show at another of the owner's machines
@@ -202,6 +230,16 @@ impl ToolSet for Tools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn web_authorities_and_mail_recipients_have_one_spelling() {
+        for ok in ["https://example.org/a%20b?q=x%40example.org", "http://127.0.0.1:3000", "https://[::1]:443/", "https://xn--bcher-kva.example"] {
+            assert_eq!(kind(ok), Ok(Kind::Web(ok.into())));
+        }
+        for bad in ["https://example.org./", "https://example%2eorg/", "https://example。org/",
+            "http://127.1", "http://0x7f000001", "https://[::1]extra/", "https://example.org:65536/",
+            "alex%0d%0a@example.org", "mailto:alex@example.org?cc=sam%250a@example.org"] {
+            assert!(kind(bad).is_err(), "{bad}");
+        }
+    }
     #[test] fn only_known_schemes_pass() {
         for ok in ["https://example.com/a?b=c#d", "http://localhost:3000/", "HTTPS://Example.com", "mailto:person@example.com?subject=Hi%20there&body=x%0D%0Ay&cc=alex@example.com,sam@example.com"] { assert_eq!(kind(ok), Ok(Kind::Web(ok.into())), "{ok}"); }
         assert_eq!(kind(" person@example.com "), Ok(Kind::Web("mailto:person@example.com".into())));
