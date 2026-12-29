@@ -2,7 +2,7 @@
 //!
 //! Only a hub the guard runs from a builds folder updates itself (`BACKPLANE_BUILDS`); a package install or a hub run from a plain folder says `update: "package"` and does nothing here.
 //! An update never cuts a turn: "install" is a wish that is carried out once no turn runs, whoever asked and from wherever.
-use super::{rel, run::{self, part}};
+use super::{fold, rel, run::{self, part}};
 use crate::{api::{Caller, Fut, RpcHandler, Ticker}, hub::{now_ms, Hub}, proc::{self, Kind}};
 use serde_json::{json, Value};
 use std::{fs, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Arc, Mutex}};
@@ -120,7 +120,9 @@ fn prune(home: &Path, b: &Path) {
 /// `forced`: the person pressed Update now, so running turns do not hold it (they continue after the restart, as any restart's do).
 pub struct Updates { bundles: super::bundles::Schedule, st: Mutex<Status>, working: AtomicBool, wanted: AtomicBool, forced: AtomicBool, last: Mutex<u64>,
     /// A download that stopped goes on at this time, not before (0: none).
-    next: Mutex<u64> }
+    next: Mutex<u64>,
+    /// The staged build that was given its fold (`fold.rs`): one for each, however it ended. `no_fold`: switched off.
+    folded: Mutex<String>, no_fold: bool }
 impl Updates {
     fn pending_path(hub: &Hub) -> PathBuf { hub.cfg.home.join("update").join("pending") }
     async fn tell(&self, hub: &Arc<Hub>, f: impl FnOnce(&mut Status)) {
@@ -200,17 +202,46 @@ impl Updates {
             r = &mut job => break r.unwrap_or_else(|e| Err(e.to_string())),
             _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => if self.unwanted(hub, &channel, silent).await { stop.store(true, SeqCst) },
         } };
-        if stop.load(SeqCst) || self.unwanted(hub, &channel, silent).await {
-            // off: nothing is kept for it. Another channel: the next tick looks there
-            if Self::silent(hub).await || self.wanted.load(SeqCst) { *self.next.lock().unwrap() = Self::now_s() } else { let b = b.clone(); let _ = tokio::task::spawn_blocking(move || part::forget(&b)).await; }
-            self.tell(hub, |s| { s.state = "idle".into(); s.available.clear(); }).await;
-            self.working.store(false, SeqCst); return
-        }
+        if stop.load(SeqCst) || self.unwanted(hub, &channel, silent).await { return self.let_go(hub, &b).await }
         if let Err(e) = staged {
             self.failed(Self::now_s(), before, part::held(&b));
             self.tell(hub, |s| { s.state = "failed".into(); s.note = e; }).await;
             self.working.store(false, SeqCst); return
         }
+        self.fold(hub, &b, &tag, &channel, silent, fold::CAP).await;
+        if self.unwanted(hub, &channel, silent).await { return self.let_go(hub, &b).await }
+        self.hand_over(hub, tag, now).await
+    }
+    /// Nobody wants this pass's build any more.
+    async fn let_go(&self, hub: &Arc<Hub>, b: &Path) {
+        // off: nothing is kept for it. Another channel: the next tick looks there
+        if Self::silent(hub).await || self.wanted.load(SeqCst) { *self.next.lock().unwrap() = Self::now_s() } else { let b = b.to_path_buf(); let _ = tokio::task::spawn_blocking(move || part::forget(&b)).await; }
+        self.tell(hub, |s| { s.state = "idle".into(); s.available.clear(); }).await;
+        self.working.store(false, SeqCst);
+    }
+    /// The staged build folds the log for its start, once, while this hub serves. "Update now" does without, and ends one that runs; so does a build no longer wanted.
+    /// Nothing here can fail an update: whatever happens, the pass goes on.
+    async fn fold(&self, hub: &Arc<Hub>, b: &Path, tag: &str, channel: &str, silent: bool, cap: std::time::Duration) {
+        if self.no_fold || self.forced.load(SeqCst) || std::mem::replace(&mut *self.folded.lock().unwrap(), tag.to_string()) == tag { return }
+        // "waiting": the state in which the clients offer Update now
+        self.tell(hub, |s| { s.state = "waiting".into(); s.available = tag.to_string(); s.note = format!("Downloaded {tag} — getting ready to install."); }).await;
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut end = fold::start(&b.join("builds").join(tag).join(format!("backplane-hub{}", std::env::consts::EXE_SUFFIX)), &hub.cfg.home, cap, stop.clone());
+        let mut looks = 0u32;
+        let how = loop { tokio::select! {
+            r = &mut end => break r.unwrap_or_else(|_| "did not start: no thread".into()),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                looks += 1;
+                if !self.forced.load(SeqCst) && (looks % 10 != 0 || !self.unwanted(hub, channel, silent).await) { continue }
+                stop.store(true, SeqCst); // killed within 50 ms; one the kernel is slow to end is not waited for
+                break tokio::time::timeout(std::time::Duration::from_secs(1), &mut end).await.ok().and_then(Result::ok).unwrap_or_else(|| "ended for the update".into())
+            }
+        } };
+        eprintln!("update: {tag} folding the log before the switch: {how}");
+    }
+    /// The build is staged: the guard is asked for it, once no turn runs.
+    async fn hand_over(&self, hub: &Arc<Hub>, tag: String, now: u64) {
+        let (at, current) = (now, hub.cfg.version.clone());
         // Check idle AFTER staging so downloads happen quietly in the background and a turn starting mid-download is never cut.
         if !self.forced.swap(false, SeqCst) && (Self::turns_run(hub).await || Self::dialogs_open(hub).await) {
             let t = tag.clone();
@@ -242,7 +273,7 @@ impl Updates {
 
 /// Registers the requests and the hourly check, then works out how the last update ended.
 pub fn install(hub: &Arc<Hub>) {
-    let u = Arc::new(Updates::default());
+    let u = Arc::new(Updates { no_fold: fold::off(std::env::var_os("BACKPLANE_NO_PREFOLD")), ..Default::default() });
     hub.register_rpc(Arc::new(Rpc(u.clone()))); hub.register_ticker(Arc::new(Hourly(u.clone())));
     super::fleet::install(hub, u.clone());
     let h = hub.clone(); tokio::spawn(async move { u.start(&h).await; });
@@ -320,6 +351,63 @@ mod tests {
         u.failed(1000, 5, 5 + part::GAIN); assert_eq!((next(), u.wanted.load(SeqCst)), (1000 + part::SOON, true), "it brought something");
         u.failed(2000, 5, 6); assert_eq!((next(), u.wanted.load(SeqCst)), (2000 + EVERY, true), "it brought nothing: the hour, and it stays wanted");
         *u.next.lock().unwrap() = 0; u.failed(3000, 0, 0); assert_eq!((next(), u.wanted.load(SeqCst)), (0, false), "nothing is here: as ever");
+    }
+    /// The fold before the switch, counted with stand-ins for the staged hub: each writes a line when it starts.
+    #[cfg(unix)] #[tokio::test] async fn a_staged_build_folds_once_and_never_holds_or_fails_an_update() {
+        use crate::{hub::Cfg, presenter::Canned}; use std::{os::unix::fs::PermissionsExt, time::{Duration, Instant}};
+        let d = crate::plat::tmp::dir("upd fold"); let (home, b, ran) = (d.join("a home"), d.join("b"), d.join("ran")); fs::create_dir_all(home.join("update")).unwrap(); fs::create_dir_all(home.join("guard")).unwrap();
+        let hub = Hub::start(Cfg { home: home.clone(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let build = |tag: &str, does: &str| { let p = b.join("builds").join(tag); fs::create_dir_all(&p).unwrap(); let p = p.join("backplane-hub");
+            fs::write(&p, format!("#!/bin/sh\necho \"$$ $*\" >> '{}'\n{does}\n", ran.display())).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); p };
+        let starts = || lines_of(&ran);
+        let gone = |line: &str| { let pid: u32 = line.split(' ').next().unwrap().parse().unwrap(); !crate::plat::proc::alive(pid) };
+        let asked = |tag: &str| { let p = Updates::pending_path(&hub); let q = home.join("guard/request");
+            let r = lines_of(&p) == [tag] && fs::read_to_string(&q).is_ok_and(|t| t.contains(&format!("\"build\":\"{tag}\""))); let _ = (fs::remove_file(p), fs::remove_file(q)); r };
+        let cap = Duration::from_secs(30); let u = Updates::default();
+        // once for a staged build, whatever passes come after it; another build has its own
+        build("v1", "exit 0"); build("v2", "exit 0");
+        for tag in ["v1", "v1", "v1", "v2", "v2"] { u.fold(&hub, &b, tag, "stable", true, cap).await; }
+        let s = starts(); assert_eq!(s.len(), 2, "{s:?}");
+        assert!(s[0].ends_with(&format!(" --prefold --home {} --seconds 30 --parent {}", home.display(), std::process::id())), "{s:?}");
+        { let s = u.st.lock().unwrap().clone(); assert_eq!((s.state.as_str(), s.available.as_str()), ("waiting", "v2"), "the state that offers Update now"); }
+        // every way it can end but well: the switch is asked for all the same, and nobody is told of a failure
+        build("usage", "echo 'usage: backplane-hub' >&2; exit 2"); build("room", "echo 'prefold: stopped: the disk is nearly full' >&2; exit 75"); build("crash", "kill -SEGV $$"); build("killed", "kill -9 $$");
+        fs::set_permissions(build("plain", "exit 0"), fs::Permissions::from_mode(0o644)).unwrap();
+        for tag in ["usage", "room", "crash", "killed", "plain", "missing"] {
+            u.fold(&hub, &b, tag, "stable", true, cap).await; u.fold(&hub, &b, tag, "stable", true, cap).await;
+            assert_ne!(u.st.lock().unwrap().state, "failed"); u.hand_over(&hub, tag.into(), 1).await;
+            assert!(asked(tag), "{tag}: the update goes on"); assert_eq!(u.st.lock().unwrap().state, "installing", "{tag}");
+        }
+        assert_eq!(starts().len(), 2 + 4, "each tried once");
+        // out of time
+        let t = Instant::now(); build("slow", "exec sleep 60"); u.fold(&hub, &b, "slow", "stable", true, Duration::from_secs(1)).await;
+        assert!(t.elapsed() < Duration::from_secs(10) && gone(starts().last().unwrap()), "the cap ends it");
+        // Update now: none is started, and one that runs ends at once
+        let n = starts().len(); u.forced.store(true, SeqCst); build("now", "exec sleep 60"); u.fold(&hub, &b, "now", "stable", true, cap).await; assert_eq!(starts().len(), n, "Update now folds nothing");
+        u.forced.store(false, SeqCst);
+        let press = async { while starts().len() == n { tokio::time::sleep(Duration::from_millis(20)).await } u.forced.store(true, SeqCst); Instant::now() };
+        let (_, t) = tokio::join!(u.fold(&hub, &b, "now", "stable", true, cap), press);
+        assert!(t.elapsed() < Duration::from_secs(2) && gone(starts().last().unwrap()), "pressed while it ran: {:?}", t.elapsed());
+        u.hand_over(&hub, "now".into(), 1).await; assert!(asked("now")); assert!(!u.forced.load(SeqCst), "the press counts for one update");
+        // another channel is chosen meanwhile: it ends too
+        let n = starts().len(); build("other", "exec sleep 60");
+        let choose = async { while starts().len() == n { tokio::time::sleep(Duration::from_millis(20)).await } hub.commit(&json!({"$":"SettingSet","key":"update.channel","value":"beta","at":1})).await.unwrap(); };
+        tokio::join!(u.fold(&hub, &b, "other", "stable", true, cap), choose); assert!(gone(starts().last().unwrap()) && u.unwanted(&hub, "stable", true).await);
+        // switched off
+        let (n, u) = (starts().len(), Updates { no_fold: true, ..Default::default() }); u.fold(&hub, &b, "v1", "beta", true, cap).await; assert_eq!(starts().len(), n);
+        assert!(fold::off(Some("1".into())) && !fold::off(Some("".into())) && !fold::off(None));
+    }
+    /// A turn that began during the fold holds the switch, as one that began during the download does.
+    #[tokio::test] async fn a_turn_begun_during_the_fold_still_decides() {
+        use crate::{hub::Cfg, presenter::Canned};
+        let home = crate::plat::tmp::dir("upd-fold-turn");
+        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        for e in [json!({"$":"ProjectCreated","id":"p","title":"P","cwd":"/tmp","at":1}), json!({"$":"ThreadCreated","id":"t","project":"p","title":"T","at":2}), json!({"$":"TurnChanged","thread":"t","state":"running","at":3})] { hub.commit(&e).await.unwrap(); }
+        assert!(Updates::turns_run(&hub).await);
+        let u = Updates::default(); u.hand_over(&hub, "v1".into(), 4).await;
+        assert!(!Updates::pending_path(&hub).exists() && u.wanted.load(SeqCst), "held, and wanted once the turn ends"); assert_eq!(u.st.lock().unwrap().state, "waiting");
+        hub.commit(&json!({"$":"TurnChanged","thread":"t","state":"completed","at":5})).await.unwrap(); fs::create_dir_all(home.join("update")).unwrap(); fs::create_dir_all(home.join("guard")).unwrap();
+        u.hand_over(&hub, "v1".into(), 6).await; assert_eq!(lines_of(&Updates::pending_path(&hub)), ["v1"]);
     }
     #[test] fn a_test_build_ignores_the_callers_update_environment() {
         // nothing sets the TEST names, so whatever BACKPLANE_BUILDS and BACKPLANE_NO_UPDATE the caller's shell has, a test hub is a package install, updates on

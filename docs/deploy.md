@@ -47,6 +47,8 @@ The feed is GitHub Releases (`run::FEED`); only the environment (`BACKPLANE_UPDA
 
 Every client gets the same answer, `update.status` → `{current, version, channel, state, note, checked, line, canCheck}`, where `line` is the sentence to show (`present::settings::update_line`). The clients draw it and decide nothing. Phones set the channel with `update.channel {channel}` (docs/PHONE-DATA.md).
 
+**The new build folds first.** Between staging and the look at running turns, an automatic update lets the staged build fold the log for its own start, for 600 s at most; Update now does without. See docs/STARTUP.md, "Folding before the switch".
+
 **A running turn always holds an install.** When something newer is found while any thread's turn is `running`, the state is `waiting` ("installs when running turns finish") and the install goes ahead at the next pass with no turn running. Whoever asked, from wherever, nothing cuts a turn.
 
 ## Finding and staging (`update/run.rs`, `update/rel.rs`)
