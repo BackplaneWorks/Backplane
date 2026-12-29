@@ -5769,6 +5769,7 @@ mouse.pan.note = Desplazamiento con dos dedos y con la rueda, en todos los visor
 gpui.review.mark = Solo lectura
 gpui.review.mark.tip = Modo revisión: los archivos de diseño son de solo lectura en este hilo
 gpui.review.why = Solo lectura: esta petición parecía una revisión, así que Backplane rechaza cambios en los archivos de diseño.
+gpui.review.why.pinned = Solo lectura: este hilo se inició en solo lectura, así que Backplane rechaza cambios en los archivos de diseño.
 gpui.review.allow = Permitir cambios
 gpui.review.allow.tip = Desactivar el modo revisión: el agente puede cambiar los archivos de diseño
 gpui.review.off = Cambios permitidos: desactivaste el modo revisión en este hilo.
