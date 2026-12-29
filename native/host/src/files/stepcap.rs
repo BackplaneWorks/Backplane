@@ -182,6 +182,52 @@ mod tests {
         let out = capture(&top, "th").await.expect("taken here"); assert_eq!(out.lines().next().map(str::len), Some(40), "{out}"); assert!(out.contains("b.kicad_pcb"), "{out}");
         assert_eq!(capture(&top, "th").await.as_deref(), Some(""), "nothing changed: no second step");
     }
+    /// A repository with code alone, its index last written a minute ago; and git beside the hub, which `starts` does not count.
+    async fn code_only(name: &str) -> crate::plat::tmp::TempStr {
+        let d = crate::plat::tmp::dir_str(&format!("step-{name}")); std::fs::create_dir_all(format!("{d}/src")).unwrap(); std::fs::write(format!("{d}/src/main.c"), "int main(){}").unwrap();
+        for a in [&["init", "-q", "-b", "main"][..], &["config", "user.name", "t"], &["config", "user.email", "t@t"], &["add", "-A"], &["commit", "-qm", "1"]] { by_hand(&d, a); }
+        let _ = git::dirs_of(&d).await; d
+    }
+    fn by_hand(d: &str, a: &[&str]) -> String { let o = std::process::Command::new("git").args(a).current_dir(d).output().unwrap(); assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).trim().to_string() }
+    /// Every git the hub started in `d`, those read as bytes too.
+    fn starts(d: &str) -> usize { git::STARTED.lock().unwrap().iter().filter(|x| x.0 == d && x.1.starts_with("git")).count() }
+    fn age(p: &str) { std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60)).unwrap() }
+    #[tokio::test] async fn thirty_tool_calls_in_a_repository_without_design_files_look_with_git_once() {
+        let d = code_only("thirty").await; age(&format!("{d}/.git/index")); let n = starts(&d);
+        for _ in 0..30 { assert_eq!(capture(&d, "th").await.as_deref(), Some("")); }
+        assert_eq!(starts(&d) - n, 3, "the first call's three reads");
+        // an index written this moment, or one being written, is looked at with git each time
+        std::fs::write(format!("{d}/new.c"), "").unwrap(); by_hand(&d, &["add", "new.c"]); let n = starts(&d);
+        for _ in 0..2 { assert_eq!(capture(&d, "th").await.as_deref(), Some("")); } assert_eq!(starts(&d) - n, 6);
+        age(&format!("{d}/.git/index")); capture(&d, "th").await; std::fs::write(format!("{d}/.git/index.lock"), "").unwrap(); let n = starts(&d);
+        assert_eq!(capture(&d, "th").await.as_deref(), Some("")); assert_eq!(starts(&d) - n, 3);
+    }
+    /// Whichever way it comes, the next call has it. Deeper than `design_file_near` looks, only git knows of it.
+    #[tokio::test] async fn a_design_file_that_appears_is_stepped_at_the_next_call() {
+        const DEEP: &str = "a/b/c/d/e/deep.kicad_pcb";
+        let put = |d: &str, f: &str| { let p = PathBuf::from(d).join(f); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "(kicad_pcb)").unwrap() };
+        let mut looked = vec![];
+        for way in ["untracked", "add", "add, not on disk", "checkout", "merge", "worktree", "another hub's step", "another hub's step, packed"] {
+            let d = code_only("appears").await;
+            by_hand(&d, &["checkout", "-qb", "hw"]); put(&d, DEEP); by_hand(&d, &["add", "-A"]); by_hand(&d, &["commit", "-qm", "board"]); by_hand(&d, &["checkout", "-q", "main"]);
+            let wt = format!("{d}/.wt"); if way == "worktree" { by_hand(&d, &["worktree", "add", "-q", "-b", "side", &wt]); let _ = git::dirs_of(&wt).await; }
+            let (at, index) = if way == "worktree" { (wt.as_str(), by_hand(&wt, &["rev-parse", "--path-format=absolute", "--git-path", "index"])) } else { (&*d, format!("{d}/.git/index")) };
+            if way.starts_with("another") { put(&d, DEEP) } // too deep to begin a thread's steps, not to go on with them
+            age(&index); for _ in 0..2 { assert_eq!(capture(at, "th").await.as_deref(), Some(""), "{way}: nothing yet"); }
+            let n = starts(at); assert_eq!(capture(at, "th").await.as_deref(), Some("")); looked.push(starts(at) - n);
+            let file = match way {
+                "untracked" => { put(at, "b.kicad_pcb"); "b.kicad_pcb" }
+                "add" => { put(at, DEEP); by_hand(at, &["add", DEEP]); DEEP }
+                "add, not on disk" => { by_hand(at, &["update-index", "--add", "--cacheinfo", &format!("100644,{},{DEEP}", by_hand(at, &["rev-parse", "HEAD:src/main.c"]))]); "" }
+                "checkout" => { by_hand(at, &["checkout", "-q", "hw"]); DEEP }
+                "merge" | "worktree" => { by_hand(at, &["merge", "-q", "--no-edit", "hw"]); DEEP }
+                _ => { by_hand(at, &["update-ref", "refs/backplane/checkpoints/th/steps", "HEAD"]); if way.ends_with("packed") { by_hand(at, &["pack-refs", "--all"]); assert!(!Path::new(&format!("{d}/.git/refs/backplane/checkpoints/th/steps")).exists()); } DEEP }
+            };
+            let n = starts(at); let out = capture(at, "th").await.unwrap();
+            assert!(if file.is_empty() { starts(at) - n >= 3 } else { out.contains(file) }, "{way}: {out:?}");
+        }
+        assert_eq!(looked, [0; 8], "each was known to have nothing just before, or this proves nothing");
+    }
     #[test] fn the_patterns_a_step_adds_are_the_ones_that_match() {
         assert_eq!(specs_of(["b.kicad_pcb", "s.kicad_sch", "p.kicad_pro"].into_iter()), vec![SPEC]);
         assert_eq!(specs_of(["hw/Board.PcbDoc", "x.KICAD_PCB"].into_iter()), vec![SPEC, ":(icase)*.pcbdoc"], "an upper-case KiCad name git listed is still KiCad's");
