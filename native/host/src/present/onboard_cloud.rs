@@ -1,13 +1,11 @@
-//! Setup's step 1 ("Welcome"): combines Welcome with the equal-weight choice between Backplane Enterprise and Local.
-//! Signing in links this computer, pulls org policies and providers, and auto-skips redundant steps;
-//! Local uses your own provider logins with no account needed. Both paths are reversible anytime in Settings → Accounts.
-use super::onboard::{draft, Ask, Facts, Step};
+//! The organization sign-in on setup's first step (More options, Backplane Enterprise). Signing in links this computer, pulls org
+//! policies and providers, and skips the steps they answer. Without it setup uses the person's own provider logins, no account needed.
+//! Both are reversible anytime in Settings → Accounts.
+use super::onboard::{draft, Ask, Facts};
 use serde_json::{json, Value};
 
-/// "local" once the person chose Local; empty until then. Signing in needs no mark: the sign-in is the choice.
+/// "local" once the person went on without an organization; empty until then. Signing in needs no mark: the sign-in is the choice.
 pub const CHOICE: &str = "onboard.cloud";
-pub const TITLE: &str = "Welcome to Backplane";
-pub const BODY: &str = "Agents that design boards, schematics, and mechanical parts with you.";
 const FIELD_URL: &str = "obcloudurl";
 const FIELD_ORG: &str = "obcloudorg";
 const FIELD_TOKEN: &str = "obcloudtoken";
@@ -229,14 +227,14 @@ fn cloud_fields(f: &Facts, hub: &Value, form: &mut Value) {
     form["one_bub_value"] = json!(link);
 }
 
-pub fn step(f: &Facts, session: &Value) -> Step {
+/// The sign-in's form with its `title` and `body`, by `mode`; Null while the person neither asked for it nor is signed in.
+pub fn form(f: &Facts, session: &Value) -> Value {
     let (signed, email, org, link, _seat, _pricing, _cloud_home) = account(f.info);
     let hub = parsed(f.info, "enterprise");
     let oc = org_configured(f);
-    let mut choice_cards = vec![];
     let mut enterprise_form = Value::Null;
-    let mut title = TITLE.to_string();
-    let mut body = BODY.to_string();
+    let mut title = String::new();
+    let mut body = String::new();
 
     if signed {
         if !oc.policy_error.is_empty() {
@@ -307,54 +305,16 @@ pub fn step(f: &Facts, session: &Value) -> Step {
                 "error_title": err_title,
                 "error_detail": err_detail,
             });
-        } else {
-            // Equal-weight two-option Choice screen (1:1 with mobile)
-            choice_cards = vec![
-                json!({
-                    "id": "enterprise",
-                    "icon": "cloud",
-                    "title": "Backplane Enterprise",
-                    "desc": "Your organization's providers, policy, and settings, already set up.",
-                    "cta": "Sign in",
-                    "action": "ob-cloud-mode",
-                    "value": "enterprise",
-                    "chosen": false,
-                }),
-                json!({
-                    "id": "local",
-                    "icon": "computer",
-                    "title": "Local",
-                    "desc": "Use your own provider logins. No account needed.",
-                    "cta": "Continue",
-                    "action": "ob-cloud-local",
-                    "value": "",
-                    "chosen": local(f),
-                }),
-            ];
         }
     }
-
-    Step {
-        id: "welcome",
-        rail_title: "Welcome",
-        group: "",
-        title,
-        body,
-        rows: vec![],
-        choice_cards,
-        enterprise_form,
-        choices: vec![],
-        panel: String::new(),
-        done: done(f),
-        task: true,
-        accept: true,
-    }
+    if enterprise_form.is_object() { enterprise_form["title"] = json!(title); enterprise_form["body"] = json!(body); }
+    enterprise_form
 }
 
 /// Next with nothing chosen is Local: the account is offered, never required.
 pub fn next(f: &Facts, ask: &mut Ask) { if !done(f) { ask.put(CHOICE, "local"); } }
 
-/// This step's presses. `ob-cloud-local` is finished by onboard::act (it goes on to the next step).
+/// The sign-in's presses.
 pub fn act(_f: &Facts, session: &Value, action: &str, value: &str, ask: &mut Ask) -> Option<Value> {
     match action {
         "ob-cloud-mode" if matches!(value, "enterprise" | "choose") => {
