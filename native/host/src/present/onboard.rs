@@ -120,9 +120,6 @@ pub const AGENTS: &[Agent] = &[
     Agent { id: "omp", name: "Oh My Pi", guide: "https://github.com/can1357/oh-my-pi", sign_in: "omp, then /login" },
 ];
 
-/// The agents setup lists first; the rest are under More agents.
-pub const MAIN_AGENTS: usize = 4;
-
 /// What the checks found, and the state's own answers (step 4's rows read it too: present/onboard_alwayson.rs).
 pub struct Facts<'a> { pub st: &'a State, pub info: &'a Value, pub os: String, pub home: String, pub checks: Value, pub checked: bool, pub machines: Value, pub installs: Value, pub arch: String }
 impl<'a> Facts<'a> {
@@ -134,10 +131,8 @@ impl<'a> Facts<'a> {
     pub fn agent(&self, id: &str) -> &Value { &self.checks["agents"][id] }
     pub fn found(&self, id: &str) -> bool { !s(self.agent(id), "path").is_empty() }
     pub fn accounts(&self, id: &str) -> Vec<String> { self.checks["accounts"][id].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() }
-    pub fn signed(&self, id: &str) -> bool { s(self.agent(id), "signed") == "yes" || !self.accounts(id).is_empty() }
     pub fn runs(&self, tool: &str) -> bool { self.checks[tool]["runs"].as_bool().unwrap_or(false) }
     pub fn projects(&self) -> Vec<&crate::state::Project> { self.st.projects.values().filter(|p| !p.removed).collect() }
-    pub fn threads_in(&self, project: &str) -> usize { self.st.threads.values().filter(|t| !t.deleted && t.project == project).count() }
 }
 
 fn looking(f: &Facts) -> &'static str { if f.checked { "" } else { "Checking this machine." } }
@@ -363,6 +358,7 @@ pub fn accounts_of(f: &Facts, id: &str) -> Vec<Login> {
     let mut v = vec![];
     if signed == "yes" || (signed != "no" && own["state"] == "known") {
         v.push(login("", 0, if s(own, "email").is_empty() { name("CLI login") } else { s(own, "email").to_string() }, "CLI login", true));
+        if v[0].label == v[0].detail { v[0].detail.clear(); }
     }
     let Some(profiles) = inv["profiles"].as_array() else {
         // the accounts are not published yet: the checks' names, with nothing to choose between
@@ -445,7 +441,7 @@ fn agent_card(f: &Facts, a: &Agent, default: Option<&Login>) -> Value {
     }).collect();
     let installed = !matches!(st, AgentState::Missing | AgentState::Checking);
     json!({"id": a.id, "name": a.name, "logo": provider_of(a.id), "installed": installed,
-        "working": installed && !ver.is_empty() && st != AgentState::Update, "setup": st == AgentState::Ready,
+        "working": installed && (c["runs"] == true || !ver.is_empty()) && st != AgentState::Update, "setup": st == AgentState::Ready,
         "state": st.word(), "status": status, "version": ver, "busy": inst["state"] == "running",
         "models": models_of(f, a.id), "accounts": accounts, "buttons": buttons})
 }
@@ -474,77 +470,10 @@ pub fn found_agents(f: &Facts) -> Vec<&'static Agent> {
     v.into_iter().map(|(_, a)| a).collect()
 }
 
-/// Where Backplane KiCad's releases are: the fallback when the install cannot run here.
-pub const KICAD_RELEASES: &str = "https://github.com/BackplaneWorks/Backplane_KiCad/releases";
 pub const APK_RELEASES: &str = "https://github.com/BackplaneWorks/Backplane/releases/latest";
 pub const IOS_GUIDE: &str = "https://github.com/BackplaneWorks/Backplane/blob/main/docs/install.md#phones";
 pub const KICAD_STOCK: &str = "https://www.kicad.org/download/";
 
-/// The KiCad row for a computer with this package (None: none is published for it). What happens is `install::decide`'s; the hub starts the
-/// `Auto` install itself (`settings/onboard.rs`), this only says how it goes: progress from info `kicad.install`, status and version from the checks.
-fn kicad_row(f: &Facts, pkg: Option<&crate::files::kicad::install::Package>) -> (Value, bool) {
-    use crate::files::kicad::install::{decide, Action};
-    let i = |k: &str| s(f.info, k);
-    let (status, version) = (i("kicad.status"), i("kicad.version"));
-    let prog: Value = serde_json::from_str(i("kicad.install")).unwrap_or_default();
-    let (pstate, note) = (s(&prog, "state"), s(&prog, "note"));
-    let action = decide(pkg, status, version, pstate);
-    let done = f.runs("kicad") || matches!(status, "ok" | "stock" | "old");
-    let v = |v: &str| if v.is_empty() { String::new() } else { format!(" {v}") };
-    let found = if !i("kicad.cli").is_empty() { format!("{}{} at {}.", if status == "stock" { "Stock KiCad" } else { "KiCad" }, v(version), i("kicad.cli")) }
-        else if f.runs("kicad") { format!("KiCad{} at {}.", v(s(&f.checks["kicad"], "version")), s(&f.checks["kicad"], "path")) }
-        else if !s(&f.checks["kicad"], "path").is_empty() { format!("Found at {}, but it does not run: {}.", s(&f.checks["kicad"], "path"), s(&f.checks["kicad"], "why")) }
-        else { String::new() };
-    let rel = link("Releases", KICAD_RELEASES);
-    // a row whose one button is the thing to press: the releases page is a quiet link under it, never a second button beside it
-    let yourself = |mut r: Value| { r["sublink"] = json!({"label": "Download it yourself", "action": "open-url", "value": KICAD_RELEASES}); r };
-    let r = match action {
-        Action::Nothing => row("KiCad", &format!("KiCad{} · installed", v(version)), vec![]),
-        Action::Wait if pstate == "running" => installing_row(&prog, v(s(&prog, "version")), note),
-        Action::Wait => row("KiCad", looking(f), vec![rel]),
-        // setup starts it once by itself (settings/onboard.rs, `onboard.kicad.auto`); when that once has passed and nothing runs (a hub stopped
-        // mid-download, or a try that never started) the row offers the press, and says how far an earlier download got: never a
-        // "Downloading" that nothing does (the Windows bare run sat on one for 12 minutes)
-        Action::Auto if pkg.map_or(false, |p| set(f.st, "onboard.kicad.auto") == p.version) && !crate::files::kicad::install::running() => {
-            let p = pkg.expect("checked");
-            let kept = crate::files::kicad::install::partial_bytes(std::path::Path::new(&f.home), p);
-            if kept > 0 { yourself(row("KiCad", &format!("The download of Backplane KiCad {} stopped at {} MB. It continues from there.", p.version, kept >> 20), vec![btn("Continue the download", "ob-kicad-install", "", true)])) }
-            else { yourself(row("KiCad", &format!("Not found. Backplane KiCad {} is not downloaded yet.", p.version), vec![btn("Download Backplane KiCad", "ob-kicad-install", "", true)])) }
-        }
-        Action::Auto => row("KiCad", &format!("Not found. Downloading Backplane KiCad{} into Backplane's own folder.", v(pkg.map_or("", |p| p.version))), vec![rel]),
-        // a stopped download: where it got to (its bar stays), one press to continue; the releases page is a quiet way to do it by hand. A
-        // download that kept its file is paused, not failed: its note in the usual colour, its bar blue; only a try that kept nothing warns
-        Action::Offer if pstate == "failed" => {
-            let kept = pkg.map_or(0, |p| crate::files::kicad::install::partial_bytes(std::path::Path::new(&f.home), p));
-            let r = row("KiCad", &format!("{}.", note.trim_end_matches('.')), vec![btn(if kept > 0 { "Continue the download" } else { "Try again" }, "ob-kicad-install", "", true)]);
-            let mut r = yourself(if kept > 0 { r } else { warn(r) });
-            let total = prog["total"].as_u64().unwrap_or(0);
-            if kept > 0 && total > 0 { r["progress"] = json!(((kept.min(total) as f64 / total as f64) * 1000.).round() / 1000.); }
-            r
-        }
-        // the update: the installed version (its path is in Settings, CAD), what the new one adds over it, from what it lacks, on the platform of the package offered
-        Action::Offer if status == "ok" => {
-            let have: Vec<&str> = i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect();
-            let why = { use crate::files::kicad::install as ki; let os = pkg.map_or(ki::this_os(), |p| if p.platform.starts_with("darwin") { "macos" } else if p.platform.starts_with("windows") { "windows" } else { "linux" }); ki::update_reason_os(&have, i("kicad.version"), os, pkg.is_some_and(ki::to13)) }.map_or(String::new(), |w| format!(" {w}"));
-            let r = yourself(row("KiCad", &format!("Backplane KiCad{} is installed; Backplane KiCad{} is out.{why}", v(version), v(pkg.map_or("", |p| p.version))), vec![btn("Update KiCad", "ob-kicad-install", "", true)]));
-            r
-        }
-        Action::Offer => yourself(row("KiCad", &format!("{} {} {}", found, offer_lead(status), offer_adds(status)).trim().replace("  ", " "), vec![btn("Install Backplane KiCad", "ob-kicad-install", "", true)])),
-        Action::NoPackage => row("KiCad", &if found.is_empty() { format!("{} {}. Stock KiCad 9 or later works for viewing and export.", if f.checked { "Not found." } else { looking(f) }, crate::files::kicad::install::none_here()) } else { found.clone() }.trim().to_string(),
-            vec![link("Download KiCad", KICAD_STOCK), rel]),
-    };
-    (r, done)
-}
-/// The row while KiCad installs: the download's bytes ("312 of 971 MB, about 40 s left") over a bar, then its checking and unpacking; a quiet
-/// way to a KiCad the person already has (setup's Locate row comes back with it).
-fn installing_row(prog: &Value, v: String, note: &str) -> Value {
-    let (words, bar) = install_progress(prog, &v, note);
-    let mut r = row("KiCad", &words, vec![]);
-    if let Some(b) = bar { r["progress"] = json!(b); }
-    // the way out, quiet under the bar: nothing in this row is to be pressed while it downloads
-    r["sublink"] = json!({"label": "Use a KiCad I already have", "action": "ob-kicad-locate", "value": ""});
-    r
-}
 /// How a running install of Backplane KiCad (`v`: " <version>") is going, from info `kicad.install`: the words, and the share done for a bar
 /// while it downloads with its size known. Setup's KiCad row and Settings, CAD say the same.
 pub fn install_progress(prog: &Value, v: &str, note: &str) -> (String, Option<f64>) {
@@ -559,13 +488,6 @@ pub fn install_progress(prog: &Value, v: &str, note: &str) -> (String, Option<f6
 /// Whether KiCad's install runs now (setup keeps its Skip and Locate quiet meanwhile).
 fn kicad_installing(info: &Value) -> bool {
     serde_json::from_str::<Value>(s(info, "kicad.install")).map_or(false, |v| v["state"] == "running")
-}
-fn offer_lead(status: &str) -> &'static str {
-    match status { "stock" => "It works for viewing and export.", "old" => "It is too old for editing.", _ => "It does not run." }
-}
-/// What Backplane KiCad adds over the KiCad found: over a stock one also where it opens (stock KiCad starts in windows of its own).
-fn offer_adds(status: &str) -> &'static str {
-    match status { "stock" => "Backplane KiCad adds editing by agents and opens inside Backplane.", _ => "Backplane KiCad adds editing by agents." }
 }
 fn freecad_row(f: &Facts) -> (Value, bool) {
     let t = &f.checks["freecad"];
@@ -654,7 +576,7 @@ fn phone_rows(session: &Value) -> Vec<Value> {
 
 /// What Git is for, said where it is missing.
 pub const GIT_WHY: &str = "Backplane keeps every project in git and snapshots it before each agent turn, so any change an agent makes can be undone. Without git, agents do not start in a project.";
-/// The Design tools step's Git row: its version, or Install (winget or Git for Windows' own installer on Windows, Homebrew or Apple's
+/// The Git row: its version, or Install (winget or Git for Windows' own installer on Windows, Homebrew or Apple's
 /// Command Line Tools on macOS, the distribution's package on Linux) with the command to copy beside it. Done when a git new enough runs.
 fn git_tool_row(f: &Facts) -> (Value, bool) {
     if !f.checked { return (row("Git", looking(f), vec![]), false) }
@@ -673,7 +595,7 @@ fn git_tool_row(f: &Facts) -> (Value, bool) {
     if f.installs["git"]["state"] == "running" { if let Some(p) = f.installs["git"]["progress"].as_f64() { r["progress"] = json!(p); } }
     (r, false)
 }
-/// Git missing (the checks say so) on the First project step: the same row as Design tools'.
+/// Git missing (the checks say so) under More options.
 fn git_row(f: &Facts) -> Option<Value> {
     if !f.checked || f.checks["git"] == true || f.checks["git"].is_null() { return None }
     Some(git_tool_row(f).0)
@@ -727,7 +649,7 @@ fn project_step(f: &Facts, session: &Value, user_home: &str) -> Step {
         "templates": templates, "error": draft(session, "@ob.project.err"),
         "existing": newest.map_or(Value::Null, |p| json!({"title": p.title, "root": root_shown(&p.root)})),
     }});
-    Step { id: "project", rail_title: "Your project", title: "Create your first project".into(), body: "A project is a folder for your boards, parts and code. An existing folder works too.".into(), own, done: newest.is_some() }
+    Step { id: "project", rail_title: "Create a project", title: "Create your first project".into(), body: "A project is a folder for your boards, parts and code. An existing folder works too.".into(), own, done: newest.is_some() }
 }
 
 /// What bots do, one card each.
@@ -966,7 +888,6 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             if steps[i].id == "setup" && draft(session, "@ob.cloud.mode") == "enterprise" { json!({"drafts": {"@ob.cloud.mode": "", "@ob.cloud.token": ""}}) }
             else { go(steps[i.saturating_sub(1)].id, &mut ask) }
         }
-        "ob-uber" => super::onboard_uber::act(&f, session, value, &mut ask)?,
         "ob-go" => {
             let target = if steps.iter().any(|x| x.id == value) { value } else { map_step_id(value) };
             if target.is_empty() || !steps.iter().any(|x| x.id == target) { return None }
@@ -1011,7 +932,6 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             ask.send("kicad.install", json!({"consent": true, "version": value})); json!({"drafts": {"@ob.blood": ""}})
         }
         "ob-solidcraft-install" => { ask.send("editor.solidcraft.install", json!({"consent": true})); json!({}) }
-        "ob-kicad-locate" => json!({"drafts": {"@ob.kicadlocate": "1"}}),
         "ob-check" => { ask.send("onboard.check", json!({})); json!({}) }
         "ob-extra" if value == "uber" => json!({"drafts": {"@ob.extra.uber": if draft(session, "@ob.extra.uber") == "1" { "" } else { "1" }}}),
         "ob-star" => { let a = starred(&f, value)?; make_default(&a, &mut ask); json!({}) }
