@@ -244,10 +244,22 @@ pub struct State {
     /// Monotonic counter bumped only on events that can affect `view.enrich` (`home`, `presence`, `fleet`, `secondMachinePrompt`, `ViewBotsMeta`).
     #[serde(skip)]
     pub enrich_rev: u64,
+    /// Tightly-scoped monotonic counter bumped only on events/settings read by `bots::api::view_meta`
+    /// (`BotSet`, `BotDeleted`, `UberSet`, `UberOp`, `uber.bot`, `uber.uid`, `uber.r.*.memx:*`).
+    #[serde(skip)]
+    pub bots_meta_rev: u64,
     /// Fine-grained monotonic counter bumped only when project/merge topology or project/thread activity
     /// read by `merged_projects_in` / `join_full_with_merged_reg` changes.
     #[serde(skip)]
     pub join_rev: u64,
+    /// Topology-only portion of `join_rev`: bumped only on `ProjectCreated`, `ProjectRemoved`,
+    /// `uber.bot`, `project.{link,pick,color,icon}.*`, or unknown-project fallbacks.
+    #[serde(skip)]
+    pub join_topo_rev: u64,
+    /// Per-project local thread-membership portion of `join_rev`: bumped on local `ThreadCreated`,
+    /// `ThreadDeleted`, `ThreadProjectSet`, `ThreadMerged`, `RunSet`, and `mail.private.owner.*`.
+    #[serde(skip)]
+    pub proj_join_rev: FastMap<std::sync::Arc<str>, u64>,
     /// Fine-grained monotonic counter bumped only when state read by `SidebarSnap` or `InvariantEntry`
     /// (`sidebar::plan`, `sections::build_and_jump`, `rooms`, `bots`, `groupsTo`, `jump`) changes.
     #[serde(skip)]
@@ -284,6 +296,10 @@ pub struct State {
     /// so `present::sections` can keep unchanged projects cached across single-project updates.
     #[serde(skip)]
     pub proj_sidebar_rev: FastMap<std::sync::Arc<str>, u64>,
+    /// Bounded per-project single-thread mutation log keyed by project ID, mapping consecutive
+    /// `proj_sidebar_rev` increments to the mutated thread ID so hot-project caches can patch O(1).
+    #[serde(skip)]
+    proj_dirty_threads: FastMap<std::sync::Arc<str>, ProjDirtyLog>,
     /// Global sidebar revision bumped on any cross-project mutation (project add/remove/rename,
     /// groups, folders, fold/pin/visit/wait/swept/attention, rooms, bots, runs, or unknown targets).
     #[serde(skip)]
@@ -411,6 +427,10 @@ fn setting_affects_settings_usage(k: &str) -> bool {
             k,
             "quota.stop.five_hour_pct" | "quota.stop.weekly_pct" | "task.budget.default_usd"
         )
+}
+
+fn is_bots_meta_setting(k: &str) -> bool {
+    matches!(k, "uber.bot" | "uber.uid") || (k.starts_with("uber.r.") && k.contains(".memx:"))
 }
 
 fn is_enrich_setting(k: &str) -> bool {
@@ -929,6 +949,16 @@ fn event_affects_sidebar(kind: &str) -> bool {
     )
 }
 
+#[derive(Clone, Default, Debug)]
+struct ProjDirtyLog {
+    /// Highest `proj_sidebar_rev` at or before which mutations are not covered by `entries`.
+    base_rev: u64,
+    /// `(proj_sidebar_rev_after, thread_id)` entries in strictly increasing rev order (capped at 64).
+    entries: Vec<(u64, std::sync::Arc<str>)>,
+}
+
+const PROJ_DIRTY_LOG_CAP: usize = 64;
+
 impl State {
     pub fn new() -> State { State::default() }
     /// Uber.is: the uberbot of this machine
@@ -958,7 +988,10 @@ impl State {
         self.pebble = pebble::PebbleIndex::rebuild_from(self);
         self.rebuild_thread_pebble_bits();
         self.rev = self.rev.wrapping_add(1);
+        self.bots_meta_rev = self.bots_meta_rev.wrapping_add(1);
         self.join_rev = self.join_rev.wrapping_add(1);
+        self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+        self.proj_dirty_threads.clear();
         self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         self.jump_rev = self.jump_rev.wrapping_add(1);
         self.plan_rev = self.plan_rev.wrapping_add(1);
@@ -1081,16 +1114,107 @@ impl State {
         self.usage_proj_revs.get(pid).copied().unwrap_or(0)
     }
     #[inline]
+    pub fn proj_join_rev(&self, pid: &str) -> u64 {
+        self.proj_join_rev.get(pid).copied().unwrap_or(0)
+    }
+    #[inline]
+    fn bump_proj_join(&mut self, pid: &str) {
+        if pid.is_empty() {
+            self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+            return;
+        }
+        if let Some(v) = self.proj_join_rev.get_mut(pid) {
+            *v = v.wrapping_add(1);
+        } else {
+            self.proj_join_rev.insert(std::sync::Arc::from(pid), 1);
+        }
+    }
+    #[inline]
+    fn bump_proj_join_for_thread(&mut self, tid: &str) {
+        if let Some(t) = self.threads.get(tid) {
+            if !t.project.is_empty() {
+                if !is_hidden_join_project(&t.project) {
+                    let pid = t.project.clone();
+                    self.bump_proj_join(&pid);
+                }
+            } else if self.projects.contains_key("") {
+                self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+            }
+        } else if !is_mail_run_id(tid) {
+            self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+        }
+    }
+    #[inline]
     pub fn proj_sidebar_rev(&self, pid: &str) -> u64 {
         self.proj_sidebar_rev.get(pid).copied().unwrap_or(0)
     }
+    /// If every single `proj_sidebar_rev` increment for `pid` since `prev_rev` was a tracked
+    /// single-thread mutation, returns the deduplicated slice of mutated thread IDs.
+    /// Returns `None` if an opaque/non-thread mutation occurred or the ring window overflowed.
+    pub(crate) fn proj_dirty_threads_since(&self, pid: &str, prev_rev: u64) -> Option<Vec<&str>> {
+        let cur_rev = self.proj_sidebar_rev(pid);
+        if cur_rev == prev_rev {
+            return Some(Vec::new());
+        }
+        let log = self.proj_dirty_threads.get(pid)?;
+        if prev_rev < log.base_rev {
+            return None;
+        }
+        if log.entries.last().map(|(r, _)| *r) != Some(cur_rev) {
+            return None;
+        }
+        let mut out: Vec<&str> = Vec::with_capacity(8);
+        for (r, tid) in &log.entries {
+            if *r > prev_rev {
+                let s = tid.as_ref();
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+        }
+        Some(out)
+    }
     #[inline]
-    fn bump_proj_sidebar_key(&mut self, pid: &str) {
+    fn bump_proj_sidebar_key(&mut self, pid: &str) -> u64 {
         if let Some(v) = self.proj_sidebar_rev.get_mut(pid) {
             *v = v.wrapping_add(1);
+            *v
         } else {
             self.proj_sidebar_rev.insert(std::sync::Arc::from(pid), 1);
+            1
         }
+    }
+    #[inline]
+    fn mark_proj_dirty_opaque(&mut self, pid: &str, new_rev: u64) {
+        if let Some(log) = self.proj_dirty_threads.get_mut(pid) {
+            log.base_rev = new_rev;
+            log.entries.clear();
+        } else {
+            self.proj_dirty_threads.insert(
+                std::sync::Arc::from(pid),
+                ProjDirtyLog { base_rev: new_rev, entries: Vec::new() },
+            );
+        }
+    }
+    #[inline]
+    fn record_proj_dirty_thread(&mut self, pid: &str, tid: &str, new_rev: u64) {
+        let old_rev = new_rev.wrapping_sub(1);
+        let log = if let Some(l) = self.proj_dirty_threads.get_mut(pid) {
+            l
+        } else {
+            self.proj_dirty_threads
+                .entry(std::sync::Arc::from(pid))
+                .or_insert_with(|| ProjDirtyLog { base_rev: old_rev, entries: Vec::with_capacity(8) })
+        };
+        if log.entries.is_empty() && log.base_rev < old_rev {
+            log.base_rev = old_rev;
+        }
+        if log.entries.len() >= PROJ_DIRTY_LOG_CAP {
+            let cut = PROJ_DIRTY_LOG_CAP / 2;
+            log.base_rev = log.entries[cut - 1].0;
+            log.entries.drain(..cut);
+        }
+        log.entries.push((new_rev, std::sync::Arc::from(tid)));
     }
     #[inline]
     fn bump_proj_sidebar(&mut self, pid: &str) {
@@ -1098,7 +1222,8 @@ impl State {
             self.proj_sidebar_global_rev = self.proj_sidebar_global_rev.wrapping_add(1);
             return;
         }
-        self.bump_proj_sidebar_key(pid);
+        let nr = self.bump_proj_sidebar_key(pid);
+        self.mark_proj_dirty_opaque(pid, nr);
     }
     #[inline]
     fn bump_proj_sidebar_global(&mut self) {
@@ -1106,16 +1231,29 @@ impl State {
     }
     #[inline]
     fn bump_proj_sidebar_for_thread(&mut self, tid: &str) {
+        self.bump_proj_sidebar_for_thread_inner(tid, false);
+    }
+    #[inline]
+    fn bump_proj_sidebar_for_thread_opaque(&mut self, tid: &str) {
+        self.bump_proj_sidebar_for_thread_inner(tid, true);
+    }
+    #[inline]
+    fn bump_proj_sidebar_for_thread_inner(&mut self, tid: &str, opaque: bool) {
         if let Some(t) = self.threads.get(tid) {
             if !t.project.is_empty() {
                 let pid = t.project.clone();
-                self.bump_proj_sidebar_key(&pid);
+                let nr = self.bump_proj_sidebar_key(&pid);
+                if opaque {
+                    self.mark_proj_dirty_opaque(&pid, nr);
+                } else {
+                    self.record_proj_dirty_thread(&pid, tid, nr);
+                }
             } else if (t.pebble_bits & PB_RUN) != 0 || is_mail_run_id(tid) {
                 // Hidden run (mail/routine run) with no project: never shown in project sidebars.
             } else {
                 // Non-project thread (bot conversation / scratch): bump the `""` key instead of
                 // `proj_sidebar_global_rev` so all real projects' caches stay warm.
-                self.bump_proj_sidebar_key("");
+                let _ = self.bump_proj_sidebar_key("");
             }
         } else if is_mail_run_id(tid) {
             // Known hidden run id not in `threads`: never shown in project sidebars.
@@ -1461,6 +1599,11 @@ impl State {
         }
         if setting_affects_join(k) && !mail_private_already_hidden {
             self.join_rev = self.join_rev.wrapping_add(1);
+            if let Some(th) = mail_private_th {
+                self.bump_proj_join_for_thread(th);
+            } else {
+                self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+            }
         }
         let (bump_sidebar, work_jump_noop) = if liveness_tid.is_some() {
             (liveness_sidebar_changed, false)
@@ -1537,6 +1680,14 @@ impl State {
                     } else {
                         self.bump_proj_sidebar_for_thread(id);
                     }
+                } else if let Some(tid) = k.strip_prefix("order.state.")
+                    .or_else(|| k.strip_prefix("order.wait."))
+                    .or_else(|| k.strip_prefix("sidebar.pagehost."))
+                    .or_else(|| k.strip_prefix("sidebar.hide."))
+                    .or_else(|| k.strip_prefix("thread.tree."))
+                    .or_else(|| k.strip_prefix("sidebar.folder.of."))
+                {
+                    self.bump_proj_sidebar_for_thread_opaque(tid);
                 } else if let Some(tid) = liveness_tid
                     .or_else(|| pb_bool_change.map(|(t, _)| t))
                     .or(work_tid)
@@ -1544,11 +1695,7 @@ impl State {
                     .or(mail_private_th)
                     .or_else(|| k.strip_prefix("launch.").filter(|r| !r.starts_with("input.") && !r.starts_with("n.")))
                     .or_else(|| k.strip_prefix("todos."))
-                    .or_else(|| k.strip_prefix("order.state."))
                     .or_else(|| k.strip_prefix("sidebar.looked.").filter(|r| *r != "since"))
-                    .or_else(|| k.strip_prefix("sidebar.hide."))
-                    .or_else(|| k.strip_prefix("thread.tree."))
-                    .or_else(|| k.strip_prefix("sidebar.folder.of."))
                 {
                     self.bump_proj_sidebar_for_thread(tid);
                 } else if let Some((old_th, new_th)) = secret_sync_threads {
@@ -1888,11 +2035,55 @@ impl State {
                 self.rev = self.rev.wrapping_add(1);
                 if event_affects_join_for(self, kind, e) {
                     self.join_rev = self.join_rev.wrapping_add(1);
+                    match kind {
+                        "ProjectCreated" | "ProjectRemoved" => {
+                            self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+                        }
+                        "ThreadCreated" => {
+                            let proj = s(e, "project").unwrap_or("");
+                            if !proj.is_empty() && !is_hidden_join_project(proj) {
+                                self.bump_proj_join(proj);
+                            } else if proj.is_empty() {
+                                self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+                            }
+                        }
+                        "ThreadDeleted" | "ThreadMerged" => {
+                            let id = s(e, "id").or_else(|| s(e, "thread")).unwrap_or("");
+                            self.bump_proj_join_for_thread(id);
+                        }
+                        "RunSet" => {
+                            let id = s(e, "thread").or_else(|| s(e, "id")).unwrap_or("");
+                            self.bump_proj_join_for_thread(id);
+                        }
+                        "ThreadProjectSet" => {
+                            let id = s(e, "id").or_else(|| s(e, "thread")).unwrap_or("");
+                            if let Some(ref old_p) = pre_thread_project {
+                                if !old_p.is_empty() && !is_hidden_join_project(old_p) {
+                                    self.bump_proj_join(old_p);
+                                }
+                            }
+                            self.bump_proj_join_for_thread(id);
+                        }
+                        _ => {
+                            self.join_topo_rev = self.join_topo_rev.wrapping_add(1);
+                        }
+                    }
                 }
                 if matches!(kind, "RoomSet" | "RoomDeleted") {
                     self.rooms_rev = self.rooms_rev.wrapping_add(1);
                 }
-                if matches!(kind, "ThreadCreated" | "ThreadDeleted" | "ThreadArchived" | "ThreadProjectSet" | "ThreadParentSet") {
+                let touches_tree = match kind {
+                    "ThreadParentSet" => true,
+                    "ThreadCreated" | "ThreadDeleted" | "ThreadArchived" | "ThreadProjectSet" => {
+                        let tid = e.get("id").and_then(Value::as_str)
+                            .filter(|t| !t.is_empty())
+                            .or_else(|| e.get("thread").and_then(Value::as_str))
+                            .unwrap_or("");
+                        tid.is_empty() || self.pebble.is_in_thread_tree(tid)
+                    }
+                    _ => false,
+                };
+                if touches_tree {
                     self.tree_rev = self.tree_rev.wrapping_add(1);
                 }
                 if !sidebar_skip && event_affects_sidebar(kind) {
@@ -1937,7 +2128,7 @@ impl State {
                             "ThreadCreated" | "ThreadRenamed" | "ThreadArchived" | "ThreadDeleted"
                             | "ThreadSettled" | "ThreadUnsettled" | "ThreadPinned"
                             | "ThreadSnoozed" | "ThreadUnsnoozed" | "ThreadOrdered" | "ThreadParentSet"
-                            | "ThreadWoke" | "ThreadLaunched" | "WorkSet"
+                            | "ThreadWoke" | "ThreadLaunched" | "WorkSet" | "ThreadMerged" | "RunSet"
                             | "TurnChanged" | "MessagePosted" | "PendingChanged" | "AskOpened"
                             | "TurnQueued" | "QueueTaken" | "QueueRemoved" | "QueueTakenOne"
                             | "ProviderSet" | "ModesSet" => {
@@ -1945,7 +2136,11 @@ impl State {
                                     .filter(|t| !t.is_empty())
                                     .or_else(|| e.get("id").and_then(Value::as_str))
                                     .unwrap_or("");
-                                self.bump_proj_sidebar_for_thread(tid);
+                                if matches!(kind, "ThreadCreated" | "ThreadDeleted" | "ThreadOrdered" | "ThreadParentSet" | "ThreadMerged" | "RunSet" | "ThreadSnoozed" | "ThreadUnsnoozed") {
+                                    self.bump_proj_sidebar_for_thread_opaque(tid);
+                                } else {
+                                    self.bump_proj_sidebar_for_thread(tid);
+                                }
                             }
                             "RoomPosted" => {
                                 // Non-swarm room posts only affect `rooms_nav` (never project thread facts/rows).
@@ -1973,7 +2168,7 @@ impl State {
                                 } else {
                                     self.bump_proj_sidebar_global();
                                 }
-                                self.bump_proj_sidebar_for_thread(tid);
+                                self.bump_proj_sidebar_for_thread_opaque(tid);
                             }
                             "TaskDelegated" => {
                                 let parent = e.get("parent").and_then(Value::as_str).unwrap_or("");
@@ -2026,12 +2221,12 @@ impl State {
                                 }
                                 if let Some(ref ts) = pre_room_swarm_threads {
                                     for tid in ts {
-                                        self.bump_proj_sidebar_for_thread(tid);
+                                        self.bump_proj_sidebar_for_thread_opaque(tid);
                                         bumped = true;
                                     }
                                 }
                                 for tid in &post_threads {
-                                    self.bump_proj_sidebar_for_thread(tid);
+                                    self.bump_proj_sidebar_for_thread_opaque(tid);
                                     bumped = true;
                                 }
                                 if !bumped {
@@ -2537,6 +2732,7 @@ impl State {
             "SettingSet" => {
                 let (k, v) = (s(e, "key")?, s(e, "value")?);
                 if is_enrich_setting(k) { self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+                if is_bots_meta_setting(k) { self.bots_meta_rev = self.bots_meta_rev.wrapping_add(1); }
                 if k == "registry.index" || k.starts_with("registry.m.") {
                     self.registry_settings_rev = self.registry_settings_rev.wrapping_add(1);
                 }
@@ -2569,9 +2765,10 @@ impl State {
                 else { self.ext.routine_runs.remove(th); }
                 self.sync_pebble_thread(th);
             }
-            "UberSet" => { let (bot, uid) = (s(e, "bot")?, s(e, "uid")?); self.set("uber.bot", bot); self.set("uber.uid", uid); self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+            "UberSet" => { let (bot, uid) = (s(e, "bot")?, s(e, "uid")?); self.set("uber.bot", bot); self.set("uber.uid", uid); self.enrich_rev = self.enrich_rev.wrapping_add(1); self.bots_meta_rev = self.bots_meta_rev.wrapping_add(1); }
             "BotSet" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); // Bot.keep.k: an edit with an empty thread keeps the one the bot has
                 self.enrich_rev = self.enrich_rev.wrapping_add(1);
+                self.bots_meta_rev = self.bots_meta_rev.wrapping_add(1);
                 let prev_th = self.bot_threads.get(id).cloned();
                 if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); self.pebble.set_bot_thread(id, th); }
                 if let Some(ref pth) = prev_th { if pth != th { self.sync_non_bot_task_children(pth); } }
@@ -2582,7 +2779,7 @@ impl State {
                     about, created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) };
                 self.pebble.upsert_bot(id, &bnav);
                 self.bots_nav.insert(id.into(), bnav); }
-            "BotDeleted" => { let id = s(e, "id")?; let prev_th = self.bot_threads.remove(id); self.bots_nav.remove(id); self.pebble.remove_bot(id); if let Some(ref pth) = prev_th { self.sync_non_bot_task_children(pth); } self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+            "BotDeleted" => { let id = s(e, "id")?; let prev_th = self.bot_threads.remove(id); self.bots_nav.remove(id); self.pebble.remove_bot(id); if let Some(ref pth) = prev_th { self.sync_non_bot_task_children(pth); } self.enrich_rev = self.enrich_rev.wrapping_add(1); self.bots_meta_rev = self.bots_meta_rev.wrapping_add(1); }
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
                 let o = old.as_ref(); let ms: Vec<&str> = s(e,"members")?.split('\n').filter(|s|!s.is_empty()).collect();
@@ -2758,7 +2955,7 @@ impl State {
             }
             "ProviderSet" => { self.switch(s(e, "id")?, s(e, "provider")?, s(e, "model")?); }
             _ => {
-                if kind == "UberOp" { self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+                if kind == "UberOp" { self.enrich_rev = self.enrich_rev.wrapping_add(1); self.bots_meta_rev = self.bots_meta_rev.wrapping_add(1); }
                 return fam::fold(self, kind, e).map(|()| false);
             }
         }
@@ -3390,5 +3587,70 @@ mod tests {
         let g1 = s.proj_sidebar_global_rev;
         s.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g1","value":"Hardware","at":51}));
         assert!(s.proj_sidebar_global_rev > g1, "sidebar.group.name.* must bump global rev");
+    }
+
+    #[test]
+    fn bots_meta_rev_join_topo_and_tree_rev_scoping() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.lean = true;
+        s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}));
+        s.apply(&json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/p2","at":1}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}));
+
+        // 1. bots_meta_rev ignores unrelated enrich settings and routine ticks, bumps on bot/uber/conflict events.
+        let bm0 = s.bots_meta_rev;
+        let er0 = s.enrich_rev;
+        for (k, v) in [
+            ("home.at", "desk"),
+            ("home.moving", "1"),
+            ("bot.tools.b1", "allow"),
+            ("machine.steps.hide.m1", "1"),
+            ("alwayson.boat", "1"),
+        ] {
+            s.apply(&json!({"$":"SettingSet","key":k,"value":v,"at":10}));
+        }
+        assert!(s.enrich_rev > er0, "enrich_rev should bump on home/bot.tools settings");
+        assert_eq!(s.bots_meta_rev, bm0, "bots_meta_rev must NOT bump on home/bot.tools/machine.steps settings");
+        s.apply(&json!({"$":"RoutineFired","id":"r1","bot":"b1","at":11}));
+        assert_eq!(s.bots_meta_rev, bm0, "RoutineFired must not bump bots_meta_rev");
+
+        s.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb1","at":12}));
+        assert!(s.bots_meta_rev > bm0, "BotSet must bump bots_meta_rev");
+        let bm1 = s.bots_meta_rev;
+        s.apply(&json!({"$":"UberSet","bot":"b1","uid":"u1","at":13}));
+        assert!(s.bots_meta_rev > bm1, "UberSet must bump bots_meta_rev");
+        let bm2 = s.bots_meta_rev;
+        s.apply(&json!({"$":"SettingSet","key":"uber.r.u1.memx:k1","value":"conflict","at":14}));
+        assert!(s.bots_meta_rev > bm2, "uber.r.*.memx:* must bump bots_meta_rev");
+        let bm3 = s.bots_meta_rev;
+        s.apply(&json!({"$":"BotDeleted","id":"b1","at":15}));
+        assert!(s.bots_meta_rev > bm3, "BotDeleted must bump bots_meta_rev");
+
+        // 2. join_topo_rev vs proj_join_rev split.
+        let topo0 = s.join_topo_rev;
+        let pj1_0 = s.proj_join_rev("p1");
+        let pj2_0 = s.proj_join_rev("p2");
+        s.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"T2","at":20}));
+        assert_eq!(s.join_topo_rev, topo0, "local ThreadCreated must not bump join_topo_rev");
+        assert!(s.proj_join_rev("p1") > pj1_0, "ThreadCreated must bump p1 proj_join_rev");
+        assert_eq!(s.proj_join_rev("p2"), pj2_0, "ThreadCreated on p1 must not bump p2 proj_join_rev");
+        let pj1_1 = s.proj_join_rev("p1");
+        s.apply(&json!({"$":"ThreadProjectSet","id":"t2","project":"p2","at":21}));
+        assert_eq!(s.join_topo_rev, topo0, "ThreadProjectSet must not bump join_topo_rev");
+        assert!(s.proj_join_rev("p1") > pj1_1 && s.proj_join_rev("p2") > pj2_0, "ThreadProjectSet must bump both projects");
+        s.apply(&json!({"$":"SettingSet","key":"project.link.p1","value":"k1","at":22}));
+        assert!(s.join_topo_rev > topo0, "project.link.* must bump join_topo_rev");
+
+        // 3. tree_rev skips non-tree ThreadCreated/ThreadDeleted, bumps on parented threads.
+        let tr0 = s.tree_rev;
+        s.apply(&json!({"$":"ThreadCreated","id":"t_plain","project":"p1","title":"Plain","at":30}));
+        s.apply(&json!({"$":"ThreadDeleted","id":"t_plain","at":31}));
+        assert_eq!(s.tree_rev, tr0, "non-tree ThreadCreated/ThreadDeleted must not bump tree_rev");
+        s.apply(&json!({"$":"ThreadParentSet","id":"t2","parent":"t1","at":32}));
+        assert!(s.tree_rev > tr0, "ThreadParentSet must bump tree_rev");
+        let tr1 = s.tree_rev;
+        s.apply(&json!({"$":"ThreadDeleted","id":"t1","at":33}));
+        assert!(s.tree_rev > tr1, "deleting a parent thread must bump tree_rev");
     }
 }

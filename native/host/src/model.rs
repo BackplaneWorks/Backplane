@@ -647,6 +647,10 @@ pub struct Model {
     /// Non-deleted threads whose `turn` is currently `"running"` or `"failed"`.
     /// Kept in exact sync across `TurnChanged`, `ThreadDeleted`, `ThreadCreated`, and checkpoint load.
     pub active_turns: HashSet<String>,
+    /// Refcounted non-empty worktree paths of non-deleted threads.
+    /// Kept in exact sync across `ThreadCreated`, `ThreadProjectSet`, `WorktreeSet`, `ThreadDeleted`,
+    /// and checkpoint load so `files::share::refresh` never scans `threads` under `model.read`.
+    pub active_worktrees: HashMap<String, usize>,
     pub projects: HashMap<String, ProjectMeta>,
     /// Monotonic in-memory revision bumped only when a project root or thread worktree/deleted state
     /// read by `files::share::refresh` changes (never serialized; zero checkpoint impact).
@@ -673,6 +677,7 @@ impl Default for Model {
             sent_mat: HashSet::new(),
             threads: HashMap::new(),
             active_turns: HashSet::new(),
+            active_worktrees: HashMap::new(),
             projects: HashMap::new(),
             share_roots_rev: next_share_roots_rev(),
             settings: BTreeMap::new(),
@@ -1137,8 +1142,32 @@ impl Model {
             .filter(|(_, th)| !th.deleted && (th.turn == "running" || th.turn == "failed"))
             .map(|(k, _)| k.clone())
             .collect();
+        let mut active_worktrees: HashMap<String, usize> = HashMap::new();
+        for th in meta.threads.values() {
+            if !th.deleted && !th.worktree.is_empty() {
+                *active_worktrees.entry(th.worktree.clone()).or_insert(0) += 1;
+            }
+        }
         Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
-            folds: meta.folds, threads: meta.threads, active_turns, projects: meta.projects, share_roots_rev: next_share_roots_rev(), settings: BTreeMap::new(), dead: vec![] })
+            folds: meta.folds, threads: meta.threads, active_turns, active_worktrees, projects: meta.projects, share_roots_rev: next_share_roots_rev(), settings: BTreeMap::new(), dead: vec![] })
+    }
+    #[inline]
+    fn inc_worktree(&mut self, wt: &str) {
+        if !wt.is_empty() {
+            *self.active_worktrees.entry(wt.to_string()).or_insert(0) += 1;
+        }
+    }
+    #[inline]
+    fn dec_worktree(&mut self, wt: &str) {
+        if !wt.is_empty() {
+            if let Some(n) = self.active_worktrees.get_mut(wt) {
+                if *n <= 1 {
+                    self.active_worktrees.remove(wt);
+                } else {
+                    *n -= 1;
+                }
+            }
+        }
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -1174,24 +1203,42 @@ impl Model {
             "ThreadCreated" => {
                 let th_id = t(&e.id);
                 let wt = t(&e.worktree);
-                if !wt.is_empty() {
+                self.active_turns.remove(&th_id);
+                let old = self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: wt.clone(),
+                    provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() });
+                let mut wt_changed = !wt.is_empty();
+                if let Some(prev) = old {
+                    if !prev.deleted && !prev.worktree.is_empty() {
+                        self.dec_worktree(&prev.worktree);
+                        wt_changed = true;
+                    }
+                }
+                self.inc_worktree(&wt);
+                if wt_changed {
                     self.share_roots_rev = next_share_roots_rev();
                 }
-                self.active_turns.remove(&th_id);
-                self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: wt,
-                    provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() });
                 return;
             }
             "ThreadRenamed" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.title = t(&e.title) } return }
             "ThreadProjectSet" => {
-                if let Some(th) = self.threads.get_mut(&t(&e.id)) {
+                let old_live_wt = if let Some(th) = self.threads.get_mut(&t(&e.id)) {
                     th.project = t(&e.project);
                     th.env = "local".into();
                     th.branch.clear();
                     if !th.worktree.is_empty() {
-                        th.worktree.clear();
-                        self.share_roots_rev = next_share_roots_rev();
+                        let old = std::mem::take(&mut th.worktree);
+                        Some((old, !th.deleted))
+                    } else {
+                        None
                     }
+                } else {
+                    None
+                };
+                if let Some((old_wt, was_live)) = old_live_wt {
+                    if was_live {
+                        self.dec_worktree(&old_wt);
+                    }
+                    self.share_roots_rev = next_share_roots_rev();
                 }
                 return;
             }
@@ -1212,13 +1259,24 @@ impl Model {
             "PendingChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.pending = e.count.unwrap_or(0) } return }
             "SessionSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.session = t(&e.session) } return }
             "WorktreeSet" => {
-                if let Some(th) = self.threads.get_mut(&t(&e.id)) {
+                let wt_change = if let Some(th) = self.threads.get_mut(&t(&e.id)) {
                     let wt = t(&e.worktree);
-                    if th.worktree != wt {
-                        self.share_roots_rev = next_share_roots_rev();
-                    }
                     th.branch = t(&e.branch);
-                    th.worktree = wt;
+                    if th.worktree != wt {
+                        let old = std::mem::replace(&mut th.worktree, wt.clone());
+                        Some((old, wt, !th.deleted))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((old_wt, new_wt, is_live)) = wt_change {
+                    if is_live {
+                        self.dec_worktree(&old_wt);
+                        self.inc_worktree(&new_wt);
+                    }
+                    self.share_roots_rev = next_share_roots_rev();
                 }
                 return;
             }
@@ -1227,12 +1285,21 @@ impl Model {
             "ThreadArchived" => return,
             "ThreadDeleted" => {
                 let th_id = t(&e.id);
-                if let Some(th) = self.threads.get_mut(&th_id) {
-                    if !th.deleted && !th.worktree.is_empty() {
-                        self.share_roots_rev = next_share_roots_rev();
-                    }
+                let removed_wt = if let Some(th) = self.threads.get_mut(&th_id) {
+                    let wt = if !th.deleted && !th.worktree.is_empty() {
+                        Some(th.worktree.clone())
+                    } else {
+                        None
+                    };
                     th.deleted = true;
                     self.active_turns.remove(&th_id);
+                    wt
+                } else {
+                    None
+                };
+                if let Some(wt) = removed_wt {
+                    self.dec_worktree(&wt);
+                    self.share_roots_rev = next_share_roots_rev();
                 }
                 return;
             }
@@ -2148,6 +2215,84 @@ mod tests {
         eprintln!(
             "BENCH model active_turns (15,000 threads, 5 active, 1000 iters): full_scan={:?} vs active_turns={:?}",
             full_elapsed, fast_elapsed
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn active_worktrees_parity_across_live_apply_deletes_and_checkpoint_load() {
+        let d = crate::plat::tmp::dir("model-active-worktrees");
+        let p = d.join("events.jsonl");
+        let mut lines = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string(),
+            json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/p2","at":1}).to_string(),
+        ];
+        for i in 0..15_000usize {
+            let wt = if i < 20 { format!("/wt/shared-{}", i % 5) } else { String::new() };
+            lines.push(json!({"$":"ThreadCreated","id":format!("t-{i:05}"),"project":"p1","title":format!("T {i}"),"worktree":wt,"at":2}).to_string());
+        }
+        // Duplicate worktree set, change worktree, clear worktree, move project, delete twice, WorktreeSet on deleted.
+        lines.push(json!({"$":"WorktreeSet","id":"t-00000","branch":"b0","worktree":"/wt/moved","at":3}).to_string());
+        lines.push(json!({"$":"WorktreeSet","id":"t-00001","branch":"b1","worktree":"","at":3}).to_string());
+        lines.push(json!({"$":"ThreadProjectSet","id":"t-00002","project":"p2","at":4}).to_string());
+        lines.push(json!({"$":"ThreadDeleted","id":"t-00003","at":5}).to_string());
+        lines.push(json!({"$":"ThreadDeleted","id":"t-00003","at":6}).to_string()); // idempotent delete
+        lines.push(json!({"$":"WorktreeSet","id":"t-00003","branch":"b3","worktree":"/wt/ghost","at":7}).to_string()); // deleted thread must not re-enter
+        lines.push(json!({"$":"ThreadProjectSet","id":"t-00003","project":"p2","at":8}).to_string());
+        lines.push(json!({"$":"WorktreeSet","id":"t-00500","branch":"b500","worktree":"/wt/new-500","at":9}).to_string());
+        // Overwrite an existing live thread id via ThreadCreated
+        lines.push(json!({"$":"ThreadCreated","id":"t-00004","project":"p1","title":"Replaced","worktree":"/wt/replaced","at":10}).to_string());
+        std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let s = Store::open(&p).unwrap();
+
+        let expected_of = |m: &Model| -> HashMap<String, usize> {
+            let mut exp = HashMap::new();
+            for th in m.threads.values() {
+                if !th.deleted && !th.worktree.is_empty() {
+                    *exp.entry(th.worktree.clone()).or_insert(0) += 1;
+                }
+            }
+            exp
+        };
+
+        let live = Model::build(&s).unwrap();
+        let expected = expected_of(&live);
+        assert_eq!(live.active_worktrees, expected, "live Model::active_worktrees must match full threads scan");
+        assert!(!live.active_worktrees.contains_key("/wt/ghost"));
+        assert_eq!(live.active_worktrees.get("/wt/moved").copied(), Some(1));
+        assert_eq!(live.active_worktrees.get("/wt/new-500").copied(), Some(1));
+        assert_eq!(live.active_worktrees.get("/wt/replaced").copied(), Some(1));
+
+        // Save checkpoint and reload from disk: active_worktrees must still match 100%.
+        assert!(live.save(&s).unwrap());
+        let loaded = Model::load(&s).expect("checkpoint must load");
+        assert_eq!(loaded.active_worktrees, expected, "loaded Model::active_worktrees must match full threads scan");
+
+        // Microbenchmark: 1,000 iterations of active_worktrees.keys() vs full 15,000-thread scan.
+        let t0 = std::time::Instant::now();
+        let mut n_full = 0usize;
+        for _ in 0..1000 {
+            let wts: Vec<String> = loaded.threads.values()
+                .filter(|t| !t.deleted && !t.worktree.is_empty())
+                .map(|t| t.worktree.clone())
+                .collect();
+            n_full += wts.len();
+        }
+        let full_elapsed = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let mut n_fast = 0usize;
+        for _ in 0..1000 {
+            let wts: Vec<String> = loaded.active_worktrees.keys().cloned().collect();
+            n_fast += wts.len();
+        }
+        let fast_elapsed = t1.elapsed();
+        assert!(n_full > 0 && n_fast > 0);
+        eprintln!(
+            "BENCH model active_worktrees (15,000 threads, {} unique wts, 1000 iters): full_scan={:?} vs active_worktrees={:?} ({:.1}x)",
+            loaded.active_worktrees.len(),
+            full_elapsed,
+            fast_elapsed,
+            full_elapsed.as_secs_f64() / fast_elapsed.as_secs_f64().max(1e-9),
         );
         let _ = std::fs::remove_dir_all(&d);
     }

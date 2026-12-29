@@ -307,6 +307,7 @@ pub struct Policy {
     passive: AtomicBool,
     no_outward: AtomicBool,
     enrich_rev: std::sync::atomic::AtomicU64,
+    bots_meta_rev: std::sync::atomic::AtomicU64,
     sidebar_rev: std::sync::atomic::AtomicU64,
     jump_rev: std::sync::atomic::AtomicU64,
     state_rev: std::sync::atomic::AtomicU64,
@@ -324,6 +325,7 @@ impl Policy {
             passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")),
             no_outward: AtomicBool::new(false),
             enrich_rev: std::sync::atomic::AtomicU64::new(0),
+            bots_meta_rev: std::sync::atomic::AtomicU64::new(0),
             sidebar_rev: std::sync::atomic::AtomicU64::new(0),
             jump_rev: std::sync::atomic::AtomicU64::new(0),
             state_rev: std::sync::atomic::AtomicU64::new(0),
@@ -341,9 +343,11 @@ impl Policy {
         self.join_rev.store(st.join_rev, Ordering::Release);
         self.proj_usage_rev.store(st.proj_usage_rev, Ordering::Release);
         self.enrich_rev.store(st.enrich_rev.wrapping_add(1), Ordering::Release);
+        self.bots_meta_rev.store(st.bots_meta_rev.wrapping_add(1), Ordering::Release);
     }
     fn clear_revs(&self) {
         self.enrich_rev.store(0, Ordering::Release);
+        self.bots_meta_rev.store(0, Ordering::Release);
         self.sidebar_rev.store(0, Ordering::Release);
         self.jump_rev.store(0, Ordering::Release);
         self.state_rev.store(0, Ordering::Release);
@@ -352,6 +356,9 @@ impl Policy {
     }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting, non-zero once booted and bumped on enrich-affecting events).
     pub fn enrich_rev(&self) -> u64 { self.enrich_rev.load(Ordering::Acquire) }
+    /// Tightly-scoped lock-free revision counter for `bots::api::view_meta` (0 while booting; bumped only on
+    /// `BotSet`, `BotDeleted`, `UberSet`, `UberOp`, `uber.bot`, `uber.uid`, and `uber.r.*.memx:*`).
+    pub fn bots_meta_rev(&self) -> u64 { self.bots_meta_rev.load(Ordering::Acquire) }
     /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
     pub fn state_revs(&self) -> Option<(u64, u64, u64)> {
         if !self.booted.load(Ordering::Acquire) { return None }

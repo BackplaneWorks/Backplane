@@ -1744,6 +1744,12 @@ impl PebbleIndex {
         self.thread_children.get(parent)
     }
 
+    #[inline]
+    pub fn is_in_thread_tree(&self, id: &str) -> bool {
+        (!self.thread_parent.is_empty() && self.thread_parent.contains_key(id))
+            || (!self.thread_children.is_empty() && self.thread_children.contains_key(id))
+    }
+
     pub fn launch_children(&self, parent: &str) -> Option<&HashSet<String>> {
         self.launch_children.get(parent)
     }

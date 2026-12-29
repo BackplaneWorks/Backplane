@@ -20,6 +20,7 @@ struct JoinStateStamp {
     state_id: u64,
     ptr: usize,
     join_rev: u64,
+    join_topo_rev: u64,
     projects: usize,
 }
 impl JoinStateStamp {
@@ -28,6 +29,7 @@ impl JoinStateStamp {
             state_id: st.state_id.0,
             ptr: st as *const State as usize,
             join_rev: st.join_rev,
+            join_topo_rev: st.join_topo_rev,
             projects: st.projects.len(),
         }
     }
@@ -55,6 +57,19 @@ impl JoinKey {
             roots_gen: crate::mirror::roots_cache_gen(),
         }
     }
+    /// True when project/mirror/remote topology is identical and only local per-project `join_rev` changed.
+    fn same_local_topology(&self, other: &Self) -> bool {
+        self.st.state_id == other.st.state_id
+            && self.st.ptr == other.st.ptr
+            && self.st.join_topo_rev == other.st.join_topo_rev
+            && self.st.projects == other.st.projects
+            && self.far == other.far
+            && self.mirrors_ptr == other.mirrors_ptr
+            && self.mirrors_gen == other.mirrors_gen
+            && self.here == other.here
+            && self.registry_fp == other.registry_fp
+            && self.roots_gen == other.roots_gen
+    }
 }
 
 struct SharedJoinEntry {
@@ -70,7 +85,11 @@ static SHARED_JOIN_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<SharedJoinEnt
 #[cfg(test)]
 static SHARED_JOIN_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(test)]
+static SHARED_JOIN_INCR_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
 pub(crate) fn shared_join_cache_hits() -> u64 { SHARED_JOIN_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg(test)]
+pub(crate) fn shared_join_incr_hits() -> u64 { SHARED_JOIN_INCR_HITS.load(std::sync::atomic::Ordering::Relaxed) }
 #[cfg(test)]
 pub(crate) fn shared_join_cache_clear() { SHARED_JOIN_CACHE.lock().unwrap().clear(); }
 
@@ -86,25 +105,68 @@ pub(crate) fn shared_join_and_merged<'a>(
     let here = m.here();
     let reg_fp = crate::net::registry::remote_fingerprint(&here);
     let join_key = JoinKey::of(st, far, m, &here, reg_fp);
+    enum LookupHit {
+        Exact(Arc<super::merged::Join>, Arc<super::merged::CachedMerged>),
+        Incremental(Arc<super::merged::Join>, Arc<super::merged::CachedMerged>),
+    }
+    let far_revs_ok = |e: &SharedJoinEntry| -> bool {
+        !e.cm.has_multi_far_only
+            || (e.cm.far_revs.len() == far.len()
+                && e.cm.far_revs.iter().zip(far.iter()).all(|(&r, (_, f))| r == f.sidebar_rev))
+    };
     let hit = SHARED_JOIN_CACHE.lock().ok().and_then(|mut guard| {
-        let idx = guard.iter().position(|e| {
-            e.key == join_key
-                && (!e.cm.has_multi_far_only
-                    || (e.cm.far_revs.len() == far.len()
-                        && e.cm.far_revs.iter().zip(far.iter()).all(|(&r, (_, f))| r == f.sidebar_rev)))
-        })?;
-        let last = guard.len() - 1;
-        if idx != last {
-            let entry = guard.remove(idx);
-            guard.push(entry);
+        if let Some(idx) = guard.iter().position(|e| e.key == join_key && far_revs_ok(e)) {
+            let last = guard.len() - 1;
+            if idx != last {
+                let entry = guard.remove(idx);
+                guard.push(entry);
+            }
+            let e = guard.last().unwrap();
+            return Some(LookupHit::Exact(Arc::clone(&e.join), Arc::clone(&e.cm)));
         }
-        let e = guard.last().unwrap();
-        Some((Arc::clone(&e.join), Arc::clone(&e.cm)))
+        // Incremental path: identical project/remote/mirror topology, only local thread membership changed.
+        if let Some(idx) = guard.iter().rposition(|e| e.key.same_local_topology(&join_key) && far_revs_ok(e)) {
+            let e = &guard[idx];
+            return Some(LookupHit::Incremental(Arc::clone(&e.join), Arc::clone(&e.cm)));
+        }
+        None
     });
-    if let Some((j, cm)) = hit {
-        #[cfg(test)]
-        SHARED_JOIN_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return (j, cm, None);
+    match hit {
+        Some(LookupHit::Exact(j, cm)) => {
+            #[cfg(test)]
+            SHARED_JOIN_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return (j, cm, None);
+        }
+        Some(LookupHit::Incremental(prev_j, prev_cm)) => {
+            prof!("present.recent.join");
+            let new_cm = Arc::new(prev_cm.update_dirty_local_projects(st, far, &here, reg));
+            #[cfg(test)]
+            SHARED_JOIN_INCR_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let evicted = SHARED_JOIN_CACHE.lock().ok().and_then(|mut guard| {
+                let old = guard
+                    .iter()
+                    .rposition(|e| e.key == join_key || e.key.same_local_topology(&join_key))
+                    .map(|pos| guard.remove(pos));
+                guard.push(SharedJoinEntry {
+                    key: join_key,
+                    join: Arc::clone(&prev_j),
+                    cm: Arc::clone(&new_cm),
+                    _reg_keep: Arc::clone(reg),
+                });
+                if old.is_some() {
+                    old
+                } else if guard.len() > SHARED_JOIN_CACHE_CAP {
+                    Some(guard.remove(0))
+                } else {
+                    None
+                }
+            });
+            if let Some(old) = evicted {
+                drop_off_thread(old);
+            }
+            return (prev_j, new_cm, None);
+        }
+        None => {}
     }
     prof!("present.recent.join");
     let (j, merged) = join_full_with_merged_reg(st, far, m, reg);
@@ -8600,6 +8662,175 @@ mod selected_thread_tests {
 
         super::super::sections::clear_proj_row_cache();
         crate::sidebar::clear_plan_caches();
+    }
+
+    #[test]
+    fn shared_join_incremental_local_parity_and_bench() {
+        use std::time::Instant;
+        let _guard = crate::sidebar::plan_cache_test_lock();
+        shared_join_cache_clear();
+
+        let now = 2_000_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        let mut far1 = State::new();
+        far1.lean = true;
+        let mut far2 = State::new();
+        far2.lean = true;
+
+        // 112 local projects, 15,500 local threads (p000 has 5,000 threads like Backplane).
+        for pi in 0..112usize {
+            let pid = format!("p{pi:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi}"),"root":format!("/home/user/proj-{pi}"),"at":now - 10_000_000 + pi as u64}));
+            if pi < 10 {
+                let fid1 = format!("L1~fp{pi:03}");
+                far1.apply(&json!({"$":"ProjectCreated","id":fid1,"title":format!("Project {pi}"),"root":format!("C:/proj-{pi}"),"at":now - 10_000_000 + pi as u64}));
+                for rti in 0..20usize {
+                    far1.apply(&json!({"$":"ThreadCreated","id":format!("L1~ft_{pi:02}_{rti:02}"),"project":fid1,"title":format!("Win {pi}-{rti}"),"at":now - 500_000 + (rti as u64) * 100}));
+                }
+            }
+            if pi < 5 {
+                let fid2 = format!("L2~mp{pi:03}");
+                far2.apply(&json!({"$":"ProjectCreated","id":fid2,"title":format!("Project {pi}"),"root":format!("/Users/user/proj-{pi}"),"at":now - 10_000_000 + pi as u64}));
+                for rti in 0..15usize {
+                    far2.apply(&json!({"$":"ThreadCreated","id":format!("L2~mt_{pi:02}_{rti:02}"),"project":fid2,"title":format!("Mac {pi}-{rti}"),"at":now - 400_000 + (rti as u64) * 100}));
+                }
+            }
+        }
+        for ti in 0..15_500usize {
+            let pid = if ti < 5_000 { "p000".to_string() } else { format!("p{:03}", 1 + (ti % 111)) };
+            let tid = format!("t_{ti:05}");
+            let at = now - 2_000_000 + (ti as u64) * 10;
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {ti}"),"at":at}));
+        }
+        // Offline registry project paired with p000 + standalone offline project.
+        let m = crate::mirror::Mirrors::default();
+        m.set_here("desk");
+        let reg = Arc::new(vec![
+            super::super::merged::RegProject {
+                key: "desk/p000".into(),
+                name: "Project 0".into(),
+                origin: String::new(),
+                machines: vec![super::super::merged::RegMachine { machine: "offline-box".into(), id: "op0".into(), folder: "/off/p0".into(), seen: now - 1000 }],
+                threads: vec![super::super::merged::RegThread { machine: "offline-box".into(), id: "off~t0".into(), title: "Offline task".into(), status: "done".into(), activity: now - 900, pinned: false }],
+            },
+            super::super::merged::RegProject {
+                key: "github.com/acme/solo-off".into(),
+                name: "Solo Offline".into(),
+                origin: "github.com/acme/solo-off".into(),
+                machines: vec![super::super::merged::RegMachine { machine: "offline-box".into(), id: "op9".into(), folder: "/off/solo".into(), seen: now - 500 }],
+                threads: vec![super::super::merged::RegThread { machine: "offline-box".into(), id: "off~t9".into(), title: "Solo off".into(), status: "idle".into(), activity: now - 500, pinned: false }],
+            },
+        ]);
+        // Hand-link p001 to far1's L1~fp001 to test paired local+far incremental rebuild.
+        st.apply(&json!({"$":"SettingSet","key":"project.link.p001","value":"paired-key-1","at":now - 100}));
+        far1.apply(&json!({"$":"SettingSet","key":"project.link.fp001","value":"paired-key-1","at":now - 100}));
+
+        let assert_join_parity = |st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, reg: &Arc<Vec<super::super::merged::RegProject>>, label: &str| {
+            let (j_inc, cm_inc, _) = shared_join_and_merged(st, far, m, reg);
+            let (j_full, full_merged) = join_full_with_merged_reg(st, far, m, reg);
+            let cm_full = super::super::merged::CachedMerged::from_merged(&full_merged, st, far);
+
+            assert_eq!(j_inc.far, j_full.far, "{label}: Join::far mismatch");
+            assert_eq!(j_inc.rows, j_full.rows, "{label}: Join::rows mismatch");
+
+            let hy_inc = cm_inc.hydrate(st, far);
+            let hy_full = cm_full.hydrate(st, far);
+            assert_eq!(hy_inc.len(), hy_full.len(), "{label}: project count mismatch");
+            for (a, b) in hy_inc.iter().zip(hy_full.iter()) {
+                assert_eq!(
+                    (a.key.as_ref(), a.name.as_ref(), a.here.as_deref(), a.last_activity, a.ids.as_ref(), a.machines.as_ref(), a.icon, a.color.as_ref(), a.css),
+                    (b.key.as_ref(), b.name.as_ref(), b.here.as_deref(), b.last_activity, b.ids.as_ref(), b.machines.as_ref(), b.icon, b.color.as_ref(), b.css),
+                    "{label}: project metadata mismatch for {}",
+                    b.key
+                );
+                assert_eq!(a.threads.len(), b.threads.len(), "{label}: thread count mismatch for {}", b.key);
+                for (ta, tb) in a.threads.iter().zip(b.threads.iter()) {
+                    assert_eq!(
+                        (ta.machine.as_ref(), ta.id.as_ref(), ta.title.as_ref(), ta.activity, ta.pinned, ta.archived, ta.status.as_ref(), ta.src.is_some()),
+                        (tb.machine.as_ref(), tb.id.as_ref(), tb.title.as_ref(), tb.activity, tb.pinned, tb.archived, tb.status.as_ref(), tb.src.is_some()),
+                        "{label}: thread mismatch in {}",
+                        b.key
+                    );
+                }
+            }
+        };
+
+        let far = vec![("win01".to_string(), &far1), ("mac01".to_string(), &far2)];
+        // Prime SHARED_JOIN_CACHE
+        assert_join_parity(&st, &far, &m, &reg, "initial cold");
+
+        // 1. Local ThreadCreated in paired project p001 + independent TurnChanged in p002
+        let incr0 = shared_join_incr_hits();
+        st.apply(&json!({"$":"TurnChanged","thread":"t_06000","state":"running","at":now + 5}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_new_paired","project":"p001","title":"New paired","at":now + 10}));
+        assert_join_parity(&st, &far, &m, &reg, "ThreadCreated on paired p001 + TurnChanged on p002");
+        assert!(shared_join_incr_hits() > incr0, "expected incremental join hit");
+
+        // 2. Local ThreadDeleted on p001
+        let incr1 = shared_join_incr_hits();
+        st.apply(&json!({"$":"ThreadDeleted","id":"t_new_paired","at":now + 12}));
+        assert_join_parity(&st, &far, &m, &reg, "ThreadDeleted on paired p001");
+        assert!(shared_join_incr_hits() > incr1, "expected incremental join hit on ThreadDeleted");
+
+        // 3. ThreadProjectSet moving thread between p001 and p003
+        let incr2 = shared_join_incr_hits();
+        st.apply(&json!({"$":"ThreadCreated","id":"t_move","project":"p001","title":"Move me","at":now + 15}));
+        assert_join_parity(&st, &far, &m, &reg, "before ThreadProjectSet");
+        st.apply(&json!({"$":"ThreadProjectSet","id":"t_move","project":"p003","at":now + 16}));
+        assert_join_parity(&st, &far, &m, &reg, "after ThreadProjectSet p001->p003");
+        assert!(shared_join_incr_hits() >= incr2 + 2);
+
+        // 4. RunSet hides a thread from p003
+        let incr3 = shared_join_incr_hits();
+        st.apply(&json!({"$":"RunSet","thread":"t_move","bot":"b1","conv":"c1","mail":"m1","at":now + 18}));
+        assert_join_parity(&st, &far, &m, &reg, "after RunSet");
+        assert!(shared_join_incr_hits() > incr3);
+
+        // 5. ThreadMerged
+        let incr4 = shared_join_incr_hits();
+        st.apply(&json!({"$":"ThreadMerged","id":"t_05001","url":"https://example.org/pr/1","at":now + 20}));
+        assert_join_parity(&st, &far, &m, &reg, "after ThreadMerged");
+        assert!(shared_join_incr_hits() > incr4);
+
+        // 6. Topology change (ProjectCreated) must do full rebuild cleanly
+        let incr5 = shared_join_incr_hits();
+        st.apply(&json!({"$":"ProjectCreated","id":"p_extra","title":"Extra","root":"/home/user/extra","at":now + 25}));
+        assert_join_parity(&st, &far, &m, &reg, "after ProjectCreated topology change");
+        assert_eq!(shared_join_incr_hits(), incr5, "ProjectCreated must NOT take incremental path");
+
+        // 7. Microbenchmark: BEFORE (full join_full_with_merged_reg + CachedMerged::from_merged) vs AFTER (incremental shared_join_and_merged)
+        let iters = 20usize;
+        let t_full = Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"ThreadCreated","id":format!("t_bench_full_{i}"),"project":"p002","title":"Bench","at":now + 100 + i as u64}));
+            let (_j, merged) = join_full_with_merged_reg(&st, &far, &m, &reg);
+            let _cm = super::super::merged::CachedMerged::from_merged(&merged, &st, &far);
+        }
+        let full_ms = t_full.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Prime cache then benchmark incremental local updates on p002 (small) and p000 (5k threads)
+        let _ = shared_join_and_merged(&st, &far, &m, &reg);
+        let t_inc_small = Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"ThreadCreated","id":format!("t_bench_inc_{i}"),"project":"p002","title":"Bench","at":now + 200 + i as u64}));
+            let _ = shared_join_and_merged(&st, &far, &m, &reg);
+        }
+        let inc_small_ms = t_inc_small.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t_inc_big = Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"ThreadCreated","id":format!("t_bench_big_{i}"),"project":"p000","title":"Bench","at":now + 300 + i as u64}));
+            let _ = shared_join_and_merged(&st, &far, &m, &reg);
+        }
+        let inc_big_ms = t_inc_big.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH present.recent.join (15,500 threads, 112 projs, 2 far peers): full={full_ms:.3}ms -> incr(small_proj)={inc_small_ms:.3}ms ({:.1}x), incr(5k_proj)={inc_big_ms:.3}ms ({:.1}x)",
+            full_ms / inc_small_ms.max(0.0001),
+            full_ms / inc_big_ms.max(0.0001),
+        );
+        shared_join_cache_clear();
     }
 
 }

@@ -432,6 +432,10 @@ pub struct CachedMergedProject {
     pub here: Option<String>,
     pub ids: Arc<Vec<(String, String)>>,
     pub machines: Arc<Vec<Value>>,
+    /// Compact per-project UTF-8 arena holding thread IDs (and offline titles immediately after their ID).
+    /// Owning the arena per project allows incremental local-join updates to `Arc::clone` unchanged
+    /// `CachedMergedProject` entries in O(1) without touching a monolithic arena.
+    pub id_arena: String,
     pub threads: Vec<CachedMergedThread>,
     pub base_activity: u64,
     pub last_activity: u64,
@@ -443,10 +447,26 @@ pub struct CachedMergedProject {
     pub all_local: bool,
     /// Indices into `threads` of threads with `PB_LIVE_SWARM_MEMBER` when built (empty for ended-only swarms).
     pub live_swarm_indices: Vec<u32>,
+    /// Per-project local thread-membership join revision (`st.proj_join_rev(here)`) when built.
+    pub proj_join_rev: u64,
     /// Per-project sidebar revision (`st.proj_sidebar_rev(here)`) when built.
     pub proj_sidebar_rev: u64,
     /// Per-project signature of only the peer(s) and remote project ID(s) referenced in `ids` (`0` for local-only).
     pub far_rev_sig: u64,
+}
+
+impl CachedMergedProject {
+    #[inline]
+    pub fn thread_id_of(&self, t: &CachedMergedThread) -> &str {
+        let off = t.id_off as usize;
+        &self.id_arena[off..(off + t.id_len as usize)]
+    }
+
+    #[inline]
+    pub fn offline_title_of(&self, t: &CachedMergedThread) -> &str {
+        let start = t.id_off as usize + t.id_len as usize;
+        &self.id_arena[start..start + t.title_len as usize]
+    }
 }
 
 /// Deterministic signature of only the peer state(s) and remote project ID(s) referenced by `ids`.
@@ -478,10 +498,9 @@ pub(crate) fn merged_far_rev_sig(ids: &[(String, String)], far: &[(String, &Stat
     h.finish()
 }
 pub struct CachedMerged {
-    pub id_arena: String,
-    pub machines_table: Vec<String>,
-    pub status_table: Vec<String>,
-    pub projects: Vec<CachedMergedProject>,
+    pub machines_table: Arc<Vec<String>>,
+    pub status_table: Arc<Vec<String>>,
+    pub projects: Vec<Arc<CachedMergedProject>>,
     /// True if any project has no local copy and >= 2 remote copies (where remote activity could reorder `Join::rows`).
     pub has_multi_far_only: bool,
     /// `sidebar_rev` of each `far` state when this cache entry was built (only checked when `has_multi_far_only` is true).
@@ -500,8 +519,6 @@ impl CachedMerged {
             if std::ptr::eq(s, st) { return Some(0); }
             far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
         };
-        let est_threads: usize = list.iter().map(|p| p.threads.len()).sum();
-        let mut id_arena = String::with_capacity(est_threads.saturating_mul(20));
         let mut machines_table: Vec<String> = vec![String::new()];
         let mut status_table: Vec<String> = vec![String::new()];
         let intern = |table: &mut Vec<String>, s: &str| -> u16 {
@@ -515,6 +532,7 @@ impl CachedMerged {
         let far_revs: Vec<u64> = if has_multi_far_only { far.iter().map(|(_, f)| f.sidebar_rev).collect() } else { Vec::new() };
         let far_state_revs: Vec<(u64, u64)> = far.iter().map(|(_, f)| (f.state_id.0, f.sidebar_rev)).collect();
         let projects = list.iter().map(|p| {
+            let mut id_arena = String::with_capacity(p.threads.len().saturating_mul(20));
             let mut threads = Vec::with_capacity(p.threads.len());
             let mut max_th = 0u64;
             let mut all_local = true;
@@ -567,9 +585,10 @@ impl CachedMerged {
             }
             let base_activity = if p.last_activity > max_th { p.last_activity } else { 0 };
             let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.to_string())));
+            let proj_join_rev = p.here.as_deref().map_or(0, |h| st.proj_join_rev(h));
             let proj_sidebar_rev = p.here.as_deref().map_or(0, |h| st.proj_sidebar_rev(h));
             let far_rev_sig = if all_local { 0 } else { merged_far_rev_sig(&p.ids, far) };
-            CachedMergedProject {
+            Arc::new(CachedMergedProject {
                 key: p.key.to_string(),
                 was: p.was.to_string(),
                 name: p.name.to_string(),
@@ -578,6 +597,7 @@ impl CachedMerged {
                 here: p.here.as_deref().map(str::to_string),
                 ids: Arc::clone(&p.ids),
                 machines: Arc::clone(&p.machines),
+                id_arena,
                 threads,
                 base_activity,
                 last_activity: p.last_activity,
@@ -587,14 +607,14 @@ impl CachedMerged {
                 settings_of,
                 all_local,
                 live_swarm_indices,
+                proj_join_rev,
                 proj_sidebar_rev,
                 far_rev_sig,
-            }
+            })
         }).collect();
         Self {
-            id_arena,
-            machines_table,
-            status_table,
+            machines_table: Arc::new(machines_table),
+            status_table: Arc::new(status_table),
             projects,
             has_multi_far_only,
             far_revs,
@@ -605,15 +625,203 @@ impl CachedMerged {
         }
     }
 
-    #[inline]
-    pub fn thread_id_of(&self, t: &CachedMergedThread) -> &str {
-        let off = t.id_off as usize;
-        &self.id_arena[off..(off + t.id_len as usize)]
+    /// Incrementally rebuild ONLY the local projects whose `proj_join_rev` changed since `self` was
+    /// built, `Arc::clone`ing all unchanged `CachedMergedProject`s in O(1) and preserving `self`'s
+    /// snapshot baseline revs so `hydrate_inner` refreshes any non-dirty project whose `sidebar_rev`
+    /// moved independently. Precondition: topology (`join_topo_rev`, `far`, `mirrors`, `here`, `reg`)
+    /// is identical to when `self` was built.
+    pub fn update_dirty_local_projects(
+        &self,
+        st: &State,
+        far: &[(String, &State)],
+        here: &str,
+        reg: &[RegProject],
+    ) -> Self {
+        let mut projects: Vec<Arc<CachedMergedProject>> = Vec::with_capacity(self.projects.len());
+        let mut any_rebuilt = false;
+        for p in &self.projects {
+            let Some(pid) = p.here.as_deref() else {
+                projects.push(Arc::clone(p));
+                continue;
+            };
+            let cur_jrev = st.proj_join_rev(pid);
+            if cur_jrev == p.proj_join_rev {
+                projects.push(Arc::clone(p));
+                continue;
+            }
+            any_rebuilt = true;
+            projects.push(Arc::new(Self::rebuild_local_project(p, pid, cur_jrev, st, far, here, reg)));
+        }
+        if any_rebuilt {
+            projects.sort_by(|a, b| b.last_activity.cmp(&a.last_activity).then_with(|| a.key.cmp(&b.key)));
+        }
+        Self {
+            machines_table: Arc::clone(&self.machines_table),
+            status_table: Arc::clone(&self.status_table),
+            projects,
+            has_multi_far_only: self.has_multi_far_only,
+            far_revs: self.far_revs.clone(),
+            far_state_revs: self.far_state_revs.clone(),
+            state_id: self.state_id,
+            non_swarm_sidebar_rev: self.non_swarm_sidebar_rev,
+            proj_sidebar_global_rev: self.proj_sidebar_global_rev,
+        }
+    }
+
+    fn rebuild_local_project(
+        prev: &CachedMergedProject,
+        pid: &str,
+        cur_jrev: u64,
+        st: &State,
+        far: &[(String, &State)],
+        here: &str,
+        reg: &[RegProject],
+    ) -> CachedMergedProject {
+        struct RawTh<'a> {
+            id: &'a str,
+            offline_title: &'a str,
+            state_idx: Option<u16>,
+            machine_idx: u16,
+            status_idx: u16,
+            activity: u64,
+            pinned: bool,
+            archived: bool,
+            live_swarm: bool,
+        }
+        let est_local = st.pebble.project_visible_count(pid);
+        let mut raw: Vec<RawTh<'_>> = Vec::with_capacity(est_local + if prev.all_local { 0 } else { prev.threads.len() / 4 });
+        let mut all_local = true;
+        // 1. Preserve non-local threads (remote mirrors + offline registry copies) from `prev`.
+        if !prev.all_local {
+            for t in &prev.threads {
+                if t.state_idx == Some(0) && t.machine_idx == 0 && t.status_idx == 0 {
+                    continue;
+                }
+                all_local = false;
+                let id = prev.thread_id_of(t);
+                let (activity, pinned, archived, offline_title) = match t.state_idx {
+                    Some(idx) if idx > 0 => {
+                        let th = far.get((idx - 1) as usize).and_then(|(_, fs)| fs.threads.get(id));
+                        match th {
+                            Some(th) => (th.activity.max(th.created), th.pinned, th.archived, ""),
+                            None => (t.activity, t.pinned, t.archived, ""),
+                        }
+                    }
+                    _ => (t.activity, t.pinned, t.archived, prev.offline_title_of(t)),
+                };
+                raw.push(RawTh {
+                    id,
+                    offline_title,
+                    state_idx: t.state_idx,
+                    machine_idx: t.machine_idx,
+                    status_idx: t.status_idx,
+                    activity,
+                    pinned,
+                    archived,
+                    live_swarm: false,
+                });
+            }
+        }
+        // 2. Re-index local live non-run-hidden threads for `pid`.
+        for tid in st.pebble.project_visible_thread_ids(pid) {
+            let Some((k, t)) = st.threads.get_key_value(tid) else { continue };
+            if t.deleted || (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(k) {
+                continue;
+            }
+            let act = t.activity.max(t.created);
+            let live_swarm = (t.pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER) != 0;
+            raw.push(RawTh {
+                id: k.as_str(),
+                offline_title: "",
+                state_idx: Some(0),
+                machine_idx: 0,
+                status_idx: 0,
+                activity: act,
+                pinned: t.pinned,
+                archived: t.archived,
+                live_swarm,
+            });
+        }
+        // 3. Exact same sort order as `merged_projects_core`: `(activity desc, id asc)`.
+        raw.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then_with(|| a.id.cmp(b.id)));
+        let mut id_arena = String::with_capacity(raw.len().saturating_mul(20));
+        let mut threads = Vec::with_capacity(raw.len());
+        let mut live_swarm_indices: Vec<u32> = Vec::new();
+        let mut max_th = 0u64;
+        for (tidx, r) in raw.into_iter().enumerate() {
+            if r.live_swarm {
+                live_swarm_indices.push(tidx as u32);
+            }
+            let id_off = id_arena.len() as u32;
+            let id_len = r.id.len() as u32;
+            id_arena.push_str(r.id);
+            let title_len = if r.state_idx.is_some() {
+                0
+            } else {
+                id_arena.push_str(r.offline_title);
+                r.offline_title.len() as u32
+            };
+            if r.activity > max_th { max_th = r.activity; }
+            threads.push(CachedMergedThread {
+                state_idx: r.state_idx,
+                machine_idx: r.machine_idx,
+                status_idx: r.status_idx,
+                id_off,
+                id_len,
+                title_len,
+                activity: r.activity,
+                pinned: r.pinned,
+                archived: r.archived,
+            });
+        }
+        // Compute exact offline registry `c.seen` floor (0 for local-only projects).
+        let base_activity = if all_local && prev.ids.len() == 1 {
+            0
+        } else {
+            let mut reg_floor = prev.base_activity;
+            if let Some(rp) = reg.iter().find(|r| r.key == prev.key) {
+                for c in &rp.machines {
+                    if c.machine == here || far.iter().any(|(m, _)| m == &c.machine) {
+                        continue;
+                    }
+                    let has_reg_th = rp.threads.iter().any(|t| t.machine == c.machine && !crate::state::is_mail_run_id(&t.id));
+                    if !has_reg_th && c.seen > reg_floor {
+                        reg_floor = c.seen;
+                    }
+                }
+            }
+            if reg_floor > max_th { reg_floor } else { 0 }
+        };
+        let last_activity = base_activity.max(max_th);
+        let far_rev_sig = if all_local { 0 } else { merged_far_rev_sig(&prev.ids, far) };
+        CachedMergedProject {
+            key: prev.key.clone(),
+            was: prev.was.clone(),
+            name: prev.name.clone(),
+            origin: prev.origin.clone(),
+            folder: prev.folder.clone(),
+            here: prev.here.clone(),
+            ids: Arc::clone(&prev.ids),
+            machines: Arc::clone(&prev.machines),
+            id_arena,
+            threads,
+            base_activity,
+            last_activity,
+            icon: prev.icon,
+            color: prev.color.clone(),
+            css: prev.css,
+            settings_of: prev.settings_of.clone(),
+            all_local,
+            live_swarm_indices,
+            proj_join_rev: cur_jrev,
+            proj_sidebar_rev: st.proj_sidebar_rev(pid),
+            far_rev_sig,
+        }
     }
 
     #[inline]
-    pub fn hydrate_local_thread<'a>(&'a self, t: &CachedMergedThread, st: &'a State) -> MergedThread<'a> {
-        let id = self.thread_id_of(t);
+    pub fn hydrate_local_thread<'a>(p: &'a CachedMergedProject, t: &CachedMergedThread, st: &'a State) -> MergedThread<'a> {
+        let id = p.thread_id_of(t);
         let thread = st.threads.get(id);
         let title = match thread {
             Some(th) => Cow::Borrowed(th.title.as_str()),
@@ -633,8 +841,8 @@ impl CachedMerged {
     }
 
     #[inline]
-    pub fn hydrate_local_thread_live<'a>(&'a self, t: &CachedMergedThread, st: &'a State) -> MergedThread<'a> {
-        let id = self.thread_id_of(t);
+    pub fn hydrate_local_thread_live<'a>(p: &'a CachedMergedProject, t: &CachedMergedThread, st: &'a State) -> MergedThread<'a> {
+        let id = p.thread_id_of(t);
         let thread = st.threads.get(id);
         let (title, activity, pinned, archived) = match thread {
             Some(th) => (Cow::Borrowed(th.title.as_str()), th.activity.max(th.created), th.pinned, th.archived),
@@ -655,10 +863,13 @@ impl CachedMerged {
 
     pub fn hydrate_local_project_threads<'a>(&'a self, cm_idx: usize, st: &'a State) -> Vec<MergedThread<'a>> {
         let p = &self.projects[cm_idx];
-        if p.live_swarm_indices.is_empty() {
+        let same_rev = st.state_id.0 == self.state_id
+            && st.proj_sidebar_global_rev == self.proj_sidebar_global_rev
+            && p.here.as_deref().map_or(true, |h| st.proj_sidebar_rev(h) == p.proj_sidebar_rev);
+        if same_rev && p.live_swarm_indices.is_empty() {
             let mut threads = Vec::with_capacity(p.threads.len());
             for t in &p.threads {
-                threads.push(self.hydrate_local_thread(t, st));
+                threads.push(Self::hydrate_local_thread(p, t, st));
             }
             return threads;
         }
@@ -667,7 +878,7 @@ impl CachedMerged {
         let mut prev_act = u64::MAX;
         let mut prev_id = "";
         for t in &p.threads {
-            let mt = self.hydrate_local_thread_live(t, st);
+            let mt = Self::hydrate_local_thread_live(p, t, st);
             let act = mt.activity;
             let id = match mt.id { Cow::Borrowed(s) => s, Cow::Owned(_) => "" };
             if !need_sort && !prev_id.is_empty() && (act > prev_act || (act == prev_act && id < prev_id)) {
@@ -691,8 +902,16 @@ impl CachedMerged {
         let state_of = |idx: u16| -> Option<&'a State> {
             if idx == 0 { Some(st) } else { far.get((idx - 1) as usize).map(|(_, f)| *f) }
         };
-        let arena = self.id_arena.as_str();
-        let live_swarms = !p.live_swarm_indices.is_empty();
+        let arena = p.id_arena.as_str();
+        let local_rev_unchanged = st.state_id.0 == self.state_id
+            && st.proj_sidebar_global_rev == self.proj_sidebar_global_rev
+            && p.here.as_deref().map_or(true, |h| st.proj_sidebar_rev(h) == p.proj_sidebar_rev);
+        let far_rev_unchanged = (far.len() == self.far_state_revs.len()
+            && far.iter().zip(&self.far_state_revs).all(|((_, f), &(sid, srev))| f.state_id.0 == sid && f.sidebar_rev == srev))
+            || merged_far_rev_sig(&p.ids, far) == p.far_rev_sig;
+        let refresh_local = !local_rev_unchanged || !p.live_swarm_indices.is_empty();
+        let refresh_far = !far_rev_unchanged;
+        let check_order = refresh_local || refresh_far;
         let mut threads = Vec::with_capacity(p.threads.len());
         let mut need_sort = false;
         let mut prev_act = u64::MAX;
@@ -703,7 +922,7 @@ impl CachedMerged {
             let src = t.state_idx.and_then(&state_of);
             let thread = src.and_then(|s| s.threads.get(id));
             let (title, activity, pinned, archived) = match thread {
-                Some(th) if live_swarms && t.state_idx == Some(0) => {
+                Some(th) if (t.state_idx == Some(0) && refresh_local) || (t.state_idx != Some(0) && refresh_far) => {
                     (Cow::Borrowed(th.title.as_str()), th.activity.max(th.created), th.pinned, th.archived)
                 }
                 Some(th) => (Cow::Borrowed(th.title.as_str()), t.activity, t.pinned, t.archived),
@@ -719,7 +938,7 @@ impl CachedMerged {
             };
             let machine = self.machines_table.get(t.machine_idx as usize).map_or("", String::as_str);
             let status = self.status_table.get(t.status_idx as usize).map_or("", String::as_str);
-            if live_swarms && !need_sort && !prev_id.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
+            if check_order && !need_sort && !prev_id.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
                 need_sort = true;
             }
             prev_act = activity;
@@ -764,7 +983,6 @@ impl CachedMerged {
         let state_of = |idx: u16| -> Option<&'a State> {
             if idx == 0 { Some(st) } else { far.get((idx - 1) as usize).map(|(_, f)| *f) }
         };
-        let arena = self.id_arena.as_str();
         let local_threads = &st.threads;
         let same_state = st.state_id.0 == self.state_id;
         let non_swarm_unchanged = far.is_empty()
@@ -779,16 +997,48 @@ impl CachedMerged {
         let mut prev_proj_key: Option<&str> = None;
         let mut out: Vec<(MergedProject<'a>, Option<usize>)> = Vec::with_capacity(self.projects.len());
         for (orig_idx, p) in self.projects.iter().enumerate() {
+            let arena = p.id_arena.as_str();
             let local_rev_unchanged = non_swarm_unchanged
                 || (local_global_unchanged
                     && p.here.as_deref().map_or(true, |h| st.proj_sidebar_rev(h) == p.proj_sidebar_rev));
-            let rev_unchanged = if p.all_local {
-                local_rev_unchanged
-            } else {
-                local_rev_unchanged && (far_unchanged || merged_far_rev_sig(&p.ids, far) == p.far_rev_sig)
-            };
+            let far_rev_unchanged = p.all_local || far_unchanged || merged_far_rev_sig(&p.ids, far) == p.far_rev_sig;
+            let rev_unchanged = local_rev_unchanged && far_rev_unchanged;
             let proj_unchanged = rev_unchanged && p.live_swarm_indices.is_empty();
-            let can_defer = lazy && rev_unchanged && (p.all_local || allow_paired_lazy);
+            // Even when a hot project's local `proj_sidebar_rev` bumped (e.g. a single thread turn update
+            // in a 5,000-thread project), defer hydrating its threads if every mutation since `p.proj_sidebar_rev`
+            // is in `State::proj_dirty_threads_since` and `p.last_activity` can be computed in O(|dirty|).
+            let dirty_defer_max: Option<u64> = if lazy
+                && !rev_unchanged
+                && local_global_unchanged
+                && far_rev_unchanged
+                && (p.all_local || allow_paired_lazy)
+            {
+                p.here.as_deref().and_then(|pid| {
+                    if st.proj_join_rev(pid) != p.proj_join_rev {
+                        return None;
+                    }
+                    let dirty = st.proj_dirty_threads_since(pid, p.proj_sidebar_rev)?;
+                    let top_safe = p.threads.first().is_none_or(|top| {
+                        let top_id = p.thread_id_of(top);
+                        !dirty.contains(&top_id)
+                            || local_threads.get(top_id).is_some_and(|th| th.activity.max(th.created) >= top.activity)
+                    });
+                    if !top_safe {
+                        return None;
+                    }
+                    let mut m = p.last_activity;
+                    for tid in dirty {
+                        if let Some(th) = local_threads.get(tid) {
+                            let act = th.activity.max(th.created);
+                            if act > m { m = act; }
+                        }
+                    }
+                    Some(m)
+                })
+            } else {
+                None
+            };
+            let can_defer = (lazy && rev_unchanged && (p.all_local || allow_paired_lazy)) || dirty_defer_max.is_some();
             let mut deferred_idx: Option<usize> = None;
             let mut max_th = 0u64;
             // Maintain sorted order incrementally when only a handful of active threads moved up
@@ -816,10 +1066,10 @@ impl CachedMerged {
             }
             let mut threads: Vec<MergedThread<'a>> = if can_defer {
                 deferred_idx = Some(orig_idx);
-                max_th = p.last_activity;
+                max_th = dirty_defer_max.unwrap_or(p.last_activity);
                 for &lidx in &p.live_swarm_indices {
                     if let Some(ct) = p.threads.get(lidx as usize) {
-                        let id = self.thread_id_of(ct);
+                        let id = p.thread_id_of(ct);
                         if let Some(th) = local_threads.get(id) {
                             let act = th.activity.max(th.created);
                             if act > max_th { max_th = act; }
