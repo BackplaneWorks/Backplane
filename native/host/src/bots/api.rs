@@ -82,12 +82,12 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
     let w = b.world_read().await;
     let own = w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default();
     let uber = w.uber_is(bot);
-    let chat_th = { let th = if uber { w.ub_chat() } else { own }; (!th.is_empty()).then_some(th) };
+    let chat = if uber { w.ub_chat() } else { own };
+    let chat_th = (!chat.is_empty()).then(|| chat.clone());
     let Some(me) = w.bot(bot).filter(|b| !b.deleted).cloned() else { return (chat_th, None) };
     let tabs: &[&str] = if uber { &UBER_TABS } else { &TABS };
     let on = if tabs.contains(&nav_parent(uber, tab)) { tab } else { "chat" };
     let parent = nav_parent(uber, on);
-    let chat = if uber { w.ub_chat() } else { me.thread.clone() };
     let mut v = json!({"kind":"bot","id":bot,"name":me.name,"title":me.name,"look":me.look,"color":me.color,"auto":me.auto,"tab":on,"navTab":parent,"tabs":tabs_json(tabs),"subtabs":tabs_json(nav_sections(uber, parent)),"edit":true,"uber":uber,"chat":chat});
     // Delete bot: any bot of this hub but the uberbot (it is taken back first); the clients ask before they send it
     if !uber { v["delete"] = json!({"label":"Delete bot","action":"bot-delete","value":bot,"ask":delete_ask(&me.name)}); }
@@ -133,9 +133,29 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
         v["spacePage"] = json!(has_page);
         return (chat_th, Some(v));
     }
-    if tab_of_world(&w, bot, on, now, from, &mut v) {
-        // Settings: the memory tree's state (its engine reads the world itself)
-        if on == "settings" && v["recall"].is_object() { drop(w); if let Some(rc) = b.recall.get() { let (n, lines, left) = rc.stats(&me.thread).await; v["recall"]["messages"] = json!(n); v["recall"]["lines"] = json!(lines); v["recall"]["left"] = json!(left); if v["recall"]["on"] == true && rc.on(&me.thread) { v["recall"]["progress"] = rc.publish(&me.thread, false).await; } } }
+    if on == "settings" {
+        // Snapshot cheap Arc `DiskMap` and drop `bots.world` BEFORE reading `recall.bots` / `recall.bot.<bot>` off-lock.
+        let settings = w.settings.clone();
+        drop(w);
+        v["persona"] = json!(me.persona);
+        v["created"] = json!(ago(now, me.created));
+        if settings.get("recall.bots").as_deref() == Some("on") {
+            let bot_on = settings.get(&format!("recall.bot.{bot}")).as_deref() != Some("off");
+            v["recall"] = json!({"on": bot_on});
+            if let Some(rc) = b.recall.get() {
+                let (n, lines, left) = rc.stats(&me.thread).await;
+                v["recall"]["messages"] = json!(n);
+                v["recall"]["lines"] = json!(lines);
+                v["recall"]["left"] = json!(left);
+                if bot_on && rc.on(&me.thread) {
+                    v["recall"]["progress"] = rc.publish(&me.thread, false).await;
+                }
+            }
+        }
+        return (chat_th, Some(v));
+    }
+    if on == "chat" || on == "browser" {
+        drop(w);
         return (chat_th, Some(v));
     }
     match on {
@@ -151,15 +171,9 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
             v["plane"] = json!(b.plane_text_unlocked(now, false).await);
         }
         "mail" => {
-            // Extract list + lightweight bot name lookup under `bots.world`, then drop `w` BEFORE acquiring `state.read`
-            // (eliminating nested `state.read` under `bots.world` and coalescing up to 80 lock acquisitions into 1).
-            let l = super::mail::requests::list(&w, &json!({"bot":bot,"n":40}));
-            let wants: Vec<String> = l["convs"].as_array().into_iter().flatten()
-                .map(|c| {
-                    let id = c["id"].as_str().unwrap_or("");
-                    w.mail.headers(id).first().map(|h| h.want.clone()).unwrap_or_default()
-                })
-                .collect();
+            // Extract owned page data (`ConvPageData` including `want`) + bot name maps under `bots.world`,
+            // then drop `w` BEFORE constructing JSON, formatting heads/subjects, or acquiring `state.read`.
+            let page = super::mail::requests::list_page(&w, &json!({"bot":bot,"n":40}));
             let bot_names: std::collections::HashMap<String, String> = w.bots.values().map(|b| (b.id.clone(), b.name.clone())).collect();
             let bot_by_thread: std::collections::HashMap<String, String> = w.bots.values()
                 .filter(|b| !b.deleted && !b.thread.is_empty())
@@ -187,17 +201,29 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
                     }
                     out.push_str(rest); out
                 };
-                l["convs"].as_array().map(|a| a.iter().zip(wants.iter()).map(|(c, want)| {
-                    let id = c["id"].as_str().unwrap_or("");
-                    let kind = c["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or_else(|| id.split(':').next().unwrap_or("system"));
+                page.rows.iter().map(|c| {
+                    let id = c.id.as_str();
+                    let kind = if !c.kind.is_empty() { c.kind.as_str() } else { id.split(':').next().unwrap_or("system") };
                     let thread = id.strip_prefix("launch:").unwrap_or("");
-                    json!({"id":c["id"],"kind":kind,"thread":thread,"want":want,"subject":crate::present::mailpush::plain_line(c["subject"].as_str().unwrap_or("")),"from":who(c["from"].as_str().unwrap_or("")),"head":crate::present::mailpush::plain_line(&head_fmt(c["head"].as_str().unwrap_or(""))),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})
-                }).collect()).unwrap_or_default()
+                    json!({
+                        "id": c.id,
+                        "kind": kind,
+                        "thread": thread,
+                        "want": c.want,
+                        "subject": crate::present::mailpush::plain_line(&c.subject),
+                        "from": who(&c.from),
+                        "head": crate::present::mailpush::plain_line(&head_fmt(&c.head)),
+                        "n": c.n,
+                        "unread": c.status == "unread",
+                        "status": c.status,
+                        "ago": ago(now, c.last)
+                    })
+                }).collect()
             };
             let rows = crate::statehost::policy_of(hub)
                 .and_then(|p| p.with_state(|st| format_rows(&|th| st.threads.get(th).map(|t| t.title.clone()).filter(|t| !t.is_empty()))))
                 .unwrap_or_else(|| format_rows(&|_| None));
-            v["mail"] = Value::Array(rows); v["mailTotal"] = l["total"].clone();
+            v["mail"] = Value::Array(rows); v["mailTotal"] = json!(page.total);
         }
         "tasks" => { drop(w); if let Some(d) = crate::term::driver::get(hub) { let t = d.tasks_view(bot).await; v["tasks"] = t["items"].clone(); v["taskRuns"] = t["runs"].clone(); } }
         _ => {}
@@ -522,6 +548,27 @@ mod far_tests {
         assert_eq!(far_page(&w, "L~bub", "hooks", 100, 0, true, &mark).unwrap()["tab"], "chat", "a tab the mirror does not hold opens Chat");
         assert!(far_page(&w, "L~nobody", "chat", 100, 0, false, &mark).is_none());
         assert_eq!(w.room_lines["L~r9"], vec![9], "a post is found again by its place in the mirror");
+    }
+
+    #[test]
+    fn mail_list_page_carries_want_off_lock_equivalently() {
+        let w = world(&[
+            json!({"$":"BotSet","id":"b1","name":"Alex","thread":"tb1","look":1,"persona":"helper","at":1}),
+            json!({"$":"BotSet","id":"b2","name":"Sam","thread":"tb2","look":2,"persona":"","at":2}),
+            json!({"$":"MailPosted","id":"m1","conv":"c1","from":"bot:b2","to":"bot:b1","kind":"mail","want":"reply","head":"Check backplane://thread/tb2","size":20,"at":100}),
+            json!({"$":"MailPosted","id":"m2","conv":"c2","from":"person","to":"bot:b1","kind":"mail","want":"fyi","head":"Status update","size":13,"at":200}),
+        ]);
+        let page = super::super::mail::requests::list_page(&w, &json!({"bot":"b1","n":40}));
+        let full = super::super::mail::requests::list(&w, &json!({"bot":"b1","n":40}));
+        assert_eq!(page.total, full["total"].as_u64().unwrap() as usize);
+        assert_eq!(page.rows.len(), 2);
+        assert_eq!(page.rows[0].id, "c2");
+        assert_eq!(page.rows[0].want, "fyi");
+        assert_eq!(page.rows[1].id, "c1");
+        assert_eq!(page.rows[1].want, "reply");
+        // Verify off-lock DiskMap clone reads recall settings identically to world methods
+        let settings = w.settings.clone();
+        assert_eq!(settings.get("recall.bots").as_deref() == Some("on"), super::super::recall::enabled(&w));
     }
 }
 

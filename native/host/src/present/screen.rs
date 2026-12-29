@@ -698,9 +698,55 @@ pub fn hydrate_viewer_mech_in_place(shown: &mut serde_json::Map<String, Value>, 
 }
 
 /// Replace the `Value::Null` placeholder in `shown["projectPage"]` in-place, preserving exact key order.
-pub fn hydrate_project_page_in_place(shown: &mut serde_json::Map<String, Value>, project_page: &Value) {
+/// Live host/rail fields overlaid on top of a cached project page base without cloning `sections`.
+#[derive(Clone, Debug)]
+pub struct ProjectPageHostFields {
+    pub host_quiet: bool,
+    pub rail: Value,
+    pub host: String,
+}
+
+/// Deferred hydrated `shown.projectPage` payload: shares the immutable `base` (`Arc<Value>`
+/// containing `key`, `project`, `sections`, `moveTo`) with zero cloning on `usage_proj_rev` /
+/// `rail` / `host` updates, and allows `delta::diff_with_snaps` to diff only the 4 overlaid
+/// fields in O(1) when `base_id` matches.
+#[derive(Clone, Debug)]
+pub struct DeferredProjectPage {
+    pub id: u64,
+    pub base_id: u64,
+    pub base: Arc<Value>,
+    pub usage: Value,
+    pub host_fields: Option<Arc<ProjectPageHostFields>>,
+}
+
+impl DeferredProjectPage {
+    /// Materialize the full hydrated `projectPage` JSON object with exact key order matching
+    /// the uncached path (`base` fields, `project.usage` overwritten in place, plus `hostQuiet`,
+    /// `rail`, `host` when `host_fields` is `Some`).
+    pub fn materialize(&self) -> Value {
+        let mut pp = (*self.base).clone();
+        if let Some(proj) = pp.get_mut("project").and_then(Value::as_object_mut) {
+            proj.insert("usage".into(), self.usage.clone());
+        }
+        if let Some(hf) = &self.host_fields {
+            pp["hostQuiet"] = json!(hf.host_quiet);
+            pp["rail"] = hf.rail.clone();
+            pp["host"] = json!(hf.host);
+        }
+        pp
+    }
+
+    pub fn est_bytes(&self) -> usize {
+        crate::retained::quick_est_bytes(&self.usage)
+            + self.host_fields.as_ref().map_or(0, |hf| {
+                64 + hf.host.len() + crate::retained::quick_est_bytes(&hf.rail)
+            })
+    }
+}
+
+pub fn hydrate_project_page_in_place(shown: &mut serde_json::Map<String, Value>, project_page: &DeferredProjectPage) {
     if let Some(slot) = shown.get_mut("projectPage") {
-        *slot = project_page.clone();
+        *slot = project_page.materialize();
     }
 }
 
@@ -817,8 +863,7 @@ struct HydratedProjectPageKey {
 
 struct HydratedProjectPageEntry {
     key: HydratedProjectPageKey,
-    id: u64,
-    value: Arc<Value>,
+    value: Arc<DeferredProjectPage>,
 }
 
 const HYDRATED_PPAGE_CAP: usize = 8;
@@ -1765,12 +1810,12 @@ fn collect_runon_drafts(drafts: &Value) -> Vec<(&str, &str)> {
 
 fn hydrate_project_page_cached(
     base_id: u64,
-    base_pp: &Value,
+    base_pp: &Arc<Value>,
     st: &State,
     side_sel: &str,
     hub_info: &Value,
     cache: Option<&std::sync::Mutex<RecentCache>>,
-) -> (u64, Arc<Value>) {
+) -> Arc<DeferredProjectPage> {
     prof!("present.unified.ppage");
     let pid = text(&base_pp["project"], "newThread");
     let usage_proj_rev = if pid.is_empty() { 0 } else { st.usage_proj_rev(pid) };
@@ -1876,6 +1921,7 @@ fn hydrate_project_page_cached(
         diff_files,
         terminal,
     };
+    let mut reused_host_fields: Option<Arc<ProjectPageHostFields>> = None;
     if base_id != 0 {
         if let Some(cm) = cache {
             if let Ok(mut guard) = cm.lock() {
@@ -1886,34 +1932,60 @@ fn hydrate_project_page_cached(
                         guard.hydrated_ppage.push(e);
                     }
                     let e = guard.hydrated_ppage.last().unwrap();
-                    return (e.id, Arc::clone(&e.value));
+                    return Arc::clone(&e.value);
+                }
+                if key.has_project {
+                    reused_host_fields = guard.hydrated_ppage.iter().rev().find_map(|e| {
+                        (e.key.has_project
+                            && e.key.host == key.host
+                            && e.key.host_quiet == key.host_quiet
+                            && e.key.rail_flags == key.rail_flags
+                            && e.key.findings == key.findings
+                            && e.key.diff_files == key.diff_files
+                            && e.key.terminal == key.terminal)
+                            .then(|| e.value.host_fields.as_ref().map(Arc::clone))
+                            .flatten()
+                    });
                 }
             }
         }
     }
-    let mut pp = base_pp.clone();
-    if let Some(proj) = pp.get_mut("project").and_then(Value::as_object_mut) {
-        proj.insert("usage".into(), super::keys::project_usage(st, pid));
-    }
-    if key.has_project {
-        let mut rail = super::rail::rail(super::rail::RailInput {
-            board: (key.rail_flags & (1 << 0)) != 0,
-            schematic: (key.rail_flags & (1 << 1)) != 0,
-            mech: (key.rail_flags & (1 << 2)) != 0,
-            gerbers: (key.rail_flags & (1 << 3)) != 0,
-            altium: (key.rail_flags & (1 << 4)) != 0,
-            findings: key.findings,
-            ..Default::default()
-        });
-        if !key.host.is_empty() {
-            super::rail::live(&mut rail, key.diff_files, (key.rail_flags & (1 << 5)) != 0, &key.terminal);
-        }
-        pp["hostQuiet"] = json!(key.host_quiet);
-        pp["rail"] = rail;
-        pp["host"] = json!(key.host);
-    }
+    let usage = if base_pp.get("project").is_some_and(Value::is_object) {
+        super::keys::project_usage(st, pid)
+    } else {
+        Value::Null
+    };
+    let host_fields = if key.has_project {
+        Some(reused_host_fields.unwrap_or_else(|| {
+            let mut rail = super::rail::rail(super::rail::RailInput {
+                board: (key.rail_flags & (1 << 0)) != 0,
+                schematic: (key.rail_flags & (1 << 1)) != 0,
+                mech: (key.rail_flags & (1 << 2)) != 0,
+                gerbers: (key.rail_flags & (1 << 3)) != 0,
+                altium: (key.rail_flags & (1 << 4)) != 0,
+                findings: key.findings,
+                ..Default::default()
+            });
+            if !key.host.is_empty() {
+                super::rail::live(&mut rail, key.diff_files, (key.rail_flags & (1 << 5)) != 0, &key.terminal);
+            }
+            Arc::new(ProjectPageHostFields {
+                host_quiet: key.host_quiet,
+                rail,
+                host: key.host.clone(),
+            })
+        }))
+    } else {
+        None
+    };
     let id = next_cache_id();
-    let arc = Arc::new(pp);
+    let arc = Arc::new(DeferredProjectPage {
+        id,
+        base_id,
+        base: Arc::clone(base_pp),
+        usage,
+        host_fields,
+    });
     if base_id != 0 {
         if let Some(cm) = cache {
             if let Ok(mut guard) = cm.lock() {
@@ -1924,13 +1996,12 @@ fn hydrate_project_page_cached(
                 }
                 guard.hydrated_ppage.push(HydratedProjectPageEntry {
                     key,
-                    id,
                     value: Arc::clone(&arc),
                 });
             }
         }
     }
-    (id, arc)
+    arc
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3410,14 +3481,14 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         sm.insert("sideTabs".into(), get_f("sideTabs"));
         sm.insert("jump".into(), get_f("jump"));
         sm.insert("groupsTo".into(), get_f("groupsTo"));
-        let mut out_project_page: Option<(u64, Arc<Value>)> = None;
+        let mut out_project_page: Option<Arc<DeferredProjectPage>> = None;
         if let Some((base_id, base_pp)) = &s.project_page {
-            let (pp_id, pp_arc) = hydrate_project_page_cached(*base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
+            let pp_arc = hydrate_project_page_cached(*base_id, base_pp, st, side_sel, hub_info, env.cache);
             if defer_snap {
                 sm.insert("projectPage".into(), Value::Null);
-                out_project_page = Some((pp_id, pp_arc));
+                out_project_page = Some(pp_arc);
             } else {
-                sm.insert("projectPage".into(), (*pp_arc).clone());
+                sm.insert("projectPage".into(), pp_arc.materialize());
             }
         }
         if sf.contains_key("activeSettled") { sm.insert("activeSettled".into(), get_f("activeSettled")); }
@@ -4137,7 +4208,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let mut sections_arcs: Option<Vec<Arc<Value>>> = None;
         let mut project_page_base: Option<(u64, Arc<Value>)> = None;
         let mut project_page_valid_until: Option<u64> = None;
-        let mut out_project_page: Option<(u64, Arc<Value>)> = None;
+        let mut out_project_page: Option<Arc<DeferredProjectPage>> = None;
         let mut shown = if let (Some(core), Some(cached_jump_val), Some(cached_groups_val)) = (&cached_core, cached_jump.as_ref(), cached_groups_to.as_ref()) {
             // Tier 2.5 HIT: reuse `sections`, `sideTabs`, `bots`, `machines`, `active`, `activeSettled`,
             // `legacy`, `conversationHistory`, and `olderProjects` directly from `Arc<CoreFields>`!
@@ -4185,12 +4256,12 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             if let Some((base_id, base_pp, pp_vu)) = &core.project_page {
                 project_page_base = Some((*base_id, Arc::clone(base_pp)));
                 project_page_valid_until = Some(*pp_vu);
-                let (pp_id, pp_arc) = hydrate_project_page_cached(*base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
+                let pp_arc = hydrate_project_page_cached(*base_id, base_pp, st, side_sel, hub_info, env.cache);
                 if defer_snap {
                     sm.insert("projectPage".into(), Value::Null);
-                    out_project_page = Some((pp_id, pp_arc));
+                    out_project_page = Some(pp_arc);
                 } else {
-                    sm.insert("projectPage".into(), (*pp_arc).clone());
+                    sm.insert("projectPage".into(), pp_arc.materialize());
                 }
             }
             if cf.contains_key("activeSettled") { sm.insert("activeSettled".into(), get_c("activeSettled")); }
@@ -4445,13 +4516,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             let base_id = page_out.base_id;
             let base_pp = page_out.value;
             project_page_valid_until = Some(page_out.valid_until);
-            let (pp_id, pp_arc) = hydrate_project_page_cached(base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
+            let pp_arc = hydrate_project_page_cached(base_id, &base_pp, st, side_sel, hub_info, env.cache);
             project_page_base = Some((base_id, base_pp));
             if defer_snap {
                 shown["projectPage"] = Value::Null;
-                out_project_page = Some((pp_id, pp_arc));
+                out_project_page = Some(pp_arc);
             } else {
-                shown["projectPage"] = (*pp_arc).clone();
+                shown["projectPage"] = pp_arc.materialize();
             }
           } }
         // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
@@ -7433,17 +7504,17 @@ mod selected_thread_tests {
         };
 
         let pr1 = run_view(&st, &un, &cm0, &reg0);
-        let (pp_id_1, pp_arc_1) = pr1.project_page.as_ref().expect("project_page present");
-        assert_eq!(pp_arc_1["host"].as_str(), Some("t1_38"), "best_live_host fallback must select t1_38 after t1_39 deletion");
+        let pp_arc_1 = pr1.project_page.as_ref().expect("project_page present");
+        assert_eq!(pp_arc_1.host_fields.as_ref().map(|h| h.host.as_str()), Some("t1_38"), "best_live_host fallback must select t1_38 after t1_39 deletion");
         assert!(cache.lock().unwrap().best_live_host.is_some(), "best_live_host fallback must populate RecentCache");
 
         // Mutate unrelated project p2 -> SidebarSnapCache misses, but PROJECT_PAGE_CACHE + hydrated_ppage MUST hit!
         st.apply(&json!({"$":"ThreadCreated","id":"t2_01","project":"p2","title":"Other 2","at":now_s + 1}));
         let (cm1, reg1, _) = make_reg(&st);
         let pr2 = run_view(&st, &un, &cm1, &reg1);
-        let (pp_id_2, pp_arc_2) = pr2.project_page.as_ref().expect("project_page present");
-        assert_eq!(*pp_id_2, *pp_id_1, "unrelated project update must preserve exact hydrated pp_id");
-        assert!(Arc::ptr_eq(pp_arc_2, pp_arc_1), "unrelated project update must reuse exact hydrated Arc<Value>");
+        let pp_arc_2 = pr2.project_page.as_ref().expect("project_page present");
+        assert_eq!(pp_arc_2.id, pp_arc_1.id, "unrelated project update must preserve exact hydrated pp_id");
+        assert!(Arc::ptr_eq(pp_arc_2, pp_arc_1), "unrelated project update must reuse exact hydrated Arc<DeferredProjectPage>");
 
         // Verify delta::diff skips projectPage in O(1) (no ops under "projectPage")
         let snap_ctx = crate::delta::SnapDiffCtx {
@@ -7451,8 +7522,8 @@ mod selected_thread_tests {
             new_snap: pr2.snap.as_deref(),
             old_bots_in_body: pr1.snap_bots_in_body,
             new_bots_in_body: pr2.snap_bots_in_body,
-            old_project_page: pr1.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
-            new_project_page: pr2.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_project_page: pr1.project_page.as_deref(),
+            new_project_page: pr2.project_page.as_deref(),
             ..Default::default()
         };
         let ops = crate::delta::diff_with_snaps(&pr1.value["shown"], &pr2.value["shown"], &snap_ctx).expect("delta ops");
@@ -7463,7 +7534,120 @@ mod selected_thread_tests {
             }),
             "delta::diff must skip projectPage when pp_id is unchanged"
         );
+
+        // 2. Usage bump on p1: `hydrate_project_page_cached` must reuse `base` AND `host_fields` Arcs
+        //    (zero base_pp.clone(), zero rail rebuild), materialize byte-identically, and `delta::diff_with_snaps`
+        //    must emit the exact same ops as diffing two materialized JSON objects!
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.t1_38","value":"claude/opus:1000,200,0,0","at":now_s + 2}));
+        let pr3 = run_view(&st, &un, &cm1, &reg1);
+        let pp_arc_3 = pr3.project_page.as_ref().expect("project_page present");
+        assert_ne!(pp_arc_3.id, pp_arc_2.id, "usage_proj_rev bump must allocate new hydrated id");
+        assert!(Arc::ptr_eq(&pp_arc_3.base, &pp_arc_2.base), "usage bump must share base Arc without cloning sections");
+        assert!(
+            Arc::ptr_eq(pp_arc_3.host_fields.as_ref().unwrap(), pp_arc_2.host_fields.as_ref().unwrap()),
+            "usage-only bump must reuse host_fields Arc without rebuilding rail"
+        );
+        let snap_ctx_usage = crate::delta::SnapDiffCtx {
+            old_snap: pr2.snap.as_deref(),
+            new_snap: pr3.snap.as_deref(),
+            old_bots_in_body: pr2.snap_bots_in_body,
+            new_bots_in_body: pr3.snap_bots_in_body,
+            old_project_page: pr2.project_page.as_deref(),
+            new_project_page: pr3.project_page.as_deref(),
+            ..Default::default()
+        };
+        let ops_fast = crate::delta::diff_with_snaps(&pr2.value["shown"], &pr3.value["shown"], &snap_ctx_usage).expect("fast delta ops");
+        let mut mat2 = pr2.value["shown"].clone();
+        let mut mat3 = pr3.value["shown"].clone();
+        hydrate_project_page_in_place(mat2.as_object_mut().unwrap(), pp_arc_2);
+        hydrate_project_page_in_place(mat3.as_object_mut().unwrap(), pp_arc_3);
+        let snap_ctx_mat = crate::delta::SnapDiffCtx {
+            old_snap: pr2.snap.as_deref(),
+            new_snap: pr3.snap.as_deref(),
+            old_bots_in_body: pr2.snap_bots_in_body,
+            new_bots_in_body: pr3.snap_bots_in_body,
+            ..Default::default()
+        };
+        let ops_mat = crate::delta::diff_with_snaps(&mat2, &mat3, &snap_ctx_mat).expect("materialized delta ops");
+        assert_eq!(ops_fast, ops_mat, "DeferredProjectPage fast delta must equal materialized delta op-for-op");
+
+        // 3. Verify `project_usage` thread-ID cache matches brute-force scan across ThreadDeleted & ThreadProjectSet!
+        let brute_usage = |state: &State, pid: &str| -> Value {
+            let mut mixes: Vec<&str> = Vec::new();
+            for (id, t) in &state.threads {
+                if t.project != pid { continue; }
+                let k = format!("tok.tm.{id}");
+                if let Some(m) = state.settings.get(&k).map(String::as_str).filter(|m| !m.is_empty()) {
+                    mixes.push(m);
+                }
+            }
+            super::super::tokstats::project(&mixes, Some(&crate::agents::prices::estimate))
+        };
+        assert_eq!(super::super::keys::project_usage(&st, "p1"), brute_usage(&st, "p1"));
+        st.apply(&json!({"$":"ThreadDeleted","id":"t1_38","at":now_s + 3}));
+        assert_eq!(super::super::keys::project_usage(&st, "p1"), brute_usage(&st, "p1"), "deleted thread spend must stay included");
+        st.apply(&json!({"$":"ThreadProjectSet","id":"t2_01","project":"p1","at":now_s + 4}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.t2_01","value":"claude/opus:500,100,0,0","at":now_s + 5}));
+        assert_eq!(super::super::keys::project_usage(&st, "p1"), brute_usage(&st, "p1"), "ThreadProjectSet must invalidate project thread-ID cache");
         super::super::sections::clear_proj_row_cache();
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_ppage_hydration_on_usage_bumps() {
+        let mut st = State::new();
+        let now_s = 1_780_000_000u64;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Main","root":"/tmp/p1","at":10}));
+        for i in 0..200u64 {
+            st.apply(&json!({"$":"ThreadCreated","id":format!("t1_{i:03}"),"project":"p1","title":format!("Work item {i}"),"at":100 + i}));
+        }
+        // Add 15,000 threads in other projects to match real steady-state hub scale
+        for p in 2..=31u64 {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Other {p}"),"root":format!("/tmp/p{p}"),"at":10}));
+            for i in 0..500u64 {
+                st.apply(&json!({"$":"ThreadCreated","id":format!("t{p}_{i:04}"),"project":format!("p{p}"),"title":format!("T {i}"),"at":100 + i}));
+            }
+        }
+        let rows = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "local", &[]);
+        let pkey = rows.iter().find(|r| r.here.as_deref() == Some("p1")).unwrap().key.to_string();
+        let open = std::collections::HashSet::new();
+        let c = super::super::sections::Ctx { hub: "h", now: now_s, open: &open, selected: "t1_199", query: "" };
+        let base_pp = Arc::new(super::super::sections::page(&st, &rows, &pkey, &c, true));
+        let base_id = next_cache_id();
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let hub_info = json!({});
+        let iters = 200usize;
+
+        // Before: deep-clone base_pp + full st.threads scan on every usage_proj_rev bump
+        let t0 = std::time::Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"SettingSet","key":"tok.tm.t1_199","value":format!("claude/opus:{},200,0,0", 1000 + i),"at":now_s + i as u64}));
+            let mut pp = (*base_pp).clone();
+            let mut mixes: Vec<&str> = Vec::new();
+            for (id, t) in &st.threads {
+                if t.project != "p1" { continue; }
+                let k = format!("tok.tm.{id}");
+                if let Some(m) = st.settings.get(&k).map(String::as_str).filter(|m| !m.is_empty()) { mixes.push(m); }
+            }
+            pp["project"]["usage"] = super::super::tokstats::project(&mixes, Some(&crate::agents::prices::estimate));
+            std::hint::black_box(pp);
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // After: DeferredProjectPage (zero base_pp.clone(), reused host_fields, cached project thread IDs)
+        let _ = hydrate_project_page_cached(base_id, &base_pp, &st, "t1_199", &hub_info, Some(&cache));
+        let t1 = std::time::Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"SettingSet","key":"tok.tm.t1_199","value":format!("claude/opus:{},200,0,0", 5000 + i),"at":now_s + 1000 + i as u64}));
+            let pp = hydrate_project_page_cached(base_id, &base_pp, &st, "t1_199", &hub_info, Some(&cache));
+            std::hint::black_box(pp);
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH present.unified.ppage (15k threads, 200-row page, usage_proj_rev bump): before={before_ms:.3}ms after={after_ms:.3}ms ({:.1}x)",
+            before_ms / after_ms.max(0.0001),
+        );
     }
 
     #[test]
@@ -7594,7 +7778,7 @@ mod selected_thread_tests {
                 // 2. Measure present.unified.ppage
                 let t1 = Instant::now();
                 let bid = if cached { page_out.base_id } else { next_cache_id() };
-                let _ = std::hint::black_box(hydrate_project_page_cached(bid, page_out.value.as_ref(), &s, "t001_0000", &req["hubInfo"], Some(&cache)));
+                let _ = std::hint::black_box(hydrate_project_page_cached(bid, &page_out.value, &s, "t001_0000", &req["hubInfo"], Some(&cache)));
                 ppage_ms += t1.elapsed().as_secs_f64() * 1000.0;
                 // 3. Measure full rpc.view.update + pack + view.delta
                 let wk = make_wk(&s);
@@ -7620,8 +7804,8 @@ mod selected_thread_tests {
                         new_snap: pr.snap.as_deref(),
                         old_bots_in_body: prev.snap_bots_in_body,
                         new_bots_in_body: pr.snap_bots_in_body,
-                        old_project_page: prev.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                        new_project_page: pr.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                        old_project_page: prev.project_page.as_deref(),
+                        new_project_page: pr.project_page.as_deref(),
                         ..Default::default()
                     };
                     let t4 = Instant::now();

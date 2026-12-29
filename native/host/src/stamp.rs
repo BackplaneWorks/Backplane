@@ -14,7 +14,7 @@ fn ahead(id: &str) -> bool { id.ends_with(AHEAD) }
 fn close(ends: &mut HashMap<String, u64>, held: &str, at: u64) { if !held.is_empty() { ends.insert(held.to_string(), at); } }
 
 /// Stamp.ends.go over the entries newest first
-fn ends_go(es: &[E], open0: bool) -> HashMap<String, u64> {
+fn ends_go(es: &[E], open0: bool, open_start_at: u64) -> HashMap<String, u64> {
     let (mut open, mut held, mut ends) = (open0, String::new(), HashMap::new());
     for e in es.iter().rev() {
         match e {
@@ -27,7 +27,7 @@ fn ends_go(es: &[E], open0: bool) -> HashMap<String, u64> {
             E::Other => {}
         }
     }
-    close(&mut ends, &held, 1);
+    close(&mut ends, &held, open_start_at);
     ends
 }
 
@@ -42,9 +42,21 @@ fn newest(es_oldest_first: &[E]) -> &str {
 /// Stamp.ends: each finished turn's last reply (its id) to when the turn started (1 when the page does not hold its start);
 /// while the thread's turn runs its newest reply is kept with 0 (it ends no turn, but stays in sight)
 pub fn ends(es: &[E], running: bool) -> HashMap<String, u64> {
-    let mut m = ends_go(es, !running);
+    ends_with_start(es, running, 1)
+}
+
+/// Variant of `ends` for an intra-turn tail slice whose enclosing user turn started at `open_start_at`.
+pub(crate) fn ends_with_start(es: &[E], running: bool, open_start_at: u64) -> HashMap<String, u64> {
+    let mut m = ends_go(es, !running, open_start_at);
     if running { let id = newest(es); close(&mut m, id, 0); }
     m
+}
+
+/// Variant of `ends` for an intra-turn prefix slice known to be followed by another assistant reply
+/// in the same turn: completed earlier turns close normally, while every reply in the trailing open
+/// turn stays mid-turn (`!ends.contains_key(id)`).
+pub(crate) fn ends_intra_prefix(es: &[E]) -> HashMap<String, u64> {
+    ends_go(es, false, 1)
 }
 
 /// Stamp.mid: an agent reply that does not end a turn (its stamp is a time that shows only on hover); the turn's own stamps always show

@@ -343,31 +343,89 @@ pub async fn forget(hub: &Arc<Hub>, machine: &str) {
 }
 /// Every machine's rows the home holds: from its log, this machine's own as `put_own` last had them when those are newer.
 pub async fn all(hub: &Hub) -> Vec<Value> {
-    let mut v = vec![];
-    for m in index(hub).await { if let Some(r) = hub.setting(&key_of(&m)).await.and_then(|s| serde_json::from_str::<Value>(&s).ok()) { v.push(r) } }
-    if let Some(o) = own().lock().unwrap().get(&hub.cfg.home) {
-        for r in v.iter_mut() { if r["machine"] == o.rows["machine"] && o.rows["seen"].as_u64() > r["seen"].as_u64() { *r = o.rows.clone() } }
+    let own_snap: Option<(String, Arc<Value>, u64)> = own().lock().unwrap().get(&hub.cfg.home).map(|o| {
+        (o.machine.clone(), Arc::clone(&o.rows), o.rows["seen"].as_u64().unwrap_or(0))
+    });
+    let raw_entries: Vec<(String, String)> = if let Some(pol) = crate::statehost::policy_of(hub) {
+        pol.with_state(|st| {
+            let ix: Vec<String> = st.settings.get("registry.index")
+                .and_then(|v| serde_json::from_str(v).ok())
+                .unwrap_or_default();
+            let mut out = Vec::with_capacity(ix.len());
+            for m in ix {
+                if let Some((ref om, _, _)) = own_snap {
+                    if *om == m {
+                        // Still check whether the key exists in settings (skip cloning/parsing 70 KB when own is present).
+                        if st.settings.contains_key(&key_of(&m)) {
+                            out.push((m, String::new()));
+                        }
+                        continue;
+                    }
+                }
+                if let Some(s) = st.settings.get(&key_of(&m)) {
+                    out.push((m, s.clone()));
+                }
+            }
+            out
+        }).unwrap_or_default()
+    } else {
+        let mut out = Vec::new();
+        for m in index(hub).await {
+            if let Some(s) = hub.setting(&key_of(&m)).await {
+                out.push((m, s));
+            }
+        }
+        out
+    };
+    let mut v = Vec::with_capacity(raw_entries.len());
+    for (m, raw) in raw_entries {
+        if raw.is_empty() {
+            if let Some((ref om, ref orows, _)) = own_snap {
+                if *om == m {
+                    v.push((**orows).clone());
+                    continue;
+                }
+            }
+            continue;
+        }
+        if let Ok(mut r) = serde_json::from_str::<Value>(&raw) {
+            if let Some((ref om, ref orows, oseen)) = own_snap {
+                if r["machine"] == om.as_str() && oseen > r["seen"].as_u64().unwrap_or(0) {
+                    r = (**orows).clone();
+                }
+            }
+            v.push(r);
+        }
     }
     v
 }
 /// This hub's own rows, kept on the home: the last ones, and the ones the log has.
-struct Own { rows: Value, logged_projects: Value, logged_seen: u64 }
+struct Own { machine: String, rows: Arc<Value>, logged_projects: Value, logged_seen: u64 }
 fn own() -> &'static Mutex<HashMap<std::path::PathBuf, Own>> { static O: OnceLock<Mutex<HashMap<std::path::PathBuf, Own>>> = OnceLock::new(); O.get_or_init(Default::default) }
 /// Keep this hub's own rows. A thread's status or activity changes every minute while anything runs, and the whole list went into the log each
 /// time (70 KB and more). Here the hub works these rows out again within a minute of any start, and every reader asks `all`, so the log takes them
 /// only when the projects changed or every ten minutes, and before a home move (`flush`).
 async fn put_own(hub: &Hub, rows: &Value, digest: &str) -> Result<(), String> {
     let seen = rows["seen"].as_u64().unwrap_or(0);
+    let machine = rows["machine"].as_str().unwrap_or("");
     if let Some(o) = own().lock().unwrap().get_mut(&hub.cfg.home) {
-        if o.rows["machine"] == rows["machine"] && o.logged_projects == rows["projects"] && seen < o.logged_seen.saturating_add(AGAIN) { o.rows = rows.clone(); return Ok(()) }
+        if o.machine == machine && o.logged_projects == rows["projects"] && seen < o.logged_seen.saturating_add(AGAIN) {
+            o.rows = Arc::new(rows.clone());
+            return Ok(());
+        }
     }
     put_with_digest(hub, rows, Some(digest)).await?;
-    own().lock().unwrap().insert(hub.cfg.home.clone(), Own { rows: rows.clone(), logged_projects: rows["projects"].clone(), logged_seen: seen });
+    own().lock().unwrap().insert(hub.cfg.home.clone(), Own {
+        machine: machine.to_string(),
+        rows: Arc::new(rows.clone()),
+        logged_projects: rows["projects"].clone(),
+        logged_seen: seen,
+    });
     Ok(())
 }
 /// Writes this hub's own rows to its log when it holds newer ones: a home move carries the log, not what is in memory.
 pub async fn flush(hub: &Hub) {
-    let Some((rows, logged)) = own().lock().unwrap().get(&hub.cfg.home).map(|o| (o.rows.clone(), o.logged_seen)) else { return };
+    let Some((rows, logged)) = own().lock().unwrap().get(&hub.cfg.home).map(|o| (Arc::clone(&o.rows), o.logged_seen)) else { return };
     if rows["seen"].as_u64().unwrap_or(0) <= logged || put(hub, &rows).await.is_err() { return }
     if let Some(o) = own().lock().unwrap().get_mut(&hub.cfg.home) { o.logged_seen = o.logged_seen.max(rows["seen"].as_u64().unwrap_or(0)) }
 }
@@ -513,8 +571,109 @@ async fn home_link(hub: &Arc<Hub>) -> Option<String> {
 }
 /// Minimum interval (s) between local `registry.m.<here>` commits when only thread `activity` timestamps changed.
 const ACTIVITY_THROTTLE: u64 = super::quiet::Poll::Projects.interval();
+struct Sha256Writer(sha2::Sha256);
+impl Sha256Writer {
+    #[inline]
+    fn new() -> Self {
+        use sha2::Digest;
+        Self(sha2::Sha256::new())
+    }
+    #[inline]
+    fn finish_hex(self) -> String {
+        use sha2::Digest;
+        let d = self.0.finalize();
+        let mut s = String::with_capacity(64);
+        for b in d {
+            use std::fmt::Write;
+            let _ = write!(&mut s, "{b:02x}");
+        }
+        s
+    }
+}
+impl std::io::Write for Sha256Writer {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// Zero-allocation SHA-256 hex digest of compact JSON serialization of `v`, byte-identical to `super::quiet::digest(v)`.
+fn stream_digest<T: serde::Serialize>(v: &T) -> String {
+    let mut w = Sha256Writer::new();
+    let _ = serde_json::to_writer(&mut w, v);
+    w.finish_hex()
+}
+
+struct StructuralThreadSer<'a>(&'a serde_json::Map<String, Value>);
+impl serde::Serialize for StructuralThreadSer<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in self.0 {
+            if k == "activity" {
+                m.serialize_entry(k, &0u64)?;
+            } else {
+                m.serialize_entry(k, v)?;
+            }
+        }
+        m.end()
+    }
+}
+
+struct StructuralThreadsSer<'a>(&'a [Value]);
+impl serde::Serialize for StructuralThreadsSer<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for item in self.0 {
+            if let Some(obj) = item.as_object() {
+                seq.serialize_element(&StructuralThreadSer(obj))?;
+            } else {
+                seq.serialize_element(item)?;
+            }
+        }
+        seq.end()
+    }
+}
+
+struct StructuralRowsSer<'a>(&'a serde_json::Map<String, Value>);
+impl serde::Serialize for StructuralRowsSer<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in self.0 {
+            if k == "seen" {
+                m.serialize_entry(k, &0u64)?;
+            } else if k == "threads" {
+                if let Some(arr) = v.as_array() {
+                    m.serialize_entry(k, &StructuralThreadsSer(arr))?;
+                } else {
+                    m.serialize_entry(k, v)?;
+                }
+            } else {
+                m.serialize_entry(k, v)?;
+            }
+        }
+        m.end()
+    }
+}
+
 /// Digest of `base_rows` ignoring thread `activity` timestamps (structural projects/threads/titles/statuses/pinned).
+/// Streams directly into SHA-256 without cloning `base_rows` or allocating an intermediate JSON string.
 fn structural_digest_of(base_rows: &Value) -> String {
+    if let Some(obj) = base_rows.as_object() {
+        let has_seen = obj.contains_key("seen");
+        let threads_ok = obj.get("threads").and_then(Value::as_array).map_or(true, |arr| {
+            arr.iter().all(|t| t.as_object().is_some_and(|m| m.contains_key("activity")))
+        });
+        if has_seen && threads_ok {
+            return stream_digest(&StructuralRowsSer(obj));
+        }
+    }
     let mut r = base_rows.clone();
     r["seen"] = json!(0);
     if let Some(arr) = r["threads"].as_array_mut() {
@@ -600,7 +759,11 @@ async fn cached_rows_with(
         return Some((base_rows, digest, structural_digest, key, settings_key, local_synced_settings_rev));
     };
 
-    let root_map = crate::mirror::origins_and_rels_of_roots_async(roots).await;
+    let root_map = {
+        prof!("net.registry.roots.wait");
+        crate::mirror::origins_and_rels_of_roots_async(roots).await
+    };
+    prof!("net.registry.tick");
     let roots_gen_after = crate::mirror::roots_cache_gen();
     let (base_rows, final_key, final_settings_key, any_missing) = reader.read_state(|st| {
         let missing = std::cell::Cell::new(false);
@@ -621,7 +784,7 @@ async fn cached_rows_with(
         let rows = rows_of(st, machine, 0, &origin, &rel);
         (rows, (st.state_id.0, st.registry_rev), (st.state_id.0, st.registry_settings_rev), missing.get())
     })?;
-    let digest = Arc::new(super::quiet::digest(&base_rows));
+    let digest = Arc::new(stream_digest(&base_rows));
     let structural_digest = Arc::new(structural_digest_of(&base_rows));
     let base_rows = Arc::new(base_rows);
     let prev_synced = {
@@ -699,10 +862,8 @@ async fn send_rows(
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
-    let Some((base_rows, digest, structural_digest, state_key, settings_key, local_synced_settings_rev)) = ({
-        prof!("net.registry.tick");
-        cached_rows(machine).await
-    }) else { return };
+    let Some((base_rows, digest, structural_digest, state_key, settings_key, local_synced_settings_rev)) =
+        cached_rows(machine).await else { return };
     let home = home_link(hub).await;
     // Lazily construct `{"rows": rows_with_seen}` at most once per tick and share it across local `put` and peer `send_rows`.
     let full_payload: OnceLock<Value> = OnceLock::new();
@@ -1046,5 +1207,89 @@ mod tests {
         let sd3 = structural_digest_of(&r3);
         assert_ne!(sd1, sd3);
         assert!(due_local(&d3, &sd3, 1005), "structural change must be immediately due");
+    }
+
+    #[test]
+    fn structural_digest_streaming_matches_clone_reference() {
+        let clone_ref = |base_rows: &Value| -> String {
+            let mut r = base_rows.clone();
+            r["seen"] = json!(0);
+            if let Some(arr) = r["threads"].as_array_mut() {
+                for t in arr {
+                    t["activity"] = json!(0);
+                }
+            }
+            crate::net::quiet::digest(&r)
+        };
+        let projects: Vec<Value> = (0..20).map(|i| json!({
+            "key": format!("github.com/org/repo-{i}"),
+            "name": format!("Repo {i}"),
+            "origin": format!("github.com/org/repo-{i}"),
+            "id": format!("p{i}"),
+            "folder": format!("/home/user/repo-{i}"),
+        })).collect();
+        let threads: Vec<Value> = (0..300).map(|i| json!({
+            "key": format!("github.com/org/repo-{}", i % 20),
+            "id": format!("t{i:04}"),
+            "title": format!("Thread title with \"quotes\" and unicode 🚀 #{i}"),
+            "status": if i % 5 == 0 { "running" } else { "idle" },
+            "activity": 1_780_000_000u64 + i as u64 * 17,
+            "pinned": i % 11 == 0,
+        })).collect();
+        let rows = json!({"machine": "desktop", "seen": 1_780_009_999u64, "projects": projects, "threads": threads});
+
+        assert_eq!(stream_digest(&rows), crate::net::quiet::digest(&rows), "stream_digest must match quiet::digest byte-for-byte");
+        assert_eq!(structural_digest_of(&rows), clone_ref(&rows), "streaming structural_digest_of must match clone-and-mutate reference");
+
+        // Edge case: missing `seen` or `activity` falls back cleanly and still matches reference.
+        let edge = json!({"machine": "desktop", "projects": [], "threads": [{"id": "t1", "title": "x"}]});
+        assert_eq!(structural_digest_of(&edge), clone_ref(&edge));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_registry_structural_digest() {
+        let projects: Vec<Value> = (0..20).map(|i| json!({
+            "key": format!("github.com/org/repo-{i}"),
+            "name": format!("Repo {i}"),
+            "origin": format!("github.com/org/repo-{i}"),
+            "id": format!("p{i}"),
+            "folder": format!("/home/user/repo-{i}"),
+        })).collect();
+        let threads: Vec<Value> = (0..300).map(|i| json!({
+            "key": format!("github.com/org/repo-{}", i % 20),
+            "id": format!("t{i:04}"),
+            "title": format!("Thread title for benchmark #{i}"),
+            "status": "idle",
+            "activity": 1_780_000_000u64 + i as u64,
+            "pinned": false,
+        })).collect();
+        let rows = json!({"machine": "desktop", "seen": 0, "projects": projects, "threads": threads});
+        let iters = 500usize;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut r = rows.clone();
+            r["seen"] = json!(0);
+            if let Some(arr) = r["threads"].as_array_mut() {
+                for t in arr { t["activity"] = json!(0); }
+            }
+            let d1 = crate::net::quiet::digest(&rows);
+            let d2 = crate::net::quiet::digest(&r);
+            std::hint::black_box((d1, d2));
+        }
+        let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let d1 = stream_digest(&rows);
+            let d2 = structural_digest_of(&rows);
+            std::hint::black_box((d1, d2));
+        }
+        let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!(
+            "BENCH net.registry digest+structural_digest (300 threads): before={before_us:.1}us after={after_us:.1}us ({:.2}x)",
+            before_us / after_us.max(0.001),
+        );
     }
 }

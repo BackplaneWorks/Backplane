@@ -26,7 +26,7 @@ pub fn set_models_value(f: fn() -> std::sync::Arc<Value>) { let _ = MODELS_VAL.s
 #[path = "machine_mention.rs"]
 mod machine;
 pub use machine::{MachineRow, set_machines, machine_choices, scoped_choices, MachineMatch, machine_match, initial_scope, assigned, bind_forward, received_targets};
-pub(crate) use machine::machines_arc;
+pub(crate) use machine::{machines_arc, machines_ptr};
 
 /// The active token byte range `(start, end)` ending at `caret`.
 pub fn token_range_at(draft: &str, caret: usize) -> (usize, usize) { super::super::slash::token_range_at(draft, caret) }
@@ -313,6 +313,12 @@ pub fn models_catalog_arc() -> std::sync::Arc<Value> {
     std::sync::Arc::new(serde_json::from_str(&raw).unwrap_or(Value::Null))
 }
 
+/// O(1) identity pointer of the current `MODELS_VAL` catalog snapshot, or `0` if only the
+/// uncached `MODELS` fallback is registered.
+pub(crate) fn models_catalog_ptr() -> usize {
+    MODELS_VAL.get().map_or(0, |f| std::sync::Arc::as_ptr(&f()) as usize)
+}
+
 /// Parses the hub's current models catalog (`MODELS`) once as a JSON `Value`.
 pub fn models_catalog() -> Value {
     (*models_catalog_arc()).clone()
@@ -504,8 +510,47 @@ pub fn refs_plain(st: &State, text: &str) -> Vec<Value> {
     if !has_ref_word(text) { return vec![] }
     RefIndex::new(st).refs_plain(text)
 }
-/// Whether `text` has a word `refs_in` reads at all (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`): the state is only looked through then.
-pub fn has_ref_word(text: &str) -> bool { has_ref_sigil(text) && !sigil_words(text).is_empty() }
+/// Whether a trimmed word `w` can ever resolve in `RefIndex::refs_with`.
+/// Rejects code/prose tokens like `&&`, `&str`, `&mut`, `~/path`, `##`, `>>`, `50%`, `a > b`, `foo@bar`.
+#[inline]
+fn is_ref_candidate(w: &str) -> bool {
+    let mut b = w.bytes();
+    let Some(sig) = b.next() else { return false };
+    let rest = &w[1..];
+    if rest.is_empty() { return false; }
+    match sig {
+        b'@' | b'>' | b'%' | b'#' => rest.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric()),
+        b'&' => rest.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric()) && rest.contains('/'),
+        b'~' => rest.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && rest.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')),
+        _ => false,
+    }
+}
+
+/// Whether `text` has a word `refs_in` reads at all (`@bot`, `>thread`, `%project`, `#room`, `&provider/model`, `~machine`):
+/// matches only sigil-prefixed candidate words, ignoring mid-word or standalone/code sigils like
+/// `50%`, `a > b`, `foo@bar`, `&&`, `&str`, `~/path`, or `##`.
+pub fn has_ref_word(text: &str) -> bool {
+    has_ref_sigil(text) && text.split(ref_sep).map(trim_word).any(is_ref_candidate)
+}
+
+/// Compact space-separated sequence of all sigil-prefixed candidate words in `text`, in order.
+/// Resolving `RefIndex::refs_in(hub, &sigil_text(text))` produces the exact same output as
+/// `RefIndex::refs_in(hub, text)` (including `~machine` `initial_scope` semantics) while retaining
+/// only the candidate tokens instead of the full message body.
+pub(crate) fn sigil_text(text: &str) -> String {
+    let mut out = String::new();
+    for raw in text.split(ref_sep) {
+        let w = trim_word(raw);
+        if is_ref_candidate(w) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(w);
+        }
+    }
+    out
+}
 
 fn sep_end(c: char) -> bool {
     c.is_whitespace() || matches!(c, ',' | ';' | ')' | ']' | '}' | '"' | '\'' | '`')
