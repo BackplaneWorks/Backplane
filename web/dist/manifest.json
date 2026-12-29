@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 945424,
+  "totalAssetGzipBytes": 945450,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1373,7 +1373,7 @@
     "web/src/skill-pills.ts": "38aab40b3d7cf4a718d51e511851f8a53f3cd3dcc5f79fd36c1a7fbaf6383e5f",
     "web/src/small-picture.ts": "b97f4645ef913c09f5b36099009365adcd208c8c9ab3db4894f2d80f361b66b5",
     "web/src/snapshot-cache.ts": "35130ebcbaba4d702caa47ca9d940296d81f557c479333d2a9c317184273e83e",
-    "web/src/streamer.ts": "0a03448eb249da3bfe9ca4da9ed57ccf7046f6f5302d0bfcd4a53525917463a7",
+    "web/src/streamer.ts": "b4146389f77e394a5cb424573027049cb8f01539cf2e855a8ea7502ef10722a8",
     "web/src/sub-view.ts": "f169d081322a13ef6eebda5074ff86ed42dacd3d5a3313ca19bed8bb990ab294",
     "web/src/suggest.ts": "f2763f5e9ed22cb5d1602da1c398274a6c64ad37bab0e44fa27fd6037a26055d",
     "web/src/swarm-need.ts": "503bbf5ffe0389f068847571c792321b0ad5c8d26a18c73b8e41c0a8989e227f",
@@ -1464,9 +1464,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1102700,
-      "gzipBytes": 326689,
-      "sha256": "aa5f16c21eacb49b6ec3015ecc11672bb80c10c81d2dccf82cee9d5640ff8378"
+      "bytes": 1102755,
+      "gzipBytes": 326715,
+      "sha256": "8f3545fba87fc07a4d3ec5a1f40564ae443fa61764c39666afaae7f6c9ee0fa0"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,

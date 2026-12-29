@@ -874,6 +874,7 @@ export class StreamerDom {
 
   private onMutations(recs: MutationRecord[]): void {
     if (!this.masker) return;
+    let prune = false;
     for (const r of recs) {
       if (r.type === "characterData") this.maskText(r.target as Text);
       else if (r.type === "attributes") {
@@ -886,19 +887,25 @@ export class StreamerDom {
         r.addedNodes.forEach((n) => {
           if (n.isConnected && this.root.contains(n)) this.walk(n);
         });
-        r.removedNodes.forEach((n) => this.forget(n));
+        r.removedNodes.forEach((n) => {
+          if (this.forget(n)) prune = true;
+        });
       }
     }
+    if (prune) this.pruneDisconnected();
     this.flushInline();
   }
 
-  private forget(n: Node): void {
-    if (n.isConnected) return;
+  private forget(n: Node): boolean {
+    if (n.isConnected) return false;
     if (n.nodeType === Node.TEXT_NODE) {
       this.texts.delete(n as Text);
-      return;
+      return false;
     }
-    if (n.nodeType !== Node.ELEMENT_NODE || n.isConnected) return;
+    return n.nodeType === Node.ELEMENT_NODE;
+  }
+
+  private pruneDisconnected(): void {
     for (const tn of this.texts.keys()) if (!tn.isConnected) this.texts.delete(tn);
     for (const el of this.attrs.keys()) if (!el.isConnected) this.attrs.delete(el);
   }
