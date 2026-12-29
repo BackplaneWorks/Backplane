@@ -7009,6 +7009,7 @@ mod selected_thread_tests {
 
     #[test]
     fn finish_deferred_pack_parity_and_hot_patch_benchmark() {
+        let _hot_guard = crate::retained::hot_packed_test_lock();
         use std::time::Instant;
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         rt.block_on(async {
@@ -7205,6 +7206,7 @@ mod selected_thread_tests {
     fn pack_incremental_jump_assemble_and_sections_snooze_groups_parity() {
         use std::time::Instant;
         let _guard = super::super::sections::proj_row_cache_test_lock();
+        let _hot_guard = crate::retained::hot_packed_test_lock();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         rt.block_on(async {
             let now_s: u64 = 1_780_000_000;
@@ -7486,9 +7488,12 @@ mod selected_thread_tests {
     fn two_stage_idle_preserves_hot_caches_on_active_pauses_and_releases_on_deep_idle_or_detach() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
+        let _hot_guard = crate::retained::hot_packed_test_lock();
         static STAGE1: AtomicUsize = AtomicUsize::new(0);
         static STAGE2: AtomicUsize = AtomicUsize::new(0);
         static CTRL: TwoStageIdle = TwoStageIdle::new();
+        STAGE1.store(0, Ordering::Release);
+        STAGE2.store(0, Ordering::Release);
         fn s1() {
             STAGE1.fetch_add(1, Ordering::AcqRel);
             crate::retained::release_scratch_buffers();
@@ -7497,41 +7502,70 @@ mod selected_thread_tests {
             STAGE2.fetch_add(1, Ordering::AcqRel);
             crate::retained::release_buffers();
         }
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        async fn advance_and_poll(dur: Duration) {
+            tokio::time::advance(dur).await;
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+        }
+        async fn settle(mut cond: impl FnMut() -> bool, what: &str) {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !cond() {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+                tokio::task::yield_now().await;
+                std::thread::yield_now();
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap();
         rt.block_on(async {
             let s1_dur = Duration::from_millis(70);
             let s2_dur = Duration::from_millis(260);
             let detach_dur = Duration::from_millis(35);
 
-            // Populate a Packed entry and let background compression settle into HOT_PACKED.
+            // Populate a deflated Packed entry and promote it synchronously into HOT_PACKED.
             let big = Value::Array((0..64).map(|i| json!({"id": format!("r{i}"), "text": "payload-".repeat(16)})).collect());
-            let packed = crate::retained::Packed::from_hot(big);
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let packed = crate::retained::Packed::from(big);
+            assert!(!packed.is_hot(), "freshly deflated entry starts cold before promotion");
+            let _ = packed.get_hot();
             assert!(packed.is_hot(), "packed entry must be warm in HOT_PACKED");
 
             // 1. Active viewing pauses (< stage1): neither stage1 nor stage2 fires; HOT_PACKED stays warm.
             for _ in 0..4 {
                 CTRL.trigger(true, false, s1_dur, s2_dur, detach_dur, s1, s2);
-                tokio::time::sleep(Duration::from_millis(25)).await;
+                advance_and_poll(Duration::from_millis(25)).await;
             }
             assert_eq!(STAGE1.load(Ordering::Acquire), 0, "active viewing pauses must not trigger stage 1");
             assert_eq!(STAGE2.load(Ordering::Acquire), 0, "active viewing pauses must not trigger stage 2");
             assert!(packed.is_hot(), "HOT_PACKED must remain warm across active pauses");
 
             // 2. Pause past stage 1 (but < stage 2): stage 1 runs scratch release only, HOT_PACKED stays warm!
-            tokio::time::sleep(Duration::from_millis(95)).await;
+            let gen_step1 = CTRL.gen();
+            advance_and_poll(Duration::from_millis(95)).await;
+            settle(
+                || CTRL.stage1_done_gen() == Some(gen_step1) && CTRL.is_parked_for(gen_step1, s2_dur),
+                "stage 1 completion and stage 2 sleep park",
+            ).await;
             assert_eq!(STAGE1.load(Ordering::Acquire), 1, "stage 1 must run once after stage1_delay");
             assert_eq!(STAGE2.load(Ordering::Acquire), 0, "stage 2 must not run at stage 1");
             assert!(packed.is_hot(), "stage 1 must keep HOT_PACKED warm");
 
-            // 3. Activity after stage 1 cancels pending stage 2.
+            // 3. Activity after stage 1 cancels pending stage 2 (even past the original stage 2 deadline).
             CTRL.trigger(true, false, s1_dur, s2_dur, detach_dur, s1, s2);
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            assert_eq!(STAGE2.load(Ordering::Acquire), 0);
-            assert!(packed.is_hot());
+            let gen_step3 = CTRL.gen();
+            advance_and_poll(Duration::from_millis(150)).await;
+            settle(
+                || CTRL.stage1_done_gen() == Some(gen_step3) && CTRL.is_parked_for(gen_step3, s2_dur),
+                "post-activity stage 1 and new stage 2 park",
+            ).await;
+            assert_eq!(STAGE2.load(Ordering::Acquire), 0, "activity after stage 1 must cancel pending stage 2");
+            assert!(packed.is_hot(), "HOT_PACKED must remain warm when stage 2 is cancelled");
 
             // 4. Sustained idle past stage 2 releases HOT_PACKED.
-            tokio::time::sleep(Duration::from_millis(320)).await;
+            advance_and_poll(Duration::from_millis(120)).await;
+            settle(|| !CTRL.is_running(), "stage 2 completion and controller idle").await;
             assert_eq!(STAGE2.load(Ordering::Acquire), 1, "stage 2 must run after stage2_delay");
             assert!(!packed.is_hot(), "stage 2 must release HOT_PACKED");
 
@@ -7539,9 +7573,27 @@ mod selected_thread_tests {
             let _ = packed.get_hot();
             assert!(packed.is_hot());
             CTRL.trigger(true, false, Duration::from_secs(30), Duration::from_secs(120), detach_dur, s1, s2);
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            let gen_long = CTRL.gen();
+            settle(
+                || CTRL.is_parked_for(gen_long, Duration::from_secs(30)),
+                "long sleep parked in select",
+            ).await;
+            advance_and_poll(Duration::from_millis(20)).await;
+            assert_eq!(STAGE2.load(Ordering::Acquire), 1);
+            assert!(packed.is_hot());
+
             CTRL.trigger(false, true, Duration::from_secs(30), Duration::from_secs(120), detach_dur, s1, s2);
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            let gen_detach = CTRL.gen();
+            settle(
+                || CTRL.is_parked_for(gen_detach, detach_dur),
+                "fast-drain detach sleep parked",
+            ).await;
+            advance_and_poll(Duration::from_millis(20)).await;
+            assert_eq!(STAGE2.load(Ordering::Acquire), 1, "detach grace period must not fire before detach_delay");
+            assert!(packed.is_hot(), "HOT_PACKED must remain warm during detach grace period");
+
+            advance_and_poll(Duration::from_millis(20)).await;
+            settle(|| !CTRL.is_running(), "detach stage 2 completion").await;
             assert_eq!(STAGE2.load(Ordering::Acquire), 2, "zero-client detach must wake long sleep and run stage 2");
             assert!(!packed.is_hot(), "zero-client detach must release HOT_PACKED");
         });
@@ -8875,9 +8927,13 @@ impl Recent {
 #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
 struct IdleState {
     gen: u64,
-    last_at: Option<std::time::Instant>,
+    last_at: Option<tokio::time::Instant>,
     running: bool,
     fast_drain: bool,
+    #[cfg(test)]
+    stage1_done_gen: Option<u64>,
+    #[cfg(test)]
+    parked_sleep: Option<(u64, std::time::Duration)>,
 }
 
 #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))]
@@ -8895,9 +8951,33 @@ impl TwoStageIdle {
                 last_at: None,
                 running: false,
                 fast_drain: false,
+                #[cfg(test)]
+                stage1_done_gen: None,
+                #[cfg(test)]
+                parked_sleep: None,
             }),
             wake: tokio::sync::Notify::const_new(),
         }
+    }
+
+    #[cfg(test)]
+    fn gen(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).gen
+    }
+
+    #[cfg(test)]
+    fn is_running(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).running
+    }
+
+    #[cfg(test)]
+    fn stage1_done_gen(&self) -> Option<u64> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).stage1_done_gen
+    }
+
+    #[cfg(test)]
+    fn is_parked_for(&self, gen: u64, target_delay: std::time::Duration) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).parked_sleep == Some((gen, target_delay))
     }
 
     fn trigger(
@@ -8919,7 +8999,7 @@ impl TwoStageIdle {
                 st.fast_drain = false;
             }
             st.gen = st.gen.wrapping_add(1);
-            st.last_at = Some(std::time::Instant::now());
+            st.last_at = Some(tokio::time::Instant::now());
             if st.running {
                 false
             } else {
@@ -8938,7 +9018,7 @@ impl TwoStageIdle {
             loop {
                 let (snap_gen, last_at, fast) = {
                     let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    (st.gen, st.last_at.unwrap_or_else(std::time::Instant::now), st.fast_drain)
+                    (st.gen, st.last_at.unwrap_or_else(tokio::time::Instant::now), st.fast_drain)
                 };
                 let target_delay = if fast {
                     detach_delay
@@ -8947,8 +9027,13 @@ impl TwoStageIdle {
                 } else {
                     stage1_delay
                 };
-                let sleep_dur = (last_at + target_delay).saturating_duration_since(std::time::Instant::now());
+                let sleep_dur = (last_at + target_delay).saturating_duration_since(tokio::time::Instant::now());
                 if !sleep_dur.is_zero() {
+                    #[cfg(test)]
+                    {
+                        self.state.lock().unwrap_or_else(|e| e.into_inner()).parked_sleep =
+                            Some((snap_gen, target_delay));
+                    }
                     if fast {
                         tokio::time::sleep(sleep_dur).await;
                     } else {
@@ -8956,9 +9041,19 @@ impl TwoStageIdle {
                             _ = tokio::time::sleep(sleep_dur) => {}
                             _ = self.wake.notified() => {
                                 stage1_done_gen = None;
+                                #[cfg(test)]
+                                {
+                                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                                    st.stage1_done_gen = None;
+                                    st.parked_sleep = None;
+                                }
                                 continue;
                             }
                         }
+                    }
+                    #[cfg(test)]
+                    {
+                        self.state.lock().unwrap_or_else(|e| e.into_inner()).parked_sleep = None;
                     }
                 }
                 let (changed, run_stage2) = {
@@ -8967,6 +9062,10 @@ impl TwoStageIdle {
                 };
                 if changed {
                     stage1_done_gen = None;
+                    #[cfg(test)]
+                    {
+                        self.state.lock().unwrap_or_else(|e| e.into_inner()).stage1_done_gen = None;
+                    }
                     continue;
                 }
                 if run_stage2 {
@@ -8974,18 +9073,38 @@ impl TwoStageIdle {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.gen != snap_gen {
                         stage1_done_gen = None;
+                        #[cfg(test)]
+                        {
+                            st.stage1_done_gen = None;
+                        }
                         continue;
                     }
                     st.fast_drain = false;
                     st.running = false;
+                    #[cfg(test)]
+                    {
+                        st.stage1_done_gen = None;
+                        st.parked_sleep = None;
+                    }
                     break;
                 } else {
                     let _ = tokio::task::spawn_blocking(on_stage1).await;
+                    #[cfg(not(test))]
                     let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    #[cfg(test)]
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.gen == snap_gen {
                         stage1_done_gen = Some(snap_gen);
+                        #[cfg(test)]
+                        {
+                            st.stage1_done_gen = Some(snap_gen);
+                        }
                     } else {
                         stage1_done_gen = None;
+                        #[cfg(test)]
+                        {
+                            st.stage1_done_gen = None;
+                        }
                     }
                 }
             }
