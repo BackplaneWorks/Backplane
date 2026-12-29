@@ -373,7 +373,9 @@ async fn resolve_and_fetch_a_link_on_the_owning_machine() {
         format!("backplane://file/{thread}/readme.md#L4"),
     ] {
         let result = resolve(&url).await;
-        assert_eq!(result, json!({"kind":"file","thread":thread,"project":"far-links~p1","path":"readme.md","line":4}), "{url}");
+        let mut expected = json!({"kind":"file","thread":thread,"project":"far-links~p1","path":"readme.md","line":4});
+        if url.ends_with("-L8") { expected["endLine"] = json!(8); }
+        assert_eq!(result, expected, "{url}");
         assert_eq!(t.get(result["path"].as_str().unwrap()).await, want);
     }
     for url in ["%2e%2e/readme.md", "file://server/readme.md", ".env", "backplane://file/far-links~t1/%2e%2e/readme.md"] {

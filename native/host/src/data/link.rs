@@ -1,6 +1,6 @@
 //! `link.resolve {url, thread?, project?, basePath?}` (feature "links"): what a link or path in a message opens, decided here so clients hold no rule.
 //! → `{kind: "thread", thread}` | `{kind: "project", project}` | `{kind: "room", room, swarm, name}` (`swarm`: the room is a swarm, its board opens) | `{kind: "share", route, name, size}`
-//!   | `{kind: "file", thread, project?, path, absPath?, line}` | `{kind: "download", path, name, size, project?}` | `{kind: "none", note}`.
+//!   | `{kind: "file", thread, project?, path, absPath?, line, endLine?}` | `{kind: "download", path, name, size, project?}` | `{kind: "none", note}`.
 //! `url` may be a `backplane://` link (including `backplane://file/<scope>/<path>`), a share route `/s/<48-hex>/<name>`, a bare id (`t...`, `lab~t9`),
 //! a `file://` or `sandbox:/` URL, or a relative/absolute path (`src/x.rs:12`, `src/x.rs#L12`, bare filenames or partial subpaths inside the project).
 //! Cross-project paths resolve against the owning project (preferring `project` hint, active thread/worktree, or falling back to `project-home-<pid>`).
@@ -220,6 +220,23 @@ enum ResolveTarget {
 }
 
 pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
+    let mut result = resolve_target(hub, p).await?;
+    if result["kind"] == "file" {
+        if let Some(end) = range_end(s(p, "url").trim(), result["line"].as_u64().unwrap_or(0)) {
+            result["endLine"] = json!(end);
+        }
+    }
+    Ok(result)
+}
+
+fn range_end(url: &str, start: u64) -> Option<u64> {
+    let (_, frag) = url.rsplit_once("#L")?;
+    let (a, b) = frag.split_once("-L")?;
+    if start == 0 || a.parse::<u64>().ok()? != start || !b.bytes().all(|c| c.is_ascii_digit()) { return None }
+    b.parse::<u64>().ok().filter(|end| *end >= start)
+}
+
+async fn resolve_target(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let url = s(p, "url").trim();
     let th = s(p, "thread");
     if url.len() > 4096 || th.len() > 1024 || s(p, "basePath").len() > 4096 { return none("That link is empty.") }
@@ -637,6 +654,13 @@ async fn resolve_local(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ranges_follow_the_resolved_start() {
+        assert_eq!(range_end("src/main.rs#L3-L10", 3), Some(10));
+        for bad in ["a#L4-L10", "a#L3-L1", "a#L3-L10x", "a#L3", "a:3:10"] {
+            assert_eq!(range_end(bad, 3), None);
+        }
+    }
     #[test] fn inside_only_files_of_the_project() {
         let base = crate::plat::tmp::dir("link");
         let d = base.join("proj"); let out = base.join("out");
