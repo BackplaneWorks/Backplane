@@ -537,21 +537,50 @@ export class SwarmView {
     }
   }
 
-  private startPoll(g: number): void {
-    this.stopPoll();
-    if (!this.roomId || (this.board && swarmEnded(this.board.room.state))) return;
+  private pollGen = -1;
+  private onVisibility = (): void => {
+    if (this.pollGen !== this.gen || !this.roomId || (this.board && swarmEnded(this.board.room.state))) {
+      this.stopPoll();
+      return;
+    }
+    if (typeof document !== "undefined" && document.hidden) {
+      this.clearPollTimer();
+    } else {
+      void this.refresh(true, this.pollGen);
+      this.armPollTimer(this.pollGen);
+    }
+  };
+
+  private armPollTimer(g: number): void {
+    this.clearPollTimer();
+    if (typeof document !== "undefined" && document.hidden) return;
     this.pollTimer = window.setInterval(() => {
       if (g !== this.gen || !this.roomId) { this.stopPoll(); return; }
       if (this.board && swarmEnded(this.board.room.state)) { this.stopPoll(); return; }
+      if (typeof document !== "undefined" && document.hidden) { this.clearPollTimer(); return; }
       void this.refresh(true, g);
     }, 2500);
   }
 
-  private stopPoll(): void {
+  private clearPollTimer(): void {
     if (this.pollTimer !== null) {
       window.clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+  }
+
+  private startPoll(g: number): void {
+    this.stopPoll();
+    if (!this.roomId || (this.board && swarmEnded(this.board.room.state))) return;
+    this.pollGen = g;
+    if (typeof document !== "undefined") document.addEventListener?.("visibilitychange", this.onVisibility);
+    this.armPollTimer(g);
+  }
+
+  private stopPoll(): void {
+    this.clearPollTimer();
+    this.pollGen = -1;
+    if (typeof document !== "undefined") document.removeEventListener?.("visibilitychange", this.onVisibility);
   }
 
   private setError(msg: string): void {
