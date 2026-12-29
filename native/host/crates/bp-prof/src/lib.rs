@@ -369,4 +369,21 @@ mod tests {
         let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.async").unwrap();
         let names: Vec<_> = s.nodes.iter().map(|n| (n.name, n.parent)).collect(); assert_eq!(names, vec![("test.child1", -1), ("test.blocking", 0)]);
     }
+    #[test] fn own_frames_skips_profiler_and_std_frames() {
+        let msvc = "\
+   0: std::backtrace_rs::backtrace::dbghelp64::trace
+   1: bp_prof::long_hold
+   2: <bp_prof::HoldTimer as core::ops::drop::Drop>::drop
+   3: core::ptr::drop_in_place<bp_prof::Held<std::sync::poison::mutex::MutexGuard<tuple$<> > > >
+   4: bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept::holds_for
+   5: bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept
+";
+        assert_eq!(own_frames(msvc)[0], "bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept::holds_for");
+        let line_tables = "\
+   0: long_hold
+   1: drop
+   2: holds_for
+";
+        assert_eq!(own_frames(line_tables), vec!["holds_for"]);
+    }
 }

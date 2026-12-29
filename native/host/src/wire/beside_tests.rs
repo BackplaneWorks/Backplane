@@ -7,7 +7,10 @@ struct Fake { log: Mutex<Vec<String>>, open: Mutex<HashSet<u64>> }
 impl Fake {
     fn note(&self, s: String) { self.log.lock().unwrap().push(s) }
     fn log(&self) -> String { self.log.lock().unwrap().join(" ") }
-    fn at(&self, s: &str) -> usize { self.log.lock().unwrap().iter().position(|l| l == s).unwrap_or_else(|| panic!("no {s} in {}", self.log())) }
+    fn at(&self, s: &str) -> usize {
+        let pos = self.log.lock().unwrap().iter().position(|l| l == s);
+        pos.unwrap_or_else(|| panic!("no {s} in {}", self.log()))
+    }
     fn open(&self, id: u64) { self.open.lock().unwrap().insert(id); }
     async fn gate(&self, id: u64) { while !self.open.lock().unwrap().contains(&id) { tokio::time::sleep(Duration::from_millis(2)).await } }
 }
@@ -125,21 +128,29 @@ impl T {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_window_that_reads_slowly_keeps_its_connection_and_its_answers() {
     let t = t("beside-slow").await; let known = t.hub.clients();
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws?view=1&mobile=1&enc=cbor&token=tok&late=1", t.port)).await.unwrap(); let (mut tx, mut rx) = ws.split();
-    let me = loop { if let Some(c) = t.hub.clients().into_iter().find(|c| !known.contains(c)) { break c } tokio::time::sleep(Duration::from_millis(5)).await };
+    let me = tokio::time::timeout(Duration::from_secs(30), async {
+        loop { if let Some(c) = t.hub.clients().into_iter().find(|c| !known.contains(c)) { break c } tokio::time::sleep(Duration::from_millis(5)).await }
+    }).await.expect("client never attached");
     for id in 1..=20u64 { tx.send(Message::Binary(cbor::encode(&json!({"id":id,"m":"pdf.page","p":{"thread":"t1","gate":true,"big":1 << 20}})).into())).await.unwrap() }
-    for _ in 0..3000 { if t.f.log().contains("1+") { break } tokio::time::sleep(Duration::from_millis(10)).await }
-    tokio::time::sleep(Duration::from_millis(200)).await; for id in 1..=20 { t.f.open(id) }
+    // Sentinel on another thread: since WS frames are read in order, `21-` proves the loop already read and spawned all 20 gated requests before we open them.
+    tx.send(Message::Binary(cbor::encode(&json!({"id":21,"m":"pdf.page","p":{"thread":"t2"}})).into())).await.unwrap();
+    for _ in 0..3000 { if t.f.log().contains("21-") { break } tokio::time::sleep(Duration::from_millis(10)).await } t.f.at("21-");
+    for id in 1..=20 { t.f.open(id) }
     for _ in 0..3000 { if t.f.log().contains("20-") { break } tokio::time::sleep(Duration::from_millis(10)).await } t.f.at("20-");
     // nothing is read yet; chat goes on
     let mut most = 0; for n in 0..50 { assert!(t.hub.push(me, json!({"t":"chat","n":n})), "dropped before it read anything"); most = most.max(t.hub.outbox_pending(me)); tokio::time::sleep(Duration::from_millis(5)).await }
     assert!(most < 1 << 20, "{most} bytes wait in the outbox");
     let (mut got, mut chat) = (vec![], vec![]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     while got.len() < 20 || chat.len() < 50 {
-        let m = tokio::time::timeout(Duration::from_secs(60), rx.next()).await.expect("nothing came").expect("the hub ended the connection").unwrap(); let Message::Binary(b) = m else { continue };
+        let m = tokio::time::timeout_at(deadline, rx.next()).await
+            .unwrap_or_else(|_| panic!("timed out waiting for frames: got={} chat={} attached={} outbox={} log={}", got.len(), chat.len(), t.hub.is_attached(me), t.hub.outbox_pending(me), t.f.log()))
+            .expect("the hub ended the connection").unwrap();
+        let Message::Binary(b) = m else { continue };
         // the decoder takes 512 KiB (a request's most): the filler is taken out first, whole
         let filler = b.windows(5).position(|w| w == [0x7a, 0, 0x10, 0, 0]); let thin = filler.map_or(b.to_vec(), |k| { let end = k + 5 + (1 << 20); assert!(b[k + 5..end].iter().all(|x| *x == b'x')); [&b[..k], &[0x60], &b[end..]].concat() });
         let v = cbor::decode(&thin).unwrap(); if v["t"] == "chat" { chat.push(v["n"].as_u64().unwrap()) }
-        if v["t"] == "reply" { assert!(filler.is_some()); got.push(v["id"].as_u64().unwrap()); tokio::time::sleep(Duration::from_millis(20)).await }
+        if v["t"] == "reply" && v["id"] != 21 { assert!(filler.is_some()); got.push(v["id"].as_u64().unwrap()); tokio::time::sleep(Duration::from_millis(20)).await }
     }
     assert_eq!((got, chat), ((1..=20).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>())); assert!(t.hub.is_attached(me));
 }

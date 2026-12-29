@@ -568,7 +568,7 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
         }
     };
     if req.route() == "/far/ws" && req.header("upgrade").eq_ignore_ascii_case("websocket") {
-        return crate::net::peerws::accept(hub, s, req, head_len).await;
+        return Box::pin(crate::net::peerws::accept(hub, s, req, head_len)).await;
     }
     if req.route() == "/ws" && req.header("upgrade").eq_ignore_ascii_case("websocket") {
         let grant = match require_http_auth(&hub, &req, HttpAuth::Standard, AuthReject::Plain) {
@@ -578,25 +578,25 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
                 s.write_all(&deny).await?; s.shutdown().await.ok(); return Ok(());
             }
         };
-        if req.param("data") == "1" { return crate::data::socket(hub, s, req.param("enc") == "json", grant.token, req.header("host").to_string(), z::choose(&req.param("z"))).await } // the phone data API (docs/PHONE-DATA.md)
+        if req.param("data") == "1" { return Box::pin(crate::data::socket(hub, s, req.param("enc") == "json", grant.token, req.header("host").to_string(), z::choose(&req.param("z")))).await } // the phone data API (docs/PHONE-DATA.md)
         let (view, mobile) = (req.param("view") == "1", req.param("mobile") == "1");
         // BACKPLANE_WS_DEBUG=1: what the client offers on the upgrade (does it ask for permessage-deflate?), once per connection, to stderr
         if std::env::var("BACKPLANE_WS_DEBUG").map_or(false, |v| v == "1") { eprintln!("ws upgrade: extensions={:?} user-agent={:?}", req.header("sec-websocket-extensions"), req.header("user-agent")) }
         if !view { // the plain wire stream: log, live, changes, deltas
-            return wire(hub, s, req.param("since").parse().unwrap_or(0), req.param("origin"), grant.token).await;
+            return Box::pin(wire(hub, s, req.param("since").parse().unwrap_or(0), req.param("origin"), grant.token)).await;
         }
         if !mobile { // renderer web is dropped
             let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
             s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"this hub serves renderer mobile only")).await?; s.shutdown().await.ok(); return Ok(());
         }
         let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
-        return socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version(), req.param("tb") == "1", req.param("late") == "1").await;
+        return Box::pin(socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version(), req.param("tb") == "1", req.param("late") == "1")).await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
     match crate::term::shots::answer(&hub, &mut s, &req, &mut seat).await? {
         crate::term::shots::Answered::Kept => { kept = true; continue }
         crate::term::shots::Answered::Closed => { s.shutdown().await.ok(); return Ok(()) }
-        crate::term::shots::Answered::No => { drop(seat); return http(&hub, s, req).await }
+        crate::term::shots::Answered::No => { drop(seat); return Box::pin(http(&hub, s, req)).await }
     }
     }
 }

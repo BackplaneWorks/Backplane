@@ -23,7 +23,7 @@ fn git(d: &Path, a: &[&str]) { let o = std::process::Command::new("git").args(["
 async fn w(name: &str, provider: &str, repo: bool, extra: &str) -> W {
     let bin = dir(&format!("{name}-bin")); let rec = bin.join("rec"); let env = format!("\nexport REC={}\n", crate::plat::fs::script_path(&rec));
     script(&bin, "claude", &CLAUDE.replacen('\n', &env, 1));
-    script(&bin, "codex", &CODEX_STANDIN.replacen('\n', &format!("{env}case \" $* \" in *\" exec \"*) echo \"START $(pwd -P)\" >> \"$REC\"; [ ! -e \"$REC.hold\" ] || sleep 20 ;; esac\n"), 1));
+    script(&bin, "codex", &CODEX_STANDIN.replacen('\n', &format!("{env}case \" $* \" in *\" exec \"*) echo \"START $(pwd -W 2>/dev/null || pwd -P)\" >> \"$REC\"; [ ! -e \"$REC.hold\" ] || sleep 20 ;; esac\n"), 1));
     let (hub, ag, home, work) = start(name, |w| {
         std::fs::write(w.join("f"), "x").unwrap(); if repo { git(w, &["init", "-q"]); git(w, &["add", "."]); git(w, &["commit", "-qm", "x"]); if extra.contains("ThreadForked") { checkpoint(w) } }
         base_log(w, 1, extra).replace("\"env\":\"local\"", "\"env\":\"worktree\"").replace("\"provider\":\"claude\"", &format!("\"provider\":\"{provider}\""))

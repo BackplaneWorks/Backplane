@@ -1482,7 +1482,11 @@ fn dirs(p: &Value) -> Result<Value, Value> {
 }
 
 // ---- writes: the hub's own RPCs, run as this connection ----
-async fn rpc(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: Value) -> Result<Value, Value> {
+#[inline(never)]
+fn rpc<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, m: &'a str, p: Value) -> crate::api::Fut<'a, Result<Value, Value>> {
+    Box::pin(rpc_inner(hub, c, m, p))
+}
+async fn rpc_inner(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: Value) -> Result<Value, Value> {
     // a thing on a linked machine (`<link>~<id>`, or `on`) goes there and its owner's answer comes back (net/rpc.rs `Router::ask`)
     let r = match hub.far_ask(c.client, m, &p).await {
         Some(r) => r,

@@ -724,9 +724,10 @@ mod tests {
         assert_eq!(back(&mine), Some((vec!["t1".to_string(), "t2".into()], 1, json!("board"))));
         let pair = layout::close(&mine, "t2", None).unwrap();
         assert_eq!(back(&pair), Some((vec![], 0, json!("board"))), "one is left: one page");
-        // a version whose repository does not answer (its HEAD is a pipe nobody writes to) is not known to be gone: its tile and its overlay stay, and the
-        // first picture waits for no git, whether every file is there or one is gone
+        // a version whose repository does not answer (on Unix its HEAD is a pipe nobody writes to; on Windows HEAD is moved aside so any git probe would fail)
+        // is not known to be gone: its tile and its overlay stay, and the first picture waits for no git, whether every file is there or one is gone
         std::fs::rename(d.join(".git/HEAD"), d.join("head")).unwrap();
+        #[cfg(unix)]
         assert!(std::process::Command::new("mkfifo").arg(d.join(".git/HEAD")).status().unwrap().success());
         let mut busy = layout::add(&mine, None, layout::Side::Right, tile("t4", layout::PageKind::Board, "unit.kicad_pcb", Some("v1")), false, None).unwrap();
         let over = layout::Tile { overlay: Some(layout::Overlay { kind: layout::PageKind::Board, source: "unit.kicad_pcb".into(), version: tile("", layout::PageKind::Board, "", Some("v1")).version, mode: layout::OverlayMode::Diff, layer_bits: None }), ..tile("t5", layout::PageKind::Board, "unit.kicad_pcb", None) };
@@ -736,7 +737,9 @@ mod tests {
         std::fs::rename(d.join("kept"), d.join("unit.kicad_sch")).unwrap();
         assert!(back(&busy).is_none(), "every file is there: nothing is changed");
         assert_eq!(probes(), n, "no git is started");
-        std::fs::remove_file(d.join(".git/HEAD")).unwrap(); std::fs::rename(d.join("head"), d.join(".git/HEAD")).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(d.join(".git/HEAD")).unwrap();
+        std::fs::rename(d.join("head"), d.join(".git/HEAD")).unwrap();
         // two named files deleted: the Schematic and the extra board: t1 and the versioned t4 remain: two
         std::fs::remove_file(d.join("unit.kicad_sch")).unwrap(); std::fs::remove_file(d.join("extra.kicad_pcb")).unwrap();
         assert_eq!(restored(&st), ["t1", "t4"], "tiles whose files are gone are dropped");
