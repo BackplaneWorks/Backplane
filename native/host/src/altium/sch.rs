@@ -220,9 +220,20 @@ impl Sheet {
     fn at(&self, pr: &Props, k: &str) -> Pt { self.pt(val(pr, &format!("{k}.X")), val(pr, &format!("{k}.Y"))) }
     fn loc(&self, pr: &Props) -> Pt { self.at(pr, "LOCATION") }
     fn pts(&self, pr: &Props) -> Vec<Pt> {
-        let n = pr.int("LOCATIONCOUNT").clamp(0, 100000);
+        // A missing axis defaults to zero. Don't invent a long tail of origin
+        // points for a truncated record (connectivity compares them pairwise).
+        let count = |key: &str, prefix: &str, offset: i64| {
+            let declared = pr.int(key).clamp(0, 100000);
+            if declared <= pr.0.len() as i64 { return declared }
+            let last = pr.0.keys().filter_map(|k| {
+                let k = k.strip_prefix(prefix)?.strip_prefix(['X', 'Y'])?;
+                k.trim_end_matches("_FRAC").parse::<u32>().ok()
+            }).max().unwrap_or(0);
+            declared.min(pr.0.len() as i64).min((i64::from(last) - offset).max(0))
+        };
+        let n = count("LOCATIONCOUNT", "", 0);
         let mut v: Vec<Pt> = (1..=n).map(|i| self.pt(val(pr, &format!("X{i}")), val(pr, &format!("Y{i}")))).collect();
-        let e = pr.int("EXTRALOCATIONCOUNT").clamp(0, 100000);
+        let e = count("EXTRALOCATIONCOUNT", "E", n);
         v.extend((n + 1..=n + e).map(|i| self.pt(val(pr, &format!("EX{i}")), val(pr, &format!("EY{i}")))));
         v
     }
@@ -622,9 +633,13 @@ fn graphic(o: &mut Out, sh: &Sheet, r: &Props, key: &str, sig: u32, place: u32, 
         12 | 11 | 9 => {
             let rx = val(r, "RADIUS") * U;
             let ry = if rec(r) == 11 { val(r, "SECONDARYRADIUS") * U } else { rx };
-            let (a0, mut a1) = (r.num("STARTANGLE") as f32, r.num("ENDANGLE") as f32);
-            let full = (a1 - a0).abs() < 1e-3 || ((a1 - a0).abs() - 360.0).abs() < 1e-3;
-            if full { a1 = a0 + 360.0 } else { while a1 <= a0 { a1 += 360.0 } }
+            // Reduce before narrowing. At large magnitudes adding 360 to an f32 can make no progress.
+            let (start, end) = (r.num("STARTANGLE"), r.num("ENDANGLE"));
+            if !start.is_finite() || !end.is_finite() { return }
+            let (a0, a1) = ((start % 360.0) as f32, (end % 360.0) as f32);
+            let sweep = (a1 - a0).rem_euclid(360.0);
+            let full = sweep < 1e-3 || (360.0 - sweep) < 1e-3;
+            let a1 = if full { a0 + 360.0 } else { a0 + sweep };
             if full && rec(r) == 12 { o.push(key.to_string(), sig, ll, Prim::Circ { c, r: rx, w, fill: false }, info); return }
             let steps = (((a1 - a0) / 7.5).ceil() as usize).clamp(4, 96);
             // the angles are the ellipse's own; Y up on the sheet is Y down here
@@ -1130,6 +1145,29 @@ pub fn nets(bytes: &[u8]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn arc_wraps_large_angles_in_one_turn() {
+        let draw = |start| {
+            let r = Props::parse(format!("|RECORD=12|RADIUS=10|STARTANGLE={start}|ENDANGLE=90").as_bytes());
+            let mut out = Out { items: vec![], keys: HashSet::new() };
+            graphic(&mut out, &Sheet::of(&r), &r, "arc", 1, 1, &Arc::from(""), None);
+            out.items.remove(0).prim
+        };
+        assert_eq!(draw(10_000_000_000i64), draw(10_000_000_000i64 % 360));
+        assert!(matches!(draw(350), Prim::Line { ps, .. } if ps.len() == 15));
+        assert!(matches!(draw(-10), Prim::Line { ps, .. } if ps.len() == 15));
+        let r = Props::parse(b"|RECORD=12|RADIUS=10|STARTANGLE=-359.9999999|ENDANGLE=359.9999999");
+        let mut out = Out { items: vec![], keys: HashSet::new() };
+        graphic(&mut out, &Sheet::of(&r), &r, "arc", 1, 1, &Arc::from(""), None);
+        assert!(matches!(out.items[0].prim, Prim::Circ { .. }));
+    }
+    #[test] fn wire_ignores_inflated_point_counts() {
+        let s = Sheet::of(&Props::default());
+        let p = Props::parse(b"|LOCATIONCOUNT=4294967295|X1=0|Y1=0|X2=50|Y2=0");
+        assert_eq!(s.pts(&p).len(), 2);
+        let p = Props::parse(b"|LOCATIONCOUNT=2|X1=1|Y2=2|EXTRALOCATIONCOUNT=1|EX3=9");
+        assert_eq!(s.pts(&p).len(), 3);
+    }
     use std::io::Write;
 
     /// A .SchDoc made of these records (each "|KEY=V|..."), after the header.

@@ -13,7 +13,7 @@ pub const DEEPEST: usize = 4096;
 
 /// Sx.forms (plot_cut): the byte ranges of the top-level forms, or None when the file is unfinished (unbalanced, or cut in a string).
 pub fn forms(b: &[u8]) -> Option<Vec<&[u8]>> {
-    let (mut d, mut s, mut e, mut start) = (0u32, false, false, 0usize);
+    let (mut d, mut s, mut e, mut start) = (0usize, false, false, 0usize);
     let mut out = vec![];
     let mut i = 0;
     while i < b.len() {
@@ -23,8 +23,8 @@ pub fn forms(b: &[u8]) -> Option<Vec<&[u8]>> {
         } else {
             match c {
                 b'"' => s = true,
-                b'(' => { if d == 1 { start = i } d = d.wrapping_add(1) }
-                b')' => { if d == 2 { out.push(&b[start..=i]) } d = d.wrapping_sub(1) }
+                b'(' => { if d == 1 { start = i } d += 1 }
+                b')' => { if d == 2 { out.push(&b[start..=i]) } d = d.checked_sub(1)? }
                 _ => {}
             }
         }
@@ -66,7 +66,7 @@ pub fn parse(bs: &[u8]) -> Sx<'_> {
         let c = bs[i];
         if c <= 32 { i += 1 }
         else if c == b'(' { if st.len() > DEEPEST { return Sx::End } st.push(Vec::with_capacity(4)); i += 1 }
-        else if c == b')' { if let Some(top) = st.pop() { add(&mut st, Sx::List(top)) } i += 1 }
+        else if c == b')' { if st.len() == 1 { return Sx::End } if let Some(top) = st.pop() { add(&mut st, Sx::List(top)) } i += 1 }
         else if c == b'"' {
             let start = i + 1;
             let mut j = start;
@@ -113,6 +113,16 @@ impl<'a> Sx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn surplus_closers_cannot_wrap_the_root() {
+        assert!(matches!(parse(b"a))"), Sx::End));
+        let balanced = format!("{}a{}", "(".repeat(DEEPEST), ")".repeat(DEEPEST));
+        assert!(matches!(parse(balanced.as_bytes()), Sx::List(_)));
+        assert_eq!(parse(br#"(a ")")"#).arg(0), ")");
+    }
+    #[test] fn later_opens_cannot_balance_surplus_closers() {
+        assert!(forms(b"(board (net 1 A)))(").is_none());
+    }
     #[test] fn cuts_top_level_forms() {
         let f = forms(br#"(kicad_pcb (a 1) (b "x)(") (c (d)))"#).unwrap();
         assert_eq!(f, vec![&b"(a 1)"[..], &br#"(b "x)(")"#[..], &b"(c (d))"[..]]);

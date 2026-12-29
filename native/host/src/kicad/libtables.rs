@@ -539,8 +539,8 @@ pub fn entries(text: &str, head: &str) -> Option<Vec<Entry>> {
 
 /// The table's text with `add` appended before its closing parenthesis, one tab-indented line each, as KiCad writes them.
 pub fn appended(text: &str, add: &[Entry]) -> String {
-    let end = text.trim_end().len().saturating_sub(1);
-    let mut out = text[..end].trim_end_matches(['\n', '\r', ' ', '\t']).to_string();
+    let body = text.trim_end();
+    let mut out = body.strip_suffix(')').unwrap_or(body).trim_end_matches(['\n', '\r', ' ', '\t']).to_string();
     out.push('\n');
     for e in add { out.push('\t'); out.push_str(&e.text); out.push('\n') }
     out.push_str(")\n");
@@ -627,6 +627,11 @@ pub fn sync(root: &Path, version: &str, config_root: &Path, hub_home: &Path) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn appended_keeps_an_unterminated_unicode_name() {
+        assert_eq!(appended("(lib 名", &[]), "(lib 名\n)\n");
+        assert_eq!(appended("(lib 名)  ", &[]), "(lib 名\n)\n");
+    }
     const DEFAULT: &str = "(fp_lib_table\n  (version 7)\n  (lib (name \"KiCad\")(type \"Table\")(uri \"${KICAD10_TEMPLATE_DIR}/fp-lib-table\")(options \"\")(descr \"Official\"))\n  (lib (name \"Backplane_Logo\")(type \"KiCad\")(uri \"${BACKPLANE_KICAD_LIBRARY}/libraries/Backplane_Logo.pretty\")(options \"\")(descr \"Backplane\"))\n  (lib (name \"Backplane_Shoggoth\")(type \"KiCad\")(uri \"${BACKPLANE_KICAD_LIBRARY}/libraries/Backplane_Shoggoth.pretty\")(options \"\")(descr \"Backplane\"))\n)\n";
     const MINE: &str = "(fp_lib_table\n\t(version 7)\n\t(lib (name \"KiCad\") (type \"Table\") (uri \"/usr/local/share/kicad/template/fp-lib-table\") (options \"\") (descr \"KiCad Default Libraries\"))\n\t(lib (name \"mylib\") (type \"Table\") (uri \"/home/h/lib/fp-lib-table\") (options \"\") (descr \"\"))\n\t(lib (name \"Backplane_Shoggoth\") (type \"KiCad\") (uri \"/mine/Shoggoth.pretty\") (options \"\") (descr \"\"))\n)\n";
 

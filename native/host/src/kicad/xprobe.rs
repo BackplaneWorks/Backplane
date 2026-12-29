@@ -188,7 +188,7 @@ fn sx_skip_string(b: &[u8], i: usize) -> Option<usize> {
 /// Skip the remainder of a parenthesized list starting right after `(` (depth = 1).
 #[inline]
 fn sx_skip_list(b: &[u8], mut i: usize) -> Option<usize> {
-    let mut depth = 1u32;
+    let mut depth = 1usize;
     let n = b.len();
     while i < n {
         let c = b[i];
@@ -1830,6 +1830,7 @@ mod tests {
 
         // Truncated / unbalanced files must discard partial results (exact parity with sexpr::forms == None).
         for bad in [
+            &b"(kicad_pcb (net 1 GND)))("[..],
             &b"(kicad_pcb (net 1 \"GND\") (footprint \"R\" (property \"Reference\" \"R1\"))"[..],
             &b"(kicad_pcb (net 1 \"GND\") (footprint \"R\" (property \"Reference\" \"R1\")) \"unclosed)"[..],
             &b"(kicad_pcb (net 1 \"GND\")))"[..],

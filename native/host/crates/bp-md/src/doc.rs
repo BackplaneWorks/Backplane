@@ -50,6 +50,9 @@ pub fn render(s: &str, base: &Base) -> Vec<Node> {
 /// A document that is HTML (README.html): its body through the same tokens.
 pub fn render_html(s: &str, base: &Base) -> Vec<Node> { let mut b = Builder::new(base); b.html(s); b.finish() }
 
+// Leave headroom for the recursive plain/tidy walks, JSON conversion and drop.
+const MAX_OPEN: usize = 48;
+
 struct Open { tag: &'static str, attrs: Vec<(&'static str, String)>, kids: Vec<Node>, md: bool }
 
 struct Builder<'a> {
@@ -75,7 +78,10 @@ impl<'a> Builder<'a> {
         if let Some(Node::Txt(last)) = self.top().kids.last_mut() { last.push_str(t); return }
         self.push(Node::Txt(t.to_string()))
     }
-    fn open(&mut self, tag: &'static str, attrs: Vec<(&'static str, String)>, md: bool) { self.stack.push(Open { tag, attrs, kids: vec![], md }) }
+    fn open(&mut self, tag: &'static str, attrs: Vec<(&'static str, String)>, md: bool) {
+        // The root occupies one slot. Flatten excess markup into the current element.
+        if self.stack.len() <= MAX_OPEN { self.stack.push(Open { tag, attrs, kids: vec![], md }) }
+    }
     fn open_md(&mut self, tag: &'static str, attrs: Vec<(&'static str, String)>) { self.open(tag, attrs, true) }
     /// Pop the top into its parent.
     fn pop(&mut self) {
@@ -355,6 +361,20 @@ fn collapse(t: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn deep_documents_keep_text_at_bounded_depth() {
+        for n in [48, 60] {
+            let html = format!("{}visible{}", "<div>".repeat(n), "</div>".repeat(n));
+            for nodes in [render(&html, &base()), render_html(&html, &base())] {
+                let mut level = nodes.as_slice();
+                for _ in 0..48 {
+                    let [Node::El { tag: "div", kids, .. }] = level else { panic!("missing div") };
+                    level = kids;
+                }
+                assert!(matches!(level, [Node::Txt(s)] if s == "visible"));
+            }
+        }
+    }
     fn base() -> Base { Base { dir: PathBuf::from("/p/docs"), root: PathBuf::from("/p") } }
     // on Windows the paths come joined with "\\" (JSON "\\\\"); the expectations are written with "/"
     fn j(s: &str) -> String { let o = serde_json::to_string(&super::super::nodes_json(&render(s, &base()))).unwrap(); if cfg!(windows) { o.replace("\\\\", "/") } else { o } }

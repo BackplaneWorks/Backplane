@@ -2,6 +2,10 @@
 //! quoted keys, strings (basic, literal, multi-line), numbers, booleans, arrays and inline tables. Dates are kept as their text. Into JSON.
 use serde_json::{Map, Value};
 
+// Count path components as well as recursive values. Even an iteratively
+// built table is recursive when serde_json drops the result.
+const MAX_DEPTH: usize = 64;
+
 pub fn parse(src: &str) -> Result<Value, String> {
     let mut p = P { s: src.as_bytes(), i: 0, line: 1 };
     let mut root = Map::new();
@@ -12,7 +16,7 @@ pub fn parse(src: &str) -> Result<Value, String> {
         if p.peek() == b'[' {
             let arr = p.s.get(p.i + 1) == Some(&b'[');
             p.i += if arr { 2 } else { 1 };
-            p.ws(); let keys = p.keys()?; p.ws();
+            p.ws(); let keys = p.keys(usize::from(arr))?; p.ws();
             if !p.eat(b']') || (arr && !p.eat(b']')) { return Err(p.err("a table header ends with ]")) }
             p.eol()?;
             if arr {
@@ -24,9 +28,9 @@ pub fn parse(src: &str) -> Result<Value, String> {
             } else { table_at(&mut root, &keys, p.line)?; cur = keys; }
             continue
         }
-        let keys = p.keys()?; p.ws();
+        let keys = p.keys(cur.len())?; p.ws();
         if !p.eat(b'=') { return Err(p.err("a key is followed by =")) }
-        p.ws(); let v = p.value()?; p.eol()?;
+        p.ws(); let v = p.value(cur.len() + keys.len())?; p.eol()?;
         let t = table_at(&mut root, &cur, p.line)?;
         let t = table_at(t, &keys[..keys.len() - 1], p.line)?;
         let k = keys.last().unwrap().clone();
@@ -68,9 +72,13 @@ impl<'a> P<'a> {
     /// spaces, comments and line ends
     fn ws_nl(&mut self) { loop { self.ws(); self.comment(); match self.peek() { b'\n' => { self.i += 1; self.line += 1 } b'\r' => self.i += 1, _ => break } } }
     fn eol(&mut self) -> Result<(), String> { self.ws(); self.comment(); self.eat(b'\r'); if self.eof() || self.eat(b'\n') { self.line += 1; Ok(()) } else { Err(self.err("one key = value on a line")) } }
-    fn keys(&mut self) -> Result<Vec<String>, String> {
-        let mut v = vec![self.key()?];
-        loop { self.ws(); if self.eat(b'.') { self.ws(); v.push(self.key()?) } else { break } }
+    fn keys(&mut self, depth: usize) -> Result<Vec<String>, String> {
+        let mut v = vec![];
+        loop {
+            if depth + v.len() >= MAX_DEPTH { return Err(self.err("table nesting too deep")) }
+            self.ws(); v.push(self.key()?); self.ws();
+            if !self.eat(b'.') { break }
+        }
         Ok(v)
     }
     fn key(&mut self) -> Result<String, String> {
@@ -80,15 +88,16 @@ impl<'a> P<'a> {
         }
     }
     fn starts(&self, t: &str) -> bool { self.s[self.i..].starts_with(t.as_bytes()) }
-    fn value(&mut self) -> Result<Value, String> {
+    fn value(&mut self, depth: usize) -> Result<Value, String> {
+        if depth > MAX_DEPTH { return Err(self.err("value nesting too deep")) }
         if self.starts("\"\"\"") { return self.multi(true).map(Value::String) }
         if self.starts("'''") { return self.multi(false).map(Value::String) }
         match self.peek() {
             b'"' => self.basic().map(Value::String),
             b'\'' => self.literal().map(Value::String),
-            b'[' => { self.i += 1; let mut a = vec![]; loop { self.ws_nl(); if self.eat(b']') { break } a.push(self.value()?); self.ws_nl(); if self.eat(b',') { continue } self.ws_nl(); if self.eat(b']') { break } return Err(self.err("an array's values are split by commas")) } Ok(Value::Array(a)) }
+            b'[' => { self.i += 1; let mut a = vec![]; loop { self.ws_nl(); if self.eat(b']') { break } a.push(self.value(depth + 1)?); self.ws_nl(); if self.eat(b',') { continue } self.ws_nl(); if self.eat(b']') { break } return Err(self.err("an array's values are split by commas")) } Ok(Value::Array(a)) }
             b'{' => { self.i += 1; let mut m = Map::new(); self.ws(); if self.eat(b'}') { return Ok(Value::Object(m)) }
-                loop { self.ws(); let ks = self.keys()?; self.ws(); if !self.eat(b'=') { return Err(self.err("an inline table's key is followed by =")) } self.ws(); let v = self.value()?;
+                loop { self.ws(); let ks = self.keys(depth)?; self.ws(); if !self.eat(b'=') { return Err(self.err("an inline table's key is followed by =")) } self.ws(); let v = self.value(depth + ks.len())?;
                     let t = table_at(&mut m, &ks[..ks.len() - 1], self.line)?; t.insert(ks.last().unwrap().clone(), v); self.ws();
                     if self.eat(b',') { continue } if self.eat(b'}') { break } return Err(self.err("an inline table ends with }")) }
                 Ok(Value::Object(m)) }
@@ -149,6 +158,21 @@ impl<'a> P<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn nested_values_share_one_limit() {
+        for (open, close) in [("[", "]"), ("{x=", "}")] {
+            let doc = |n| format!("x={}1{}", open.repeat(n), close.repeat(n));
+            assert!(parse(&doc(63)).is_ok());
+            assert!(parse(&doc(64)).is_err());
+        }
+    }
+    #[test] fn dotted_paths_count_towards_value_depth() {
+        let prefix = "a.".repeat(62);
+        assert!(parse(&format!("[{prefix}b]\nx=1")).is_ok());
+        assert!(parse(&format!("[{prefix}b.c.d]")).is_err());
+        assert!(parse(&format!("[[{prefix}b]]\nx=1")).is_err());
+        assert!(parse(&format!("x={{{prefix}y=[1]}}")).is_err());
+    }
     use serde_json::json;
     #[test] fn a_codex_config_reads_as_codex_reads_it() {
         let t = r#"

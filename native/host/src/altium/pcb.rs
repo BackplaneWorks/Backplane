@@ -609,8 +609,9 @@ fn region(b: &[u8], extended: bool) -> Region {
     let n = r.u32() as usize;
     let mut outline = Vec::new();
     if extended {
-        let mut vs = Vec::with_capacity(n + 1);
-        for _ in 0..(n + 1).min(r.left() / 37) {
+        let count = n.saturating_add(1).min(r.left() / 37);
+        let mut vs = Vec::with_capacity(count);
+        for _ in 0..count {
             let round = r.u8() != 0;
             let (x, y, cx, cy, rad) = (mm(r.i32()), mm(r.i32()), mm(r.i32()), mm(r.i32()), mm(r.i32()));
             let (sa, ea) = (r.f64(), r.f64());
@@ -620,12 +621,13 @@ fn region(b: &[u8], extended: bool) -> Region {
     } else {
         for _ in 0..n.min(r.left() / 16) { let (x, y) = (r.f64(), r.f64()); outline.push((x * 2.54e-6, y * 2.54e-6)) }
     }
+    let nholes = nholes.min(r.left() / 4);
     let mut holes = Vec::with_capacity(nholes);
     for _ in 0..nholes {
         if r.left() < 4 { break }
-        let m = r.u32() as usize;
+        let m = (r.u32() as usize).min(r.left() / 16);
         let mut hv = Vec::with_capacity(m);
-        for _ in 0..m.min(r.left() / 16) { let (x, y) = (r.f64(), r.f64()); hv.push((x * 2.54e-6, y * 2.54e-6)) }
+        for _ in 0..m { let (x, y) = (r.f64(), r.f64()); hv.push((x * 2.54e-6, y * 2.54e-6)) }
         holes.push(hv);
     }
     if outline.len() > 1 && outline.first() == outline.last() { outline.pop(); }
@@ -830,6 +832,20 @@ pub fn thickness_um(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test] fn region_reserves_only_complete_records() {
+        let mut b = vec![0; 26]; // nine header bytes, flags, hole count, properties and vertex count
+        b[14..16].copy_from_slice(&u16::MAX.to_le_bytes());
+        b.extend_from_slice(&1000u32.to_le_bytes());
+        b.extend_from_slice(&[0; 16]);
+        let g = region(&b, false);
+        assert_eq!(g.holes.len(), 1);
+        assert!(g.holes.capacity() <= 5 && g.holes[0].capacity() <= 1);
+        b[22..26].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(region(&b, true).outline.is_empty());
+        let b = vec![0; 26 + 37]; // n = 0 still encodes one extended vertex
+        assert_eq!(region(&b, true).outline.len(), 1);
+    }
 
     // Synthetic records, laid out as the format has them
     fn text_rec(t: &str) -> Vec<u8> { let mut v = (t.len() as u32 + 1).to_le_bytes().to_vec(); v.extend_from_slice(t.as_bytes()); v.push(0); v }
