@@ -2738,7 +2738,8 @@ mod tests {
         // Experimental KiCad Blood row (Settings > Labs): hidden when OFFER_BLOOD=false and not on disk; shown when OFFER_BLOOD=true;
         // "Go back to <version>" on 18.0; "Use KiCad Blood" when 18.0 is on disk under legacy (even when OFFER_BLOOD=false).
         let s0 = st(&[]);
-        let info17 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.17.3/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.3", "kicad.package_version": "10.99.0-bp.17.3"});
+        let reg_ver = crate::files::kicad::install::LINUX.version;
+        let info17 = json!({"kicad.status": "ok", "kicad.cli": format!("/h/kicad/{reg_ver}/bin/kicad-cli"), "kicad.version": reg_ver, "kicad.package_version": reg_ver});
         assert!(install_row(&json!({}), &info17, Some(&crate::files::kicad::install::LINUX)).is_none());
         assert!(blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, false).is_none(), "Blood row hidden when OFFER_BLOOD=false");
         let row_blood = blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).expect("blood row on 17.3");

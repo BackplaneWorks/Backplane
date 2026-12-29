@@ -87,12 +87,12 @@ pub struct Package { pub platform: &'static str, pub version: &'static str, pub 
 // Keep a compatible Apple silicon runtime for Macs below the current build's deployment target.
 const MAC_15: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.13.6", release: "backplane-kicad-v10.99.0-bp.13.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.13.6.tar.gz", sha256: "bf8ac75a6e009dbe9941397ab3188901c25b2f3c1e123f128ce1f381f3723808", format: "tar.gz", cli: "bin/kicad-cli", size: 1118273079, caps: &[], min_os: &[15, 0] };
 // scripts/kicad-pin.py updates one line per platform. The signed feed can supply a newer compatible pin.
-pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.17.3.tar.gz", sha256: "fedefdc866a843acd2247dcdd97b3a672cd6e8e1700bb20ccb75ec084d151623", format: "tar.gz", cli: "bin/kicad-cli", size: 1036206624, caps: &[], min_os: &[] };
+pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.17.4", release: "backplane-kicad-v10.99.0-bp.17.4", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.17.4.tar.gz", sha256: "064e8028109823405c8215430d463fbe4cf000b344c9ccda23a2c2d42c7e3901", format: "tar.gz", cli: "bin/kicad-cli", size: 1036196195, caps: &[], min_os: &[] };
 // linux-aarch64 (#1871): no runtime with this asset is published yet. Until scripts/kicad-pin.py writes this line from one, its fields fail
 // `check_package` and `pick` says none is published for this computer (NoPackage), as before.
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
-pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.3.tar.gz", sha256: "2754b32f9f99739af60ed0e66f4a096ea7f379004aa5248059a7c6f8db84fa6d", format: "tar.gz", cli: "bin/kicad-cli", size: 1119681963, caps: &[], min_os: &[26, 0] };
-pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.3.zip", sha256: "ea8d926579529898c7a55d49b5aae3c924566ecee56d8522448025013bc337f4", format: "zip", cli: "bin/kicad-cli.exe", size: 877410300, caps: &[], min_os: &[] };
+pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.4", release: "backplane-kicad-v10.99.0-bp.17.4", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.4.tar.gz", sha256: "6981db206b31fe8348c8e20546f8213d2e34e33b141f26366939cf1b0abbb7a4", format: "tar.gz", cli: "bin/kicad-cli", size: 1119674964, caps: &[], min_os: &[26, 0] };
+pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.4", release: "backplane-kicad-v10.99.0-bp.17.4", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.4.zip", sha256: "542ec19a91a8eb035a806da3dfa57723bed6bbbe36568810dd1dfb4f381b98f0", format: "zip", cli: "bin/kicad-cli.exe", size: 877410641, caps: &[], min_os: &[] };
 // KiCad Blood runtimes (10.99.0-bp.18.0+, now 18.2 from source e668ecac7a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
 pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.2.tar.gz", sha256: "d540884f3ef8070074270f232b164ae7897461a76fbec823b1bc3c003a0cd657", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 844536781, caps: &[], min_os: &[] };
 pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.2.tar.gz", sha256: "749beb43ea382acc799f4c8272c40fc5ad49a5e3517063f0063455cd3c790efe", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 757042346, caps: &[], min_os: &[15, 0] };
@@ -1428,30 +1428,31 @@ mod tests {
             version: "10.99.0-bp.13.6".into(),
             ..Default::default()
         };
+        let reg_ver = LINUX.version;
         let k17 = Env {
-            cli: parent.join("10.99.0-bp.17.3/bin/kicad-cli").to_string_lossy().into(),
+            cli: parent.join(format!("{reg_ver}/bin/kicad-cli")).to_string_lossy().into(),
             status: "ok".into(),
-            version: "10.99.0-bp.17.3".into(),
+            version: reg_ver.into(),
             ..Default::default()
         };
-        // Regular -> regular stays automatic (13.6 -> 17.3), regardless of DEFAULT_BLOOD / OFFER_BLOOD
+        // Regular -> regular stays automatic (13.6 -> current regular pin), regardless of DEFAULT_BLOOD / OFFER_BLOOD
         assert_eq!(resolve_install_target(false, true, None, Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX)));
         assert_eq!(resolve_install_target(false, true, None, Some(&LINUX), Some(&LINUX_BLOOD), true), Ok(Some(&LINUX)));
         assert!(managed_upgrade(&places, &k13, &LINUX));
         // Regular -> Blood is NEVER automatic
         assert!(!managed_upgrade(&places, &k17, &LINUX_BLOOD));
-        // Strip above the pane NEVER offers 18.0 to a 17.3 user under either pin
-        assert!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.17.3", &[], "linux").is_none());
-        assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", "10.99.0-bp.17.3", &[], "linux").is_none());
-        // Regular 13.6 on regular default offers 17.3 in the strip
-        assert_eq!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &[], "linux").unwrap()["to"], "10.99.0-bp.17.3");
-        // Race guard: strip offered 13.6 -> 17.3, auto-update finished first, user presses Update -> NEVER installs Blood
+        // Strip above the pane NEVER offers 18.0 to a current regular user under either pin
+        assert!(update_offer_os(Some(&LINUX), "ok", reg_ver, &[], "linux").is_none());
+        assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
+        // Regular 13.6 on regular default offers the pinned regular version in the strip
+        assert_eq!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &[], "linux").unwrap()["to"], reg_ver);
+        // Race guard: strip offered 13.6 -> current regular pin, auto-update finished first, user presses Update -> NEVER installs Blood
         let target_no_ver = resolve_install_target(false, false, None, Some(&LINUX), Some(&LINUX_BLOOD), true).unwrap();
         assert_eq!(target_no_ver, Some(&LINUX));
-        assert!(refusal(&k17.cli, "ok", "10.99.0-bp.17.3", true, false, target_no_ver).is_some(), "older client with no version is refused once 17.3 is installed, never switched to Blood");
-        let target_17 = resolve_install_target(false, false, Some("10.99.0-bp.17.3"), Some(&LINUX), Some(&LINUX_BLOOD), true).unwrap();
+        assert!(refusal(&k17.cli, "ok", reg_ver, true, false, target_no_ver).is_some(), "older client with no version is refused once current regular pin is installed, never switched to Blood");
+        let target_17 = resolve_install_target(false, false, Some(reg_ver), Some(&LINUX), Some(&LINUX_BLOOD), true).unwrap();
         assert_eq!(target_17, Some(&LINUX));
-        assert!(refusal(&k17.cli, "ok", "10.99.0-bp.17.3", true, false, target_17).is_some());
+        assert!(refusal(&k17.cli, "ok", reg_ver, true, false, target_17).is_some());
         // Stale offered version -> rejected, never falls back to Blood
         assert!(resolve_install_target(false, false, Some("10.99.0-bp.13.6"), Some(&LINUX), Some(&LINUX_BLOOD), true).is_err());
         // OFFER_BLOOD = false refuses an explicit request for the pinned Blood; OFFER_BLOOD = true accepts it
@@ -1496,8 +1497,8 @@ mod tests {
             let ver_leg = super::super::ipc::package_version(&env_leg);
             assert_eq!(ver_leg, "10.99.0-bp.17.2", "legacy prefers regular 17.2 over 18.0 on disk");
             assert!(!is_blood_env(&env_leg));
-            assert_eq!(resolve_install_target(is_blood_env(&env_leg), false, Some("10.99.0-bp.17.3"), Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX)));
-            assert!(refusal(&env_leg.cli, &env_leg.status, &ver_leg, true, false, Some(&LINUX)).is_none(), "17.2 -> 17.3 update allowed under legacy");
+            assert_eq!(resolve_install_target(is_blood_env(&env_leg), false, Some(reg_ver), Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX)));
+            assert!(refusal(&env_leg.cli, &env_leg.status, &ver_leg, true, false, Some(&LINUX)).is_none(), "17.2 -> current regular pin update allowed under legacy");
             assert_eq!(resolve_install_target(is_blood_env(&env_leg), true, None, Some(&LINUX), Some(&LINUX_BLOOD), false), Ok(Some(&LINUX)));
             assert!(managed_upgrade(&places_leg, &env_leg, &LINUX));
             assert!(!managed_upgrade(&places_leg, &env_leg, &b18_2));
