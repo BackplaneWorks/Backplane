@@ -761,7 +761,7 @@ impl Backplane {
         let follow=screens::viewer::is_open(&self.data["thread"]).then(||screens::viewer::active_kind(&self.data["thread"]["viewer"],None)).and_then(|k|screens::projects::page_view(&self.data,Some(&pid),&self.selected,&k));
         // the page's box is its own: empty when the page opens over a thread (that thread's draft stays saved and comes back with it)
         self.leave_refused_list(cx);let prev=self.project_page.replace(pid.clone());if prev.is_none(){self.input.update(cx,|i,cx|i.set(String::new(),cx));}
-        if prev.as_deref()!=Some(pid.as_str()){self.screens.projects.refused.clear();} // another page: the last one's refusal is not this one's
+        if prev.as_deref()!=Some(pid.as_str()){self.screens.projects.refused.clear();self.clear_transient_error();} // another page: the last one's refusal is not this one's
         // the page's box has the keys, as a thread's does on open (its blue border said so; typed letters went to the window's keys: "b" opened Board)
         self.want_focus=true;self.ui_epoch+=1;cx.notify();
         if let Some((t,k))=follow {self.page_viewer(t,k,cx);}}
@@ -795,9 +795,17 @@ impl Backplane {
         }
         cx.notify();}
     /// An action for the hub from a click or key; one that goes somewhere (projects::leaves_page) closes the project's page first.
-    pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(Command::Action(action.into(),value));cx.notify();}
+    pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if action=="room" {self.clear_transient_error();} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(Command::Action(action.into(),value));cx.notify();}
+    /// Clear a thread- or project-scoped refusal/error banner on navigation, keeping connection loss notices visible.
+    fn clear_transient_error(&mut self) {
+        if ui::is_dismissible_error(&self.error) {
+            self.error.clear();
+            self.screens.page_refused = None;
+        }
+    }
     pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
         let raw=id.rsplit_once('|').map_or(id.as_str(),|(_,id)|id).to_string();
+        if raw!=self.selected || page_open {self.clear_transient_error();}
         self.leave_refused_list(cx);
         // over a project's page the box held the page's text, not the thread's draft: the thread keeps its own
         let current=screens::drafts::leaving(&self.drafts,&self.selected,&self.input.read(cx).content,page_open);
@@ -829,7 +837,7 @@ impl Backplane {
         let old=self.selected.clone();
         let words=screens::drafts::leaving(&self.drafts,&old,&self.input.read(cx).content,self.project_page.is_some());
         screens::drafts::switch(&mut self.drafts,&old,"",&words);self.screens.drafts.set(&old,&words);
-        self.thread_switch("");self.voice_leave(&old,"",cx);self.selected.clear();
+        self.thread_switch("");self.voice_leave(&old,"",cx);self.selected.clear();self.clear_transient_error();
         let pictures=screens::attach::pictures(&self.data["thread"]).len();
         if self.project_page.is_some() {return;} // the box holds the page's text, no words of the thread
         if pictures>0 {self.input.update(cx,|i,cx|i.discard_images(pictures,&(1..=pictures).collect::<Vec<_>>(),cx));}
