@@ -312,7 +312,16 @@ pub fn extras(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     let line = div().id("setup-more").flex().items_center().gap_2().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).hover(|s| s.text_color(c("text")))
         .child(crate::art::icon(if more { "chevron-down" } else { "chevron-right" }, 13., c("dim"))).child(trs("More options"));
     let mut d = div().w(px(col)).pt_6().flex().flex_col().child(div().flex().child(go(line, cx, "ob-more".into(), String::new())));
-    if more { d = d.children(rows.iter().enumerate().map(|(i, r)| settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col))); }
+    if more {
+        // what a cloud computer costs is said before the press that makes one: over "Make it" where there is one, else under the row that names it
+        let make = rows.iter().any(|r| r.label == "Make it");
+        for (i, r) in rows.iter().enumerate() {
+            let cost = Some(&tour["extras"][i]["costCard"]).filter(|v| v.is_object());
+            if let Some(cc) = cost.filter(|_| make && r.label == "Make it") { d = d.children(super::cloud_cost_card::card_el(cx, light, cc, i, false)); }
+            d = d.child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col));
+            if let Some(cc) = cost.filter(|_| !make && r.note.starts_with("Chosen")) { d = d.children(super::cloud_cost_card::card_el(cx, light, cc, i, false)); }
+        }
+    }
     Some(d)
 }
 
