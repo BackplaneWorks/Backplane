@@ -64,6 +64,53 @@ describe("files-model: CSV", () => {
       expect(cellValue(s)).toBeNull();
     }
   });
+  test("sortedOrder matches compareCells index for index across edge cases and parses each row once", () => {
+    const rows: string[][] = [
+      ["R10", "10k"],
+      ["R2", ""],
+      ["C1", "4.7uF"],
+      ["R1", "10 k\u2126"],
+      ["R3", "-10k"],
+      ["R4", "-0"],
+      ["R5", "0"],
+      ["C2", "4.7\u00b5F"],
+      ["U1", "DNP"],
+      ["U2", "dnp"],
+      ["R6", "100nF"],
+      ["R7", "-1.0e-3"],
+      ["R8", "1M"],
+      ["R9", "22pF"],
+      ["SHORT"], // missing column 1
+      ["EMPTY", ""],
+      ["EQ1", "100"],
+      ["EQ2", "100"],
+    ];
+    const refSort = (rs: string[][], col: number, desc: boolean) =>
+      rs.map((_, i) => i).sort((i, j) => {
+        const c = compareCells(rs[i][col] ?? "", rs[j][col] ?? "");
+        return (desc ? -c : c) || i - j;
+      });
+    for (const col of [0, 1]) {
+      for (const desc of [false, true]) {
+        expect(sortedOrder(rows, col, desc)).toEqual(refSort(rows, col, desc));
+      }
+    }
+    // Count cell reads: must read each row's column exactly once (O(N)), not O(N log N)
+    const units = ["10k", "4.7uF", "100nF", "1M", "22pF", "-330", "0", "", "DNP", "R2"];
+    let reads = 0;
+    const tracked: string[][] = Array.from({ length: 1000 }, (_, i) => {
+      const val = units[i % units.length];
+      return new Proxy([`R${i}`, val], {
+        get(target, prop) {
+          if (prop === "1") reads++;
+          return target[prop as unknown as number];
+        },
+      });
+    });
+    const out = sortedOrder(tracked, 1, false);
+    expect(out.length).toBe(1000);
+    expect(reads).toBe(1000);
+  });
 });
 
 describe("files-model: explorer actions", () => {
