@@ -305,6 +305,7 @@ impl<'a> Ctx<'a> {
         let thread_id = match ref_parsed { Some(Ref::Thread { id }) => Some(id.as_str()), _ => None };
         let mut stripped_threads: Vec<String> = vec![];
         xs.retain(|i| {
+            if i["reportStopped"] == true { return true }
             let is_fb = i["fallback"].as_bool().unwrap_or(false);
             let older_turn = thread_id.is_some() && i["ref"] == rkey.as_str() && {
                 let entry_tok = i["turn"].as_str().unwrap_or("");
@@ -407,7 +408,7 @@ impl<'a> Ctx<'a> {
     fn tell_fate(&self, i: &Value) -> Fate {
         let th = card_thread(i);
         if th.is_empty() || i["kind"] == "needs_you" && i["done"] != true { return Fate::Tell }
-        if self.is_actively_viewed(th) { return Fate::Drop }
+        if self.is_actively_viewed(th) && i["reportStopped"] != true { return Fate::Drop }
         if i["source"] != "launch" && self.worker_owned(th) { return Fate::Drop }
         let known = self.f.parents.contains_key(th) || i["kind"] == "needs_you";
         if !known && self.now < i["at"].as_u64().unwrap_or(0) + UNKNOWN { return Fate::Wait }
@@ -446,7 +447,17 @@ impl<'a> Ctx<'a> {
         self.replay(&cs);
         // a big batch reads as a list of headlines; its card has every item whole
         let brief = xs.len() > 3;
-        let t = |i: &Value| { let s = i["text"].as_str().unwrap_or("").trim(); if brief { s.lines().next().unwrap_or("").to_string() } else { s.to_string() } };
+        let t = |i: &Value| {
+            let s = i["text"].as_str().unwrap_or("").trim();
+            if !brief { return s.to_string() }
+            let head = s.lines().next().unwrap_or("");
+            if i["reportStopped"] == true {
+                if let (_, Some(warn)) = crate::present::mailpush::split_trailing_loop_note(s) {
+                    return if head.is_empty() || head == warn { warn.to_string() } else { format!("{head}\n\n{warn}") };
+                }
+            }
+            head.to_string()
+        };
         // the urgent ones first
         let mut xs = xs; xs.sort_by_key(|i| i["kind"] != "needs_you");
         let texts: Vec<String> = xs.iter().map(t).collect();
@@ -472,8 +483,8 @@ enum Fate { Tell, Drop, Again, Wait }
 pub(super) fn card_thread(i: &Value) -> &str {
     i["thread"].as_str().filter(|t| !t.is_empty()).or_else(|| i["ref"].as_str().and_then(|r| r.strip_prefix("thread:"))).unwrap_or("")
 }
-/// A landing or a release stays news whatever its thread does next
-fn lasting(i: &Value) -> bool { matches!(i["kind"].as_str(), Some("landed" | "release")) }
+/// A landing, a release, or a loop-cap report-suspension warning stays news whatever its thread does next
+fn lasting(i: &Value) -> bool { matches!(i["kind"].as_str(), Some("landed" | "release")) || i["reportStopped"] == true }
 
 /// Format one or more batched tells into a single chat message.
 /// Single-line batches stay compact (`- a\n- b`); any batch containing a multi-line tell

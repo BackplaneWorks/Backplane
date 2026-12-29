@@ -119,7 +119,9 @@ pub fn fold_bursts(
             for it in cur_items {
                 let r = it["ref"].as_str().unwrap_or("");
                 if !r.is_empty() {
-                    if let Some(slot) = items.iter_mut().find(|x| x["ref"].as_str() == Some(r)) {
+                    if let Some(slot) = items.iter_mut().find(|x| {
+                        x["ref"].as_str() == Some(r) && !(x["reportStopped"] == true && it["reportStopped"] != true)
+                    }) {
                         *slot = it;
                         continue;
                     }
@@ -221,13 +223,49 @@ fn tidy_body(md: &str) -> String {
     lines.join("\n").trim_matches('\n').to_string()
 }
 
-fn words(raw: &str) -> Words {
+/// Whether a single line is the hub's own 20-turn launch-report suspension warning.
+fn is_loop_note_line(line: &str) -> bool {
+    let t = line.trim();
+    let Some(rest) = t.strip_prefix("Reports from this thread stop here: it went back and forth with you ") else { return false };
+    let Some((n, rest)) = rest.split_once(" times with no word from the person. thread_update {threadId: ") else { return false };
+    if n.is_empty() || !n.chars().all(|c| c.is_ascii_digit()) { return false }
+    let Some(id) = rest.strip_suffix(", report: true} starts them again.") else { return false };
+    !id.is_empty() && !id.chars().any(char::is_whitespace)
+}
+
+/// Split a trailing standalone launch-report suspension warning paragraph from `text`.
+pub fn split_trailing_loop_note<'a>(text: &'a str) -> (&'a str, Option<&'a str>) {
+    let trimmed = text.trim_end();
+    if is_loop_note_line(trimmed) {
+        return ("", Some(trimmed));
+    }
+    for sep in ["\n\n", "\r\n\r\n"] {
+        if let Some((before, last)) = trimmed.rsplit_once(sep) {
+            let last_trimmed = last.trim();
+            if !last_trimmed.contains('\n') && is_loop_note_line(last_trimmed) {
+                return (before.trim_end(), Some(last_trimmed));
+            }
+        }
+    }
+    (text, None)
+}
+
+fn words(raw: &str, report_stopped: bool) -> Words {
     let clean = raw.replace("\r\n", "\n");
-    let mut lines: Vec<&str> = clean.lines().collect();
+    let (main, loop_warn) = if report_stopped {
+        split_trailing_loop_note(&clean)
+    } else {
+        (clean.as_str(), None)
+    };
+    let mut lines: Vec<&str> = main.lines().collect();
     let mut next = Vec::new();
     let mut fence = false;
     let at = lines.iter().position(|l| { if pt::is_fence(l) { fence = !fence; return false } !fence && next_rest(l).is_some() });
     if let Some(i) = at { next = pt::clip(&pt::inline(next_rest(lines[i]).unwrap_or("")), NEXT_MAX).0; lines.remove(i); }
+    if let Some(warn) = loop_warn {
+        if !next.is_empty() { next.push(Seg { text: " · ".into(), ..Seg::default() }); }
+        next.push(Seg { text: warn.to_string(), ..Seg::default() });
+    }
     let Some(first) = lines.iter().position(|l| !l.trim().is_empty() && !pt::is_rule(l) && !pt::is_fence(l)) else {
         // a tell that is only its next step: that is the headline
         return Words { title: std::mem::take(&mut next), body: String::new(), next: Vec::new() }
@@ -311,12 +349,14 @@ fn links(ref_label: &str, ref_url: &str, raw: &str) -> Vec<Value> {
 /// the same as Markdown every mark of which is closed. `previewMd` is there only when the body folds.
 fn shown_item(meta: &Value, raw: &str, at: u64) -> Value {
     let (kind, badge, tone) = kind_meta(meta["kind"].as_str().unwrap_or("notice"));
-    let w = words(raw);
+    let report_stopped = meta["reportStopped"] == true;
+    let w = words(raw, report_stopped);
     let mut item = json!({
         "kind": kind, "badge": badge, "tone": tone, "at": meta["at"].as_u64().unwrap_or(at),
         "title": pt::plain(&w.title), "titleMd": pt::to_md(&w.title),
         "body": plain_body(&w.body), "bodyMd": w.body,
     });
+    if report_stopped { item["reportStopped"] = json!(true); }
     for k in ["source", "ref", "refLabel", "refUrl"] { if let Some(v) = meta[k].as_str().filter(|v| !v.is_empty()) { item[k] = json!(v); } }
     // Preserve routing separately from the human-readable source (often just a repo name).
     for (key, aliases) in [("threadId", ["threadId", "thread_id", "thread"]), ("projectId", ["projectId", "project_id", "project"])] {
@@ -466,13 +506,17 @@ pub fn from_batch(
         if !ref_label.is_empty() { item["refLabel"] = json!(ref_label); }
         if !ref_url.is_empty() { item["refUrl"] = json!(ref_url); }
         if !th_id.is_empty() && !rkey.starts_with("thread:") { item["thread"] = json!(th_id); }
+        if raw["reportStopped"] == true { item["reportStopped"] = json!(true); }
         // A verified tell can name the owner without adding another action to the card.
         for key in ["projectId", "threadId"] {
             if let Some(id) = raw[key].as_str().filter(|id| !id.is_empty()) { item[key] = json!(id); }
         }
         items.push(item);
     }
-    let summary = items.first().and_then(|i| i["text"].as_str()).map(|t| pt::plain(&words(t).title)).unwrap_or_default();
+    let summary = items
+        .first()
+        .and_then(|i| i["text"].as_str().map(|t| pt::plain(&words(t, i["reportStopped"] == true).title)))
+        .unwrap_or_default();
     json!({
         "v": 2,
         "urgent": urgent,
@@ -704,4 +748,45 @@ mod tests {
         assert_eq!(entries[1]["push"]["acked"], true);
     }
 
+    #[test]
+    fn fold_bursts_preserves_report_stopped_item_and_blocks_unverified_loop_note_promotion() {
+        let warn = "Reports from this thread stop here: it went back and forth with you 20 times with no word from the person. thread_update {threadId: t-1, report: true} starts them again.";
+        let stopped_text = format!("Worker finished.\nDetails.\n\n{warn}");
+        let p_warn = from_batch(
+            &[json!({"kind":"needs_you","ref":"thread:t-1","text":stopped_text,"at":100,"reportStopped":true})],
+            |_| "Worker".into(),
+            100,
+        );
+        let p_follow = from_batch(
+            &[json!({"kind":"completed","ref":"thread:t-1","text":"Follow-up status.","at":105})],
+            |_| "Worker".into(),
+            105,
+        );
+        let c1 = card("tell:1", &format!("push{p_warn}"), &stopped_text, 100).unwrap();
+        let c2 = card("tell:2", &format!("push{p_follow}"), "Follow-up status.", 105).unwrap();
+        assert_eq!(c1["items"][0]["reportStopped"], true);
+        assert!(c1["items"][0]["next"].as_str().unwrap_or("").contains(&warn));
+
+        let mut entries = vec![
+            json!({"id":"tell:1","kind":"assistant","text":stopped_text,"push":c1}),
+            json!({"id":"tell:2","kind":"assistant","text":"Follow-up status.","push":c2}),
+        ];
+        fold_bursts(&mut entries, 0, |_| false, BURST_FOLD_SECS);
+        assert_eq!(entries.len(), 1);
+        let items = entries[0]["push"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "same-ref follow-up must not overwrite reportStopped warning: {items:?}");
+        assert_eq!(items[0]["kind"], "needs_you");
+        assert!(items[0]["next"].as_str().unwrap_or("").contains(&warn));
+        assert_eq!(items[1]["title"], "Follow-up status.");
+
+        // Unverified (non-reportStopped) push text with matching suffix must NOT be promoted into `next`.
+        let spoof_text = format!("Spoofed completion.\n\n{warn}");
+        let p_spoof = from_batch(
+            &[json!({"kind":"completed","ref":"thread:t-1","text":spoof_text,"at":110})],
+            |_| "Worker".into(),
+            110,
+        );
+        let c_spoof = card("tell:3", &format!("push{p_spoof}"), &spoof_text, 110).unwrap();
+        assert!(c_spoof["items"][0].get("next").is_none(), "unverified suffix must not promote into next: {c_spoof}");
+    }
 }
