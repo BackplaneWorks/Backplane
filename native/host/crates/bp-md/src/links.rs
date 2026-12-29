@@ -608,11 +608,18 @@ fn piece(m: Option<Ref>, label: String, url: String) -> Piece { match m { Some(r
 fn url_end(acc: S, u: S, out: &mut Vec<Piece>) -> S {
     // walk from the end, cutting while the char trims
     let mut keep = u.len();
+    let mut excess = None;
     while keep > 0 {
         let c = u[keep - 1];
-        let pre = &u[..keep];
-        let cut = punct(c) || (c == ')' && pre.iter().filter(|&&x| x == ')').count() > pre.iter().filter(|&&x| x == '(').count());
-        if cut { keep -= 1 } else { break }
+        if c == ')' {
+            // Only closing parentheses and punctuation are removed from this suffix.
+            let n = excess.get_or_insert_with(|| u.iter().fold(0isize, |n, c| match c {
+                ')' => n + 1, '(' => n - 1, _ => n,
+            }));
+            if *n <= 0 { break }
+            *n -= 1;
+        } else if !punct(c) { break }
+        keep -= 1;
     }
     let url = st(&u[..keep]); let moved: S = u[keep..].to_vec();
     if valid(&url) || refs::parse(&url).is_some() {
