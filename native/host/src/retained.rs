@@ -212,6 +212,12 @@ pub(crate) fn release_hot_packed() {
     drop(entries);
 }
 
+#[cfg(test)]
+pub(crate) fn hot_packed_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn hot_packed_contains(data: &Arc<[u8]>) -> bool {
     let g = HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner());
     let key = Arc::downgrade(data);
@@ -1050,6 +1056,7 @@ impl Packed {
 #[cfg(test)]
 #[test]
 fn packed_round_trip_preserves_order_and_unicode() {
+    let _hot_guard = hot_packed_test_lock();
     assert!(std::mem::size_of::<Packed>() <= std::mem::size_of::<serde_json::Value>());
     let value = serde_json::json!({"z":["🧩".repeat(4096), 1.25], "a":null});
     let packed = Packed::from(value.clone());
