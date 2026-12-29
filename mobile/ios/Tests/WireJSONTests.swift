@@ -103,6 +103,13 @@ check(byWord.values.allSatisfy { !$0.missing && !$0.isSkill && $0.sigil == Strin
 check(DWordRef(word: ">gone", kind: "thread", label: "Gone").opens == false && DWordRef(word: "@x", kind: "bot").shown == "x", "a ref without an id does not open; without a label it is its word", "")
 check(DWordRef(word: "$odd", kind: "thread", id: "t1", state: "missing").missing == false, "only a skill is ever missing", "")
 check(["@", ">", "%", "#", "&", "~", "$", "!"].map(DWordRef.kind(sigil:)) == ["bot", "thread", "project", "room", "model", "machine", "skill", ""], "the kind a sigil names", "")
+// Only a successful, empty page can clear the last post during a refresh.
+check(WireJSON.decode(frame(#"{"posts":[]}"#), as: DPosts.self)?.posts.isEmpty == true, "an empty room is authoritative", "")
+check(WireJSON.decode(frame(#"{"posts":[{"id":"p1","text":"hello"}]}"#), as: DPosts.self)?.posts.first?.id == "p1", "a room page", "")
+for invalid in ["{}", #"{"posts":null}"#, #"{"posts":"invalid"}"#, #"{"posts":[null]}"#] {
+    check(WireJSON.decode(frame(invalid), as: DPosts.self) == nil, "an invalid page cannot empty a room", invalid)
+}
+
 // the entry as the phone keeps it (its cache) carries the refs
 let kept = said.flatMap { try? JSONEncoder().encode($0) }.flatMap { try? JSONDecoder().decode(DEntry.self, from: $0) }
 check(kept?.refs == said?.refs && kept?.refs.isEmpty == false, "refs survive the cache", "")

@@ -2343,7 +2343,7 @@ final class DataClient {
     func deleteMessage(_ tid: String, _ id: String) async {
         do { _ = try await call("message.delete", MessageDelete.param(thread: tid, id: id), as: DEmpty.self); dropEntry(tid, id) } catch { say(MessageDelete.refusal(error.localizedDescription, post: false)) }
     }
-    /// A room's posts changed by a delete: the open room reads them again.
+    /// A send or deletion invalidated the open room's posts.
     private(set) var roomPostsMoved = 0
     func roomPostDelete(_ room: String, _ id: String) async {
         do { _ = try await call("room.post.delete", MessageDelete.postParam(room: room, id: id), as: DEmpty.self); roomPostsMoved += 1 } catch { say(MessageDelete.refusal(error.localizedDescription, post: true)) }
@@ -2709,11 +2709,22 @@ final class DataClient {
     func botDelete(_ bot: String) async { _ = try? await call("bot.delete", ["bot": bot]) as DEmpty; await loadBots() }
     /// Delete room (`room.delete`; the row asked first), and the list is read again.
     func roomDelete(_ room: String) async { _ = try? await call("room.delete", ["room": room]) as DEmpty; await loadBots() }
-    func roomPosts(_ room: String) async -> [DPost] { ((try? await call("room.posts", ["room": room, "limit": 60]) as DPosts)?.posts) ?? [] }
+    // A failed read during reconnect tells us nothing about whether the room is empty,
+    // whereas an explicit `ROOM_DELETED` reply confirms the room was deleted.
+    func roomPosts(_ room: String) async -> RoomRefresh.Outcome<DPost> {
+        do {
+            return .posts(try await call("room.posts", ["room": room, "limit": 60], as: DPosts.self).posts)
+        } catch let e as DError where RoomRefresh.isRoomDeleted(code: e.code) {
+            return .deleted
+        } catch {
+            return .transientFailure
+        }
+    }
     func roomPost(_ room: String, _ text: String, images: [Data] = [], swarm: Bool = false) async throws {
         var params: [String: Any] = ["room": room, "text": text, "clientId": UUID().uuidString]
         if !images.isEmpty { params["attachments"] = Self.attachmentsParam(images) }
         _ = try await call(swarm ? "swarm.post" : "room.post", params, as: DEmpty.self)
+        if !swarm { roomPostsMoved += 1 }
     }
 
     // MARK: swarms (feature swarm, docs/SWARM.md Client data)

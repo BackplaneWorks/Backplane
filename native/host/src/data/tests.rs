@@ -1575,6 +1575,15 @@ async fn room_images_data_post_replay_and_snapshot() {
         json!([{"data":img["data"],"mime":"image/jpeg"}]),json!(vec![img;9])] {
         assert_eq!(ask(&mut ws,4,"room.post",json!({"room":"r1","text":"","attachments":list})).await["ok"],false);
     }
+    let missing=ask(&mut ws,5,"room.posts",json!({"room":"never-seen"})).await;
+    assert_eq!(missing["ok"],false,"{missing}");
+    assert_eq!(missing["error"],"unknown room","{missing}");
+    assert!(missing.get("errorCode").is_none(),"missing/unavailable room must not report ROOM_DELETED: {missing}");
+    assert_eq!(ask(&mut ws,6,"room.delete",json!({"room":"r1"})).await["ok"],true);
+    let deleted=ask(&mut ws,7,"room.posts",json!({"room":"r1"})).await;
+    assert_eq!(deleted["ok"],false,"{deleted}");
+    assert_eq!(deleted["error"],"unknown room","{deleted}");
+    assert_eq!(deleted["errorCode"],"ROOM_DELETED","deleted room must report ROOM_DELETED: {deleted}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads=2)]

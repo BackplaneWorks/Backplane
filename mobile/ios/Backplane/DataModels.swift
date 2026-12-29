@@ -586,9 +586,7 @@ struct DPost: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey { case id, from, text, at, copy, images }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); from = c.str(.from); text = c.str(.text); at = c.int(.at); images = (try? c.decode([String].self, forKey: .images)) ?? []; copy = try? c.decode([DCopyPiece].self, forKey: .copy) }
 }
-struct DPosts: Decodable { var posts: [DPost]
-    enum CodingKeys: String, CodingKey { case posts }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); posts = (try? c.decode([DPost].self, forKey: .posts)) ?? [] } }
+struct DPosts: Decodable { let posts: [DPost] }
 struct DThreadOpt: Decodable { var thread: DThread?
     enum CodingKeys: String, CodingKey { case thread }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); thread = try? c.decode(DThread.self, forKey: .thread) } }
