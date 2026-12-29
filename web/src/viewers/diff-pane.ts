@@ -57,6 +57,27 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
   const shut = new Set<string>();       // files folded away
   const opened = new Set<string>();     // context stretches opened: "<file>:<from>"
   const shown = new Set<string>();      // resolved comments opened
+  // Per-render DOM indices so j/k focus and line-drag selection update in O(|delta|) without DOM walks.
+  const rowEls = new Map<string, Map<number, HTMLElement[]>>();
+  const splitAnchors = new Map<string, Map<number, { after: HTMLElement; side: "is-left" | "is-right" }>>();
+  const hunkEls = new Map<number, HTMLElement>();
+  let pickedRange: { file: string; lo: number; hi: number } | null = null;
+  let selbarEl: HTMLElement | null = null;
+
+  function indexRow(file: string, ri: number, ...nodes: HTMLElement[]): void {
+    if (ri < 0) return;
+    let byRow = rowEls.get(file);
+    if (!byRow) { byRow = new Map(); rowEls.set(file, byRow); }
+    const list = byRow.get(ri);
+    if (list) list.push(...nodes);
+    else byRow.set(ri, nodes);
+  }
+  function indexSplitAnchor(file: string, ri: number, after: HTMLElement, side: "is-left" | "is-right"): void {
+    if (ri < 0) return;
+    let byRow = splitAnchors.get(file);
+    if (!byRow) { byRow = new Map(); splitAnchors.set(file, byRow); }
+    byRow.set(ri, { after, side });
+  }
 
   const root = el("div", "bp-pane bp-diff-pane");
   root.setAttribute("data-testid", "pane-diff");
@@ -221,6 +242,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
   function unifiedRow(f: DiffFile, r: DiffRow, ri: number): HTMLElement {
     const row = el("div", `bp-dr${rowClass(r)}${picked(f, ri) ? " is-picked" : ""}${r.s ? " is-staged" : ""}`);
     row.dataset.ri = String(ri);
+    indexRow(f.name, ri, row);
     if (r.k === 3) { row.append(el("span", "bp-diff-no"), el("span", "bp-diff-no"), el("span", "bp-diff-sign"), el("span", "bp-diff-code", r.t)); return row; }
     row.append(gutter(f, ri, r.o, "is-old"), gutter(f, ri, r.n, "is-new"), el("span", "bp-diff-sign", r.k === 1 ? "+" : r.k === 2 ? "−" : ""), codeCell(r, "bp-diff-code"), plus(f, ri));
     return row;
@@ -232,6 +254,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     const c = codeCell(r, `bp-diff-code${tone}${side === "r" ? " is-right" : ""}${picked(f, ri) ? " is-picked" : ""}${r.s ? " is-staged" : ""}`);
     c.dataset.ri = String(ri);
     if (r.k !== 0 || side === "r") c.append(plus(f, ri));
+    indexRow(f.name, ri, no, c);
     return [no, c];
   }
 
@@ -336,6 +359,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
       }
     }
     barEl.append(btn("✕", "bp-diff-link", "Clear the selection (esc)", () => { sel = null; confirm = null; render(); }));
+    selbarEl = barEl;
     return barEl;
   }
 
@@ -344,6 +368,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     const h = el("div", `bp-dh${stop === focus ? " is-focus" : ""}`);
     h.setAttribute("data-testid", "diff-hunk");
     h.dataset.stop = String(stop);
+    if (stop >= 0) hunkEls.set(stop, h);
     const parts = headerParts(r.t);
     h.append(el("span", "bp-dh-range", parts.range), el("span", "bp-dh-ctx", parts.context));
     if (r.st === "all") h.append(el("span", "bp-diff-chip is-staged", "Staged"));
@@ -365,6 +390,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
   function fileBlock(f: DiffFile, fi: number, stops: [number, number][], mode: "split" | "unified"): HTMLElement {
     const block = el("section", `bp-diff-file${shut.has(f.name) ? " is-shut" : ""}`);
     block.setAttribute("data-testid", "diff-file");
+    block.dataset.file = f.name;
     const head = el("header", "bp-diff-file-head");
     const badge = statusBadge(f.status);
     const tog = btn(shut.has(f.name) ? "▸" : "▾", "bp-diff-tog", shut.has(f.name) ? "Show this file" : "Hide this file", () => { if (shut.has(f.name)) shut.delete(f.name); else shut.add(f.name); render(); });
@@ -407,12 +433,18 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     const rows = el("div", `bp-diff-rows is-${mode}`);
     const folds = foldContext(f.lines).filter((x) => !opened.has(`${f.name}:${x.from}`));
     const foldAt = new Map<number, number>(folds.map((x) => [x.from, x.to]));
-    const hidden = (ri: number) => folds.some((x) => ri >= x.from && ri <= x.to);
+    let fk = 0;
+    const hidden = (ri: number) => {
+      while (fk < folds.length && folds[fk].to < ri) fk++;
+      return fk < folds.length && ri >= folds[fk].from;
+    };
     const foldRow = (from: number, to: number) => {
       const b = btn(`⋯ ${to - from + 1} unchanged lines`, "bp-diff-fold", "Show these lines", () => { opened.add(`${f.name}:${from}`); render(); });
       return b;
     };
-    const stopOf = (ri: number) => stops.findIndex(([a, b]) => a === fi && b === ri);
+    const stopByRow = new Map<number, number>();
+    for (let si = 0; si < stops.length; si++) if (stops[si][0] === fi) stopByRow.set(stops[si][1], si);
+    const stopOf = (ri: number) => stopByRow.get(ri) ?? -1;
     if (mode === "unified") {
       f.lines.forEach((r, ri) => {
         if (foldAt.has(ri)) rows.append(foldRow(ri, foldAt.get(ri) as number));
@@ -432,7 +464,12 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
           else rows.append(el("div", "bp-diff-wide is-meta", s.full.t));
           continue;
         }
-        rows.append(...splitSide(f, s.left, s.li, "l"), ...splitSide(f, s.right, s.ri, "r"));
+        const leftEls = splitSide(f, s.left, s.li, "l");
+        const rightEls = splitSide(f, s.right, s.ri, "r");
+        rows.append(...leftEls, ...rightEls);
+        const afterEl = rightEls[rightEls.length - 1];
+        if (s.left && s.li !== s.ri) indexSplitAnchor(f.name, s.li, afterEl, "is-left");
+        if (s.right) indexSplitAnchor(f.name, s.ri, afterEl, "is-right");
         // a comment sits under the column it was written on (context is one row on both sides: its comments are on new lines)
         const l = s.left && s.li !== s.ri ? under(f, s.left, s.li) : null, r = s.right ? under(f, s.right, s.ri) : null;
         if (l) { l.classList.add("is-left"); rows.append(l); }
@@ -447,6 +484,11 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
   function render(): void {
     renderBar();
     if (!page) return;
+    rowEls.clear();
+    splitAnchors.clear();
+    hunkEls.clear();
+    selbarEl = null;
+    pickedRange = sel ? { file: sel.file, lo: Math.min(sel.a, sel.b), hi: Math.max(sel.a, sel.b) } : null;
     const top = body.scrollTop;
     const mode = effectiveMode(modePref, width);
     const frag = document.createDocumentFragment();
@@ -474,14 +516,85 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     if (!g || g.dataset.ri === undefined || !g.dataset.file) return null;
     return { file: g.dataset.file, ri: Number(g.dataset.ri) };
   }
+  function setPicked(byRow: Map<number, HTMLElement[]> | undefined, from: number, to: number, on: boolean): void {
+    if (!byRow || from > to) return;
+    for (let ri = from; ri <= to; ri++) {
+      const nodes = byRow.get(ri);
+      if (!nodes) continue;
+      for (const node of nodes) {
+        if (on) node.classList.add("is-picked");
+        else node.classList.remove("is-picked");
+      }
+    }
+  }
+  function syncPicked(fileName: string, lo: number, hi: number): boolean {
+    const byRow = rowEls.get(fileName);
+    if (!byRow) return false;
+    const isSplit = effectiveMode(modePref, width) === "split";
+    const unifiedAnchor = !isSplit ? byRow.get(hi)?.[0] : undefined;
+    const splitAnchor = isSplit ? splitAnchors.get(fileName)?.get(hi) : undefined;
+    if (!composer && page && (isSplit ? !splitAnchor : !unifiedAnchor)) return false;
+
+    const prev = pickedRange;
+    if (!prev) {
+      setPicked(byRow, lo, hi, true);
+    } else if (prev.file !== fileName) {
+      setPicked(rowEls.get(prev.file), prev.lo, prev.hi, false);
+      setPicked(byRow, lo, hi, true);
+    } else {
+      setPicked(byRow, prev.lo, Math.min(prev.hi, lo - 1), false);
+      setPicked(byRow, Math.max(prev.lo, hi + 1), prev.hi, false);
+      setPicked(byRow, lo, Math.min(hi, prev.lo - 1), true);
+      setPicked(byRow, Math.max(lo, prev.hi + 1), hi, true);
+    }
+    pickedRange = { file: fileName, lo, hi };
+
+    if (selbarEl) {
+      const wrap = selbarEl.parentElement;
+      selbarEl.remove();
+      if (wrap?.classList.contains("bp-diff-under") && wrap.childElementCount === 0) wrap.remove();
+      selbarEl = null;
+    }
+    if (!composer && page) {
+      const f = page.files.find((x) => x.name === fileName);
+      if (f) {
+        if (!isSplit && unifiedAnchor) {
+          const next = unifiedAnchor.nextElementSibling as HTMLElement | null;
+          if (next?.classList.contains("bp-diff-under")) next.append(selectionBar(f));
+          else {
+            const wrap = el("div", "bp-diff-under");
+            wrap.append(selectionBar(f));
+            unifiedAnchor.after(wrap);
+          }
+        } else if (isSplit && splitAnchor) {
+          let prevEl = splitAnchor.after;
+          let next = prevEl.nextElementSibling as HTMLElement | null;
+          if (splitAnchor.side === "is-right" && next?.classList.contains("bp-diff-under") && next.classList.contains("is-left")) {
+            prevEl = next;
+            next = next.nextElementSibling as HTMLElement | null;
+          }
+          if (next?.classList.contains("bp-diff-under") && next.classList.contains(splitAnchor.side)) {
+            next.append(selectionBar(f));
+          } else {
+            const wrap = el("div", "bp-diff-under");
+            wrap.classList.add(splitAnchor.side);
+            wrap.append(selectionBar(f));
+            prevEl.after(wrap);
+          }
+        }
+      }
+    }
+    return true;
+  }
   body.addEventListener("mousedown", (e) => {
     const g = gutterOf(e.target);
     if (!g || e.button !== 0 || g.ri < 0) return;
     e.preventDefault();
+    const hadModal = composer !== null || confirm !== null;
     if (e.shiftKey && sel && sel.file === g.file) sel = { file: g.file, a: sel.a, b: g.ri };
     else sel = { file: g.file, a: g.ri, b: g.ri };
     composer = null; confirm = null; dragging = true;
-    render();
+    if (hadModal || !syncPicked(sel.file, Math.min(sel.a, sel.b), Math.max(sel.a, sel.b))) render();
   });
   body.addEventListener("mouseover", (e) => {
     if (!dragging || !sel) return;
@@ -491,7 +604,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     const f = page?.files.find((x) => x.name === sel!.file);
     if (!f || f.lines[g.ri]?.k === 4 || hunkOf(f.lines, g.ri) !== hunkOf(f.lines, sel.a)) return;
     sel = { ...sel, b: g.ri };
-    render();
+    if (!syncPicked(sel.file, Math.min(sel.a, sel.b), Math.max(sel.a, sel.b))) render();
   });
   const endDrag = () => { dragging = false; };
   window.addEventListener("mouseup", endDrag);
@@ -501,11 +614,17 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     if (!page) return;
     const stops = hunkStops(page.files);
     if (stops.length === 0) return;
+    const prevFocus = focus;
     focus = Math.max(0, Math.min(stops.length - 1, focus + d));
     const [fi] = stops[focus];
-    shut.delete(page.files[fi].name);
-    render();
-    body.querySelector<HTMLElement>(`.bp-dh[data-stop="${focus}"]`)?.scrollIntoView({ block: "center" });
+    if (shut.has(page.files[fi].name)) {
+      shut.delete(page.files[fi].name);
+      render();
+    } else if (focus !== prevFocus) {
+      hunkEls.get(prevFocus)?.classList.remove("is-focus");
+      hunkEls.get(focus)?.classList.add("is-focus");
+    }
+    hunkEls.get(focus)?.scrollIntoView({ block: "center" });
   }
   function focused(): { f: DiffFile; r: DiffRow; ri: number } | null {
     if (!page || focus < 0) return null;
