@@ -8,6 +8,7 @@ import { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "../
 // @ts-ignore virtual module injected by web/build.ts: the words only this chunk says
 import { CATALOGS } from "virtual:i18n";
 import type { ViewerHostApi } from "../app";
+import { HeldModel } from "./byte-patch";
 import type { RailEntry } from "../rail";
 import { decodeCbor, decodePlot2DFrame, isPlotFrame, type BloodFfiScenePayload, type CborValue, type Plot2DFrame, type PlotChunk } from "./cbor";
 import { mountBrowserPane } from "./browser";
@@ -371,6 +372,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let pendingBytes = 0;
   const heldChunks = new Map<string, { id?: string; chunks: PlotChunk[] }>();
   const recovering = new Set<string>();
+  const heldModel = new HeldModel();
   let overflow = false;
   const chunkCache = new Map<string, PlotChunk>();
   let filesInfo: ViewerFilesReply = {};
@@ -883,6 +885,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     forcedWatch = false;
     activeKeys.clear();
     heldChunks.clear();
+    heldModel.clear();
     clearPending();
     watchPending = true;
     compareKeyPrefix = "";
@@ -1946,6 +1949,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     });
     activeKeys.clear();
     heldChunks.clear();
+    heldModel.clear();
     watchPending = false;
     clearPending();
     clearStage();
@@ -2246,7 +2250,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       return;
     }
 
-    const params: Record<string, unknown> = { thread: threadId, places: true }; // equal parts of a 3D model come once (mesh-worker.ts unfold)
+    const params: Record<string, unknown> = { thread: threadId, places: true, patch: true }; // equal parts of a 3D model come once (mesh-worker.ts unfold), a changed one as a patch (byte-patch.ts)
     if (force) params.force = true;
 
     if (page === "mech") {
@@ -2315,10 +2319,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     setOverlay(retryable ? "error" : "empty", none || "Nothing to display", retryable);
   }
 
-  function recoverPlot(key: string, manual = false): void {
+  /** `model`: a patch that did not fit: the model on show stays while the whole one is asked for. */
+  function recoverPlot(key: string, manual = false, model = false): void {
     if (!activeKeys.has(key)) return;
     heldChunks.delete(key);
-    setOverlay("error", t("gpui.c.plot.badref", "Invalid geometry reference. Retry to reload this view."),
+    if (!model) setOverlay("error", t("gpui.c.plot.badref", "Invalid geometry reference. Retry to reload this view."),
       true, false, () => recoverPlot(key, true));
     if (!manual && recovering.has(key)) return;
     recovering.add(key);
@@ -2344,7 +2349,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     if (!isPlotFrame(bytes) && !(bytes.length > 2 && bytes[0] >= 0xa0 && bytes[0] <= 0xb9)) return;
     const decoded = decodeCbor(bytes);
     if (!decoded || typeof decoded !== "object" || Array.isArray(decoded) || decoded instanceof Uint8Array) return;
-    const map = decoded as Record<string, CborValue>;
+    let map = decoded as Record<string, CborValue>;
     if (map.t !== "plot") return;
     if (typeof map.offline === "boolean" && typeof map.link === "string") {
       if (threadId.startsWith(`${map.link}~`)) {
@@ -2384,7 +2389,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       return;
     }
 
+    const frame3d = heldModel.take(bytes, map);
+    if (!frame3d) { recoverPlot(key, false, true); return; }
+    if (frame3d !== bytes) map = decodeCbor(frame3d) as Record<string, CborValue>;
     if (map.mesh instanceof Uint8Array || map.parts) {
+      if (!map.part && !map.parts) recovering.delete(key);
       solid3d?.handleFrame(map);
       return;
     }
@@ -2492,6 +2501,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         selectedMech = "";
         mechCat = null;
         heldChunks.clear();
+    heldModel.clear();
         followOn = false;
         followPaused = false;
         followSeq = 0;

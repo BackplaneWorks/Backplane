@@ -674,13 +674,17 @@ class PlotStore {
     private val recovering = mutableSetOf<String>()
     fun current(serial: Int) = gate.serial == serial
     fun needsRecovery(key: String, serial: Int) = current(serial) && key in recovering && wanted(key) == true
-    fun stop() { gate.stop(); disk = null; stopRecovery() }
+    fun stop() { gate.stop(); disk = null; stopRecovery(); queue.execute { model.clear() } }
     fun retry(key: String) { if (wanted(key) == true) watchWhole?.invoke(key) }
     private fun show(f: PlotFrame) {
         frame = f; keepFrame()
         if (!f.badReference) recovering.remove(f.key)
         else if (recovering.add(f.key)) retry(f.key)
     }
+    /** The 3D model's frame received last (on `queue`): a changed one comes as a patch of it. */
+    private val model = HeldModel()
+    /** A patch that did not fit it: the whole model is asked for, once; the one on show stays until it comes. */
+    private fun lost(key: String) { if (wanted(key) != false && recovering.add(key)) retry(key) }
     private fun stopRecovery() {
         watchWhole = null; recovering.clear(); kept2D.offer(emptyList())
     }
@@ -720,7 +724,9 @@ class PlotStore {
     /** The hub named the view's plots: what waited for them is shown, the rest dropped; the cached model shows if it is of this view's file. */
     fun shown(keys: List<String>, serial: Int) {
         if (serial != gate.serial) return // the answer for a viewer that was left
-        for (p in gate.shown(keys, serial)) { if (p.f != null) show(p.f) else if (p.o != null) route(p.o) }
+        val waiting = gate.shown(keys, serial)
+        recovering.toList().forEach { retry(it) } // a patch lost before the answer
+        for (p in waiting) { if (p.f != null) show(p.f) else if (p.o != null) route(p.o) }
         disk?.let { o -> val key = o["key"] as String; if (gate.wanted(key) == true && mesh?.key != key) showDisk(o, key) }
         disk = null
     }
@@ -762,7 +768,7 @@ class PlotStore {
     fun reset() {
         generation += 1; stopRecovery(); disk = null
         assets.reset()
-        held.clear()
+        held.clear(); queue.execute { model.clear() }
         parts.reset()
         splitFrames.clear()
         frame = null
@@ -774,8 +780,11 @@ class PlotStore {
     fun receive(b: ByteArray) {
         val gen = generation
         queue.execute {
-            val o = runCatching { Cbor.decode(b) as? Map<String, Any?> }.getOrNull() ?: return@execute
+            var o = runCatching { Cbor.decode(b) as? Map<String, Any?> }.getOrNull() ?: return@execute
             val key = o["key"] as? String ?: ""
+            val whole = model.take(b, o)
+            if (whole == null) { main.post { if (gen == generation) lost(key) }; return@execute }
+            if (whole !== b) o = runCatching { Cbor.decode(whole) as? Map<String, Any?> }.getOrNull() ?: return@execute
             val fam = (o["fam"] as? String)?.takeIf { it.isNotEmpty() } ?: key
             // a 3D model: with its parts (2) or the board alone (3)
             val solid = key.startsWith("2|") || key.startsWith("3|") || key.startsWith("4|")
@@ -828,6 +837,7 @@ class PlotStore {
     /** A model or a plot's absence, on the main thread: for the view on show, waiting for it, or dropped */
     private fun route(o: Map<String, Any?>) {
         val key = o["key"] as? String ?: ""
+        if (isModel(o)) recovering.remove(key)
         when (wanted(key)) { null -> { park(key, o, null); return }; false -> return; true -> {} }
         val fam = (o["fam"] as? String)?.takeIf { it.isNotEmpty() } ?: key
         val solid = key.startsWith("2|") || key.startsWith("3|") || key.startsWith("4|")

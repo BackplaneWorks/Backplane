@@ -86,11 +86,12 @@ extension DataClient {
     func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "") async throws {
         var p: [String: Any] = ["thread": thread, "kind": kind]; if !path.isEmpty { p["path"] = path }; if !board.isEmpty { p["board"] = board }; if !tree.isEmpty { p["tree"] = tree }
         if kind == "schematic" || kind == "split" { p["sheets"] = true }
+        if !kind.isEmpty { p["patch"] = true } // a changed 3D model comes as a patch of the one held (BytePatch.swift)
         let slot = kind.hasPrefix("3d") ? [hubName, thread, kind, path].joined(separator: "|") : ""
         let begun = plots.begin(slot), serial = begun.serial
         if !begun.kept.isEmpty { p["kept"] = begun.kept }
         let pages = PlotStore.pages(kind: kind, project: threads.first { $0.id == thread }?.project ?? thread, path: path, board: board)
-        if PlotStore.shows2D(kind: kind, path: path) {
+        if !kind.isEmpty {
             let token = serial
             var full = p
             full["force"] = true
@@ -107,7 +108,7 @@ extension DataClient {
                     }
                 }
             }
-            if has("keptChunks") { p["keptChunks"] = plots.keptChunkHashes(pages) }
+            if has("keptChunks"), PlotStore.shows2D(kind: kind, path: path) { p["keptChunks"] = plots.keptChunkHashes(pages) }
         }
         do {
             let r: DWatch = try await call("viewer.watch", p)

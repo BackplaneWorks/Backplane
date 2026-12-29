@@ -2585,9 +2585,10 @@ object DataClient {
             if (path.isNotEmpty()) put("path", path)
             if (board.isNotEmpty()) put("board", board)
             if (tree.isNotEmpty()) put("tree", tree)
+            if (kind.isNotEmpty()) put("patch", true) // a changed 3D model comes as a patch of the one held (BytePatch.kt)
         }
         withContext(Dispatchers.Main.immediate) {
-            if (plots.current(serial) && PlotStore.shows2D(kind, path)) {
+            if (plots.current(serial) && kind.isNotEmpty()) {
                 val full = JSONObject(params.toString()).put("force", true)
                 plots.watchWhole = { key ->
                     scope.launch {
@@ -2602,7 +2603,7 @@ object DataClient {
                         }
                     }
                 }
-                if (has("keptChunks")) params.put("keptChunks", JSONArray(plots.keptChunkHashes(pages)))
+                if (has("keptChunks") && PlotStore.shows2D(kind, path)) params.put("keptChunks", JSONArray(plots.keptChunkHashes(pages)))
             }
         }
         if (kept.isNotEmpty()) params.put("kept", kept)

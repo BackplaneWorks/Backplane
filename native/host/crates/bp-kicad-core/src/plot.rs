@@ -182,6 +182,18 @@ pub fn short_frame(key: &str, so: &Solid, s: &Short) -> Vec<u8> {
     o
 }
 
+/// A piece of a `patch_frame`: `Copy(at, n)` of the frame the client holds, or new bytes.
+pub enum Op<'a> { Copy(u32, u32), New(&'a [u8]) }
+/// A model's frame as a patch of the one sent before it: `{1: "plot", 31: key, hash, patch: [at, n | bytes, ...]}`, `hash` that of the whole new frame.
+pub fn patch_frame(key: &str, hash: u64, ops: &[Op]) -> Vec<u8> {
+    let mut o = Vec::with_capacity(64 + key.len() + ops.iter().map(|x| match x { Op::Copy(..) => 10, Op::New(b) => 5 + b.len() }).sum::<usize>());
+    head(&mut o, 5, 4); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
+    text(&mut o, "hash"); hex16(&mut o, hash);
+    text(&mut o, "patch"); head(&mut o, 4, ops.iter().map(|x| match x { Op::Copy(..) => 2, Op::New(_) => 1 }).sum());
+    for x in ops { match x { Op::Copy(at, n) => { uint(&mut o, *at); uint(&mut o, *n) } Op::New(b) => bytes(&mut o, b) } }
+    o
+}
+
 /// The parts of a board's model start again: `{1: "plot", 31: key, parts: {of, rev}}` (docs/PHONE-DATA.md).
 pub fn parts_frame(key: &str, of: u32, rev: &str) -> Vec<u8> {
     let mut o = Vec::with_capacity(64 + key.len() + rev.len());

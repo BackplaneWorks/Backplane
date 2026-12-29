@@ -142,7 +142,7 @@ struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: 
 /// `kept`: the id (`plot::mesh_id`) of the model the client already holds from an earlier visit; that model is not sent again
 /// `parts_at`: how many of its source's part frames this watcher has been sent
 /// `late`: its client had no room for the picture, model or parts now (it has not read the last ones yet): `catch_up` sends what is newest then
-struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, plot_id: u64, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize, late: bool }
+struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, plot_id: u64, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize, late: bool, /** the 3D model this client was sent last and whether its equal parts were written once: what a patch is made from (`State::patches`) */ base: Option<(Arc<Plot>, bool)> }
 /// A view opened on a project that has no board or schematic yet ("No schematic in this project yet"): what it asked for, kept so the
 /// drawing appears by itself when an agent makes the file (`poll` looks for it; any other watch or a stop by that client ends the wait).
 #[derive(Clone, Debug, PartialEq)]
@@ -172,10 +172,18 @@ const STILL: Duration = Duration::from_secs(2 * 60);
 /// `took`: how long the last read of each 3D source's file took (ms), told as the estimate of the next one
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `places`: the clients that put equal parts at their places themselves (`viewer.watch {places}`: plot::short_frame)
+/// `patches`: the clients that take a changed 3D model as a patch of the one they hold (`viewer.watch {patch}`: wire/bytepatch.rs)
 /// `waiting`: the clients whose view shows "no board/schematic yet", `looking`: the projects being looked at for them
 /// `away`: the clients whose view waits for a folder that does not answer, each with the number of that watch
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, looking: std::collections::HashSet<String>, away: HashMap<u64, u64>, aways: u64, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, patches: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, looking: std::collections::HashSet<String>, away: HashMap<u64, u64>, aways: u64, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+
+/// A patch from the model `from` (as it was sent) to a newer one, as the frame that carries it.
+struct ModelPatch { from: (Arc<Plot>, bool), short: bool, frame: Vec<u8> }
+/// A 3D model's frame, its equal parts written once for a client that places them itself (`short`).
+fn model_frame(ky: &str, so: &plot::Solid, short: bool) -> Vec<u8> {
+    match &so.short { Some(s) if short => plot::short_frame(ky, so, s), _ => plot::solid_frame(ky, so) }
+}
 
 /// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
 pub const LEFT_MODELS: usize = 4;
@@ -373,7 +381,7 @@ impl Plots {
               let held_already = fold && st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
               let room = st.subs.get(&client).map_or(0, |v| v.len()) < MAX_WATCH_SOURCES;
               let (kc, wch) = if force { (Default::default(), false) } else { (offered.clone(), true) };
-              if !held_already && (!fold || room) { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh, fresh: true, plot_id: 0, kept: if !force && solid_kind(k) && (kept.0.is_empty() || kept.0 == ky) { kept.1 } else { 0 }, kept_chunks: kc, with_chunk_hashes: wch, parts_at, late: false }); }
+              if !held_already && (!fold || room) { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh, fresh: true, plot_id: 0, kept: if !force && solid_kind(k) && (kept.0.is_empty() || kept.0 == ky) { kept.1 } else { 0 }, kept_chunks: kc, with_chunk_hashes: wch, parts_at, late: false, base: None }); }
               else if !held_already { continue }
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: f.clone(), ..Default::default() });
               s.root = root.to_string();
@@ -421,7 +429,7 @@ impl Plots {
                   let held = st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
                   if held { continue }
                   if st.subs.get(&client).map_or(0, |v| v.len()) >= MAX_WATCH_SOURCES { continue }
-                  st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false });
+                  st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false, base: None });
                   let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
                   s.root = root.to_string(); s.file = file;
                   if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
@@ -430,7 +438,7 @@ impl Plots {
               if !force {
                   if let Some(i) = old.iter().position(|o| o.key == ky) { let o = old.swap_remove(i); st.subs.entry(client).or_default().push(o); continue }
               }
-              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false });
+              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false, base: None });
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
               s.root = root.to_string();
               s.file = file;
@@ -479,7 +487,7 @@ impl Plots {
               if !force {
                   if let Some(i) = old.iter().position(|o| o.key == ky) { let o = old.swap_remove(i); st.subs.entry(client).or_default().push(o); continue }
               }
-              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false });
+              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None });
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
               s.root = root.to_string();
               s.file = file;
@@ -521,10 +529,12 @@ impl Plots {
     pub fn watched_keys(&self, client: u64) -> Vec<String> { self.st.lock().unwrap().subs.get(&client).map(|v| v.iter().map(|s| s.key.clone()).collect()).unwrap_or_default() }
     pub fn stop(&self, client: u64) { self.drop_subs(client) }
     /// Whether this client's request says it puts equal parts at their places (`places: true`); each watch says it anew.
+    /// The same for `patch: true` (a changed 3D model as a patch of the one it holds).
     /// Never with BACKPLANE_STEP_FLAT=1: every client then gets the whole mesh, also of a model kept from before.
     pub fn takes_places(&self, client: u64, p: &Value) { self.takes_places_unless(super::stepglb::flat(), client, p) }
     fn takes_places_unless(&self, flat: bool, client: u64, p: &Value) {
         let mut st = self.st.lock().unwrap();
+        if p.get("patch").and_then(Value::as_bool) == Some(true) { st.patches.insert(client); } else { st.patches.remove(&client); }
         if !flat && p.get("places").and_then(Value::as_bool) == Some(true) { st.places.insert(client); } else { st.places.remove(&client); }
     }
     /// The thread a connection's installed set was made for (None: it holds no set).
@@ -537,7 +547,7 @@ impl Plots {
     /// The sources stay (no gc here): the watch that follows takes them up again.
     pub fn forget(&self, client: u64) { let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); }
     fn drop_subs(&self, client: u64) {
-        let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.places.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
+        let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.places.remove(&client); st.patches.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
     }
     /// The views waiting for a project's first board or schematic: each whose file is there now is watched as if it had just been opened
     /// (same key, so the client's "none" gives way to the drawing). Each folder is looked at for itself, one look at a time.
@@ -599,7 +609,12 @@ impl Plots {
         {
             let mut st = self.st.lock().unwrap();
             let Some(sub) = st.subs.get_mut(&client).and_then(|v| v.iter_mut().find(|s| s.key == ky)) else { return false };
-            if !ky.starts_with("0|") && !ky.starts_with("1|") && !ky.starts_with("5|") { return false }
+            match ky.split('|').next() {
+                Some("0" | "1" | "5") => {}
+                // a 3D model (a patch that did not fit): the whole, and its parts after it
+                Some("2" | "3" | "4") => { sub.mesh.clear(); sub.base = None; sub.kept = 0; sub.parts_at = 0; }
+                _ => return false,
+            }
             sub.held.clear();
             sub.kept_chunks.clear();
             sub.fresh = true;
@@ -652,22 +667,52 @@ impl Plots {
     fn send_to(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>) {
         self.send_to_gen(hub, ky, p, only, None);
     }
+    /// The patches from the models the watchers of `ky` hold to `p`, for those that take one: each pair once, and not under the state's lock
+    /// (it reads both models whole). None for a pair that shares less than half.
+    fn model_patches(&self, ky: &str, p: &Arc<Plot>, only: Option<u64>) -> Vec<ModelPatch> {
+        let Some(so) = &p.solid else { return vec![] };
+        let mut pairs: Vec<((Arc<Plot>, bool), bool)> = vec![];
+        { let st = self.st.lock().unwrap();
+          for (client, subs) in st.subs.iter().filter(|(c, _)| only.is_none_or(|o| o == **c) && st.patches.contains(*c)) {
+              let short = st.places.contains(client);
+              for b in subs.iter().filter(|s| s.key == ky).filter_map(|s| s.base.as_ref()) {
+                  if !Arc::ptr_eq(&b.0, p) && !pairs.iter().any(|(h, s)| Arc::ptr_eq(&h.0, &b.0) && h.1 == b.1 && *s == short) { pairs.push((b.clone(), short)) }
+              }
+          } }
+        pairs.into_iter().filter_map(|(from, short)| {
+            let had = from.0.solid.as_ref().filter(|h| h.d != so.d)?;
+            let frame = crate::wire::bytepatch::model(ky, &model_frame(ky, had, from.1), &model_frame(ky, so, short))?;
+            Some(ModelPatch { from, short, frame })
+        }).collect()
+    }
     /// Publish `p` to watchers of `ky` only if `expected_gen` still matches `Src::read_gen` under `self.st`.
     /// Prevents a late-finishing older render from ever overwriting a newer revision on the client.
     fn send_to_gen(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>, expected_gen: Option<u64>) -> bool {
+        let patches = self.model_patches(ky, p, only);
         let (mut gone, mut late) = (vec![], vec![]);
         { let mut st = self.st.lock().unwrap();
           if let Some(g) = expected_gen {
               if st.srcs.get(ky).map_or(true, |s| s.read_gen != g) { return false }
           }
-          let State { subs, places, .. } = &mut *st;
+          // finding the patches took a moment: a newer model that came in it goes instead
+          let newer = st.srcs.get(ky).and_then(|s| s.plot.clone()).filter(|q| expected_gen.is_none() && !patches.is_empty() && !Arc::ptr_eq(q, p));
+          if let Some(newer) = newer {
+              drop(st);
+              return self.send_to_gen(hub, ky, &newer, only, None);
+          }
+          let State { subs, places, patches: takes, .. } = &mut *st;
           for (client, subs) in subs.iter_mut() {
               if only.map_or(false, |o| o != *client) { continue }
               for sub in subs.iter_mut().filter(|s| s.key == ky) {
                   let got = if let Some(so) = &p.solid { // Pv.send.solid
                       let same = so.d == sub.mesh || (sub.kept != 0 && plot::mesh_id(&so.d) == sub.kept); // sent already, or the client's cached model is this one
-                      let got = if same { Pushed::Sent } else { hub.push_view(*client, match &so.short { Some(s) if places.contains(client) => plot::short_frame(ky, so, s), _ => plot::solid_frame(ky, so) }) };
-                      if got == Pushed::Sent { sub.mesh = so.d.clone(); sub.kept = 0 }
+                      let short = places.contains(client);
+                      let patch = sub.base.as_ref().filter(|_| takes.contains(client)).and_then(|b| patches.iter().find(|m| Arc::ptr_eq(&m.from.0, &b.0) && m.from.1 == b.1 && m.short == short));
+                      let got = if same { Pushed::Sent } else { hub.push_view(*client, patch.map_or_else(|| model_frame(ky, so, short), |m| m.frame.clone())) };
+                      if got == Pushed::Sent {
+                          if !same { sub.base = takes.contains(client).then(|| (p.clone(), short)) } // (one it had cached is no base: the hub does not have its frame)
+                          sub.mesh = so.d.clone(); sub.kept = 0;
+                      }
                       got
                   } else {
                       let rs = if sub.with_chunk_hashes { plot::delta_kept(&p.cs, &sub.held, &sub.kept_chunks) } else { plot::delta(&p.cs, &sub.held) };
@@ -1764,7 +1809,7 @@ mod tests {
         let so = plot::Solid { n, b: plot::mesh_box(n, &d).unwrap(), d, faces, without: "", short: Some(Box::new(short.clone())) };
         let p = Arc::new(solid::plot(Some(so.clone())));
         let (mut old, mut new) = (hub.attach(7), hub.attach(8));
-        let sub = |kept| Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false };
+        let sub = |kept| Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None };
         let watch = |kept| { let mut st = plots.st.lock().unwrap(); for c in [7, 8] { st.subs.insert(c, vec![sub(kept)]); } };
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(b.to_vec()) } } v };
         plots.takes_places(7, &json!({})); plots.takes_places(8, &json!({"places": true}));
@@ -1775,12 +1820,64 @@ mod tests {
         assert!(raw(&mut old).is_empty() && raw(&mut new).is_empty(), "sent once");
         watch(plot::mesh_id(&so.d)); plots.send_to(&hub, &ky, &p, None);
         assert!(raw(&mut old).is_empty() && raw(&mut new).is_empty(), "named by its id: held already");
+        plots.send_to(&hub, &ky, &p, None);
+        assert!(raw(&mut old).is_empty() && raw(&mut new).is_empty(), "and still held the next time");
         plots.takes_places(8, &json!({})); watch(0); plots.send_to(&hub, &ky, &p, None);
         assert_eq!(raw(&mut new), [plot::solid_frame(&ky, &so)], "each watch says it anew");
         plots.takes_places_unless(true, 8, &json!({"places": true})); watch(0); plots.send_to(&hub, &ky, &p, None);
         assert_eq!(raw(&mut new), [plot::solid_frame(&ky, &so)], "BACKPLANE_STEP_FLAT=1");
         plots.takes_places(8, &json!({"places": true})); plots.stop(8);
         assert!(plots.st.lock().unwrap().places.is_empty(), "nothing kept of a client that left");
+    }
+    /// A changed model goes as a patch of the one before to the client that takes patches, as itself to the other; a client whose patch did
+    /// not fit is sent the whole on `kicad.resync`, its parts after it, and patches again from there.
+    #[tokio::test] async fn a_changed_model_goes_as_a_patch_of_the_one_sent() {
+        use crate::{hub::{Cfg, Out}, presenter::Canned};
+        let home = crate::plat::tmp::dir("modelpatch");
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home); let ky = "2|/p/a.kicad_pcb|".to_string();
+        let model = |moved: usize| {
+            let mut d: Vec<u8> = (0..40_000u32).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+            d[moved..moved + 30].fill(1);
+            Arc::new(solid::plot(Some(plot::Solid { n: 40, b: [0, 0, 0, 9, 9, 9], d, faces: vec![], without: "", short: None })))
+        };
+        let whole = |p: &Arc<Plot>| plot::solid_frame(&ky, p.solid.as_ref().unwrap());
+        let (mut old, mut new) = (hub.attach(7), hub.attach(8));
+        { let mut st = plots.st.lock().unwrap();
+          st.srcs.insert(ky.clone(), Src { kind: 2, parts: vec![Arc::new(b"part".to_vec())], ..Default::default() });
+          for c in [7, 8] { st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 1, late: false, base: None }]); } }
+        let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(b.to_vec()) } } v };
+        let send = |p: &Arc<Plot>| { plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().plot = Some(p.clone()); plots.send_to(&hub, &ky, p, None); };
+        plots.takes_places(7, &json!({})); plots.takes_places(8, &json!({"patch": true}));
+        let (a, b, c) = (model(1000), model(50_000), model(90_000));
+        send(&a);
+        assert_eq!(raw(&mut old), [whole(&a)]); assert_eq!(raw(&mut new), [whole(&a)], "nothing held yet: the whole");
+        send(&b);
+        assert_eq!(raw(&mut old), [whole(&b)], "a client that never heard of it");
+        let patch = crate::wire::bytepatch::model(&ky, &whole(&a), &whole(&b)).unwrap();
+        assert!(patch.len() < 500, "{}", patch.len());
+        assert_eq!(raw(&mut new), [patch]);
+        send(&b);
+        assert!(raw(&mut old).is_empty() && raw(&mut new).is_empty(), "sent once");
+        assert!(plots.resync(&hub, 8, &ky));
+        assert_eq!(raw(&mut new), [whole(&b), b"part".to_vec()], "a patch that did not fit: the whole, then its parts");
+        assert!(raw(&mut old).is_empty());
+        send(&c);
+        assert_eq!(raw(&mut new), [crate::wire::bytepatch::model(&ky, &whole(&b), &whole(&c)).unwrap()]);
+        raw(&mut old);
+        // an older plot whose turn comes late: what is newest goes
+        plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().plot = Some(b.clone()); plots.send_to(&hub, &ky, &a, Some(8));
+        assert_eq!(raw(&mut new), [crate::wire::bytepatch::model(&ky, &whole(&c), &whole(&b)).unwrap()]);
+        // nothing alike: the whole
+        let other = Arc::new(solid::plot(Some(plot::Solid { n: 1, b: [0; 6], d: vec![3; 100_000], faces: vec![], without: "", short: None })));
+        send(&other);
+        assert_eq!(raw(&mut new), [whole(&other)]);
+        plots.takes_places(8, &json!({})); send(&b);
+        assert_eq!(raw(&mut new), [whole(&b)], "each watch says it anew");
+        assert!(plots.st.lock().unwrap().subs[&8][0].base.is_none(), "and nothing is kept for it");
+        plots.takes_places(8, &json!({"patch": true})); plots.stop(8);
+        assert!(plots.st.lock().unwrap().patches.is_empty(), "nothing kept of a client that left");
     }
     /// A STEP streaming its parts: each frame goes out as it is made; once its model is sent no frame of the stream follows it, and a
     /// view that comes later is sent the model alone. A newer stream of the source stops an older one.
@@ -1793,7 +1890,7 @@ mod tests {
         let mut out = hub.attach(7);
         { let mut st = plots.st.lock().unwrap();
           st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
-          st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false }]); }
+          st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]); }
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(String::from_utf8_lossy(&b).into_owned()) } } v };
         let old = plots.step_stream(&ky);
         let stop = plots.step_stream(&ky);
@@ -1876,7 +1973,7 @@ mod tests {
         let board = key(0, "/p", "");
         let c = plot::Chunk { sig: 1, layer: 0, color: 0, alpha: 255, mode: 1, width: 1, d: vec![], info: String::new() };
         let picture = |n| Arc::new(Plot { cs: vec![c.clone(); n], b: Default::default(), thick: 1, solid: None, edge: Default::default(), note: String::new(), warn: false });
-        let sub = |k: &String| Sub { key: k.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: [plot::chunk_id(&c)].into(), with_chunk_hashes: true, parts_at: 0, late: false };
+        let sub = |k: &String| Sub { key: k.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: [plot::chunk_id(&c)].into(), with_chunk_hashes: true, parts_at: 0, late: false, base: None };
         {
             let mut st = plots.st.lock().unwrap();
             for client in [4,5] { st.subs.insert(client, vec![sub(&sheet), sub(&board)]); }
@@ -1918,7 +2015,7 @@ mod tests {
         {
             let mut st = plots.st.lock().unwrap();
             st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
-            st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false }]);
+            st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]);
         }
         // Forced interleaving: gen=2 publishes first, then late gen=1 attempts to publish over it.
         assert!(plots.send_to_gen(&hub, &ky, &plot_v2, None, Some(2)), "current gen=2 must publish");
@@ -1948,7 +2045,7 @@ mod tests {
         let ky = key(2, "/p", "");
         let model = |v: u8, n: usize| Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: vec![v; n], faces: vec![], without: "", short: None }), edge: plot::Rect::default(), note: String::new(), warn: false });
         let watch = |c: u64| { let mut st = plots.st.lock().unwrap();
-            st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false }]); };
+            st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]); };
         plots.st.lock().unwrap().srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/b.kicad_pcb".into(), stamp: Some(Stamp { rev: "r1".into(), ok: true }), busy: true, read_gen: 1, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
         let show = |v: u8, n: usize| { let p = model(v, n);
             { let mut st = plots.st.lock().unwrap(); let s = st.srcs.get_mut(&ky).unwrap(); s.plot = Some(p.clone()); s.stamp = Some(Stamp { rev: format!("r{v}"), ok: true }); s.parts = vec![Arc::new(vec![100 + v; 5])]; for s in st.subs.values_mut().flatten() { s.parts_at = 0 } }
@@ -1991,7 +2088,7 @@ mod tests {
             { let mut st = plots.st.lock().unwrap(); st.srcs.clear(); st.subs.clear();
               for k in &KEYS[..keys] { st.srcs.insert(k.to_string(), Src { kind: 2, busy: true, ..Default::default() }); } }
             let mut cs: Vec<C> = (0..1 + r.below(3)).map(|_| { id += 1; C { id, o: hub.attach(id), how: Reads::any(&mut r), old: Old::default(), same: Default::default(), sent: Default::default(), seen: [(0, 0, false); 2] } }).collect();
-            for c in &cs { plots.st.lock().unwrap().subs.insert(c.id, KEYS[..keys].iter().map(|k| Sub { key: k.to_string(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false }).collect()); }
+            for c in &cs { plots.st.lock().unwrap().subs.insert(c.id, KEYS[..keys].iter().map(|k| Sub { key: k.to_string(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }).collect()); }
             let mut newest = [(0u32, 0usize); 2]; // a view's last save and its number of parts
             for step in 0..24 {
                 if r.below(10) < 4 { // a message that must arrive

@@ -38,6 +38,24 @@ enum BytePatch {
     }
 }
 
+/// The frame of the 3D model received last, so that the next one can be a patch of it. For one queue.
+final class HeldModel: @unchecked Sendable {
+    private var key = "", frame: Data?
+    func clear() { key = ""; frame = nil }
+    /// The frame to read in place of `d` (`o` is what it holds): itself, or the whole one its patch gives (`patched`). Nil: the patch does
+    /// not fit; it is dropped, and the whole model is to be asked for.
+    func take(_ d: Data, _ o: [String: Any]) -> (frame: Data, patched: Bool)? {
+        let of = o["key"] as? String ?? ""
+        guard let ops = o["patch"] as? [Any] else {
+            if o["mesh"] != nil, o["part"] == nil, o["parts"] == nil { key = of; frame = d }
+            return (d, false)
+        }
+        guard key == of else { return nil }
+        frame = frame.flatMap { BytePatch.apply($0, ops, o["hash"] as? String ?? "") }
+        return frame.map { ($0, true) }
+    }
+}
+
 /// A reply that is read again and again (the sidebar's sections), held as the hub sent it so that the next one can be a patch of it.
 @MainActor final class HeldReply {
     private var held: Data?
