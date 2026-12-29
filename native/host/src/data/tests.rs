@@ -3356,3 +3356,86 @@ async fn bench_data_projects_list_and_far_pushes_live_scale() {
         old_digest_ms / new_digest_ms.max(0.0001),
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn accounts_fast_path_handles_signin_and_enforces_browser_policy() {
+    let (h, port) = up_with("accounts-fast", "{\"$\":\"SettingSet\",\"key\":\"web.enabled\",\"value\":\"1\",\"at\":1700000040}\n").await;
+    let bin = crate::plat::tmp::dir("accounts-fast-bin");
+    let mgr = crate::settings::accounts_hub::start_cli(&h.hub, None, crate::agents::proc::Cli::standin(&bin));
+    let al = json!({"provider":"claude","state":"ok","phase":"complete","at":now_ms()/1000,"windows":[{"scope":"five_hour","used_percent":20.0}]});
+    let w = mgr.plant("claude", "Work", "w@x.com", al.clone()).await;
+    let w2 = mgr.plant("claude", "Personal", "p@x.com", al).await;
+
+    // 1. Native data/1 socket over wire::serve_with: all four accounts methods (including signin)
+    // stay well within the 2 MiB Windows tokio-rt-worker debug stack.
+    let mut ws = open(port, "&enc=json").await;
+    let _hello = next(&mut ws).await;
+    let page = ask(&mut ws, 1, "accounts.page", json!({})).await;
+    assert_eq!(page["ok"], true, "{page}");
+    assert!(page["result"]["web"].is_null(), "native socket is not tagged web: {page}");
+    let usage = ask(&mut ws, 2, "accounts.usage", json!({"frame":"7d","profile":w.0,"action":"remove"})).await;
+    assert_eq!(usage["ok"], true, "{usage}");
+    let view = ask(&mut ws, 3, "account.view", json!({"profile":w.0})).await;
+    assert_eq!(view["ok"], true, "{view}");
+    let signin = ask(&mut ws, 4, "account.act", json!({"profile":w.0,"action":"signin"})).await;
+    assert_eq!(signin["ok"], true, "{signin}");
+    drop(ws);
+
+    // 2. Paired browser socket: webpolicy still refuses denied account actions and for_browser
+    // still strips browser-disallowed controls on the fast path.
+    let (reg, _routes) = crate::net::start::open(&h.hub.cfg.home, "127.0.0.1", 0).unwrap();
+    let (req_json, poll_cookie) = reg.browser_request("person@example.com", "Test Browser").unwrap();
+    assert!(reg.browser_decide(req_json["id"].as_str().unwrap(), true));
+    let session_cookie = reg.browser_wait("person@example.com", &poll_cookie).await.unwrap().unwrap();
+    let device_id = reg.browser_verify("person@example.com", &session_cookie, None, false).unwrap();
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (h2, r2, dev2) = (h.hub.clone(), reg.clone(), device_id.clone());
+    let srv = tokio::spawn(async move { socket_with_reg(h2, server_io, true, Principal::Browser { device_id: dev2 }, "bp.ts.net".into(), Some(r2), None).await });
+    let (mut bws, _) = tokio_tungstenite::client_async("ws://bp.ts.net/ws?data=1&enc=json", client_io).await.unwrap();
+    let hello: Value = serde_json::from_str(&bws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+    assert_eq!(hello["t"], "hello");
+
+    let bpage = {
+        bws.send(Message::Text(json!({"id":10,"m":"accounts.page","p":{}}).to_string().into())).await.unwrap();
+        loop {
+            let m: Value = serde_json::from_str(&bws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+            if m["t"] == "reply" && m["id"] == 10 { break m }
+        }
+    };
+    assert_eq!(bpage["ok"], true, "{bpage}");
+    assert_eq!(bpage["result"]["web"], true, "for_browser must run on fast path: {bpage}");
+    for pv in bpage["result"]["providers"].as_array().unwrap() {
+        if pv["provider"] == "claude-sync" {
+            assert_eq!(pv["add"], "", "browser must not receive claude-sync add control: {pv}");
+        }
+    }
+
+    for (i, params) in [
+        json!({"profile": w.0, "action": "remove"}),
+        json!({"profile": w.0, "action": "default"}),
+        json!({"provider": "claude-sync", "action": "add"}),
+    ].into_iter().enumerate() {
+        let id = 20 + i as u64;
+        bws.send(Message::Text(json!({"id":id,"m":"account.act","p":params}).to_string().into())).await.unwrap();
+        let rep = loop {
+            let m: Value = serde_json::from_str(&bws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+            if m["t"] == "reply" && m["id"] == id { break m }
+        };
+        assert_eq!(rep["ok"], false, "browser action {params} must be denied: {rep}");
+        assert_eq!(rep["error"], "not allowed for browser", "browser action {params}: {rep}");
+    }
+
+    let bsignin = {
+        bws.send(Message::Text(json!({"id":30,"m":"account.act","p":{"profile":w2.0,"action":"signin"}}).to_string().into())).await.unwrap();
+        loop {
+            let m: Value = serde_json::from_str(&bws.next().await.unwrap().unwrap().into_text().unwrap()).unwrap();
+            if m["t"] == "reply" && m["id"] == 30 { break m }
+        }
+    };
+    assert_eq!(bsignin["ok"], true, "browser signin must remain allowed: {bsignin}");
+    assert_eq!(bsignin["result"]["account"]["web"], true, "for_browser must run on account.act: {bsignin}");
+    assert_eq!(bsignin["result"]["account"]["remove"], "", "browser must not receive remove control: {bsignin}");
+    drop(bws);
+    let _ = srv.await;
+}
