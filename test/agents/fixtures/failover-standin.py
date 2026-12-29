@@ -12,13 +12,14 @@
 #   auth              the login failed mid-turn
 #   exit-limit        the limit on stderr, and the process ends with no result
 #   slow:<s>          a word of progress at once, then the answer after <s> seconds (a turn a restart cuts mid-way)
+#   until:<s>         a word of progress at once, then the answer when another message waits, or after <s> seconds: still at work whenever a restart comes, however late
 #   goaway:<n>        the first <n> turns stream a little, then fail on a dropped connection (agy's words of Nov 11: http2 GOAWAY, server_shutting_down); then it answers
 #   exit-reset:<n>    the first <n> turns die mid-stream with "connection reset by peer" on stderr and no result; then it answers
 # @DIR@/usage.<who> is that login's usage reading, the `rate_limits` of the CLI's get_usage answer.
 # A store with a file `dead` in it is a login whose OAuth session died (Nov 7, Claude Code 2.1.319): `auth status` still names the account, every turn fails with
 # "Failed to authenticate: OAuth session expired and could not be refreshed", and get_usage is refused with "OAuth refresh token is no longer valid; run /login".
 # `claude auth login --claudeai` (the hub's sign-in) prints its link and takes the code "CODE#STATE9" on stdin; it then signs in @DIR@/login.email (else w@x.com) in its own store.
-import json, os, sys, time, uuid
+import json, os, queue, sys, threading, time, uuid
 D = "@DIR@"
 me = os.path.basename(sys.argv[0]); a = sys.argv[1:]
 home = os.environ.get("CLAUDE_CONFIG_DIR" if me == "claude" else "CODEX_HOME", "")
@@ -33,6 +34,12 @@ def record(session, text): open(os.path.join(D, "turns.jsonl"), "a").write(json.
 def sessions():
     d = os.path.join(home or os.path.join(D, "default-" + me), "sessions"); os.makedirs(d, exist_ok=True); return d
 
+inbox = queue.Queue() # claude's stdin, line by line; None is its end
+def read():
+    for l in sys.stdin: inbox.put(l)
+    inbox.put(None)
+def more(): # another message waits, or nobody is there any more (a control request ends no turn)
+    return any(l is None or '"type":"user"' in l.replace(" ", "") for l in list(inbox.queue))
 def dead(): return bool(home) and os.path.exists(os.path.join(home, "dead"))
 def claude_turn(line, sid):
     u = line.get("uuid", "")
@@ -43,9 +50,10 @@ def claude_turn(line, sid):
     text = c if isinstance(c, str) else " ".join(b.get("text", "") for b in c if isinstance(b, dict))
     lc("queued"); say({"type": "system", "subtype": "init", "session_id": sid, "cwd": os.getcwd(), "tools": ["Bash"], "model": "fake", "permissionMode": "bypassPermissions", "apiKeySource": "none", "claude_code_version": "2.0.0" if old else "2.1.286"}); lc("started")
     record(resume, text)
-    if m.startswith("slow:"):
+    if m.startswith(("slow:", "until:")):
         say({"type": "assistant", "message": {"id": "a" + uuid.uuid4().hex, "role": "assistant", "content": [{"type": "text", "text": "working, by " + who}], "usage": {"input_tokens": 1, "output_tokens": 1}}, "session_id": sid})
-        time.sleep(float(m.split(":")[1]))
+        end = time.time() + float(m.split(":")[1])
+        while time.time() < end and not (m.startswith("until:") and more()): time.sleep(min(0.05, max(0, end - time.time())))
     if m == "exit-limit": print("Error: You've hit your usage limit. Try again later.", file=sys.stderr, flush=True); os._exit(1)
     if m.startswith("goaway:") or m.startswith("exit-reset:"):
         cf = os.path.join(D, "drops." + who); n = int(open(cf).read()) if os.path.exists(cf) else 0
@@ -107,7 +115,8 @@ if me == "claude":
         say({"type": "system", "subtype": "init", "session_id": resume, "cwd": os.getcwd(), "tools": [], "model": "fake", "permissionMode": "bypassPermissions", "apiKeySource": "none", "claude_code_version": "2.1.286"})
         say({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "No conversation found with session ID: " + resume, "session_id": resume}); sys.exit(1)
     if not sid: sid = "s-" + who + "-" + uuid.uuid4().hex[:8]; open(os.path.join(sessions(), sid), "w").close()
-    for l in sys.stdin:
+    threading.Thread(target=read, daemon=True).start()
+    for l in iter(inbox.get, None):
         try: r = json.loads(l)
         except Exception: continue
         if r.get("type") == "user": claude_turn(r, sid); continue
