@@ -35,7 +35,7 @@ fn list<'a>(v: &'a Value) -> impl Iterator<Item = &'a Value> { v.as_array().into
 fn solid_star(size: f32, color: Rgba) -> AnyElement {
     static STAR: std::sync::OnceLock<crate::art::Mark> = std::sync::OnceLock::new();
     let m = STAR.get_or_init(|| crate::art::Mark {
-        segs: crate::art::parse_d("M12 2 L15.09 8.26 L22 9.27 L17 14.14 L18.18 21.02 L12 17.77 L5.82 21.02 L7 14.14 L2 9.27 L8.91 8.26 Z"),
+        /* i18n-ok: an svg path */ segs: crate::art::parse_d("M12 2 L15.09 8.26 L22 9.27 L17 14.14 L18.18 21.02 L12 17.77 L5.82 21.02 L7 14.14 L2 9.27 L8.91 8.26 Z"),
         vb: [0., 0., 24., 24.],
     });
     crate::art::mark(m, size, u32::from(color) >> 8).into_any_element()
@@ -131,7 +131,7 @@ fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
     let line = trs(&tool_note(t));
     let mark = match state.as_str() {
         "ready" => Some(("check", "ok", trs("Installed"))), "failed" => Some(("circle-alert", "bad", trs("Failed"))),
-        "installing" => Some(("download", "accent", trs("Installing"))), "checking" => Some(("search", "faint", trs("Looking"))), _ => None,
+        "installing" => Some(("download", "accent", trs("Installing"))), "checking" => Some(("search", "faint", trs("Checking"))), _ => None,
     };
     let mut words = div().flex_1().min_w_0().flex().flex_col()
         .child(div().flex().items_baseline().gap_2()
@@ -151,11 +151,11 @@ fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
 }
 
 /// One of an agent's three marks (installed, working, set up): a tick, or an empty ring.
-fn flag(light: bool, on: bool, word: &str) -> Div {
+fn flag(light: bool, on: bool, word: String) -> Div {
     let c = |n: &str| theme::color(light, n);
     div().flex().items_center().gap_1()
         .child(if on { crate::art::icon("check", 12., c("ok")) } else { crate::art::icon("circle", 10., c("faint")) })
-        .child(small(light, if on { "text" } else { "faint" }).whitespace_nowrap().child(trs(word)))
+        .child(small(light, if on { "text" } else { "faint" }).whitespace_nowrap().child(word))
 }
 
 fn account_row(cx: &mut Context<Backplane>, light: bool, agent: &str, a: &Value) -> AnyElement {
@@ -172,7 +172,7 @@ fn account_row(cx: &mut Context<Backplane>, light: bool, agent: &str, a: &Value)
         let sid = SharedString::from(format!("setup-star-{agent}-{id}"));
         let s = div().id(sid).flex_shrink_0().h(crate::scale::tpx(24.)).px_2().flex().items_center().gap(px(5.))
             .child(if default { solid_star(13., c("accent")) } else { crate::art::icon("star", 13., c("dim")) })
-            .child(small(light, if default { "accent" } else { "dim" }).whitespace_nowrap().child(trs(if default { "Default" } else { "Make default" })));
+            .child(small(light, if default { "accent" } else { "dim" }).whitespace_nowrap().child(if default { trs("Default") } else { trs("Make default") }));
         d = d.child(if default { s.into_any_element() } else {
             go(s.hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip("Make this default", "", light)), cx, string(&a["star"], "action"), string(&a["star"], "value")).into_any_element()
         });
@@ -194,7 +194,7 @@ fn agent_card(cx: &mut Context<Backplane>, light: bool, a: &Value, w: f32) -> An
             .child(div().flex_1().min_w_0().truncate().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(string(a, "name")))
             .children(buttons(cx, light, &format!("setup-agent-{id}"), &a["buttons"])))
         .child(div().flex().flex_wrap().gap_x_4().gap_y_1()
-            .child(flag(light, a["installed"] == true, "Installed")).child(flag(light, a["working"] == true, "Working")).child(flag(light, set_up, "Set up")));
+            .child(flag(light, a["installed"] == true, trs("Installed"))).child(flag(light, a["working"] == true, trs("Working"))).child(flag(light, set_up, trs("Set up"))));
     if !status.is_empty() { card = card.child(small(light, "dim").child(trs(&status))); }
     if !accounts.is_empty() { card = card.child(div().w_full().pt_1().border_t_1().border_color(c("line")).flex().flex_col().children(accounts)); }
     if !models.is_empty() {
@@ -214,7 +214,7 @@ fn agent_tile(cx: &mut Context<Backplane>, light: bool, a: &Value, w: f32) -> An
         .child(super::picker::logo(&string(a, "logo")))
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().truncate().text_size(crate::scale::tpx(13.)).child(string(a, "name")))
-            .child(small(light, "faint").truncate().child(trs(&{ let s = string(a, "status"); if s.is_empty() { "Not installed".to_string() } else { s } }))))
+            .child(small(light, "faint").truncate().child({ let s = string(a, "status"); if s.is_empty() { trs("Not installed") } else { trs(&s) } })))
         .children(buttons(cx, light, &format!("setup-agent-{id}"), &quiet(&a["buttons"])))
         .into_any_element()
 }
@@ -257,7 +257,7 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, tour: &Value, acct: &supe
     }
     div().w(px(col)).flex().flex_col().gap_6()
         .child(div().w_full().flex().items_start().gap_4().child(hero(light, tour).flex_1().min_w_0())
-            .when(!refresh.is_empty(), |d| d.child(button(cx, light, "setup-header-refresh".into(), &serde_json::json!({"label": "Refresh", "action": refresh, "value": ""})))))
+            .when(!refresh.is_empty(), |d| d.child(button(cx, light, "setup-header-refresh".into(), &serde_json::json!({"label": trs("Refresh"), "action": refresh, "value": ""})))))
         .child(grid(tools)).child(agents)
 }
 
