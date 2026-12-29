@@ -330,6 +330,12 @@ pub fn popped_elsewhere(popped: bool, toplevel: u64, home: u64) -> bool {
     popped && (toplevel == 0 || toplevel == home)
 }
 
+/// Whether a SolidCraft state transition should invalidate cached placement so the next frame
+/// re-syncs the embedded child window to `(0, 0, w, h)` after SolidCraft finishes startup positioning.
+pub fn should_resync_on_state_transition(prev_state: &str, new_state: &str) -> bool {
+    prev_state != "ready" && new_state == "ready"
+}
+
 /// Never map the X11 container until the pane is on screen, not popped out, has a valid physical rect,
 /// and has already adopted a child window — prevents black-frame flash while SolidCraft launches.
 pub fn container_visible(in_page: bool, popped: bool, has_rect: bool, has_child: bool) -> bool {
@@ -1005,6 +1011,8 @@ impl SolidCraftPane {
         }
         let prev_pid = self.info["pid"].as_u64().unwrap_or(0);
         let new_pid = info["pid"].as_u64().unwrap_or(0);
+        let prev_state = self.info["state"].as_str().unwrap_or("").to_string();
+        let new_state = info["state"].as_str().unwrap_or("");
         if new_pid != prev_pid {
             if new_pid > 0 && prev_pid == 0 {
                 if let Some(c) = self.container {
@@ -1017,6 +1025,9 @@ impl SolidCraftPane {
             self.last_place = None;
             #[cfg(target_os = "linux")]
             nc::told_reset();
+        } else if should_resync_on_state_transition(&prev_state, new_state) {
+            self.placed = None;
+            self.last_place = None;
         }
         self.info = info;
         if self.remote.is_some() {
@@ -3524,6 +3535,15 @@ mod tests {
             "mech/case.sc",
             "/home/user/.backplane/far-solidcraft/link1/p9/mech/case.sc"
         ));
+    }
+
+    #[test]
+    fn ready_state_transition_triggers_placement_resync() {
+        assert!(should_resync_on_state_transition("starting", "ready"));
+        assert!(should_resync_on_state_transition("", "ready"));
+        assert!(!should_resync_on_state_transition("ready", "ready"));
+        assert!(!should_resync_on_state_transition("starting", "starting"));
+        assert!(!should_resync_on_state_transition("ready", "stopped"));
     }
 
 }
