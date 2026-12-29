@@ -563,7 +563,7 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
             key("type", "// model")
             key("key", "Return")
             key("key", "Tab")
-            src = 'const w: number = 65; parameters.change({name:"w",expression:String(w)}); w'
+            src = 'const w: number = 65; parameters.change({name:"w",expression:String(w)}); inspect.measure({summary:true}).total.bbox'
             subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=src.encode(), env=denv, check=True)
             key("chord", "ctrl", "v")
             time.sleep(0.6)

@@ -13,14 +13,17 @@ Files and editing discipline:
 - **Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs**, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.
 - Paths may be given from the project root. A STEP that is opened has no design file until you `solidcraft_save {path: "mech/<part>.sc"}`.
 
-## Working with SolidCraft 0.76
+## Working with SolidCraft 0.77
 
 - Find commands with `solidcraft_find_commands {query:"fillet",fields:["id","input"]}`. Omit `fields` to include notes and types.
 - Open a STEP XML assembly (`.stpx`) with its STEP parts beside it. Save edits as `.sc` or export plain STEP. For STEP or IGES with the native writer, set `sketch_curves:true` for visible sketches or specify sketch names. To export curves alone, also set `sketch_curves_only:true` and omit `bodies`.
-- SolidCraft 0.76 saves format 105 in a ZIP by default. Neither 0.67 nor 0.75 fully supports it. Version 0.67 opens newer designs with a warning and preserves unknown content, but some features may be unavailable. Update editing peers before saving shared designs.
+- SolidCraft 0.77 saves ZIP designs in format 107 (0.76 wrote 105). Upgrade editing peers first. Check dimensions and volume when tangencies to splines, conics or ellipses move on open. For broken split references in 400+ feature histories resaved in 0.75 or 0.76, recover the original 0.74 or earlier revision from git. Avoid **Use Rebuilt Body** on the broken file.
+- Inspect DXF or SolidCraft frame sections with `frame.profile_file.inspect`, then give `frame.member` a project-relative `profile_file.path`. Try `form.revolve` for editable Forms and `annotation.zone.check` for measured points on flat faces. Specify hole `targets` where bodies touch. Treat loss of mechanism closure as a failed load analysis.
+- Recover with `doc.recover` without `discard`. Save before calling `doc.recovery_discard` separately. Batch rollback cannot bring a deleted recovery copy back.
 - Use `solidcraft_describe_command {id:"solid.box", schemas:true}` for full schemas. The default description is short. Unfiltered `solidcraft_list_commands` returns IDs. Filter it first and use `compact:false` for details.
 - For multiple views or a section, use `solidcraft_capture_views` or `solidcraft_cross_section`. For a verified single-solid STEP round trip, use `solidcraft_finalize_part {path:"mech/part.step"}`. Packed STEP is import-only.
 - Use `solidcraft_session_checkpoint {name:"base"}` with `solidcraft_restore_checkpoint {name:"base"}` for experiments within one session. Use `solidcraft_checkpoint` for durable file history. Enable `solidcraft_conjure_mode` only when requested. It changes verification, rollback and screenshot defaults for the shared session.
+- `inspect.measure({summary:true})` returns compact measurements and the measured page’s `total.bbox` when available. Leave rollback enabled. Use `rollback_on_read_error:false` only to keep valid edits after a pure read fails. The call still reports failure. Check `backplane.saved` and `solidcraft_summary` before retrying so you do not repeat edits.
 - A script has 120 seconds by default. Set `timeout_ms` up to 600000 for longer work. Failure output includes earlier console messages. On `rollback_refused` or `restore_error`, inspect the live design and preserve intervening edits. A read-only dry run may have zero commands and nothing to roll back.
 
 ## Code Mode

@@ -525,8 +525,15 @@ pub async fn call(port: u16, token: &str, method: &str, params: Value, limit: Du
 }
 /// An engine command in the live window of `root`.
 pub async fn command(root: &str, cmd: &str, params: Value, limit: Duration) -> Result<Value, String> {
+    command_on(root, cmd, params, None, limit).await
+}
+
+/// The target belongs to engine.execute, outside the command's own parameters. In
+/// 0.77 a discard with multiple tabs open must identify the design losing its edits.
+async fn command_on(root: &str, cmd: &str, params: Value, document: Option<&str>, limit: Duration) -> Result<Value, String> {
     let c = control(root).ok_or("SolidCraft is not open for this project")?;
-    let (m, p) = execute(cmd, params);
+    let (m, mut p) = execute(cmd, params);
+    if let Some(id) = document.filter(|id| !id.is_empty()) { p["document"] = json!(id); }
     call(c.port, &c.token, m, p, limit).await
 }
 
@@ -994,7 +1001,7 @@ async fn open_in_mode(
                         command(root, "document.activate", json!({"document_id": tab.doc_id}), Duration::from_secs(5)).await?;
                     }
                     let saved_cam = capture_camera(root).await;
-                    // Revalidate tab identity, active focus, and clean state immediately before untargeted `file.revert_saved`
+                    // Revalidate tab identity, active focus, and clean state immediately before `file.revert_saved`
                     // so a user edit or tab switch during camera capture is never silently reverted.
                     let live = find_live_tab(root, file, (!tab.doc_id.is_empty()).then_some(tab.doc_id.as_str()), true)
                         .await?
@@ -1008,7 +1015,9 @@ async fn open_in_mode(
                     if !live.active {
                         return Err(format!("SolidCraft switched away from {file} before reload"));
                     }
-                    let rev_res = command(root, "file.revert_saved", json!({}), Duration::from_secs(120))
+                    // Keep automatic reload untargeted so the engine also refuses a
+                    // last-moment edit in a multi-tab window. Only explicit discard opts in.
+                    let rev_res = command_on(root, "file.revert_saved", json!({}), discard_dirty.then_some(live.doc_id.as_str()), Duration::from_secs(120))
                         .await
                         .map_err(|why| format!("SolidCraft could not reload {file}: {why}"))?;
                     let doc_id = ensure_active_doc(root, &rev_res, file).await?;
@@ -1096,7 +1105,7 @@ async fn open_in_mode(
                             if let Some(ref nid) = new_doc_id {
                                 close_params["then_activate"] = json!(nid);
                             }
-                            if command(root, "document.close", close_params, Duration::from_secs(10)).await.is_ok() {
+                            if command_on(root, "document.close", close_params, Some(&tab.doc_id), Duration::from_secs(10)).await.is_ok() {
                                 old_closed = true;
                             }
                         }
@@ -1275,7 +1284,7 @@ async fn evict_tabs(root: &str, keep: usize, shown: &str, shown_doc: Option<&str
             switched = true;
             json!({"document_id": id})
         };
-        if command(root, "document.close", close_params, Duration::from_secs(10)).await.is_ok() {
+        if command_on(root, "document.close", close_params, Some(id), Duration::from_secs(10)).await.is_ok() {
             with(root, |s| forget_tab(s, &key));
             eprintln!("solidcraft: {root}: closed {} (window keeps {})", if key.is_empty() { "a blank design" } else { key.as_str() }, keep + 1);
         }
@@ -2212,7 +2221,7 @@ impl RpcHandler for EmbedRpc {
                             } else {
                                 let _docs = locks.docs.lock().await;
                                 let cam = capture_camera(&root).await;
-                                let r = command(&root, "file.revert_saved", json!({}), Duration::from_secs(60)).await.map(|_| ());
+                                let r = command_on(&root, "file.revert_saved", json!({}), Some(&asked), Duration::from_secs(60)).await.map(|_| ());
                                 if r.is_ok() {
                                     if let Some(c) = cam {
                                         restore_camera(&root, c).await;
@@ -2753,7 +2762,9 @@ mod tests {
                             }
                             json!({"ok": true, "id": v["id"], "result": {"ok": true}})
                         }
-                        "file.revert_saved" => if fail_revert {
+                        "file.revert_saved" => if a_dirty && v["params"]["document"] != "doc-a" {
+                            json!({"ok": false, "id": v["id"], "error": "name the dirty document"})
+                        } else if fail_revert {
                             json!({"ok": false, "id": v["id"], "error": "disk read failed"})
                         } else {
                             json!({"ok": true, "id": v["id"], "result": {"document_id": "doc-a-v2", "active": true}})
@@ -2811,6 +2822,10 @@ mod tests {
             "document.list",
             "document.list",
         ]);
+
+        // Explicit discard names the verified tab in a multi-document window.
+        *state.lock().unwrap() = (true, true, false, false, false);
+        reload_file_discard(&hub, &root_str, &fa_s).await.unwrap();
 
         // the default, one design per window: a design not open yet is opened, then the window's others are closed (each made active,
         // then closed) and the new one shown again, so the window's tab strip holds the one design Mech shows
@@ -2918,7 +2933,7 @@ mod tests {
                             "document.close" => {
                                 let want = params["document_id"].as_str().unwrap_or("").to_string();
                                 let discard = params["discard"].as_bool().unwrap_or(false);
-                                if !discard {
+                                if !discard || v["params"]["document"] != want {
                                     json!({"ok": false, "id": v["id"], "error": "the design has unsaved changes; pass discard: true"})
                                 } else {
                                     m.tabs.retain(|t| t.0 != want);
