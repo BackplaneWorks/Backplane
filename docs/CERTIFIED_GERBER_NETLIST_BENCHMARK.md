@@ -10,18 +10,20 @@ Three layers:
 
 | layer | where | what |
 |---|---|---|
-| 1. Lean 4 kernel | `formal/gerber_iso/` | the model in exact integer nanometres and the proofs: 1576 lines, 72 theorems of which 33 headline ones are audited, 0 `sorry`, 0 `admit`, 0 `native_decide`, no axiom beyond Lean's three |
+| 1. Lean 4 kernel | `formal/gerber_iso/` | The model uses exact integer nanometres. The audit covers 35 headline theorems, with 0 `sorry`, 0 `admit`, 0 `native_decide` and only Lean's three standard axioms. |
 | 2. Rust engine | `native/host/src/kicad/gerber/iso_verify.rs` | the kernel's checkers written again name for name in `i64`/`i128`, a front end from `rs274x.rs`/`excellon.rs`, an untrusted search, verdicts, Lean witness export |
-| 3. Benchmark | `native/host/src/kicad/gerber/iso_bench.rs`, this file | head to head with today's `gerber/compare.rs` and with KiCad's DRC (what `checks.rs` reads), on 12 synthetic cases, 5 real boards, and 12 faults put into copies of real exports |
+| 3. Benchmark | [Recorded results](#layer-3-head-to-head) | Comparison with `gerber/compare.rs` and KiCad's DRC on 12 synthetic cases, 5 real boards, and 12 faults put into copies of real exports. The original `iso_bench.rs` runner is absent from this tree. |
 
 ## Results in short
 
-| | exact check (`iso_verify`) | today (`compare.rs`, raster at 25 µm) | KiCad DRC (what `checks.rs` reads) |
+The first three rows summarize the historical benchmark in Layer 3. The proof row reflects the current Lean audit.
+
+| | exact check (`iso_verify`) | raster comparison (`compare.rs`, 25 µm) | KiCad DRC (what `checks.rs` reads) |
 |---|---|---|---|
 | 12 synthetic cases (3 good, 9 with one fault each) | **12 of 12** right, every fault with nm witness coordinates | 4 of 12 right: the 3 good ones and the control (an ordinary 0.25 mm track); the 8 adversarial faults are not seen | not applicable (no board file: the fault is in the fab output) |
 | 5 real boards, exported read-only | 3 Certified, 2 Failed (unfinished boards: 62 and 8 open nets, 1 short) | "the same" on all 5 (true: each export matches its board) | the same 3 clean; the same 62 and 8 nets with unconnected items; the same short, same two nets, same place |
 | 12 faults put into copies of the 3 certified exports | **12 of 12** found, each with its witness | 0 of 12 | not applicable to 9 (made after export); the 3 pin exchanges are in its scope (schematic parity) but were not run |
-| proof | Lean 4: 33 audited theorems, 0 `sorry`/`admit`/`native_decide`, axioms `propext`, `Quot.sound`, `Classical.choice` only; 11 witness files re-checked by Lean's kernel | none | none |
+| proof | Lean 4 checks 35 audited theorems and 14 witness files using only `propext`, `Quot.sound`, `Classical.choice` | none | none |
 
 Read the middle column for what it is: `compare.rs` answers "is this set the picture of this board", and on that question it was
 right every time here. It was never built to check a netlist, does not model plating, does not draw clear strokes, and cannot
@@ -40,10 +42,10 @@ Two things found on the way, both in this experiment's own code and both fixed b
 
 Lean 4.36.0, Lake 5.0.0, core only (no Mathlib). `scripts/check.sh` builds from clean and fails on any hole, any trusted escape
 (`sorry`, `admit`, `native_decide`, `axiom`, `unsafe`, `implemented_by`, `extern`), or any axiom other than `propext`, `Quot.sound`,
-`Classical.choice` under a headline theorem (`GerberIso/Audit.lean` prints the axioms of all 33). Its last run:
+`Classical.choice` under a headline theorem. `GerberIso/Audit.lean` prints the axioms of all 35.
 
 ```
-check: lake build green; 33 theorems audited, axioms used: Classical.choice propext Quot.sound ; warnings: 0
+check: lake build green; 35 theorems audited, axioms used: Classical.choice Quot.sound propext ; warnings: 0
   witness witnesses/Case0.lean: 3 theorems checked by the kernel
   witness witnesses/Case1a.lean: 2 theorems checked by the kernel
   witness witnesses/Case1b.lean: 2 theorems checked by the kernel
@@ -52,10 +54,13 @@ check: lake build green; 33 theorems audited, axioms used: Classical.choice prop
   witness witnesses/Case3a.lean: 1 theorems checked by the kernel
   witness witnesses/Case3b.lean: 3 theorems checked by the kernel
   witness witnesses/Case3c.lean: 3 theorems checked by the kernel
-  witness witnesses/Case4.lean: 3 theorems checked by the kernel
+  witness witnesses/Case4.lean: 1 theorems checked by the kernel
   witness witnesses/Case5a.lean: 6 theorems checked by the kernel
   witness witnesses/Case5b.lean: 3 theorems checked by the kernel
-check: 11 witness files checked
+  witness witnesses/CaseDrillCut.lean: 1 theorems checked by the kernel
+  witness witnesses/CaseKelvin.lean: 3 theorems checked by the kernel
+  witness witnesses/CaseKelvinBypass.lean: 3 theorems checked by the kernel
+check: 14 witness files checked
 ```
 
 ### The model
@@ -89,6 +94,11 @@ Everything is on the nanometre lattice ℤ²; there is no float anywhere in the 
 | `cut_exact` | the pieces of `cutPoly k q c` cover exactly the lattice points of polygon `q` not in the clear polygon `c` (the pieces overlap by `k` lattice steps along each seam, so a point-witness of their contact exists) |
 | `resid_exact`, `residPrim_exact`, `atoms_exact` | for a layer whose clears are polygons (`PolyClears`; no condition on the dark objects): `occ objs p = true ↔ ∃ a ∈ atoms k objs, a.covers p` — the layer's copper is exactly the union of its atoms (convex, positive, no polarity left). A polygon is cut into polygons, a stroke into clipped strokes |
 | `cut_over_sound`, `inner_sub`, `cut_under_complete` | for a clear **stroke** (not a polygon): cutting out a polygon that encloses it leaves only copper (MUST); cutting out a polygon inscribed in it leaves all the copper (MAY). The truth is bracketed |
+
+For a round hole of diameter `d`, `discInner_sub` in `Geom.lean` proves that a centred rectangle with nonnegative
+half-width `s` and half-height `t` lies inside the disc whenever `4(s² + t²) ≤ d²`. One extent can be zero, so the
+rectangle can span a full diameter. This lets `inner_sub` cover cuts near the edge of the hole where an inscribed
+square would leave a possible path across the track.
 
 **2. Exact connectivity and PTH stitching** — `Geom.lean`, `Cert.lean`, `Conn.lean`
 
@@ -140,8 +150,7 @@ wrong, but that any point-sampling comparison at a fixed pitch must miss some su
 
 ## Layer 2: the Rust engine (`native/host/src/kicad/gerber/iso_verify.rs`)
 
-Added as `pub mod iso_verify;` in `gerber/mod.rs`; no existing function or type changed. `rs274x.rs`, `excellon.rs`, `compare.rs`
-are untouched.
+`gerber/mod.rs` exposes `iso_verify` and publishes the `Short.bypass` flag as `shorts[].bypasses_tie` in the JSON report.
 
 ### One to one with Lean
 
@@ -176,25 +185,49 @@ note) so membership never overflows `i128`, and a certificate whose arithmetic w
    by `check_wit`) or a separation certificate (guessed, then checked by `check_sep`), else *marginal*. A union-find over the
    witnessed pairs gives labels and a spanning forest.
 5. **Verdict** (`verify_gerber_netlist_iso`):
-   - **Certified**: the extraction is exact (no MUST/MAY split, no marginal pair between different classes; a marginal pair
-     inside one class decides nothing and is dropped), `tree_ok`, and `verify_iso` passes. By `verify_sound` the copper nets and the schematic nets are in bijection, pad for pad.
+   - **Certified** requires an exact extraction, at least one compared pad, every expected pin present, passing `tree_ok`
+     and `verify_iso` checks and no independent connection around an inferred net tie. A marginal pair inside a single
+     copper class can still matter when the bridge is lifted. An unresolved possible bypass makes the result inconclusive.
    - **Failed**: at least one short (a chain of conductors with a witness point per link, re-checked by `check_short`), open (two
      pads of one net in different classes of the MAY graph), or schematic pin with no pad in the copper.
-   - **Inconclusive**: nothing verified wrong, and something could not be decided (a contact thinner than 1 nm between two nets,
-     copper cut by a round clear exactly where a net depends on it). Never a wrong answer in place of an unknown one.
-6. **Audit** (`Extraction::audit`): the quadratic closure check exactly as Lean states it (`closed_ok` over every pair of
-   conductors, a fresh certificate for each pair with different labels). Run by default up to 1500 conductors, on request
-   (`--audit`) beyond. Without it, "apart" rests on the sweep (pairs whose boxes do not meet are apart, by a box certificate that
-   is not materialised); with it, nothing rests on the sweep.
+   - **Inconclusive** covers detected incomplete inputs and unresolved contacts or cuts when no fault can be established.
+6. **Audit** (`Extraction::audit`) runs by default for exact extractions up to 1500 conductors. Request `--audit` for
+   larger or bounded extractions. The audit checks the forest of definite joins and verifies separation between classes
+   with a quadratic closure check. For bounded geometry it checks closure on the MAY graph. An audit can pass even
+   when the verdict is Inconclusive.
 
 Pads are the objects carrying `TO.P,<ref>,<pin>`. The netlist is KiCad's s-expression export (`kicad-cli sch export netlist`),
 or lines `NET: R1.1 C2.2`, or `Netlist::from_attrs` (the nets the Gerbers themselves claim: checks the copper against the
 board's own belief, when no schematic is at hand).
 
-**Net ties** (`net_ties`). Copper that the file gives to a part and to no pin (`TO.C`: a bridged solder jumper's bridge, a
-net-tie footprint's link) that joins pads of that same part on different nets is a join the design means. The nets of exactly
-those pads are taken as one before the check, and the tie is said in the report (`TIE Net-(J1-Pin_20) = VDDIO (JP1)`), not
-hidden. Nothing else is a tie: a short elsewhere on a tied net is still a short, whether or not its chain passes the jumper.
+**Net ties** (`tie_groups`). First group connected pinless copper belonging to one component (`TO.C`). Treat each group that
+joins its own pads on different nets as an intentional bridge. Pads are terminals in this step. A separate strip that only
+touches one pad remains in the circuit. Check continuity with the tied nets joined, then lift the bridges and check isolation
+between the original nets. An alternate path yields a checked chain, a crossing location and `bypasses_tie: true` in the
+short report. The full audit also checks separation for classes split by lifting the bridges.
+
+For a Kelvin example, run `python3 formal/gerber_iso/scripts/kelvin.py formal/gerber_iso/harness/target/debug/gerber-iso`
+from the repository root after building the harness. With KiCad 10.0.9, both test boards had zero DRC violations and
+zero unconnected items. A 0.5 mm extension of the sense spur reaches the FORCE trace at (49.5, 53) mm on the board.
+Only that board fails the copper check. The script compares the plots with a separate pin list and repeats using X2 alone.
+Use `--keep NEW_DIRECTORY` to inspect the boards, local footprints, plots and DRC reports.
+
+**Drilling.** In a mixed Excellon file, each tool's `TA.AperFunction` determines plating for round hits, `G85` slots
+and straight routed slots, even when two tools have the same diameter. A `MixedPlating` file has no default plating.
+For single-plating files the parser can use `TF.FileFunction` or a final `PTH` or `NPTH` filename token.
+The declared layer span includes both endpoints in either order. Without a span the engine uses the full range of
+supplied copper layers. The hole viewer shows each tool's plating. The export freshness check compares plating and
+layer spans when both exports declare them.
+
+After the last Gerber draw, the engine cuts non-plated holes and slots from the copper on the affected layers.
+If two intact pads on one net are disconnected even in MAY, the cut proves an open. When the engine identifies the tool that split
+a copper object, `opens[].non_plated_tool` gives its file and line and `at_board_mm` locates the finding on the board.
+For bounded geometry, `gap_nm` is null because the bounds do not measure the physical gap.
+
+Detected incomplete input yields Inconclusive without open or short claims. Examples include unknown or conflicting
+plating, an undefined tool, an invalid layer span, an unfinished header, incremental or curved drill routes, a read
+error or skipped out-of-range geometry. Check that the set includes all drill files. The directory reader recognises
+`.drl`, `.xln`, `.exc` and `.drd` and cannot detect an omitted file.
 
 ### Lean witness export
 
@@ -202,28 +235,62 @@ hidden. Nothing else is a tie: a short elsewhere on a tied net is still a short,
 closed by `decide +kernel`: Lean's kernel evaluates `treeOK`, `closedOK`, `verifyGerberNetlistIso`, `checkShort`, `checkOpen` on
 the actual data, and the `_real` corollaries apply `verify_sound` / `short_sound` / `open_sound` to it. No `native_decide`.
 Limited to 256 conductors (the closure is quadratic in Lean's kernel: 7 to 8 s for the 71-conductor four-layer case).
-`formal/gerber_iso/witnesses/Case*.lean` are the synthetic cases below; `scripts/check.sh` re-checks every one with
-`lake env lean` and audits their axioms.
+`formal/gerber_iso/witnesses/Case*.lean` cover 11 benchmark cases, the two synthetic Kelvin cases and `CaseDrillCut`.
+`scripts/check.sh` re-checks every one with `lake env lean` and audits their axioms. `Case4` and `CaseDrillCut` each
+prove one open on the supplied MAY graph using `open_sound`. The parser, tool selection and construction of that
+graph from the files remain outside these proofs.
 
-### Tests (`cargo test`, in `iso_verify.rs`)
+For ties, `isolation_sound` proves that any path avoiding the supplied bridges stays on one original net.
+`bypass_sound` proves that the reported short uses no such bridge. These claims take the bridge mask and the
+original pin assignments as inputs. Inferring intent from the X2 attributes remains outside the proof.
+
+### Tests in `iso_verify.rs`
+
+The four rows marked historical record the original benchmark. Those test functions are absent from this checkout.
 
 | test | what it holds |
 |---|---|
-| `stroke_membership_is_the_distance_to_the_segment` | `cap_cov` against the definition in exact rationals, 4000 random cases |
+| `stroke_membership_is_the_distance_to_the_segment` (historical) | `cap_cov` against the definition in exact rationals, 4000 random cases |
 | `certificates_are_sound_by_brute_force` | 6000 random pairs of primitives (strokes, discs, boxes, triangles, clipped strokes): every witness is in both, no separation certificate exists for a pair with a common lattice point (enumerated), `cap_in_half` and `Prim::inner` hold for every lattice point; last run 1952 touch, 3835 apart, 213 undecided (shapes a few nm across, many with no lattice point at all), 0 common points missed |
 | `atoms_are_the_copper` | 400 random layers of dark and clear polygons, strokes and clipped strokes: when every clear is a polygon the atoms are exact and cover exactly `occ`; under clear strokes MUST ⊆ copper ⊆ MAY, on every lattice point of a window |
-| `region_pieces_are_the_region` | convex, L-shaped, cut-in with one and two holes, slanted, clockwise, and random star-shaped outlines: the pieces cover exactly the even-odd interior and boundary |
-| `nm_is_exact_for_file_coordinates` | file integers survive the parser's mm; both netlist formats |
-| `synthetic_cases` | the 12 cases below come out as expected with the full audit, each case's golden set certifies, and every open of an exact extraction passes the kernel's `check_open` |
+| `region_pieces_are_the_region` (historical) | convex, L-shaped, cut-in with one and two holes, slanted, clockwise, and random star-shaped outlines: the pieces cover exactly the even-odd interior and boundary |
+| `nm_is_exact_for_file_coordinates` (historical) | file integers survive the parser's mm; both netlist formats |
+| `synthetic_cases` (historical) | the 12 cases below come out as expected with the full audit, each case's golden set certifies, and every open of an exact extraction passes the kernel's `check_open` |
 | `a_tie_joins_only_its_own_pads` | a bridged jumper ties its two nets; a short from one of them to a third net is still reported; an open jumper ties nothing |
+| `a_second_connection_outside_the_net_tie_is_a_short` | a bypass survives one or two legitimate ties, and the audit detects omitted candidate edges |
+| `a_spur_on_a_kelvin_pad_is_not_part_of_the_bridge` | the sense spur counts even when it belongs to the same footprint as the intended bridge |
+| `a_non_plated_tool_can_sever_a_track` | a complete cut proves an open at the limiting offset, a partial cut can remain inconclusive and a tool on other layers leaves the track intact |
+| `mixed_drills_follow_the_tool_even_for_equal_diameters` | plating follows the selected tool and unknown plating prevents certification |
+| `unsupported_or_incomplete_drilling_cannot_certify_the_uncut_track` | incomplete headers, malformed coordinates, incremental moves and curved routes prevent certification |
+| `a_drill_over_a_barrel_cannot_prove_a_short_or_an_open` | an uncertain barrel connection leaves both possibilities open |
+| `skipped_copper_cannot_certify_the_remaining_image` | a partial image cannot establish connectivity |
+| `lifting_a_bridge_preserves_plated_paths_but_never_invents_a_contact` | plated barrels carry the path, unplated holes do not, and an uncertain contact prevents certification |
+| `no_certificate_without_any_compared_pads` | missing pins fail and an empty comparison remains inconclusive |
 | `lean_witnesses` | writes `witnesses/Case*.lean` (when `GERBER_ISO_LEAN` is set) |
 
 `formal/gerber_iso/harness/` is a standalone crate that includes the three source files by path, so the engine builds and tests in
 seconds without the hub: `gerber-iso <set folder> [netlist] [--audit] [--probe X Y] [--list] [--lean out.lean Name]`.
 
+### Drill and slot checks
+
+The standalone run passed 20 tests. A focused hub run passed 85, including checks for tool plating in the hole
+viewer and drill findings in board coordinates. With KiCad 10.0.9, all 80 audited checks in `drilling.py --slots`
+matched the expected verdicts using combined and separate drill files, each with X2 attributes or a separate pin list.
+
+- The 16 round-hole checks used a 1 mm drill and a 0.2 mm track. Offsets of 0 and 0.399 mm from the centreline
+  produced one open each. A 0.55 mm graze was Inconclusive and a 2 mm offset was Certified. KiCad reported
+  `hole_clearance` for both cuts and the graze.
+- The 64 slot checks each found one open from a 0.4 × 2.4 mm slot. They covered millimetres and inches, four coordinate
+  formats and both `G85` and straight routed slots.
+
+A separate sweep of 744 horizontal and vertical track cases matched all expected verdicts. The 192 clear cases
+were Certified, 240 complete cuts Failed and 312 partial or tangent cases were Inconclusive. For the 1 mm drill
+on a 0.2 mm track, a 400,000 nm offset still cuts the full width. At 400,001 nm the result was Inconclusive.
+
 ## Layer 3: head to head
 
-**What it is compared with.** Backplane today has two things that look at a board's correctness:
+**Historical benchmark.** The tables and timings in this section come from the original run before non-plated
+drill subtraction. They were not rerun for this change. The comparison used two other checks.
 
 - `gerber/compare.rs`: the Gerber viewer's "compare with board". Both sides are rastered at 25 µm (`CELL`), a difference must
   survive an erosion of 2 cells (`SLACK`) and be at least 0.3 mm in one dimension (`MIN`), and the result is a list of places where
@@ -384,11 +451,11 @@ Decisions taken without asking, as the task required:
    coordinates in all (the 8-layer board).
 3. **Apertures drawn as strokes are round.** The parser gives a stroke a width; a draw with a rectangular aperture is treated as
    round (KiCad draws tracks with round apertures only).
-4. **Holes do not remove copper.** A plated hole is a barrel that joins the copper it touches on the layers it spans. A
-   non-plated hole joins nothing, and neither kind is subtracted from the copper image. A real drill removes copper, so a
-   track that survives only through a non-plated hole's position is called connected here. This is the main modelling gap.
-5. **Pads are what X2 says they are.** A set exported without X2 attributes (`--no-x2`, or another tool's RS-274D) has no pads
-   and cannot be checked against a netlist; the engine reports every schematic pin as missing rather than guessing.
+4. **Drilling.** Non-plated holes and slots remove copper within their layer span. A plated hole is modelled as a
+   conducting barrel. If a non-plated tool could damage the barrel, the barrel belongs only to MAY. That connection
+   alone can establish neither a short nor an open.
+5. **Pads are what X2 says they are.** Design review and `gerber_verify` skip sets with no X2 pad attributes (`TO.P`).
+   The standalone engine reports missing pins when supplied a netlist. With no expected pins or compared pads it returns Inconclusive.
 6. **A pin with several pads** (thermal pad split in several, a connector's shell) must all be on one copper net; that is what
    the check requires, and it is what the schematic means.
 7. **Net ties are recognised by `TO.C` copper without a pin** joining pads of its own part. A tie built another way (two pads of
@@ -398,7 +465,7 @@ Decisions taken without asking, as the task required:
 9. **Lean export is limited to 256 conductors.** Real boards (1.5 k to 22 k conductors) are beyond what `decide +kernel` checks in
    reasonable time with a quadratic closure; for them the Rust audit is the check.
 10. **Not checked at all:** clearances and widths (this is connectivity, not DRC), solder mask, the outline, impedance, anything
-    about the stackup except which layers a barrel spans.
+    about the stackup except which layers each drill spans.
 11. **`board.rs` / `checks.rs` live in `native/host/crates/bp-kicad-core/src/`**, not in `native/host/src/kicad/` as the task named
     them; `checks.rs` has no geometry to benchmark, so its side of the comparison is KiCad's DRC output.
 
@@ -408,15 +475,19 @@ Decisions taken without asking, as the task required:
 # Layer 1: the Lean kernel and the witness files (about 40 s)
 formal/gerber_iso/scripts/check.sh
 
-# Layer 2: the engine alone (seconds; standalone crate, its own target/)
-cd formal/gerber_iso/harness && CARGO_BUILD_JOBS=2 cargo test --offline
-GERBER_ISO_LEAN=$PWD/../witnesses CARGO_BUILD_JOBS=2 cargo test --offline lean_witnesses   # rewrite the witness files
-CARGO_BUILD_JOBS=2 cargo build --offline --release
-./target/release/gerber-iso <gerber folder> <netlist.net> --audit
+# Layer 2: the standalone engine, Kelvin boards and drilling checks (requires kicad-cli)
+(cd formal/gerber_iso/harness && ../../../scripts/cargo-q test --offline -j 2)
+(cd formal/gerber_iso/harness && ../../../scripts/cargo-q build --offline -j 2)
+python3 formal/gerber_iso/scripts/kelvin.py formal/gerber_iso/harness/target/debug/gerber-iso
+# Omit --slots for just the 16 round-hole checks. Add --keep NEW_DIRECTORY to retain the exports.
+python3 formal/gerber_iso/scripts/drilling.py formal/gerber_iso/harness/target/debug/gerber-iso --slots
+# Optional: rewrite the witness files
+(cd formal/gerber_iso/harness && GERBER_ISO_LEAN="$PWD/../witnesses" ../../../scripts/cargo-q test --offline -j 2 lean_witnesses)
 
-# Layer 3: head to head inside the hub crate
+# Check a copy of your own board and run the hub's finding tests
+. scripts/lib-bptmp.sh
 formal/gerber_iso/scripts/real_boards.sh "$BP_TMP/iso-real" \
   board_a=/home/user/projects/board_a/board_a.kicad_pcb:/home/user/projects/board_a/board_a.kicad_sch
-cd native/host && CARGO_BUILD_JOBS=2 GERBER_ISO_REAL=$BP_TMP/iso-real \
-  ../../scripts/cargo-q test --offline -j 2 --bin backplane-hub iso_ -- --nocapture --include-ignored
+formal/gerber_iso/harness/target/debug/gerber-iso "$BP_TMP/iso-real/board_a/gerbers" "$BP_TMP/iso-real/board_a/netlist.net" --audit
+(cd native/host && ../../scripts/cargo-q test --offline -j 2 --bin backplane-hub checkrun::tests::iso_)
 ```

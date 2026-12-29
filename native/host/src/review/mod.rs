@@ -256,7 +256,7 @@ pub struct PartsWait { from: Instant, done: tokio::sync::watch::Receiver<bool> }
 fn unanswered(bom: &Value) -> usize {
     bom["lines"].as_array().into_iter().flatten().filter(|l| match l["stock"]["status"].as_str() {
         Some("checking") => true,
-        Some("unknown") => !matches!(l["stock"]["why"].as_str(), None | Some("not in the fab's stock" | "the parts search is turned off")),
+        Some("unknown") => !l["stock"]["conflict"].is_object() && !matches!(l["stock"]["why"].as_str(), None | Some("not in the fab's stock" | "the parts search is turned off")),
         _ => false,
     }).count()
 }
@@ -282,11 +282,15 @@ fn may_be_assembled(root: &Path) -> bool {
 /// from here: its lookups go on by themselves, and what they bring later is kept for the next review. With the lines, those without an answer
 /// after the wait: {open, of, why}.
 pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> (Vec<Value>, Option<Value>) {
-    use crate::files::kicad::{bompanel, mgmt::{self, Panel}, parts};
+    use crate::files::kicad::{bompanel, mgmt, parts};
     let key = mgmt::data_key("bom", pro);
-    let read = |hub: &Arc<Hub>| hub.info_now()[key.as_str()].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok());
-    bompanel::BomPanel.watch(hub, pro);
-    bompanel::refresh(hub, pro).await; // the lines of the files on disk now: its own look comes twice a second
+    let want_sch = bompanel::sch_of(pro);
+    let read = |hub: &Arc<Hub>| bompanel::review_data(pro, &want_sch).or_else(|| {
+        let d = hub.info_now()[key.as_str()].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok())?;
+        let sch_ok = d["sch"].as_str().is_none_or(|s| s == want_sch);
+        (sch_ok && d["more"].as_u64().unwrap_or(0) == 0).then(|| Arc::new(d))
+    });
+    bompanel::watch_project(hub.clone(), pro.to_string(), true).await;
     let mut open = None;
     if let Some(PartsWait { from, mut done }) = wait {
         let asked = Instant::now(); let limit = PARTS_WAIT + take_left(pro, asked);
@@ -297,7 +301,7 @@ pub async fn bom_lines(hub: &Arc<Hub>, pro: &str, wait: Option<PartsWait>) -> (V
             let ended = *done.borrow_and_update();
             let checking = bom.as_ref().map_or(true, |v| v["checking"].as_u64().unwrap_or(0) > 0);
             if let (Some(why), true) = (why, ended || !checking) {
-                let n = bom.as_ref().map_or(0, unanswered);
+                let n = bom.as_deref().map_or(0, unanswered);
                 if checking { leave(pro, Instant::now(), from.elapsed()) }
                 if n > 0 {
                     let of = bom.as_ref().map_or(0, |v| v["lookups"].as_u64().unwrap_or(0));
@@ -567,8 +571,29 @@ fn keep(root: &Path, v: &Value) -> Result<(), String> {
     std::fs::write(root.join(FILE), serde_json::to_string(v).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;
     std::fs::write(d.join("review.md"), md(v, "")).map_err(|e| e.to_string())
 }
+fn review_info_text(v: &Value) -> String {
+    let mut small = v.clone();
+    if let Some(a) = small["findings"].as_array_mut() { a.truncate(300) }
+    let text = small.to_string();
+    if text.len() <= Hub::INFO_VALUE_BYTES { return text }
+    if let Some(iso) = small.get_mut("gerber_iso") {
+        if iso.to_string().len() > Hub::INFO_VALUE_BYTES / 4 {
+            if let Some(o) = small.as_object_mut() { o.remove("gerber_iso"); }
+        }
+    }
+    if let Some(rows) = small["findings"].as_array_mut().map(std::mem::take) {
+        let mut used = small.to_string().len();
+        let visible = small["findings"].as_array_mut().unwrap();
+        for row in rows {
+            used += row.to_string().len() + usize::from(!visible.is_empty());
+            if used > Hub::INFO_VALUE_BYTES { break }
+            visible.push(row);
+        }
+    }
+    small.to_string()
+}
 async fn publish(hub: &Arc<Hub>, pro: &str, v: &Value) {
-    let mut small = v.clone(); if let Some(a) = small["findings"].as_array_mut() { a.truncate(300) } let _ = hub.set_info(&info_key(pro), &small.to_string()).await;
+    let _ = hub.set_info(&info_key(pro), &review_info_text(v)).await;
     publish_checks(hub, pro, v).await;
 }
 /// A kept order review (`current`) some of whose parts had no answer: only its parts are asked for again, and its BOM findings made anew;
@@ -892,5 +917,15 @@ mod tests {
         let lines = must_lines(&v, 8); assert!(lines.iter().any(|l| l.starts_with("R1: no manufacturer part number") || l.contains("R1")), "{lines:?}");
         let m = md(&v, "Checked by hand: the antenna keepout."); assert!(m.contains("## Must change") && m.contains("## Not checked") && m.contains("antenna keepout"), "{m}");
         assert_eq!(answer(&v, 1)["findings"].as_array().unwrap().len(), 1); assert_eq!(answer(&v, 1)["findings"][0]["level"], "must change");
+    }
+    #[test] fn review_info_text_fits_hub_info_limit() {
+        let findings: Vec<Value> = (0..300).map(|i| json!({"id": format!("bom-{i}"), "severity": "error", "title": format!("Finding {i}"), "detail": "x".repeat(400)})).collect();
+        let v = json!({"verdict": "issues", "counts": {"error": 300}, "findings": findings});
+        let raw = review_info_text(&v);
+        assert!(raw.len() <= Hub::INFO_VALUE_BYTES);
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let kept = parsed["findings"].as_array().unwrap().len();
+        assert!(kept > 0 && kept < 300);
+        assert_eq!(parsed["counts"]["error"], 300);
     }
 }

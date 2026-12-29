@@ -162,19 +162,26 @@ pub fn iso_findings(source: &str, set: &str, r: &super::gerber::iso_verify::Repo
             source: source.to_string(),
             severity: "error".into(),
             rule: "gerber_iso_short".into(),
-            title: format!("Gerber short: {} [{}] – {} [{}]", s.a, s.net_a, s.b, s.net_b),
+            title: if s.bypass { format!("Gerber short bypasses a net tie between {} and {}", s.net_a, s.net_b) }
+                else { format!("Gerber short: {} [{}] – {} [{}]", s.a, s.net_a, s.b, s.net_b) },
             detail,
             anchors,
-            fix: format!("Inspect the Gerber copper joining {} and {}, fix the layout/export clearance or sliver, and re-export the fab outputs", s.net_a, s.net_b),
+            fix: if s.bypass { "Keep the intended net tie. Inspect the second copper path at the marked location and re-export after fixing it.".into() }
+                else { format!("Inspect the Gerber copper joining {} and {}, fix the layout/export clearance or sliver, and re-export the fab outputs", s.net_a, s.net_b) },
             ..Default::default()
         });
     }
     for o in &r.opens {
-        let (detail, anchors) = match (o.gap_nm, o.at) {
-            (Some(g), Some(p)) => {
+        let (detail, anchors) = match o.at {
+            Some(p) => {
                 let (xm, ym) = gerber::iso_nm_mm(p);
+                let detail = match (&o.drill, o.gap_nm) {
+                    (Some((file, line)), _) => format!("Open between {} and {}. Inspect the non-plated tool at ({xm:.3}, {ym:.3} mm) in {file}, line {line}.", o.a, o.b),
+                    (_, Some(g)) => format!("Exact-geometry open ({} copper islands): nearest {:.0} nm apart by ({}, {}) nm ({xm:.3}, {ym:.3} mm).", o.islands, g, p.x, p.y),
+                    _ => format!("Open between {} and {}. Inspect the copper near ({xm:.3}, {ym:.3} mm).", o.a, o.b),
+                };
                 (
-                    format!("Exact-geometry open ({} copper islands): nearest {:.0} nm apart by ({}, {}) nm ({xm:.3}, {ym:.3} mm).", o.islands, g, p.x, p.y),
+                    detail,
                     vec![fd::Anchor {
                         doc: "file".into(),
                         text: set.to_string(),
@@ -213,7 +220,7 @@ pub fn iso_findings(source: &str, set: &str, r: &super::gerber::iso_verify::Repo
             ..Default::default()
         });
     }
-    if r.pads > 0 && !r.missing.is_empty() {
+    if !r.missing.is_empty() {
         let shown: Vec<String> = r.missing.iter().take(12).cloned().collect();
         let more = r.missing.len().saturating_sub(shown.len());
         out.push(Finding {
@@ -236,7 +243,8 @@ pub fn iso_findings(source: &str, set: &str, r: &super::gerber::iso_verify::Repo
             title: "Gerber netlist isomorphism check inconclusive".into(),
             detail,
             anchors: vec![fd::Anchor { doc: "file".into(), text: set.to_string(), uuid: "iso-inconclusive".into(), ..Default::default() }],
-            fix: "Inspect the marginal contact or clear-stroke geometry in the Gerber export and re-export cleanly".into(),
+            fix: if r.pads == 0 { "Check the Gerber and drill files for read errors. Supply the matching schematic netlist or re-export the copper with X2 pad and net attributes.".into() }
+                else { "Inspect marginal contacts, clear strokes and drill clearances, then re-export the fab outputs.".into() },
             ..Default::default()
         });
     }
@@ -1623,6 +1631,47 @@ mod tests {
         let no_board = project::Files { pcb: String::new(), ..files.clone() };
         assert_eq!(disk_revs(&no_board).1, "");
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn iso_findings_point_past_a_net_tie_and_surface_unmatched_inputs() {
+        use super::super::gerber::{iso_report_json, iso_verify::{self, synth::{self, G, U}, Netlist}};
+        let mut g = G::new("Copper,L1,Top");
+        g.disc("AGND", "NT1.1", 0, 0, 500 * U);
+        g.disc("DGND", "NT1.2", 1000 * U, 0, 500 * U);
+        g.part_copper("NT1", [0, -250 * U, 1000 * U, 250 * U]);
+        g.track("AGND", &[(0, 0), (0, -10000 * U), (1000 * U, -10000 * U)], 200 * U);
+        g.track("DGND", &[(1000 * U, 0), (1000 * U, -10000 * U)], 200 * U);
+        let b = synth::board(&[("test-F_Cu.gbr".into(), g.end())]);
+        let check = |n: &Netlist| iso_verify::verify_gerber_netlist_iso(&b, n);
+        let r = check(&Netlist::from_attrs(&b));
+        let j = iso_report_json(&r, "fab", "x2_attrs", 0);
+        assert_eq!(j["shorts"][0]["bypasses_tie"], true);
+        let fs = iso_findings("outputs", "fab", &r);
+        assert!(fs[0].title.contains("bypasses a net tie"));
+        assert!(fs[0].anchors[0].at && (fs[0].anchors[0].y - 10.).abs() < 0.11);
+        assert_eq!(j["shorts"][0]["crossing_board_mm"]["y"], fs[0].anchors[0].y);
+        let missing = check(&Netlist::parse("ANT: J1.1"));
+        assert_eq!(iso_findings("outputs", "fab", &missing)[0].rule, "gerber_iso_missing_pad");
+        let empty = check(&Netlist::parse(""));
+        assert_eq!(iso_findings("outputs", "fab", &empty)[0].rule, "gerber_iso_inconclusive");
+    }
+    #[test] fn iso_drill_finding_identifies_the_tool_in_board_coordinates() {
+        use super::super::gerber::{iso_report_json, iso_verify::{self, synth::{self, G, U}, Netlist}};
+        let mut g = G::new("Copper,L1,Top");
+        g.disc("SIG", "J1.1", 47000 * U, -52000 * U, 600 * U);
+        g.disc("SIG", "J2.1", 53000 * U, -52000 * U, 600 * U);
+        g.track("SIG", &[(47000 * U, -52000 * U), (53000 * U, -52000 * U)], 200 * U);
+        let tool = synth::drill(false, 1, 2, &[(50000 * U, -52000 * U, 1000 * U)]);
+        let line = tool.lines().position(|s| s.starts_with('X')).unwrap() + 1;
+        let b = synth::board(&[("track.gbr".into(), g.end()), ("tool.drl".into(), tool)]);
+        let r = iso_verify::verify_gerber_netlist_iso(&b, &Netlist::from_attrs(&b));
+        let j = iso_report_json(&r, "fab", "x2_attrs", 0);
+        let open = &j["opens"][0];
+        assert_eq!(open["non_plated_tool"], json!({"file":"tool.drl", "line":line}));
+        assert_eq!(open["at_board_mm"], json!({"x":50.0, "y":52.0}));
+        assert!(open["gap_nm"].is_null());
+        let f = &iso_findings("outputs", "fab", &r)[0];
+        assert!(f.detail.contains("tool.drl") && f.detail.contains(&format!("line {line}")));
+        assert!(f.anchors[0].at && f.anchors[0].y == 52.0);
     }
     #[test] fn iso_findings_carry_exact_nm_coordinates_and_board_anchors() {
         use super::super::gerber::iso_verify::{self, synth};

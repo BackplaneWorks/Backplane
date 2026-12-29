@@ -184,4 +184,67 @@ theorem diff_sound {X : Extraction} {pads : List Pad}
   · exact Or.inl ⟨hn, tree_sound ht (hlt p hp) (hlt q hq) hl⟩
   · exact Or.inr ⟨hn, fun hr => hl (closed_sound hc hr)⟩
 
+/-! ### Net ties
+
+The bridge nodes are an input, just like the pin assignments. Full connectivity uses
+the joined nets. Here we keep the original nets and disallow steps through a bridge.
+We require isolation only, as lifting a bridge can also split a single net. -/
+
+abbrev WithoutBridges (nodes : List Node) (bridges : List Nat) : Nat → Nat → Prop :=
+  Reach (fun i j => i ∉ bridges ∧ j ∉ bridges ∧ J nodes i j)
+
+def checkIsolation (nodes : List Node) (bridges : List Nat) (lab : Nat → Nat)
+    (certs : Nat → Nat → Option SepCert) (pads : List Pad) : Bool :=
+  ((List.range nodes.length).all fun i => (List.range nodes.length).all fun j =>
+    decide (i ∈ bridges) || decide (j ∈ bridges) || lab i == lab j || sepOK nodes certs i j) &&
+  (pads.all fun p => decide (p.node < nodes.length) && decide (p.node ∉ bridges) &&
+    pads.all fun q => lab p.node != lab q.node || p.net == q.net)
+
+theorem isolation_sound {nodes : List Node} {bridges : List Nat} {lab : Nat → Nat}
+    {certs : Nat → Nat → Option SepCert} {pads : List Pad}
+    (h : checkIsolation nodes bridges lab certs pads = true) :
+    ∀ p ∈ pads, ∀ q ∈ pads, WithoutBridges nodes bridges p.node q.node → p.net = q.net := by
+  intro p hp q hq path
+  simp only [checkIsolation, Bool.and_eq_true] at h
+  have eq : lab p.node = lab q.node := by
+    apply Reach.lab_const _ path
+    rintro i j ⟨hi, hj, join⟩
+    have lt : i < nodes.length ∧ j < nodes.length := by
+      obtain ⟨_, _, a, b, _⟩ := join
+      exact ⟨(List.getElem?_eq_some_iff.mp a).1, (List.getElem?_eq_some_iff.mp b).1⟩
+    have edge := List.all_eq_true.mp (List.all_eq_true.mp h.1 i (List.mem_range.mpr lt.1)) j (List.mem_range.mpr lt.2)
+    simp [hi, hj] at edge
+    exact edge.resolve_right (fun sep => sepOK_sound sep join)
+  have row := List.all_eq_true.mp h.2 p hp
+  simp only [Bool.and_eq_true] at row
+  have pair := List.all_eq_true.mp row.2 q hq
+  simpa [eq] using pair
+
+/-- The very same path that witnessed a short avoids every bridge, including at its endpoints. -/
+theorem bypass_sound {nodes : List Node} {bridges : List Nat} {p q : Pad} {hops : List (Nat × Pt)}
+    (h : checkShort nodes p q hops = true)
+    (avoid : (p.node :: hops.map Prod.fst).all (fun i => decide (i ∉ bridges)) = true) :
+    p.net ≠ q.net ∧ WithoutBridges nodes bridges p.node q.node := by
+  simp only [checkShort, Bool.and_eq_true, bne_iff_ne] at h
+  refine ⟨h.1, ?_⟩
+  suffices ∀ (xs : List (Nat × Pt)) (i : Nat), checkPath nodes i xs q.node = true →
+      (i :: xs.map Prod.fst).all (fun k => decide (k ∉ bridges)) = true →
+      WithoutBridges nodes bridges i q.node from this hops p.node h.2 avoid
+  intro xs
+  induction xs with
+  | nil =>
+    intro i hp _
+    have e : i = q.node := by simpa [checkPath] using hp
+    rw [e]
+    exact .refl _
+  | cons kw t ih =>
+    obtain ⟨k, w⟩ := kw
+    intro i hp ok
+    simp only [checkPath, Bool.and_eq_true] at hp
+    rw [List.map_cons, List.all_cons, Bool.and_eq_true] at ok
+    have step := ok.2
+    rw [List.all_cons, Bool.and_eq_true] at step
+    exact Reach.trans (Reach.of_edge ⟨of_decide_eq_true ok.1, of_decide_eq_true step.1, edgeWit_sound hp.1⟩)
+      (ih k hp.2 ok.2)
+
 end GerberIso

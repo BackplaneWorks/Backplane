@@ -99,12 +99,78 @@ fn store(pro: &str, mut st: St) {
     if std::fs::write(&tmp, text).is_ok() { let _ = crate::plat::fs::rename(&tmp, &path); }
 }
 
-/// What a panel calls to publish its data for a project (a JSON object; `project` is set here). Bounded by the hub's info (64 KiB):
-/// a bigger value is refused (false) and the panel should send less.
-pub async fn publish(hub: &Arc<Hub>, panel: &str, pro: &str, mut v: Value) -> bool {
+/// A row limit alone is insufficient once a BOM has stock and lifecycle data. Measure the
+/// serialized project, totals, delimiters and escaped UTF-8 fields. Only the wire copy is cut.
+fn panel_text(panel: &str, pro: &str, mut v: Value) -> String {
     if let Some(o) = v.as_object_mut() { o.insert("project".into(), json!(pro)); }
-    hub.set_info(&data_key(panel, pro), &v.to_string()).await
+    let text = v.to_string();
+    if text.len() <= Hub::INFO_VALUE_BYTES { return text }
+    let field = match panel { "bom" => "lines", "life" => "parts", _ => return text };
+    // Two long daily series alone can exceed the limit. Keep their dates in step
+    // and reserve space for the highest-risk parts. History on disk is unchanged.
+    if panel == "life" && v["bom"].to_string().len() > Hub::INFO_VALUE_BYTES / 2 {
+        if let (Some(cost), Some(stock)) = (v["bom"]["cost"].as_array(), v["bom"]["instock"].as_array()) {
+            let mut budget = Hub::INFO_VALUE_BYTES / 2;
+            let keep = cost.iter().rev().zip(stock.iter().rev()).take_while(|(a,b)| {
+                let Some(left) = budget.checked_sub(a.to_string().len() + b.to_string().len() + 2) else { return false };
+                budget = left;
+                true
+            }).count();
+            v["bom"]["earlier"] = json!(cost.len() - keep);
+            for k in ["cost","instock"] {
+                let points = v["bom"][k].as_array_mut().unwrap();
+                points.drain(..points.len() - keep);
+            }
+        }
+    }
+    let Some(rows) = v[field].as_array_mut().map(std::mem::take) else { return text };
+    let mut more = v["more"].as_u64().unwrap_or(0) + rows.len() as u64;
+    v["more"] = json!(more);
+    let mut used = v.to_string().len();
+    let visible = v[field].as_array_mut().unwrap();
+    for row in rows {
+        used += row.to_string().len() + usize::from(!visible.is_empty());
+        if used > Hub::INFO_VALUE_BYTES { break }
+        visible.push(row);
+        more -= 1;
+    }
+    v["more"] = json!(more);
+    v.to_string()
 }
+
+/// Publish a project's panel. The hub can refuse a new key or an oversized value.
+pub async fn publish(hub: &Arc<Hub>, panel: &str, pro: &str, v: Value) -> bool {
+    hub.set_info(&data_key(panel, pro), &panel_text(panel, pro, v)).await
+}
+
+#[test]
+fn stock_and_lifecycle_rows_fit_the_info_value_as_serialized() {
+    let pro = "board/µ\"P.kicad_pro";
+    let rows: Vec<_> = (0..400).map(|i| json!({"id":i, "mpn":"µΩ\n\"".repeat(53)})).collect();
+    for (panel, key) in [("bom", "lines"), ("life", "parts")] {
+        let raw = panel_text(panel, pro, json!({(key):rows,"more":3,"badge":{"n":17}}));
+        assert!(raw.len() <= Hub::INFO_VALUE_BYTES);
+        let d: Value = serde_json::from_str(&raw).unwrap();
+        let visible = d[key].as_array().unwrap();
+        assert!(!visible.is_empty() && visible.len() < rows.len());
+        assert_eq!(visible, &rows[..visible.len()]);
+        assert_eq!(d["more"], 403 - visible.len());
+        assert_eq!((&d["project"], &d["badge"]["n"]), (&json!(pro), &json!(17)));
+    }
+}
+#[test] fn long_lifecycle_charts_keep_the_same_most_recent_days_and_leave_room_for_parts() {
+    let series = |price:f64| (0..2000u64).map(|d| json!([1700000000+d*86400,price])).collect::<Vec<_>>();
+    let raw = panel_text("life", "p", json!({"parts":[{"id":"U1"}],"bom":{"cost":series(1.2345),"instock":series(1.0)}}));
+    assert!(raw.len() <= Hub::INFO_VALUE_BYTES);
+    let d: Value = serde_json::from_str(&raw).unwrap();
+    let (a,b) = (d["bom"]["cost"].as_array().unwrap(), d["bom"]["instock"].as_array().unwrap());
+    assert_eq!(d["parts"][0]["id"], "U1");
+    assert_eq!(a.len(), b.len());
+    assert_eq!(d["bom"]["earlier"], 2000 - a.len());
+    assert_eq!(a.last().unwrap()[0], 1700000000 + 1999 * 86400);
+    assert_eq!(a[0][0], b[0][0]);
+}
+
 async fn publish_state(hub: &Arc<Hub>, pro: &str) -> Value {
     let v = state_json(&state_of(pro), pro, &list());
     hub.set_info(&state_key(pro), &v.to_string()).await;

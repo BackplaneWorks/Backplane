@@ -14,7 +14,23 @@ pub fn file(home: &Path, key: &str) -> PathBuf { home.join("parts").join("histor
 
 /// One sample of a quote.
 pub fn sample(key: &str, q: &Quote, lifecycle: &str) -> Value {
-    json!({"at": q.at, "key": key, "stock": q.stock, "class": q.class, "price": q.breaks.first().map(|b| b.1), "breaks": q.breaks, "lifecycle": lifecycle, "fab": q.fab, "model": q.model})
+    json!({"at": q.at, "key": key, "stock": q.stock, "class": q.class, "price": q.breaks.first().map(|b| b.1), "breaks": q.breaks,
+        "lifecycle": lifecycle, "fab": q.fab, "model": q.model, "mfr": q.mfr, "missing": q.missing})
+}
+/// An older MPN key already identifies what was asked. For supplier keys, the
+/// stock sample's model cannot establish which MPN the lifecycle call asked for.
+/// When a manufacturer is known, also ensure the lifecycle reading matches it.
+pub fn life_matches(s: &Value, key: &str, mpn: &str, mfr: &str) -> bool {
+    let keyed = key.strip_prefix("mpn:");
+    let Some(asked) = s["life_mpn"].as_str().or(keyed) else { return false };
+    if !super::parts::same_mpn(asked, keyed.unwrap_or(mpn)) { return false }
+    let mfr = mfr.trim();
+    if mfr.is_empty() { return true }
+    let recorded = s["life_mfr"].as_str().filter(|v| !v.trim().is_empty());
+    match recorded {
+        Some(got) => super::parts::same_maker(got, mfr),
+        None => false,
+    }
 }
 /// Append a line to a key's file, trimming it to its newest MAX past the bound.
 pub fn append(home: &Path, key: &str, v: &Value) {
@@ -31,8 +47,19 @@ pub fn append(home: &Path, key: &str, v: &Value) {
 }
 /// A fresh quote of the fab's stock, with the part's last known lifecycle.
 pub fn record(home: &Path, key: &str, q: &Quote) {
-    let life = read(home, key).iter().rev().find_map(|s| s["lifecycle"].as_str().filter(|l| !l.is_empty()).map(str::to_string)).unwrap_or_default();
-    append(home, key, &sample(key, q, &life));
+    let past = read(home, key);
+    let matched = past.iter().rev().filter(|s| life_matches(s, key, &q.model, &q.mfr))
+        .find(|s| s["lifecycle"].as_str().is_some_and(|l| !l.is_empty()));
+    let life = matched.and_then(|s| s["lifecycle"].as_str()).unwrap_or_default();
+    let mut s = sample(key, q, life);
+    if !life.is_empty() {
+        s["life_mpn"] = json!(key.strip_prefix("mpn:").unwrap_or(&q.model));
+        let life_mfr = if !q.mfr.trim().is_empty() { Some(q.mfr.trim()) } else {
+            matched.and_then(|m| m["life_mfr"].as_str().filter(|v| !v.trim().is_empty()))
+        };
+        if let Some(mfr) = life_mfr { s["life_mfr"] = json!(mfr); }
+    }
+    append(home, key, &s);
 }
 /// A key's samples, oldest first.
 pub fn read(home: &Path, key: &str) -> Vec<Value> {
@@ -44,6 +71,32 @@ pub fn read(home: &Path, key: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_stock_reading_is_not_renewed_or_relabelled_by_a_lifecycle_call() {
+        let d = crate::plat::tmp::dir("parthist-identity");
+        let k = "fab:C1";
+        let q = Quote { fab:"C1".into(), model:"M1".into(), mfr:"ACME".into(), at:10, stock:2, ..Default::default() };
+        record(&d, k, &q);
+        append(&d, k, &json!({"key":k,"at":30,"life_at":30,"life_mpn":"M2","lifecycle":"Obsolete","stock":2}));
+        let (cached, age) = super::super::parts::from_history(&d, k, 40).unwrap();
+        assert_eq!(cached, q);
+        assert_eq!(age.as_secs(), 30);
+        record(&d, k, &Quote { at:50, missing:true, ..q });
+        assert_eq!(read(&d, k).last().unwrap()["lifecycle"], "");
+        assert!(super::super::parts::from_history(&d, k, 60).unwrap().0.missing);
+        // Manufacturer provenance is preserved across manufacturerless stock refreshes,
+        // and MPN-keyed readings without a manufacturer never satisfy a maker-qualified part.
+        let mk = "mpn:NE555DR";
+        append(&d, mk, &json!({"key":mk,"at":10,"life_at":10,"life_mpn":"NE555DR","lifecycle":"Active"}));
+        assert!(!life_matches(&read(&d, mk)[0], mk, "NE555DR", "Texas Instruments"));
+        append(&d, mk, &json!({"key":mk,"at":20,"life_at":20,"life_mpn":"NE555DR","life_mfr":"Texas Instruments","lifecycle":"Active"}));
+        record(&d, mk, &Quote { fab:"C7593".into(), model:"NE555DR".into(), mfr:String::new(), at:30, stock:50, ..Default::default() });
+        let latest = read(&d, mk).pop().unwrap();
+        assert!(life_matches(&latest, mk, "NE555DR", "TI"));
+        assert!(!life_matches(&latest, mk, "NE555DR", "TECH PUBLIC"));
+        // A manufacturerless lifecycle reading cloned over a stock sample must not inherit its `mfr`.
+        let leaked = json!({"key":mk,"at":40,"life_at":40,"life_mpn":"NE555DR","life_mfr":"","mfr":"Texas Instruments","lifecycle":"Active"});
+        assert!(!life_matches(&leaked, mk, "NE555DR", "TI"));
+    }
     #[test] fn samples_are_appended_and_bounded() {
         let d = crate::plat::tmp::dir("parthist");
         let q = |stock: i64, at: u64| Quote { fab: "C1".into(), stock, breaks: vec![(1, 0.5)], at, ..Default::default() };

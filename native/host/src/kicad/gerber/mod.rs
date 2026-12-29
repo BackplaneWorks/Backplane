@@ -45,16 +45,22 @@ pub fn iso_board_in(path: &Path, root: Option<&Path>) -> iso_verify::Board {
     let paths = set_files_in(path, root);
     let mut files: Vec<(String, String)> = vec![];
     let mut jobs: Vec<(String, String)> = vec![];
+    let mut unread = None;
     for p in paths {
         let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let bytes = match std::fs::read(&p) {
+            Ok(bytes) => bytes,
+            Err(e) => { unread.get_or_insert_with(|| format!("{name}: {e}")); continue }
+        };
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if is_job(&name) { jobs.extend(job_functions(&text)); } else { files.push((name, text)); }
     }
     let function_of = |name: &str| -> String {
         jobs.iter().find(|(p, _)| p.rsplit(['/', '\\']).next() == Some(name)).map(|(_, f)| f.clone()).unwrap_or_default()
     };
-    iso_verify::board_from_files(&files, &function_of)
+    let mut board = iso_verify::board_from_files(&files, &function_of);
+    board.incomplete = board.incomplete.or(unread);
+    board
 }
 
 /// Run exact-geometry Gerber-to-netlist verification on a set (confined to `root` when provided).
@@ -103,7 +109,7 @@ pub fn iso_report_json(r: &iso_verify::Report, set: &str, netlist_source: &str, 
         })).collect();
         json!({
             "a": s.a, "b": s.b, "net_a": s.net_a, "net_b": s.net_b,
-            "checked": s.checked, "tie": s.tie, "conductors": s.hops.len() + 1,
+            "checked": s.checked, "tie": s.tie, "bypasses_tie": s.bypass, "conductors": s.hops.len() + 1,
             "layer": layer, "board_layer": board_layer,
             "crossing_nm": crossing_nm, "crossing_board_mm": crossing_board_mm,
             "hops": hops
@@ -114,7 +120,8 @@ pub fn iso_report_json(r: &iso_verify::Report, set: &str, netlist_source: &str, 
         let at_board_mm = o.at.map(|p| { let (x, y) = iso_nm_mm(p); json!({"x": x, "y": y}) });
         json!({
             "net": o.net, "a": o.a, "b": o.b, "islands": o.islands,
-            "gap_nm": o.gap_nm, "at_nm": at_nm, "at_board_mm": at_board_mm
+            "gap_nm": o.gap_nm, "at_nm": at_nm, "at_board_mm": at_board_mm,
+            "non_plated_tool": o.drill.as_ref().map(|(file, line)| json!({"file": file, "line": line}))
         })
     }).collect();
     json!({
@@ -304,16 +311,18 @@ pub fn gerber_items(file: &str, l: &rs274x::Layer, layer: u32, out: &mut Vec<Ite
     }
 }
 /// A drill file's holes as board items on the hole layer.
-pub fn drill_items(file: &str, d: &excellon::Drills, plated: bool, out: &mut Vec<Item>) {
+pub fn drill_items(file: &str, d: &excellon::Drills, out: &mut Vec<Item>) {
     let hole = board::layer_id("hole");
-    for (i, (h, line)) in d.holes.iter().enumerate() {
+    let fallback = d.file_plating(file);
+    for (i, (h, line, tool)) in d.holes.iter().enumerate() {
         let (prim, size) = match h {
             excellon::Hole::Drill { c, d } => (Prim::Circ { c: pt(*c), r: (*d / 2.0) as f32, w: 0.0, fill: true }, *d),
             excellon::Hole::Slot { a, b, d } => (Prim::Seg { a: pt(*a), b: pt(*b), w: *d as f32 }, *d),
         };
         let key = format!("{file}#{i}");
         let (sz, ln) = (format!("{size:.3} mm"), line.to_string());
-        let inf = info(if matches!(h, excellon::Hole::Slot { .. }) { "slot" } else { "hole" }, &[("size", &sz), ("plated", if plated { "yes" } else { "no" }), ("file", file), ("line", &ln)]);
+        let plated = match tool.or(fallback) { Some(true) => "yes", Some(false) => "no", None => "unknown" };
+        let inf = info(if matches!(h, excellon::Hole::Slot { .. }) { "slot" } else { "hole" }, &[("size", &sz), ("plated", plated), ("file", file), ("line", &ln)]);
         out.push(Item { ink: 0, sig: board::hash(key.as_bytes(), board::FNV), key, layer: hole, prim, info: inf });
     }
 }
@@ -338,11 +347,10 @@ pub fn read_set_in(path: &Path, root: Option<&Path>) -> Read {
         let text = String::from_utf8_lossy(&bytes);
         let layer_name = if is_drill(&name) {
             let d = excellon::parse(&text);
-            let plated = d.plated.unwrap_or_else(|| !name.to_ascii_uppercase().contains("NPTH"));
-            drill_items(&name, &d, plated, &mut r.items);
+            drill_items(&name, &d, &mut r.items);
             for (line, e) in d.errors.iter().take(20) { r.notes.push(format!("{name}:{line}: {e}")) }
             if d.errors.len() > 20 { r.notes.push(format!("{name}: {} more lines not read", d.errors.len() - 20)) }
-            if plated { "hole".to_string() } else { "hole (non-plated)".to_string() }
+            if d.file_plating(&name) == Some(false) { "hole (non-plated)".to_string() } else { "hole".to_string() }
         } else {
             let g = rs274x::parse(&text);
             let by_job = jobs.iter().find(|(p, _)| p.rsplit(['/', '\\']).next() == Some(&name)).map(|(_, func)| layer_of_function(func));
@@ -378,6 +386,18 @@ pub fn set_stamp_in(path: &Path, root: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_hole_view_uses_the_selected_tools_plating() {
+        let d = excellon::parse("M48\n; #@! TF.FileFunction,MixedPlating,1,2\nMETRIC\n\
+            ; #@! TA.AperFunction,Plated,PTH,ComponentDrill\nT1C0.800\n\
+            ; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\nT2C0.800\nT3C0.800\n%\n\
+            T2\nX0.0Y0.0\nT1\nX1.0Y0.0\nT3\nX2.0Y0.0\nM30\n");
+        let mut items = vec![];
+        drill_items("mix.drl", &d, &mut items);
+        assert_eq!(items.len(), 3);
+        for (item, label) in items.iter().zip(["no", "yes", "unknown"]) {
+            assert!(item.info.contains(&format!(";plated={label};")), "{}", item.info);
+        }
+    }
     /// A real set (BACKPLANE_TEST_GERBERS=<folder>): every file read with no note, timed.
     #[test] fn a_real_set_reads_cleanly() {
         let Ok(dir) = std::env::var("BACKPLANE_TEST_GERBERS") else { eprintln!("skipped: no BACKPLANE_TEST_GERBERS"); return };

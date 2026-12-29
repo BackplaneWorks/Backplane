@@ -496,11 +496,12 @@ impl Hub {
         Value::Object(o)
     }
 
+    pub(crate) const INFO_VALUE_BYTES: usize = 64 * 1024;
     /// Hub info a module publishes (a terminal's state, a browser engine's...): joining clients get it through `info()`, every
     /// client now connected gets {"t":"info","info":{key:value}}; an empty value removes the key (the frame carries ""). The map is
     /// bounded (256 keys, key 128 bytes, value 64 KiB): a key past the bound is refused (false), one that exists can still change.
     pub async fn set_info(&self, key: &str, value: &str) -> bool {
-        if key.is_empty() || key.len() > 128 || value.len() > 64 * 1024 { return false }
+        if key.is_empty() || key.len() > 128 || value.len() > Self::INFO_VALUE_BYTES { return false }
         {
             let mut m = lock_or_recover(&self.extra_info);
             if value.is_empty() { if m.remove(key).is_none() { return true } }

@@ -399,8 +399,8 @@ theorem cut_over_sound {k : Nat} {q o r : List HP} {C : Prim} {p : Pt}
 
 /-- And for what may be left, the engine cuts with a polygon inside the clear stroke (`Prim.inner`):
 every point of copper that is left is in one of the pieces (a sound over-approximation). -/
-theorem cut_under_complete {k : Nat} {q i : List HP} {C : Prim} {g : Int} {p : Pt}
-    (hi : C.inner g = some i) (hq : polyCov q p = true) (hc : C.covers p = false) :
+theorem cut_under_complete {k : Nat} {q i : List HP} {C : Prim} {g t : Int} {p : Pt}
+    (hi : C.inner g t = some i) (hq : polyCov q p = true) (hc : C.covers p = false) :
     ∃ r ∈ cutPoly k q i, polyCov r p = true := by
   apply (cut_exact k q i p).mpr
   refine ⟨hq, ?_⟩

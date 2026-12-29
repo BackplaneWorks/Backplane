@@ -281,32 +281,33 @@ theorem capInner_sub {a b : Pt} {d g : Int} {p : Pt} (hok : capInnerOK a b d g =
     · simp only [decide_eq_true_eq]
       grind
 
-/-- The square inside a disc: side `2s` about the centre, with `8 s² ≤ d²`. -/
-def discInner (c : Pt) (s : Int) : List HP :=
-  [⟨1, 0, c.x + s⟩, ⟨-1, 0, -(c.x - s)⟩, ⟨0, 1, c.y + s⟩, ⟨0, -1, -(c.y - s)⟩]
+/-- A rectangle inside a disc, including a diameter when one half-extent is zero. -/
+def discInner (c : Pt) (s t : Int) : List HP :=
+  [⟨1, 0, c.x + s⟩, ⟨-1, 0, -(c.x - s)⟩, ⟨0, 1, c.y + t⟩, ⟨0, -1, -(c.y - t)⟩]
 
-def discInnerOK (d s : Int) : Bool := decide (0 ≤ s) && decide (8 * (s * s) ≤ d * d)
+def discInnerOK (d s t : Int) : Bool :=
+  decide (0 ≤ s) && decide (0 ≤ t) && decide (4 * (s * s + t * t) ≤ d * d)
 
-theorem discInner_sub {c : Pt} {d s : Int} {p : Pt} (hok : discInnerOK d s = true)
-    (hp : polyCov (discInner c s) p = true) : capCov c c d p = true := by
+theorem discInner_sub {c : Pt} {d s t : Int} {p : Pt} (hok : discInnerOK d s t = true)
+    (hp : polyCov (discInner c s t) p = true) : capCov c c d p = true := by
   simp only [discInnerOK, Bool.and_eq_true, decide_eq_true_eq] at hok
   simp only [polyCov, discInner, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true, HP.test_iff] at hp
   obtain ⟨h1, h2, h3, h4⟩ := hp
   simp only [capCov, Int.sub_self, Int.zero_mul, Int.add_zero, Int.le_refl, ite_true, decide_eq_true_eq]
   have hx := sq_le_of_abs (x := p.x - c.x) (g := s) (by omega) (by omega)
-  have hy := sq_le_of_abs (x := p.y - c.y) (g := s) (by omega) (by omega)
+  have hy := sq_le_of_abs (x := p.y - c.y) (g := t) (by omega) (by omega)
   omega
 
 /-- A polygon inside a primitive, by the check that says so. -/
-def Prim.inner (C : Prim) (g : Int) : Option (List HP) :=
+def Prim.inner (C : Prim) (g t : Int) : Option (List HP) :=
   match C with
   | .cap a b d =>
-    if a = b then (if discInnerOK d g then some (discInner a g) else none)
+    if a = b then (if discInnerOK d g t then some (discInner a g t) else none)
     else (if capInnerOK a b d g then some (capInner a b g) else none)
   | .poly hs => some hs
   | .clip .. => none
 
-theorem inner_sub {C : Prim} {g : Int} {i : List HP} {p : Pt} (hi : C.inner g = some i)
+theorem inner_sub {C : Prim} {g t : Int} {i : List HP} {p : Pt} (hi : C.inner g t = some i)
     (hp : polyCov i p = true) : C.covers p = true := by
   cases C with
   | poly hs => simp only [Prim.inner, Option.some.injEq] at hi; subst hi; exact hp

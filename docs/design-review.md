@@ -21,9 +21,12 @@ the tool's answer: "must change", "should", "note".
   panel); the fab file's options against the fab (layer count, thickness and finish it offers, layers and thickness against the board);
   the board's size; the narrowest track, the smallest via (a microvia against the microvia minimum) and pad hole against the free and
   costs-more limits and the recommendation (tracks 0.127 mm, vias 0.3/0.45 mm).
-- `bom`: the BOM the hub publishes (`mgmt.bom.<digest>`, lane D's): an MPN on every placed line; with D's stock, lifecycle and library
-  fields, out of stock or short at the order's quantity (must change), NRND (should), EOL (must change), extended parts (note). Lines not
-  checked yet are listed, never guessed; the parts service is never asked from here. The lookups start with the
+- `bom` checks the complete BOM, including lines beyond the [panel's display limit](MANAGEMENT.md#bom-mgmtbomdigest). Each placed line needs an MPN. One supplier
+  code assigned to different MPNs or a returned code or model contradicting the schematic is an error. A manufacturer name
+  mismatch or different footprints for the same maker and MPN merit review. The stock check adds quantities across every
+  populated line using the same catalogue item. Short stock and EOL parts must change, NRND parts should change and extended
+  parts get a note. Catalogue conflicts count as findings and are excluded from the unanswered lookup count.
+  Lines still waiting for a response are listed. The lookups start with the
   review and its other checks run meanwhile: it waits for them up to 20 s from its start (longer only while those checks still run), less
   when lookups are paused by a rate limit, two calls in a row failed, or nothing at all was heard for 8 s. They go on behind it, and what
   comes later is there for the next review; one within a minute also has the time the early stop left. The hub log says how many lines stayed without an answer.
@@ -40,6 +43,8 @@ the tool's answer: "must change", "should", "note".
   own plot settings, always as Gerber. Differences count against the closer of the two. A set made by another KiCad (only the outline and
   the holes are compared), with other options or from another origin is not called out of date: before an order a finding says that its age
   is not known (should, as for an outdated set), in a full review a line does.
+  The [copper check](CERTIFIED_GERBER_NETLIST_BENCHMARK.md) flags a second path around a net tie as a short.
+  It uses X2 net attributes on save. Full and order reviews use the exported schematic netlist when available and fall back to X2.
 - `assembly` (assembled rigid boards): parts on both sides (a note: the standard service), fiducials then, the placement file in the
   outputs against the board (parts missing, parts on the other side).
 - `mech`: fab files of 3D-printed, CNC and sheet metal parts: their own DFM results (a SendCutSend part's failed rules with their sources).

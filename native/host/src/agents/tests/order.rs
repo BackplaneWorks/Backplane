@@ -424,7 +424,7 @@ fn review_case(case: &str) {
                 record().await; gate().await; assert_eq!(told().await, 1);
             }
             // the service answered only once the DRC had begun: a review that waited for it first had none of its answer
-            else { assert!(!pending, "{}", v["skipped"]); assert!(v["findings"].as_array().unwrap().iter().any(|f| f["rule"] == "bom_stock_low"), "3 in stock: {}", v["findings"]); assert_eq!(n("jlc_get_part"), 1, "{asked}") }
+            else { assert!(!pending, "{}", v["skipped"]); assert!(v["findings"].as_array().unwrap().iter().any(|f| f["rule"] == "bom_stock"), "3 in stock for default 5 boards: {}", v["findings"]); assert_eq!(n("jlc_get_part"), 1, "{asked}") }
         }
         "during" => {
             let n = runs("pcb export"); std::fs::write(hold(n + 1), "").unwrap();

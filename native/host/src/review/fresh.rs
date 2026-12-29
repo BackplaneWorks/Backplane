@@ -105,15 +105,19 @@ fn against(fresh: &[File], kept: &[File], gone: bool) -> Way {
 
 /// A hole: its place (a slot's two ends, ordered) and size in nm, and whether it is plated (None: its file does not say).
 #[derive(Clone, Copy, Debug)]
-struct H { a: (i64, i64), b: (i64, i64), d: i64, plated: Option<bool> }
+struct H { a: (i64, i64), b: (i64, i64), d: i64, plated: Option<bool>, span: Option<(u32, u32)> }
 /// Every hole of a set of Excellon files, whatever their units and however they are split; Err names a file that could not be read whole.
 fn holes(files: &[File]) -> Result<Vec<H>, String> {
     let nm = |v: f64| (v * 1e6).round() as i64; let mut v = vec![];
     for (name, t) in files {
         let d = excellon::parse(t);
         if !d.errors.is_empty() || (d.holes.is_empty() && !t.contains("M48")) { return Err(format!("the drill file {name} could not be read whole")) }
-        let plated = if t.contains("MixedPlating") { None } else { d.plated.or(if name.contains("NPTH") { Some(false) } else if name.contains("PTH") { Some(true) } else { None }) };
-        v.extend(d.holes.iter().map(|(h, _)| { let (a, b, d) = match h { Hole::Drill { c, d } => (*c, *c, *d), Hole::Slot { a, b, d } => (*a, *b, *d) }; let (a, b) = ((nm(a.0), nm(a.1)), (nm(b.0), nm(b.1))); H { a: a.min(b), b: a.max(b), d: nm(d), plated } }));
+        let fallback = d.file_plating(name);
+        v.extend(d.holes.iter().map(|(h, _, tool)| {
+            let (a, b, dia) = match h { Hole::Drill { c, d } => (*c, *c, *d), Hole::Slot { a, b, d } => (*a, *b, *d) };
+            let (a, b) = ((nm(a.0), nm(a.1)), (nm(b.0), nm(b.1)));
+            H { a: a.min(b), b: a.max(b), d: nm(dia), plated: tool.or(fallback), span: d.span }
+        }));
     }
     Ok(v)
 }
@@ -128,7 +132,9 @@ fn same_holes(fresh: &[H], kept: &[H], by: (i64, i64)) -> bool {
         let mv = |p: (i64, i64)| (p.0 - by.0, p.1 - by.1); let (p, q) = (mv(k.a), mv(k.b)); let c = (p.0.div_euclid(CELL), p.1.div_euclid(CELL));
         (-1..=1).flat_map(|i| (-1..=1).map(move |j| (c.0 + i, c.1 + j))).any(|c| at.get_mut(&c).is_some_and(|v| {
             // (a slot's ends can come in either order when rounding makes them level)
-            let hit = v.iter().position(|h| ((near(h.a, p) && near(h.b, q)) || (near(h.a, q) && near(h.b, p))) && (h.d - k.d).abs() <= TOL && (h.plated.is_none() || k.plated.is_none() || h.plated == k.plated));
+            let hit = v.iter().position(|h| ((near(h.a, p) && near(h.b, q)) || (near(h.a, q) && near(h.b, p)))
+                && (h.d - k.d).abs() <= TOL && (h.plated.is_none() || k.plated.is_none() || h.plated == k.plated)
+                && (h.span.is_none() || k.span.is_none() || h.span == k.span));
             hit.map(|i| v.swap_remove(i)).is_some()
         }))
     })
@@ -311,6 +317,11 @@ mod tests {
         let with = |d: Vec<File>, s: &Set| { let mut k = gerbers(s); k.extend(d); run(OWN, &k, &PLAIN, &own()).0 };
         let quiet = Found { same: 5, ..Default::default() }; let one = |t: String| vec![("b.drl".to_string(), t)];
         assert_eq!(with(drills(), &PLAIN), quiet); assert_eq!(with(one(INCH.into()), &PLAIN), quiet, "inches, one file, a routed slot");
+        let marked = INCH.replace("T3C", "; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill\nT3C");
+        assert_eq!(with(one(marked.clone()), &PLAIN), quiet);
+        assert_eq!(differ(&with(one(marked.replace("NonPlated", "Plated")), &PLAIN)), ["the holes"]);
+        assert_eq!(differ(&with(one(INCH.replace("MixedPlating,1,3", "MixedPlating,1,2")), &PLAIN)), ["the holes"]);
+        assert_eq!(with(one(INCH.replace("MixedPlating,1,3", "MixedPlating,3,1")), &PLAIN), quiet);
         // the drill origin of the board (100, 50) with the Gerbers' own way
         let at = |t: &str| t.replace("X142.29Y-100.25", "X42.29Y-50.25").replace("X142.75Y-81.0", "X42.75Y-31.0").replace("X150.0Y-90.0G85X150.0Y-92.0", "X50.0Y-40.0G85X50.0Y-42.0").replace("X130.0Y-70.0", "X30.0Y-20.0");
         let there = || vec![("b-PTH.drl".to_string(), at(PTH)), ("b-NPTH.drl".to_string(), at(NPTH))];
