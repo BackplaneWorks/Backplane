@@ -70,9 +70,14 @@ pub struct Book { wakes: HashMap<String, Wake>, seen: HashMap<String, String>, a
 fn end_of(state: &str) -> u8 { match state { "completed" => 1, "failed" => 2, "interrupted" => 3, _ => 0 } }
 impl Book {
     fn path(store: &crate::store::Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("wakes.json") }
-    fn load(store: &crate::store::Store) -> Option<Book> { let b = crate::ckpt::load_json(&Self::path(store), store, crate::ckpt::stamps::WAKES, |b: &Book| b.at); if let Some(b) = &b { crate::ckpt::saved("wakes", b.at);
+    pub(crate) fn load(store: &crate::store::Store) -> Option<Book> { let b = crate::ckpt::load_json(&Self::path(store), store, crate::ckpt::stamps::WAKES, |b: &Book| b.at); if let Some(b) = &b { crate::ckpt::saved("wakes", b.at);
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), b.at, serde_json::to_value(b).unwrap_or_default()); std::thread::spawn(move || { let mut f = Book::default(); while f.at < n { let e = (f.at + 4096).min(n); if let Ok(ls) = s.range(f.at, e) { for l in ls { f.apply(&l) } } f.at = e; } crate::ckpt::check("wakes book", a, serde_json::to_value(&f).unwrap_or_default()) }); } } b }
-    fn save(&self, store: &crate::store::Store) { if crate::ckpt::due("wakes", self.at) { crate::ckpt::save_json(&Self::path(store), store, self.at, crate::ckpt::stamps::WAKES, self); crate::ckpt::saved("wakes", self.at) } }
+    pub(crate) fn save(&self, store: &crate::store::Store) { if crate::ckpt::due("wakes", self.at) { crate::ckpt::save_json(&Self::path(store), store, self.at, crate::ckpt::stamps::WAKES, self); crate::ckpt::saved("wakes", self.at) } }
+    /// Fold the lines up to `total`. A line that breaks the fold is quarantined and the rest goes on (`Store::fold`).
+    pub(crate) fn sync_to(&mut self, store: &crate::store::Store, total: usize) -> anyhow::Result<()> {
+        while self.at < total { let (from, e) = (self.at, (self.at + 4096).min(total)); for (i, l) in store.range(from, e)?.iter().enumerate() { store.fold(from + i, l, |l| self.apply(l)) } self.at = e; }
+        Ok(())
+    }
     pub(crate) fn apply(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
         if !matches!(t, "WakeSet" | "WakeDropped" | "SettingSet" | "TurnChanged") { return }
@@ -145,8 +150,7 @@ impl Wakes {
         }
     }
     fn catch_up(&self) {
-        let store = &self.ag.hub.store; let total = store.len(); let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner());
-        while b.at < total { let e = (b.at + 4096).min(total); match store.range(b.at, e) { Ok(ls) => { let from = b.at; for (i, l) in ls.iter().enumerate() { store.fold(from + i, l, |l| b.apply(l)) } } Err(_) => break } b.at = e; }
+        let store = &self.ag.hub.store; let _ = self.book.lock().unwrap_or_else(|e| e.into_inner()).sync_to(store, store.len());
     }
     /// New log lines: fold them, and fire for the turn ends and asks among them.
     async fn tail(&self) {
