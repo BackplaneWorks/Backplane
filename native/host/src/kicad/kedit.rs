@@ -1168,13 +1168,29 @@ pub fn placed(template: &Value, v: &Value) -> Value {
 
 /// SetNetClasses + SetNetClassAssignments for one `netclass` op (millimetres in, merged with what the project has).
 pub fn netclass_msgs(v: &Value, project: &Value) -> Result<Vec<(String, Value)>, String> {
+    netclass_msgs_with_existing(v, project, None)
+}
+/// Same as `netclass_msgs`, preserving an existing net class's `priority` when `v["priority"]` is omitted
+/// so protobuf `SetNetClasses` does not reset it to `0`.
+pub fn netclass_msgs_with_existing(v: &Value, project: &Value, existing: Option<&Value>) -> Result<Vec<(String, Value)>, String> {
     let name = v["name"].as_str().ok_or("netclass.name")?; let mut board = Map::new();
     for (k, raw) in [("clearance", "clearance"), ("track_width", "track_width"), ("diff_pair_width", "diff_pair_track_width"), ("diff_pair_gap", "diff_pair_gap"), ("diff_pair_via_gap", "diff_pair_via_gap")] {
         if let Some(x) = v[k].as_f64() { board.insert(raw.into(), json!({"value_nm": nm(x)})); }
     }
     if let (Some(d), Some(h)) = (v["via_diameter"].as_f64(), v["via_drill"].as_f64()) { board.insert("via_stack".into(), json!({"drill": {"diameter": to_xy(h, h)}, "copper_layers": [{"layer": "BL_F_Cu", "shape": "PSS_CIRCLE", "size": to_xy(d, d)}]})); }
+    let explicit_priority = if v["priority"].is_null() {
+        None
+    } else {
+        let p = v["priority"].as_i64().and_then(|n| i32::try_from(n).ok()).ok_or("netclass.priority must be a 32-bit integer")?;
+        Some(p)
+    };
+    let priority = explicit_priority.or_else(|| existing.and_then(|c| c["priority"].as_i64()).and_then(|n| i32::try_from(n).ok()));
     let mut out = vec![];
-    if !board.is_empty() || v["patterns"].is_null() { out.push((format!("{C}SetNetClasses"), json!({"project": project, "merge_mode": "MMM_MERGE", "net_classes": [{"name": name, "type": "NCT_EXPLICIT", "board": board}]}))) }
+    if !board.is_empty() || explicit_priority.is_some() || v["patterns"].is_null() {
+        let mut nc = json!({"name": name, "type": "NCT_EXPLICIT", "board": board});
+        if let Some(p) = priority { nc["priority"] = json!(p); }
+        out.push((format!("{C}SetNetClasses"), json!({"project": project, "merge_mode": "MMM_MERGE", "net_classes": [nc]})));
+    }
     if let Some(ps) = v["patterns"].as_array() {
         out.push((format!("{C}SetNetClassAssignments"), json!({"project": project, "merge_mode": "MMM_MERGE", "pattern_assignments": ps.iter().map(|p| json!({"pattern": p, "netclass": name})).collect::<Vec<_>>()})));
     }
@@ -1184,6 +1200,7 @@ pub fn netclass_msgs(v: &Value, project: &Value) -> Result<Vec<(String, Value)>,
 pub fn netclass_row(name: &Value, classes: &Value, assignments: &Value) -> Value {
     let mut r = json!({"name": name});
     if let Some(c) = classes["net_classes"].as_array().into_iter().flatten().find(|c| c["name"] == *name) {
+        if let Some(p) = c["priority"].as_i64() { r["priority"] = json!(p); }
         for (k, raw) in [("clearance", "clearance"), ("track_width", "track_width"), ("diff_pair_width", "diff_pair_track_width"), ("diff_pair_gap", "diff_pair_gap"), ("diff_pair_via_gap", "diff_pair_via_gap")] {
             if c["board"][raw].is_object() { r[k] = json!(mm(&c["board"][raw]["value_nm"])) }
         }
@@ -3289,12 +3306,17 @@ impl Run<'_> {
                 if placed_total > CAP_ITEMS { rows.truncate(CAP_ITEMS); Ok(json!({"placed": rows, "placed_total": placed_total, "placed_truncated": placed_total - CAP_ITEMS})) } else { Ok(json!({"placed": rows})) }
             }
             "netclass" => { self.wrote = true;
-                for (ty, msg) in netclass_msgs(&op["netclass"], &self.doc["project"])? {
+                let p = json!({"project": self.doc["project"]});
+                let existing = if op["netclass"]["priority"].is_null() {
+                    let prev = self.c.call(&format!("{C}GetNetClasses"), p.clone()).await.unwrap_or_default();
+                    prev["net_classes"].as_array().and_then(|a| a.iter().find(|c| c["name"] == op["netclass"]["name"]).cloned())
+                } else { None };
+                for (ty, msg) in netclass_msgs_with_existing(&op["netclass"], &self.doc["project"], existing.as_ref())? {
                     self.c.call(&ty, msg).await?;
                     self.refill.all |= self.board;
                 }
                 // answered with the class as the project now has it
-                let name = op["netclass"]["name"].clone(); let p = json!({"project": self.doc["project"]});
+                let name = op["netclass"]["name"].clone();
                 let cs = self.c.call(&format!("{C}GetNetClasses"), p.clone()).await;
                 if let Err(e) = &cs { self.unkept.push(attrs::unconfirmed(&format!("net class {}", name.as_str().unwrap_or("")), e)) }
                 let (cs, asg) = (cs.unwrap_or_default(), self.c.call(&format!("{C}GetNetClassAssignments"), p).await.unwrap_or_default());
@@ -3302,6 +3324,7 @@ impl Run<'_> {
                 let missing: Vec<String> = op["netclass"].as_object().into_iter().flatten()
                     .filter(|(k, want)| match k.as_str() {
                         "clearance" | "track_width" | "diff_pair_width" | "diff_pair_gap" | "diff_pair_via_gap" => !same(want, &row[k.as_str()]),
+                        "priority" => row["priority"].as_i64() != want.as_i64(),
                         "patterns" => want.as_array().into_iter().flatten().any(|p| !row["patterns"].as_array().is_some_and(|have| have.contains(p))),
                         _ => false,
                     }).map(|(k, _)| format!("`{k}`")).collect();
@@ -5655,5 +5678,40 @@ mod tests {
         assert_eq!(labels(40), labels(1), "one more pin is one more look, not one more copy of every symbol");
         let optimize = |pads: &[&str]| copies(&|| { let f = Fake { caps: vec![OPTIMIZE_TRACKS.into()], ..fake(None) }; go(&f, json!({"ops": [{"optimize": pads}], "check": false, "save": false})).unwrap(); });
         assert_eq!(optimize(&["R1.1", "R2.1", "C1.1"]), optimize(&["R1.1"]), "nor one more copy of every footprint for one more pad");
+    }
+
+    #[tokio::test]
+    async fn netclass_preserves_existing_priority_and_accepts_explicit_priority() {
+        let existing = json!({"name": "PWR", "priority": 3});
+        let kept = netclass_msgs_with_existing(&json!({"name": "PWR", "clearance": 0.25}), &json!({}), Some(&existing)).unwrap();
+        assert_eq!(kept[0].1["net_classes"][0]["priority"], json!(3));
+        let set = netclass_msgs_with_existing(&json!({"name": "PWR", "priority": 7}), &json!({}), Some(&existing)).unwrap();
+        assert_eq!(set[0].1["net_classes"][0]["priority"], json!(7));
+        assert!(netclass_msgs_with_existing(&json!({"name": "PWR", "priority": "high"}), &json!({}), None).is_err());
+
+        struct NcMock(std::sync::Mutex<Value>);
+        impl Call for NcMock {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    let mut st = self.0.lock().unwrap();
+                    Ok(match ty.rsplit('.').next().unwrap() {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"path": "/p"}}]}),
+                        "GetNetClasses" => json!({"net_classes": st["nc"]}),
+                        "GetNetClassAssignments" => json!({"pattern_assignments": []}),
+                        "SetNetClasses" => { st["nc"] = msg["net_classes"].clone(); json!({}) }
+                        "GetItems" => json!({"items": []}),
+                        "BeginCommit" => json!({"id": {"value": "c"}}),
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let mock = NcMock(std::sync::Mutex::new(json!({
+            "nc": [{"name": "HIGH_SPEED", "priority": 4, "board": {"clearance": {"value_nm": 150000}}}]
+        })));
+        let out = run(&mock, "/p/b.kicad_pcb", &json!({"check": false, "ops": [{"netclass": {"name": "HIGH_SPEED", "clearance": 0.2}}]})).await.unwrap();
+        assert_eq!(out["results"][0]["netclass"]["priority"], json!(4), "existing priority preserved: {out}");
+        assert_eq!(out["results"][0]["netclass"]["clearance"], json!(0.2));
+        assert!(out["results"][0].get("warnings").is_none(), "{out}");
     }
 }
