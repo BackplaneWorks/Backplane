@@ -440,6 +440,7 @@ The hub's own terminals: the chat terminals a thread opens (an agent's `terminal
 
 ## The sidebar's sections (feature `sections`, docs/ALWAYS-ON.md section 8)
 
+- `sidebar.sections {…, have?}`: a phone reads the sections again after each push, and a real account's are 70 KB and more. `have` names the reply it holds ("" for none), and the answer may be a byte patch of that (Byte patches, below).
 - `sidebar.sections {open?:[toggle], query?, machine?, page?:key, pageDone?, jump?}` → `{sections, groupsTo, machines, page?, jump?}` (`machine`: one machine's work, as `projects.list` takes it; `machines`: the switcher's chips; `shell.sync` takes `machine` too): the same sections the window draws (present/sections.rs). Each section says its `tab` (`focus`: needs, running, waiting, recent, agenda, stale; `projects`: the rest) and the answer has `tabs: [{id: focus|projects|crew, title, count, tone: bad|run|""}]`, the worded tabs every client draws over the list (the window's `sideTabs`; the crew's count is 0 here: a phone counts its own bots that ask). `stale` (`kind: "note"`, title `Idle`, no rows) names in `summary` the projects a week without a move, and its `headAction` settles them in one press.
   Every head with rows folds (`fold`, `open`, `toggle`): needs, running, chats, pinned and active start open and shut with `sec:<id>.shut`; the others start shut (`sec:<id>`); a search opens them all. Each section and each thread row carries a `glyph` (present/sections.rs `glyph`, `section_glyph`: `circle-alert`, `message-square`, `user`, `circle-x`, `circle-pause`, `circle-play`, `radio`, `clock`, `circle-check`, `circle`, `layers`; heads also `bell`, `archive`, `pin`, `history`, `moon`, `folder`), drawn at the row's start in its `tone`'s colour. Recently finished rows are two lines: no `detail`, `next` or `refs`; what the thread did is its `tip`. A project row's few rows fold under its chevron (`fold` "project-fold") whatever `sidebar.attention` says.
   A section is `{id, kind: "threads"|"projects", title, count, fold, open, toggle, group?, rename?, rows}`, in order: `needs` (Needs you, absent when empty), `pinned`,
@@ -496,6 +497,16 @@ Subscribes to the thread (as `subscribe {topic:"thread"}`) and answers its newes
 - `thread`, `work`, `queue`, `buy`, `rail` are what `thread.entries`' `thread`, `thread.work`, `thread.queue`, `thread.buy` and `viewer.rail` answer today. `thread.picker`
   is not in it: ask it when the picker opens.
 - A return to a thread held and unchanged answers `{sub, entries:[], h}` (about 300 bytes before compression). Pushes then follow on `sub` as for `subscribe`.
+
+### Byte patches (`have`)
+For an answer that is read again and again and hardly changes (`sidebar.sections`). JSON sockets (`enc=json`) only.
+- The client keeps the `result` of the last answer as the bytes the hub wrote: the reply's frame between `{"t":"reply","id":<id>,"ok":true,"result":` and the last `}`.
+  It asks with `have`: their name, FNV-1a 64 as 16 hex digits (as a 3D model's id), or `""` when it holds none.
+- The hub answers with the whole result, as without `have`, or with `{"from", "hash", "patch"}`: `patch` is a flat list of an offset and a length (two numbers: a copy out
+  of the bytes named `from`) and strings (new text), in order; `hash` is the name of the whole. Offsets and lengths count UTF-8 bytes; no character is cut.
+- The client puts it together and uses it only when its name is `hash`; it is then the `result`, and what it holds. Otherwise it forgets what it holds and asks once more with `""`.
+- The hub keeps the last two such results of a connection, none over 512 KB, until it closes. Another name, or a patch over half the size: the whole.
+- An older hub ignores `have`; an older client does not send it. Both get the whole result. No feature word: the answer says which it is.
 
 ### `shell.sync {have?, settled?=25}` (feature `shell`)
 The sidebar in one reply, in place of `projects.list` + `threads.list` + `sidebar.sections`:

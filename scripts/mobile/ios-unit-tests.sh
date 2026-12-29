@@ -77,6 +77,7 @@ run_outbox
 run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 run surface SurfaceTests.swift "" ../Shared/Glance.swift ../Shared/WidgetBlueprint.swift ../Shared/HubWire.swift ../Shared/SurfaceVault.swift ../Shared/SurfaceRoute.swift ../Shared/FocusFilter.swift ../Shared/HomeActions.swift ../Shared/ShareJob.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run hub-list HubListTests.swift "$ROOT/test/mobile/hubs_cases.json" HubList.swift
+run byte-patch BytePatchTests.swift "$ROOT/test/mobile/byte_patch_cases.json" BytePatch.swift
 run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.json" EnterpriseLogic.swift
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift

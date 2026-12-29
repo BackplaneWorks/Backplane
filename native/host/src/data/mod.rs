@@ -1834,7 +1834,7 @@ impl CachedSidebarSections {
             cbor_bytes: std::sync::OnceLock::new(),
         }
     }
-    pub(super) fn json(&self) -> &str {
+    pub(super) fn json(&self) -> &Arc<str> {
         self.json_bytes.get_or_init(|| Arc::from(self.value.to_string().into_boxed_str()))
     }
     pub(super) fn cbor(&self) -> &[u8] {
@@ -1846,19 +1846,23 @@ impl CachedSidebarSections {
     }
 }
 
+/// A JSON reply around a result that is text already.
+fn reply_text(id: &Value, result: &str) -> Message {
+    let id = id.to_string();
+    let mut s = String::with_capacity(38 + id.len() + result.len());
+    s.push_str("{\"t\":\"reply\",\"id\":");
+    s.push_str(&id);
+    s.push_str(",\"ok\":true,\"result\":");
+    s.push_str(result);
+    s.push('}');
+    Message::Text(s.into())
+}
+
 /// Pack a `sidebar.sections` reply directly from a cached entry without cloning `Value`
 /// or re-serializing the cached payload on hits. Wire-identical to `pack(&rpc_reply(id, Ok(v)), json_mode)`.
 pub(super) fn pack_reply_cached(id: &Value, entry: &CachedSidebarSections, json_mode: bool) -> Message {
     if json_mode {
-        let id_s = id.to_string();
-        let res_s = entry.json();
-        let mut s = String::with_capacity(38 + id_s.len() + res_s.len());
-        s.push_str("{\"t\":\"reply\",\"id\":");
-        s.push_str(&id_s);
-        s.push_str(",\"ok\":true,\"result\":");
-        s.push_str(res_s);
-        s.push('}');
-        Message::Text(s.into())
+        reply_text(id, entry.json())
     } else {
         let res_b = entry.cbor();
         let mut o = Vec::with_capacity(32 + res_b.len());
@@ -3713,6 +3717,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     }
     let offer=json_mode && z==Some("deflate");
     let mut requests=wire::json_patch::History::default();
+    let mut sections_sent = wire::bytepatch::Sent::default();
     if offer{hello["jsonPatch"]=json!(1)}
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
@@ -3827,7 +3832,11 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 if method == "sidebar.sections" {
                     let msg = match sidebar_sections_cached_at(&hub, params, crate::hub::now_ms() / 1000) {
-                        Ok(entry) => pack_reply_cached(&v["id"], &entry, json_mode),
+                        // a phone that names the reply it holds (`have`, "" for none) gets what changed in it, where this connection was sent that one
+                        Ok(entry) => match params["have"].as_str().filter(|_| json_mode).and_then(|have| sections_sent.patch(have, entry.json().clone())) {
+                            Some(patch) => reply_text(&v["id"], &patch),
+                            None => pack_reply_cached(&v["id"], &entry, json_mode),
+                        },
                         Err(e) => pack(&err_reply(v["id"].clone(), e), json_mode),
                     };
                     if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, msg).await? { return Ok(()) }
