@@ -54,6 +54,18 @@ fn go(d: Stateful<Div>, cx: &mut Context<Backplane>, action: String, value: Stri
     }))
 }
 
+/// What a found tool says under its name: nothing the mark beside it says already.
+pub fn tool_note(t: &Value) -> String {
+    let note = string(t, "note");
+    if note.is_empty() || (t["state"] == "ready" && note == "Installed") { string(t, "desc") } else { note }
+}
+/// A list's buttons as quiet ones: blue is kept for Continue and for what a found agent still needs.
+fn quiet(v: &Value) -> Value {
+    let mut v = v.clone();
+    for b in v.as_array_mut().into_iter().flatten() { b["on"] = Value::Bool(false); }
+    v
+}
+
 fn button(cx: &mut Context<Backplane>, light: bool, id: String, b: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (label, action, value) = (string(b, "label"), string(b, "action"), string(b, "value"));
@@ -61,8 +73,8 @@ fn button(cx: &mut Context<Backplane>, light: bool, id: String, b: &Value) -> An
         .text_size(crate::scale::tpx(12.)).whitespace_nowrap();
     let d = if b["on"] == true { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) }
         else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))) };
-    let get = action.contains("install") || action.contains("download");
-    let d = if get { d.child(crate::art::icon("download", 13., c(if b["on"] == true { "on-accent" } else { "dim" }))) } else { d };
+    let art = if action == "open-url" { Some("external-link") } else if action.contains("install") { Some("download") } else { None };
+    let d = d.children(art.map(|n| crate::art::icon(n, 13., c(if b["on"] == true { "on-accent" } else { "dim" }))));
     go(d.child(trs(&label)), cx, action, value).into_any_element()
 }
 fn buttons(cx: &mut Context<Backplane>, light: bool, id: &str, v: &Value) -> Vec<AnyElement> {
@@ -79,7 +91,7 @@ fn heading(light: bool, title: String, note: String) -> Div {
 pub fn stepper(cx: &mut Context<Backplane>, light: bool, tour: &Value, w: f32) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let at = tour["step"].as_u64().unwrap_or(0) as usize;
-    let words = w > 620.;
+    let words = w > 760.;
     let mut row = div().flex().items_center().gap_3();
     for (i, s) in list(&tour["steps"]).enumerate() {
         if i > 0 { row = row.child(div().w(px(if words { 32. } else { 16. })).h(px(1.)).bg(c(if i <= at { "accent" } else { "line" }))); }
@@ -115,8 +127,8 @@ fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let (id, state) = (string(t, "id"), string(t, "state"));
     let ready = state == "ready";
-    let (version, path, note) = (string(t, "version"), string(t, "path"), string(t, "note"));
-    let line = if !note.is_empty() { trs(&note) } else { trs(&string(t, "desc")) };
+    let (version, path) = (string(t, "version"), string(t, "path"));
+    let line = trs(&tool_note(t));
     let mark = match state.as_str() {
         "ready" => Some(("check", "ok", trs("Installed"))), "failed" => Some(("circle-alert", "bad", trs("Failed"))),
         "installing" => Some(("download", "accent", trs("Installing"))), "checking" => Some(("search", "faint", trs("Looking"))), _ => None,
@@ -134,7 +146,7 @@ fn tool_row(cx: &mut Context<Backplane>, light: bool, t: &Value) -> AnyElement {
         .child(div().size(crate::scale::tpx(28.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).child(crate::art::icon(tool_icon(&id), 16., c(if ready { "text" } else { "dim" }))))
         .child(words)
         .children(mark.map(|(i, tone, word)| div().flex_shrink_0().flex().items_center().gap_1().child(crate::art::icon(i, 13., c(tone))).child(small(light, tone).whitespace_nowrap().child(word))))
-        .children(buttons(cx, light, &format!("setup-tool-{id}"), &t["buttons"]))
+        .children(buttons(cx, light, &format!("setup-tool-{id}"), &quiet(&t["buttons"])))
         .into_any_element()
 }
 
@@ -150,7 +162,7 @@ fn account_row(cx: &mut Context<Backplane>, light: bool, agent: &str, a: &Value)
     let c = |n: &str| theme::color(light, n);
     let id = string(a, "id");
     let (ready, default) = (a["ready"] == true, a["default"] == true);
-    let detail = string(a, "detail");
+    let detail = { let d = string(a, "detail"); if d == string(a, "label") { String::new() } else { d } };
     let mut d = div().w_full().min_h(crate::scale::tpx(30.)).flex().items_center().gap_2()
         .child(div().size(px(6.)).flex_shrink_0().bg(c(if ready { "ok" } else { "faint" })))
         .child(div().flex_1().min_w_0().flex().items_baseline().gap_2()
@@ -203,7 +215,7 @@ fn agent_tile(cx: &mut Context<Backplane>, light: bool, a: &Value, w: f32) -> An
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().truncate().text_size(crate::scale::tpx(13.)).child(string(a, "name")))
             .child(small(light, "faint").truncate().child(trs(&{ let s = string(a, "status"); if s.is_empty() { "Not installed".to_string() } else { s } }))))
-        .children(buttons(cx, light, &format!("setup-agent-{id}"), &a["buttons"]))
+        .children(buttons(cx, light, &format!("setup-agent-{id}"), &quiet(&a["buttons"])))
         .into_any_element()
 }
 
@@ -239,6 +251,7 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, tour: &Value, acct: &supe
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .child(crate::art::icon("plus", 14., c("dim")))
                 .child(div().pr_2().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).child(trs(&string(add, "label"))))
+                .when(list(&add["buttons"]).next().is_none(), |d| d.child(small(light, "dim").child(trs("Install Claude Code or Codex first."))))
                 .children(buttons(cx, light, "setup-add", &add["buttons"])))
             .when(!panel.is_empty(), |d| d.children(super::accounts::panel(cx, light, acct, &panel))));
     }
@@ -345,7 +358,7 @@ pub fn bots(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let manage = if tour["manage"].is_object() { Some(button(cx, light, "setup-bots-manage".into(), &tour["manage"])) } else { None };
     div().w(px(col)).flex().flex_col().gap_6().pt_6().child(hero(light, tour)).child(grid(cards))
         .when(name.is_some() || manage.is_some(), |d| d.child(div().w_full().flex().flex_wrap().items_end().gap_3()
-            .children(name.map(|f| div().w(px(col.min(320.))).child(f))).children(manage)))
+            .children(name.map(|f| div().w(px(col.min(320.))).child(f))).children(manage.map(|b| div().pb(px(5.)).child(b)))))
 }
 
 #[cfg(test)]
@@ -364,6 +377,11 @@ mod tests {
         let (here, missing) = split_agents(&t);
         assert_eq!(here.iter().map(|a| string(a, "id")).collect::<Vec<_>>(), ["claude", "codex"]);
         assert_eq!(missing.iter().map(|a| string(a, "id")).collect::<Vec<_>>(), ["grok"]);
+    }
+    #[test] fn a_found_tool_says_installed_once() {
+        assert_eq!(tool_note(&json!({"state": "ready", "note": "Installed", "desc": "Boards"})), "Boards");
+        assert_eq!(tool_note(&json!({"state": "missing", "note": "Not installed"})), "Not installed");
+        assert_eq!(tool_note(&json!({"state": "ready", "note": "An update is out"})), "An update is out");
     }
     #[test] fn the_cards_fit_their_column() {
         assert_eq!(columns(1440.), (COLUMN, 2, 3)); assert_eq!(columns(700.), (652., 1, 2)); assert_eq!(columns(400.), (352., 1, 1));
