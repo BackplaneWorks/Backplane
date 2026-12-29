@@ -1196,6 +1196,30 @@ async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
         "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerbers})
 }
 
+/// Only the rail's availability bit. Opening a system still checks its files immediately.
+/// Share an unfinished walk too. The map lock is never held while walking or waiting for another caller.
+fn rail_system(root: &str, now: std::time::Instant, look: impl FnOnce() -> bool) -> bool {
+    use std::sync::{LazyLock, OnceLock};
+    type Answer = Arc<OnceLock<(std::time::Instant, bool)>>;
+    static ROOTS: LazyLock<Mutex<HashMap<String, Answer>>> = LazyLock::new(Default::default);
+    let answer = {
+        let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+        if roots.len() >= 256 && !roots.contains_key(root) {
+            // If all slots are in use, do this request as before rather than evicting a walk in progress.
+            let oldest = roots.iter().filter(|(_, v)| Arc::strong_count(v) == 1)
+                .min_by_key(|(_, v)| v.get().map(|(at, _)| *at)).map(|(k, _)| k.clone());
+            let Some(old) = oldest else { drop(roots); return look() };
+            roots.remove(&old);
+        }
+        let entry = roots.entry(root.to_string()).or_default();
+        if entry.get().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= Duration::from_secs(1)) {
+            *entry = Answer::default();
+        }
+        entry.clone()
+    };
+    answer.get_or_init(|| { let present = look(); (std::time::Instant::now(), present) }).1
+}
+
 async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
     let th = s(p, "thread");
     Some(async {
@@ -1347,7 +1371,10 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                     let ask = p["system"] == true;
                     let (src, findings, system) = crate::files::reach::blocking(move || {
                         let at = std::path::Path::new(&root);
-                        let system = ask && { let f = crate::files::kicad::system::found(at); !crate::files::kicad::system::systems(at, &f).is_empty() };
+                        let system = ask && rail_system(&root, std::time::Instant::now(), || {
+                            let f = crate::files::kicad::system::found(at);
+                            !crate::files::kicad::system::systems(at, &f).is_empty()
+                        });
                         let src = crate::present::viewer::rail_sources(&root);
                         let findings = if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) };
                         (src, findings, system)
@@ -1725,6 +1752,50 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
         _ => return Err("key not allowed"),
     };
     Ok(("setting.set", json!({"key": key, "value": clean}), clean))
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::rail_system;
+    use std::{sync::{Barrier, atomic::{AtomicUsize, Ordering::SeqCst}}, time::{Duration, Instant}};
+
+    #[test]
+    fn one_walk_for_a_burst_then_another_after_expiry() {
+        let now = Instant::now();
+        let walks = AtomicUsize::new(0);
+        for i in 0..12 {
+            assert!(!rail_system("rail-burst", now + Duration::from_millis(i * 90), || {
+                walks.fetch_add(1, SeqCst);
+                false
+            }));
+        }
+        assert_eq!(walks.load(SeqCst), 1);
+        assert!(rail_system("rail-burst", Instant::now() + Duration::from_secs(1), || {
+            walks.fetch_add(1, SeqCst);
+            true
+        }));
+        assert_eq!(walks.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn simultaneous_rail_requests_share_only_their_own_root() {
+        let start = Barrier::new(12);
+        let walks = AtomicUsize::new(0);
+        let now = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..12 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert!(rail_system("rail-same", now, || {
+                        walks.fetch_add(1, SeqCst);
+                        assert!(!rail_system("rail-other", now, || false));
+                        true
+                    }));
+                });
+            }
+        });
+        assert_eq!(walks.load(SeqCst), 1);
+    }
 }
 
 #[cfg(test)]
