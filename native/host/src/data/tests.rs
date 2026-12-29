@@ -3448,3 +3448,58 @@ async fn accounts_fast_path_handles_signin_and_enforces_browser_policy() {
     drop(bws);
     let _ = srv.await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_mcp_tool_call_surfaces_in_thread_entries() {
+    let (h, port) = up("codex-mcp-entries").await;
+    let mut live = open(port, "&enc=json").await;
+    next(&mut live).await;
+    assert_eq!(ask(&mut live, 1, "subscribe", json!({"topic":"thread","thread":"t2"})).await["ok"], true);
+
+    let mut cx = crate::agents::lines::Cx::new("t2");
+    let lines = [
+        json!({"type":"item.started","item":{"id":"m1","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim","arguments":{"path":"/p/lowpass.kicad_sch"},"status":"in_progress"}}),
+        json!({"type":"item.completed","item":{"id":"m1","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim","arguments":{"path":"/p/lowpass.kicad_sch"},"status":"completed"}}),
+        json!({"type":"item.completed","item":{"id":"m2","type":"mcp_tool_call","server":"pcbparts","tool":"jlc_search","arguments":{"query":"150nF 0603"},"status":"completed"}}),
+        json!({"type":"item.completed","item":{"id":"m3","type":"mcp_tool_call","server":"backplane","tool":"kicad_ipc_status","arguments":{},"status":"completed"}}),
+        json!({"type":"item.completed","item":{"id":"m4","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","arguments":{"path":"/p/board.kicad_pcb"},"status":"failed","error":{"message":"approval required"}}}),
+        json!({"type":"item.completed","item":{"id":"m5","type":"mcp_tool_call","server":"backplane","tool":"kicad_edit","arguments":{"path":"/p/board.kicad_pcb"},"status":"completed","error":null,"result":{"isError":true}}}),
+    ];
+    let mut evs = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        evs.extend(cx.codex_line(line, "codex", "gpt", 1700000100 + i as u64).events);
+    }
+    assert_eq!(evs.len(), 5, "item.started must not emit duplicate activity: {evs:?}");
+
+    let mut pushed = Vec::new();
+    for e in &evs {
+        h.commit(e).await.unwrap();
+        let entry = loop {
+            let f = next(&mut live).await;
+            if f["k"] == "entry" && f["thread"] == "t2" { break f["entry"].clone() }
+        };
+        pushed.push(entry);
+    }
+
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    let r = ask(&mut ws, 1, "thread.entries", json!({"thread":"t2","limit":10})).await;
+    let entries = r["result"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 5, "{entries:?}");
+    assert_eq!(entries, &pushed, "live pushed entries must match historical thread.entries");
+    assert_eq!(entries[0]["kind"], "tool");
+    assert_eq!(entries[0]["tool"], json!({"name":"kicad_sim","summary":"/p/lowpass.kicad_sch","state":"done"}));
+    assert_eq!(entries[1]["kind"], "tool");
+    assert_eq!(entries[1]["tool"], json!({"name":"parts_search","summary":"150nF 0603","state":"done"}));
+    assert_eq!(entries[2]["kind"], "tool");
+    assert_eq!(entries[2]["text"], "");
+    assert_eq!(entries[2]["tool"], json!({"name":"kicad_ipc_status","summary":"","state":"done"}));
+    assert_eq!(entries[3]["kind"], "note");
+    assert_eq!(entries[3]["tone"], "error");
+    assert_eq!(entries[3]["label"], "kicad_edit");
+    assert_eq!(entries[3]["text"], "approval required");
+    assert_eq!(entries[4]["kind"], "note");
+    assert_eq!(entries[4]["tone"], "error");
+    assert_eq!(entries[4]["label"], "kicad_edit");
+    assert_eq!(entries[4]["text"], "MCP tool call failed");
+}

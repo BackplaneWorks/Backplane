@@ -187,15 +187,18 @@ pub fn line_is_thinking_only(o: &Value) -> bool {
         _ => false,
     }
 }
-/// Watchdog.output: a provider line that is real output (text, thinking, partial tool input, a command or its output), never a ping or a quota line
+fn mcp_tool_item(i: &Value) -> bool {
+    gstr(i, "type", "") == "mcp_tool_call" && !gstr(i, "tool", "").trim().is_empty()
+}
+/// Watchdog.output: a provider line that is real output (text, thinking, partial tool input, a command, a tool call or its output), never a ping or a quota line
 pub fn line_is_output(o: &Value) -> bool {
     match gstr(o, "type", "") {
         "assistant" => blocks(elems(gobj(gobj(o, "message"), "content")), false),
         "user" => blocks(elems(gobj(gobj(o, "message"), "content")), true),
         "stream_event" => { let d = gobj(gobj(o, "event"), "delta"); nonempty(d, "text") || nonempty(d, "thinking") || nonempty(d, "partial_json") }
         "item.delta" => nonempty(o, "text"),
-        "item.started" => nonempty(gobj(o, "item"), "command"),
-        "item.completed" => { let i = gobj(o, "item"); nonempty(i, "text") || nonempty(i, "aggregated_output") || nonempty(i, "command") }
+        "item.started" => { let i = gobj(o, "item"); nonempty(i, "command") || mcp_tool_item(i) }
+        "item.completed" => { let i = gobj(o, "item"); nonempty(i, "text") || nonempty(i, "aggregated_output") || nonempty(i, "command") || mcp_tool_item(i) }
         "item.updated" => nonempty(gobj(o, "item"), "text"),
         _ => false,
     }
@@ -300,5 +303,13 @@ mod tests {
         let lock = r#"{"$":"LockChanged","name":"merge","lock":{"holder":{"id":"c","kind":"thread","thread":"t2","note":"","since":3,"lease":7},"waiters":[{"id":"b","kind":"client","thread":"t1","note":"","since":2,"lease":6},{"id":"w","kind":"work","thread":"t2","note":"","since":3,"lease":0}],"ready":true},"at":1}"#;
         let st = fold(&[BASE[0], BASE[1], BASE[3], lock]);
         for now in [1000, 5000, 100_000] { assert_eq!(lock_events(&after(&st, now, &[m("t1", "a1", "assistant", "x")])), 0, "at {now}: t1 works, but none of these parties is its own"); }
+    }
+    #[test] fn codex_mcp_tool_call_counts_as_output() {
+        assert!(line_is_output(&json!({"type":"item.started","item":{"id":"i1","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim"}})));
+        assert!(line_is_output(&json!({"type":"item.completed","item":{"id":"i1","type":"mcp_tool_call","server":"backplane","tool":"kicad_sim","status":"completed"}})));
+        assert!(!line_is_output(&json!({"type":"item.started","item":{"id":"i1","type":"mcp_tool_call","server":"backplane","tool":""}})));
+        assert!(!line_is_output(&json!({"type":"item.started","item":{"id":"i1","type":"mcp_tool_call","server":"backplane","tool":"   "}})));
+        assert!(!line_is_output(&json!({"type":"item.completed","item":{"id":"i1","type":"mcp_tool_call","server":"backplane","tool":""}})));
+        assert!(!line_is_output(&json!({"type":"item.started","item":{"id":"i1","type":"other","tool":"kicad_sim"}})));
     }
 }

@@ -39,7 +39,7 @@ pub const SETTINGS: &[&str] = &["agy.auth", "agy.account", "agy.gcp.project", "a
 impl TurnIn { pub fn setting(&self, k: &str) -> &str { self.settings.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str()).unwrap_or("") } }
 
 /// What a driver answers to one line from its process: lines to write back (a reply, the next request) and Codex-shaped lines for the log.
-/// Shapes are the JSON objects `Cx::codex_line` reads: thread.started, item.completed {agent_message, command_execution, file_change, todo_list, reasoning},
+/// Shapes are the JSON objects `Cx::codex_line` reads: thread.started, item.completed {agent_message, command_execution, file_change, mcp_tool_call, todo_list, reasoning},
 /// item.started/updated (todo_list), item.delta, tool.done, turn.completed {usage}, turn.failed, notice, error, context.usage; plus `bp.ask` (below).
 #[derive(Debug, Default)]
 pub struct Reaction { pub send: Vec<String>, pub shapes: Vec<Value> }

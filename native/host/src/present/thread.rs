@@ -290,7 +290,7 @@ fn summary_refs(run: &[&Ent], live: bool) -> activity::Summary {
     }
     if let Some(last) = current.filter(|_| live) {
         let first: String = last.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(160).collect();
-        result.running = Some(if todo(&last.akind) || first.is_empty() { shown_name(&last.akind) } else { first });
+        result.running = Some(if todo(&last.akind) || first.is_empty() || last.text == last.akind { shown_name(&last.akind) } else { first });
     }
     result
 }
