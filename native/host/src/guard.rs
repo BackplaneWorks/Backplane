@@ -38,6 +38,9 @@ pub fn parse_skips(v: &str) -> Vec<String> { v.split(',').map(str::trim).filter(
 pub const SAFE_TOLD: &str = "the hub is in safe mode: agents are paused until it restarts normally";
 /// Seconds a restarted hub waits before it carries on the turns a crash cut, when the guard says the last start failed: a build that dies at once must not start every agent each time.
 pub fn carry_wait() -> u64 { std::env::var("BACKPLANE_CARRY_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0) }
+/// Whether the start before this one ended as it should, as the guard says: no crash (one for want of memory too), and no start that failed a little while ago.
+/// A hub without a guard cannot know it: no.
+pub fn calm() -> bool { carry_wait() == 0 && std::env::var("BACKPLANE_PREV_END").is_ok_and(|v| v != "crash") }
 
 fn dir() -> Option<PathBuf> { HOME.get().map(|h| h.join("guard")) }
 fn now_s() -> u64 { crate::hub::now_ms() / 1000 }
