@@ -133,6 +133,29 @@ pub fn paths(text: &str) -> Vec<String> {
     paths_with_cleaned(&cleaned, check_folders)
 }
 
+/// The owner may use a different OS. Parse without checking for folders
+/// on this computer, and leave all filesystem checks to that owner.
+pub(crate) fn peer_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if !may(text) { return out }
+    for word in without_code(text).split(sep).filter(|w| !w.is_empty() && w.len() <= 3072) {
+        let mut p = bare(word).to_string();
+        if word.trim_start_matches(['*', '~']).starts_with("file://") {
+            if p.get(..10).is_some_and(|v| v.eq_ignore_ascii_case("localhost/")) { p.drain(..9); }
+            p = crate::md::refs::unpct(&p);
+            if matches!(p.as_bytes(), [b'/', c, b':', b'/' | b'\\', ..] if c.is_ascii_alphabetic()) { p.remove(0); }
+        }
+        if peer_image(&p) && !out.contains(&p) { out.push(p) }
+    }
+    out
+}
+pub(super) fn peer_image(p: &str) -> bool {
+    p.len() <= 1024 && has_ext(p) && !p.chars().any(char::is_control)
+        && (p.starts_with('/') || p.starts_with("~/") || matches!(p.as_bytes(), [c, b':', b'/' | b'\\', ..] if c.is_ascii_alphabetic()))
+        && !p.starts_with("//") && !p.split(['/', '\\']).any(|s| s == "." || s == "..")
+        && crate::md::links::share_route(p).is_none() && crate::md::links::blob_route(p).is_none()
+}
+
 const MIMG_PATHS_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 const MIMG_PATHS_CAP: usize = 512;
 static MIMG_PATHS_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize, u64), (std::time::Instant, Vec<String>)>>> = std::sync::LazyLock::new(Default::default);
@@ -385,7 +408,7 @@ fn normalize_source_path(file: PathBuf) -> PathBuf {
 
 fn source_with(src: &str, normalize: impl FnOnce(PathBuf) -> PathBuf) -> Result<PathBuf, &'static str> {
     // (Windows: a backslash is a separator there, not refused)
-    if src.len() > 1024 || (cfg!(windows) && super::fm::check_win_path(src).is_err()) || !crate::present::filelink::local_spelling(src) || src.contains(['\0', '\r', '\n']) || (cfg!(unix) && src.contains('\\')) || src.split(crate::plat::fs::SEPS).any(|x| x == "." || x == "..") { return Err("Invalid image path") }
+    if src.len() > 1024 || (cfg!(windows) && (src.chars().skip(2).any(|c| c == ':') || super::fm::check_win_path(src).is_err())) || !crate::present::filelink::local_spelling(src) || src.contains(['\0', '\r', '\n']) || (cfg!(unix) && src.contains('\\')) || src.split(crate::plat::fs::SEPS).any(|x| x == "." || x == "..") { return Err("Invalid image path") }
     let file = match src.strip_prefix("~/") { Some(rest) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(rest), None => PathBuf::from(src) };
     let l = file.to_string_lossy().to_lowercase();
     if !file.is_absolute() || !(l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".gif") || l.ends_with(".webp") || l.ends_with(".bmp")) { return Err("Invalid image path") }
@@ -477,17 +500,34 @@ fn snapshot_type(b: &[u8], modified: std::time::SystemTime) -> Result<&'static s
         Ok(ext)
     } else { Err("Image pending") }
 }
+fn store_image(out: &Path, b: &[u8]) -> Result<(), &'static str> {
+    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(out) {
+        Ok(mut f) => { use std::io::Write; f.write_all(b).map_err(|_| "")? }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => { if read_image(out)? != b { return Err("Image snapshot changed") } }
+        Err(_) => return Err(""),
+    }
+    Ok(())
+}
+
+/// Do not create a message ref here. A fresh owner authorization is required
+/// for every read, even when the content-addressed bytes are already local.
+pub(super) fn peer_snapshot(home: &Path, bytes: &[u8], hash: &str, thread: String) -> Option<Snap> {
+    if bytes.len() as u64 > MI_BYTES || sha_hex(bytes) != hash { return None }
+    let ext = image_type(bytes).ok()?;
+    let path = snapshot_dir(home).ok()?.join(format!("{hash}.{ext}"));
+    store_image(&path, bytes).ok()?;
+    Some(Snap { path, thread: Some(thread) })
+}
+
 fn snapshot_inner(home: &Path, link: impl FnOnce() -> Result<std::fs::File, &'static str>, entry: &str, src: &str, thread: &str, normalize: impl Fn(PathBuf) -> PathBuf) -> Result<Snap, &'static str> {
     if entry.is_empty() || entry.len() > 1024 { return Err("") }
     let dir = snapshot_dir(home)?; let rf = dir.join(ref_name(entry, src));
     if rf.exists() { return lookup(home, entry, src) }
     let (b, modified) = read_source_bytes(link, src, &normalize)?;
-    let ext = snapshot_type(&b, modified)?; let name = format!("{}.{ext}", sha_hex(&b)); let out = dir.join(&name);
-    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out) {
-        Ok(mut f) => { use std::io::Write; f.write_all(&b).map_err(|_| "")? }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => { if read_image(&out)? != b { return Err("Image snapshot changed") } }
-        Err(_) => return Err(""),
-    }
+    let ext = snapshot_type(&b, modified)?;
+    let name = format!("{}.{ext}", sha_hex(&b));
+    let out = dir.join(&name);
+    store_image(&out, &b)?;
     let tmp = rf.with_extension(format!("json.{}", &sha_hex(&b)[..16]));
     let body = serde_json::json!({"image": name, "thread": thread}).to_string();
     let r = (|| { use std::io::Write; let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?; f.write_all(body.as_bytes())?; crate::plat::fs::rename(&tmp, &rf) })();

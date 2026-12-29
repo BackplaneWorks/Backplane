@@ -380,3 +380,27 @@ async fn resolve_and_fetch_a_link_on_the_owning_machine() {
         assert_eq!(resolve(url).await["kind"], "none", "{url}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remote_render_is_pending_then_served_only_in_the_named_thread() {
+    use crate::files::{imgroutes::snapshot_state, mimg::peer_paths};
+    let t = two("far-render", 0).await;
+    let file = t.dir.join("frame.png");
+    let src = file.to_string_lossy();
+    let text = format!("![pending]({src})");
+    assert_eq!(peer_paths(&text), [src.as_ref()]);
+    assert_eq!(peer_paths(r"![pending](C:\Work\frame.png)"), [r"C:\Work\frame.png"]);
+    t.b.hub.commit(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Other","env":"","branch":"","worktree":"","provider":"claude","model":"","at":3})).await.unwrap();
+    t.b.hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":text,"at":crate::hub::now_ms()/1000})).await.unwrap();
+    let fetch = async |entry: &str| snapshot_state(&t.a.hub, None, entry, &src).await;
+    assert!(matches!(fetch("far-render~t1|m1").await, Some(Err(_))));
+    assert!(fetch("far-render~t2|m1").await.is_none());
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
+    bytes.resize(1_100_000, 0);
+    bytes.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
+    std::fs::write(&file, &bytes).unwrap();
+    let Some(Ok(snap)) = fetch("far-render~t1|m1").await else { panic!("peer render missing") };
+    assert_eq!(snap.thread.as_deref(), Some("far-render~t1"));
+    assert!(std::fs::read(snap.path).unwrap() == bytes);
+    assert!(fetch("far-render~t2|m1").await.is_none());
+}
