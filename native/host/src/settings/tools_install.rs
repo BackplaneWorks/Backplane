@@ -629,6 +629,28 @@ async fn run_with_codex_fallback(
 /// `onboard.install {tool}`: started, or refused with the reason. How it goes is the info key `onboard.installs`; `after` runs the checks again at the end.
 pub async fn start(hub: &Arc<Hub>, tool: &str, winget: bool, node: bool, after: impl FnOnce(Arc<Hub>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + 'static) -> Result<String, String> {
     if crate::copy::on() { return Err("a copy of the log installs nothing".into()) }
+    {
+        let state = STATE.lock().unwrap();
+        let busy = if tool == "codex" || tool == "update:codex" { codex_busy(&state) } else { state.get(tool).map_or(false, |(s, _, _)| s == "running") };
+        if busy { return Err(format!("{tool} is being installed already")) }
+    }
+    if tool == "tscircuit" {
+        use crate::update::tsci;
+        if !tsci::installable() { return Err("Managed tscircuit downloads are unavailable".into()) }
+        if !hub.setting("tscircuit.path").await.unwrap_or_default().is_empty() {
+            return Err("Clear the custom tsci path in Settings first".into())
+        }
+        let h = hub.clone();
+        say(hub, "tscircuit", "running", "Starting.").await;
+        tokio::spawn(async move {
+            match tsci::ensure_cli(&h, true, true).await {
+                Ok(()) => say(&h, "tscircuit", "done", "Installed.").await,
+                Err(why) => say(&h, "tscircuit", "failed", &why).await,
+            }
+            after(h).await;
+        });
+        return Ok("installing tscircuit".into())
+    }
     let p = match tool.strip_prefix("update:") {
         Some(id) => { let path = crate::agents::proc::Cli::from_env().resolve(super::agent_versions::program(id)).map_err(|_| format!("{id} is not installed here"))?;
             update_plan(id, &path, &tools_dir(), &hub.cfg.os, &hub.cfg.arch, node) }
@@ -637,11 +659,6 @@ pub async fn start(hub: &Arc<Hub>, tool: &str, winget: bool, node: bool, after: 
     let Some(p) = p else { return Err(format!("{tool} has no install button; follow its guide")) };
     // FreeCAD's own release goes into the hub's folder, where the hub then finds it (freecad/command)
     let p = match p { Plan::Sh(s, mut a) if tool == "freecad" => { a.push(hub.cfg.home.join("freecad").to_string_lossy().into_owned()); Plan::Sh(s, a) } p => p };
-    {
-        let state = STATE.lock().unwrap();
-        let busy = if tool == "codex" || tool == "update:codex" { codex_busy(&state) } else { state.get(tool).map_or(false, |(s, _, _)| s == "running") };
-        if busy { return Err(format!("{tool} is being installed already")) }
-    }
     if let Plan::Direct(pin) = p {
         let tool = tool.to_string(); let name = tool.clone();
         say(hub, &tool, "running", "Starting.").await;

@@ -4,6 +4,48 @@
 //! Masking is the one thing other lanes must do: `mask::events(&mut events)` before a step's events are written (Hub.step.go,
 //! Secret.changes), `mask::json(&mut answer)` on every MCP answer (Mcp.masked), `mask::mask(line)` on every agent output line and every
 //! line to an agent, and `secret::prompt()` / `keys::prompt(..)` in the prompt. See docs/HUB-API.md.
+
+/// Probe both editor packages independently of the active engine. Keep filesystem
+/// searches off the presenter thread and refresh after manual downloads, too.
+fn hardware_snapshot(home: &std::path::Path, configured: &str) -> String {
+    use crate::files::kicad::{install, project};
+    use crate::update::tsci;
+    let cli = project::cli_path(std::path::Path::new(""), configured);
+    let managed = if configured.is_empty() && cli.is_none() { tsci::find(home) } else { None };
+    let version = cli.as_deref().and_then(project::cli_version).or_else(||
+        managed.as_ref()?.file_name()?.to_str().map(str::to_owned));
+    let exe = cli.or_else(|| managed.as_deref().map(tsci::script));
+    let blood = std::env::var_os("PATH").and_then(|dirs| {
+        std::env::split_paths(&dirs).filter(|d| d.is_absolute())
+            .map(|d| d.join(if cfg!(windows) { "blood-kicad-cli.exe" } else { "blood-kicad-cli" }))
+            .find(|c| c.is_file())
+    });
+    serde_json::json!({
+        "tscircuit": {"path": exe, "version": version, "installable": tsci::installable() && configured.is_empty()},
+        "blood": {"version": install::blood_on_disk(home), "path": blood},
+        "regular": install::legacy_on_disk(home)
+    }).to_string()
+}
+
+#[test]
+fn onboarding_detects_both_managed_kicad_engines_and_explicit_tsci() {
+    use crate::files::kicad::install;
+    let home = crate::plat::tmp::dir("onboard-tools");
+    let script = home.join("tsci");
+    std::fs::write(&script, b"").unwrap();
+    std::fs::write(home.join("package.json"), r#"{"name":"tscircuit","version":"1.2.3"}"#).unwrap();
+    for (v, exe) in [("10.99.0-bp.17.4", "kicad-cli"), ("10.99.0-bp.18.1", "blood-kicad-cli")] {
+        let bin = install::parent(&home).join(v).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(exe), b"").unwrap();
+    }
+    let scan: serde_json::Value = serde_json::from_str(&hardware_snapshot(&home, script.to_str().unwrap())).unwrap();
+    assert_eq!(scan["regular"], "10.99.0-bp.17.4");
+    assert_eq!(scan["blood"]["version"], "10.99.0-bp.18.1");
+    assert_eq!(scan["tscircuit"]["version"], "1.2.3");
+    assert_eq!(scan["tscircuit"]["path"], script.to_str().unwrap());
+}
+
 pub mod accounts;
 pub mod autopush;
 pub mod browser_start;
@@ -121,9 +163,15 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
                 let mut values = std::collections::BTreeMap::new();
                 values.insert(String::new(), probe(""));
                 for (id, root) in projects { values.insert(id, probe(&root)); }
-                serde_json::to_string(&values).unwrap_or_default()
+                (serde_json::to_string(&values).unwrap_or_default(), hardware_snapshot(&home, &configured))
             }).await;
-            if let Ok(status) = status { hub.set_info("tscircuit.runtime", &status).await; }
+            if let Ok((status, hardware)) = status {
+                hub.set_info("tscircuit.runtime", &status).await;
+                if hub.info_arc()["onboard.hardware"].as_str() != Some(hardware.as_str()) {
+                    hub.set_info("onboard.hardware", &hardware).await;
+                    hub.bump_views();
+                }
+            }
             drop(hub);
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
