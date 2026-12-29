@@ -2058,19 +2058,18 @@ fn may_wait<T>(f: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() { Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f), _ => f() }
 }
 impl Recent {
-    /// The picture, with every look at a project's folder outside the hub's state lock (offdisk.rs). A picture alone is drawn again once what it
-    /// lacked is read, all of it within `LATE`; an action is done once, and its folder is asked before.
+    /// Only a picture without an action can be drawn again after reading missing answers outside the state lock (offdisk.rs).
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
-        use super::offdisk::{self, Mode};
+        use super::offdisk;
         let hub = self.hub.get().cloned().unwrap_or_default();
         let tell: Arc<dyn Fn() + Send + Sync> = Arc::new(move || { if let Some(h) = hub.upgrade() { h.bump_views(); } });
         let until = std::time::Instant::now() + offdisk::LATE;
-        let mode = if text(params, "action").is_empty() { Mode::Draw } else {
+        let mode = offdisk::for_action(text(params, "action"), || {
             let folders = self.pressed_folders(params);
             // how long the folder has been waited for, of those that do not answer
             let ask = || folders.iter().filter(|f| crate::files::reach::ask_here(f, until.saturating_duration_since(std::time::Instant::now())).is_err()).map(|f| crate::files::reach::since(f).unwrap_or_default()).max();
-            match may_wait(ask) { None => Mode::Press, Some(so_long) => Mode::Silent(so_long) }
-        };
+            may_wait(ask)
+        });
         let drawing = offdisk::Drawing::start(mode, tell);
         // (what was read may name another thing to read: a layout's tiles, a sheet's top)
         for round in 0.. {

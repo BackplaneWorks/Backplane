@@ -28,6 +28,43 @@ impl Window {
 }
 fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().flatten().filter_map(|r| r["label"].as_str()).collect() }
 
+/// A new sheet still reaches the rail when every picture is a draft change.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drafts_pick_up_a_new_sheet() {
+    let home = crate::plat::tmp::canonical("draft-home");
+    let project = crate::plat::tmp::canonical("draft-project");
+    let root = project.to_string_lossy().into_owned();
+    let screen = Recent::new();
+    let cfg = Cfg { home: home.to_path_buf(), version: "1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap();
+    screen.bind(&hub);
+    let pol = crate::statehost::start_unshared(hub.clone());
+    let start = Instant::now();
+    while !pol.booted() {
+        assert!(start.elapsed() < Duration::from_secs(15));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p","title":"p","root":root,"at":1}),
+        json!({"$":"ThreadCreated","id":"tx","project":"p","title":"t","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+    ]).await.unwrap();
+    let mut win = Window::new(&hub, "tx");
+    win.ask("", "").await;
+    let (v, _) = win.ask("view", "").await;
+    assert_eq!(v["has"]["schematic"], false);
+
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
+    std::os::unix::fs::symlink(fixture, project.join("sheet.kicad_sch")).unwrap();
+    let start = Instant::now();
+    for i in 1.. {
+        let (v, _) = win.ask("draft", &i.to_string()).await;
+        if v["has"]["schematic"] == true { break }
+        assert!(start.elapsed() < Duration::from_secs(15), "a new schematic never reached the rail");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Each page that shows the folder, open as its drive goes. The state can be written, the other project's window has its pictures and its new files, this one
 /// is answered (a press too) and says what is wrong, and the listing is there again without a press once the folder answers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_window_on_a_silent_folder_locks_nobody_out() {
@@ -78,6 +115,9 @@ fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().fl
             }
             eprintln!("{page}: said within {:?}", t0.elapsed());
             assert_eq!(v["empty"], words.as_str(), "{v}");
+            let (v, took) = far.ask("draft", "still typing").await;
+            assert!(took < SOON);
+            assert_eq!(v["empty"], words.as_str(), "typing must not conceal a silent folder");
             // a board of it: not looked for, so not opened, and the page stays
             let full = x.join("c.kicad_pcb").to_string_lossy().replace('\\', "/"); let (v, took) = far.ask("system-board", &full).await;
             assert!(took < SOON && v["open"] == "system", "a press on a system's board looked at the folder, {took:?}: {}", v["open"]);
