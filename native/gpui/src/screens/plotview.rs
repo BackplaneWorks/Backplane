@@ -132,7 +132,10 @@ impl TessPool {
             for i in 0..workers {
                 let rx = rx.clone();
                 let _ = std::thread::Builder::new().name(format!("plot-tess-{i}")).spawn(move || {
-                    while let Ok(job) = rx.lock().unwrap().recv() {
+                    loop {
+                        // (the guard goes before the job runs: held in a `while let`, it had the workers take turns)
+                        let job = rx.lock().unwrap().recv();
+                        let Ok(job) = job else { break };
                         job();
                     }
                 });
@@ -210,13 +213,14 @@ impl Geo {
         let mut culled = false;
         let pool = TessPool::get();
         if pool.workers > 1 && jobs.len() >= 8 {
-            let n_jobs = pool.workers.min(jobs.len());
-            let step = (jobs.len() + n_jobs - 1) / n_jobs;
+            // each job on its own, the longest first: one poured layer costs more than all the small ones together
+            let cost = |idxs: &[usize]| idxs.iter().map(|&k| chunks[k].caps.len() + chunks[k].polys.iter().map(|p| p.len()).sum::<usize>()).sum::<usize>();
+            jobs.sort_by_cached_key(|(_, idxs)| std::cmp::Reverse(cost(idxs)));
             let measure = sp.is_some();
             let (done_tx, done_rx) = std::sync::mpsc::channel::<(Vec<(usize, Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>, [f32; 3])>();
             let mut dispatched = 0usize;
             let v_copy = *v;
-            for slice in jobs.chunks(step) {
+            for slice in jobs.chunks(1) {
                 let batch: Vec<(usize, Vec<std::sync::Arc<Chunk>>)> = slice.iter().map(|(slot, idxs)| (*slot, idxs.iter().map(|&k| chunks[k].clone()).collect())).collect();
                 let dtx = done_tx.clone();
                 let job = Box::new(move || {
@@ -1814,6 +1818,32 @@ mod tests {
         let geo_empty = Geo::tessellate(&empty, &v, b.origin, 500., 400., 0.0, None);
         assert!(geo_empty.chunks[0].is_none());
         assert!(composite(&geo_empty, &[(0, 1.0)]).is_empty());
+    }
+    #[test] fn the_pools_workers_run_at_the_same_time() {
+        let pool = TessPool::get();
+        if pool.workers < 2 { return }
+        // each job waits for a word from the other: one after the other, neither gets it
+        let ((a_tx, a_rx), (b_tx, b_rx)) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let (done, got) = std::sync::mpsc::channel::<bool>();
+        for (say, hear) in [(a_tx, b_rx), (b_tx, a_rx)] {
+            let done = done.clone();
+            pool.tx.send(Box::new(move || { let _ = say.send(()); let _ = done.send(hear.recv_timeout(std::time::Duration::from_secs(20)).is_ok()); })).unwrap();
+        }
+        assert_eq!((got.recv(), got.recv()), (Ok(true), Ok(true)), "two jobs, two workers, at once");
+    }
+    #[test] fn the_pool_makes_the_paths_one_thread_makes() {
+        // twelve layers of very unlike size, a track each and a pour on some: the paths of each, at its own place, as `chunk_paths` makes them
+        let chunks: Vec<_> = (0..12u32).map(|i| std::sync::Arc::new(Chunk { layer: i, color: 0x100000 + i, alpha: 1.0,
+            caps: (0..=(i * 7) % 12).flat_map(|k| [-200. + k as f32, i as f32 * 9., 100., k as f32 * 5., 2.]).collect(),
+            polys: if i % 3 == 0 { vec![vec![0., 0., 40. + i as f32, 0., 40., 30.]] } else { vec![] }, ..Default::default() })).collect();
+        let v = View { cx: 0., cy: 0., scale: 1.0 }; let o = point(px(0.), px(0.));
+        let geo = Geo::tessellate(&chunks, &v, o, 500., 400., 0.0, None);
+        for (c, made) in chunks.iter().zip(&geo.chunks) {
+            let (alone, _) = chunk_paths(c, &v, o, 500., 400., 0.0, None);
+            let (paths, col, _) = made.as_ref().unwrap();
+            assert_eq!(*col, color(c, 1.0)); assert_eq!(paths.len(), alone.len());
+            for (a, b) in paths.iter().zip(&alone) { assert_eq!(a.vertex_count(), b.vertex_count()); assert_eq!(a.bounds(), b.bounds()); }
+        }
     }
     #[test] fn a_replot_makes_only_the_chunks_it_changed() {
         let mk = |color: u32, x: f32| std::sync::Arc::new(Chunk { layer: 0, color, alpha: 1.0, caps: vec![x, 0., x + 100., 0., 2.], ..Default::default() });
