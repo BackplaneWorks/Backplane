@@ -347,8 +347,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_thread_entries: Option<&'a crate::presenter::DeferredEntries>,
     pub old_viewer_mech: Option<&'a crate::presenter::DeferredViewerMech>,
     pub new_viewer_mech: Option<&'a crate::presenter::DeferredViewerMech>,
-    pub old_project_page: Option<(u64, &'a Value)>,
-    pub new_project_page: Option<(u64, &'a Value)>,
+    pub old_project_page: Option<&'a crate::present::screen::DeferredProjectPage>,
+    pub new_project_page: Option<&'a crate::present::screen::DeferredProjectPage>,
     pub old_usage: Option<(u64, &'a Value)>,
     pub new_usage: Option<(u64, &'a Value)>,
     pub old_window: Option<&'a Value>,
@@ -533,7 +533,7 @@ fn hydrate_shown_clone(
     picker_agents: Option<(u64, &Value)>,
     thread_entries: Option<&crate::presenter::DeferredEntries>,
     viewer_mech: Option<&crate::presenter::DeferredViewerMech>,
-    project_page: Option<(u64, &Value)>,
+    project_page: Option<&crate::present::screen::DeferredProjectPage>,
     usage: Option<(u64, &Value)>,
     thread_parts: Option<&crate::present::thread::DeferredThreadParts>,
 ) -> Value {
@@ -550,8 +550,8 @@ fn hydrate_shown_clone(
             }
         }
         if k == "projectPage" {
-            if let Some((_, pp)) = project_page {
-                out.insert(k.clone(), pp.clone());
+            if let Some(pp) = project_page {
+                out.insert(k.clone(), pp.materialize());
                 continue;
             }
         }
@@ -933,18 +933,75 @@ fn diff_node<'a>(
                                 continue;
                             }
                             if kstr == "projectPage" {
-                                if matches!((sc.old_project_page, sc.new_project_page), (Some((oi, _)), Some((ni, _))) if oi != 0 && oi == ni) {
-                                    continue;
+                                match (sc.old_project_page, sc.new_project_page) {
+                                    (Some(opp), Some(npp)) => {
+                                        if (opp.id != 0 && opp.id == npp.id) || std::ptr::eq(opp, npp) {
+                                            continue;
+                                        }
+                                        let same_base = (opp.base_id != 0 && opp.base_id == npp.base_id)
+                                            || std::sync::Arc::ptr_eq(&opp.base, &npp.base);
+                                        if same_base && opp.host_fields.is_some() == npp.host_fields.is_some() {
+                                            if *fuel == 0 { return false }
+                                            *fuel -= 1;
+                                            at.push(StepRef::Key(kstr));
+                                            if opp.base.get("project").is_some_and(Value::is_object) {
+                                                at.push(StepRef::Key("project"));
+                                                at.push(StepRef::Key("usage"));
+                                                if !diff_plain(&opp.usage, &npp.usage, at, ops, fuel) { return false }
+                                                at.pop();
+                                                at.pop();
+                                            }
+                                            if let (Some(oh), Some(nh)) = (&opp.host_fields, &npp.host_fields) {
+                                                if !std::sync::Arc::ptr_eq(oh, nh) {
+                                                    if oh.host_quiet != nh.host_quiet {
+                                                        at.push(StepRef::Key("hostQuiet"));
+                                                        ops.push(Op::Set(materialize_path(at), json!(nh.host_quiet)));
+                                                        at.pop();
+                                                    }
+                                                    at.push(StepRef::Key("rail"));
+                                                    if !diff_plain(&oh.rail, &nh.rail, at, ops, fuel) { return false }
+                                                    at.pop();
+                                                    if oh.host != nh.host {
+                                                        at.push(StepRef::Key("host"));
+                                                        ops.push(Op::Set(materialize_path(at), json!(nh.host)));
+                                                        at.pop();
+                                                    }
+                                                }
+                                            }
+                                            at.pop();
+                                            continue;
+                                        }
+                                        let ox = opp.materialize();
+                                        let ny = npp.materialize();
+                                        let mut sub_at: Vec<StepRef<'_>> = at.iter().copied().collect();
+                                        sub_at.push(StepRef::Key(kstr));
+                                        if !diff_plain(&ox, &ny, &mut sub_at, ops, fuel) { return false }
+                                        continue;
+                                    }
+                                    (Some(opp), None) => {
+                                        let ox = opp.materialize();
+                                        let mut sub_at: Vec<StepRef<'_>> = at.iter().copied().collect();
+                                        sub_at.push(StepRef::Key(kstr));
+                                        if !diff_plain(&ox, y, &mut sub_at, ops, fuel) { return false }
+                                        continue;
+                                    }
+                                    (None, Some(npp)) => {
+                                        let ny = npp.materialize();
+                                        let mut sub_at: Vec<StepRef<'_>> = at.iter().copied().collect();
+                                        sub_at.push(StepRef::Key(kstr));
+                                        if !diff_plain(x, &ny, &mut sub_at, ops, fuel) { return false }
+                                        continue;
+                                    }
+                                    (None, None) => {
+                                        if std::ptr::eq(x, y) {
+                                            continue;
+                                        }
+                                        at.push(StepRef::Key(kstr));
+                                        if !diff_node(x, y, at, ops, fuel, &[], None) { return false }
+                                        at.pop();
+                                        continue;
+                                    }
                                 }
-                                let rx = sc.old_project_page.map(|(_, v)| v).unwrap_or(x);
-                                let ry = sc.new_project_page.map(|(_, v)| v).unwrap_or(y);
-                                if std::ptr::eq(rx, ry) {
-                                    continue;
-                                }
-                                at.push(StepRef::Key(kstr));
-                                if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
-                                at.pop();
-                                continue;
                             }
                             if kstr == "usage" {
                                 if matches!((sc.old_usage, sc.new_usage), (Some((oi, _)), Some((ni, _))) if oi != 0 && oi == ni) {

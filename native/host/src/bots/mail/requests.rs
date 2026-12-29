@@ -89,21 +89,22 @@ fn search_with_buf(w: &World, bot: &str, c: &Conv, q: &str, kbuf: &mut String) -
 /// Owned row data extracted under `bots.world` for the selected page (`<= 200` items),
 /// so `serde_json::Value` allocation runs completely off-lock.
 pub(crate) struct ConvRowData {
-    id: String,
-    subject: String,
-    kind: String,
-    parts: Vec<String>,
-    project: String,
-    tags: Vec<String>,
-    last: u64,
-    n: u64,
-    status: String,
-    head: String,
-    from: String,
+    pub(crate) id: String,
+    pub(crate) subject: String,
+    pub(crate) kind: String,
+    pub(crate) parts: Vec<String>,
+    pub(crate) project: String,
+    pub(crate) tags: Vec<String>,
+    pub(crate) last: u64,
+    pub(crate) n: u64,
+    pub(crate) status: String,
+    pub(crate) head: String,
+    pub(crate) from: String,
+    pub(crate) want: String,
 }
 pub(crate) struct ConvPageData {
-    rows: Vec<ConvRowData>,
-    total: usize,
+    pub(crate) rows: Vec<ConvRowData>,
+    pub(crate) total: usize,
 }
 fn row_data(w: &World, bot: &str, c: &Conv, kbuf: &mut String) -> ConvRowData {
     let mark = mark_ref(w, bot, &c.id, kbuf);
@@ -112,9 +113,9 @@ fn row_data(w: &World, bot: &str, c: &Conv, kbuf: &mut String) -> ConvRowData {
         None => ("", &[]),
     };
     let last = newest_ref(w, &c.id);
-    let (head, from) = match last {
-        Some(h) => (h.head.as_str(), h.from.as_str()),
-        None => ("", ""),
+    let (head, from, want) = match last {
+        Some(h) => (h.head.as_str(), h.from.as_str(), h.want.as_str()),
+        None => ("", "", ""),
     };
     let mut tags = Vec::with_capacity(c.tags.len() + mark_tags.len());
     tags.extend(c.tags.iter().cloned());
@@ -131,6 +132,7 @@ fn row_data(w: &World, bot: &str, c: &Conv, kbuf: &mut String) -> ConvRowData {
         status: status.to_string(),
         head: head.to_string(),
         from: from.to_string(),
+        want: want.to_string(),
     }
 }
 fn row_data_to_json(r: ConvRowData) -> Value {

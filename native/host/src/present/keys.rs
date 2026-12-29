@@ -1687,6 +1687,19 @@ pub fn tok_chip(st: &State, id: &str) -> String {
         _ => super::tokstats::chip_with_prices_mixes(usage_s, &super::tokstats::tv_sum(&[self_tv]), &lv, &[self_mix], Some(&crate::agents::prices::estimate)),
     }
 }
+struct ProjectThreadsCacheEntry {
+    st_ptr: usize,
+    state_id: u64,
+    ref_rev: u64,
+    proj_rev: u64,
+    threads_len: usize,
+    pid: String,
+    ids: Vec<String>,
+}
+const PROJECT_THREADS_CACHE_CAP: usize = 16;
+static PROJECT_THREADS_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<ProjectThreadsCacheEntry>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(PROJECT_THREADS_CACHE_CAP)));
+
 /// A project's spend for its page (present/tokstats.rs `project`): every thread of the project, its subthreads and delegated tasks among them
 /// (they are threads of the same project), deleted ones too (their turns were paid for), at the epoch the thread panels read.
 pub fn project_usage(st: &State, pid: &str) -> Value {
@@ -1721,10 +1734,53 @@ pub fn project_usage(st: &State, pid: &str) -> Value {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
+    let ref_rev = st.ref_rev;
+    let proj_rev = st.proj_sidebar_rev(pid);
+    let threads_len = st.threads.len();
+    let cached_ids: Option<Vec<String>> = PROJECT_THREADS_CACHE.lock().ok().and_then(|mut tc| {
+        let pos = tc.iter().position(|e| {
+            e.st_ptr == st_ptr
+                && e.state_id == state_id
+                && e.ref_rev == ref_rev
+                && e.proj_rev == proj_rev
+                && e.threads_len == threads_len
+                && e.pid == pid
+        })?;
+        let last = tc.len() - 1;
+        if pos != last {
+            let e = tc.remove(pos);
+            tc.push(e);
+        }
+        Some(tc.last().unwrap().ids.clone())
+    });
+    let ids = match cached_ids {
+        Some(ids) => ids,
+        None => {
+            let ids: Vec<String> = st.threads.iter()
+                .filter(|(_, t)| t.project == pid)
+                .map(|(id, _)| id.clone())
+                .collect();
+            if let Ok(mut tc) = PROJECT_THREADS_CACHE.lock() {
+                tc.retain(|e| !(e.st_ptr == st_ptr && e.state_id == state_id && e.pid == pid));
+                if tc.len() >= PROJECT_THREADS_CACHE_CAP {
+                    tc.remove(0);
+                }
+                tc.push(ProjectThreadsCacheEntry {
+                    st_ptr,
+                    state_id,
+                    ref_rev,
+                    proj_rev,
+                    threads_len,
+                    pid: pid.to_string(),
+                    ids: ids.clone(),
+                });
+            }
+            ids
+        }
+    };
     let mut kbuf = String::with_capacity(tok.len() + 3 + 32);
-    let mut mixes: Vec<&str> = Vec::new();
-    for (id, t) in &st.threads {
-        if t.project != pid { continue; }
+    let mut mixes: Vec<&str> = Vec::with_capacity(ids.len().min(256));
+    for id in &ids {
         kbuf.clear();
         kbuf.push_str(tok);
         kbuf.push_str("tm.");

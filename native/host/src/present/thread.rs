@@ -681,15 +681,33 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
     dedup_ids(&mut seen);
     entries_w_with_blocks_deduped(seen.as_slice(), boundary, running, waiting, unread, open, now_ms, zone, marks, end, render_blocks)
 }
+#[derive(Clone, Copy, Default)]
+struct SplitSliceCtx {
+    intra_prefix: bool,
+    is_tail: bool,
+    tail_turn_start: Option<(u64, u8)>,
+}
+
 fn entries_w_with_blocks_deduped(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
+    entries_w_with_blocks_deduped_ctx(es, boundary, running, waiting, unread, open, now_ms, zone, marks, end, render_blocks, SplitSliceCtx::default())
+}
+
+fn entries_w_with_blocks_deduped_ctx(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>, ctx: SplitSliceCtx) -> Option<Vec<Value>> {
     let restore = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
     let vis: Vec<&Ent> = fold_shown_refs(es);
     let now = now_ms / 1000;
     // Stamp.ends over the page, oldest first in, walked newest first
     // a note Backplane posts in a buy thread (its order's progress: Paid, Ordered, Shipped) is no reply of the agent's: it ends no turn and says only its time
     let sx: Vec<stamp::E> = vis.iter().map(|e| if e.msg && (e.role == "user" || e.role == "system") { stamp::E::User { id: e.id.clone(), at: e.at } } else if e.msg && !hub_note(e) { stamp::E::Assistant { id: e.id.clone(), at: e.at } } else { stamp::E::Other }).collect();
-    let ends: HashMap<String, u64> = stamp::ends(&sx, running);
-    let stops = stops_refs(&vis, running, end, marks);
+    let ends: HashMap<String, u64> = if ctx.intra_prefix {
+        stamp::ends_intra_prefix(&sx)
+    } else if let Some((turn_at, _)) = ctx.tail_turn_start {
+        stamp::ends_with_start(&sx, running, turn_at)
+    } else {
+        stamp::ends(&sx, running)
+    };
+    let tail_mark = ctx.tail_turn_start.map_or(0, |(_, m)| m);
+    let stops = stops_refs(&vis, running || ctx.intra_prefix, if ctx.intra_prefix { 0 } else { end }, marks, tail_mark);
     // Stamp.waits.last: the newest reply, when it ends the last turn and the thread waits on its work
     let waits: Option<String> = if waiting && !running { vis.iter().rev().find(|e| e.msg && !hub_note(e)).filter(|e| e.role == "assistant" && stops.get(&e.id).copied().unwrap_or(0) == 0 && ends.contains_key(&e.id)).map(|e| e.id.clone()) } else { None };
     // Mob.imgs.seen: the images of the newest 30 replies are found
@@ -711,7 +729,7 @@ fn entries_w_with_blocks_deduped(es: &[Ent], boundary: Option<&str>, running: bo
             let mut head = json!({"id": format!("fold:{id}"), "kind": "fold", "text": counts.label(), "open": o, "live": live, "value": format!("{}{}", if o { "0" } else { "1" }, id)});
             // Only edge runs or a run split by the block boundary can meet
             // more activity when GPUI lays a new page over the rows it holds.
-            if i == 0 || j == vis.len() || continuation || tool(vis[j]) { head["activity"] = json!(counts) }
+            if (!ctx.is_tail && i == 0) || j == vis.len() || continuation || tool(vis[j]) { head["activity"] = json!(counts) }
             out.push(head);
             if o {
                 for (k, r) in run.iter().enumerate() {
@@ -802,12 +820,15 @@ fn entries_w_with_blocks_deduped(es: &[Ent], boundary: Option<&str>, running: bo
 
 /// Stamp.stops + Stamp.ended.last: the turns' last replies that were stopped (1) or failed (3): by the marks the hub set on the person's message, and
 /// the thread's current turn when it ended that way (`end`: 1 stopped, 3 failed; 0 while it runs)
-fn stops_refs(es: &[&Ent], running: bool, end: u8, marks: &dyn Fn(&str) -> u8) -> HashMap<String, u8> {
+fn stops_refs(es: &[&Ent], running: bool, end: u8, marks: &dyn Fn(&str) -> u8, tail_mark: u8) -> HashMap<String, u8> {
     let (mut open, mut held, mut m) = (!running, String::new(), HashMap::new());
     for &e in es.iter().rev() {
         if !e.msg { continue }
         if e.role == "user" { let k = marks(&e.id); if k > 0 && !held.is_empty() { m.insert(held.clone(), k); } open = true; held.clear(); }
         else if e.role == "assistant" { let a = e.id.ends_with(":before"); if !a && open { held = e.id.clone(); } open = open && a; }
+    }
+    if tail_mark > 0 && !held.is_empty() {
+        m.insert(held, tail_mark);
     }
     // Stamp.last.go: the newest message, when it is a reply
     let last = es.iter().rev().copied().find(|e| e.msg && !hub_note(e)).filter(|e| e.role == "assistant").map(|e| e.id.clone());
@@ -1456,13 +1477,19 @@ macro_rules! presenter_cache {
     };
 }
 
+#[derive(Clone, PartialEq)]
+struct WatchedRefMsg {
+    sigil_text: String,
+    resolved: Vec<Value>,
+}
+
 struct CachedTimeline {
     key: TimelineCacheKey,
     entries_id: u64,
     entries: std::sync::Arc<crate::retained::Packed>,
     prefix_fp: Option<(usize, u64, u64)>,
     tail_entries: Vec<std::sync::Arc<Value>>,
-    bytes: usize,
+    tail_bytes: usize,
     push_summary: Option<Value>,
     why: String,
     newest_id: Option<String>,
@@ -1471,16 +1498,26 @@ struct CachedTimeline {
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
     watched_projects: Vec<super::mailpush::ProjectWatch>,
-    has_refs: bool,
-    ref_rev: u64,
+    watched_refs: Vec<WatchedRefMsg>,
+    has_machine_refs: bool,
+    has_model_refs: bool,
+    ref_rev: std::sync::atomic::AtomicU64,
+    machines_ptr: std::sync::atomic::AtomicUsize,
+    models_ptr: std::sync::atomic::AtomicUsize,
+    watched_skill_scope: Option<(String, String, String, String, bool, String)>,
     watched_linkable_ver: Option<u64>,
     watched_skills_ver: Option<u64>,
     watched_rel_ver: Option<u64>,
     watched_mimg_ver: Option<u64>,
     watched_rel_hrefs: Vec<String>,
     last_rel_poke: std::sync::Mutex<std::time::Instant>,
-    has_timed_io: bool,
-    built_at: std::time::Instant,
+}
+
+impl CachedTimeline {
+    #[inline]
+    fn live_bytes(&self) -> usize {
+        self.entries.packed_budget_bytes().saturating_add(self.tail_bytes)
+    }
 }
 
 const TIMELINE_CACHE_CAP: usize = 96;
@@ -1490,12 +1527,37 @@ const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 presenter_cache!(timeline_cache: Vec<std::sync::Arc<CachedTimeline>> = Vec::with_capacity(TIMELINE_CACHE_CAP));
 
 fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, projects: &super::mailpush::Projects) -> bool {
-    if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
     if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
     if e.watched_mimg_ver.is_some_and(|v| v != crate::files::mimg::paths_version()) { return false; }
     if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
     if e.watched_skills_ver.is_some_and(|v| v != crate::agents::skills::popup_cache_gen()) { return false; }
-    if e.has_refs && e.ref_rev != st.ref_rev { return false; }
+    if let Some(ref scope) = e.watched_skill_scope {
+        if crate::session::composer::mention::skill_facts(st, &e.key.thread) != *scope {
+            return false;
+        }
+    }
+    if !e.watched_refs.is_empty() {
+        let rev_ok = e.ref_rev.load(std::sync::atomic::Ordering::Relaxed) == st.ref_rev;
+        let cur_mptr = if e.has_machine_refs { crate::session::composer::mention::machines_ptr() } else { 0 };
+        let cur_modptr = if e.has_model_refs { crate::session::composer::mention::models_catalog_ptr() } else { 0 };
+        let mach_ok = !e.has_machine_refs || e.machines_ptr.load(std::sync::atomic::Ordering::Relaxed) == cur_mptr;
+        let mod_ok = !e.has_model_refs || (cur_modptr != 0 && e.models_ptr.load(std::sync::atomic::Ordering::Relaxed) == cur_modptr);
+        if !(rev_ok && mach_ok && mod_ok) {
+            let idx = crate::session::composer::mention::RefIndex::new(st);
+            for w in &e.watched_refs {
+                if idx.refs_in(&e.key.hub, &w.sigil_text) != w.resolved {
+                    return false;
+                }
+            }
+            e.ref_rev.store(st.ref_rev, std::sync::atomic::Ordering::Relaxed);
+            if e.has_machine_refs {
+                e.machines_ptr.store(cur_mptr, std::sync::atomic::Ordering::Relaxed);
+            }
+            if e.has_model_refs {
+                e.models_ptr.store(cur_modptr, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
     if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
     for (sk, sv) in &e.watched_settings {
         if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
@@ -1523,7 +1585,9 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
         guard.push(item);
     }
     drop(guard);
-    if hit.watched_rel_ver.is_some() && !hit.watched_rel_hrefs.is_empty() {
+    let needs_rel_poke = hit.watched_rel_ver.is_some() && !hit.watched_rel_hrefs.is_empty();
+    let needs_skill_poke = hit.watched_skills_ver.is_some() && hit.watched_skill_scope.is_some();
+    if needs_rel_poke || needs_skill_poke {
         let should_poke = {
             let mut lp = hit.last_rel_poke.lock().unwrap_or_else(|e| e.into_inner());
             if lp.elapsed() >= TIMELINE_IO_TTL {
@@ -1534,7 +1598,14 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
             }
         };
         if should_poke {
-            md::links::poke_rel_cache(&hit.key.rel_roots, &hit.watched_rel_hrefs);
+            if needs_rel_poke {
+                md::links::poke_rel_cache(&hit.key.rel_roots, &hit.watched_rel_hrefs);
+            }
+            if needs_skill_poke {
+                if let Some((ref cwd, ..)) = hit.watched_skill_scope {
+                    let _ = crate::agents::skills::popup_index(cwd);
+                }
+            }
         }
     }
     Some(hit)
@@ -1581,25 +1652,12 @@ fn fingerprint_ents(es: &[Ent]) -> (usize, u64, u64) {
     (es.len(), h1, h2)
 }
 
-/// Find the last plain user-message boundary `u` (`2 <= u < es.len()`) where `es[..u]` is
-/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies,
-/// and `running`/`waiting`/`end`/`unread` transitions), so `TimelineCache` misses can reuse
-/// `es[..u]`'s packed base array in O(1).
-fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> Option<usize> {
-    if es.len() < 4 { return None; }
-    // Skip split when push cards are present so `mailpush::fold_bursts` / `push_summary` run over the whole page.
-    if es.iter().any(|e| e.msg && !e.id.starts_with("@live:") && super::mailpush::card(&e.id, &e.akind, &e.text, e.at).is_some()) {
-        return None;
-    }
-    let u = (2..es.len()).rev().find(|&i| {
-        let e = &es[i];
-        e.msg
-            && e.role == "user"
-            && !e.text.starts_with(CARRY)
-            && !agent_only(&e.role, &e.text)
-            && incoming_info(&e.id, &e.role, &e.text).is_none()
-            && !tool(&es[i - 1])
-    })?;
+enum PrefixSplit<'a> {
+    UserBoundary(usize),
+    IntraTurn { u: usize, turn_at: u64, turn_user_id: &'a str },
+}
+
+fn prefix_split_safe_common(es: &[Ent], u: usize, running: bool, unread: &str) -> bool {
     // `newest_replies` only attaches `images` to the newest 30 assistant replies. If `es[u..]` has
     // `tail_asst` assistant replies, only the `<= 30` replies in `es[..u]` displaced out of the
     // newest-30 window could differ between rendering `es[..u]` alone vs full `es`.
@@ -1610,10 +1668,76 @@ fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> 
             .skip(30usize.saturating_sub(tail_asst))
             .take(tail_asst.min(30))
             .any(|e| crate::files::mimg::may(&e.text));
-        if displaced_has_img { return None; }
+        if displaced_has_img { return false; }
     }
     // A warning in `es[u..]` could dedup against an identical warning in `es[..u]` via `Noise`.
-    if es[u..].iter().any(|e| !e.msg && e.role == "warn") { return None; }
+    if es[u..].iter().any(|e| !e.msg && e.role == "warn") { return false; }
+    // If running and an unread user message sits in `es[..u]`, its "not read yet" stamp depends on `running`/`unread`.
+    if running && !unread.is_empty() && es[..u].iter().any(|e| e.msg && e.role == "user" && !e.id.is_empty() && unread.split(' ').any(|w| w == e.id)) {
+        return false;
+    }
+    true
+}
+
+/// Find a safe prefix split boundary (`UserBoundary` or `IntraTurn`) where `es[..u]` is
+/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies,
+/// and `running`/`waiting`/`end`/`unread` transitions), so `TimelineCache` misses can reuse
+/// `es[..u]`'s packed base array in O(1).
+fn find_prefix_split<'a>(es: &'a [Ent], running: bool, waiting: bool, unread: &str) -> Option<PrefixSplit<'a>> {
+    if es.len() < 4 { return None; }
+    // Skip split when push cards are present so `mailpush::fold_bursts` / `push_summary` run over the whole page.
+    if es.iter().any(|e| e.msg && !e.id.starts_with("@live:") && super::mailpush::card(&e.id, &e.akind, &e.text, e.at).is_some()) {
+        return None;
+    }
+    // First try an intra-turn split inside the current turn: right after the latest completed
+    // non-tool assistant message `es[u - 1]` that is already followed by another non-hub-note,
+    // non-`:before` assistant message in `es[u..]`. During long agent turns with dozens of tool
+    // calls and intermediate assistant messages, this avoids re-rendering the entire turn on every tool call.
+    if let Some(last_u) = es.iter().rposition(|e| e.msg && (e.role == "user" || e.role == "system")) {
+        if es[last_u].role == "user" && last_u + 2 < es.len() {
+            let is_solid_asst = |e: &Ent| -> bool {
+                e.msg
+                    && e.role == "assistant"
+                    && !hub_note(e)
+                    && !e.id.ends_with(":before")
+                    && !e.id.starts_with("@live:")
+                    && !api_err(&e.text)
+                    && !blank(e)
+            };
+            let mut seen_later_asst = false;
+            let mut seen_tail_git = false;
+            for u in (last_u + 2..es.len()).rev() {
+                if !es[u].msg && es[u].akind == "git" {
+                    seen_tail_git = true;
+                }
+                if is_solid_asst(&es[u]) {
+                    seen_later_asst = true;
+                }
+                if seen_later_asst && !seen_tail_git && is_solid_asst(&es[u - 1]) {
+                    if prefix_split_safe_common(es, u, running, unread) {
+                        return Some(PrefixSplit::IntraTurn {
+                            u,
+                            turn_at: es[last_u].at,
+                            turn_user_id: es[last_u].id.as_str(),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    let u = (2..es.len()).rev().find(|&i| {
+        let e = &es[i];
+        e.msg
+            && e.role == "user"
+            && !e.text.starts_with(CARRY)
+            && !agent_only(&e.role, &e.text)
+            && incoming_info(&e.id, &e.role, &e.text).is_none()
+            && !tool(&es[i - 1])
+    })?;
+    if !prefix_split_safe_common(es, u, running, unread) {
+        return None;
+    }
     // If waiting && !running, `waits` attaches to the newest assistant reply; require one in `es[u..]`.
     if waiting && !running && !es[u..].iter().any(|e| e.msg && e.role == "assistant" && !hub_note(e)) {
         return None;
@@ -1622,20 +1746,18 @@ fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> 
     if running && es[u..].iter().all(|e| e.msg && e.role == "user") && es[..u].iter().any(tool) {
         return None;
     }
-    // If running and an unread user message sits in `es[..u]`, its "not read yet" stamp depends on `running`/`unread`.
-    if running && !unread.is_empty() && es[..u].iter().any(|e| e.msg && e.role == "user" && !e.id.is_empty() && unread.split(' ').any(|w| w == e.id)) {
-        return None;
-    }
-    Some(u)
+    Some(PrefixSplit::UserBoundary(u))
 }
 
 fn timeline_cache_put(entry: std::sync::Arc<CachedTimeline>) {
     let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|e| e.key != entry.key);
-    if entry.bytes > TIMELINE_PACKED_BYTES { return; }
-    let mut total = entry.bytes + guard.iter().map(|e| e.bytes).sum::<usize>();
-    while guard.len() >= TIMELINE_CACHE_CAP || total > TIMELINE_PACKED_BYTES {
-        total -= guard.remove(0).bytes;
+    let entry_bytes = entry.live_bytes();
+    if entry_bytes > TIMELINE_PACKED_BYTES { return; }
+    let mut total = entry_bytes + guard.iter().map(|e| e.live_bytes()).sum::<usize>();
+    while !guard.is_empty() && (guard.len() >= TIMELINE_CACHE_CAP || total > TIMELINE_PACKED_BYTES) {
+        let evicted = guard.remove(0);
+        total = total.saturating_sub(evicted.live_bytes());
     }
     guard.push(entry);
 }
@@ -2386,9 +2508,11 @@ pub(super) fn thread_with_projects(
         let fold_open_fn = |id: &str| super::window::fold_choice_with_session(params, session, id);
         let mut watched_titles: Vec<(String, String)> = Vec::new();
         let mut watched_projects: Vec<super::mailpush::ProjectWatch> = Vec::new();
-        let mut has_timed_io = false;
-        let mut has_refs = false;
+        let mut watched_refs: Vec<WatchedRefMsg> = Vec::new();
+        let mut has_machine_refs = false;
+        let mut has_model_refs = false;
         let mut has_skill_word = false;
+        let mut watched_skill_scope: Option<(String, String, String, String, bool, String)> = None;
         let mut post_process = |entries: &mut Vec<Value>| {
             // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
             for e in entries.iter_mut() {
@@ -2430,21 +2554,24 @@ pub(super) fn thread_with_projects(
                 if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
                 if e["kind"] == "user" {
                     let text = e["text"].as_str().unwrap_or("").to_string();
-                    let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
-                        has_refs = true;
-                        let resolved = ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text);
-                        if crate::session::composer::mention::has_external_ref_candidate(&text)
-                            || resolved.iter().any(|r| matches!(r["kind"].as_str(), Some("machine" | "model")))
-                        {
-                            has_timed_io = true;
+                    let mut refs = if crate::session::composer::mention::has_ref_word(&text) {
+                        let stxt = crate::session::composer::mention::sigil_text(&text);
+                        let resolved = ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &stxt);
+                        if stxt.split(' ').any(|w| w.starts_with('~')) {
+                            has_machine_refs = true;
+                        }
+                        if stxt.split(' ').any(|w| w.starts_with('&')) {
+                            has_model_refs = true;
+                        }
+                        if !watched_refs.iter().any(|w| w.sigil_text == stxt) {
+                            watched_refs.push(WatchedRefMsg { sigil_text: stxt, resolved: resolved.clone() });
                         }
                         resolved
                     } else { vec![] };
                     if crate::session::composer::mention::has_skill_word(&text) {
-                        has_refs = true;
-                        has_timed_io = true;
                         has_skill_word = true;
-                        refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text));
+                        let facts = watched_skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_facts(st, thread)).clone();
+                        refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope_of(facts)), &text));
                     }
                     if !refs.is_empty() { e["refs"] = Value::Array(refs); }
                 }
@@ -2452,15 +2579,35 @@ pub(super) fn thread_with_projects(
         };
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-        let split_u = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting, unread));
-        if let (Some(lookup), Some(u)) = (cache_lookup.as_ref(), split_u) {
-            let pfp = fingerprint_ents(&es[..u]);
-            let mut tail_ents = entries_w_with_blocks_deduped(&es[u..], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+        let split_opt = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting, unread));
+        if let (Some(lookup), Some(split)) = (cache_lookup.as_ref(), split_opt) {
+            let (u, intra_turn, tail_ctx, prefix_ctx) = match split {
+                PrefixSplit::UserBoundary(u) => (
+                    u,
+                    false,
+                    SplitSliceCtx { intra_prefix: false, is_tail: true, tail_turn_start: None },
+                    SplitSliceCtx::default(),
+                ),
+                PrefixSplit::IntraTurn { u, turn_at, turn_user_id } => {
+                    let turn_mark = mark(turn_user_id);
+                    (
+                        u,
+                        true,
+                        SplitSliceCtx { intra_prefix: false, is_tail: true, tail_turn_start: Some((turn_at, turn_mark)) },
+                        SplitSliceCtx { intra_prefix: true, is_tail: false, tail_turn_start: None },
+                    )
+                }
+            };
+            let mut pfp = fingerprint_ents(&es[..u]);
+            if intra_turn {
+                pfp.1 ^= 0x9e37_79b9_7f4a_7c15;
+            }
+            let mut tail_ents = entries_w_with_blocks_deduped_ctx(&es[u..], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks, tail_ctx).ok_or("rows.unsupported")?;
             post_process(&mut tail_ents);
             let (entries_id, entries_arc, prev_opt) = if let Some(prev) = timeline_cache_get_prefix(lookup, pfp, st, projects) {
                 (prev.entries_id, std::sync::Arc::clone(&prev.entries), Some(prev))
             } else {
-                let mut prefix_ents = entries_w_with_blocks_deduped(&es[..u], fold_boundary, false, false, "", &fold_open_fn, now_ms, zone.as_ref(), &mark, 0, &render_blocks).ok_or("rows.unsupported")?;
+                let mut prefix_ents = entries_w_with_blocks_deduped_ctx(&es[..u], fold_boundary, false, false, "", &fold_open_fn, now_ms, zone.as_ref(), &mark, 0, &render_blocks, prefix_ctx).ok_or("rows.unsupported")?;
                 post_process(&mut prefix_ents);
                 (next_timeline_id(), std::sync::Arc::new(crate::retained::Packed::timeline(prefix_ents)), None)
             };
@@ -2476,8 +2623,14 @@ pub(super) fn thread_with_projects(
             if let Some(prev) = prev_opt {
                 ws.extend(prev.watched_settings.iter().cloned());
                 watched_titles.extend(prev.watched_titles.iter().cloned());
-                has_refs |= prev.has_refs;
-                has_timed_io |= prev.has_timed_io;
+                for w in &prev.watched_refs {
+                    if !watched_refs.iter().any(|cur| cur.sigil_text == w.sigil_text) {
+                        watched_refs.push(w.clone());
+                    }
+                }
+                has_machine_refs |= prev.has_machine_refs;
+                has_model_refs |= prev.has_model_refs;
+                if watched_skill_scope.is_none() { watched_skill_scope = prev.watched_skill_scope.clone(); }
                 if watched_linkable_ver.is_none() { watched_linkable_ver = prev.watched_linkable_ver; }
                 if watched_mimg_ver.is_none() { watched_mimg_ver = prev.watched_mimg_ver; }
                 if watched_skills_ver.is_none() { watched_skills_ver = prev.watched_skills_ver; }
@@ -2496,13 +2649,15 @@ pub(super) fn thread_with_projects(
             let tail_arcs: Vec<std::sync::Arc<Value>> = tail_ents.into_iter().map(std::sync::Arc::new).collect();
             let key = cache_lookup.unwrap().into_owned();
             let now = std::time::Instant::now();
+            let machines_ptr_now = if has_machine_refs { crate::session::composer::mention::machines_ptr() } else { 0 };
+            let models_ptr_now = if has_model_refs { crate::session::composer::mention::models_catalog_ptr() } else { 0 };
             let cached = std::sync::Arc::new(CachedTimeline {
                 key,
                 entries_id,
-                bytes: entries_arc.bytes().saturating_add(tail_bytes),
                 entries: entries_arc,
                 prefix_fp: Some(pfp),
                 tail_entries: tail_arcs,
+                tail_bytes,
                 push_summary: None,
                 why: why.clone(),
                 newest_id: newest_id.clone(),
@@ -2510,16 +2665,19 @@ pub(super) fn thread_with_projects(
                 watched_settings: ws,
                 watched_titles,
                 watched_projects,
-                has_refs,
-                ref_rev: st.ref_rev,
+                watched_refs,
+                has_machine_refs,
+                has_model_refs,
+                ref_rev: std::sync::atomic::AtomicU64::new(st.ref_rev),
+                machines_ptr: std::sync::atomic::AtomicUsize::new(machines_ptr_now),
+                models_ptr: std::sync::atomic::AtomicUsize::new(models_ptr_now),
+                watched_skill_scope,
                 watched_linkable_ver,
                 watched_skills_ver,
                 watched_rel_ver: rel_ver_out,
                 watched_mimg_ver,
                 watched_rel_hrefs: rel_hrefs,
                 last_rel_poke: std::sync::Mutex::new(now),
-                has_timed_io,
-                built_at: now,
             });
             timeline_cache_put(std::sync::Arc::clone(&cached));
             let (ev, de) = timeline(&cached);
@@ -2552,13 +2710,15 @@ pub(super) fn thread_with_projects(
                 let entries_id = next_timeline_id();
                 let entries_arc = std::sync::Arc::new(crate::retained::Packed::timeline(entries));
                 let now = std::time::Instant::now();
+                let machines_ptr_now = if has_machine_refs { crate::session::composer::mention::machines_ptr() } else { 0 };
+                let models_ptr_now = if has_model_refs { crate::session::composer::mention::models_catalog_ptr() } else { 0 };
                 let cached = std::sync::Arc::new(CachedTimeline {
                     key,
                     entries_id,
-                    bytes: entries_arc.bytes(),
                     entries: entries_arc,
                     prefix_fp: None,
                     tail_entries: Vec::new(),
+                    tail_bytes: 0,
                     push_summary: push_summary.clone(),
                     why: why.clone(),
                     newest_id: newest_id.clone(),
@@ -2566,16 +2726,19 @@ pub(super) fn thread_with_projects(
                     watched_settings: ws,
                     watched_titles,
                     watched_projects,
-                    has_refs,
-                    ref_rev: st.ref_rev,
+                    watched_refs,
+                    has_machine_refs,
+                    has_model_refs,
+                    ref_rev: std::sync::atomic::AtomicU64::new(st.ref_rev),
+                    machines_ptr: std::sync::atomic::AtomicUsize::new(machines_ptr_now),
+                    models_ptr: std::sync::atomic::AtomicUsize::new(models_ptr_now),
+                    watched_skill_scope,
                     watched_linkable_ver,
                     watched_skills_ver,
                     watched_rel_ver: watched_rel_ver.get(),
                     watched_mimg_ver,
                     watched_rel_hrefs: rel_hrefs,
                     last_rel_poke: std::sync::Mutex::new(now),
-                    has_timed_io,
-                    built_at: now,
                 });
                 timeline_cache_put(std::sync::Arc::clone(&cached));
                 let (ev, de) = timeline(&cached);
@@ -3161,8 +3324,8 @@ mod tests {
         {
             let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
             let entry = guard.iter().rev().find(|e| e.key.thread == "t-iso").expect("entry cached");
-            assert!(entry.has_refs, "state refs must track ref_rev");
-            assert!(!entry.has_timed_io, "plain @bot/>thread refs must not trigger 30s TIMELINE_IO_TTL eviction");
+            assert!(!entry.watched_refs.is_empty(), "state refs must populate watched_refs");
+            assert!(!entry.has_machine_refs && !entry.has_model_refs, "plain @bot/>thread refs must not track external pointers");
         }
         // Another test thread clearing its cache must not affect this test thread.
         std::thread::spawn(|| {
@@ -3173,7 +3336,8 @@ mod tests {
         ).unwrap();
         assert_eq!(de2.unwrap().base_id, id1, "other test thread clearing cache must not evict ours");
 
-        // 3. External/disk refs (`$skill` or `~machine`) DO set `has_timed_io`.
+        // 3. External/disk refs (`$skill` or `~machine`) track `has_machine_refs` and `watched_skills_ver`
+        //    instead of blind 30s TIMELINE_IO_TTL invalidation.
         clear_timeline_cache_for_test();
         let rows_ext = vec![
             json!(["1", "1", "u-2", "t-iso", "", "msg", "user", "", "Run on ~laptop with $kicad-pcb", (base_at + 2).to_string()]),
@@ -3188,9 +3352,12 @@ mod tests {
         let _ = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t-iso", &params_ext, &session, &hub_info, "", false, true,
         ).unwrap();
-        let ext_io = timeline_cache().lock().unwrap_or_else(|e| e.into_inner())
-            .iter().rev().find(|e| e.key.thread == "t-iso").map(|e| e.has_timed_io);
-        assert_eq!(ext_io, Some(true), "~machine/$skill refs must retain TIMELINE_IO_TTL");
+        let (has_mach, has_skills) = timeline_cache().lock().unwrap_or_else(|e| e.into_inner())
+            .iter().rev().find(|e| e.key.thread == "t-iso")
+            .map(|e| (e.has_machine_refs, e.watched_skills_ver.is_some()))
+            .expect("ext entry cached");
+        assert!(has_mach, "~machine refs must track machines_ptr");
+        assert!(has_skills, "$skill refs must track watched_skills_ver");
     }
 
     #[test]
@@ -3545,6 +3712,249 @@ mod tests {
         }
         let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!("BENCH present.timeline (96-entry cache hit): before={before_us:.1}us after={after_us:.1}us speedup={:.1}x", before_us / after_us.max(0.001));
+    }
+
+    #[test]
+    fn timeline_watched_refs_ignore_non_sigil_words_and_unrelated_ref_rev() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        let base_at: u64 = 1_780_000_000;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":"/home/user/app","at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-main","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-target","project":"p1","title":"TargetWork","provider":"claude","model":"opus","at":base_at})));
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+
+        // 1. Mid-word/standalone sigils (`50%`, `a > b`, `foo@bar`, `&&`, `# 123`) must NOT populate `watched_refs`.
+        let rows_plain = vec![
+            json!(["1", "1", "u-plain", "t-main", "", "msg", "user", "", "Progress 50%, a > b, foo@bar, x && y, # 123", (base_at + 1).to_string()]),
+        ];
+        let p_plain = json!({"now": (base_at + 60) * 1000, "page": {"thread": "t-main", "rows": rows_plain}, "window": {"remaining": 0}});
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-main", &p_plain, &session, &hub_info, "", false, true).unwrap();
+        let id_plain = de1.unwrap().base_id;
+        {
+            let g = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let e = g.iter().rev().find(|e| e.key.thread == "t-main").expect("cached");
+            assert!(e.watched_refs.is_empty(), "mid-word/standalone sigils must not populate watched_refs");
+        }
+        // Unrelated ref_rev bump must still hit with exact same base_id.
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-other-1","project":"p1","title":"OtherOne","provider":"claude","model":"opus","at":base_at + 2})));
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-main", &p_plain, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(de2.unwrap().base_id, id_plain, "plain prose with 50%/foo@bar must hit cache across ref_rev bumps");
+
+        // 2. Real sigil word `>targetwork`: unrelated `ref_rev` bumps MUST NOT rebuild, while renaming
+        //    or updating `summary.t-target` MUST invalidate and reflect the new pill.
+        clear_timeline_cache_for_test();
+        let rows_ref = vec![
+            json!(["1", "1", "u-ref", "t-main", "", "msg", "user", "", "See >targetwork for details", (base_at + 3).to_string()]),
+        ];
+        let p_ref = json!({"now": (base_at + 60) * 1000, "page": {"thread": "t-main", "rows": rows_ref}, "window": {"remaining": 0}});
+        let (_, _, r1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-main", &p_ref, &session, &hub_info, "", false, true).unwrap();
+        let r1 = r1.unwrap();
+        let id_ref = r1.base_id;
+        assert_eq!(r1.materialize()[0]["refs"][0]["label"], "TargetWork");
+
+        // Bump `ref_rev` via unrelated threads and summaries -> MUST keep exact same base_id!
+        for k in 0..5 {
+            assert!(st.apply(&json!({"$":"ThreadCreated","id":format!("t-noise-{k}"),"project":"p1","title":format!("Noise {k}"),"provider":"claude","model":"opus","at":base_at + 10 + k})));
+            assert!(st.apply(&json!({"$":"SettingSet","key":format!("summary.t-noise-{k}"),"value":"unrelated","at":base_at + 20 + k})));
+        }
+        let (_, _, r2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-main", &p_ref, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(r2.unwrap().base_id, id_ref, "unrelated ref_rev bumps must NOT rebuild cached timeline");
+        // Atomic ref_rev on the cached entry should have advanced to st.ref_rev.
+        {
+            let g = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let e = g.iter().rev().find(|e| e.key.thread == "t-main").expect("cached");
+            assert_eq!(e.ref_rev.load(std::sync::atomic::Ordering::Relaxed), st.ref_rev);
+        }
+
+        // Now mutate the actually referenced target's summary -> MUST invalidate and update pill desc!
+        assert!(st.apply(&json!({"$":"SettingSet","key":"summary.t-target","value":"Updated target summary","at":base_at + 30})));
+        let (_, _, r3, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-main", &p_ref, &session, &hub_info, "", false, true).unwrap();
+        let r3 = r3.unwrap();
+        assert_ne!(r3.base_id, id_ref, "changing referenced target summary must invalidate timeline cache");
+        assert_eq!(r3.materialize()[0]["refs"][0]["desc"], "Updated target summary");
+    }
+
+    #[test]
+    fn timeline_pending_large_entry_admitted_and_shrinks_after_deflate() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            clear_timeline_cache_for_test();
+            let mut st = State::new();
+            st.lean = true;
+            assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1})));
+            assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-big","project":"p1","title":"Big","provider":"claude","model":"opus","at":1})));
+            // Build a timeline whose uncompressed `quick_est_bytes` exceeds `TIMELINE_PACKED_BYTES` (1.5 MiB)
+            // while its deflated size is tiny (< 100 KiB).
+            let big_text = "Repeated markdown diagnostic line for timeline cache admission testing.\n".repeat(450);
+            let mut rows = Vec::new();
+            for k in (0..40usize).rev() {
+                let seq = (k + 1).to_string();
+                let role = if k % 2 == 0 { "user" } else { "assistant" };
+                rows.push(json!([seq, seq, format!("m{k}"), "t-big", "", "msg", role, "", format!("Entry {k}:\n{big_text}"), (1000 + k).to_string()]));
+            }
+            let session = json!({"info": {}, "drafts": {}});
+            let hub_info = json!({});
+            let params = json!({"now": 2000_000u64, "page": {"thread": "t-big", "rows": rows, "pageSize": 40}, "window": {"remaining": 0}});
+            let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-big", &params, &session, &hub_info, "", false, true).unwrap();
+            let id1 = de1.unwrap().base_id;
+            // Must be admitted to TimelineCache immediately (second call hits exact same base_id!).
+            let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-big", &params, &session, &hub_info, "", false, true).unwrap();
+            assert_eq!(de2.unwrap().base_id, id1, "large Pending timeline (>1.5 MiB uncompressed, <200 KiB deflated) must be admitted instead of 100% miss");
+            // Wait briefly for background deflate to finish and verify live_bytes shrinks well below 1.5 MiB.
+            for _ in 0..50 {
+                let sz = timeline_cache().lock().unwrap_or_else(|e| e.into_inner())
+                    .iter().rev().find(|e| e.key.thread == "t-big").map(|e| e.live_bytes());
+                if sz.is_some_and(|b| b < 256 << 10) { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let final_sz = timeline_cache().lock().unwrap_or_else(|e| e.into_inner())
+                .iter().rev().find(|e| e.key.thread == "t-big").map(|e| e.live_bytes()).expect("still cached");
+            assert!(final_sz < 256 << 10, "finished Deflated timeline must report compact deflated live_bytes (got {final_sz})");
+        });
+    }
+
+    #[test]
+    fn timeline_intra_turn_prefix_reuse_matches_full_build_byte_for_byte() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-intra","project":"p1","title":"Intra","provider":"claude","model":"opus","at":1})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-intra","state":"running","at":3000})));
+
+        // Build a long single active turn: user u1 -> tools -> asst a1 -> tools -> asst a2 -> tools -> asst a3 -> tool.
+        // Rows are newest first.
+        let base_rows: Vec<Value> = vec![
+            json!(["11", "11", "t3_1", "t-intra", "", "act", "tool", "shell", "cargo test", "2010"]),
+            json!(["10", "10", "a3", "t-intra", "", "msg", "assistant", "", "Running final verification now.", "2009"]),
+            json!(["9", "9", "t2_2", "t-intra", "", "act", "tool", "edit", "edit b.rs", "2008"]),
+            json!(["8", "8", "t2_1", "t-intra", "", "act", "tool", "read", "read b.rs", "2007"]),
+            json!(["7", "7", "a2", "t-intra", "", "msg", "assistant", "", "Fixed the second hotspot cleanly.", "2006"]),
+            json!(["6", "6", "t1_2", "t-intra", "", "act", "tool", "edit", "edit a.rs", "2005"]),
+            json!(["5", "5", "t1_1", "t-intra", "", "act", "tool", "read", "read a.rs", "2004"]),
+            json!(["4", "4", "a1", "t-intra", "", "msg", "assistant", "", "Inspecting the first hotspot.", "2003"]),
+            json!(["3", "3", "t0_1", "t-intra", "", "act", "tool", "read", "read Cargo.toml", "2002"]),
+            json!(["2", "2", "u1", "t-intra", "", "msg", "user", "", "Optimize the hot paths", "2001"]),
+            json!(["1", "1", "a0", "t-intra", "", "msg", "assistant", "", "Ready.", "1001"]),
+            json!(["0", "0", "u0", "t-intra", "", "msg", "user", "", "Hello", "1000"]),
+        ];
+        let es_check = page_ents(&base_rows, "t-intra").unwrap();
+        assert!(
+            matches!(find_prefix_split(&es_check, true, false, ""), Some(PrefixSplit::IntraTurn { .. })),
+            "long active turn with multiple assistant messages must select IntraTurn split"
+        );
+
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+        let p1 = json!({"page": {"thread": "t-intra", "rows": base_rows, "pageSize": 40}, "now": 3000_000u64});
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-intra", &p1, &session, &hub_info, "", false, true).unwrap();
+        let de1 = de1.unwrap();
+        let base_id_1 = de1.base_id;
+
+        // Append more tool calls to the active turn tail -> MUST reuse exact same prefix base_id!
+        let mut r2 = base_rows.clone();
+        r2.insert(0, json!(["12", "12", "t3_2", "t-intra", "", "act", "tool", "shell", "cargo check", "2011"]));
+        r2.insert(0, json!(["13", "13", "t3_3", "t-intra", "", "act", "tool", "shell", "git diff", "2012"]));
+        let p2 = json!({"page": {"thread": "t-intra", "rows": r2, "pageSize": 40}, "now": 3000_000u64});
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-intra", &p2, &session, &hub_info, "", false, true).unwrap();
+        let de2 = de2.unwrap();
+        assert_eq!(de2.base_id, base_id_1, "new tool calls in active turn must reuse intra-turn prefix base_id");
+
+        // Compare byte-for-byte JSON against uncached full build (with running=true AND running=false, stopped mark).
+        let utc = Rule::utc();
+        let cached_running_json = serde_json::to_string(&de2.materialize()).unwrap();
+        let full_running = {
+            let es = page_ents(&r2, "t-intra").unwrap();
+            entries_w_with_blocks_deduped(&es, None, true, false, "", &|_| false, 3000_000, Some(&utc), &|_| 0, 0, &|t, _| md_blocks(t)).unwrap()
+        };
+        let mut expected_running = full_running;
+        expected_running.push(working_entry_for("t-intra"));
+        assert_eq!(cached_running_json, serde_json::to_string(&Value::Array(expected_running)).unwrap(), "intra-turn running split must be byte-identical to full build");
+
+        // Transition to completed -> MUST still reuse intra-turn prefix base_id and match full build byte-for-byte!
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-intra","state":"completed","at":3005})));
+        let p3 = json!({"page": {"thread": "t-intra", "rows": r2, "pageSize": 40}, "now": 3005_000u64});
+        let (_, _, de3, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-intra", &p3, &session, &hub_info, "", false, true).unwrap();
+        let de3 = de3.unwrap();
+        assert_eq!(de3.base_id, base_id_1, "turn completion must still reuse intra-turn prefix base_id");
+        let cached_done_json = serde_json::to_string(&de3.materialize()).unwrap();
+        let full_done = {
+            let es = page_ents(&r2, "t-intra").unwrap();
+            entries_w_with_blocks_deduped(&es, None, false, false, "", &|_| false, 3005_000, Some(&utc), &|_| 0, 0, &|t, _| md_blocks(t)).unwrap()
+        };
+        assert_eq!(cached_done_json, serde_json::to_string(&Value::Array(full_done)).unwrap(), "intra-turn completed split must be byte-identical to full build");
+
+        // Setting `stopped.u1` invalidates `watched_settings` and produces byte-identical stopped stamp!
+        assert!(st.apply(&json!({"$":"SettingSet","key":"stopped.u1","value":"1","at":3006})));
+        let p4 = json!({"page": {"thread": "t-intra", "rows": r2, "pageSize": 40}, "now": 3006_000u64});
+        let (_, _, de4, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-intra", &p4, &session, &hub_info, "", false, true).unwrap();
+        let cached_stopped_json = serde_json::to_string(&de4.unwrap().materialize()).unwrap();
+        let full_stopped = {
+            let es = page_ents(&r2, "t-intra").unwrap();
+            entries_w_with_blocks_deduped(&es, None, false, false, "", &|_| false, 3006_000, Some(&utc), &|m| if m == "u1" { 1 } else { 0 }, 0, &|t, _| md_blocks(t)).unwrap()
+        };
+        assert_eq!(cached_stopped_json, serde_json::to_string(&Value::Array(full_stopped)).unwrap(), "intra-turn stopped split must be byte-identical to full build");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_timeline_ref_rev_and_intra_turn() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-b","project":"p1","title":"Bench","provider":"claude","model":"opus","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-ref","project":"p1","title":"RefTarget","provider":"claude","model":"opus","at":1})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-b","state":"running","at":5000})));
+
+        let rich_md = "### Analysis\n\nChecked `native/host/src/present/thread.rs`:\n- **Point 1**: fast path\n- **Point 2**: zero rebuild\n\n```rust\nfn f(x: u64) -> u64 { x.wrapping_mul(3) }\n```\n".repeat(3);
+        let mut rows = Vec::new();
+        rows.push(json!(["62", "62", "a_cur", "t-b", "", "msg", "assistant", "", format!("Latest step:\n{rich_md}"), "4990"]));
+        for k in (1..=30usize).rev() {
+            rows.push(json!([(k * 2).to_string(), (k * 2).to_string(), format!("a{k}"), "t-b", "", "msg", "assistant", "", format!("Step {k}:\n{rich_md}"), (2000 + k * 10).to_string()]));
+            rows.push(json!([(k * 2 - 1).to_string(), (k * 2 - 1).to_string(), format!("tc{k}"), "t-b", "", "act", "tool", "shell", format!("cmd {k}"), (2000 + k * 10 - 5).to_string()]));
+        }
+        rows.push(json!(["0", "0", "u0", "t-b", "", "msg", "user", "", "Check >reftarget at 50% progress", "1900"]));
+
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+        let p = json!({"page": {"thread": "t-b", "rows": rows, "pageSize": 80}, "now": 5000_000u64});
+
+        // 1. Unrelated ref_rev bumps: before (forced cache clear = old behavior) vs after (watched_refs hit)
+        let iters = 50usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_timeline_cache_for_test();
+            std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-b", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let before_ref_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-b", &p, &session, &hub_info, "", false, true).unwrap();
+        let t1 = std::time::Instant::now();
+        for k in 0..iters {
+            st.ref_rev = st.ref_rev.wrapping_add(1);
+            let _ = k;
+            std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-b", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let after_ref_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. Intra-turn tool call appends on 1-user-message long turn: before (full rebuild) vs after (IntraTurn split)
+        let t2 = std::time::Instant::now();
+        for i in 0..iters {
+            let mut r2 = rows.clone();
+            r2.insert(0, json!([(100 + i).to_string(), (100 + i).to_string(), format!("tc_new_{i}"), "t-b", "", "act", "tool", "shell", format!("step {i}"), (5000 + i).to_string()]));
+            let p2 = json!({"page": {"thread": "t-b", "rows": r2, "pageSize": 80}, "now": 5000_000u64});
+            std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-b", &p2, &session, &hub_info, "", false, true).unwrap());
+        }
+        let after_intra_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH timeline ref_rev bump: before={before_ref_ms:.3}ms after={after_ref_ms:.3}ms ({:.1}x) | intra-turn tool append: before={before_ref_ms:.3}ms after={after_intra_ms:.3}ms ({:.1}x)",
+            before_ref_ms / after_ref_ms.max(0.0001),
+            before_ref_ms / after_intra_ms.max(0.0001),
+        );
     }
 }
 

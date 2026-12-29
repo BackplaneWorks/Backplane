@@ -19,7 +19,7 @@ pub struct Presented {
     pub picker_agents: Option<(u64, Arc<Value>)>,
     pub thread_entries: Option<DeferredEntries>,
     pub viewer_mech: Option<DeferredViewerMech>,
-    pub project_page: Option<(u64, Arc<Value>)>,
+    pub project_page: Option<Arc<crate::present::screen::DeferredProjectPage>>,
     pub usage: Option<(u64, Arc<Value>)>,
 }
 

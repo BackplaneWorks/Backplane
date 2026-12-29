@@ -26,6 +26,10 @@ pub fn set_machines(v: Vec<MachineRow>) {
 pub(crate) fn machines_arc() -> Arc<Vec<MachineRow>> {
     Arc::clone(&MACHINES.read().unwrap())
 }
+/// O(1) identity pointer of the current `MACHINES` snapshot (changes on every `set_machines` call).
+pub(crate) fn machines_ptr() -> usize {
+    Arc::as_ptr(&*MACHINES.read().unwrap()) as usize
+}
 
 impl MachineRow {
     pub fn local(&self) -> bool {

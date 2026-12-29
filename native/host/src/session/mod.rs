@@ -84,7 +84,7 @@ struct Frozen {
     picker_agents: Option<(u64, Arc<Value>)>,
     entries: Option<crate::presenter::DeferredEntries>,
     viewer_mech: Option<crate::presenter::DeferredViewerMech>,
-    project_page: Option<(u64, Arc<Value>)>,
+    project_page: Option<Arc<crate::present::screen::DeferredProjectPage>>,
     usage: Option<(u64, Arc<Value>)>,
     window: Option<Arc<Value>>,
     thread_parts: Option<crate::present::thread::DeferredThreadParts>,
@@ -188,7 +188,7 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
             e.tail.iter().map(|v| crate::json_budget::weight(v)).sum::<usize>())
         + old.picker_agents.as_ref().map_or(0, |(id, a)| cached_arc_frame_bytes(*id, a))
         + old.viewer_mech.as_ref().map_or(0, |m| cached_arc_frame_bytes(m.id, &m.value))
-        + old.project_page.as_ref().map_or(0, |(id, p)| cached_arc_frame_bytes(*id, p))
+        + old.project_page.as_ref().map_or(0, |pp| cached_arc_frame_bytes(pp.base_id, &pp.base) + pp.est_bytes())
         + old.usage.as_ref().map_or(0, |(id, u)| cached_arc_frame_bytes(*id, u))
         + old.window.as_ref().map_or(0, |w| cached_arc_frame_bytes(Arc::as_ptr(w) as u64, w))
         + old.thread_parts.as_ref().and_then(|tp| tp.keys.as_ref()).map_or(0, |tk| cached_arc_map_frame_bytes(tk.id, &tk.map));
@@ -1808,7 +1808,7 @@ impl Hub {
         picker_agents: Option<(u64, std::sync::Arc<Value>)>,
         thread_entries: Option<crate::presenter::DeferredEntries>,
         viewer_mech: Option<crate::presenter::DeferredViewerMech>,
-        project_page: Option<(u64, std::sync::Arc<Value>)>,
+        project_page: Option<std::sync::Arc<crate::present::screen::DeferredProjectPage>>,
         usage: Option<(u64, std::sync::Arc<Value>)>,
         window: Option<std::sync::Arc<Value>>,
         thread_parts: Option<crate::present::thread::DeferredThreadParts>,
@@ -1835,7 +1835,7 @@ impl Hub {
                 if let Some(vm) = viewer_mech.as_ref() {
                     crate::present::screen::hydrate_viewer_mech_in_place(sm, vm);
                 }
-                if let Some((_, pp)) = project_page.as_ref() {
+                if let Some(pp) = project_page.as_ref() {
                     crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                 }
                 if let Some((_, u)) = usage.as_ref() {
@@ -1883,8 +1883,8 @@ impl Hub {
                 new_thread_entries: thread_entries.as_ref(),
                 old_viewer_mech: old_s.viewer_mech.as_ref(),
                 new_viewer_mech: viewer_mech.as_ref(),
-                old_project_page: old_s.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                new_project_page: project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_project_page: old_s.project_page.as_deref(),
+                new_project_page: project_page.as_deref(),
                 old_usage: old_s.usage.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_usage: usage.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_window: old_s.window.as_deref(),
@@ -1921,7 +1921,7 @@ impl Hub {
                         if let Some(vm) = viewer_mech.as_ref() {
                             crate::present::screen::hydrate_viewer_mech_in_place(sm, vm);
                         }
-                        if let Some((_, pp)) = project_page.as_ref() {
+                        if let Some(pp) = project_page.as_ref() {
                             crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                         }
                         if let Some((_, u)) = usage.as_ref() {
@@ -1961,7 +1961,7 @@ impl Hub {
                         if let Some(vm) = viewer_mech.as_ref() {
                             crate::present::screen::hydrate_viewer_mech_in_place(sm, vm);
                         }
-                        if let Some((_, pp)) = project_page.as_ref() {
+                        if let Some(pp) = project_page.as_ref() {
                             crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                         }
                         if let Some((_, u)) = usage.as_ref() {

@@ -605,6 +605,19 @@ impl DeferredPack {
             self.bytes.load(std::sync::atomic::Ordering::Relaxed)
         }
     }
+
+    #[inline]
+    fn packed_budget_bytes(&self) -> usize {
+        if let Some(p) = self.packed.get() {
+            p.bytes()
+        } else {
+            let est = self.bytes.load(std::sync::atomic::Ordering::Relaxed);
+            // Typical JSON timelines deflate 5x-10x; estimate 4x while pending so large active
+            // threads are admitted without violating RSS bounds, then switch to exact deflated
+            // bytes as soon as `finish()` completes.
+            (est / 4).max(est.min(1024))
+        }
+    }
 }
 
 // Immutable, process-local JSON. Small fields stay directly borrowable.
@@ -1019,6 +1032,17 @@ impl Packed {
             Self::Small(v) => crate::json_budget::weight(v),
             Self::Deflated(data, ids, _, _) => data.len() + ids.as_ref().map_or(0, |v| v.len() * 8),
             Self::Pending(d) => d.bytes(),
+        }
+    }
+
+    /// Cache-budget byte weight: exact deflated bytes for `Deflated` and finished `Pending`,
+    /// or a conservative deflated estimate (`est / 4`) while a `Pending` deflate is still in flight.
+    #[inline]
+    pub fn packed_budget_bytes(&self) -> usize {
+        match self {
+            Self::Small(v) => crate::json_budget::weight(v),
+            Self::Deflated(data, ids, _, _) => data.len() + ids.as_ref().map_or(0, |v| v.len() * 8),
+            Self::Pending(d) => d.packed_budget_bytes(),
         }
     }
 }
