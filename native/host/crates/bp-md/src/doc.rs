@@ -317,7 +317,9 @@ fn plain(n: &Node, out: &mut String) { match n { Node::Txt(t) => out.push_str(t)
 
 /// GitHub's heading anchor: lowercase, letters, digits, `-` and `_` kept, spaces to `-`, everything else dropped.
 pub fn slug_part(text: &str) -> String {
-    text.trim().chars().filter_map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { Some(c.to_lowercase().collect::<String>()) } else if c == ' ' { Some("-".into()) } else { None }).collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.trim().chars() { if c.is_alphanumeric() || matches!(c, '-' | '_') { out.extend(c.to_lowercase()) } else if c == ' ' { out.push('-') } }
+    out
 }
 
 /// HTML whitespace: runs of it are one space; at the start and end of a block, and between blocks, none. Code keeps its own.
