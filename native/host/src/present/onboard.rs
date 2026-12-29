@@ -160,9 +160,8 @@ fn setup_extras(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_clou
             rows.push(locate(f.st, session, "obfreecad", "Locate FreeCAD", "freecadcmd", "freecad.path", "ob-freecad"));
         }
     }
-    if !oc.signed_in {
-        rows.push(row("Backplane Enterprise", "Use your organization's providers, policy and settings.", vec![btn("Sign in", "ob-cloud-mode", "enterprise", false)]));
-    }
+    rows.push(if oc.signed_in { row("Backplane Enterprise", &[oc.email.as_str(), oc.org.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" \u{b7} "), vec![btn("Show", "ob-cloud-mode", "enterprise", false)]) }
+        else { row("Backplane Enterprise", "Use your organization's providers, policy and settings.", vec![btn("Sign in", "ob-cloud-mode", "enterprise", false)]) });
     rows.push(usage_row(f));
     let mut folder = row("Data folder", &format!("{}. Threads, settings, and keys live here.", f.home), vec![]);
     if c.launcher { folder["buttons"] = json!([btn("Choose another", "ob-home", "", false)]); }
@@ -549,13 +548,15 @@ fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud:
     let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p, _ => "" };
     let form = super::onboard_cloud::form(f, session);
     let body = if oc.providers_managed { oc.summary.clone() } else { "Check your tools, then pick the agent that does the work.".into() };
+    // the open form is the page: its words are the page's
+    let (title, body) = if form.is_object() { (s(&form, "title").to_string(), s(&form, "body").to_string()) } else { ("Backplane uses your agents to design hardware".to_string(), body) };
     let own = json!({
         "tools": if bot_only { json!([]) } else { hardware::groups(f, session) },
         "agents": agents,
         "add_account": {"label": "Add another account", "note": if add.is_empty() { "Install Claude Code or Codex to add accounts here." } else { "" }, "buttons": add},
         "enterprise_form": form, "panel": panel, "extras": setup_extras(f, session, c, oc),
     });
-    Step { id: "setup", rail_title: "Tools and agents", title: "Backplane uses your agents to design hardware".into(), body, own, done: gate(f, oc).0 }
+    Step { id: "setup", rail_title: "Tools and agents", title, body, own, done: gate(f, oc).0 }
 }
 
 /// Pair a phone: optional, one row (two once the code shows). The phone itself has no setup.
@@ -733,6 +734,8 @@ pub fn view(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     Some(page(st, session, info, c, user_home))
 }
 
+/// Whether the page is the Enterprise form of someone signed in: read, then closed by Back, Continue or Esc.
+fn signed_in_form(x: &Step) -> bool { x.own["enterprise_form"]["mode"] == "signed_in" }
 /// The step on screen, with the rail and the step's own keys.
 pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &str) -> Value {
     let f = Facts::of(st, info);
@@ -740,6 +743,8 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     let (steps, marks, i) = walk(&f, st, session, c, user_home);
     let x = &steps[i];
     let (open, why) = gate(&f, &oc);
+    // Continue on the signed-in form shows the step behind it, which has the gate
+    let (open, why) = if signed_in_form(x) { (true, String::new()) } else { (open, why) };
     let next = match x.id {
         "project" if x.done && !wants_new(session) => "Continue",
         "project" => "Create project",
@@ -752,13 +757,13 @@ pub fn page(st: &State, session: &Value, info: &Value, c: &Client, user_home: &s
     let done_n = marks.iter().filter(|m| m.2 == Mark::Done).count();
     let (skip, skip_action) = match x.id {
         "project" if !x.done => ("Skip for now", "ob-skip-project"),
-        "setup" if may_leave(&f, st, open) => ("Finish later", "ob-skip"),
+        "setup" if !signed_in_form(x) && may_leave(&f, st, open) => ("Finish later", "ob-skip"),
         _ => ("", "ob-skip"),
     };
     let mut p = json!({
         "id": x.id, "step": i, "count": steps.len(), "counter": format!("{} of {}", i + 1, steps.len()),
         "title": x.title, "body": x.body, "refresh_action": if x.id == "setup" { "ob-check" } else { "" },
-        "next": next, "back": "Back", "skip": skip, "skip_action": skip_action, "first": i == 0,
+        "next": next, "back": "Back", "skip": skip, "skip_action": skip_action, "first": i == 0 && !signed_in_form(x),
         "gate": {"ok": x.id != "setup" || open, "text": if x.id == "setup" { why.as_str() } else { "" }},
         "open_url": super::onboard_cloud::open_url(info), "enterprise_form": Value::Null, "panel": "",
         "org_configured": oc.to_json(), "steps": rail, "extras": [],
@@ -860,6 +865,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     };
     let after = |id: &str| steps.iter().position(|x| x.id == id).and_then(|n| steps.get(n + 1)).map_or("bots", |x| x.id);
     let mut patch = if let Some(p) = super::onboard_alwayson::act(&f, session, c, action, value, &mut ask) { p } else if let Some(p) = super::onboard_cloud::act(&f, session, action, value, &mut ask) { p } else { match action {
+        "ob-next" | "ob-skip" if signed_in_form(&steps[i]) => json!({"drafts": {"@ob.cloud.mode": ""}}),
         // the gate, for every client: nothing goes past setup while no agent is set up
         "ob-next" | "ob-finish" | "ob-skip-project" if !open => json!({}),
         "ob-next" => match steps[i].id {
@@ -1003,6 +1009,22 @@ mod tests {
         let ok = cst(claude(), &[]);
         assert_eq!(at(&ok, "setup", &i, &desk())["gate"]["ok"], true);
         assert_eq!(setting_of(&press(&ok, json!({}), "ob-next", "").unwrap(), "onboard.step").as_deref(), Some("project"));
+    }
+    #[test] fn signing_in_to_an_organization_never_hides_the_agents_for_good() {
+        let mut i = info("linux"); i["enterprise.status"] = json!(json!({"connected": true, "email": "a@example.com", "org_name": "Acme"}).to_string());
+        let s0 = cst(blank(), &[]);
+        let form = at_with(&s0, json!({"@ob.cloud.mode": "enterprise"}), &i);
+        assert_eq!((form["enterprise_form"]["mode"].clone(), form["title"].clone(), form["gate"]["ok"].clone()), (json!("signed_in"), json!("Backplane Enterprise"), json!(true)));
+        assert_eq!((form["first"].clone(), form["skip"].clone()), (json!(false), json!("")), "Back shows, Finish later does not");
+        for a in ["ob-next", "ob-back", "ob-skip"] {
+            let o = act(&s0, "h", &sess(json!({"@ob.cloud.mode": "enterprise"})), &i, &desk(), "/h", a, "").unwrap();
+            assert_eq!(o.patch["drafts"]["@ob.cloud.mode"], "", "{a}"); assert!(o.cmds.is_empty(), "{a} goes no further");
+        }
+        let p = at_with(&s0, json!({}), &i);
+        assert_eq!((p["enterprise_form"].clone(), p["gate"]["ok"].clone()), (Value::Null, json!(false)), "the step, with its gate still shut");
+        assert_eq!(p["agents"].as_array().unwrap().len(), AGENTS.len());
+        assert_eq!(extra_of(&p, "Backplane Enterprise")["note"], "a@example.com \u{b7} Acme");
+        assert!(act(&s0, "h", &sess(json!({})), &i, &desk(), "/h", "ob-next", "").unwrap().cmds.is_empty());
     }
     #[test] fn an_account_that_connects_opens_the_gate_without_a_new_check() {
         let mut c = blank(); c["agents"]["claude"] = json!({"path": "/x", "version": "2", "signed": "no"});
