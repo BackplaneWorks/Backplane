@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 948210,
+  "totalAssetGzipBytes": 948355,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1306,7 +1306,7 @@
     "web/src/desk-presence.ts": "f4363bbc6ae95087f1e5fba1fd063d30db3795cb9aa7cf0109a331aa2c25fb50",
     "web/src/dev-profile.ts": "c4979b084e160cf9e519962f62e9b83c32894cf357a8ba6aec6ccc1e4f30c055",
     "web/src/dom.ts": "8735da32f13e4e3c16d48a4f6341aad7db56d614d577468235abbbf8d419a393",
-    "web/src/drafts.ts": "369326eafac2647b002d0d4f5fca5be4b4a9fe941cfd94844edac46c73c9bcbd",
+    "web/src/drafts.ts": "d0486bbfd59b070585e4f171399a5350db390add1669000389cc917e3f041b7c",
     "web/src/editor.ts": "667f2950d8e22cc6af84bcebf564cbaa43583ea54af9a26bae6fdac4046fb5cc",
     "web/src/fleet-update.ts": "1e7923ef696e8817e3cfe65a6e1981f543adf7b66774e5d694403ca2cc4b2b9e",
     "web/src/focus.ts": "5579946fb185e0b49d3d8f02b6d7283e0ff22b13b0c4281ed82716053fea7c6e",
@@ -1465,9 +1465,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1105831,
-      "gzipBytes": 327519,
-      "sha256": "a6c09af2ee233110249093ddd333ced935e7783a588f7e9c2b3e87cf5645cb6e"
+      "bytes": 1106352,
+      "gzipBytes": 327664,
+      "sha256": "da556748f0e889466b990624fdc14cecc55e2a66e3bed48909320f67d3610d7e"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
