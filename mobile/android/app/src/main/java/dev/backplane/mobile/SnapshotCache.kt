@@ -99,6 +99,18 @@ class SnapshotCache(private val rootDir: File) {
             return "unknown thread" in m || "thread not found" in m || "notfound" in m || "thread deleted" in m
         }
 
+        /** Merge one pushed thread row into [existing]; returns `(existing, false)` if already equal without re-sorting. */
+        fun mergePushedThread(existing: List<DThread>, pushed: DThread): Pair<List<DThread>, Boolean> {
+            val idx = existing.indexOfFirst { it.id == pushed.id }
+            if (idx >= 0 && existing[idx] == pushed) return existing to false
+            val next = if (idx >= 0) {
+                existing.toMutableList().apply { this[idx] = pushed }
+            } else {
+                existing + pushed
+            }
+            return next.sortedByDescending { it.updatedAt } to true
+        }
+
         fun entryToJson(o: DEntry, forDisk: Boolean = true): JSONObject = JSONObject()
             .put("id", o.id)
             .put("kind", o.kind)

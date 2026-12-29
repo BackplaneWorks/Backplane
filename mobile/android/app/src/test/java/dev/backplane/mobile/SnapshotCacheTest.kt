@@ -328,6 +328,36 @@ class SnapshotCacheTest {
         }
     }
 
+    @Test
+    fun crewReconnectRepairUpdatesFinishedBotAndSkipsUnchangedNoOp() {
+        fun row(id: String, project: String, title: String, state: String, updatedAt: Long) = DThread(
+            id = id, project = project, title = title, state = state, updatedAt = updatedAt,
+            pinned = false, settled = false, archived = false, provider = "claude", model = "", preview = "", waiting = 0,
+        )
+        val staleA = row("ta", "", "Bot A", "working", 2000L)
+        val staleB = row("tb", "", "Bot B", "working", 1900L)
+        val proj = row("t-proj", "p1", "Proj", "idle", 1800L)
+        val cached = listOf(staleA, staleB, proj)
+        assertEquals(BotStatusLine("working", "run"), botStatusLine("", "ta", staleA.state, 0, "", emptySet(), false))
+
+        val freshA = staleA.copy(state = "idle", updatedAt = 2100L)
+        val (afterA, changedA) = SnapshotCache.mergePushedThread(cached, freshA)
+        assertTrue(changedA)
+        val rowA = afterA.first { it.id == "ta" }
+        val rowB = afterA.first { it.id == "tb" }
+        assertEquals(BotStatusLine("bot", "dim"), botStatusLine("", "ta", rowA.state, rowA.waiting, rowA.status, emptySet(), false))
+        assertEquals(BotStatusLine("working", "run"), botStatusLine("", "tb", rowB.state, rowB.waiting, rowB.status, emptySet(), false))
+
+        val (afterNoOp, changedNoOp) = SnapshotCache.mergePushedThread(afterA, freshA)
+        assertFalse(changedNoOp)
+        assertSame(afterA, afterNoOp)
+
+        val unsorted = listOf(proj, freshA, staleB)
+        val (afterUnsorted, changedUnsorted) = SnapshotCache.mergePushedThread(unsorted, freshA)
+        assertFalse(changedUnsorted)
+        assertSame(unsorted, afterUnsorted)
+    }
+
     // Read to its beginning, then kept as its newest entries: the way back up must start where the kept entries do.
     @Test
     fun aTrimmedThreadGoesOnFromItsOwnStartNotTheUntrimmedOnes() {

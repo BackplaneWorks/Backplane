@@ -448,4 +448,22 @@ enum SnapshotReconcile {
         guard let existing = knownThreads.first(where: { $0.id == threadId }) else { return false }
         return removedProjectIds.contains(existing.project)
     }
+
+    /// Merge pushed `thread` rows (including seq-less reconnect repairs for bot chats) into `existing`,
+    /// returning the sorted list and whether any thread row was added or changed.
+    static func mergePushedThreads(existing: [DThread], pushed: [DThread]) -> (threads: [DThread], changed: Bool) {
+        guard !pushed.isEmpty else { return (existing, false) }
+        var ts = existing
+        var at = Dictionary(ts.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var mutated = false
+        for t in pushed {
+            if let i = at[t.id] {
+                if ts[i] != t { ts[i] = t; mutated = true }
+            } else {
+                at[t.id] = ts.count; ts.append(t); mutated = true
+            }
+        }
+        guard mutated else { return (existing, false) }
+        return (ts.sorted { $0.updatedAt > $1.updatedAt }, true)
+    }
 }
