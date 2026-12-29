@@ -68,4 +68,75 @@ describe("WebOutbox", () => {
     expect(removed?.text).toBe("hello");
     expect(outbox.all()).toHaveLength(0);
   });
+
+  test("two tabs on one storage never overwrite or resurrect each other's rows, deduplicate sends, and handle full storage", () => {
+    const store = memoryStorage();
+    const tab1 = new WebOutbox(store);
+    const tab2 = new WebOutbox(store);
+
+    // Tab 1 queues msgA while offline; Tab 2 (opened earlier) queues msgB
+    tab1.push({ thread: "t1", text: "from tab 1", clientId: "cid-A", at: 1 });
+    tab2.push({ thread: "t2", text: "from tab 2", clientId: "cid-B", at: 2 });
+
+    // Reload sees BOTH messages (Tab 2 did not overwrite Tab 1's msgA)
+    const reloaded = new WebOutbox(store);
+    expect(reloaded.all().map((x) => x.clientId)).toEqual(["cid-A", "cid-B"]);
+
+    // Tab 1 sends and acks cid-A while Tab 2 (which also knows cid-A after reload) is offline
+    const hubReceived = new Map<string, string>();
+    const sendToHub = (item: { clientId: string; text: string }) => {
+      if (!hubReceived.has(item.clientId)) hubReceived.set(item.clientId, item.text);
+    };
+    const tab1Next = tab1.next()!;
+    expect(tab1Next.clientId).toBe("cid-A");
+    sendToHub(tab1Next);
+    tab1.ack("cid-A");
+
+    // Reloaded tab (which loaded [cid-A, cid-B] before tab1 acked cid-A) now modifies cid-B and flushes:
+    // cid-A must NEVER come back in storage and must NEVER be sent a second time
+    reloaded.fail("cid-B", "temp");
+    reloaded.retry("cid-B");
+    const afterRetry = new WebOutbox(store);
+    expect(afterRetry.all().map((x) => x.clientId)).toEqual(["cid-B"]);
+
+    const sentByReloaded: string[] = [];
+    let next = reloaded.next();
+    while (next) {
+      sentByReloaded.push(next.clientId);
+      sendToHub(next);
+      reloaded.ack(next.clientId);
+      next = reloaded.next();
+    }
+    expect(sentByReloaded).toEqual(["cid-B"]);
+    expect([...hubReceived.keys()]).toEqual(["cid-A", "cid-B"]);
+    expect(new WebOutbox(store).all()).toHaveLength(0);
+
+    // Full storage (QuotaExceededError): in-memory queue still delivers, and next successful write flushes unpersisted rows
+    let failWrites = true;
+    const quotaMap = new Map<string, string>();
+    const quotaStore: StorageLike = {
+      getItem: (k) => quotaMap.get(k) ?? null,
+      setItem: (k, v) => { if (failWrites) throw new Error("QuotaExceededError"); quotaMap.set(k, v); },
+    };
+    const fullTab = new WebOutbox(quotaStore);
+    fullTab.push({ thread: "t3", text: "first while full", clientId: "cid-full-1", at: 3 });
+    expect(fullTab.next()?.clientId).toBe("cid-full-1");
+    failWrites = false;
+    fullTab.push({ thread: "t3", text: "second after space freed", clientId: "cid-full-2", at: 4 });
+    expect(new WebOutbox(quotaStore).all().map((x) => x.clientId)).toEqual(["cid-full-1", "cid-full-2"]);
+
+    // Missing storage key (browser cleared storage): keep in-memory items and re-persist them on the next write
+    quotaMap.clear();
+    expect(fullTab.next()?.clientId).toBe("cid-full-1");
+    fullTab.push({ thread: "t3", text: "third after clear", clientId: "cid-full-3", at: 5 });
+    expect(fullTab.next()?.clientId).toBe("cid-full-1");
+    expect(new WebOutbox(quotaStore).all().map((x) => x.clientId)).toEqual(["cid-full-1", "cid-full-2", "cid-full-3"]);
+
+    // ackSeen ignores local-* optimistic bubbles and handles entries with only clientId (missing id)
+    const localTab = new WebOutbox(null);
+    localTab.push({ thread: "t4", text: "unsent", clientId: "cid-local", at: 4 });
+    expect(localTab.ackSeen("t4", localTab.bubbleEntries("t4", false, []))).toBe(false);
+    expect(localTab.ackSeen("t4", [{ clientId: "cid-local" }])).toBe(true);
+    expect(localTab.all()).toHaveLength(0);
+  });
 });

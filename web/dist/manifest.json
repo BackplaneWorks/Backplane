@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 947838,
+  "totalAssetGzipBytes": 948210,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1337,7 +1337,7 @@
     "web/src/notify-model.ts": "49f5e192258a481ef434b7800f4507d7dea6625825fd6453c4b0d7b2f510eafd",
     "web/src/notify-sound.ts": "e6a51bd4a2feb4dbade796d8ecc9511bce23181082a455a7b505b978709f12bd",
     "web/src/onboard.ts": "749668197cdd408a7bef2b84f21d41d8f77649f8b34802d60e044ed3326eff34",
-    "web/src/outbox.ts": "fbc9ab8f9efce1835f3f47d7a80c08a4069083fe1b1e3b35ad8e2040c85d2231",
+    "web/src/outbox.ts": "08ea123ee825f2e3f500b546ce0963e64830f32c9be8e9f5b0695be53b956420",
     "web/src/overflow-edges.ts": "980d6f605012f13c2b4dcf056bd18d9e7a6cdd8d8dd564a8ab54f72601c85db9",
     "web/src/pair.html": "cf7b94703316f910718356e9ff8e99e088b68211db39b5200213b623c9275f6e",
     "web/src/pair.ts": "af07d19224043f8176f8cd2298d00b6806248eee453fd2f287c183e71a08179b",
@@ -1465,9 +1465,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1104435,
-      "gzipBytes": 327147,
-      "sha256": "7cfae48872ce6bf588a6e375e7229380852b4dfac2e0395ba5db4b5a87e58f55"
+      "bytes": 1105831,
+      "gzipBytes": 327519,
+      "sha256": "a6c09af2ee233110249093ddd333ced935e7783a588f7e9c2b3e87cf5645cb6e"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,

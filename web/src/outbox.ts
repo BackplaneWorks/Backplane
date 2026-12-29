@@ -43,20 +43,22 @@ export class WebOutbox {
   private items: OutboxItem[] = [];
   private inFlightId: string | null = null;
   private storage: StorageLike | null;
+  /** IDs known to have been loaded from or written to `storage` (distinguishes "acked by another tab" from "storage full"). */
+  private persistedIds = new Set<string>();
 
   constructor(storage?: StorageLike | null) {
     this.storage = storage ?? null;
     this.load();
   }
 
-  private load(): void {
-    if (!this.storage) return;
+  private readStored(): OutboxItem[] | null {
+    if (!this.storage) return null;
     try {
       const raw = this.storage.getItem(STORAGE_KEY);
-      if (!raw) return;
+      if (raw === null) return null;
       const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return;
-      this.items = parsed.filter(
+      if (!Array.isArray(parsed)) return null;
+      return parsed.filter(
         (x): x is OutboxItem =>
           Boolean(x) &&
           typeof x === "object" &&
@@ -67,17 +69,57 @@ export class WebOutbox {
           (x as OutboxItem).clientId.length > 0,
       );
     } catch {
-      this.items = [];
+      return null;
     }
   }
 
-  private save(): void {
-    if (!this.storage) return;
+  private load(): void {
+    const stored = this.readStored();
+    if (!stored) { this.items = []; return; }
+    this.items = stored;
+    for (const x of stored) this.persistedIds.add(x.clientId);
+  }
+
+  /** Read-modify-write only the touched row(s) in shared storage so concurrent tabs never overwrite or resurrect each other's items. */
+  private persistRow(op: (stored: OutboxItem[]) => OutboxItem[], excluding?: ReadonlySet<string>): boolean {
+    if (!this.storage) return false;
     try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(this.items));
+      const read = this.readStored();
+      if (read === null) this.persistedIds.clear();
+      const base = read ?? [];
+      const present = new Set(base.map((x) => x.clientId));
+      const newlyStored: string[] = [];
+      for (const x of this.items) {
+        if (!this.persistedIds.has(x.clientId) && !present.has(x.clientId) && !excluding?.has(x.clientId)) {
+          base.push(x);
+          present.add(x.clientId);
+          newlyStored.push(x.clientId);
+        }
+      }
+      const next = op(base);
+      this.storage.setItem(STORAGE_KEY, JSON.stringify(next));
+      for (const id of newlyStored) this.persistedIds.add(id);
+      return true;
     } catch {
       /* ignore quota/privacy errors */
+      return false;
     }
+  }
+
+  /** Drop any locally cached item that was persisted to shared storage and since acked/removed by another tab. */
+  private pruneAckedElsewhere(): void {
+    if (!this.storage || this.persistedIds.size === 0) return;
+    const stored = this.readStored();
+    if (!stored) return;
+    const present = new Set(stored.map((x) => x.clientId));
+    this.items = this.items.filter((x) => {
+      if (this.persistedIds.has(x.clientId) && !present.has(x.clientId)) {
+        this.persistedIds.delete(x.clientId);
+        if (this.inFlightId === x.clientId) this.inFlightId = null;
+        return false;
+      }
+      return true;
+    });
   }
 
   public all(): readonly OutboxItem[] {
@@ -100,13 +142,16 @@ export class WebOutbox {
       ...(item.replyTo ? { replyTo: item.replyTo } : {}),
     };
     this.items.push(entry);
-    this.save();
+    if (this.persistRow((stored) => (stored.some((x) => x.clientId === entry.clientId) ? stored : [...stored, entry]))) {
+      this.persistedIds.add(entry.clientId);
+    }
     return entry;
   }
 
   /** `held`: threads whose messages wait for one with pictures that was sent before them. */
   public next(held: (thread: string) => boolean = () => false): OutboxItem | null {
     if (this.inFlightId !== null) return null;
+    this.pruneAckedElsewhere();
     return this.items.find((x) => !x.why && !held(x.thread)) ?? null;
   }
 
@@ -122,30 +167,35 @@ export class WebOutbox {
 
   public ack(clientId: string): boolean {
     if (this.inFlightId === clientId) this.inFlightId = null;
+    this.persistedIds.delete(clientId);
     const before = this.items.length;
     this.items = this.items.filter((x) => x.clientId !== clientId);
     const changed = this.items.length !== before;
-    if (changed) this.save();
+    if (changed) this.persistRow((stored) => stored.filter((x) => x.clientId !== clientId), new Set([clientId]));
     return changed;
   }
 
   /** Drop any queued items for `thread` whose `clientId` already exists in the hub's entries. */
-  public ackSeen(thread: string, entries: ReadonlyArray<{ id: string; clientId?: string }>): boolean {
+  public ackSeen(thread: string, entries: ReadonlyArray<{ id?: string; clientId?: string }>): boolean {
     if (!thread || this.items.length === 0 || entries.length === 0) return false;
     const seen = new Set<string>();
     for (const e of entries) {
-      if (e.id) seen.add(e.id);
-      if (e.clientId) seen.add(e.clientId);
+      const isLocal = Boolean(e.id?.startsWith("local-"));
+      if (e.id && !isLocal) seen.add(e.id);
+      if (e.clientId && !isLocal) seen.add(e.clientId);
     }
-    const before = this.items.length;
+    const removed = new Set<string>();
     this.items = this.items.filter((x) => {
       const hit = x.thread === thread && seen.has(x.clientId);
-      if (hit && this.inFlightId === x.clientId) this.inFlightId = null;
+      if (hit) {
+        removed.add(x.clientId);
+        this.persistedIds.delete(x.clientId);
+        if (this.inFlightId === x.clientId) this.inFlightId = null;
+      }
       return !hit;
     });
-    const changed = this.items.length !== before;
-    if (changed) this.save();
-    return changed;
+    if (removed.size > 0) this.persistRow((stored) => stored.filter((x) => !removed.has(x.clientId)), removed);
+    return removed.size > 0;
   }
 
   public fail(clientId: string, why: string): OutboxItem | null {
@@ -153,7 +203,7 @@ export class WebOutbox {
     const item = this.items.find((x) => x.clientId === clientId);
     if (!item) return null;
     item.why = why.trim() || "Refused";
-    this.save();
+    this.persistRow((stored) => stored.map((x) => (x.clientId === clientId ? { ...x, why: item.why } : x)));
     return item;
   }
 
@@ -162,7 +212,11 @@ export class WebOutbox {
     if (!item) return null;
     delete item.why;
     if (this.inFlightId === clientId) this.inFlightId = null;
-    this.save();
+    this.persistRow((stored) => stored.map((x) => {
+      if (x.clientId !== clientId) return x;
+      const { why: _w, ...rest } = x;
+      return rest;
+    }));
     return item;
   }
 
@@ -170,8 +224,9 @@ export class WebOutbox {
     const idx = this.items.findIndex((x) => x.clientId === clientId);
     if (idx < 0) return null;
     const [removed] = this.items.splice(idx, 1);
+    this.persistedIds.delete(clientId);
     if (this.inFlightId === clientId) this.inFlightId = null;
-    this.save();
+    this.persistRow((stored) => stored.filter((x) => x.clientId !== clientId), new Set([clientId]));
     return removed;
   }
 
