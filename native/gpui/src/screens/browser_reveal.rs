@@ -15,6 +15,12 @@ fn url_of(v: &Value) -> Option<String> {
 }
 /// The web page the owner's browser has open, none for a blank one.
 pub fn page(tabs: &str) -> Option<String> { url_of(&read(tabs)) }
+/// When opening a new pane, drive the existing target through the hub. Even an
+/// external page belongs to another window if this one has no Browser to reuse.
+pub fn live(tabs: &str) -> bool {
+    let v = read(tabs);
+    v["parked"] != true && url_of(&v).is_some()
+}
 /// Whether a waiting question's card offers the Browser: a page is open and the pane is not on it.
 pub fn offered(tabs: &str, open: bool) -> bool { !open && page(tabs).is_some() }
 
@@ -70,11 +76,11 @@ impl Reveal {
     }
 }
 
-/// The embedded browser and the hub's helper (viewers/cef_page.rs), from the tabs info. The page's first tab opens the page the agent has, and a
-/// helper that started again with a page of its own is followed.
+/// A parked page can be reopened by URL. For a live page the window uses the
+/// helper's frames. An embedded browser follows a restarted helper.
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
 #[derive(Default)]
-pub struct Binding { bound: bool, page: Option<String> }
+pub struct Binding { bound: bool, parked: Option<String> }
 /// What the tabs info asks of this window's page.
 #[cfg_attr(not(feature = "cef"), allow(dead_code))]
 #[derive(Debug, PartialEq)]
@@ -89,17 +95,18 @@ pub enum Heard {
 impl Binding {
     /// Whether the helper has said that it drives this window's own page.
     pub fn bound(&self) -> bool { self.bound }
-    /// What the first tab opens.
-    pub fn first(&self, start: &str) -> String { self.page.clone().unwrap_or_else(|| start.to_string()) }
+    /// Missing tabs info is not proof of an empty browser. Start neutral until
+    /// the helper chooses between a live target, the last URL and the start page.
+    pub fn first(&self) -> String { self.parked.clone().unwrap_or_else(|| "about:blank".into()) }
     pub fn heard(&mut self, tabs: &str) -> Heard {
         let v = read(tabs);
-        self.page = url_of(&v);
-        if v["parked"] == true { return Heard::Nothing }
+        self.parked = None;
+        if v["parked"] == true { self.parked = url_of(&v); return Heard::Nothing }
         if v["external"] == true { self.bound = true; return Heard::Nothing }
         // (a helper from before `external` says nothing; with no tab at all there is no page of the helper's to take over)
         if v["external"] != false || !self.bound || v["tabs"].as_array().is_none_or(Vec::is_empty) { return Heard::Nothing }
         self.bound = false;
-        self.page.clone().map_or(Heard::Again, Heard::Open)
+        url_of(&v).map_or(Heard::Again, Heard::Open)
     }
 }
 
@@ -162,19 +169,24 @@ mod tests {
         assert!(offered(&tabs(1, JLC), false)); assert!(!offered(&tabs(1, JLC), true));
         assert!(!offered("", false)); assert!(!offered(&tabs(1, "about:blank"), false));
     }
-    #[test] fn the_first_tab_is_the_agents_page_and_never_the_start_page_over_it() {
-        let start = "https://www.google.com";
-        let mut b = Binding::default(); assert_eq!(b.first(start), start);
-        assert_eq!(b.heard(&tabs(5, JLC)), Heard::Nothing); assert_eq!(b.first(start), JLC); assert!(!b.bound());
-        let mut b = Binding::default(); b.heard(&tabs(5, "about:blank")); assert_eq!(b.first(start), start);
+    #[test] fn a_new_pane_reuses_a_live_target_and_only_reloads_a_parked_address() {
+        assert!(!live("")); assert!(!live(&tabs(5, "about:blank")));
+        assert!(live(&tabs(5, JLC)));
+        let neutral = "about:blank";
+        let mut b = Binding::default(); assert_eq!(b.first(), neutral);
+        assert_eq!(b.heard(&tabs(5, JLC)), Heard::Nothing); assert_eq!(b.first(), neutral); assert!(!b.bound());
+        let mut b = Binding::default(); b.heard(&tabs(5, "about:blank")); assert_eq!(b.first(), neutral);
         // a page whose helper went away
-        let mut v: Value = serde_json::from_str(&tabs(5, JLC)).unwrap(); v["parked"] = json!(true); v["external"] = json!(true);
-        let mut b = Binding::default(); b.heard(&v.to_string()); assert_eq!(b.first(start), JLC); assert!(!b.bound());
+        let mut v: Value = serde_json::from_str(&tabs(5, JLC)).unwrap(); v["external"] = json!(true);
+        assert!(live(&v.to_string()));
+        v["parked"] = json!(true);
+        assert!(!live(&v.to_string()));
+        let mut b = Binding::default(); b.heard(&v.to_string()); assert_eq!(b.first(), JLC); assert!(!b.bound());
     }
     #[test] fn a_helper_that_started_again_with_its_own_page_is_followed_once() {
         let mine = json!({"external": true, "tabs": [{"url": "https://a.example/", "active": true}]}).to_string();
         let mut b = Binding::default();
-        assert_eq!(b.heard(&tabs(5, JLC)), Heard::Nothing, "not attached yet: the first tab opens it");
+        assert_eq!(b.heard(&tabs(5, JLC)), Heard::Nothing, "not attached yet: the first attach checks for a live target");
         assert_eq!(b.heard(&mine), Heard::Nothing); assert!(b.bound());
         assert_eq!(b.heard(""), Heard::Nothing); assert!(b.bound());
         assert_eq!(b.heard(&json!({"external": false, "tabs": []}).to_string()), Heard::Nothing); assert!(b.bound());

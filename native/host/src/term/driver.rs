@@ -301,7 +301,9 @@ impl Driver {
                 let (me, bot, id, p, op) = (self.clone(), bot.to_string(), id.clone(), p.clone(), op.to_string());
                 tokio::spawn(async move {
                     let line: Value = serde_json::from_str(&me.br.ask(&bot, &op, &p).await).unwrap_or(Value::Null);
-                    me.hub.push(client, json!({"t":"reply","id":id,"ok":line.get("ok").and_then(Value::as_bool).unwrap_or(false),"error":s(&line, "error")}));
+                    let mut reply = json!({"t":"reply","id":id,"ok":line["ok"] == true,"error":s(&line, "error")});
+                    if op == "attach" && p["preferLive"] == true { reply["result"] = line["result"].clone(); }
+                    me.hub.push(client, reply);
                 });
                 None
             }

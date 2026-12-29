@@ -29,6 +29,8 @@ pub struct CefPage {
     binding: crate::screens::browser_reveal::Binding, own: Option<(usize, String)>,
     /// the helper this page was attached to went away: the next attach only puts the page back
     again: bool,
+    /// Request and tab identities for the initial, automatic attach only.
+    first_pending: Option<(u64, u64)>,
 }
 
 impl CefPage {
@@ -43,7 +45,7 @@ impl CefPage {
             }
         }).detach();
         CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, claim: Default::default(), press_seen: 0, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
-            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None, again: false }
+            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None, again: false, first_pending: None }
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
         let tab = self.tab()?;
@@ -188,15 +190,46 @@ impl CefPage {
     /// Register the engine's CDP endpoint with the hub for this owner (the hub's helper attaches to the tabs named here), again when the tab set changes.
     fn attach(&mut self) {
         let Some(t) = self.tab() else { return };
+        // A URL or DevTools target update can wake us before the first reply.
+        // Do not let a second, ordinary attach supersede the live-page check.
+        if self.first_pending.is_some_and(|(_, tab)| tab == t.focus_id) { return }
         let id = t.id.load(std::sync::atomic::Ordering::Relaxed); if id == 0 { return }
         let (url, tab) = (t.st.lock().unwrap().url.clone(), Arc::as_ptr(t) as usize);
         let Some(target) = t.target() else { return }; // (its answer wakes the page)
         let key = format!("{id}|{target}|{url}"); if self.attached.last() == Some(&key) { return }
+        let first = self.attached.is_empty() && !self.again && self.own.as_ref().is_some_and(|(k, _)| *k == tab);
         self.attached.push(key);
         let targets = self.tabs.iter().map(|t| t.st.lock().unwrap().url.clone()).collect::<Vec<_>>();
-        let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.claim.taken && !self.binding.bound()).map(|(_, u)| u.clone());
+        let own = self.own.as_ref().filter(|(k, _)| *k == tab && !self.claim.taken && (first || !self.binding.bound())).map(|(_, u)| u.clone());
         let again = std::mem::take(&mut self.again);
-        self.rpc(serde_json::json!({"bot": self.owner, "op": "attach", "target": target, "start": own.is_some(), "seed": own, "again": again, "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets}));
+        let mut args = serde_json::json!({"bot": self.owner, "op": "attach", "target": target, "start": own.is_some(), "seed": own, "again": again, "endpoint": format!("http://127.0.0.1:{}", self.port), "active": self.active, "urls": targets});
+        if first && own.is_some() {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x6273000000000000);
+            let tag = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            args["preferLive"] = true.into();
+            self.first_pending = Some((tag, self.tabs[self.active].focus_id));
+            if self.hub.try_send(Command::Ask("bots.browser".into(), args, tag)).is_err() {
+                self.first_pending = None;
+                self.attached.pop();
+                if !self.hub.is_closed() { let _ = self.wake.try_send(()); }
+            }
+        } else { self.rpc(args); }
+    }
+    /// A late answer must never replace a tab the person has since chosen.
+    pub(super) fn first_answer(&mut self, id: u64, reply: &serde_json::Value) -> bool {
+        let Some((tag, tab)) = self.first_pending else { return false };
+        if tag != id { return false }
+        self.first_pending = None;
+        let Some(t) = self.tab() else { return false };
+        if t.focus_id != tab || self.tabs.len() != 1 { return false }
+        if self.claim.taken || reply["result"].get("live").is_none() { let _ = self.wake.try_send(()); }
+        if self.claim.taken { return false }
+        // Standalone CEF still works with an older hub or without a helper.
+        if reply["result"].is_null() && !super::browser::is_remote_attach_error(&crate::hub::rpc_error(reply))
+            && t.st.lock().unwrap().url == "about:blank" && self.start != "about:blank" {
+            t.navigate(&self.start);
+        }
+        true
     }
     /// OSR has no native dialog: gpui's path picker answers CEF's file dialog.
     fn file_dialog(&mut self, d: cef::Dialog, cx: &mut Context<Self>) {
@@ -400,7 +433,7 @@ impl Render for CefPage {
             if now != here { self.move_to(here); }
             self.watch(here, window, cx);
         }
-        if self.tabs.is_empty() { let first = self.binding.first(&self.start); self.own_tab(&first, cx); }
+        if self.tabs.is_empty() { let first = self.binding.first(); self.own_tab(&first, cx); }
         if self.drain_focus_events() { self.take_over(); }
         let active_id = self.tab().map(|t| t.focus_id);
         let page_focused = self.focus.is_focused(window);
