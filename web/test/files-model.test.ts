@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isImportOnlyStep, badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, nameProblem, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
+import { isImportOnlyStep, badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, loadIfChanged, nameProblem, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
   test("packed and XML STEP sources cannot be overwritten by a plain export", () => {
@@ -93,5 +93,22 @@ describe("files-model: the hub's matches in a project with more files than the l
     expect(fuzzyFilter("last", withHits(paths, []))).toEqual([]);
     expect(fuzzyFilter("last", withHits(paths, ["zz/last.rs"])).map((m) => m.path)).toEqual(["zz/last.rs"]);
     expect(withHits(paths, ["a/x.rs", "zz/last.rs"])).toEqual(["a/motor.rs", "a/x.rs", "zz/last.rs"]);
+  });
+});
+
+describe("files-model: an open file asked for again", () => {
+  const file = (text: string, sha: string) => ({ text, sha, size: text.length, binary: false, truncated: false });
+  test("sends the version it holds; unchanged is null, from a hub that leaves the text out and from an older one", async () => {
+    const asked: unknown[] = [];
+    const now = file("x".repeat(100_000), "a1");
+    const { text: _, ...bare } = now;
+    const hub = async (p: { path: string; have: string }) => { asked.push(p); return (p.have === now.sha ? { ...bare, same: true } : now) as typeof now; };
+    const older = async () => now;
+    expect(await loadIfChanged(hub, "a.ts", "a1")).toBeNull();
+    expect(asked).toEqual([{ path: "a.ts", have: "a1" }]);
+    expect(await loadIfChanged(older, "a.ts", "a1")).toBeNull();
+    // changed on disk: the whole file, from either
+    expect(await loadIfChanged(hub, "a.ts", "b2")).toEqual(now);
+    expect(await loadIfChanged(older, "a.ts", "b2")).toEqual(now);
   });
 });

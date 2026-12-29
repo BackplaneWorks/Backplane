@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 932361,
+  "totalAssetGzipBytes": 932414,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1361,8 +1361,8 @@
     "web/src/viewers/diff-pane.ts": "c2cc727541eb7e361820a7f89934fc9309acfc95952ab9152d82722fee12fac1",
     "web/src/viewers/diff.css": "fa20f836918c39f9f01fc723997ef7ba1b18ff6693cc2c60db5f988300620405",
     "web/src/viewers/editor.ts": "ef17c38f2c7c409e048e97c38d73fd908ff56c94dd3f37738bce66c24f647984",
-    "web/src/viewers/files-explorer.ts": "4c5f4e2ff15b3680ee8168c1fb9e416b8be21abea1646116206e04725ab3e717",
-    "web/src/viewers/files-model.ts": "ce5da80b3eec7657e4794ace85c9bc79f7e58ba54c4b8b31b5f58a0be490957d",
+    "web/src/viewers/files-explorer.ts": "b344f9a4278ddb864a0a0353bae5d01cf7dae00f6240d51a918fe361fb80262c",
+    "web/src/viewers/files-model.ts": "997c27e922cba2a056429f891cb102708cba5b15c5dfcf0457d673321343a923",
     "web/src/viewers/files.css": "37f026d9f9a78d35c4231e04cadeafb98084e35c14960f58df22a8a1bff949fd",
     "web/src/viewers/inline-terminal.ts": "361ee54e6172b09a6c181fc34fe2024c4cdc65196d06ae34234a9b2e9f4a4bb4",
     "web/src/viewers/kicad-editor.css": "9910435e380e587dfb4bbf2c1fe425a72f432f7fe32409dfd6c7322515a1d075",
@@ -1521,9 +1521,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 218234,
-      "gzipBytes": 73845,
-      "sha256": "0f2e9b4c5cd628ce5cb71d509c7135b414b9712f1182db64aeeaaf7f9fdfb607"
+      "bytes": 218337,
+      "gzipBytes": 73898,
+      "sha256": "437ba1bed944df98b863d07d2fb3db5e3a96f456246fd8b7836c8277122c382b"
     },
     "assets/wasm.css": {
       "bytes": 15137,
