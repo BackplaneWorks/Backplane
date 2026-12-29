@@ -809,7 +809,7 @@ fn bare_flush(b: &mut Bw) {
 }
 
 fn bare_text(s: &str) -> Vec<Piece> {
-    if !(s.contains('/') || s.contains('-') || s.split_whitespace().any(|w| is_design(w.trim_matches(|c: char| wrap(c) || after(c))))) { return vec![Piece::Text(s.to_string())] }
+    if !(s.contains('/') || s.contains('-') || s.split_whitespace().any(|w| w.contains('.') && is_design(w.trim_matches(|c: char| wrap(c) || after(c))))) { return vec![Piece::Text(s.to_string())] }
     let mut b = Bw { txt: vec![], word: vec![], out: vec![], image: 0, bang: false };
     for c in s.chars() {
         if c.is_ascii_whitespace() || c == '\u{b}' {
