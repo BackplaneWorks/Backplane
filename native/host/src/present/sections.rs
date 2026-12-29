@@ -4080,6 +4080,11 @@ fn try_patch_proj_facts(
                     || r3_jump_cands.last().is_none_or(|last| cmp_jc(&(act, label), &(last.activity, last.label.as_ref())) != std::cmp::Ordering::Greater);
                 if fits {
                     let pos = r3_jump_cands.partition_point(|c| cmp_jc(&(c.activity, c.label.as_ref()), &(act, label)) == std::cmp::Ordering::Less);
+                    // An equal jump key has no unique insertion point. Rebuild this project
+                    // so a rename cannot move a thread ahead of its peers in Ctrl+K.
+                    if r3_jump_cands.get(pos).is_some_and(|c| c.activity == act && c.label.as_ref() == label) {
+                        return None;
+                    }
                     r3_jump_cands.insert(pos, std::sync::Arc::new(CachedJumpCand {
                         activity: act,
                         id: cid.into(),

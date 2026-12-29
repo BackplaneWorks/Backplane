@@ -2634,3 +2634,23 @@ fn lazy_query_and_task_folders_parity_and_bench() {
 
 
 
+
+#[test]
+fn renaming_a_thread_to_a_tied_title_preserves_jump_order() {
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    let mut s = st(&[pc("p", "Project", "/nowhere/p", NOW - 2), tc("a", "p", NOW - 1), tc("b", "p", NOW - 1)]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&rows_of(&s), &s, &[]);
+    let open = HashSet::new();
+    let c = ctx(&open);
+    let draw = |s: &State| {
+        let (mut rows, deferred) = cm.hydrate_lazy_all(s, &[]);
+        build_and_jump_cached_with_page_lazy(
+            s, &mut rows, LazySource { cm: &cm, deferred: &deferred },
+            &Value::Null, &c, None, None, None, None,
+        ).1
+    };
+    assert_eq!(draw(&s), jump(&s, &rows_of(&s), &c));
+    assert!(s.apply(&json!({"$":"ThreadRenamed","id":"b","title":"T a","at":NOW})));
+    assert_eq!(draw(&s), jump(&s, &rows_of(&s), &c));
+}
