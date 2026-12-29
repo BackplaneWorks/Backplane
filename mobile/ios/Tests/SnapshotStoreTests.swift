@@ -318,4 +318,32 @@ do {
     expect(away.offer("t1", "run the tests", draft: "") == "run the tests", "its turn ran while another thread was on show")
 }
 
+// MARK: Crew reconnect repair pushes (issue #3247): finished bot chats clear stale "Working" without moving shellSeq
+do {
+    let staleA = DThread(id: "ta", project: "", title: "Bot A", state: "working", updatedAt: 2000)
+    let staleB = DThread(id: "tb", project: "", title: "Bot B", state: "working", updatedAt: 1900)
+    let projRow = DThread(id: "t-proj", project: "p1", title: "Proj", state: "idle", updatedAt: 1800)
+    let cached = [staleA, staleB, projRow]
+    expect(Home.botStatus(note: "", threadId: "ta", threadState: staleA.state, waiting: 0, uber: false) == ("Working", "run"), "cached bot starts working")
+
+    let freshA = DThread(id: "ta", project: "", title: "Bot A", state: "idle", updatedAt: 2100)
+    let freshB = DThread(id: "tb", project: "", title: "Bot B", state: "working", updatedAt: 1900)
+    let m1 = SnapshotReconcile.mergePushedThreads(existing: cached, pushed: [freshA, freshB])
+    expect(m1.changed, "repaired bot thread marks list changed")
+    let rowA = m1.threads.first { $0.id == "ta" }!
+    let rowB = m1.threads.first { $0.id == "tb" }!
+    expect(Home.botStatus(note: "", threadId: "ta", threadState: rowA.state, waiting: rowA.waiting, threadStatus: rowA.status, uber: false) == ("resting", "dim"), "finished bot clears stale Working to resting")
+    expect(Home.botStatus(note: "", threadId: "tb", threadState: rowB.state, waiting: rowB.waiting, threadStatus: rowB.status, uber: false) == ("Working", "run"), "still-running bot stays Working")
+
+    let m2 = SnapshotReconcile.mergePushedThreads(existing: m1.threads, pushed: [freshA, freshB])
+    expect(!m2.changed, "identical crew repair rows on warm reconnect are a no-op")
+
+    let unsorted = [projRow, freshA, freshB]
+    let m3 = SnapshotReconcile.mergePushedThreads(existing: unsorted, pushed: [freshA, freshB])
+    expect(!m3.changed && m3.threads == unsorted, "identical pushes never report changed solely by sorting an existing unsorted list")
+
+    let cur = SnapshotReconcile.advanceCursor(currentEpoch: "ep-1", currentSeq: 420, incomingEpoch: "ep-1", incomingSeq: nil)
+    expect(cur.seq == 420 && !cur.epochChanged, "seq-less crew repair rows leave shellSeq untouched")
+}
+
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

@@ -1438,7 +1438,7 @@ object DataClient {
             if (pushTid.isNotEmpty() && pushSub != 0 && pushSub == threadSub && pSeq > (threadSeqs[pushTid] ?: 0L)) threadSeqs[pushTid] = pSeq
         }
         when (o.optString("k")) {
-            "thread" -> o.optJSONObject("thread")?.let { val t = parseThread(it); upsert(t); if (t.history) historyMoved(); sectionsMoved() }
+            "thread" -> o.optJSONObject("thread")?.let { val t = parseThread(it); val changed = upsert(t); if ((changed || pSeq > 0L) && t.history) historyMoved(); if (changed || pSeq > 0L) sectionsMoved() }
             "btw" -> { val tid = o.optString("thread"); if (btw[tid]?.q == o.optString("q")) btw = btw + (tid to Btw(o.optString("q"), o.optString("a"))) }
             "secret" -> scope.launch { refreshSecretAsks(o.optString("thread")) }
             "bots" -> scope.launch { runCatching { loadBots() } } // the bots or the home moved: read them again (an open uberbot chat follows it)
@@ -1493,9 +1493,12 @@ object DataClient {
             "turn" -> { flushTextDeltas(); val tid = o.optString("thread"); val s = o.optString("state"); threads = threads.map { if (it.id == tid) it.copy(state = s) else it } }
         }
     }
-    private fun upsert(t: DThread) {
+    private fun upsert(t: DThread): Boolean {
         deletedThreads.remove(t.id) // it is back: a linked machine's threads go and come with the link
-        threads = (threads.filter { it.id != t.id } + t).sortedByDescending { it.updatedAt }; save()
+        val (next, changed) = SnapshotCache.mergePushedThread(threads, t)
+        if (!changed) return false
+        threads = next; save()
+        return true
     }
     private fun put(e: DEntry, tid: String) {
         val existing = entries[tid] ?: emptyList()
@@ -2224,7 +2227,9 @@ object DataClient {
     suspend fun loadBots() {
         val r = call("bots.list")
         open?.let { o -> bots.firstOrNull { it.thread == o }?.let { b -> openBot = b } }
-        bots = r.optJSONArray("bots")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Bot(it.optString("id"), it.optString("name"), it.optString("thread"), it.optBoolean("uber"), it.optJSONObject("mark")?.optString("short") ?: "", it.optString("note"), it.optBoolean("delete"), it.optInt("look"), it.optString("color"), it.optJSONObject("ask")?.let { a -> Ask(a.optString("title"), a.optString("body"), a.optString("yes")) } ?: Ask()) } } ?: emptyList()
+        val nextBots = r.optJSONArray("bots")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Bot(it.optString("id"), it.optString("name"), it.optString("thread"), it.optBoolean("uber"), it.optJSONObject("mark")?.optString("short") ?: "", it.optString("note"), it.optBoolean("delete"), it.optInt("look"), it.optString("color"), it.optJSONObject("ask")?.let { a -> Ask(a.optString("title"), a.optString("body"), a.optString("yes")) } ?: Ask()) } } ?: emptyList()
+        var changed = false
+        if (nextBots != bots) { bots = nextBots; changed = true }
         // the uberbot's chat follows a home move: the same row, the same thread, now drawn from the machine that holds it
         val o = open
         if (o != null) {
@@ -2232,9 +2237,10 @@ object DataClient {
             if (here != null) openBot = here
             else followed(o, openBot, bots)?.let { openBot = null; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) }
         }
-        rooms = r.optJSONArray("rooms")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Room(it.optString("id"), it.optString("name"), it.optJSONObject("mark")?.optString("short") ?: "", it.optBoolean("delete")) } } ?: emptyList()
+        val nextRooms = r.optJSONArray("rooms")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Room(it.optString("id"), it.optString("name"), it.optJSONObject("mark")?.optString("short") ?: "", it.optBoolean("delete")) } } ?: emptyList()
+        if (nextRooms != rooms) { rooms = nextRooms; changed = true }
         if (uberAfterPair) bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.let { uberAfterPair = false; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it.thread) }
-        save()
+        if (changed) save()
     }
     data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null, val id: String = "", val images: List<String> = emptyList())
     suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy")), it.optString("id"), SwarmParse.images(it)) } } ?: emptyList()

@@ -562,7 +562,7 @@ final class DataClient {
         restarting = nil; hubBack = nil; restartStrip()
         home = nil; secondPrompt = nil; memoryConflicts = nil
         notice = HubNotice(); star = nil; telemetryNotice = nil; noProvider = nil; migration = DMigration(); migrationOpen = false; migrationError = ""
-        dueThreads = []; dueProjects = []
+        dueThreads = []; dueThreadsHadSeq = false; dueProjects = []
         projects = []; threads = []; entries = [:]; older = [:]; olderFailed = []; olderUnknown = []; pageBoundaries = [:]; emptyPages = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
         features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
         chips = []; machine = "" // another hub's machines
@@ -625,6 +625,7 @@ final class DataClient {
         }
     }
     private func close() {
+        flushLists(refreshSections: false)
         streamerSending = false
         olderRequests.removeAll()
         gen += 1
@@ -1723,7 +1724,7 @@ final class DataClient {
         func decode<T: Decodable>(_ key: String, _ type: T.Type) -> T? { WireJSON.decode(o[key], as: type) }
         // a row that changed is held for one batch (flushLists): a burst (a 0.14 import writes thousands) is one sort and one redraw, not one per row,
         // so the socket's frames never queue up behind the list. Anything else first applies what is held, so the order stays the hub's
-        if k == "thread", let t = decode("thread", DThread.self) { dueThreads.append(t); dueLists(); return }
+        if k == "thread", let t = decode("thread", DThread.self) { dueThreads.append(t); if pushSeq != nil { dueThreadsHadSeq = true }; dueLists(); return }
         if k == "project", let p = decode("project", DProject.self) { dueProjects.append(p); dueLists(); return }
         flushLists()
         switch k {
@@ -1837,6 +1838,7 @@ final class DataClient {
         }
     }
     @ObservationIgnored private var dueThreads: [DThread] = []
+    @ObservationIgnored private var dueThreadsHadSeq = false
     @ObservationIgnored private var dueProjects: [DProject] = []
     @ObservationIgnored private var dueTask: Task<Void, Never>?
     private func dueLists() {
@@ -1844,17 +1846,17 @@ final class DataClient {
         dueTask = Task { [weak self] in try? await Task.sleep(for: .milliseconds(200)); self?.flushLists() }
     }
     /// the held rows, in the order they came: one sort and one change of each list
-    func flushLists() {
+    func flushLists(refreshSections: Bool = true) {
         dueTask?.cancel(); dueTask = nil
         if !dueThreads.isEmpty {
             let due = dueThreads; dueThreads = []
+            let hadSeq = dueThreadsHadSeq; dueThreadsHadSeq = false
             for t in due { deletedThreadsThisSync.remove(t.id) } // it is back: a linked machine's threads go and come with the link
-            var ts = threads; var at = Dictionary(ts.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-            for t in due { if let i = at[t.id] { ts[i] = t } else { at[t.id] = ts.count; ts.append(t) } }
-            threads = ts.sorted { $0.updatedAt > $1.updatedAt }
-            if due.contains(where: \.history) { historyMoved() }
-            sectionsMoved()
-            scheduleSave()
+            let merged = SnapshotReconcile.mergePushedThreads(existing: threads, pushed: due)
+            if merged.changed { threads = merged.threads }
+            if refreshSections && (merged.changed || hadSeq) && due.contains(where: \.history) { historyMoved() }
+            if refreshSections && (merged.changed || hadSeq) { sectionsMoved() }
+            if merged.changed { scheduleSave() }
         }
         if !dueProjects.isEmpty {
             let due = dueProjects; dueProjects = []
