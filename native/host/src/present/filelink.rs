@@ -26,9 +26,27 @@ pub use crate::md::links::design_kind;
 /// thread's folder). None when it is no path or a relative one has no base.
 /// A `file://` address's path (what follows `file://`): `%XX` decoded, `localhost` taken off; on Windows `/C:/x` (from `file:///C:/x`) is `C:/x`.
 pub fn url_path(r: &str) -> String {
-    let p = crate::md::refs::unpct(r.strip_prefix("localhost").unwrap_or(r));
-    let b = p.as_bytes();
-    if cfg!(windows) && b.len() >= 3 && (b[0] == b'/' || b[0] == b'\\') && b[1].is_ascii_alphabetic() && b[2] == b':' { p[1..].to_string() } else { p }
+    // Only local file URLs. A server authority must never become a relative
+    // path under the current project, or cause a Windows network lookup.
+    let raw = if r.get(..10).is_some_and(|h| h.eq_ignore_ascii_case("localhost/")) { &r[9..] } else { r };
+    let p = crate::md::refs::unpct(raw);
+    if !local_spelling(&p) || !(p.starts_with('/') || p.starts_with("~/") || drive_path(&p)) {
+        return String::new()
+    }
+    if cfg!(windows) && p.strip_prefix('/').is_some_and(drive_path) { p[1..].to_string() } else { p }
+}
+
+fn drive_path(p: &str) -> bool {
+    matches!(p.as_bytes(), [a, b':', b'/' | b'\\', ..] if a.is_ascii_alphabetic())
+}
+
+/// Paths in chat are local to the owning hub. Don't probe network shares or
+/// Windows device namespaces, including separator mixes after URL decoding.
+pub(crate) fn local_spelling(p: &str) -> bool {
+    !p.chars().any(char::is_control)
+        && !matches!(p.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+        && !p.starts_with('\\')
+        && (cfg!(windows) || !(drive_path(p) || p.strip_prefix('/').is_some_and(drive_path)))
 }
 /// On Windows "\\" read as "/" (a path compared or split by "/"; one byte for one, so lengths and offsets stay); elsewhere unchanged.
 fn fwd(s: &str) -> std::borrow::Cow<'_, str> { if cfg!(windows) && s.contains('\\') { s.replace('\\', "/").into() } else { s.into() } }
@@ -43,12 +61,14 @@ pub fn absolute(href: &str, base: &str, home: &str) -> Option<String> {
         };
         let before_query = before_frag.split('?').next().unwrap_or(before_frag);
         let decoded = url_path(before_query);
+        if decoded.is_empty() { return None }
         match frag { Some(f) => format!("{decoded}#{f}"), None => decoded }
     } else { h.to_string() };
     // Windows: "C:\\x\\y" and "C:/x/y" are one path, kept with "/" and its drive first ("C:/x/y", not "/C:/x/y")
     let (h, base, home) = (fwd(&h).into_owned(), fwd(base), fwd(home)); let (base, home) = (base.as_ref(), home.as_ref());
-    if h.is_empty() || h.contains(['\0', '\n']) || h.contains("://") { return None }
+    if h.is_empty() || !local_spelling(&h) || h.contains("://") { return None }
     let (p, _) = crate::data::link::split_line(&h);
+    if p.is_empty() || (cfg!(windows) && p.get(if drive_path(p) { 2.. } else { 0.. })?.contains(':')) { return None }
     let p = p.to_string();
     let abs = if let Some(r) = p.strip_prefix("~/") { if home.is_empty() { return None } format!("{}/{r}", home.trim_end_matches('/')) }
         else if crate::plat::fs::is_abs(&p) { p }

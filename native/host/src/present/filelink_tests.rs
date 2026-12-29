@@ -71,3 +71,16 @@ fn open(thread: &str, pid: &str, action: &'static str, value: &str) -> Plan { Pl
     assert_eq!(plan(&s, "tl", link.to_str().unwrap(), "", &|f| f == pcb.to_str().unwrap()),
         open("tl", "pl", "fm-open", &format!("{folder}/板.kicad_pcb")));
 }
+
+#[test]
+fn file_urls_are_local_to_the_owner() {
+    let resolve = |s| absolute(s, "/project", "/home/user");
+    assert_eq!(resolve("file://LOCALHOST/a%20b.rs#L7-L12").as_deref(), Some("/a b.rs"));
+    for s in ["file://server/a", "file://localhost.evil/a", "file:////server/a",
+              "file:///%5Cserver/a", "file:///%0Da", "file:///%00a", "file://remote/a#L3"] {
+        assert_eq!(resolve(s), None, "{s}");
+    }
+    for s in ["file:///C:/a%20b.rs#L7-L12", r"C:\a b.rs:7", "C:/a b.rs"] {
+        assert_eq!(resolve(s).as_deref(), cfg!(windows).then_some("C:/a b.rs"), "{s}");
+    }
+}
