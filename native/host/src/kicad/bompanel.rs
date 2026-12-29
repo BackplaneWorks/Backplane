@@ -19,6 +19,8 @@ const WATCH_FOR: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_millis(500);
 /// A GUI KiCad's schematic is read every this many polls (1 s).
 const LIVE_EVERY: u64 = 2;
+/// While the root sheet is absent, still pick up a changed fab quantity every 10 s.
+const MISSING_FULL_EVERY: u64 = 20;
 const MAX_SHEETS: usize = 64;
 /// Lines past this are not sent (the info value's bound); `more` says how many were left out.
 const MAX_LINES: usize = 400;
@@ -464,6 +466,12 @@ pub async fn watch_project(hub: Arc<Hub>, pro: String, refresh_now: bool) {
     }).await;
 }
 
+/// A missing root leaves no stamps. Once its empty file BOM has been published, probe just the
+/// root on ordinary polls. A returning sheet, uncertain metadata or a live editor needs a full read.
+fn retry_missing(sch: &str, tick: u64, gui: impl FnOnce() -> bool) -> bool {
+    tick % MISSING_FULL_EVERY == 0 || !matches!(std::path::Path::new(sch).try_exists(), Ok(false)) || gui()
+}
+
 pub fn start(hub: &Arc<Hub>) {
     *HUB.lock().unwrap() = Some(Arc::downgrade(hub));
     mgmt::register(Arc::new(BomPanel));
@@ -480,15 +488,21 @@ pub fn start(hub: &Arc<Hub>) {
             }
             let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
             let live = tick % LIVE_EVERY == 0;
-            let snap: Vec<(String, Vec<String>, Vec<watch::Stamp>)> = {
+            let snap: Vec<_> = {
                 let mut m = w().lock().unwrap();
                 m.retain(|_, x| x.seen.elapsed() < WATCH_FOR || Arc::strong_count(&x.turn) > 1);
-                m.iter().map(|(k, x)| (k.clone(), x.paths.clone(), x.stamps.clone())).collect()
+                m.iter().map(|(k, x)| {
+                    let missing = (x.paths.is_empty() && x.source == "file" && x.last.is_object()).then(|| x.sch.clone());
+                    (k.clone(), x.paths.clone(), x.stamps.clone(), missing)
+                }).collect()
             };
-            for (pro, paths, old) in snap {
+            for (pro, paths, old, missing) in snap {
                 // each project's folder is asked first, and looked at on a thread that may wait: one that does not answer is passed over at once until it does
                 let (hub, dir) = (hub.clone(), super::canonical::folder_of(&pro).to_string());
                 let _ = crate::files::reach::apart(&dir, move || async move {
+                    if let Some(sch) = missing {
+                        if !retry_missing(&sch, tick, || super::embed::gui_route(&pro).is_some()) { return }
+                    }
                     if paths.is_empty() || live && super::embed::gui_route(&pro).is_some() || stamps(&paths) != old { refresh(&hub, &pro).await }
                 }).await;
             }
@@ -499,6 +513,20 @@ pub fn start(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_missing_sheet_skips_repeated_scans_but_returns_on_the_next_poll() {
+        let dir = crate::plat::tmp::canonical("bom-missing");
+        let file = dir.join("root.txt");
+        let root = file.to_str().unwrap();
+        assert_eq!((1..=12).filter(|&tick| retry_missing(root, tick, || false)).count(), 0);
+        assert_eq!((1..=40).filter(|&tick| retry_missing(root, tick, || false)).count(), 2);
+        assert!(retry_missing(root, 1, || true), "unsaved GUI edits still count");
+        std::fs::write(&file, "returned").unwrap();
+        for tick in 1..=MISSING_FULL_EVERY {
+            assert!(retry_missing(root, tick, || false), "returned at tick {tick}");
+        }
+    }
+
     fn part(r: &str, v: &str, f: &str, mpn: &str, fab: &str, dnp: bool) -> bom::Part {
         bom::Part { reference: r.into(), value: v.into(), footprint: f.into(), mpn: mpn.into(), mfr: String::new(), fields: if fab.is_empty() { vec![] } else { vec![bom::Fld { k: "LCSC".into(), v: fab.into() }] }, dnp, inbom: true, lib: String::new(), sheet: String::new(), unit: 1 }
     }
