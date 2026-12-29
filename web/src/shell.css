@@ -5629,6 +5629,8 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-machine-terminal header strong,.bp-machine-terminal header span { overflow-wrap:anywhere; min-width:0; }
 .bp-machine-terminal header strong { flex:1; }
 .bp-machine-terminal .bp-term-host { min-height:0; flex:1; overflow:hidden; }
+/* a terminal left alone (viewers/terminal-caret.ts): xterm's blink is an animation, and one that runs restyles the page every frame */
+.bp-caret-rest .xterm-cursor { animation:none !important; }
 
 .bp-machines-sub { margin-inline-start:20px; border-inline-start:2px solid var(--line); }
 .bp-machines-step .bp-settings-row-info,.bp-machine-terminal header { overflow-wrap:anywhere; }

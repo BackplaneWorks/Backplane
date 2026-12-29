@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 945958,
+  "totalAssetGzipBytes": 946104,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1365,7 +1365,7 @@
     "web/src/sent-once.ts": "0a141324f1040a79662c380c7547156d2d3619718e1e6c17561625e1563fb42c",
     "web/src/settings-model.ts": "e67205be5e2071988f55707a4a796b28dcbdf2ea76ab98d3a52f5c626752704a",
     "web/src/settings.ts": "c668086fc78192234a03fb9dbcec790e23f170e07f1109ac216963d032ce68ef",
-    "web/src/shell.css": "86318d547b290d706dcc2ea457d09f1857c15475df2bfc94948538c84cbea14c",
+    "web/src/shell.css": "1f0e04207d07484fb7810f9081eccf12276d360845fe0557bf6b7c64194c2dc1",
     "web/src/sidebar-lifecycle.css": "cf97dc37e3c0bd3906fcc3c3dc346e2eac0ce69466cffe2820d86097bc8de067",
     "web/src/sidebar-save.ts": "4f0e628b1e60f5bb8f745537916c7a1e56e0d074f206dc6f8d3872bab8608ba9",
     "web/src/sidebar.ts": "84571f531f8cfe22c1924432e5aba6578517679a199b1dc30250c968e93f4673",
@@ -1401,7 +1401,7 @@
     "web/src/viewers/files-explorer.ts": "b344f9a4278ddb864a0a0353bae5d01cf7dae00f6240d51a918fe361fb80262c",
     "web/src/viewers/files-model.ts": "7d8f0fe4c6d59f2963873c8bbcc42990cf938163f7ecdbaff488edf6fa2b68e8",
     "web/src/viewers/files.css": "37f026d9f9a78d35c4231e04cadeafb98084e35c14960f58df22a8a1bff949fd",
-    "web/src/viewers/inline-terminal.ts": "361ee54e6172b09a6c181fc34fe2024c4cdc65196d06ae34234a9b2e9f4a4bb4",
+    "web/src/viewers/inline-terminal.ts": "a020f14be6b84bc33942e1e4131ebc788b62825148cc30d5dcfa34ab8c875ca3",
     "web/src/viewers/kicad-editor.css": "9910435e380e587dfb4bbf2c1fe425a72f432f7fe32409dfd6c7322515a1d075",
     "web/src/viewers/kicad-editor.ts": "e367b7c3554e87814d0ea988302ed26d32018efda080d677cba125b05c7abcd0",
     "web/src/viewers/kicad-icons.ts": "472a313cdf92f1fadb718bdca7ef1206d9cedac2f4f3d7aca1c07ea9ce64ea58",
@@ -1421,8 +1421,9 @@
     "web/src/viewers/solidcraft-web.ts": "bbbaedc3b68576bb5f62ea846392985ce4fe3a23320e0dcbc7558fbe7a8f0ce7",
     "web/src/viewers/studio-live.ts": "a4091aed3f9fddcc66fbddeaaf70d28fb9d7842ee24c661cb43116345403560a",
     "web/src/viewers/system-pane.ts": "f2a3520a400a6e311ff239d14f8fa20d3c6d6701c9a25aae4c0ebc155705bed4",
+    "web/src/viewers/terminal-caret.ts": "f3fde3aa9a760c35663e25dc2662c46d1c3ad54fdc9f449dae18aa5851edc785",
     "web/src/viewers/terminal-state.ts": "bd25974e332dc7fb633e8d3baac46692c95fce411e0acc741b0c4987df3011e4",
-    "web/src/viewers/terminal.ts": "10934289a4a8623a1bc8ca712995b641f89c39b7bb043814f5c2ba2be46e6260",
+    "web/src/viewers/terminal.ts": "2ff71ded013839e90651c18ab555e0b09a0d3bc838af5cfd3fcabeb5d2de5146",
     "web/src/viewers/viewer-lazy.ts": "4db65a5715237c7add5d638e297ae49963f1b913234523c8f4bb1f69db0f5ba3",
     "web/src/viewers/viewer-pane.ts": "4626ce8d5b21892027c5de1b8096873218361899cb4aa0f48f176058f6cd1947",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
@@ -1519,14 +1520,14 @@
       "sha256": "081e167dc2f1738366aebf1876d7fb112ce4d91528954aa6f091d8c30da0dcf5"
     },
     "assets/style.css": {
-      "bytes": 282550,
-      "gzipBytes": 47777,
-      "sha256": "8245c33e6dd18a41b679feb814c157be6c405bd777ff6cb7203ddff4b0f9ac1e"
+      "bytes": 282605,
+      "gzipBytes": 47792,
+      "sha256": "8f8fa2f342c751d5d6c3076194eff862e7d92c909bb6fbd2d70f33bf36134d7e"
     },
     "assets/terminal.js": {
-      "bytes": 309329,
-      "gzipBytes": 77625,
-      "sha256": "1b57279d5fa5fc35ff19faf617d5dab4388ac67bb82579e574bb1cc42c540750"
+      "bytes": 309709,
+      "gzipBytes": 77756,
+      "sha256": "0b737abd34de58522af01a25f99aa4e6b46840aeb561ec299110f3f220352e93"
     },
     "assets/tool-freecad.svg": {
       "bytes": 1573,
