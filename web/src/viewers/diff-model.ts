@@ -147,6 +147,62 @@ export function commentAnchor(lines: DiffRow[], a: number, b: number): { side: "
   return { side, l0: Math.min(...nums), l1: Math.max(...nums) };
 }
 
+/** Snapshot of the lines a comment composer was opened on, so a diff reload can relocate them or detect that they are gone. */
+export interface AnchorSnapshot {
+  side: "new" | "old";
+  l0: number;
+  l1: number;
+  lines: string[];
+}
+
+function sideLineNo(r: DiffRow, side: "new" | "old"): number {
+  if (side === "old") return r.k === 2 ? Number(r.o) || 0 : 0;
+  return r.k === 0 || r.k === 1 ? Number(r.n) || 0 : 0;
+}
+
+export function snapshotAnchor(rows: DiffRow[], a: number, b: number): AnchorSnapshot | null {
+  const at = commentAnchor(rows, a, b);
+  if (!at) return null;
+  const [lo, hi] = a <= b ? [a, b] : [b, a];
+  const texts: string[] = [];
+  for (let i = lo; i <= hi && i < rows.length; i++) {
+    const n = sideLineNo(rows[i], at.side);
+    if (n >= at.l0 && n <= at.l1) texts.push(rows[i].t);
+  }
+  return texts.length > 0 ? { ...at, lines: texts } : null;
+}
+
+/** Relocate a previously snapshotted anchor in a (possibly reloaded) diff by side + line text, preferring the match closest to `l0`. */
+export function relocateAnchor(
+  rows: DiffRow[],
+  snap: AnchorSnapshot,
+): { side: "new" | "old"; l0: number; l1: number; a: number; b: number } | null {
+  const cand: Array<{ ri: number; ln: number; t: string }> = [];
+  for (let ri = 0; ri < rows.length; ri++) {
+    const ln = sideLineNo(rows[ri], snap.side);
+    if (ln > 0) cand.push({ ri, ln, t: rows[ri].t });
+  }
+  const len = snap.lines.length;
+  if (len === 0 || cand.length < len) return null;
+
+  let best: { side: "new" | "old"; l0: number; l1: number; a: number; b: number; dist: number } | null = null;
+  for (let i = 0; i <= cand.length - len; i++) {
+    let ok = true;
+    for (let j = 0; j < len; j++) {
+      if (cand[i + j].t !== snap.lines[j]) { ok = false; break; }
+      if (j > 0 && cand[i + j].ln !== cand[i + j - 1].ln + 1) { ok = false; break; }
+    }
+    if (!ok) continue;
+    const l0 = cand[i].ln;
+    const l1 = cand[i + len - 1].ln;
+    const dist = Math.abs(l0 - snap.l0);
+    if (!best || dist < best.dist) {
+      best = { side: snap.side, l0, l1, a: cand[i].ri, b: cand[i + len - 1].ri, dist };
+    }
+  }
+  return best ? { side: best.side, l0: best.l0, l1: best.l1, a: best.a, b: best.b } : null;
+}
+
 /**
  * What Stage, Unstage or Discard of rows a..b names: the hunk and the indices of the changed lines picked in it.
  * Null when the rows hold no change or reach into another hunk (one patch is one hunk).
