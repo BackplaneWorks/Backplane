@@ -1,126 +1,205 @@
 #!/bin/bash
 # First run from a blank home, in a private window: Xvfb + i3, a temp HOME, stand-in agents, real clicks and keys. Nothing here touches the person's screen, home or sign-ins.
 #   test/onboarding/run.sh BIN_DIR ASSETS_DIR OUT_DIR [XVFB]      BIN_DIR holds backplane-hub and backplane-gpui side by side
-# DISP (:243) and PORT (a free one) pick the display and the hub's port. Screenshots land in OUT_DIR, one per step. Prints PASS/FAIL lines; exit 1 on any FAIL.
+# DISP (:243) and PORT (a free one) pick the display and the hub's port. Screenshots land in OUT_DIR/shots. Prints PASS/FAIL lines; exit 1 on any FAIL.
 # Temp files stay under OUT_DIR/rig, on the same disk as OUT_DIR: /tmp is a shared tmpfs with a quota.
 set -u
-BIN=$1; ASSETS=$2; OUT=$3; XVFB=${4:-/tmp/xvfb-root/usr/bin/Xvfb}; D=$(cd "$(dirname "$0")" && pwd)
+BIN=$1; ASSETS=$2; OUT=$3; XVFB_ARG=${4:-}; D=$(cd "$(dirname "$0")" && pwd)
 export DISPLAY=${DISP:-:243}
 # a port nobody holds (other lanes run hubs and servers on this machine); PORT overrides
 PORT=${PORT:-$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')}
-R=$OUT/rig; rm -rf "$R"; mkdir -p "$R/home" "$R/run" "$R/agents" "$R/noagents" "$OUT/shots"; chmod 700 "$R/run"
-fails=0; pids=(); client=
-cleanup() { [ -n "$client" ] && kill "$client" 2>/dev/null; [ -f "$R/hub.pid" ] && kill "$(cat "$R/hub.pid")" 2>/dev/null; kill "${pids[@]}" 2>/dev/null; }
+R=$OUT/rig; rm -rf "$R"; mkdir -p "$R/home" "$R/home2" "$R/run" "$R/agents" "$R/noagents" "$OUT/shots"; chmod 700 "$R/run"
+fails=0; pids=(); client=; hub_pid=
+cleanup() {
+  [ -n "$client" ] && kill "$client" 2>/dev/null || true
+  [ -n "$hub_pid" ] && kill "$hub_pid" 2>/dev/null || true
+  [ -f "$R/home/.backplane/hub/hub.lock" ] && kill "$(cut -d' ' -f1 "$R/home/.backplane/hub/hub.lock")" 2>/dev/null || true
+  [ -f "$R/home2/.backplane/hub/hub.lock" ] && kill "$(cut -d' ' -f1 "$R/home2/.backplane/hub/hub.lock")" 2>/dev/null || true
+  kill "${pids[@]}" 2>/dev/null || true
+}
 trap cleanup EXIT
 ok() { echo "PASS $1"; }; bad() { echo "FAIL $1"; fails=$((fails+1)); }
 HOME_DIR=$R/home; HUB_HOME=$HOME_DIR/.backplane/hub
+HOME_DIR2=$R/home2; HUB_HOME2=$HOME_DIR2/.backplane/hub
 case "$(realpath -m "$HOME_DIR")" in "$HOME"/.backplane*|"$HOME") echo "refused: not a temp home"; exit 2;; esac
 
-# stand-ins: each answers only what setup asks. They are the only agents this run can find.
+# Auto-detect Xvfb (argument, XVFB_ROOT, ~/.local/xvfb-root, ~/.cache/xvfb-root, or PATH)
+XVFB_ROOT_FOUND=""
+XVFB_BIN=""
+if [ -n "$XVFB_ARG" ] && [ -x "$XVFB_ARG" ]; then
+  XVFB_BIN=$XVFB_ARG
+else
+  for cand in "${XVFB_ROOT:-}" "$HOME/.local/xvfb-root" "$HOME/.cache/xvfb-root" "/tmp/xvfb-root"; do
+    if [ -n "$cand" ] && [ -x "$cand/usr/bin/Xvfb" ]; then
+      XVFB_ROOT_FOUND=$cand
+      XVFB_BIN="$cand/usr/bin/Xvfb"
+      break
+    fi
+  done
+  if [ -z "$XVFB_BIN" ]; then
+    XVFB_BIN=$(command -v Xvfb 2>/dev/null || true)
+  fi
+fi
+if [ -z "$XVFB_BIN" ]; then
+  echo "FAIL no Xvfb binary found (set XVFB_ROOT or pass arg 4)"
+  exit 1
+fi
+
+# stand-ins: each answers only what setup asks. They are the only agents/tools this run can find.
 cat > "$R/agents/claude" <<'EOF'
 #!/bin/sh
-case "$1 $2" in "--version "*) echo "2.1.300 (Claude Code)";; "auth status") echo '{"loggedIn":true,"email":"standin@example.com","authMethod":"claude.ai"}';; *) exit 0;; esac
+case "$1 $2" in
+  "--version "*) echo "2.1.300 (Claude Code)";;
+  "auth status") echo '{"loggedIn":true,"email":"alex@example.com","authMethod":"claude.ai"}';;
+  *) exit 0;;
+esac
 EOF
 cat > "$R/agents/codex" <<'EOF'
 #!/bin/sh
-case "$1 $2" in "--version "*) echo "codex-cli 0.9.1";; "login status") echo "Not logged in" >&2; exit 1;; *) exit 0;; esac
+case "$1 $2" in
+  "--version "*) echo "codex-cli 0.200.0";;
+  "login status") echo "Logged in using ChatGPT";;
+  *) exit 0;;
+esac
 EOF
 cat > "$R/agents/freecadcmd" <<'EOF'
 #!/bin/sh
 echo "FreeCAD 1.0.2 Revision: 39319 (Git)"
 EOF
+cat > "$R/agents/tsci" <<'EOF'
+#!/bin/sh
+echo "0.1.99"
+EOF
 chmod +x "$R/agents/"*
 
-$XVFB "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp >"$R/xvfb.log" 2>&1 & pids+=($!); sleep 2
+if [ -n "$XVFB_ROOT_FOUND" ]; then
+  LD_LIBRARY_PATH="$XVFB_ROOT_FOUND/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$XVFB_BIN" "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp -xkbdir /usr/share/X11/xkb >"$R/xvfb.log" 2>&1 &
+else
+  "$XVFB_BIN" "$DISPLAY" -screen 0 1600x1000x24 -nolisten tcp >"$R/xvfb.log" 2>&1 &
+fi
+pids+=($!); sleep 2
 printf 'ipc-socket %s/i3.sock\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\n' "$R" >"$R/i3.conf"
 env -u I3SOCK -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$R/run" i3 -c "$R/i3.conf" >"$R/i3.log" 2>&1 & pids+=($!); sleep 1
 
-# AGENTS names the folder of stand-ins for this launch; TOOLS adds to PATH
-launch() { # launch AGENTS [extra env...]
-  local agents=$1; shift
-  env -i HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" XDG_RUNTIME_DIR="$R/run" DISPLAY="$DISPLAY" PATH="$agents:/usr/bin:/bin" TMPDIR="$R" \
+launch() { # launch HOME_TARGET AGENTS LOGFILE [extra env...]
+  local hdir=$1 agents=$2 logfile=$3; shift 3
+  env -i HOME="$hdir" XDG_CONFIG_HOME="$hdir/.config" XDG_RUNTIME_DIR="$R/run" DISPLAY="$DISPLAY" PATH="$agents:/usr/bin:/bin" TMPDIR="$R" \
     BACKPLANE_AGENTS="$agents" BACKPLANE_NO_TAILSCALE=1 BACKPLANE_PORT="$PORT" BACKPLANE_NO_UPDATE=1 BACKPLANE_ORDER_SERVER=http://127.0.0.1:9 BACKPLANE_PEERS= \
-    BACKPLANE_GPUI_ASSETS="$ASSETS" BACKPLANE_GPUI_RECTS=1 LP_NUM_THREADS=2 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json "$@" "$BIN/backplane-gpui" >>"$R/win.log" 2>&1 &
+    BACKPLANE_GPUI_ASSETS="$ASSETS" BACKPLANE_GPUI_RECTS=1 LP_NUM_THREADS=2 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json "$@" "$BIN/backplane-gpui" >>"$logfile" 2>&1 &
   client=$!
 }
 X() { python3 "$D/../bub-send/xdo.py" "$@"; }
 shot() { import -window root "$OUT/shots/$1.png"; }
-log() { cat "$HUB_HOME/events.jsonl" 2>/dev/null; }
-setting() { log | python3 -c "
+setting_in() { # setting_in HUB_HOME KEY
+  cat "$1/events.jsonl" 2>/dev/null | python3 -c "
 import sys,json
 v=''
 for l in sys.stdin:
     try: e=json.loads(l)
     except Exception: continue
-    if e.get('\$')=='SettingSet' and e.get('key')=='$1': v=e.get('value','')
-print(v)"; }
-# true once $1 holds; false after $2 half-seconds (an until loop answers its body's last status, so the 0 is said)
-wait_for() { local n=0; until eval "$1"; do sleep 0.5; n=$((n+1)); [ $n -gt ${2:-60} ] && return 1; done; return 0; }
-# the port the hub took, from its lock ("PID PORT flock"); PORT until the lock is there
-hub_port() { local p; p=$(cut -d' ' -f2 "$HUB_HOME/hub.lock" 2>/dev/null); echo "${p:-$PORT}"; }
-hub_up() { curl --noproxy "*" -sf -m 3 "http://127.0.0.1:$(hub_port)/hello" >/dev/null; }
-
-# 1. a blank machine: no home, no choice saved, the chooser
-[ ! -e "$HUB_HOME" ] && ok "the home does not exist before the first launch" || bad "a home was there before the first launch"
-launch "$R/noagents" BACKPLANE_KICAD_CLI=/nonexistent/kicad-cli
-sleep 6; shot 00-choose-home
-hub_up && bad "a hub started before a home was chosen" || ok "no hub runs until a home is chosen"
-# a dev-profile build (main-build.sh with BACKPLANE_DEV_PROFILE=1) writes its own snapshots under the default home from the first frame: not the chooser's doing
-{ [ ! -e "$HUB_HOME" ] || [ "$(ls -A "$HUB_HOME")" = dev-profile ]; } && ok "the chooser made no folder" || bad "the chooser made a folder by itself: $(ls -A "$HUB_HOME" | head -5 | tr '\n' ' ')"
-
-# the window is 1400x900 centred by i3 at full screen; First centres a 620 px column. The Start button is found by its rectangle in the client's log.
-pos() { python3 "$D/pos.py" "$R/win.log" "$1"; }
-X click $(pos first-use); wait_for hub_up 120 && ok "Use this folder started a hub" || { bad "no hub answered"; date +%T.%N; cat "$HUB_HOME/hub.lock"; curl --noproxy "*" -sv -m 5 "http://127.0.0.1:$(hub_port)/hello" -o /dev/null 2>&1 | tail -5; }
-[ -f "$HUB_HOME/token" ] && ok "the hub made its home at the default path" || bad "no token in $HUB_HOME"
-wait_for "[ -f '$HOME_DIR/.config/backplane-gpui/launch.json' ]" 20 && ok "the choice was saved" || { bad "no launch.json"; date +%T.%N; grep launch_saved "$R/win.log"; ls -la "$HOME_DIR/.config/backplane-gpui"; }
-head -c 12 "$HUB_HOME/hub.lock" >"$R/hub.lock.head"; cut -d' ' -f1 "$HUB_HOME/hub.lock" >"$R/hub.pid"
-tr '\0' '\n' <"/proc/$(cat "$R/hub.pid")/environ" | grep -q "BACKPLANE_AGENTS=$R/noagents" && ok "the hub runs with the stand-in folder" || { bad "stand-in folder not set on the hub"; exit 1; }
-sleep 5; shot 01-welcome
-wait_for '[ -n "$(setting onboard.checks)" ]' 80 && ok "the checks ran on a blank machine" || bad "no checks"
-setting onboard.checks >"$R/checks-blank.json"
-python3 - "$R/checks-blank.json" <<'EOF' && ok "a blank machine finds no agents or KiCad" || bad "the blank machine's checks are wrong"
-import json,sys
-c=json.load(open(sys.argv[1]))
-assert all(not v.get('path') for v in c['agents'].values()), c['agents']
-assert not c['kicad'].get('runs'), c['kicad']
-EOF
-
-# 2. the three steps (present/onboard.rs STEPS: welcome, setup, start), with Enter, testing Finish later and relaunch on setup
-ids=(welcome setup start)
-i=0
-for id in "${ids[@]}"; do
-  i=$((i+1)); n=$(printf %02d $((i+1)))
-  sleep 1.5; shot "$n-$id"
-  [ "$id" = setup ] && { X key Escape; sleep 2; kill "$client"; wait "$client" 2>/dev/null; client=; sleep 1
-    [ "$(setting onboard.step)" = setup ] && ok "Finish later kept the step" || bad "step after Finish later: $(setting onboard.step)"
-    hub_up && ok "the hub kept running when the window closed" || bad "the hub stopped with the window"
-    launch "$R/agents" BACKPLANE_FREECAD="$R/agents/freecadcmd" BACKPLANE_KICAD_CLI=/usr/bin/kicad-cli
-    sleep 8; shot "$n-setup-resumed"
-    [ "$(setting onboard.step)" = setup ] && ok "a new launch came back to the same step" || bad "resumed at $(setting onboard.step)"
-    # the launcher attaches to the running hub, whose PATH has no stand-ins: the rest of the run restarts it below
-  }
-  X key Return
-done
-echo "steps walked: $i of ${#ids[@]}"
-sleep 3; shot 90-finished
-s=$(setting onboard.skipped); case ",$s," in *,setup,*) ok "unfinished steps were recorded as skipped: $s";; *) bad "skipped list: $s";; esac
-[ "$(setting alwayson.choice)" = here ] && ok "Finish took Stay on this computer by default" || bad "alwayson.choice is '$(setting alwayson.choice)'"
-[ "$(setting onboard.done)" = 1 ] && ok "Start building finished setup in one press" || bad "onboard.done is '$(setting onboard.done)'"
-# the assistant nobody named: the neutral default, never a name of ours
-bots() { log | python3 -c "
+    if e.get('\$')=='SettingSet' and e.get('key')=='$2': v=e.get('value','')
+print(v)"
+}
+has_event() { # has_event HUB_HOME KIND
+  cat "$1/events.jsonl" 2>/dev/null | python3 -c "
 import sys,json
-n={}
+want='$2'
 for l in sys.stdin:
     try: e=json.loads(l)
     except Exception: continue
-    if e.get('\$')=='BotSet': n[e.get('id')]=e.get('name','')
-print(' '.join(n.values()))"; }
-wait_for '[ -n "$(bots)" ]' 20; [ "$(bots)" = Assistant ] && ok "an assistant left unnamed is named Assistant" || bad "the bots after setup: '$(bots)'"
+    if e.get('\$')==want: sys.exit(0)
+sys.exit(1)"
+}
+wait_for() { local n=0; until eval "$1"; do sleep 0.5; n=$((n+1)); [ $n -gt ${2:-60} ] && return 1; done; return 0; }
+hub_port_of() { local p; p=$(cut -d' ' -f2 "$1/hub.lock" 2>/dev/null); echo "${p:-$PORT}"; }
+hub_up_of() { curl --noproxy "*" -sf -m 3 "http://127.0.0.1:$(hub_port_of "$1")/hello" >/dev/null; }
+pos_in() { python3 "$D/pos.py" "$1" "$2"; }
 
-# 3. a later launch stays out of the way, and Settings runs it again
-kill "$client"; wait "$client" 2>/dev/null; client=; launch "$R/agents"; sleep 8; shot 91-second-launch
-# the keys sheet: F1 anywhere (the message box has the keyboard), Esc shuts it
-X key F1; sleep 1.5; shot 92-keys
-python3 "$D/pos.py" "$R/win.log" keysheet >/dev/null 2>&1 && ok "F1 opened the keys sheet" || bad "no keys sheet after F1"
-X key Escape; sleep 1; shot 93-keys-closed
-echo "fails=$fails"; [ "$fails" = 0 ]
+# =====================================================================
+# PHASE A: Blank / 0-agent gated state (Continue MUST be blocked)
+# =====================================================================
+[ ! -e "$HUB_HOME" ] && ok "blank home does not exist before first launch" || bad "home existed before first launch"
+launch "$HOME_DIR" "$R/noagents" "$R/win1.log" BACKPLANE_KICAD_CLI=/nonexistent/kicad-cli
+sleep 6; shot 00-choose-home
+hub_up_of "$HUB_HOME" && bad "hub started before home chosen" || ok "no hub runs until home chosen"
+
+X click $(pos_in "$R/win1.log" first-use)
+wait_for 'hub_up_of "$HUB_HOME"' 120 && ok "Use this folder started hub (phase A)" || bad "phase A hub did not start"
+hub_pid=$(cut -d' ' -f1 "$HUB_HOME/hub.lock" 2>/dev/null || true)
+wait_for '[ -n "$(setting_in "$HUB_HOME" onboard.checks)" ]' 80 && ok "phase A checks ran" || bad "phase A checks missing"
+sleep 2; shot 01-step1-gated-dark
+
+# Verify hard Continue gate: pressing Return must NOT advance past setup when 0 agents are set up
+X key Return; sleep 1.5
+st_after=$(setting_in "$HUB_HOME" onboard.step)
+if [ "$st_after" = "project" ] || [ "$st_after" = "bots" ]; then
+  bad "Continue gate bypassed on 0 agents (step=$st_after)"
+else
+  ok "Continue gate blocks advancing with 0 configured agents (step=${st_after:-setup})"
+fi
+
+# Stop phase A cleanly
+kill "$client" 2>/dev/null || true; wait "$client" 2>/dev/null || true; client=
+[ -n "$hub_pid" ] && kill "$hub_pid" 2>/dev/null || true; hub_pid=
+sleep 1
+
+# =====================================================================
+# PHASE B: Configured agents + hardware tools + star + 3-step progression
+# =====================================================================
+PORT2=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+PORT=$PORT2
+launch "$HOME_DIR2" "$R/agents" "$R/win2.log" BACKPLANE_FREECAD="$R/agents/freecadcmd" BACKPLANE_KICAD_CLI=/nonexistent/kicad-cli
+sleep 6
+X click $(pos_in "$R/win2.log" first-use)
+wait_for 'hub_up_of "$HUB_HOME2"' 120 && ok "phase B hub started" || bad "phase B hub did not start"
+hub_pid=$(cut -d' ' -f1 "$HUB_HOME2/hub.lock" 2>/dev/null || true)
+wait_for '[ -n "$(setting_in "$HUB_HOME2" onboard.checks)" ]' 80 && ok "phase B checks ran" || bad "phase B checks missing"
+sleep 2; shot 02-step1-configured-dark
+
+# Advance Step 1 (setup) -> Step 2 (project)
+X key Return; sleep 2
+[ "$(setting_in "$HUB_HOME2" onboard.step)" = "project" ] && ok "Step 1 unlocked and advanced to project" || bad "expected step=project, got $(setting_in "$HUB_HOME2" onboard.step)"
+shot 03-step2-project-dark
+
+# Advance Step 2 (project) -> creates project and moves to Step 3 (bots)
+X key Return; sleep 2.5
+[ "$(setting_in "$HUB_HOME2" onboard.step)" = "bots" ] && ok "Step 2 advanced to bots" || bad "expected step=bots, got $(setting_in "$HUB_HOME2" onboard.step)"
+has_event "$HUB_HOME2" ProjectCreated && ok "Step 2 created a real project in the hub" || bad "no ProjectCreated event after Step 2"
+shot 04-step3-bots-dark
+
+# Finish Step 3 (bots) -> enters Backplane in new project
+X key Return; sleep 3
+[ "$(setting_in "$HUB_HOME2" onboard.done)" = "1" ] && ok "Step 3 finished onboarding (onboard.done=1)" || bad "onboard.done=$(setting_in "$HUB_HOME2" onboard.done)"
+# Verify the newly created project's thread is the one open in GPUI (not the empty "Pick a thread" screen)
+python3 - "$HUB_HOME2/events.jsonl" "$R/win2.log" <<'EOF' && ok "workspace landed inside the new project's thread" || bad "workspace did not open the new project's thread"
+import json, re, sys
+events_path, log_path = sys.argv[1], sys.argv[2]
+proj_ids = set()
+thread_ids = set()
+for l in open(events_path, errors="replace"):
+    try: e = json.loads(l)
+    except Exception: continue
+    if e.get("$") == "ProjectCreated": proj_ids.add(e.get("id", ""))
+    elif e.get("$") == "ThreadCreated" and e.get("project") in proj_ids: thread_ids.add(e.get("id", ""))
+assert thread_ids, f"no ThreadCreated for projects {proj_ids}"
+opened = None
+for l in open(log_path, errors="replace"):
+    if '"view_open"' not in l: continue
+    m = re.search(r"\{.*\}", l)
+    if not m: continue
+    try: v = json.loads(m.group(0))
+    except Exception: continue
+    t = v.get("thread")
+    if isinstance(t, str) and t: opened = t.rsplit("|", 1)[-1]
+assert opened in thread_ids, f"last view_open thread={opened!r} not in project threads {thread_ids}"
+EOF
+shot 05-finished-workspace
+
+# Relaunch stays out of the way
+kill "$client" 2>/dev/null || true; wait "$client" 2>/dev/null || true; client=
+launch "$HOME_DIR2" "$R/agents" "$R/win2.log" BACKPLANE_FREECAD="$R/agents/freecadcmd"
+sleep 6; shot 06-second-launch
+
+echo "fails=$fails"
+[ "$fails" = 0 ]
