@@ -1392,10 +1392,21 @@ mod tests {
             while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut sock, _)) => {
-                        let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                        let mut buf = [0u8; 2048];
-                        let n = sock.read(&mut buf).unwrap_or(0);
-                        let req = String::from_utf8_lossy(&buf[..n]);
+                        // On Windows (Winsock), accepted sockets inherit non-blocking mode from the listener.
+                        if sock.set_nonblocking(false).is_err() { continue; }
+                        let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                        let _ = sock.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+                        let mut req_buf = Vec::with_capacity(512);
+                        let mut chunk = [0u8; 1024];
+                        while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") && req_buf.len() < 8192 {
+                            match sock.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
+                                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                                Err(_) => break,
+                            }
+                        }
+                        let req = String::from_utf8_lossy(&req_buf);
                         let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
                         if let Some(body) = files.get(path) {
                             let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -1404,6 +1415,10 @@ mod tests {
                         } else {
                             let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         }
+                        let _ = sock.flush();
+                        let _ = sock.shutdown(std::net::Shutdown::Write);
+                        let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                        let _ = sock.read(&mut chunk);
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(10)),
                     Err(_) => break,
