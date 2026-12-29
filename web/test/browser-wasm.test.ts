@@ -100,6 +100,43 @@ describe("bp-wasm-core.wasm + malformed file handling", () => {
     expect(schPlot.frame.fam).toBe("sch");
     expect(schPlot.pieceCount).toBeGreaterThan(500);
 
+    // Regression (#3312): AO3401A at rot=270 + (mirror x) must place pins at KiCad's
+    // rotate-then-mirror coordinates so wires at those pins share each pin's net group.
+    const ao3401aSch = `(kicad_sch (version 20250114) (generator "eeschema") (uuid "s") (paper "A4")
+      (lib_symbols
+        (symbol "Transistor_FET:AO3401A" (pin_names (hide yes))
+          (symbol "AO3401A_1_1"
+            (pin input line (at -5.08 0 0) (length 2.54) (name "G") (number "1"))
+            (pin passive line (at 2.54 -5.08 90) (length 2.54) (name "S") (number "2"))
+            (pin passive line (at 2.54 5.08 270) (length 2.54) (name "D") (number "3"))
+          )
+        )
+      )
+      (symbol (lib_id "Transistor_FET:AO3401A") (at 345.44 284.48 270) (mirror x) (unit 1) (uuid "q1")
+        (property "Reference" "Q1" (at 345.44 275 0) (effects (font (size 1.27 1.27))))
+      )
+      (label "GATE_PROT" (at 345.44 289.56 0) (effects (font (size 1.27 1.27))) (uuid "l1"))
+      (label "VBUS_IN" (at 340.36 281.94 0) (effects (font (size 1.27 1.27))) (uuid "l2"))
+      (label "PLUS_5V" (at 350.52 281.94 0) (effects (font (size 1.27 1.27))) (uuid "l3"))
+    )`;
+    const aoPlot = core.parseSch(new TextEncoder().encode(ao3401aSch), "ao3401a.kicad_sch", false);
+    const groupOf = (needle: string): string => {
+      const hit = aoPlot.infos.find((s) => s.includes(needle));
+      expect(hit).toBeTruthy();
+      const m = hit?.match(/;g=([^;]+)/);
+      expect(m?.[1]).toBeTruthy();
+      return m![1];
+    };
+    const gGate = groupOf("pin 1;name=G;");
+    const gSrc = groupOf("pin 2;name=S;");
+    const gDrn = groupOf("pin 3;name=D;");
+    expect(gGate).toBe(groupOf("label;text=GATE_PROT;"));
+    expect(gSrc).toBe(groupOf("label;text=VBUS_IN;"));
+    expect(gDrn).toBe(groupOf("label;text=PLUS_5V;"));
+    expect(gGate).not.toBe(gSrc);
+    expect(gSrc).not.toBe(gDrn);
+    expect(gGate).not.toBe(gDrn);
+
     // Malformed PCB & malformed .sc error paths
     expect(() => core.parsePcb(new TextEncoder().encode("(kicad_pcb (unclosed"), "bad.kicad_pcb")).toThrow();
     const badSc = core.parseSolidCraft(new TextEncoder().encode("not a zip"));

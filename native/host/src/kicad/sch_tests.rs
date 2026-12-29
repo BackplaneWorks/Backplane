@@ -65,11 +65,45 @@ fn kinds(l: &Libs, data: &Value, expect: Option<&[(String, Vec<String>)]>) -> (V
 }
 
 #[test] fn transforms_match_kicad() {
-    // a library point (y up) to a sheet offset (y down): rotation counter-clockwise; mirror in library space first
-    assert_eq!(ss::xf((1.0, 2.0), 0, ""), (1.0, -2.0)); assert_eq!(ss::xf((1.0, 2.0), 90, ""), (-2.0, -1.0));
-    assert_eq!(ss::xf((1.0, 2.0), 180, ""), (-1.0, 2.0)); assert_eq!(ss::xf((1.0, 2.0), 270, ""), (2.0, 1.0));
-    assert_eq!(ss::xf((1.0, 2.0), 0, "y"), (-1.0, -2.0)); assert_eq!(ss::xf((1.0, 2.0), 0, "x"), (1.0, 2.0));
+    // a library point (y up) to a sheet offset (y down): rotation counter-clockwise first, then mirror in sheet space
+    let cases = [
+        (0, "", (1.0, -2.0)), (90, "", (-2.0, -1.0)), (180, "", (-1.0, 2.0)), (270, "", (2.0, 1.0)),
+        (0, "x", (1.0, 2.0)), (90, "x", (-2.0, 1.0)), (180, "x", (-1.0, -2.0)), (270, "x", (2.0, -1.0)),
+        (0, "y", (-1.0, -2.0)), (90, "y", (2.0, -1.0)), (180, "y", (1.0, 2.0)), (270, "y", (-2.0, 1.0)),
+    ];
+    for (rot, mir, exp) in cases {
+        assert_eq!(ss::xf((1.0, 2.0), rot, mir), exp, "rot={rot} mir={mir:?}");
+    }
+    // Issue #3312: Transistor_FET:AO3401A at rot=270 + (mirror x)
+    assert_eq!(ss::xf((-5.08, 0.0), 270, "x"), (0.0, 5.08));
+    assert_eq!(ss::xf((2.54, -5.08), 270, "x"), (-5.08, -2.54));
+    assert_eq!(ss::xf((2.54, 5.08), 270, "x"), (5.08, -2.54));
+    assert_eq!((ss::side_of((1, 0), 270, "x"), ss::side_of((0, 1), 270, "x"), ss::side_of((0, -1), 270, "x")), ("bottom", "left", "right"));
     assert_eq!((ss::side_of((1, 0), 0, ""), ss::side_of((1, 0), 90, ""), ss::side_of((1, 0), 180, ""), ss::side_of((0, -1), 0, "")), ("left", "bottom", "right", "top"));
+
+    // Verify sch_audit field boxes (hj + vj) across all 48 symbol rot x mirror x stored field angles (0/90/180/270).
+    for rot in [0i64, 90, 180, 270] {
+        for mir in ["", "x", "y"] {
+            let mf = if mir.is_empty() { String::new() } else { format!("(mirror {mir})") };
+            let sch = format!(r#"(kicad_sch (paper "A4") (lib_symbols (symbol "T:A" (symbol "A_1_1" (pin passive line (at 0 0 0) (length 0) (name "1") (number "1")))))
+                (symbol (lib_id "T:A") (at 100 100 {rot}) {mf} (unit 1)
+                    (property "Reference" "QQQQ" (at 130 90 0) (effects (font (size 1.27 1.27)) (justify left top)))
+                    (property "Value" "VVVV" (at 130 110 90) (effects (font (size 1.27 1.27)) (justify left top)))
+                    (property "P180" "PPPP" (at 130 120 180) (effects (font (size 1.27 1.27)) (justify left top)))
+                    (property "P270" "RRRR" (at 130 130 270) (effects (font (size 1.27 1.27)) (justify left top)))
+                ))"#);
+            let m = au::sheet("t.kicad_sch", sch.as_bytes());
+            for (name, anchor, fang) in [("Reference", (130.0, 90.0), 0i64), ("Value", (130.0, 110.0), 90), ("P180", (130.0, 120.0), 180), ("P270", (130.0, 130.0), 270)] {
+                let t = m.texts.iter().find(|t| t.name == name).expect("field text");
+                let c = t.bx.centre();
+                let (dx, dy) = (c.0 - anchor.0, c.1 - anchor.1);
+                // Local left-top offset in sheet-like frame before symbol transform: (+1, +0.3), rotated CCW by fang, then transformed by S*R(rot).
+                let (lx, ly) = match fang { 90 => (0.3, -1.0), 180 => (-1.0, -0.3), 270 => (-0.3, 1.0), _ => (1.0, 0.3) };
+                let (ex, ey) = ss::xf((lx, -ly), rot, mir);
+                assert!(dx * ex > 0.0 && dy * ey > 0.0, "rot={rot} mir={mir:?} field {name}({fang}): got=({dx:.2},{dy:.2}) exp=({ex:.2},{ey:.2})");
+            }
+        }
+    }
 }
 
 #[test] fn a_good_plan_is_clean_and_blocks_join_through_local_labels() {
