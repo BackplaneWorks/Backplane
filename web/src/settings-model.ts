@@ -619,6 +619,9 @@ export interface BloodOffer {
 /** Only the confirmation row names a version. Never infer one from the title or a previous offer. */
 export function bloodAction(view: BloodOffer) {
   const [button] = view.buttons;
+  if (button?.action === "kicad-install-stop") {
+    return { label: button.label, cancel: true as const };
+  }
   if (button?.action === "setting") {
     if (button.value === "kicad.engine=auto" || button.value === "kicad.engine=legacy") {
       return { label: button.label, engine: button.value.split("=")[1] };

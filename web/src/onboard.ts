@@ -198,6 +198,8 @@ export interface OnboardBotCard {
 
 export interface OnboardTour {
   tools?: OnboardToolGroup[];
+  /** Inline KiCad path picker opened by "Use a KiCad I already have", shown directly under Tools. */
+  kicad_locate?: OnboardRow | null;
   agents?: OnboardAgent[];
   /** Rows behind "More options". Step 1: usage, data folder, Git, the 0.14 import, Enterprise. Step 3: where the assistant lives, Pair a phone. */
   extras?: OnboardRow[];
@@ -619,12 +621,17 @@ function renderTools(groups: OnboardToolGroup[], press: (action: string, value: 
         text.append(where);
       }
       if (typeof tool.progress === "number" && Number.isFinite(tool.progress)) text.append(progressBar(tool.progress));
+      const btns = rowButtons(tool.buttons, press, true);
+      if (btns && (tool.buttons?.length ?? 0) > 1) {
+        btns.style.marginTop = "6px";
+        btns.style.flexWrap = "wrap";
+        text.append(btns);
+      }
       if (logo) row.append(logo);
       row.append(text);
       // a press says it is not there; the mark is for what was found, or is on its way
       if (tool.state === "ready" || !tool.buttons?.length) row.append(mark);
-      const btns = rowButtons(tool.buttons, press, true);
-      if (btns) row.append(btns);
+      if (btns && (tool.buttons?.length ?? 0) <= 1) row.append(btns);
       box.append(row);
     }
     wrap.append(box);
@@ -1035,6 +1042,12 @@ export function renderOnboardTour(
     body.append(head);
 
     if (tour.tools?.length) body.append(renderTools(tour.tools, triggerBtn));
+    if (tour.kicad_locate && typeof tour.kicad_locate === "object") {
+      const locateWrap = el("div", "bp-ob-rows");
+      locateWrap.setAttribute("data-testid", "ob-kicad-locate");
+      locateWrap.append(renderStandardRow(tour.kicad_locate, tour.id, triggerBtn, cb));
+      body.append(locateWrap);
+    }
     if (tour.agents) {
       const sec = el("section", "bp-ob-agents");
       const gh = el("h2", "bp-ob-group-title", trs("Agents"));

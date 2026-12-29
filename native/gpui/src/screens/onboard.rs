@@ -31,6 +31,9 @@ pub fn form_fields(data: &Value) -> Vec<Field> {
         .flat_map(|r| r.fields)
         .collect();
     out.extend(settings::parse(&serde_json::json!({"rows": data["tour"]["extras"]})).into_iter().flat_map(|r| r.fields));
+    if data["tour"]["kicad_locate"].is_object() {
+        out.extend(settings::parse(&serde_json::json!({"rows": [data["tour"]["kicad_locate"]]})).into_iter().flat_map(|r| r.fields));
+    }
     for f in super::onboard_steps::own_fields(&data["tour"]) {
         out.push(Field { name: string(f, "name"), hint: string(f, "hint"), secret: false, value: string(f, "value"), vault: false });
     }
@@ -59,7 +62,10 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) -> 
     if name == super::onboard_steps::PROMPT { if let Some(slot) = this.screens.fields.get(name) { slot.input.clone().update(cx, |i, cx| i.line_break(cx)); } return true }
     if super::catpick::enter_custom(this, &this.data["tour"]["cat"].clone(), name, cx) { return true }
     if super::onboard_steps::own_fields(&this.data["tour"]).any(|f| f["name"] == name) { return go_on(this, cx) }
-    let rows = settings::parse(&serde_json::json!({"rows": this.data["tour"]["extras"]}));
+    let mut rows = settings::parse(&serde_json::json!({"rows": this.data["tour"]["extras"]}));
+    if this.data["tour"]["kicad_locate"].is_object() {
+        rows.extend(settings::parse(&serde_json::json!({"rows": [this.data["tour"]["kicad_locate"]]})));
+    }
     let Some(b) = rows.iter().find(|r| r.fields.iter().any(|f| f.name == name)).and_then(|r| r.buttons.first().cloned()) else { return false };
     settings::flush_fields(this);
     if settings::is_vault_save(&b) { settings::save_vault(this, &b, cx); } else { let _ = this.tx.try_send(settings::press(&b)); }
@@ -452,7 +458,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         body = match tour["id"].as_str().unwrap_or("") {
             "project" => super::onboard_steps::project(cx, light, fields, tour, w),
             "bots" => super::onboard_steps::bots(cx, light, fields, tour, w),
-            _ => super::onboard_steps::setup(cx, light, tour, acct, w),
+            _ => super::onboard_steps::setup(cx, light, fields, tour, acct, term, w),
         };
         body = body.children(super::onboard_steps::extras(cx, light, fields, tour, term, more, w));
     }
@@ -596,6 +602,9 @@ mod tests {
         let d = serde_json::json!({"tour": {"id": "project", "project": {"fields": [{"name": "obname", "hint": "first-board", "value": "blinky"}]}, "name_field": {"name": "obubername", "value": "Bub"}}});
         let f = form_fields(&d);
         assert_eq!(f.iter().map(|x| (x.name.as_str(), x.value.as_str())).collect::<Vec<_>>(), [("obname", "blinky"), ("obubername", "Bub")]);
+        let loc = serde_json::json!({"tour": {"id": "setup", "kicad_locate": {"label": "Use a KiCad I already have", "fields": [{"name": "obkicad", "hint": "KiCad folder", "value": r"C:\Program Files\KiCad\10.0"}]}}});
+        let lf = form_fields(&loc);
+        assert_eq!(lf.iter().map(|x| (x.name.as_str(), x.value.as_str())).collect::<Vec<_>>(), [("obkicad", r"C:\Program Files\KiCad\10.0")]);
     }
     use core::prelude::v1::test;
 }

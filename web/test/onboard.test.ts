@@ -438,4 +438,58 @@ describe("Web onboarding 3-step parity", () => {
     host.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Open sign-in page")[0].fire("click");
     expect(opened).toEqual([]);
   });
+
+  test("running KiCad download exposes Cancel + Use existing and inline KiCad picker submits path", () => {
+    const tour = {
+      ...pages.gated,
+      tools: [
+        {
+          id: "electronics",
+          title: "Electronics",
+          items: [
+            {
+              id: "kicad",
+              name: "KiCad",
+              desc: "Schematics and PCB layout",
+              state: "installing",
+              note: "Downloading Backplane KiCad: 120 of 837 MB",
+              progress: 0.14,
+              buttons: [
+                { label: "Cancel", action: "ob-kicad-cancel", value: "", on: false },
+                { label: "Use a KiCad I already have", action: "ob-kicad-locate", value: "", on: false },
+              ],
+            },
+          ],
+        },
+      ],
+      kicad_locate: {
+        label: "Use a KiCad I already have",
+        note: "Enter your KiCad installation folder (for example C:\\Program Files\\KiCad\\10.0) or the path to kicad-cli.exe.",
+        fields: [{ name: "obkicad", hint: "KiCad folder or kicad-cli.exe", value: "C:\\Program Files\\KiCad\\10.0" }],
+        buttons: [
+          { label: "Use this path", action: "ob-kicad", value: "", on: true },
+          { label: "Close", action: "ob-kicad-locate-close", value: "", on: false },
+        ],
+      },
+    };
+    const { host, actions, fields } = draw(tour);
+    const kicadBtns = host.byTestId("ob-tool-kicad")!.findAll((n) => n.tagName === "BUTTON");
+    expect(kicadBtns.map((b) => b.textContent)).toEqual(["Cancel", "Use a KiCad I already have"]);
+    kicadBtns[0].click();
+    kicadBtns[1].click();
+    const locate = host.byTestId("ob-kicad-locate")!;
+    const inp = locate.findAll((n) => n.tagName === "INPUT")[0];
+    inp.value = "C:\\Program Files\\KiCad\\10.0";
+    inp.fire("input");
+    const locateBtns = locate.findAll((n) => n.tagName === "BUTTON");
+    locateBtns[0].click();
+    locateBtns[1].click();
+    expect(fields).toEqual([["obkicad", "C:\\Program Files\\KiCad\\10.0"]]);
+    expect(actions).toEqual([
+      ["ob-kicad-cancel", ""],
+      ["ob-kicad-locate", ""],
+      ["ob-kicad", ""],
+      ["ob-kicad-locate-close", ""],
+    ]);
+  });
 });

@@ -1876,6 +1876,7 @@ function mountApp(): void {
     onSandboxChanged: () => sandboxBadge.soon(0),
     onLoadLimits: async (editors, labs) => hub.rpc("limits.get", {editors, labs, thread:selectedThreadId}),
     onInstallBlood: async version => { await hub.rpc("kicad.blood.install", { version, consent: true }); },
+    onCancelBlood: async () => { await hub.rpc("kicad.install.cancel", {}); },
     onAccountsPage: async () => hub.rpc("accounts.page", {}),
     onAccountsUsage: () => (hub.hasFeature("accounts.usage") ? (frame) => hub.rpc("accounts.usage", { frame }) : undefined),
     onAccountView: async (profile) => hub.rpc("account.view", { profile }),

@@ -122,6 +122,43 @@ pub fn mac_apps(rel: &str) -> Vec<String> {
 }
 /// KiCad's command line inside its macOS bundle: the unified installer's KiCad/KiCad.app, or a bare KiCad.app.
 pub fn kicad_mac_clis() -> Vec<String> { ["KiCad/KiCad.app/Contents/MacOS/kicad-cli", "KiCad.app/Contents/MacOS/kicad-cli"].iter().flat_map(|r| mac_apps(r)).collect() }
+/// Windows: official KiCad installs into `<Program Files>\KiCad\<version>\bin\kicad-cli.exe` (or `%LOCALAPPDATA%\Programs\KiCad\<version>\bin\kicad-cli.exe`)
+/// and does not add `bin` to `PATH`. Returns every found `kicad-cli.exe`, newest numeric version first (`10.0` before `9.0`), then any direct `KiCad\bin\kicad-cli.exe`.
+pub fn windows_kicad_clis() -> Vec<String> {
+    if !cfg!(windows) { return vec![] }
+    let mut roots: Vec<std::path::PathBuf> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .iter().filter_map(|v| std::env::var_os(v)).filter(|v| !v.is_empty()).map(Into::into).collect();
+    if let Some(l) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) { roots.push(Path::new(&l).join("Programs")) }
+    windows_kicad_clis_in(&roots)
+}
+/// Scan Windows program roots (`Program Files`, `LOCALAPPDATA\Programs`, etc.) for installed `kicad-cli.exe` binaries, newest version first. Pure over `roots`.
+pub fn windows_kicad_clis_in(roots: &[std::path::PathBuf]) -> Vec<String> {
+    let parse_ver = |name: &str| -> Vec<u64> {
+        name.split('.').map(|part| part.chars().take_while(|c| c.is_ascii_digit()).fold(0u64, |acc, c| acc.saturating_mul(10).saturating_add(c.to_digit(10).unwrap_or(0) as u64))).collect()
+    };
+    let mut versioned: Vec<(Vec<u64>, String, std::path::PathBuf)> = vec![];
+    let mut direct: Vec<std::path::PathBuf> = vec![];
+    for root in roots {
+        let kicad_dir = root.join("KiCad");
+        let top_cli = kicad_dir.join("bin").join("kicad-cli.exe");
+        if top_cli.is_file() { direct.push(top_cli); }
+        for entry in std::fs::read_dir(&kicad_dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if !p.is_dir() { continue }
+            let cli = p.join("bin").join("kicad-cli.exe");
+            if !cli.is_file() { continue }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            versioned.push((parse_ver(&name), name, cli));
+        }
+    }
+    versioned.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+    let mut out: Vec<String> = vec![];
+    for p in versioned.into_iter().map(|(_, _, p)| p).chain(direct) {
+        let s = p.to_string_lossy().into_owned();
+        if !out.iter().any(|seen| seen.eq_ignore_ascii_case(&s)) { out.push(s); }
+    }
+    out
+}
 /// macOS Homebrew/local bins for tools that `Backplane.app` (launched from Finder without Homebrew on PATH) must still find.
 pub fn mac_homebrew_bins(names: &[&str]) -> Vec<String> {
     if !cfg!(target_os = "macos") { return vec![] }
@@ -403,5 +440,23 @@ echo 'TRIS 42'
         } else {
             assert!(bins.is_empty());
         }
+    }
+    #[test] fn windows_kicad_clis_finds_and_orders_numeric_versions_newest_first() {
+        let d = dir("win-kicad");
+        let pf = d.join("Program Files");
+        let local = d.join("LocalPrograms");
+        let mk = |base: &Path, parts: &[&str]| {
+            let p = parts.iter().fold(base.to_path_buf(), |a, s| a.join(s));
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"MZ").unwrap();
+            p
+        };
+        let p9 = mk(&pf, &["KiCad", "9.0", "bin", "kicad-cli.exe"]);
+        let p10 = mk(&pf, &["KiCad", "10.0", "bin", "kicad-cli.exe"]);
+        let p101 = mk(&pf, &["KiCad", "10.1", "bin", "kicad-cli.exe"]);
+        let ptop = mk(&pf, &["KiCad", "bin", "kicad-cli.exe"]);
+        let user_cli = mk(&local, &["KiCad", "9.1", "bin", "kicad-cli.exe"]);
+        let found: Vec<std::path::PathBuf> = windows_kicad_clis_in(&[pf.clone(), pf, local]).into_iter().map(std::path::PathBuf::from).collect();
+        assert_eq!(found, vec![p101, p10, user_cli, p9, ptop]);
     }
 }
