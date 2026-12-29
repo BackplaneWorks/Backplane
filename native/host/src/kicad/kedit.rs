@@ -3308,9 +3308,10 @@ impl Run<'_> {
             "netclass" => { self.wrote = true;
                 let p = json!({"project": self.doc["project"]});
                 let existing = if op["netclass"]["priority"].is_null() {
-                    let prev = self.c.call(&format!("{C}GetNetClasses"), p.clone()).await.unwrap_or_default();
+                    let prev = self.c.call(&format!("{C}GetNetClasses"), p.clone()).await?;
                     prev["net_classes"].as_array().and_then(|a| a.iter().find(|c| c["name"] == op["netclass"]["name"]).cloned())
                 } else { None };
+                let preserved_priority = existing.as_ref().and_then(|c| c["priority"].as_i64());
                 for (ty, msg) in netclass_msgs_with_existing(&op["netclass"], &self.doc["project"], existing.as_ref())? {
                     self.c.call(&ty, msg).await?;
                     self.refill.all |= self.board;
@@ -3321,13 +3322,16 @@ impl Run<'_> {
                 if let Err(e) = &cs { self.unkept.push(attrs::unconfirmed(&format!("net class {}", name.as_str().unwrap_or("")), e)) }
                 let (cs, asg) = (cs.unwrap_or_default(), self.c.call(&format!("{C}GetNetClassAssignments"), p).await.unwrap_or_default());
                 let row = netclass_row(&name, &cs, &asg);
-                let missing: Vec<String> = op["netclass"].as_object().into_iter().flatten()
+                let mut missing: Vec<String> = op["netclass"].as_object().into_iter().flatten()
                     .filter(|(k, want)| match k.as_str() {
                         "clearance" | "track_width" | "diff_pair_width" | "diff_pair_gap" | "diff_pair_via_gap" => !same(want, &row[k.as_str()]),
                         "priority" => row["priority"].as_i64() != want.as_i64(),
                         "patterns" => want.as_array().into_iter().flatten().any(|p| !row["patterns"].as_array().is_some_and(|have| have.contains(p))),
                         _ => false,
                     }).map(|(k, _)| format!("`{k}`")).collect();
+                if let Some(ep) = preserved_priority {
+                    if row["priority"].as_i64() != Some(ep) { missing.push("`priority`".into()); }
+                }
                 if cs["net_classes"].is_array() && !missing.is_empty() { self.unkept.push(format!("net class {}: KiCad accepted the edit but does not show {} as asked", name.as_str().unwrap_or(""), missing.join(", "))) }
                 Ok(json!({"netclass": row})) }
             "rule" => { self.wrote = true;

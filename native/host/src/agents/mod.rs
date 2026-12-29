@@ -1320,6 +1320,32 @@ struct Actor {
     task_stops: Vec<(String, Instant)>,
 }
 
+/// Effective turn spend in nano-dollars: uses recorded `cost` when non-zero, else falls back to
+/// `prices::estimate` on the turn's token counts so budget enforcement matches Usage display (#2771).
+fn turn_usage_cost(v: &Value) -> u64 {
+    let raw = v.get("cost").and_then(Value::as_u64).unwrap_or(0);
+    if raw > 0 { return raw }
+    let model = v.get("model").and_then(Value::as_str).unwrap_or("");
+    let inp = v.get("input").and_then(Value::as_u64).unwrap_or(0);
+    let cr = v.get("cread").and_then(Value::as_u64).unwrap_or(0);
+    let cw = v.get("cwrite").and_then(Value::as_u64).unwrap_or(0);
+    let out = v.get("output").and_then(Value::as_u64).unwrap_or(0);
+    prices::estimate(model, inp, cr, cw, out).unwrap_or(0)
+}
+/// Effective thread spend in nano-dollars matching `present/keys.rs` (`tokstats::effective_cost_nano`),
+/// taking the max with `World::spent_nano` so recently logged turns are never undercounted.
+async fn effective_spent_nano(ag: &Agents, th: &str) -> u64 {
+    let (recorded, tok_ep, tok_rc) = {
+        let w = ag.world().await;
+        (w.spent_nano(th), w.setting("tok.epoch").to_string(), w.setting("tok.recount").to_string())
+    };
+    let tok = if tok_ep.is_empty() && tok_rc.is_empty() { "tok.".to_string() } else { format!("tok.{tok_ep}{tok_rc}.") };
+    let tv = ag.hub.setting(&format!("{tok}t.{th}")).await.unwrap_or_default();
+    let mix = ag.hub.setting(&format!("{tok}tm.{th}")).await.unwrap_or_default();
+    let repriced = crate::present::tokstats::effective_cost_nano(&tv, &[mix.as_str()], Some(&prices::estimate));
+    recorded.max(repriced)
+}
+
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
 pub(crate) const INTERRUPT_GRACE_MS: u64 = 5_000;
 fn interrupt_grace() -> Duration {
@@ -1727,11 +1753,12 @@ impl Actor {
             halt::enrich(&mut ev, if prov.is_empty() { "claude" } else { &prov }, usage, now_s());
         }
         // Optional per-task budget (agents/budget.rs; off by default): if TurnUsage pushes spend to/past the cap, record pause state now.
-        let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).filter_map(|e| e["cost"].as_u64()).sum();
+        let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).map(turn_usage_cost).sum();
         if batch_cost > 0 {
-            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano_when(budget::enabled(&w.setting(budget::ENABLED_KEY)), &w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
-            let total = spent.saturating_add(batch_cost);
+            let (limit, paused) = { let w = self.ag.world().await; (budget::effective_limit_nano_when(budget::enabled(&w.setting(budget::ENABLED_KEY)), &w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
             if let Some(lim) = limit {
+                let spent = effective_spent_nano(&self.ag, &self.th).await;
+                let total = spent.saturating_add(batch_cost);
                 if budget::reached(total, Some(lim)) && !budget::paused_at_limit(&paused, lim) {
                     let now = now_s();
                     ev.extend(budget::pause_events(&self.th, total, lim, now, hub_id("bdg", now, self.ag.seq())));
@@ -1743,8 +1770,9 @@ impl Actor {
     }
     /// Optional per-task budget check before starting an autonomous turn: returns true (and records pause state) when capped.
     async fn budget_pause_if_reached(&mut self, now: u64) -> bool {
-        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano_when(budget::enabled(&w.setting(budget::ENABLED_KEY)), &w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+        let (limit, paused) = { let w = self.ag.world().await; (budget::effective_limit_nano_when(budget::enabled(&w.setting(budget::ENABLED_KEY)), &w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
         let Some(lim) = limit else { return false };
+        let spent = effective_spent_nano(&self.ag, &self.th).await;
         if !budget::reached(spent, Some(lim)) { return false }
         if !budget::paused_at_limit(&paused, lim) {
             self.commit(budget::pause_events(&self.th, spent, lim, now, hub_id("bdg", now, self.ag.seq()))).await;
@@ -2682,14 +2710,14 @@ impl Actor {
         if self.hist_ends.n.load(Relaxed) > 0 { if let Some(re) = self.early.take() { let _ = re.send(Ok(())); } }
         ends_settled(self.hist_ends.clone(), self.ag.clone(), self.th.clone(), CKPT_SAY, stop_gen).await
     }
-    fn jobs_start(&mut self, cwd: &str, entry: &str) { self.hist_started = true; self.hist(HistJob::Start(cwd.to_string(), entry.to_string())) }
+    fn jobs_start(&mut self, cwd: &str, entry: &str) { self.hist_started = self.hist(HistJob::Start(cwd.to_string(), entry.to_string())); }
     /// A tool call ended (Steps.claude): a step after it. A turn ended (Ended.out): a step and a checkpoint.
-    fn jobs_step(&mut self, entry: &str) { let cwd = self.cwd.clone(); self.hist(HistJob::Step(cwd, entry.to_string())) }
+    fn jobs_step(&mut self, entry: &str) { let cwd = self.cwd.clone(); let _ = self.hist(HistJob::Step(cwd, entry.to_string())); }
     fn jobs_end(&mut self) {
         // Only emit `HistJob::End` when `jobs_start` actually started history tracking for this turn:
         // a failure inside `guard_turn_start` (e.g. pre-turn snapshot timeout) never ran `jobs_start` or the agent,
         // so queueing an unmatched `HistJob::End` would capture an initial baseline with `w=""` and display a phantom "1 design change".
-        if std::mem::take(&mut self.hist_started) { let cwd = self.cwd.clone(); self.hist(HistJob::End(cwd)); }
+        if std::mem::take(&mut self.hist_started) { let cwd = self.cwd.clone(); let _ = self.hist(HistJob::End(cwd)); }
         let (ag, th) = (self.ag.clone(), self.th.clone());
         let guard = ag.turn_guards.lock().unwrap().remove(&th); // this turn's (#1163), taken now: the next turn's may be in place before the task below runs
         tokio::spawn(async move { if let Some(g) = guard { ag.turn_guard_end(&th, g).await } ag.design_turn_end(&th).await });
@@ -2698,8 +2726,8 @@ impl Actor {
     /// changes (a step logged against the wrong entry, or an index lock clash), and a turn's end capture must not be overtaken by the next turn's start.
     /// Bounded: a burst of tool-end steps past HIST_STEPS_MAX waiting is dropped (counted), starts and ends always fit. The worker ends after HIST_IDLE with nothing to do
     /// (a deleted or retired thread's actor sends nothing more), and the wait for one capture that hangs ends after HIST_JOB so the later ones still run (the future is dropped; a git child it already started is not killed and may run beside the next one, rarely).
-    fn hist(&mut self, j: HistJob) {
-        if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
+    fn hist(&mut self, j: HistJob) -> bool {
+        if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return false }
         let is_step = matches!(j, HistJob::Step(..));
         for attempt in 0..2 {
             if self.hist_tx.is_none() {
@@ -2713,15 +2741,16 @@ impl Actor {
                     } } }));
             }
             let tx = self.hist_tx.as_ref().unwrap();
-            if is_step && tx.capacity() < HIST_CAP - HIST_STEPS_MAX { self.ag.stats.hist_dropped.fetch_add(1, Relaxed); return } // a burst of tool ends: the newest state is captured by the next step or the end
+            if is_step && tx.capacity() < HIST_CAP - HIST_STEPS_MAX { self.ag.stats.hist_dropped.fetch_add(1, Relaxed); return false } // a burst of tool ends: the newest state is captured by the next step or the end
             let is_end = matches!(j, HistJob::End(..)); if is_end { self.hist_ends.n.fetch_add(1, Relaxed); }
             let unsent = |a: &Actor| if is_end { a.hist_ends.n.fetch_sub(1, Relaxed); }; // the capture will not run: nothing to wait for
             match tx.try_send((Some(JobGuard::new(&self.ag)), j.clone())) {
-                Ok(()) => return,
+                Ok(()) => return true,
                 Err(mpsc::error::TrySendError::Closed(_)) if attempt == 0 => { unsent(self); self.hist_tx = None } // the worker ended while idle: start another
-                Err(_) => { unsent(self); self.ag.stats.hist_dropped.fetch_add(1, Relaxed); return }
+                Err(_) => { unsent(self); self.ag.stats.hist_dropped.fetch_add(1, Relaxed); return false }
             }
         }
+        false
     }
 
     /// SIDE-BY-SIDE.md checks 2, 5 and the person's home: the folder, the live log's tail, and BACKPLANE_PERSON_HOME. Err: the reason, nothing starts.

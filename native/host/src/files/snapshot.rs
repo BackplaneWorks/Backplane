@@ -165,24 +165,47 @@ fn exclude_path_for(gd: &str) -> std::path::PathBuf {
     gd_p.join("info/exclude")
 }
 
-/// Idempotently add `/.backplane/` to the repository's local `.git/info/exclude` without modifying tracked `.gitignore`.
+/// Idempotently append `/.backplane/` to the repository's local `.git/info/exclude` without modifying
+/// tracked `.gitignore`, preserving raw bytes (including non-UTF-8) and never clobbering on I/O errors.
 fn ensure_local_exclude(gd: &str) {
+    use std::io::Write;
     let excl = exclude_path_for(gd);
-    if let Some(d) = excl.parent() { let _ = std::fs::create_dir_all(d); }
-    let mut ex = std::fs::read_to_string(&excl).unwrap_or_default();
-    if !ex.lines().any(|l| l.trim() == "/.backplane/") {
-        if !ex.is_empty() && !ex.ends_with('\n') { ex.push('\n'); }
-        ex.push_str("/.backplane/\n");
-        let _ = std::fs::write(&excl, ex);
+    if let Some(d) = excl.parent() {
+        if std::fs::create_dir_all(d).is_err() { return }
+    }
+    let existing = match std::fs::read(&excl) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return,
+    };
+    let has_entry = existing.split(|&b| b == b'\n').any(|line| {
+        let mut s = line;
+        while s.first().is_some_and(|b| b.is_ascii_whitespace()) { s = &s[1..]; }
+        while s.last().is_some_and(|b| b.is_ascii_whitespace()) { s = &s[..s.len() - 1]; }
+        s == b"/.backplane/"
+    });
+    if !has_entry {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&excl) {
+            let prefix = if !existing.is_empty() && !existing.ends_with(b"\n") { b"\n/.backplane/\n".as_slice() } else { b"/.backplane/\n".as_slice() };
+            let _ = f.write_all(prefix);
+        }
     }
 }
 
-/// Whether `old_head..new_head` touched any `.gitignore` file (conservative: returns `true` on empty/unreadable diff).
+/// Whether `old_head..new_head` touched any `.gitignore` file or removed tracked paths (e.g. `git rm --cached`,
+/// which could leave newly-ignored files in the persistent turn index). Conservative: returns `true` on failure.
 async fn head_changed_gitignore(top: &str, old_head: &str, new_head: &str) -> bool {
     if old_head.is_empty() || new_head.is_empty() { return true }
-    let r = g_ro(top, &["diff", "--name-only", old_head, new_head]).await;
+    let r = g_ro(top, &["diff", "--name-status", old_head, new_head]).await;
     if r.code != 0 { return true }
-    r.out.lines().any(|p| p == ".gitignore" || p.ends_with("/.gitignore"))
+    r.out.lines().any(|line| {
+        let mut parts = line.split('\t');
+        let status = parts.next().unwrap_or("");
+        if status.starts_with('D') || status.starts_with('R') {
+            return true;
+        }
+        parts.any(|p| p == ".gitignore" || p.ends_with("/.gitignore"))
+    })
 }
 
 /// The folder `root` is a git repository afterwards, or says why not. A folder already inside a repository is left as it is (its

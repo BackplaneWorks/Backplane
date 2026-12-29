@@ -53,11 +53,12 @@ pub fn absolute(href: &str, base: &str, home: &str) -> Option<String> {
     let abs = if let Some(r) = p.strip_prefix("~/") { if home.is_empty() { return None } format!("{}/{r}", home.trim_end_matches('/')) }
         else if crate::plat::fs::is_abs(&p) { p }
         else { if base.is_empty() { return None } format!("{}/{}", base.trim_end_matches('/'), p.trim_start_matches("./")) };
+    let is_unc = cfg!(windows) && abs.starts_with("//");
     // `..` is resolved by words, never followed out by a link
     let mut parts: Vec<&str> = vec![];
     for x in abs.split('/') { match x { "" | "." => {}, ".." => { parts.pop(); }, x => parts.push(x) } }
     let drive = cfg!(windows) && parts.first().is_some_and(|d| d.len() == 2 && d.ends_with(':'));
-    Some(if drive { parts.join("/") } else { format!("/{}", parts.join("/")) })
+    Some(if is_unc { format!("//{}", parts.join("/")) } else if drive { parts.join("/") } else { format!("/{}", parts.join("/")) })
 }
 
 /// Whether `path` lies below the folder `root` (on Windows in either spelling of the separator).
@@ -161,11 +162,20 @@ pub fn file_ref(st: &State, rest: &[String]) -> Option<String> {
 
 // ---- the files a person opened by a link, outside every project: the watch takes these (kicad/mod.rs `known_root`) ----
 static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Normalize a path for `allow`/`allowed` comparison: strip Windows `\\?\` / `\\?\UNC\` prefixes,
-/// normalize separators to `/`, drop trailing slashes (preserving `/` and `c:/`), and fold ASCII
-/// case on Windows drive/UNC paths while keeping POSIX paths case-sensitive.
+/// Normalize a path for `allow`/`allowed` comparison: for Windows drive/UNC paths, strip `\\?\` / `\\?\UNC\`
+/// prefixes, normalize separators to `/`, drop trailing slashes (preserving `c:/`), and fold ASCII case.
+/// POSIX paths keep backslashes, whitespace, and case intact (only dropping redundant trailing `/`).
 pub(crate) fn allowed_key(path: &str) -> String {
     let trimmed = path.trim();
+    let is_win = trimmed.starts_with(r"\\?\")
+        || trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || (trimmed.len() >= 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':');
+    if !is_win {
+        let mut norm = path.to_string();
+        while norm.len() > 1 && norm.ends_with('/') { norm.pop(); }
+        return norm;
+    }
     let stripped = if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\").or_else(|| trimmed.strip_prefix(r"\\?\unc\")) {
         format!("//{rest}")
     } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
@@ -177,11 +187,7 @@ pub(crate) fn allowed_key(path: &str) -> String {
     while norm.len() > 1 && norm.ends_with('/') && !(norm.len() == 3 && norm.as_bytes()[1] == b':') {
         norm.pop();
     }
-    let is_win = (norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':')
-        || norm.starts_with("//");
-    if is_win {
-        norm.make_ascii_lowercase();
-    }
+    norm.make_ascii_lowercase();
     norm
 }
 /// The watch may draw this file (the person clicked it); the newest 64 are kept.
