@@ -55,7 +55,23 @@ fn web_assets() {
     }
 }
 
+// A non-secret marker lets an offline verifier reject unconfigured hubs
+// even for architectures it cannot execute. Runtime checks still run on each target.
+fn telemetry_marker() {
+    for key in ["BACKPLANE_TELEMETRY_URL", "BACKPLANE_TELEMETRY_KID", "BACKPLANE_TELEMETRY_KEY"] {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    let kid = env::var("BACKPLANE_TELEMETRY_KID").unwrap_or_default();
+    let key = env::var("BACKPLANE_TELEMETRY_KEY").unwrap_or_default();
+    let valid = env::var("BACKPLANE_TELEMETRY_URL").as_deref() == Ok("https://backplaneworks.com/api/v1/events")
+        && kid.starts_with("rel-") && (5..=32).contains(&kid.len())
+        && kid.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+    println!("cargo:rustc-env=BP_TELEMETRY_MARKER={}", if valid { "bp-telemetry-release-v1" } else { "disabled" });
+}
+
 fn main() {
+    telemetry_marker();
     println!("cargo::rustc-check-cfg=cfg(tokio_unstable)");
     build_worker();
     web_assets();

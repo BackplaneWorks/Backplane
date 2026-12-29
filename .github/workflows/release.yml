@@ -158,7 +158,7 @@ jobs:
       - name: build
         env:
           # telemetry (docs/telemetry.md): the endpoint and the release key are compiled into the hub (option_env!, settings/telemetry_send.rs).
-          # Only a tag push bakes them; a dry run (workflow_dispatch) builds a hub that sends nothing. Values are never printed.
+          # Tag pushes and nightlies bake them; a dry run (workflow_dispatch) builds a hub that sends nothing. Values are never printed.
           TM_KID: ${{ secrets.BACKPLANE_TELEMETRY_KID }}
           TM_KEY: ${{ secrets.BACKPLANE_TELEMETRY_KEY }}
         shell: bash
@@ -167,9 +167,11 @@ jobs:
           # macOS: the floor the docs and install.sh state (13: CEF and Bun need it), whatever the build machine runs (the mini is on macOS 26); checked after packaging
           [ "${{ runner.os }}" != macOS ] || export MACOSX_DEPLOYMENT_TARGET=13.0
           if [ "$GITHUB_EVENT_NAME" = push ] || [ -n "$NIGHTLY" ]; then
-            if [ -z "$TM_KID" ] || [ -z "$TM_KEY" ]; then echo "::warning::no telemetry key: this release's hub sends no telemetry"
+            if [ -z "$TM_KID" ] || [ -z "$TM_KEY" ]; then
+              if [ "$GITHUB_EVENT_NAME" = push ]; then echo "::error::release requires both telemetry secrets"; exit 1; fi
+              echo "::warning::no telemetry key for nightly"
             elif [[ ! "$TM_KID" =~ ^rel-[a-z0-9-]{1,28}$ ]] || [[ ! "$TM_KEY" =~ ^[0-9a-f]{64}$ ]]; then echo "::error::BACKPLANE_TELEMETRY_KID/KEY are malformed (want rel-..., 64 lowercase hex)"; exit 1
-            else export BACKPLANE_TELEMETRY_URL=https://backplaneworks.com/api/v1/events BACKPLANE_TELEMETRY_KID="$TM_KID" BACKPLANE_TELEMETRY_KEY="$TM_KEY"; echo "telemetry baked (key id only: $TM_KID)"; fi
+            else export BACKPLANE_TELEMETRY_URL=https://backplaneworks.com/api/v1/events BACKPLANE_TELEMETRY_KID="$TM_KID" BACKPLANE_TELEMETRY_KEY="$TM_KEY"; echo "telemetry configured"; fi
           fi
           unset TM_KID TM_KEY
           # Windows installs the guard alone at the shortcut target. Keep its CRT
@@ -570,6 +572,9 @@ jobs:
           name=backplane-$TAG-${{ matrix.target }}-native.zip
           (cd pkg && 7z a -tzip -r "../$name" . > /dev/null)
           echo "ARCHIVE=$name" >> $GITHUB_ENV
+      - name: verify packaged telemetry on the target
+        if: github.event_name == 'push' && !inputs.nightly
+        run: python3 scripts/check-packaged-telemetry.py "$ARCHIVE"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-${{ matrix.target }}
@@ -782,6 +787,13 @@ jobs:
             manifest.json.sig
             manifest.json.keyid
           retention-days: 7
+      - name: verify stable release before publication
+        if: github.event_name == 'push' && !inputs.nightly && !contains(github.ref_name, '-')
+        run: |
+          mkdir -p "$RUNNER_TEMP/verify-release"
+          mv backplane-"$TAG"-*.* install.sh SHA256SUMS manifest.json* "$RUNNER_TEMP/verify-release/"
+          python3 scripts/backplane-verify-release-assets.py "$RUNNER_TEMP/verify-release" --version "${TAG#v}" --expected-commit "$GITHUB_SHA"
+          mv "$RUNNER_TEMP/verify-release/"* .
       - name: publish (tags only, signed only; manifest and signature go last)
         if: github.event_name == 'push' && !inputs.nightly && steps.sign.outputs.signed == 'true'
         env:

@@ -95,14 +95,14 @@ fn sent_kinds(r: &Recv) -> Vec<String> { r.bodies.lock().unwrap().iter().flat_ma
     let _g = SERIAL.lock().await; let r = receiver().await; let h = hub("replay").await; let c = tcfg(r.port);
     set(&h, &[("onboard.done", "1"), (tc::NOTICE, "chosen")]).await;
     r.status.store(503, Relaxed); ALLOWED.store(true, Relaxed); human(); job(&h, &c).await;
-    let st = read_state(&h.cfg.home); assert_eq!(st.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "active"]); assert!(st.next > now_ms() / 1000);
+    let st = load_state(&h.cfg.home).unwrap(); assert_eq!(st.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "active"]); assert!(st.next > now_ms() / 1000);
     // a receiver down: nothing sent again before the backoff
     r.status.store(202, Relaxed); job(&h, &c).await; assert!(r.bodies.lock().unwrap().is_empty());
     // "restart": the in-memory state goes; the file is all that is left (the backoff is let lapse)
-    let mut st = read_state(&h.cfg.home); st.next = 0; write_private(&h.cfg.home, "state.json", &serde_json::to_string(&st).unwrap()).unwrap(); HUMAN.store(0, Relaxed);
+    let mut st = load_state(&h.cfg.home).unwrap(); st.next = 0; write_private(&h.cfg.home, "state.json", &serde_json::to_string(&st).unwrap()).unwrap(); HUMAN.store(0, Relaxed);
     job(&h, &c).await; job(&h, &c).await;
-    assert_eq!(sent_kinds(&r), ["install", "active"], "each queued event once, the outbox's own"); assert!(read_state(&h.cfg.home).queue.is_empty());
-    let id = read_state(&h.cfg.home).id; assert!(r.bodies.lock().unwrap()[0]["events"].as_array().unwrap().iter().all(|e| e["id"] == id.as_str()));
+    assert_eq!(sent_kinds(&r), ["install", "active"], "each queued event once, the outbox's own"); assert!(load_state(&h.cfg.home).unwrap().queue.is_empty());
+    let id = load_state(&h.cfg.home).unwrap().id; assert!(r.bodies.lock().unwrap()[0]["events"].as_array().unwrap().iter().all(|e| e["id"] == id.as_str()));
 }
 #[tokio::test] async fn nothing_but_the_documented_fields_and_numbers_ever_leaves() {
     if alone("settings::telemetry_send::tests::nothing_but_the_documented_fields_and_numbers_ever_leaves") { return }
@@ -173,4 +173,59 @@ async fn imported_from(h: &Arc<Hub>, old: &std::path::Path) {
         assert_eq!(h.setting(crate::import014::telemetry::MENDED).await.as_deref(), Some("off"));
         assert_eq!(crate::import014::telemetry::mend(&h).await, "", "{n}: once");
     }
+}
+
+#[test]
+fn state_survives_partial_writes_corruption_and_concurrent_readers() {
+    let home = crate::plat::tmp::dir("tm-durable");
+    let st = Tm { id: uuid(&[1; 16]), ..Default::default() };
+    let data = serde_json::to_string(&st).unwrap();
+    for name in ["state.json", "state.backup.json"] { write_private(&home, name, &data).unwrap(); }
+    let file = dir(&home).join("state.json");
+    std::fs::write(dir(&home).join(".state.json.tmp"), "{").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| for _ in 0..20 { write_private(&home, "state.json", &data).unwrap(); });
+        for _ in 0..100 {
+            assert_eq!(serde_json::from_slice::<Tm>(&std::fs::read(&file).unwrap()).unwrap(), st);
+        }
+    });
+    std::fs::write(&file, "{").unwrap();
+    assert_eq!(load_state(&home).unwrap(), st);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(load_state(&home).unwrap(), st);
+    std::fs::create_dir(&file).unwrap();
+    assert!(load_state(&home).is_err());
+    std::fs::remove_dir(&file).unwrap();
+    write_private(&home, "state.backup.json", "{}").unwrap();
+    assert!(load_state(&home).is_err());
+    forget(&home);
+    assert_eq!(load_state(&home).unwrap(), Tm::default());
+}
+
+#[tokio::test]
+async fn failed_persistence_sends_nothing_and_a_replacement_id_never_inherits_usage() {
+    if alone("settings::telemetry_send::tests::failed_persistence_sends_nothing_and_a_replacement_id_never_inherits_usage") { return }
+    let _g = SERIAL.lock().await;
+    let r = receiver().await;
+    let h = hub("replacement").await;
+    let c = tcfg(r.port);
+    let home = &h.cfg.home;
+    set(&h, &[(tc::NOTICE, "chosen")]).await;
+    let d = private_dir(home).unwrap();
+    std::fs::create_dir(d.join("state.backup.json")).unwrap();
+    job(&h, &c).await;
+    assert!(sent_kinds(&r).is_empty());
+    std::fs::remove_dir(d.join("state.backup.json")).unwrap();
+    job(&h, &c).await;
+    let id = load_state(home).unwrap().id;
+    tu::count(&[json!({"$":"ThreadCreated","id":"t"})], now_ms()/1000 - 86400);
+    job(&h, &c).await;
+    assert_eq!(sent_kinds(&r), ["install", "usage"]);
+    std::fs::remove_file(d.join("state.json")).unwrap();
+    job(&h, &c).await;
+    assert_eq!(load_state(home).unwrap().id, id);
+    for f in ["state.json", "state.backup.json"] { std::fs::remove_file(d.join(f)).unwrap(); }
+    job(&h, &c).await;
+    assert_ne!(load_state(home).unwrap().id, id);
+    assert_eq!(sent_kinds(&r), ["install", "usage", "install"]);
 }

@@ -1,6 +1,6 @@
 //! The alpha aggregate counters (docs/telemetry.md, "Alpha aggregate contract"): twelve fixed integers per UTC day, counted as events
 //! commit while sending is allowed (settings/telemetry_send.rs `ALLOWED`), never by reading conversations back. Kept in memory and saved to
-//! `<home>/telemetry/counts.json` (private, atomic) on each worker pass, at most seven days, scoped to the id's reset marker: an Off or a
+//! `<home>/telemetry/counts.json` (private, atomic) on each worker pass, at most seven days, scoped to the install id and reset marker: an Off or a
 //! Reset id erases them and a new consent starts from zero. A crash between passes loses at most that minute's counts (an undercount).
 //! Only the numbers leave: the event's fixed field names, never a name, id, path or text from what was counted.
 use super::telemetry_send::{day_of, View};
@@ -14,7 +14,7 @@ pub const BOARDS_CREATED: usize = 10;
 pub const BOARDS_ORDERED: usize = 11;
 
 #[derive(Default)]
-struct Counts { reset: String, days: BTreeMap<String, [u64; 12]>, mail: VecDeque<String>, mail_seen: HashSet<String>, loaded: bool }
+struct Counts { id: String, reset: String, days: BTreeMap<String, [u64; 12]>, mail: VecDeque<String>, mail_seen: HashSet<String>, loaded: bool }
 fn counts() -> &'static Mutex<Counts> { static C: std::sync::OnceLock<Mutex<Counts>> = std::sync::OnceLock::new(); C.get_or_init(Default::default) }
 
 /// Usage.of one committed event: which counters it adds to, and by how much. Mirrored threads (`~` ids) count nothing.
@@ -57,22 +57,24 @@ pub fn bump(i: usize, n: u64) {
 /// Everything forgotten (Off, Reset id, the disclosure not seen).
 pub fn clear() { let mut c = counts().lock().unwrap(); *c = Counts { loaded: true, ..Default::default() }; }
 /// The worker's pass: load the saved counts once, start again when the reset marker moved, and save.
-pub fn scope(home: &Path, reset: &str) {
+pub fn scope(home: &Path, reset: &str, id: &str) {
     let mut c = counts().lock().unwrap();
     if !c.loaded {
         c.loaded = true;
         let v: Value = std::fs::read_to_string(super::telemetry_send::dir(home).join("counts.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        if v["reset"].as_str() == Some(reset) {
+        if v["id"].as_str() == Some(id) && v["reset"].as_str() == Some(reset) {
             for (d, a) in v["days"].as_object().into_iter().flatten() {
                 let mut row = [0u64; 12]; for (i, x) in a.as_array().into_iter().flatten().take(12).enumerate() { row[i] = x.as_u64().unwrap_or(0).min(MAX) }
                 let cur = c.days.entry(d.clone()).or_insert([0; 12]); for i in 0..12 { cur[i] = cur[i].saturating_add(row[i]).min(MAX) }
             }
         }
-        c.reset = reset.to_string();
+        c.id = id.to_string(); c.reset = reset.to_string();
     }
-    if c.reset != reset { c.days.clear(); c.reset = reset.to_string(); }
+    if c.reset != reset || c.id != id {
+        *c = Counts { id: id.into(), reset: reset.into(), loaded: true, ..Default::default() };
+    }
     keep_week(&mut c, crate::hub::now_ms() / 1000);
-    let v = json!({"reset": c.reset, "days": c.days.iter().map(|(d, a)| (d.clone(), json!(a.to_vec()))).collect::<serde_json::Map<String, Value>>()});
+    let v = json!({"id": c.id, "reset": c.reset, "days": c.days.iter().map(|(d, a)| (d.clone(), json!(a.to_vec()))).collect::<serde_json::Map<String, Value>>()});
     drop(c);
     let _ = super::telemetry_send::write_private(home, "counts.json", &v.to_string());
 }
@@ -84,5 +86,6 @@ pub fn event(day: &str, row: &[u64; 12], id: &str, v: &View) -> Value {
 /// The snapshots of the last seven days that counted anything, newest last.
 pub fn events(id: &str, v: &View) -> Vec<Value> {
     let c = counts().lock().unwrap();
+    if c.id != id || c.reset != v.reset { return vec![] }
     c.days.iter().filter(|(d, a)| a.iter().any(|n| *n > 0) && d.as_str() <= v.day.as_str()).map(|(d, a)| event(d, a, id, v)).collect()
 }
