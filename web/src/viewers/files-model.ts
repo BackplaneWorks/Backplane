@@ -235,9 +235,32 @@ export function compareCells(a: string, b: string): number {
 }
 /** The body rows' order for a sort on column `col` (stable; -1 is the file's order). */
 export function sortedOrder(rows: string[][], col: number, desc: boolean): number[] {
-  const idx = rows.map((_, i) => i);
-  if (col < 0) return idx;
-  idx.sort((i, j) => { const c = compareCells(rows[i][col] ?? "", rows[j][col] ?? ""); return (desc ? -c : c) || i - j; });
+  const n = rows.length;
+  const idx = new Array<number>(n);
+  for (let i = 0; i < n; i++) idx[i] = i;
+  if (col < 0 || n <= 1) return idx;
+  const nums = new Float64Array(n);
+  const isNum = new Uint8Array(n);
+  const strs = new Array<string>(n);
+  for (let i = 0; i < n; i++) {
+    const s = rows[i][col] ?? "";
+    const v = cellValue(s);
+    if (v !== null) {
+      isNum[i] = 1;
+      nums[i] = v;
+    } else {
+      strs[i] = s;
+    }
+  }
+  idx.sort((i, j) => {
+    const ai = isNum[i], aj = isNum[j];
+    let c: number;
+    if (ai && aj) c = nums[i] < nums[j] ? -1 : nums[i] > nums[j] ? 1 : 0;
+    else if (ai) c = -1;
+    else if (aj) c = 1;
+    else c = collator.compare(strs[i], strs[j]);
+    return (desc ? -c : c) || i - j;
+  });
   return idx;
 }
 
