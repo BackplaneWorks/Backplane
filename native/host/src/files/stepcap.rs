@@ -151,6 +151,7 @@ pub async fn capture(cwd: &str, name: &str) -> Option<String> {
         git::proc_ro("git", &fer, cwd, &[]),
         git::run_stdout_bytes_ro(cwd, &ls),
     );
+    let mut tip = tip; if tip.out.trim().is_empty() || tip.code != 0 { if super::mend::one(cwd, &reference).await { tip = git::proc_ro("git", &fer, cwd, &[]).await } } // broken by a crash
     let (prev, prev_tree) = match ok(&tip) { Some(t) => { let mut w = t.split_whitespace(); (w.next().unwrap_or("").to_string(), w.next().unwrap_or("").to_string()) } None => return None };
     let listed = listed.ok()?;
     let (mut cached, mut others, mut seen): (Vec<String>, Vec<String>, HashSet<String>) = (vec![], vec![], HashSet::new());
@@ -184,7 +185,9 @@ pub async fn capture(cwd: &str, name: &str) -> Option<String> {
     }
     let mut add: Vec<&str> = vec!["add", "-A", "--"]; add.extend(&specs); add.extend(EXCLUDE);
     let _ = git::proc("git", &add, cwd, &env).await;
-    let tree = git::id_line(&ok(&git::proc("git", &["write-tree"], cwd, &env).await)?); // the id without the warning git may print below it
+    // an index a crash emptied, or one that names a file it lost, is refused for good: it goes, and the script makes it again
+    let Some(tree) = ok(&git::proc("git", &["write-tree"], cwd, &env).await) else { let _ = std::fs::remove_file(&idx); return None };
+    let tree = git::id_line(&tree); // the id without the warning git may print below it
     // kept only when every tracked file went in: one that could not be read is forced again next time
     if !forced { FORCED.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(|m| m.remove(&idx)); }
     else if let Some(st) = stamp(&idx) { FORCED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(idx.clone(), (h, st)); }
