@@ -10,6 +10,8 @@ live = set()
 phones = set()   # the sockets of phones past their handshake
 playing = set()
 asked = {}   # the older-page requests on their way: request id, thread
+room_reads = {}   # completed room.posts replies, per room
+room_extra = {}   # synthetic post appended to room.posts replies, per room (for reconnect assertions)
 
 
 def mode():
@@ -30,7 +32,7 @@ async def frame(r):
     return h, ext, mask, await r.readexactly(n)
 
 
-async def up(r, w):
+async def up(r, w, room_asked):
     """The phone's side: the handshake as it is, then frame by frame."""
     # no compression: a deflated reply cannot be read here, so "tail" never saw the page it goes with
     head = re.sub(rb"&z=[^& ]*|(?<=\?)z=[^& ]*&?", b"", await r.readuntil(b"\r\n\r\n"), count=1); w.write(head)
@@ -39,6 +41,10 @@ async def up(r, w):
         h, ext, mask, body = await frame(r)
         if mask and b"" != body:
             plain = bytes(b ^ mask[i & 3] for i, b in enumerate(body))
+            if b'"room.posts"' in plain:
+                q = json.loads(plain)
+                if q.get("m") == "room.posts" and q.get("id") is not None:
+                    room_asked[q["id"]] = q.get("p", {}).get("room", "")
             if b'"thread.open"' in plain:
                 t = json.loads(plain).get("p", {}).get("thread")
                 while mode() == f"open:{t}": await asyncio.sleep(0.05)
@@ -52,16 +58,29 @@ async def up(r, w):
         w.write(h + ext + mask + body); await w.drain()
 
 
-async def down(r, w):
+async def down(r, w, room_asked):
     head = await r.readuntil(b"\r\n\r\n"); w.write(head)
     if b" 101 " not in head[:20]: return await pipe(r, w)   # a plain request, as /hello
     phones.add(w)
     try:
         while True:
             h, ext, mask, body = await frame(r)
-            w.write(h + ext + mask + body); await w.drain()
-            if not asked or body[:1] != b"{": continue
-            thread = asked.pop(json.loads(body).get("id"), None)
+            out_frame = h + ext + mask + body
+            msg = None
+            if (asked or room_asked) and (h[0] & 0x8f) == 0x81 and body[:1] == b"{":
+                try: msg = json.loads(body)
+                except ValueError: msg = None
+            if msg is not None and room_asked and msg.get("id") in room_asked:
+                room = room_asked.pop(msg.get("id"))
+                if msg.get("ok") is True:
+                    room_reads[room] = room_reads.get(room, 0) + 1
+                    extra = room_extra.get(room)
+                    if extra and isinstance(msg.get("result", {}).get("posts"), list):
+                        msg["result"]["posts"].append(extra)
+                        out_frame = text(msg)
+            w.write(out_frame); await w.drain()
+            if msg is None or not asked: continue
+            thread = asked.pop(msg.get("id"), None)
             for n in range(40) if thread and mode() == "tail" else ():
                 e = {"id": f"{thread}-tail{n}", "kind": "assistant", "text": f"Tail {n}: another reply at the end.", "at": 9999999999}
                 w.write(text({"t": "d", "k": "entry", "thread": thread, "entry": e})); await w.drain(); await asyncio.sleep(0.008)
@@ -84,7 +103,8 @@ async def handle(r, w):
     if mode() == "cut": w.close(); return
     rr, rw = await asyncio.open_connection("127.0.0.1", rp)
     live.update((w, rw))
-    jobs = [asyncio.ensure_future(up(r, rw)), asyncio.ensure_future(down(rr, w))]
+    room_asked = {}
+    jobs = [asyncio.ensure_future(up(r, rw, room_asked)), asyncio.ensure_future(down(rr, w, room_asked))]
     await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
     for j in jobs: j.cancel()
     await asyncio.gather(*jobs, return_exceptions=True)
@@ -99,7 +119,17 @@ async def control(r, w):
         job = asyncio.ensure_future(play(json.loads(urllib.parse.unquote(path[6:])))); playing.add(job); job.add_done_callback(playing.discard)
     elif path.startswith("/mode/"): open(os.path.join(d, "mode"), "w").write(path[6:])
     elif path == "/clear": open(pages, "w").close()
+    elif path.startswith("/room-extra/"):
+        rest = path[len("/room-extra/"):]
+        room, _, body = rest.partition("/")
+        note = urllib.parse.unquote(body)
+        if note:
+            room_extra[room] = {"id": f"{room}-extra", "from": "ada", "text": note, "at": 1790000000}
+        else:
+            room_extra.pop(room, None)
     out = open(pages).read().encode() if path == "/pages" and os.path.exists(pages) else b""
+    if path == "/room-reads": out = str(sum(room_reads.values())).encode()
+    elif path.startswith("/room-reads/"): out = str(room_reads.get(path[len("/room-reads/"):], 0)).encode()
     while (await r.readline()).strip(): pass
     w.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(out) + out); await w.drain(); w.close()
 

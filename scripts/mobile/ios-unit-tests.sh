@@ -107,6 +107,7 @@ run render-board RenderBoardTests.swift "" RenderBoard.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run review-model ReviewModelTests.swift "" ReviewModel.swift
 run picture-tries PictureTriesTests.swift "" PictureTries.swift
+run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift

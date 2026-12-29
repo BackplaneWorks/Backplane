@@ -508,20 +508,61 @@ async fn room_posts_from_lines_async(hub: &Arc<Hub>, lines: Vec<usize>, limit: u
             .collect()
     }).await.unwrap_or_default()
 }
-/// `room.posts`: the newest `limit` posts of a room, oldest first (`{id, from, text, at}`).
-pub async fn room_posts(hub: &Arc<Hub>, room: &str, limit: usize) -> Option<Vec<serde_json::Value>> {
+/// Result of looking up a room's posts: distinguishes confirmed deletion (`RoomDeleted`)
+/// from temporary unavailability (bots/mirror not ready yet, or never-seen room).
+#[derive(Debug)]
+pub enum RoomPostsStatus {
+    Found(Vec<serde_json::Value>),
+    Deleted,
+    Missing,
+}
+
+/// `room.posts` lookup distinguishing live rooms, confirmed `RoomDeleted` rooms, and unavailable/missing rooms.
+pub async fn room_posts_status(hub: &Arc<Hub>, room: &str, limit: usize) -> RoomPostsStatus {
     if room.contains('~') {
         let link = crate::net::far::link(room);
-        let mut lines = None; on_far(hub, &link, |_, w| lines = w.room(room).map(|_| w.room_lines.get(room).cloned().unwrap_or_default()));
-        let lines = lines?; let fv = hub.far()?;
-        return Some(lines.iter().rev().take(limit).rev().filter_map(|n| fv.event(&link, *n)).filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .map(|e| room_post(hub, &e)).collect())
+        let mut state: Option<Result<Vec<usize>, bool>> = None;
+        on_far(hub, &link, |_, w| {
+            if w.room(room).is_some() {
+                state = Some(Ok(w.room_lines.get(room).cloned().unwrap_or_default()));
+            } else {
+                state = Some(Err(w.rooms.get(room).is_some_and(|r| r.deleted)));
+            }
+        });
+        return match state {
+            Some(Ok(lines)) => {
+                let Some(fv) = hub.far() else { return RoomPostsStatus::Missing };
+                let posts = lines.iter().rev().take(limit).rev()
+                    .filter_map(|n| fv.event(&link, *n))
+                    .filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .map(|e| room_post(hub, &e))
+                    .collect();
+                RoomPostsStatus::Found(posts)
+            }
+            Some(Err(true)) => RoomPostsStatus::Deleted,
+            _ => RoomPostsStatus::Missing,
+        };
     }
-    let b = of(hub)?; let w = b.world_read().await;
-    w.room(room)?;
+    let Some(b) = of(hub) else { return RoomPostsStatus::Missing };
+    let w = b.world_read().await;
+    if w.room(room).is_none() {
+        return if w.rooms.get(room).is_some_and(|r| r.deleted) {
+            RoomPostsStatus::Deleted
+        } else {
+            RoomPostsStatus::Missing
+        };
+    }
     let lines = w.room_lines.get(room).cloned().unwrap_or_default();
     drop(w);
-    Some(room_posts_from_lines_async(hub, lines, limit).await)
+    RoomPostsStatus::Found(room_posts_from_lines_async(hub, lines, limit).await)
+}
+
+/// `room.posts`: the newest `limit` posts of a room, oldest first (`{id, from, text, at}`).
+pub async fn room_posts(hub: &Arc<Hub>, room: &str, limit: usize) -> Option<Vec<serde_json::Value>> {
+    match room_posts_status(hub, room, limit).await {
+        RoomPostsStatus::Found(posts) => Some(posts),
+        RoomPostsStatus::Deleted | RoomPostsStatus::Missing => None,
+    }
 }
 
 #[cfg(test)]

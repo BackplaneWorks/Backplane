@@ -12,7 +12,12 @@ final class HistoryUITests: XCTestCase {
         guard env["HISTORY_LINK"] != nil, env["HISTORY_CTL"] != nil else { throw XCTSkip("Requires HISTORY_LINK and HISTORY_CTL") }
         continueAfterFailure = true
     }
-    override func tearDown() async throws { if env["HISTORY_CTL"] != nil { _ = try? await ctl("mode/") } }
+    override func tearDown() async throws {
+        if env["HISTORY_CTL"] != nil {
+            _ = try? await ctl("mode/")
+            _ = try? await ctl("room-extra/r2")
+        }
+    }
 
     private func ctl(_ path: String) async throws -> String {
         let (d, _) = try await URLSession.shared.data(from: URL(string: env["HISTORY_CTL"]! + path)!)
@@ -177,6 +182,45 @@ final class HistoryUITests: XCTestCase {
         XCTAssertTrue(retry.waitForNonExistence(timeout: 20), "the hub is back: no Retry"); sleep(3)
         let resumed = try await pages("fail").count
         XCTAssertGreaterThan(resumed, held2, "and the page is read with no touch"); shot("resumed")
+    }
+
+    /// Backgrounding a room while the connection drops must never blank the messages or lose the composer draft,
+    /// and reconnecting must immediately refresh and display newly arrived posts.
+    @MainActor func testRoomResumesWithoutBlanking() async throws {
+        _ = try await ctl("mode/")
+        _ = try await ctl("room-extra/r2")
+        app.terminate()
+        app.launchEnvironment = ["BACKPLANE_LINK": env["HISTORY_LINK"]!, "BACKPLANE_OPEN_URL": "backplane://room/r2"]
+        if env["HISTORY_SCROLL17"] == "1" { app.launchEnvironment["BACKPLANE_SCROLL17"] = "1" }
+        app.launchArguments = ["-BackplaneLang", "en", "-AppleLanguages", "(en)", "-alerts.later.at", "9999999999", "-data.drafts", "{}"]
+        app.launch()
+        let composer = app.descendants(matching: .any).matching(identifier: "data.room.composer").firstMatch
+        let last = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Room message 40'")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 25))
+        XCTAssertTrue(composer.waitForExistence(timeout: 5))
+        composer.tap()
+        composer.typeText("34567")
+        XCTAssertEqual(composer.value as? String, "34567", "draft should be in the composer before backgrounding")
+
+        let marker = "Room refreshed \(Int(Date().timeIntervalSince1970))"
+        let encodedMarker = marker.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? marker
+        XCUIDevice.shared.press(.home)
+        _ = try await ctl("mode/cut")
+        _ = try await ctl("room-extra/r2/" + encodedMarker)
+        try await Task.sleep(for: .milliseconds(500))
+        app.activate()
+        XCTAssertTrue(last.exists)
+        XCTAssertFalse(last.waitForNonExistence(timeout: 3.5), "a failed poll erased the room")
+        XCTAssertEqual(composer.value as? String, "34567")
+
+        let before = Int(try await ctl("room-reads/r2")) ?? 0
+        _ = try await ctl("mode/")
+        let refreshed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", marker)).firstMatch
+        XCTAssertTrue(refreshed.waitForExistence(timeout: 12), "the room did not refresh and show the new post on reconnect")
+        let after = Int(try await ctl("room-reads/r2")) ?? 0
+        XCTAssertGreaterThan(after, before, "the room did not complete a fresh room.posts read on reconnect")
+        XCTAssertTrue(last.exists)
+        XCTAssertEqual(composer.value as? String, "34567")
     }
 }
 #endif
