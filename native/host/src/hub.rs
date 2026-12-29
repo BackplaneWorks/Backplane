@@ -297,6 +297,7 @@ pub struct SentPicture {
     pub thread_entries: Option<crate::presenter::DeferredEntries>,
     pub viewer_mech: Option<crate::presenter::DeferredViewerMech>,
     pub project_page: Option<(u64, Arc<Value>)>,
+    pub usage: Option<(u64, Arc<Value>)>,
     pub window: Option<Arc<Value>>,
     pub thread_parts: Option<crate::present::thread::DeferredThreadParts>,
 }

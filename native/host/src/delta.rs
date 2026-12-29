@@ -349,6 +349,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_viewer_mech: Option<&'a crate::presenter::DeferredViewerMech>,
     pub old_project_page: Option<(u64, &'a Value)>,
     pub new_project_page: Option<(u64, &'a Value)>,
+    pub old_usage: Option<(u64, &'a Value)>,
+    pub new_usage: Option<(u64, &'a Value)>,
     pub old_window: Option<&'a Value>,
     pub new_window: Option<&'a Value>,
     pub old_thread_parts: Option<&'a crate::present::thread::DeferredThreadParts>,
@@ -532,6 +534,7 @@ fn hydrate_shown_clone(
     thread_entries: Option<&crate::presenter::DeferredEntries>,
     viewer_mech: Option<&crate::presenter::DeferredViewerMech>,
     project_page: Option<(u64, &Value)>,
+    usage: Option<(u64, &Value)>,
     thread_parts: Option<&crate::present::thread::DeferredThreadParts>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
@@ -552,6 +555,12 @@ fn hydrate_shown_clone(
                 continue;
             }
         }
+        if k == "usage" {
+            if let Some((_, u)) = usage {
+                out.insert(k.clone(), u.clone());
+                continue;
+            }
+        }
         let val = resolve_snap_val(k.as_str(), v, snap, bots_in_body);
         out.insert(k.clone(), val.into_owned());
     }
@@ -562,7 +571,7 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
     let Some(sc) = snap_ctx else { return n.clone() };
     let Some(b) = n.as_object() else { return n.clone() };
     match at {
-        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() => {
+        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() => {
             let mut out = serde_json::Map::with_capacity(b.len());
             for (k, v) in b {
                 if k == "window" {
@@ -572,8 +581,8 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
                     }
                 } else if k == "shown" {
                     if let Some(sm) = v.as_object() {
-                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() {
-                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_thread_parts));
+                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() {
+                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts));
                             continue;
                         }
                     }
@@ -585,8 +594,8 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
         [StepRef::Key("window")] => {
             if let Some(w) = sc.new_window { w.clone() } else { n.clone() }
         }
-        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() => {
-            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_thread_parts)
+        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() => {
+            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts)
         }
         [StepRef::Key("shown"), StepRef::Key("thread")] if sc.has_new_thread_defer() => {
             hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_thread_parts)
@@ -929,6 +938,20 @@ fn diff_node<'a>(
                                 }
                                 let rx = sc.old_project_page.map(|(_, v)| v).unwrap_or(x);
                                 let ry = sc.new_project_page.map(|(_, v)| v).unwrap_or(y);
+                                if std::ptr::eq(rx, ry) {
+                                    continue;
+                                }
+                                at.push(StepRef::Key(kstr));
+                                if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
+                                at.pop();
+                                continue;
+                            }
+                            if kstr == "usage" {
+                                if matches!((sc.old_usage, sc.new_usage), (Some((oi, _)), Some((ni, _))) if oi != 0 && oi == ni) {
+                                    continue;
+                                }
+                                let rx = sc.old_usage.map(|(_, v)| v).unwrap_or(x);
+                                let ry = sc.new_usage.map(|(_, v)| v).unwrap_or(y);
                                 if std::ptr::eq(rx, ry) {
                                     continue;
                                 }
@@ -1742,5 +1765,90 @@ mod tests {
         }
         let defer_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!("BENCH view.delta shown.thread: inline={full_us:.1}us deferred={defer_us:.1}us speedup={:.1}x", full_us / defer_us.max(0.001));
+    }
+
+    #[test]
+    fn deferred_usage_parity_and_bench() {
+        let mut st = crate::state::State::new();
+        let now: u64 = 1_785_000_000;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"u1","project":"p1","title":"T","provider":"claude","model":"claude-opus-5-5","at":10}));
+        st.apply(&json!({"$":"TurnChanged","thread":"u1","state":"running","at":now - 20}));
+        let ring: Vec<String> = (0..30u64).map(|k| {
+            let at = now - 3000 + k * 97;
+            format!("{}/15000000/{}/{}/claude-opus-5-5", 12_000 + k * 500, 40_000 + k * 2000, at)
+        }).collect();
+        st.apply(&json!({"$":"SettingSet","key":"usage.u1","value":"110000/200000","at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.u1","value":"30/50000/800000/40000/25000/0/2500000000/30/30","at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.u1","value":"claude|claude-opus-5-5\t20/30000/500000/25000/15000/0/1800000000/20/20/0/0\nclaude|claude-sonnet-5-5\t10/20000/300000/15000/10000/0/700000000/10/10/0/0","at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tr.u1","value":ring.join(" "),"at":now - 30}));
+        st.apply(&json!({"$":"SettingSet","key":"turn.last.u1","value":format!("1500/40000/2000/800/0/90000000/{}/irwotc/claude|claude-opus-5-5", now - 125),"at":now - 40}));
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.u1","value":"400/12000/500/200/15000000","at":now - 10}));
+
+        let (uid1, uarc1, _) = crate::present::keys::usage_and_chip_arc(&st, "u1", now);
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.u1","value":"900/25000/1200/400/30000000","at":now + 5}));
+        let (uid2, uarc2, _) = crate::present::keys::usage_and_chip_arc(&st, "u1", now + 5);
+        assert_ne!(uid1, uid2);
+
+        let make_shown = |title: &str, u: Option<&Value>, defer: bool| -> Value {
+            let mut sm = serde_json::Map::new();
+            sm.insert("title".into(), json!(title));
+            if let Some(uv) = u {
+                sm.insert("usage".into(), if defer { Value::Null } else { uv.clone() });
+                sm.insert("tokChip".into(), json!("12k"));
+            }
+            json!({"shown": Value::Object(sm)})
+        };
+
+        let o_def = make_shown("T", Some(uarc1.as_ref()), true);
+        let n_def_same = make_shown("T", Some(uarc1.as_ref()), true);
+        let n_def_diff = make_shown("T", Some(uarc2.as_ref()), true);
+        let o_full = make_shown("T", Some(uarc1.as_ref()), false);
+        let n_full_same = make_shown("T", Some(uarc1.as_ref()), false);
+        let n_full_diff = make_shown("T", Some(uarc2.as_ref()), false);
+        let room_view = make_shown("Room", None, true);
+
+        // 1. Same usage_id: zero ops, O(1) skip
+        let ctx_same = SnapDiffCtx { old_usage: Some((uid1, uarc1.as_ref())), new_usage: Some((uid1, uarc1.as_ref())), ..Default::default() };
+        let ops_same = diff_with_snaps(&o_def, &n_def_same, &ctx_same).unwrap();
+        assert!(ops_same.is_empty(), "unchanged deferred usage must emit zero ops");
+        assert_eq!(ops_same, diff(&o_full, &n_full_same).unwrap());
+
+        // 2. Updated usage_id (turn.live): exact parity with full diff
+        let ctx_diff = SnapDiffCtx { old_usage: Some((uid1, uarc1.as_ref())), new_usage: Some((uid2, uarc2.as_ref())), ..Default::default() };
+        let ops_diff = diff_with_snaps(&o_def, &n_def_diff, &ctx_diff).unwrap();
+        assert!(!ops_diff.is_empty());
+        assert_eq!(ops_diff, diff(&o_full, &n_full_diff).unwrap());
+        assert_eq!(apply(&ops_diff, &o_full), n_full_diff);
+
+        // 3. Room (no usage) -> Thread (deferred usage): hydrates usage & preserves key order
+        let ctx_enter = SnapDiffCtx { new_usage: Some((uid2, uarc2.as_ref())), ..Default::default() };
+        let ops_enter = diff_with_snaps(&room_view, &n_def_diff, &ctx_enter).unwrap();
+        assert_eq!(ops_enter, diff(&room_view, &n_full_diff).unwrap());
+        let applied_enter = apply(&ops_enter, &room_view);
+        assert_eq!(applied_enter, n_full_diff);
+        let keys_got: Vec<&String> = applied_enter["shown"].as_object().unwrap().keys().collect();
+        let keys_exp: Vec<&String> = n_full_diff["shown"].as_object().unwrap().keys().collect();
+        assert_eq!(keys_got, keys_exp, "key order must be preserved");
+
+        // 4. Thread (deferred usage) -> Room (no usage)
+        let ctx_leave = SnapDiffCtx { old_usage: Some((uid2, uarc2.as_ref())), ..Default::default() };
+        let ops_leave = diff_with_snaps(&n_def_diff, &room_view, &ctx_leave).unwrap();
+        assert_eq!(ops_leave, diff(&n_full_diff, &room_view).unwrap());
+        assert_eq!(apply(&ops_leave, &n_full_diff), room_view);
+
+        // 5. Benchmark inline vs deferred usage diff
+        let iters = 1000usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(diff(&o_full, &n_full_same).unwrap());
+        }
+        let full_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(diff_with_snaps(&o_def, &n_def_same, &ctx_same).unwrap());
+        }
+        let defer_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH view.delta shown.usage: inline={full_us:.2}us deferred={defer_us:.2}us speedup={:.1}x", full_us / defer_us.max(0.001));
     }
 }

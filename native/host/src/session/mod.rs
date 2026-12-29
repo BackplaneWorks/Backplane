@@ -85,6 +85,7 @@ struct Frozen {
     entries: Option<crate::presenter::DeferredEntries>,
     viewer_mech: Option<crate::presenter::DeferredViewerMech>,
     project_page: Option<(u64, Arc<Value>)>,
+    usage: Option<(u64, Arc<Value>)>,
     window: Option<Arc<Value>>,
     thread_parts: Option<crate::present::thread::DeferredThreadParts>,
 }
@@ -153,6 +154,7 @@ impl SentPicture {
             entries: self.thread_entries,
             viewer_mech: self.viewer_mech,
             project_page: self.project_page,
+            usage: self.usage,
             window: self.window,
             thread_parts: self.thread_parts,
         })
@@ -169,6 +171,7 @@ impl SentPicture {
             thread_entries: old.entries.clone(),
             viewer_mech: old.viewer_mech.clone(),
             project_page: old.project_page.clone(),
+            usage: old.usage.clone(),
             window: old.window.clone(),
             thread_parts: old.thread_parts.clone(),
         })
@@ -186,6 +189,7 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
         + old.picker_agents.as_ref().map_or(0, |(id, a)| cached_arc_frame_bytes(*id, a))
         + old.viewer_mech.as_ref().map_or(0, |m| cached_arc_frame_bytes(m.id, &m.value))
         + old.project_page.as_ref().map_or(0, |(id, p)| cached_arc_frame_bytes(*id, p))
+        + old.usage.as_ref().map_or(0, |(id, u)| cached_arc_frame_bytes(*id, u))
         + old.window.as_ref().map_or(0, |w| cached_arc_frame_bytes(Arc::as_ptr(w) as u64, w))
         + old.thread_parts.as_ref().and_then(|tp| tp.keys.as_ref()).map_or(0, |tk| cached_arc_map_frame_bytes(tk.id, &tk.map));
     if bytes > COLD_BODY_BYTES {
@@ -253,7 +257,7 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
     let mut sent = Vec::new();
     for i in 1..=16 {
         let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
-            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, window: None, thread_parts: None };
+            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None };
         keep_sent(&mut sent, SentBody { token: i.to_string(), picture: Picture::Current(Box::new(picture)) }, "");
     }
     assert_eq!(sent.len(), SENT_KEEP);
@@ -273,7 +277,7 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     let reply = |c: &mut Conn, rev, token: &str, text: &str| {
         let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
         let result = json!({"remoteReady":true,"shown":{"text":text},"window":{"older":"cursor"}});
-        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None)
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None, None)
     };
     let large = "x".repeat(COLD_BODY_BYTES);
     assert_eq!(reply(&mut conn, 1, "", &large)["shown"]["text"], large);
@@ -1093,7 +1097,7 @@ impl Hub {
                 return vec![unavailable(&id)];
             }
         }; // (content-free: kind, action and the presenter's reason)
-        let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents, presented.thread_entries, presented.viewer_mech, presented.project_page);
+        let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_usage) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents, presented.thread_entries, presented.viewer_mech, presented.project_page, presented.usage);
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
@@ -1123,7 +1127,7 @@ impl Hub {
         } else {
             None
         };
-        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_window, presented_thread_parts));
+        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_usage, presented_window, presented_thread_parts));
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -1805,6 +1809,7 @@ impl Hub {
         thread_entries: Option<crate::presenter::DeferredEntries>,
         viewer_mech: Option<crate::presenter::DeferredViewerMech>,
         project_page: Option<(u64, std::sync::Arc<Value>)>,
+        usage: Option<(u64, std::sync::Arc<Value>)>,
         window: Option<std::sync::Arc<Value>>,
         thread_parts: Option<crate::present::thread::DeferredThreadParts>,
     ) -> Value {
@@ -1832,6 +1837,9 @@ impl Hub {
                 }
                 if let Some((_, pp)) = project_page.as_ref() {
                     crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
+                }
+                if let Some((_, u)) = usage.as_ref() {
+                    crate::present::screen::hydrate_usage_in_place(sm, u.as_ref());
                 }
                 if let Some(tp) = thread_parts.as_ref() {
                     crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
@@ -1877,6 +1885,8 @@ impl Hub {
                 new_viewer_mech: viewer_mech.as_ref(),
                 old_project_page: old_s.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_project_page: project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_usage: old_s.usage.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_usage: usage.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_window: old_s.window.as_deref(),
                 new_window: window.as_deref(),
                 old_thread_parts: old_s.thread_parts.as_ref(),
@@ -1891,7 +1901,7 @@ impl Hub {
             }
             None if crate::delta::draft_is_long(draft) => {
                 let hydrated;
-                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || window.is_some() || thread_parts.is_some() {
+                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || usage.is_some() || window.is_some() || thread_parts.is_some() {
                     let mut b = body.clone();
                     if let (Some(w), Some(bo)) = (window.as_deref(), b.as_object_mut()) {
                         if bo.contains_key("window") {
@@ -1913,6 +1923,9 @@ impl Hub {
                         }
                         if let Some((_, pp)) = project_page.as_ref() {
                             crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
+                        }
+                        if let Some((_, u)) = usage.as_ref() {
+                            crate::present::screen::hydrate_usage_in_place(sm, u.as_ref());
                         }
                         if let Some(tp) = thread_parts.as_ref() {
                             crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
@@ -1951,6 +1964,9 @@ impl Hub {
                         if let Some((_, pp)) = project_page.as_ref() {
                             crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                         }
+                        if let Some((_, u)) = usage.as_ref() {
+                            crate::present::screen::hydrate_usage_in_place(sm, u.as_ref());
+                        }
                         if let Some(tp) = thread_parts.as_ref() {
                             crate::present::thread::hydrate_thread_parts_in_place(sm, tp);
                         }
@@ -1962,7 +1978,7 @@ impl Hub {
             }
         };
         keep_sent(&mut c.sent, SentBody { token, picture: Picture::Current(Box::new(SentPicture {
-            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, window, thread_parts
+            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, usage, window, thread_parts
         })) }, base);
         out
     }

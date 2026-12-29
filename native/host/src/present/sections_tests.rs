@@ -2213,5 +2213,87 @@ fn project_page_cache_parity_and_invalidation_matrix() {
     clear_proj_row_cache();
 }
 
+#[test]
+fn proj_row_cache_hits_swarm_patch_on_live_swarm_turn_change_with_parity() {
+    let _guard = proj_row_cache_test_lock();
+    let now: u64 = 1_785_000_000;
+    let mut st = State::new();
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now - 5000}));
+    st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Backplane","root":"/home/user/backplane","at":now - 10_000}));
+    for ti in 0..24usize {
+        let tid = format!("t1_{ti:02}");
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("Work {ti}"),"at":now - 1000 - ti as u64 * 10}));
+        st.apply(&json!({"$":"TurnChanged","thread":tid,"state":if ti < 3 { "running" } else { "completed" },"at":now - 500 - ti as u64 * 10}));
+    }
+    // Two live swarms on p1 with 6 members total; members transition Running <-> Completed
+    for mi in 0..6usize {
+        let mid = format!("swm_{mi}");
+        st.apply(&json!({"$":"ThreadCreated","id":mid,"project":"p1","title":format!("Swarm member {mi}"),"at":now - 200}));
+        st.apply(&json!({"$":"TurnChanged","thread":mid,"state":if mi < 4 { "running" } else { "completed" },"at":now - 30}));
+    }
+    st.apply(&json!({"$":"RoomSet","id":"sw_a","name":"Swarm A","kind":"swarm","project":"p1","state":"active","members":"thread:swm_0\nthread:swm_1\nthread:swm_2","at":now - 30}));
+    st.apply(&json!({"$":"RoomSet","id":"sw_b","name":"Swarm B","kind":"swarm","project":"p1","state":"active","members":"thread:swm_3\nthread:swm_4\nthread:swm_5","at":now - 25}));
+    st.rebuild_pebble_index();
+
+    let far: Vec<(String, &State)> = vec![];
+    let merged0 = crate::present::merged::merged_projects_in(
+        &st, &far, &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &|_| String::new(), &|_| String::new(),
+    );
+    let cm = crate::present::merged::CachedMerged::from_merged(&merged0, &st, &far);
+    let open = HashSet::new();
+
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    // Warm ProjRowCache (2-hit admission)
+    for _ in 0..2 {
+        let c = Ctx { hub: "h1", now, query: "", open: &open, selected: "t1_00" };
+        let (mut rows, def) = cm.hydrate_lazy(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None);
+    }
+
+    let check_transition = |st: &mut State, member: &str, state_str: &str, at: u64, sel: &str, expect_patch_hit: bool, label: &str| {
+        st.apply(&json!({"$":"TurnChanged","thread":member,"state":state_str,"at":at}));
+        let c = Ctx { hub: "h1", now: at, query: "", open: &open, selected: sel };
+        let hits_before = proj_row_swarm_patch_hits();
+        let (mut rows_cached, def_cached) = cm.hydrate_lazy(st, &far);
+        let (sec_cached, jump_cached, _, _, _) = build_and_jump_cached_with_page_lazy_far(
+            st, &far, &mut rows_cached, LazySource { cm: &cm, deferred: &def_cached }, &Value::Null, &c, None, None, None, None,
+        );
+        let hits_after = proj_row_swarm_patch_hits();
+        if expect_patch_hit {
+            assert!(hits_after > hits_before, "{label}: expected ProjRowCache swarm in-place patch hit, got {hits_before} -> {hits_after}");
+        } else {
+            assert_eq!(hits_after, hits_before, "{label}: expected ProjRowCache swarm patch bypass when live swarm member is selected");
+        }
+        set_proj_row_cache_disabled(true);
+        let rows_ref = cm.hydrate(st, &far);
+        let (sec_cold, jump_cold, _, _, _) = build_and_jump_cached_with_page(
+            st, &rows_ref, &Value::Null, &c, None, None, None, None,
+        );
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec_cached, sec_cold, "{label}: sections parity mismatch");
+        assert_eq!(jump_cached, jump_cold, "{label}: jump parity mismatch");
+    };
+
+    // 1. swm_0 completes while swm_1/swm_2 still run (running_count_unsnoozed -1, sw_running unchanged) -> MUST hit patch!
+    check_transition(&mut st, "swm_0", "completed", now + 2, "t1_00", true, "swm_0 completed (sw_running unchanged)");
+    // 2. swm_3 completes (only running member of sw_b: both running_count_unsnoozed -1 AND sw_running -1) -> MUST hit patch!
+    check_transition(&mut st, "swm_3", "completed", now + 4, "t1_00", true, "swm_3 completed (sw_running -1)");
+    // 3. swm_3 restarts -> MUST hit patch!
+    check_transition(&mut st, "swm_3", "running", now + 6, "t1_00", true, "swm_3 running (sw_running +1)");
+    // 4. swm_0 fails -> MUST hit patch!
+    check_transition(&mut st, "swm_0", "failed", now + 8, "t1_00", true, "swm_0 failed");
+    // 5. When a live swarm member IS c.selected: warm for sel="swm_1", then mutate swm_1 -> bypasses patch and keeps parity!
+    for _ in 0..2 {
+        let c = Ctx { hub: "h1", now: now + 9, query: "", open: &open, selected: "swm_1" };
+        let (mut rows, def) = cm.hydrate_lazy(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None);
+    }
+    check_transition(&mut st, "swm_1", "completed", now + 10, "swm_1", false, "selected live swarm member completed");
+
+    clear_proj_row_cache();
+}
+
+
 
 

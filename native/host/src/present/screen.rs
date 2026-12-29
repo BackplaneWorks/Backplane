@@ -427,19 +427,47 @@ impl SidebarMap {
         discarded: &mut Vec<Value>,
         work: &mut Vec<Arc<crate::retained::DeferredPack>>,
     ) -> Self {
-        let Some(prev) = prev else { return Self(crate::retained::Packed::from_hot_batch_into(fields, work)) };
         let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
         let mut fresh = serde_json::Map::new();
         for (k, v) in fields {
-            let skip_reuse = k == "sections" || (k == "projects" && !v.as_array().is_some_and(Vec::is_empty));
-            if !skip_reuse {
-                if let Some(p) = prev.field(&k) {
-                    if let Some(hot) = p.try_get_hot() {
-                        let mut budget = Self::REUSE_NODE_BUDGET;
-                        if crate::delta::value_eq_ordered_bounded(&hot, &v, &mut budget) {
-                            reused.push((k, p.clone()));
-                            discarded.push(v);
-                            continue;
+            if k == "sections" {
+                if let Value::Array(arr) = v {
+                    let prev_arr = prev.and_then(|p| p.field("sections")).and_then(crate::retained::Packed::try_get_hot_array);
+                    let mut items: Vec<Arc<Value>> = Vec::with_capacity(arr.len());
+                    for sec in arr {
+                        let mut reused_sec = None;
+                        if let Some(pa) = prev_arr.as_deref() {
+                            if let Some(sid) = sec.get("id").and_then(Value::as_str) {
+                                if let Some(old_sec) = pa.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(sid)) {
+                                    let mut budget = 2048;
+                                    if crate::delta::value_eq_ordered_bounded(old_sec.as_ref(), &sec, &mut budget) {
+                                        reused_sec = Some(Arc::clone(old_sec));
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(old_arc) = reused_sec {
+                            discarded.push(sec);
+                            items.push(old_arc);
+                        } else {
+                            items.push(Arc::new(sec));
+                        }
+                    }
+                    reused.push((k, crate::retained::Packed::new_pending_array(items, work)));
+                    continue;
+                }
+            }
+            if let Some(prev) = prev {
+                let skip_reuse = k == "projects" && !v.as_array().is_some_and(Vec::is_empty);
+                if !skip_reuse {
+                    if let Some(p) = prev.field(&k) {
+                        if let Some(hot) = p.try_get_hot() {
+                            let mut budget = Self::REUSE_NODE_BUDGET;
+                            if crate::delta::value_eq_ordered_bounded(&hot, &v, &mut budget) {
+                                reused.push((k, p.clone()));
+                                discarded.push(v);
+                                continue;
+                            }
                         }
                     }
                 }
@@ -692,6 +720,13 @@ pub fn hydrate_viewer_mech_in_place(shown: &mut serde_json::Map<String, Value>, 
 pub fn hydrate_project_page_in_place(shown: &mut serde_json::Map<String, Value>, project_page: &Value) {
     if let Some(slot) = shown.get_mut("projectPage") {
         *slot = project_page.clone();
+    }
+}
+
+/// Replace the `Value::Null` placeholder in `shown["usage"]` in-place, preserving exact key order.
+pub fn hydrate_usage_in_place(shown: &mut serde_json::Map<String, Value>, usage: &Value) {
+    if let Some(slot) = shown.get_mut("usage") {
+        *slot = usage.clone();
     }
 }
 
@@ -1958,7 +1993,7 @@ impl Recent {
     }
     fn draw(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
-        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
+        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
         if !mine(params) { return refused("target.or-native-sidebar") }
@@ -2616,7 +2651,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
 }
 fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,pre_merged: Option<&[super::merged::MergedProject<'a>]>,p: &Value,env: ViewEnv<'_>) -> Option<(crate::presenter::Presented, Option<DeferredSidebarPack>)> {
     prof!("present.unified");
-    let plain = |v: Value| (crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None }, None);
+    let plain = |v: Value| (crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None }, None);
     let hub_info = env.hub_info(p);
     if text(p,"action")=="proj-go" { match find_go(st,p) { Some(c)=>return recent_unified(st,far,un,&c).map(plain), None=>{ let mut c=p.clone(); c["action"]=json!("proj-find-q"); c["value"]=json!(""); return recent_unified(st,far,un,&c).map(plain) } } }
     // a file clicked in a message or a note (present/filelink.rs): its project's thread and the viewer tab that draws it, never the system's app;
@@ -4562,7 +4597,16 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // the query in force, said back once the box has been used (the client takes it when it is not what it sent: Enter clears it)
     if session["drafts"].as_object().map_or(false,|d|d.contains_key("@f.pq")) { shown["search"]=json!({"query":query,"hint":"Search\u{2026}"}); }
     if !text(&session["drafts"], "@proj.open").is_empty() { let f=picker::folders(&session["drafts"],&crate::plat::dirs::home_or_empty(),&st.projects.iter().filter(|(_,p)|!p.removed).map(|(id,p)|(p.root.as_str(),id.as_str())).collect::<Vec<_>>()); if !f.is_null() { shown["folders"]=f; } } // (present only while the picker is open)
-    if !thread.is_empty() { let (usage_val, tok_chip_val) = { prof!("present.unified.usage"); super::keys::usage_and_chip(tst, thread, now_s) }; shown["usage"] = usage_val; shown["tokChip"] = json!(tok_chip_val);
+    let mut out_usage: Option<(u64, Arc<Value>)> = None;
+    if !thread.is_empty() {
+        let (usage_id, usage_arc, tok_chip_val) = { prof!("present.unified.usage"); super::keys::usage_and_chip_arc(tst, thread, now_s) };
+        if defer_snap {
+            shown["usage"] = Value::Null;
+            out_usage = Some((usage_id, usage_arc));
+        } else {
+            shown["usage"] = (*usage_arc).clone();
+        }
+        shown["tokChip"] = json!(tok_chip_val);
         // infinite context: the thread's memory progress (bots/recall/progress.rs, put in by the session), the chip's bar and words instead of the session's context
         if p["memory"].is_object() { shown["memory"]=p["memory"].clone(); } } // the Context panel (present/tokstats.rs `usage`) and its chip
     if bot_page.is_object() {
@@ -4657,6 +4701,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         thread_entries: out_thread_entries,
         viewer_mech: out_viewer_mech,
         project_page: out_project_page,
+        usage: out_usage,
     }, deferred_pack))
 }
 
@@ -5821,6 +5866,8 @@ mod selected_thread_tests {
                 old_bots_in_body: prev_pr.snap_bots_in_body,
                 new_bots_in_body: pr.snap_bots_in_body,
                 skip_inv: prev_pr.snap.as_ref().zip(pr.snap.as_ref()).is_some_and(|(a, b)| a.inv_id != 0 && a.inv_id == b.inv_id),
+                old_usage: prev_pr.usage.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_usage: pr.usage.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 ..Default::default()
             };
             let t1 = Instant::now();

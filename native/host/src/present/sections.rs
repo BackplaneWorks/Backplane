@@ -1539,9 +1539,8 @@ impl<'a> SwarmCache<'a> {
         Self { states: unique, has_room_home, live_by_state_proj, ended_indices, max_ended_last, max_done_ended_last }
     }
 
-    fn swarm_refs_of<'b>(&'b self, p: &'b MergedProject<'a>) -> Vec<SwarmRef<'b>> {
-        if self.live_by_state_proj.is_empty() { return vec![] }
-        let mut out = vec![];
+    fn for_each_swarm_ref_of<'b>(&'b self, p: &'b MergedProject<'a>, mut f: impl FnMut(SwarmRef<'b>)) {
+        if self.live_by_state_proj.is_empty() { return }
         for (si, &s) in self.states.iter().enumerate() {
             let ptr = s as *const State as usize;
             let check_home = self.has_room_home[si];
@@ -1549,10 +1548,16 @@ impl<'a> SwarmCache<'a> {
                 let Some(rooms) = self.live_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
                 if !s.projects.contains_key(pid.as_str()) { continue }
                 for (room, nav, l) in rooms {
-                    out.push(SwarmRef { s, check_home, machine: machine.as_str(), room, nav, l });
+                    f(SwarmRef { s, check_home, machine: machine.as_str(), room, nav, l });
                 }
             }
         }
+    }
+
+    fn swarm_refs_of<'b>(&'b self, p: &'b MergedProject<'a>) -> Vec<SwarmRef<'b>> {
+        if self.live_by_state_proj.is_empty() { return vec![] }
+        let mut out = vec![];
+        self.for_each_swarm_ref_of(p, |sr| out.push(sr));
         out
     }
 
@@ -3323,6 +3328,14 @@ fn build_local_project_facts<'a>(
 
 #[cfg(test)]
 static PROJ_ROW_CACHE_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+static PROJ_ROW_SWARM_PATCH_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) fn proj_row_swarm_patch_hits() -> u64 {
+    PROJ_ROW_SWARM_PATCH_HITS.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 #[cfg(test)]
 pub(crate) fn set_proj_row_cache_disabled(disabled: bool) {
@@ -5492,20 +5505,20 @@ fn build_with_deferred<'a>(
         let mut out_rows: Vec<Option<Value>> = (0..items.len()).map(|_| None).collect();
         let mut to_store: Vec<(String, CachedProjRow)> = Vec::new();
         if any_cacheable {
-            if let Ok(g) = proj_row_cache().lock() {
-                if let Some(sc) = g.iter().rev().find(|sc| sc.key == *skey) {
+            if let Ok(mut g) = proj_row_cache().lock() {
+                if let Some(sc) = g.iter_mut().rev().find(|sc| sc.key == *skey) {
                     for (i, (it, meta_opt)) in items.iter().zip(&metas).enumerate() {
                         let Some(meta) = meta_opt else { continue };
-                        if let Some(entry) = sc.rows.get(it.p.key.as_ref()) {
+                        if let Some(entry) = sc.rows.get_mut(it.p.key.as_ref()) {
                             if entry.proj_rev == meta.proj_rev
                                 && entry.done_open_req == meta.done_open_req
                                 && entry.selected == meta.selected
-                                && entry.running_count == meta.running_count
                                 && entry.machines_sig == meta.machines_sig
                                 && entry.far_rev_sig == meta.far_rev_sig
                                 && c.now >= entry.valid_from
                             {
-                                if entry.last_activity == it.p.last_activity
+                                if entry.running_count == meta.running_count
+                                    && entry.last_activity == it.p.last_activity
                                     && entry.sw_sig == meta.sw_sig
                                     && c.now < entry.valid_until
                                 {
@@ -5516,9 +5529,15 @@ fn build_with_deferred<'a>(
                                     && entry.listed_total == meta.listed_total
                                     && entry.was_quiet == meta.is_quiet
                                     && entry.was_made_quiet == meta.made_quiet
+                                    && (meta.selected.is_empty()
+                                        || !st.threads.get(meta.selected.as_str()).is_some_and(|t| {
+                                            (t.pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER) != 0
+                                        }))
                                 {
                                     // Swarm-only or `last_activity`-only change: patch the cached project row
                                     // in place instead of rebuilding all thread rows, menus, and move targets.
+                                    #[cfg(test)]
+                                    PROJ_ROW_SWARM_PATCH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     let mut sw_vu = u64::MAX;
                                     let mut sw_running = 0usize;
                                     let mut sw_needs = 0usize;
@@ -5553,10 +5572,9 @@ fn build_with_deferred<'a>(
                                         let t2 = it.p.last_activity.saturating_add(QUIET);
                                         if t2 > c.now && t2 < new_base_vu { new_base_vu = t2; }
                                     }
-                                    let mut row = entry.value.clone();
-                                    if let Some(o) = row.as_object_mut() {
+                                    if let Some(o) = entry.value.as_object_mut() {
                                         o.insert("swarms".into(), Value::Array(live));
-                                        o.insert("running".into(), Value::from(entry.running_base + sw_running));
+                                        o.insert("running".into(), Value::from(meta.running_count + sw_running));
                                         o.insert("needsCount".into(), Value::from(entry.needs_base + sw_needs));
                                         if every_mode {
                                             let under = entry.under_base + sw_unfolded_len;
@@ -5575,27 +5593,14 @@ fn build_with_deferred<'a>(
                                             o.insert("age".into(), Value::String(age(c.now, it.p.last_activity)));
                                         }
                                     }
-                                    to_store.push((it.p.key.to_string(), CachedProjRow {
-                                        proj_rev: entry.proj_rev,
-                                        last_activity: it.p.last_activity,
-                                        done_open_req: entry.done_open_req,
-                                        sw_sig: meta.sw_sig,
-                                        selected: entry.selected.clone(),
-                                        running_count: entry.running_count,
-                                        machines_sig: entry.machines_sig,
-                                        far_rev_sig: entry.far_rev_sig,
-                                        valid_from: c.now,
-                                        valid_until: new_base_vu.min(sw_vu),
-                                        base_valid_until: new_base_vu,
-                                        running_base: entry.running_base,
-                                        needs_base: entry.needs_base,
-                                        under_base: entry.under_base,
-                                        folded: entry.folded,
-                                        listed_total: entry.listed_total,
-                                        was_quiet: entry.was_quiet,
-                                        was_made_quiet: entry.was_made_quiet,
-                                        value: row.clone(),
-                                    }));
+                                    entry.last_activity = it.p.last_activity;
+                                    entry.sw_sig = meta.sw_sig;
+                                    entry.running_count = meta.running_count;
+                                    entry.running_base = meta.running_count;
+                                    entry.valid_from = c.now;
+                                    entry.valid_until = new_base_vu.min(sw_vu);
+                                    entry.base_valid_until = new_base_vu;
+                                    let mut row = entry.value.clone();
                                     apply_settle_ready(&mut row, it);
                                     out_rows[i] = Some(row);
                                 }
@@ -6380,7 +6385,7 @@ where 'a: 'b
     for p in rows {
         top_cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_ref(), label_owned: None, kind: JumpKind::Project(p) });
     }
-    let pre_local = StateFactsPre::of(st);
+    let pre_local = deferred_facts.map(|df| df.pre_local).unwrap_or_else(|| StateFactsPre::of(st));
     const CHAT_FAST_NON_PLAIN: u32 = crate::state::PB_WANTS_PERSON
         | crate::state::PB_LIMIT_HELD
         | crate::state::PB_OWNS_WORK
@@ -6431,10 +6436,10 @@ where 'a: 'b
     // any rank-3 thread scan begins.
     if let Some((pf, ov, Some(ff))) = pre_facts {
         for (pi, p) in rows.iter().enumerate() {
-            for x in swarm_cache.swarm_refs_of(p) {
+            swarm_cache.for_each_swarm_ref_of(p, |x| {
                 let rank = if !x.settled() && matches!(x.word(), "needs" | "failed") { 0 } else if !x.settled() && x.word() == "running" { 1 } else { 3 };
                 push_cand!(JumpCand { rank, activity: x.activity(), label: x.title(), label_owned: None, kind: JumpKind::LiveSwarm { p, entry: x } });
-            }
+            });
             if let Some(list) = ov.get(&pi) {
                 for f in list {
                     let t = f.t;
@@ -6557,10 +6562,10 @@ where 'a: 'b
             }
         }
         for (pi, p) in rows.iter().enumerate() {
-            for x in swarm_cache.swarm_refs_of(p) {
+            swarm_cache.for_each_swarm_ref_of(p, |x| {
                 let rank = if !x.settled() && matches!(x.word(), "needs" | "failed") { 0 } else if !x.settled() && x.word() == "running" { 1 } else { 3 };
                 push_cand!(JumpCand { rank, activity: x.activity(), label: x.title(), label_owned: None, kind: JumpKind::LiveSwarm { p, entry: x } });
-            }
+            });
             if top_cands.len() < JUMP && swarm_cache.max_ended_last >= cutoff_activity {
                 swarm_cache.for_each_ended_swarm_since(p, cutoff_activity, false, |_, _, room, nav| {
                     push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
