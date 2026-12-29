@@ -48,6 +48,8 @@ class StubEl {
   }
   appendChild(n: StubEl): StubEl { this.children.push(n); return n; }
   addEventListener(ev: string, fn: Listener): void { (this.listeners[ev] ??= []).push(fn); }
+  contains(): boolean { return false; }
+  querySelector(): null { return null; }
   click(): void { (this.listeners.click ?? []).forEach((fn) => fn({ preventDefault() {} })); }
   fire(ev: string, data: Record<string, unknown> = {}): void {
     (this.listeners[ev] ?? []).forEach((fn) => fn({ preventDefault() {}, ...data }));
@@ -153,6 +155,31 @@ describe("Web onboarding 3-step parity", () => {
     expect(acts).toEqual([]);
     enter("BODY");
     expect(acts).toEqual(["ob-next"]);
+  });
+
+  test("an open setup asks the hub again, so a sign-in elsewhere opens the gate; an answer older than a press is dropped", async () => {
+    let tour: { id: string } = pages.gated;
+    let late: ((v: Record<string, unknown>) => void) | null = null;
+    let hold = false;
+    const overlay = new OnboardOverlay({
+      rpc: (m) => (m === "onboard.view" && hold ? new Promise((r) => { late = r; }) : Promise.resolve({ tour, resume: null })),
+      onClose: () => {}, onOpenAccounts: () => {},
+    });
+    const host = (globalThis as unknown as { document: { body: StubEl } }).document.body.children[0];
+    await overlay.refresh();
+    expect(host.byTestId("ob-next")!.disabled).toBe(true);
+    tour = pages.configured;
+    await new Promise((r) => setTimeout(r, 1700));
+    expect(host.byTestId("ob-next")!.disabled).toBe(false);
+    hold = true;
+    const old = overlay.refresh();
+    tour = pages.project;
+    host.byTestId("ob-next")!.click();
+    await new Promise((r) => setTimeout(r, 10));
+    late!({ tour: pages.configured, resume: null });
+    await old;
+    expect(host.byTestId("ob-project")).toBeDefined();
+    overlay.close();
   });
 
   test("each agent shows installed, working and set up, its models and every account; the star picks the default", () => {
