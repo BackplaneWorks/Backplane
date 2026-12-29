@@ -286,14 +286,26 @@ pub fn for_browser(mut v: Value) -> Value {
     v
 }
 
-/// Fast-path dispatch for diff/review requests (`viewer.diff`, `viewer.review`, `viewer.hunk`,
-/// `viewer.git`, `review.*`) so they never enter the large `data::call_core` or `ext::call` debug
-/// stack frames, keeping worker stack usage well under 1 MiB on Windows/macOS/Linux debug builds.
-pub async fn call_fast(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, _is_browser: bool) -> Option<Result<Value, Value>> {
+/// Fast-path dispatch for diff/review and account requests (`viewer.diff`, `viewer.review`,
+/// `viewer.hunk`, `viewer.git`, `review.*`, `accounts.*`, `account.*`) so they never enter the
+/// large `data::call_core` or `ext::call` debug stack frames, keeping worker stack usage well
+/// under 1 MiB on Windows/macOS/Linux debug builds.
+pub async fn call_fast(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
     if matches!(m, "viewer.diff" | "viewer.review" | "viewer.hunk" | "viewer.git" | "review.page" | "review.tick" | "review.comment" | "review.code" | "review.list") {
         return review_boxed(hub, c, m, p).await;
     }
+    if matches!(m, "accounts.page" | "accounts.usage" | "account.view" | "account.act") {
+        return Some(accounts_boxed(hub, c, m, p, is_browser).await);
+    }
     None
+}
+
+#[inline(never)]
+fn accounts_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, m: &'a str, p: &'a Value, is_browser: bool) -> crate::api::Fut<'a, Result<Value, Value>> {
+    Box::pin(async move {
+        let v = accounts(hub, c, m, p).await?;
+        Ok(if is_browser { for_browser(v) } else { v })
+    })
 }
 
 #[inline(never)]
@@ -1526,7 +1538,7 @@ async fn code_review(hub: &Arc<Hub>, c: &mut Conn, m: &str, th: &str, p: &Value)
         // `{review: {summary, scope, scopes, context, files:[{name, from, status, add, del, binary, acts, st?, lines:[{k, t, o, n, i?, g?, s?, c?, h?, a?, st?}]}], comments, held, open, undo}}`
         "viewer.review" => {
             let mut q = json!({"thread":th}); for k in ["scope", "context"] { if p.get(k).is_some() { q[k] = p[k].clone() } }
-            Box::pin(rpc(hub, c, "git.review", q)).await.map(result) // boxed: the request's future is large, and this one is held many futures deep
+            rpc(hub, c, "git.review", q).await.map(result)
         }
         // Stage, Unstage or Discard a hunk, some of its lines (`lines`: their `i`) or a file (`hunk` ""), or Undo the last Discard:
         // `{thread, scope, context, action: stage|unstage|discard|undo, file, hunk, lines?}` → `{text, review}` (the page as it is after). A refusal
@@ -1534,12 +1546,12 @@ async fn code_review(hub: &Arc<Hub>, c: &mut Conn, m: &str, th: &str, p: &Value)
         "viewer.hunk" => {
             let mut q = json!({"thread":th}); for k in ["scope", "context", "action", "file", "hunk", "lines"] { if p.get(k).is_some() { q[k] = p[k].clone() } }
             if !matches!(s(p, "action"), "stage" | "unstage" | "discard" | "undo") { return Err(err("action: stage, unstage, discard or undo")) }
-            Box::pin(rpc(hub, c, "git.hunk", q)).await.map(result) // boxed: the request's future is large, and this one is held many futures deep
+            rpc(hub, c, "git.hunk", q).await.map(result)
         }
         // A comment on lines of the diff and the review it is sent in (files/rv.rs `review.code`): `{thread, op: add|edit|resolve|reopen|drop|send, ...}` → `{id, sent?}`
         "review.code" => {
             let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
-            Box::pin(rpc(hub, c, "review.code", q)).await.map(result) // boxed: the request's future is large, and this one is held many futures deep
+            rpc(hub, c, "review.code", q).await.map(result)
         }
         _ => Err(err("unknown method")),
     }
@@ -1551,7 +1563,7 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
         match m {
             "viewer.diff" => {
                 let mut q = json!({"thread":th}); for k in ["from", "to"] { if p.get(k).is_some() { q[k] = p[k].clone() } }
-                Box::pin(rpc(hub, c, "git.diff", q)).await.map(result) // boxed, as the Diff page's requests below are
+                rpc(hub, c, "git.diff", q).await.map(result)
             }
             // the Diff page (feature "codereview"): in a function of its own, and boxed, so the older requests here carry none of its frame
             "viewer.review" | "viewer.hunk" | "review.code" => Box::pin(code_review(hub, c, m, th, p)).await,
@@ -1569,17 +1581,17 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
             "review.page" => {
                 let (page, mut q) = (s(p, "page"), json!({"thread":th}));
                 match page {
-                    "bom" => { for k in ["a", "b"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } } Box::pin(rpc(hub, c, "review.bom", q)).await.map(result) }
-                    "checks" => { if !s(p, "commit").is_empty() { q["commit"] = p["commit"].clone() } q["trigger"] = json!("manual"); Box::pin(rpc(hub, c, "review.checks", q)).await.map(result) }
+                    "bom" => { for k in ["a", "b"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } } rpc(hub, c, "review.bom", q).await.map(result) }
+                    "checks" => { if !s(p, "commit").is_empty() { q["commit"] = p["commit"].clone() } q["trigger"] = json!("manual"); rpc(hub, c, "review.checks", q).await.map(result) }
                     // the newest release already made: its drawing package and files (a read; nothing is released from here)
-                    "release" => Box::pin(rpc(hub, c, "review.released", q)).await.map(result),
+                    "release" => rpc(hub, c, "review.released", q).await.map(result),
                     _ => Err(err("page: bom or checks")),
                 }
             }
-            "review.tick" => Box::pin(rpc(hub, c, "review.tick", json!({"thread":th,"index":p["index"]}))).await.map(result),
+            "review.tick" => rpc(hub, c, "review.tick", json!({"thread":th,"index":p["index"]})).await.map(result),
             "review.comment" => {
                 let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
-                Box::pin(rpc(hub, c, "review.comment", q)).await.map(|_| json!({}))
+                rpc(hub, c, "review.comment", q).await.map(|_| json!({}))
             }
             _ => { // review.list: this thread's review acts, all of them, from the agents' world (agents/world.rs `reviews`)
                 let cs = crate::files::thread_comments(hub, th).await;

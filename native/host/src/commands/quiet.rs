@@ -91,7 +91,7 @@ fn oid(s: &str) -> Option<()> { let s = s.trim_end(); (matches!(s.len(), 40 | 64
 
 struct Files { h: DefaultHasher, /** a file touched after this is too young */ old: SystemTime }
 impl Files {
-    fn settled(&self, t: SystemTime) -> Option<()> { (t < self.old).then_some(()) }
+    fn settled(&self, t: SystemTime) -> Option<()> { (t <= self.old).then_some(()) }
     /// The file's times, size and number; false when it is not there. None: too young, not a file, or an error.
     fn stat(&mut self, p: &Path) -> Option<bool> {
         use std::io::ErrorKind::{NotADirectory, NotFound};
@@ -179,7 +179,9 @@ mod tests {
         /// Asked until the answer is a kept one, which must be the plain one.
         async fn settle(&self, why: &str) {
             for _ in 0..2 { assert!(!self.ask().await.1, "{why}: git is asked") }
-            let (l, kept) = self.ask().await; assert!(kept, "{why}: and then it is known"); assert_eq!(l, merge::lane(&NotIn::default(), &self.r, "w1", &self.wt).await, "{why}");
+            let (l, kept) = self.ask().await;
+            assert!(kept, "{why}: and then it is known (files={:?})", self.q.files(&(self.r.clone(), "w1".into(), self.wt.clone())).await);
+            assert_eq!(l, merge::lane(&NotIn::default(), &self.r, "w1", &self.wt).await, "{why}");
         }
     }
 

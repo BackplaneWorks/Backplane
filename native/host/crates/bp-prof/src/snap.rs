@@ -185,7 +185,14 @@ mod tests {
         holds_for(1); let s = flush_now().unwrap(); assert_eq!(s["long_holds"], json!([])); assert!(!kept.exists());
         holds_for(60); let s = flush_now().unwrap(); let h = &s["long_holds"][0];
         assert_eq!((&h["name"], &h["moved"]), (&json!("lock.hold.test.m"), &json!(false))); assert!(h["dur_ns"].as_u64().unwrap() >= 60_000_000);
-        assert!(h["by"][0].as_str().unwrap().contains("holds_for"), "{h}");
+        // Windows MSVC builds with CARGO_PROFILE_DEV_DEBUG=0 emit no PDB, so Backtrace prints `<unknown>` for every frame; require the symbol name whenever symbols exist (always on Unix, and on Windows builds with debug info).
+        let has_symbols = !cfg!(windows) || std::backtrace::Backtrace::force_capture().to_string().contains("a_long_hold_names_its_holder");
+        if has_symbols {
+            assert!(h["by"][0].as_str().unwrap().contains("holds_for"), "{h}");
+        } else {
+            let by = h["by"].as_array().unwrap();
+            assert!(!by.is_empty() && by.iter().all(|f| f == "<unknown>"), "{h}");
+        }
         assert_eq!(std::fs::read_to_string(&kept).unwrap().lines().count(), 1);
         assert_eq!(crate::report::load_dir(&home.join("dev-profile")).iter().filter(|x| x["long_holds"][0].is_object()).count(), 1, "a report counts the window once");
         let _ = std::fs::remove_dir_all(&home);

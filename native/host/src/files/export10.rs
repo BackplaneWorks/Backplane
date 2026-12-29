@@ -58,10 +58,11 @@ async fn unsaved(hub: &Arc<Hub>, pro: &str) -> Vec<String> {
 /// The files of this folder by their name in it, each once.
 fn names(dir: &std::path::Path, files: Vec<String>) -> Vec<String> {
     let real = dir.canonicalize().unwrap_or_else(|_| dir.into());
+    let norm = |s: String| if cfg!(windows) { s.replace('\\', "/") } else { s };
     let mut v: Vec<String> = files.into_iter().filter_map(|f| {
         let p = std::path::Path::new(&f);
-        if !p.is_absolute() { return Some(f) }
-        p.strip_prefix(dir).map(|r| r.to_path_buf()).ok().or_else(|| p.canonicalize().ok()?.strip_prefix(&real).ok().map(|r| r.to_path_buf())).map(|r| r.to_string_lossy().into_owned())
+        if !p.is_absolute() { return Some(norm(f)) }
+        p.strip_prefix(dir).map(|r| r.to_path_buf()).ok().or_else(|| p.canonicalize().ok()?.strip_prefix(&real).ok().map(|r| r.to_path_buf())).map(|r| norm(r.to_string_lossy().into_owned()))
     }).collect();
     v.sort(); v.dedup(); v
 }
@@ -364,7 +365,9 @@ mod tests {
         // saved since: what was agreed to still holds
         let r = export(&env, &home, &pro, true, &Asks::Agent("u"), &[]).await; assert_eq!(r.get_str("export10", ""), "done");
         let dir = std::path::Path::new(&*proj);
-        assert_eq!(names(dir, vec![format!("{proj}/sub/s.kicad_sch"), pro.clone(), "b.kicad_pcb".into(), "b.kicad_pcb".into(), format!("{home}/other.kicad_pcb")]), ["b.kicad_pcb".to_string(), "b.kicad_pro".into(), std::path::Path::new("sub").join("s.kicad_sch").to_string_lossy().into_owned()]);
+        assert_eq!(names(dir, vec![format!("{proj}/sub/s.kicad_sch"), dir.join("sub").join("s.kicad_sch").to_string_lossy().into_owned(), pro.clone(), "b.kicad_pcb".into(), "b.kicad_pcb".into(), format!("{home}/other.kicad_pcb")]), ["b.kicad_pcb", "b.kicad_pro", "sub/s.kicad_sch"]);
+        #[cfg(unix)]
+        assert_eq!(names(dir, vec!["sub/s.kicad_sch".into(), r"sub\s.kicad_sch".into()]), ["sub/s.kicad_sch", r"sub\s.kicad_sch"]);
     }
     #[tokio::test] async fn a_failed_export_leaves_no_folder_of_its_own_and_every_earlier_one() {
         let (home, bin, proj) = (tmp("home8"), tmp("bin8"), tmp("proj8 \u{e9}")); let pro = format!("{proj}/b.kicad_pro"); std::fs::write(&pro, "{}").unwrap(); let env = rt(&bin, LOSSY);

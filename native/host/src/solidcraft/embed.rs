@@ -2438,7 +2438,7 @@ mod tests {
         let r = hub.request(&mut conn, &json!({"id": 1, "m": "editor.solidcraft.coedit_resolve", "p": {"project": root, "action": "save"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
         assert_eq!(r["ok"], true, "{r}");
         let said = said.lock().unwrap().clone();
-        assert_eq!(said[..2], ["document.activate {\"document_id\":\"asked\"}".to_string(), format!("file.save {}", json!({"path": proj.join("mech/part-1.sc")}))], "{said:?}");
+        assert_eq!(said[..2], ["document.activate {\"document_id\":\"asked\"}".to_string(), format!("file.save {}", json!({"path": proj.join("mech").join("part-1.sc")}))], "{said:?}");
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), ticket.answer()).await.unwrap(), CoeditDecision::Save);
         assert!(coedit_state_for_test(&root).is_null());
         // whoever asks after that waits for an answer of their own
