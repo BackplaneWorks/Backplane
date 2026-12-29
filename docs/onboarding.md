@@ -1,6 +1,6 @@
 # Setting up Backplane
 
-This guide follows the setup Backplane runs the first time you open it on a computer, on Linux, macOS and Windows. It has three short steps (Welcome, Agents and tools, and Start building). Every step can be skipped, and setup resumes where you left it. Phones have no setup: they pair with a computer's hub and open your uberbot.
+This guide follows the setup Backplane runs the first time you open it on a computer, on Linux, macOS and Windows. It has three steps: Hardware tools and agents, Create a project, and Meet bots. Setup resumes where you left it. Phones have no setup: they pair with a computer's hub and open your assistant.
 
 ## Install
 
@@ -32,7 +32,7 @@ The first window asks where Backplane keeps your data. That is one folder on thi
 
 Press Use this folder to take the default, or Choose a folder for another. A folder that already has a hub's data opens as it is. The hub takes the first free port from 3800 to 3899 and keeps running when you close the window, so agents finish their work. Later launches go straight to the same home.
 
-To change it, open Settings, Setup, go to Welcome and press Choose another. The old home stays as it is.
+To change it, open Settings, Setup, go to step 1 and press Choose another. The old home stays as it is.
 
 Connect to a hub on another computer connects this window to a hub that is already running. On that machine, open Settings, Devices, Add a device. Paste the pairing link here, or type the address and the short code.
 
@@ -48,37 +48,42 @@ The destination must be empty or missing, so run this before the first launch.
 
 ## What setup does
 
-Setup opens after the hub starts. The list on the left shows the three steps (`1 of 3` to `3 of 3`; `2 of 2` for Bot-Only Enterprise seats). A filled square is done, a dash is skipped and an empty square is still to do.
+Setup opens after the hub starts. A top bar tracks the three steps (`1 of 3` to `3 of 3`).
 
 | Control | What it does |
 | --- | --- |
-| Next or Skip step | Moves on. Skip step marks an unfinished step as skipped. Enter does the same. |
+| Continue / Next | Moves to the next step. On step 1, Continue stays disabled until at least one agent or account is set up. |
 | Back | Returns to the step before. |
-| A step in the list | Goes straight to it. |
-| Finish later | Closes setup and keeps your place. Esc does the same (on Done, Esc is Done). Setup returns at the next launch, and Finish setup in the sidebar brings it back sooner. |
-| End setup | Stops setup for good. Settings, Setup still runs it. Done has neither this nor Finish later: its Done button ends setup. |
+| Finish later | Closes setup and keeps your place. Esc does the same. Setup returns at the next launch, and Finish setup in the sidebar brings it back sooner. |
+| End setup | Stops setup for good. Settings, Setup still runs it. |
 
-Setup checks this machine each time you reach a step, so anything you install in another window shows as done when you press Check again. It only reads: it runs `--version`, `claude auth status` and `codex login status`, and it never installs or signs in unless you press a button.
+Setup checks this machine each time you reach a step, so anything you install in another window shows as ready when you press Check again. It only reads: it runs `--version`, `claude auth status` and `codex login status`, and it never installs or signs in unless you press a button.
 
-Setup does not open by itself on a home that already has projects and never ran it. Settings, Setup runs it there. A home that finished the setup of an earlier version stays finished. One that stopped halfway opens at the first step of this setup that is not done.
+Setup does not open by itself on a home that already has projects and never ran it. Settings, Setup runs it there. A home that finished the setup of an earlier version stays finished. One that stopped halfway opens at the mapped step of this setup.
 
-## 1. Welcome
+## 1. Hardware tools and agents
 
-Choose **Backplane Enterprise** (your organization's providers, policy and settings, already set up; Sign in opens your browser and the screen updates when you finish there) or **Local** (your own provider logins, no account needed). With Enterprise, org-managed agents and Bot-Only steps are skipped automatically; signing out restores them.
+Step 1 scans your computer for hardware toolchains and coding agents in one view.
 
-Under the cards are the anonymous-usage toggle, Change data folder (on desktop), and the read-only Backplane 0.14 importer when 0.14 data exists on this computer.
+**Hardware toolchains** are grouped side by side:
+- **Electronics:** **KiCad**, **tscircuit**, and **KiCad Blood** (under KiCad).
+- **Mechanical CAD:** **SolidCraft** (first) and **FreeCAD**.
 
-## 2. Agents and tools
+Each tool shows whether it is installed (with its detected version or path) or missing, with a **Download / Install** action wired to Backplane's managed installer or official download flow.
 
-Backplane proactively checks this computer on startup and combines coding agents and CAD tools on one screen. Agents already on the computer are picked up with nothing typed: they are looked for where a terminal finds them (the hub's `PATH`, the login shell's, and each agent's usual install folder), and every one found has a row of its own, with a tick when it is ready for tasks. Ready means installed and signed in: Claude Code, Codex and Antigravity are asked with their own status command, and Grok Build, Muse Code, OpenCode and Pi are read from the sign-in file each keeps (only whether it holds a sign-in; no name or key is read out). Ready agents come first, then the ones that still need a sign-in or an update, each with the press or the command that does it. The agents not installed sit behind **Install another**; when none is found they are offered at once (Claude Code, Codex, Antigravity, Grok Build, plus More agents) with one-click Install or Connect. A test hub on stand-in agents (`BACKPLANE_AGENTS`) or a temporary home sees only what is in that folder and that home, never the person's own agents.
+**Agents and accounts** sit in a grid below, each with its provider logo, installed/working/set-up status, supported models, and configured accounts (including multiple accounts per provider). Click the **star** beside any set-up agent or account to make it the default. Use **Add another account** below the grid to connect an account or add additional accounts directly from setup.
 
-Design tools sit right below: **KiCad** (auto-downloads Backplane KiCad when missing), **Git**, **SolidCraft**, and **FreeCAD**. Missing mechanical tools never block setup.
+**Continue gate:** You must set up at least one agent or account before continuing past step 1. Both the Continue button and the hub enforce this gate; once an agent or account is ready, Continue unlocks immediately.
 
-## 3. Start building
+Quiet rows at the bottom keep the anonymous-usage toggle, data folder choice (on desktop), Backplane Cloud / Enterprise sign-in, Git check (when missing), and the read-only Backplane 0.14 importer (when 0.14 data exists on this computer).
 
-Pick an existing folder or accept the default (`~/Backplane/first-board`), optionally type or click a starter prompt, and press **Create project and open** (or **Create and start**). In one click Backplane creates your project, starts your first thread if you entered a task, creates your assistant, and lands you directly in your workspace.
+## 2. Create a project
 
-The **Your assistant** row says what the assistant is: often the main way to use Backplane, the one you talk to directly to create and coordinate threads across projects, with a persistent memory of your projects, preferences and context. The **Name** row under it starts empty: you name your own assistant there, and one left blank (or a skipped setup) is named `Assistant`. An assistant made before keeps the name it has. Click **Customize** to pick its cat and colour, or to move it to an always-on Cloud VM or another machine. **Pair a phone** sits below as an optional QR code row. A four-card quick guide summarizes Projects, Threads, Assistant, and Viewers/Shortcuts (`?`).
+Name your first project, confirm or edit its folder (default `~/Backplane/first-board`), and optionally pick a starting template. Pressing Continue creates the project on disk and in the hub before moving to step 3.
+
+## 3. Meet bots
+
+Introduces **Bots** in Backplane: persistent assistants you manage to handle surrounding work — prepping and placing orders, watching incoming emails, following up on threads and tasks, and coordinating ongoing work. Finish enters Backplane in your newly created project, with a direct button to open and manage bots.
 
 ## Keyboard shortcuts
 
@@ -102,4 +107,4 @@ The steps are in `native/host/src/present/onboard.rs`; the Sign in step is `pres
 
 All text follows the [unslop skill](https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md).
 
-`test/onboarding/run.sh` runs the first launch from a blank home in a private X server, with stand-in agents and real keys, and walks the seven steps and Done.
+`test/onboarding/run.sh` runs the first launch from a blank home in a private X server, with stand-in agents and real keys, verifies the step 1 gate (0 agents blocked, configured unlocked), star default persistence, project creation, and walks all three steps (`setup`, `project`, `bots`) to completion.
