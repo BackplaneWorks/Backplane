@@ -2895,6 +2895,9 @@ mod copy_tests {
         let meta = BoardMeta { who: Default::default(), names: [("thread:1".to_string(), "opus".to_string())].into(), claims: Default::default(), claim_lines: Default::default(), machines: Default::default() };
         for i in which { let _ = if swarm { a.swarm_row(i, &meta, cx) } else if room { a.talk_row(i, cx) } else { a.timeline_row(i, cx) }; }
         let rows = a.active_rows(); a.screens.reg.borrow_mut().resolve_by(|k| row_at(rows, k));
+        // All the views in this test share one update, with no draw between them.
+        // Only the registry is needed now. Release the elements as a frame would.
+        gpui::ArenaClearNeeded.clear();
     }
     /// Texts to compare: a table row's number is only the same or another one.
     fn plainly(v: Vec<Text>) -> Vec<(String, Option<String>, bool, Option<usize>)> {
