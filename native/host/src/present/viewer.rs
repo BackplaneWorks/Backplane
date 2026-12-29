@@ -2751,12 +2751,7 @@ fn trim_end(p: &str) -> String { p.trim_end_matches('/').to_string() }
 /// The percent-decoded `path=` of a preview's `/img?path=` url.
 fn url_path(url: &str) -> String {
     let q = url.split_once("path=").map_or("", |x| x.1).split('&').next().unwrap_or("");
-    let b = q.as_bytes(); let mut out = Vec::new(); let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() { if let Ok(v) = u8::from_str_radix(&q[i + 1..i + 3], 16) { out.push(v); i += 3; continue } }
-        out.push(b[i]); i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    crate::md::refs::unpct(q)
 }
 pub fn show_want(kind: &str, shown: &str, root: &str, d: &ShowDefaults) -> ShowWant {
     let mut nk = show_kind(kind, shown);
@@ -4713,6 +4708,9 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn preview_path_preserves_unicode_next_to_malformed_escapes() {
+        assert_eq!(url_path("/img?path=%2F%行%a🚀%20é&x=1"), "/%行%a🚀 é");
+    }
 
     /// Thread switch with viewers open: two threads of one project, one on Board and one on Schematic. The connection holds ONE watch (the last
     /// thread's), so selecting the other thread watches its page again, unforced (the hub's kept plot is sent), its sheet kept; selecting it again

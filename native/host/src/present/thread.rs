@@ -3,6 +3,7 @@
 //! exactly (images, chat rows, reminders, thoughts, design steps, terminals, reviews, API errors, restart rows, attachments, other time zones,
 //! stop/fail marks, rows sent to another thread) makes the caller fall to the helper, so a `Some` is always the helper's answer.
 use crate::{md, stamp};
+use crate::session::composer::mention::try_refs;
 use super::tz::Rule;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -1526,11 +1527,15 @@ const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 presenter_cache!(timeline_cache: Vec<std::sync::Arc<CachedTimeline>> = Vec::with_capacity(TIMELINE_CACHE_CAP));
 
-fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, projects: &super::mailpush::Projects) -> bool {
-    if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
-    if e.watched_mimg_ver.is_some_and(|v| v != crate::files::mimg::paths_version()) { return false; }
-    if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
-    if e.watched_skills_ver.is_some_and(|v| v != crate::agents::skills::popup_cache_gen()) { return false; }
+fn ref_versions(machine: bool, model: bool) -> Option<(usize, usize)> {
+    use crate::session::composer::mention;
+    try_refs(|| (
+        if machine { mention::machines_ptr() } else { 0 },
+        if model { mention::models_catalog_ptr() } else { 0 },
+    ))
+}
+
+fn cached_refs_valid(e: &CachedTimeline, st: &State) -> bool {
     if let Some(ref scope) = e.watched_skill_scope {
         if crate::session::composer::mention::skill_facts(st, &e.key.thread) != *scope {
             return false;
@@ -1558,6 +1563,15 @@ fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, proje
             }
         }
     }
+    true
+}
+
+fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, projects: &super::mailpush::Projects) -> bool {
+    if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
+    if e.watched_mimg_ver.is_some_and(|v| v != crate::files::mimg::paths_version()) { return false; }
+    if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
+    if e.watched_skills_ver.is_some_and(|v| v != crate::agents::skills::popup_cache_gen()) { return false; }
+    if try_refs(|| cached_refs_valid(e, st)) != Some(true) { return false; }
     if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
     for (sk, sv) in &e.watched_settings {
         if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
@@ -1603,7 +1617,7 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
             }
             if needs_skill_poke {
                 if let Some((ref cwd, ..)) = hit.watched_skill_scope {
-                    let _ = crate::agents::skills::popup_index(cwd);
+                    let _ = try_refs(|| crate::agents::skills::popup_index(cwd));
                 }
             }
         }
@@ -2512,6 +2526,7 @@ pub(super) fn thread_with_projects(
         let mut has_machine_refs = false;
         let mut has_model_refs = false;
         let mut has_skill_word = false;
+        let mut refs_failed = false;
         let mut watched_skill_scope: Option<(String, String, String, String, bool, String)> = None;
         let mut post_process = |entries: &mut Vec<Value>| {
             // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
@@ -2553,26 +2568,34 @@ pub(super) fn thread_with_projects(
                 }
                 if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
                 if e["kind"] == "user" {
-                    let text = e["text"].as_str().unwrap_or("").to_string();
-                    let mut refs = if crate::session::composer::mention::has_ref_word(&text) {
-                        let stxt = crate::session::composer::mention::sigil_text(&text);
-                        let resolved = ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &stxt);
-                        if stxt.split(' ').any(|w| w.starts_with('~')) {
-                            has_machine_refs = true;
+                    let text = e["text"].as_str().unwrap_or("");
+                    let Some(refs) = try_refs(|| {
+                        use crate::session::composer::mention;
+                        let mut refs = if mention::has_ref_word(text) {
+                            let stxt = mention::sigil_text(text);
+                            let resolved = ref_idx.get_or_insert_with(|| mention::RefIndex::new(st)).refs_in(hub, &stxt);
+                            if stxt.split(' ').any(|w| w.starts_with('~')) {
+                                has_machine_refs = true;
+                            }
+                            if stxt.split(' ').any(|w| w.starts_with('&')) {
+                                has_model_refs = true;
+                            }
+                            if !watched_refs.iter().any(|w| w.sigil_text == stxt) {
+                                watched_refs.push(WatchedRefMsg { sigil_text: stxt, resolved: resolved.clone() });
+                            }
+                            resolved
+                        } else { vec![] };
+                        if mention::has_skill_word(text) {
+                            has_skill_word = true;
+                            let facts = watched_skill_scope.get_or_insert_with(|| mention::skill_facts(st, thread)).clone();
+                            refs.extend(mention::skill_refs(skill_scope.get_or_insert_with(|| mention::skill_scope_of(facts)), text));
                         }
-                        if stxt.split(' ').any(|w| w.starts_with('&')) {
-                            has_model_refs = true;
-                        }
-                        if !watched_refs.iter().any(|w| w.sigil_text == stxt) {
-                            watched_refs.push(WatchedRefMsg { sigil_text: stxt, resolved: resolved.clone() });
-                        }
-                        resolved
-                    } else { vec![] };
-                    if crate::session::composer::mention::has_skill_word(&text) {
-                        has_skill_word = true;
-                        let facts = watched_skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_facts(st, thread)).clone();
-                        refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope_of(facts)), &text));
-                    }
+                        refs
+                    }) else {
+                        // Never reuse a partially decorated prefix on the next request.
+                        refs_failed = true;
+                        continue;
+                    };
                     if !refs.is_empty() { e["refs"] = Value::Array(refs); }
                 }
             }
@@ -2649,8 +2672,8 @@ pub(super) fn thread_with_projects(
             let tail_arcs: Vec<std::sync::Arc<Value>> = tail_ents.into_iter().map(std::sync::Arc::new).collect();
             let key = cache_lookup.unwrap().into_owned();
             let now = std::time::Instant::now();
-            let machines_ptr_now = if has_machine_refs { crate::session::composer::mention::machines_ptr() } else { 0 };
-            let models_ptr_now = if has_model_refs { crate::session::composer::mention::models_catalog_ptr() } else { 0 };
+            let versions = ref_versions(has_machine_refs, has_model_refs);
+            let (machines_ptr_now, models_ptr_now) = versions.unwrap_or_default();
             let cached = std::sync::Arc::new(CachedTimeline {
                 key,
                 entries_id,
@@ -2679,7 +2702,7 @@ pub(super) fn thread_with_projects(
                 watched_rel_hrefs: rel_hrefs,
                 last_rel_poke: std::sync::Mutex::new(now),
             });
-            timeline_cache_put(std::sync::Arc::clone(&cached));
+            if !refs_failed && versions.is_some() { timeline_cache_put(std::sync::Arc::clone(&cached)); }
             let (ev, de) = timeline(&cached);
             (ev, de, None, why, newest_id)
         } else {
@@ -2710,8 +2733,8 @@ pub(super) fn thread_with_projects(
                 let entries_id = next_timeline_id();
                 let entries_arc = std::sync::Arc::new(crate::retained::Packed::timeline(entries));
                 let now = std::time::Instant::now();
-                let machines_ptr_now = if has_machine_refs { crate::session::composer::mention::machines_ptr() } else { 0 };
-                let models_ptr_now = if has_model_refs { crate::session::composer::mention::models_catalog_ptr() } else { 0 };
+                let versions = ref_versions(has_machine_refs, has_model_refs);
+                let (machines_ptr_now, models_ptr_now) = versions.unwrap_or_default();
                 let cached = std::sync::Arc::new(CachedTimeline {
                     key,
                     entries_id,
@@ -2740,7 +2763,7 @@ pub(super) fn thread_with_projects(
                     watched_rel_hrefs: rel_hrefs,
                     last_rel_poke: std::sync::Mutex::new(now),
                 });
-                timeline_cache_put(std::sync::Arc::clone(&cached));
+                if !refs_failed && versions.is_some() { timeline_cache_put(std::sync::Arc::clone(&cached)); }
                 let (ev, de) = timeline(&cached);
                 (ev, de, push_summary, why, newest_id)
             } else {
@@ -2826,8 +2849,7 @@ pub(super) fn thread_with_projects(
     // AT.Att.max: the attachment limit in bytes from files.max.mb (default 512 MB, between 1 and 4000)
     let mb = st.settings.get("files.max.mb").and_then(|v| v.trim().parse::<u64>().ok()).map_or(512, |n| n.clamp(1, 4000));
     o.insert("cap".into(), json!(mb * 1048576));
-    // the composer's four keys: the draft, the send button and its action, the popup rows (parity-session's session::composer; ours are the `$ @ > % #` & rows, not ported:
-    // a mention being typed shows no popup — see docs/slim-thread-known-missing.md). Another interface language is the helper's (None).
+    // The draft, send button and action remain available even if the reference popup fails.
     let lang = st.settings.get("lang").map(String::as_str).unwrap_or("");
     // Mob.chip: the attachments waiting in `@att:<thread>` and the file still uploading in `@att.up:<thread>`
     let drafts_obj = session.get("drafts").and_then(Value::as_object).filter(|m| !m.is_empty());
@@ -2954,9 +2976,17 @@ pub(super) fn thread_with_projects(
         o.insert(k.into(), v);
     }
     // the draft's reference words (`@bot >thread %project #room &model ~machine $skill`), as a sent message's `refs`: the composer draws each as a pill in the word's place; no key for a draft with none
-    { let mut refs = if crate::session::composer::mention::has_ref_word(draft) { ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, draft) } else { vec![] };
-      if crate::session::composer::mention::has_skill_word(draft) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft)); }
-      if !refs.is_empty() { o.insert("draftRefs".into(), Value::Array(refs)); } }
+    let refs = try_refs(|| {
+        use crate::session::composer::mention;
+        let mut refs = if mention::has_ref_word(draft) {
+            ref_idx.get_or_insert_with(|| mention::RefIndex::new(st)).refs_in(hub, draft)
+        } else { vec![] };
+        if mention::has_skill_word(draft) {
+            refs.extend(mention::skill_refs(skill_scope.get_or_insert_with(|| mention::skill_scope(st, thread)), draft));
+        }
+        refs
+    }).unwrap_or_default();
+    if !refs.is_empty() { o.insert("draftRefs".into(), Value::Array(refs)); }
     Ok((Value::Object(o), deferred_picker_agents, deferred_entries, deferred_viewer_mech))
 }
 
@@ -3070,6 +3100,29 @@ mod tests {
         assert_eq!(rows[3]["open"], false);
         assert_eq!(rows[4]["now"], true);
     }
+    #[test]
+    fn mention_failure_keeps_the_draft_and_history_and_retries_on_the_next_view() {
+        use crate::session::composer::mention::FAIL_REF_LOOKUP;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p","title":"Rocket","root":"","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-refs","project":"p","title":"Board","at":2}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-refs","state":"running","at":4}));
+        let p = json!({"page":{"thread":"t-refs","rows":[["1","1","u","t-refs","","msg","user","","See %rocket","3"]],"pageSize":1},"now":4000});
+        let draft = "Continue %rocket";
+        FAIL_REF_LOOKUP.set(true);
+        let result = thread_object_checked(&st, "h", "t-refs", &p, draft);
+        FAIL_REF_LOOKUP.set(false);
+        let plain = result.unwrap();
+        assert_eq!(plain["draft"], draft);
+        assert!(plain.get("draftRefs").is_none());
+        assert_eq!(plain["entries"][0]["text"], "See %rocket");
+        assert!(plain["entries"][0].get("refs").is_none());
+        assert_eq!(plain["entries"][1]["id"], "@working:t-refs");
+        let restored = thread_object_checked(&st, "h", "t-refs", &p, draft).unwrap();
+        assert_eq!(restored["draftRefs"][0]["word"], "%rocket");
+        assert_eq!(restored["entries"][0]["refs"][0]["word"], "%rocket");
+    }
+
     #[test] fn partial_text_never_displaces_working_or_creates_a_reply() {
         let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
         let mut st = State::new();

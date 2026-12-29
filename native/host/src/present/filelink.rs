@@ -117,9 +117,12 @@ pub fn plan(st: &State, sel: &str, href: &str, home: &str, exists: &dyn Fn(&str)
                 "model" => go("view", format!("mech\t{path}")),
                 // a KiCad project: its board, else its schematic, else its folder
                 "project" => { let stem = rel.strip_suffix(".kicad_pro").or_else(|| rel.strip_suffix(".KICAD_PRO")).unwrap_or(&rel).to_string();
-                    let root = &path[..path.len() - rel.len()];
-                    if exists(&format!("{root}{stem}.kicad_pcb")) { go("fm-open", format!("{stem}.kicad_pcb")) }
-                    else if exists(&format!("{root}{stem}.kicad_sch")) { go("fm-open", format!("{stem}.kicad_sch")) }
+                    // A symlink can make the canonical relative path longer than the link itself.
+                    let Some(project) = st.projects.get(pid) else { return Plan::Os(path) };
+                    let root = fwd(&project.root);
+                    let root = root.trim_end_matches('/');
+                    if exists(&format!("{root}/{stem}.kicad_pcb")) { go("fm-open", format!("{stem}.kicad_pcb")) }
+                    else if exists(&format!("{root}/{stem}.kicad_sch")) { go("fm-open", format!("{stem}.kicad_sch")) }
                     else { go("fm-cd", crate::files::fm::parent(&rel)) } }
                 // a Gerber or drill file: drawn itself on the Board page (kicad/gerber), as the Files tab opens it
                 "gerber" => go("fm-open", rel),

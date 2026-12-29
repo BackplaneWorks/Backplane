@@ -141,7 +141,10 @@ pub(super) fn fold_choice(p: &Value, id: &str) -> bool {
 }
 pub(super) fn fold_choice_with_session(p: &Value, session: &Value, id: &str) -> bool {
     let key = format!("fold:{id}");
-    if p["action"] == "fold" { let v = p["value"].as_str().unwrap_or(""); if v.len() > 1 && v[1..] == *id { return &v[..1] == "1" } }
+    if p["action"] == "fold" {
+        let v = p["value"].as_str().unwrap_or("");
+        if !id.is_empty() && v.get(1..) == Some(id) { return v.starts_with('1') }
+    }
     session["info"][&key].as_str() == Some("1")
 }
 
@@ -197,6 +200,12 @@ pub fn window_in(page: &Page, ctx: &[Row], epoch: &str, _before: u64, p: &Value,
 mod tests {
     use super::*;
     use crate::{model::{DisplayCounts, Model}, store::Store};
+    #[test] fn fold_choices_respect_utf8_boundaries() {
+        let mut p = json!({"action":"fold","value":"🚀行","session":{"info":{"fold:行":"1"}}});
+        assert!(fold_choice(&p, "行"));
+        p["value"] = json!("0行");
+        assert!(!fold_choice(&p, "行"));
+    }
     #[test] fn display_page_keeps_messages_and_fold_identity_across_checkpoint_and_append() {
         let p = crate::plat::tmp::file("model", "folds.jsonl");
         let mut log = String::new();

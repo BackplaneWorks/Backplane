@@ -2276,10 +2276,10 @@ impl Recent {
                 } else {
                     (Vec::new(), Vec::new(), Vec::new())
                 };
-                let missing_skill_cwd = viewed_thread.and_then(|th| {
+                let missing_skill_cwd = viewed_thread.and_then(|th| crate::session::composer::mention::try_refs(|| {
                     let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
                     (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
-                });
+                }).flatten());
                 let missing_viewer_root = viewed_thread
                     .filter(|th| !th.contains('~'))
                     .and_then(|th| {
@@ -2312,7 +2312,7 @@ impl Recent {
                     super::viewer::warm_root_scan_async_then(root, bump_on_warm.clone());
                 }
                 if let Some(cwd) = missing_skill_cwd {
-                    crate::agents::skills::warm_popup_index_then(cwd, bump_on_warm.clone());
+                    let _ = crate::session::composer::mention::try_refs(|| crate::agents::skills::warm_popup_index_then(cwd, bump_on_warm.clone()));
                 }
                 if !missing_roots.is_empty() {
                     crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());

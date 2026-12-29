@@ -14,6 +14,10 @@ impl Window {
     fn new(hub: &Arc<Hub>, thread: &str) -> Window { Window { hub: hub.clone(), c: hub.connect(true).0, thread: thread.into(), view: String::new(), rev: 0 } }
     /// The viewer as this window has it after `action` ("" a picture alone), and how long the hub took.
     async fn ask(&mut self, action: &str, value: &str) -> (Value, Duration) {
+        let (thread, took) = self.picture(action, value).await;
+        (thread["viewer"].clone(), took)
+    }
+    async fn picture(&mut self, action: &str, value: &str) -> (Value, Duration) {
         static ID: AtomicU64 = AtomicU64::new(1);
         self.rev += 1;
         let mut p = json!({"version":1,"hub":"h","generation":self.c.gen,"epoch":self.hub.epoch,"requestRevision":self.rev,"viewId":self.view,"target":{"kind":"thread","id":self.thread},
@@ -23,10 +27,49 @@ impl Window {
         let out = hub.view_request(&mut self.c, json!(CONTROL_ID_FLOOR + ID.fetch_add(1, SeqCst)), if self.rev == 1 { "view.open" } else { "view.update" }, &json!({"p":p})).await;
         let took = t.elapsed(); let a = out.iter().find(|a| a["t"] == "reply").expect("an answer"); assert_eq!(a["ok"], true, "{action} {value}: {}", a["error"]);
         if let Some(v) = a["result"]["viewId"].as_str() { self.view = v.into(); }
-        (a["result"]["shown"]["thread"]["viewer"].clone(), took)
+        (a["result"]["shown"]["thread"].clone(), took)
     }
 }
 fn labels(v: &Value) -> Vec<&str> { v["files"]["rows"].as_array().into_iter().flatten().filter_map(|r| r["label"].as_str()).collect() }
+
+/// A cold hub must be able to reopen an in-flight turn even if only its history contains sigils.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_thread_reopens_after_replay_with_unicode_mentions() {
+    let home = crate::plat::tmp::canonical("mention-home");
+    let project = crate::plat::tmp::canonical("mention-project");
+    let prompt = "请检查 50% — “board” 🚀 %rocket";
+    let log = crate::store::Store::open(&home.join("events.jsonl")).unwrap();
+    for event in [
+        json!({"$":"ProjectCreated","id":"p","title":"Rocket","root":project.to_string_lossy(),"at":1}),
+        json!({"$":"ThreadCreated","id":"tx","project":"p","title":"Board","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+        json!({"$":"MessagePosted","thread":"tx","msg":"m1","role":"user","text":prompt,"at":3}),
+        json!({"$":"TurnChanged","thread":"tx","state":"running","at":4}),
+    ] { log.append(&event.to_string()).unwrap(); }
+    drop(log);
+    let screen = Recent::new();
+    let cfg = Cfg { home: home.to_path_buf(), version: "1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap();
+    screen.bind(&hub);
+    let pol = crate::statehost::start_unshared(hub.clone());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !pol.booted() { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap();
+
+    let mut win = Window::new(&hub, "tx");
+    let (opened, _) = win.picture("", "").await;
+    let rows = opened["entries"].as_array().unwrap();
+    assert!(rows.iter().any(|e| e["text"] == prompt && e["refs"][0]["word"] == "%rocket"));
+    assert!(rows.iter().any(|e| e["id"] == "@working:tx"));
+    let draft = "Привет, main почему не открывается? @ %rocket";
+    let (updated, _) = win.picture("draft", draft).await;
+    assert_eq!(updated["draft"], draft);
+    assert_eq!(updated["draftRefs"][0]["word"], "%rocket");
+    hub.commit(&json!({"$":"TurnChanged","thread":"tx","state":"completed","at":5})).await.unwrap();
+    let (done, _) = win.picture("", "").await;
+    let rows = done["entries"].as_array().unwrap();
+    assert!(rows.iter().any(|e| e["text"] == prompt));
+    assert!(!rows.iter().any(|e| e["id"] == "@working:tx"));
+}
 
 /// A new sheet still reaches the rail when every picture is a draft change.
 #[cfg(unix)]
