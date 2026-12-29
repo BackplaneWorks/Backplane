@@ -287,6 +287,77 @@ export function _keepOnboardI18nKeys(): string[] {
     t("onboard.agents.label"), t("onboard.agents.found.ready"), t("onboard.agents.found.todo"), t("onboard.agents.install.another"),
     t("onboard.assistant.label"), t("onboard.assistant.role"), t("onboard.assistant.name.blank"),
     t("onboard.assistant.name.hint"), t("onboard.assistant.what"), t("onboard.guide.assistant.desc"),
+    t("onboard.step.hero"),
+    t("onboard.step.hero.sub"),
+    t("onboard.step.rail.tools"),
+    t("onboard.step.rail.project"),
+    t("onboard.step.rail.bots"),
+    t("onboard.step.electronics"),
+    t("onboard.step.mechanical"),
+    t("onboard.step.tool.kicad"),
+    t("onboard.step.tool.tscircuit"),
+    t("onboard.step.tool.blood"),
+    t("onboard.step.tool.experimental"),
+    t("onboard.step.tool.solidcraft"),
+    t("onboard.step.tool.freecad"),
+    t("onboard.step.tool.checking"),
+    t("onboard.step.tool.cli"),
+    t("onboard.step.tool.waiting"),
+    t("onboard.step.agents"),
+    t("onboard.step.agents.star"),
+    t("onboard.step.star.make"),
+    t("onboard.step.star.make.this"),
+    t("onboard.step.account.add"),
+    t("onboard.step.account.add.first"),
+    t("onboard.step.account.add.here"),
+    t("onboard.step.signin.needs"),
+    t("onboard.step.signin.run"),
+    t("onboard.step.signin.unsure"),
+    t("onboard.step.signin.vouch"),
+    t("onboard.step.signin.vouched"),
+    t("onboard.step.update.needed"),
+    t("onboard.step.gate.looking"),
+    t("onboard.step.gate.none"),
+    t("onboard.step.gate.signin"),
+    t("onboard.step.gate.first"),
+    t("onboard.step.more"),
+    t("onboard.step.enterprise.note"),
+    t("onboard.step.project.title"),
+    t("onboard.step.project.sub"),
+    t("onboard.step.project.create"),
+    t("onboard.step.project.name"),
+    t("onboard.step.project.where"),
+    t("onboard.step.project.need.name"),
+    t("onboard.step.project.failed"),
+    t("onboard.step.project.skip"),
+    t("onboard.step.project.from"),
+    t("onboard.step.project.empty"),
+    t("onboard.step.project.empty.note"),
+    t("onboard.step.project.board"),
+    t("onboard.step.project.board.note"),
+    t("onboard.step.project.part"),
+    t("onboard.step.project.part.note"),
+    t("onboard.step.bots.title"),
+    t("onboard.step.bots.sub"),
+    t("onboard.step.bots.orders"),
+    t("onboard.step.bots.orders.note"),
+    t("onboard.step.bots.email"),
+    t("onboard.step.bots.email.note"),
+    t("onboard.step.bots.follow"),
+    t("onboard.step.bots.follow.note"),
+    t("onboard.step.bots.coordinate"),
+    t("onboard.step.bots.coordinate.note"),
+    t("onboard.step.bots.name"),
+    t("onboard.step.bots.where"),
+    t("onboard.step.bots.where.note"),
+    t("onboard.step.open.bot"),
+    t("onboard.step.open.project"),
+    t("onboard.step.settings.steps"),
+    t("onboard.step.fact.working"),
+    t("onboard.step.fact.setup"),
+    t("onboard.step.fact.yes"),
+    t("onboard.step.fact.no"),
+    t("tour.back"), t("common.refresh"), t("agy.install"), t("gpui.install.guide"), t("gpui.f.installed"), t("machines.setup.ui.absent"), t("machines.setup.ui.ready"), t("gpui.acct.cli.login"), t("teach.choice.continue"), t("gpui.f.finish.later"), t("bots.name"), t("gpui.folder"), t("web.accounts.signin"), t("gpui.mgmt.fab.drc.update"), t("gpui.f.check.again"), t("tools.retry"), t("voice.default"), t("mech.group.models"), t("files.download"), t("gpui.clone.change"), t("common.hide"), t("machines.setup.ui.busy.checking"), t("common.copy"), t("gpui.e.privacy.share"), t("gpui.acct.sign.in.expired"),
   ];
 }
 
@@ -709,6 +780,17 @@ function renderTools(groups: OnboardToolGroup[], press: (action: string, value: 
   return wrap;
 }
 
+/** An agent's state in the person's language: the hub puts a command or versions in some of them. */
+function agentStatus(raw: string): string {
+  let m = /^Needs sign-in\. Run (.+) in a terminal\.$/.exec(raw);
+  if (m) return t("onboard.step.signin.run", raw, { cmd: m[1] });
+  m = /^Sign-in not confirmed\. Run (.+) in a terminal if needed\.$/.exec(raw);
+  if (m) return t("onboard.step.signin.unsure", raw, { cmd: m[1] });
+  m = /^Update needed: version (.+) is older than (.+)$/.exec(raw);
+  if (m) return t("onboard.step.update.needed", raw, { found: m[1], need: m[2] });
+  return trs(raw);
+}
+
 function renderAgent(a: OnboardAgent, press: (action: string, value: string) => void): HTMLElement {
   const card = el("article", `bp-ob-agent${a.setup ? " is-setup" : ""}${a.installed ? "" : " is-missing"}`);
   card.setAttribute("data-testid", `ob-agent-${a.id}`);
@@ -723,7 +805,7 @@ function renderAgent(a: OnboardAgent, press: (action: string, value: string) => 
   else logo.textContent = badge.glyph;
   const id = el("div", "bp-ob-agent-id");
   id.append(el("div", "bp-ob-agent-name", a.name));
-  if (a.status) id.append(el("div", "bp-ob-agent-status", trs(a.status)));
+  if (a.status) id.append(el("div", "bp-ob-agent-status", agentStatus(a.status)));
   top.append(logo, id);
   // the accent is for Continue and for what an agent already here still needs
   const btns = rowButtons(a.buttons, press, !a.installed);
@@ -733,12 +815,13 @@ function renderAgent(a: OnboardAgent, press: (action: string, value: string) => 
   if (!a.installed) return card;
 
   const facts = el("ul", "bp-ob-facts");
-  for (const [key, label, ok] of [["installed", "Installed", a.installed], ["working", "Working", a.working], ["setup", "Set up", a.setup]] as const) {
+  // keys of their own: elsewhere "Working" says busy and "Set up" is a press
+  for (const [key, label, ok] of [["installed", trs("Installed"), a.installed], ["working", t("onboard.step.fact.working", "Working"), a.working], ["setup", t("onboard.step.fact.setup", "Set up"), a.setup]] as const) {
     const f = el("li", `bp-ob-fact is-${ok ? "yes" : "no"}`);
     f.setAttribute("data-fact", key);
     f.setAttribute("data-ok", ok ? "1" : "0");
-    f.setAttribute("aria-label", `${trs(label)}: ${trs(ok ? "Yes" : "No")}`);
-    f.append(svgIcon(ok ? "check" : "minus", 11), el("span", "", trs(label)));
+    f.setAttribute("aria-label", `${label}: ${ok ? t("onboard.step.fact.yes", "Yes") : t("onboard.step.fact.no", "No")}`);
+    f.append(svgIcon(ok ? "check" : "minus", 11), el("span", "", label));
     facts.append(f);
   }
   card.append(facts);
@@ -749,7 +832,7 @@ function renderAgent(a: OnboardAgent, press: (action: string, value: string) => 
       const row = el("div", `bp-ob-account${acc.ready ? "" : " is-waiting"}`);
       row.setAttribute("data-testid", `ob-account-${acc.id}`);
       const text = el("div", "bp-ob-account-text");
-      text.append(el("div", "bp-ob-account-label", acc.label));
+      text.append(el("div", "bp-ob-account-label", acc.label === "CLI login" ? trs(acc.label) : acc.label));
       if (acc.detail && acc.detail !== acc.label) text.append(el("div", "bp-ob-account-detail", trs(acc.detail)));
       row.append(text);
       if (acc.default || acc.star) {
@@ -1427,7 +1510,7 @@ export class OnboardOverlay {
     }
     // The hub sends this page no word when a check, an install or a sign-in ends, so it is asked while setup is up. What has not changed is not drawn again.
     this.poll ??= setInterval(() => { if (!document.hidden) void this.refresh(); }, 1500);
-    const drawn = JSON.stringify(tour);
+    const drawn = getLocale() + JSON.stringify(tour);
     if (drawn === this.drawn) return;
     this.drawn = drawn;
     this.host.classList.remove("bp-hidden");

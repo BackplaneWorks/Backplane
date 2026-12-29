@@ -7205,6 +7205,76 @@ export10.why.report	KiCad did not write a valid compatibility report.	KiCadが�
 export10.why.timeout	KiCad export timed out after ten minutes. Its export folder stays locked until the command exits.	KiCadのエクスポートが10分でタイムアウトしました。コマンドが終わるまで、エクスポート用フォルダーはロックされたままです。	La exportación de KiCad superó los diez minutos. Su carpeta queda bloqueada hasta que termine el comando.
 export10.why.nowhere	The export did not say where it wrote the copy.	エクスポートがコピーの保存先を返しませんでした。	La exportación no indicó dónde escribió la copia.
 export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime with export-v10 capability.	KiCad 10へのエクスポートには、export-v10に対応した正常なBackplane用KiCadが必要です。	La exportación para KiCad 10 necesita un KiCad de Backplane en buen estado y compatible con export-v10.
+onboard.step.hero	Backplane uses your agents to design hardware	Backplaneはあなたのエージェントでハードウェアを設計します	Backplane usa tus agentes para diseñar hardware
+onboard.step.hero.sub	Check your tools, then pick the agent that does the work.	ツールを確認し、作業を任せるエージェントを選びます。	Comprueba tus herramientas y elige el agente que hará el trabajo.
+onboard.step.rail.tools	Tools and agents	ツールとエージェント	Herramientas y agentes
+onboard.step.rail.project	Create a project	プロジェクトの作成	Crear un proyecto
+onboard.step.rail.bots	Meet your bots	ボットの紹介	Conoce tus bots
+onboard.step.electronics	Electronics	電子回路	Electrónica
+onboard.step.mechanical	Mechanical CAD	機械CAD	CAD mecánico
+onboard.step.tool.kicad	Schematics and PCB layout	回路図と基板レイアウト	Esquemas y diseño de PCB
+onboard.step.tool.tscircuit	Circuit design in TypeScript	TypeScriptによる回路設計	Diseño de circuitos en TypeScript
+onboard.step.tool.blood	Experimental editor	試験版のエディタ	Editor experimental
+onboard.step.tool.experimental	Experimental	試験版	Experimental
+onboard.step.tool.solidcraft	Parametric 3D modeling	パラメトリック3Dモデリング	Modelado 3D paramétrico
+onboard.step.tool.freecad	Mechanical parts and assemblies	機械部品とアセンブリ	Piezas y ensamblajes mecánicos
+onboard.step.tool.checking	Checking installation…	インストールを確認中…	Comprobando la instalación…
+onboard.step.tool.cli	Command line installed	コマンドライン版をインストール済み	Línea de comandos instalada
+onboard.step.tool.waiting	Waiting for the other KiCad download	もう一方のKiCadのダウンロードを待っています	Esperando la otra descarga de KiCad
+onboard.step.agents	Agents and accounts	エージェントとアカウント	Agentes y cuentas
+onboard.step.agents.star	The starred one is used for new threads.	星を付けたものが新しいスレッドで使われます。	El marcado con estrella se usa en los hilos nuevos.
+onboard.step.star.make	Make default	既定にする	Usar por defecto
+onboard.step.star.make.this	Make this default	これを既定にする	Usar este por defecto
+onboard.step.account.add	Add another account	別のアカウントを追加	Añadir otra cuenta
+onboard.step.account.add.first	Install Claude Code or Codex first.	先にClaude CodeまたはCodexをインストールしてください。	Instala primero Claude Code o Codex.
+onboard.step.account.add.here	Install Claude Code or Codex to add accounts here.	ここでアカウントを追加するには、Claude CodeまたはCodexをインストールしてください。	Instala Claude Code o Codex para añadir cuentas aquí.
+onboard.step.signin.needs	Needs sign-in	サインインが必要	Hay que iniciar sesión
+onboard.step.signin.run	Needs sign-in. Run {cmd} in a terminal.	サインインが必要です。ターミナルで{cmd}を実行してください。	Hay que iniciar sesión. Ejecuta {cmd} en un terminal.
+onboard.step.signin.unsure	Sign-in not confirmed. Run {cmd} in a terminal if needed.	サインインを確認できません。必要ならターミナルで{cmd}を実行してください。	Inicio de sesión sin confirmar. Si hace falta, ejecuta {cmd} en un terminal.
+onboard.step.signin.vouch	I'm signed in	サインイン済みです	Ya he iniciado sesión
+onboard.step.signin.vouched	You confirmed this	あなたが確認済み	Lo has confirmado tú
+onboard.step.update.needed	Update needed: version {found} is older than {need}	更新が必要: バージョン{found}は{need}より古いです	Hay que actualizar: la versión {found} es anterior a la {need}
+onboard.step.gate.looking	Looking for agents on this computer.	このコンピューターのエージェントを探しています。	Buscando agentes en este equipo.
+onboard.step.gate.none	Set up at least one agent to continue.	続けるには、エージェントを1つ以上セットアップしてください。	Configura al menos un agente para continuar.
+onboard.step.gate.signin	Sign in to at least one agent to continue.	続けるには、エージェントに1つ以上サインインしてください。	Inicia sesión en al menos un agente para continuar.
+onboard.step.gate.first	Set up an agent first.	先にエージェントをセットアップしてください。	Configura primero un agente.
+onboard.step.more	More options	その他の設定	Más opciones
+onboard.step.enterprise.note	Use your organization's providers, policy and settings.	組織のプロバイダー、ポリシー、設定を使います。	Usa los proveedores, la política y los ajustes de tu organización.
+onboard.step.project.title	Create your first project	最初のプロジェクトを作成	Crea tu primer proyecto
+onboard.step.project.sub	A project is a folder for your boards, parts and code. An existing folder works too.	プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。	Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.
+onboard.step.project.create	Create project	プロジェクトを作成	Crear proyecto
+onboard.step.project.name	Project name	プロジェクト名	Nombre del proyecto
+onboard.step.project.where	Where the files go	ファイルの保存先	Dónde se guardan los archivos
+onboard.step.project.need.name	Give the project a name.	プロジェクトに名前を付けてください。	Ponle un nombre al proyecto.
+onboard.step.project.failed	Could not create project.	プロジェクトを作成できませんでした。	No se pudo crear el proyecto.
+onboard.step.project.skip	Skip for now	今はスキップ	Omitir por ahora
+onboard.step.project.from	Start from	開始方法	Empezar con
+onboard.step.project.empty	Empty project	空のプロジェクト	Proyecto vacío
+onboard.step.project.empty.note	Start with a blank thread.	空のスレッドから始めます。	Empieza con un hilo en blanco.
+onboard.step.project.board	Circuit board	回路基板	Placa de circuito
+onboard.step.project.board.note	Your agent starts a USB-C blinky board.	エージェントがUSB-CのLED点滅基板を作り始めます。	Tu agente empieza una placa USB-C con un LED parpadeante.
+onboard.step.project.part	Mechanical part	機械部品	Pieza mecánica
+onboard.step.project.part.note	Your agent starts a snap-fit enclosure.	エージェントがスナップフィットの筐体を作り始めます。	Tu agente empieza una caja con cierre a presión.
+onboard.step.bots.title	Bots handle the work around your design	設計まわりの作業はボットに任せられます	Los bots se encargan del trabajo que rodea tu diseño
+onboard.step.bots.sub	A bot is an assistant that stays with you between threads, with its own memory.	ボットは、独自の記憶を持ち、スレッドをまたいで働き続けるアシスタントです。	Un bot es un asistente que sigue contigo entre hilos, con su propia memoria.
+onboard.step.bots.orders	Prepare orders	注文の準備	Preparar pedidos
+onboard.step.bots.orders.note	Collects quotes and gets boards and parts ready to buy. You approve every order.	見積もりを集め、基板と部品を購入できる状態にします。注文は毎回あなたが承認します。	Reúne presupuestos y deja placas y piezas listas para comprar. Tú apruebas cada pedido.
+onboard.step.bots.email	Watch your email	メールの確認	Vigilar tu correo
+onboard.step.bots.email.note	Reads the mail you forward to it and tells you what needs an answer.	転送されたメールを読み、返信が必要なものを知らせます。	Lee el correo que le reenvías y te dice qué necesita respuesta.
+onboard.step.bots.follow	Follow up on work	作業のフォローアップ	Hacer seguimiento del trabajo
+onboard.step.bots.follow.note	Checks on threads and tasks, and picks up what stalled.	スレッドとタスクを確認し、止まっているものを再開します。	Revisa hilos y tareas, y retoma lo que se ha parado.
+onboard.step.bots.coordinate	Coordinate agents	エージェントの調整	Coordinar agentes
+onboard.step.bots.coordinate.note	Starts threads across your projects and remembers how you work.	プロジェクトをまたいでスレッドを開始し、あなたの進め方を覚えます。	Inicia hilos en tus proyectos y recuerda cómo trabajas.
+onboard.step.bots.name	Name your first bot	最初のボットの名前	Ponle nombre a tu primer bot
+onboard.step.bots.where	Where your assistant lives	アシスタントの場所	Dónde vive tu asistente
+onboard.step.bots.where.note	It runs on this computer unless you choose an always-on machine.	常時稼働のマシンを選ばない限り、このコンピューターで動きます。	Funciona en este equipo salvo que elijas una máquina siempre encendida.
+onboard.step.open.bot	Open my bot	ボットを開く	Abrir mi bot
+onboard.step.open.project	Open my project	プロジェクトを開く	Abrir mi proyecto
+onboard.step.settings.steps	Three short steps: your tools and agents, your first project, and your bots.	短い3ステップ: ツールとエージェント、最初のプロジェクト、ボット。	Tres pasos cortos: tus herramientas y agentes, tu primer proyecto y tus bots.
+onboard.step.fact.working	Working	動作OK	Funciona
+onboard.step.fact.setup	Set up	セットアップ済み	Configurado
+onboard.step.fact.yes	Yes	はい	Sí
+onboard.step.fact.no	No	いいえ	No
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11397,4 +11467,13 @@ export10.why.runtime	KiCad 10 export needs a healthy Backplane KiCad runtime wit
 
     /// export10.hatched.sheet = Hatched polygons and ellipses on the sheet: The fill stays in the copy, but KiCad 10 doesn't draw the hatching. ({n})
     static func export10_hatched_sheet(n: String) -> String { f("export10.hatched.sheet", ["n": n]) }
+
+    /// onboard.step.signin.run = Needs sign-in. Run {cmd} in a terminal.
+    static func onboard_step_signin_run(cmd: String) -> String { f("onboard.step.signin.run", ["cmd": cmd]) }
+
+    /// onboard.step.signin.unsure = Sign-in not confirmed. Run {cmd} in a terminal if needed.
+    static func onboard_step_signin_unsure(cmd: String) -> String { f("onboard.step.signin.unsure", ["cmd": cmd]) }
+
+    /// onboard.step.update.needed = Update needed: version {found} is older than {need}
+    static func onboard_step_update_needed(found: String, need: String) -> String { f("onboard.step.update.needed", ["found": found, "need": need]) }
 }

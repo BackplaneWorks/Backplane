@@ -111,6 +111,23 @@ try {
   await shot("2-configured-dark");
   await page.evaluate(() => document.documentElement.classList.add("light")); await shot("2-configured-light"); await page.evaluate(() => document.documentElement.classList.remove("light"));
 
+  for (const lang of ["es", "ja"]) {
+    const p2 = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: "dark" })).newPage();
+    await p2.addInitScript((l) => localStorage.setItem("bp.locale", l), lang);
+    await p2.goto(`http://127.0.0.1:${server.port}/`); await p2.getByTestId("ob-agent-claude").waitFor({ timeout: 30000 }); await Bun.sleep(500);
+    await p2.setViewportSize({ width: 1280, height: 1250 }); await p2.screenshot({ path: join(out, `2-configured-${lang}.png`) });
+    // the words of the page that are still English: names, versions, paths and addresses are left as they are
+    const raw = await p2.evaluate(() => [...document.querySelectorAll(".bp-ob-shell *")].filter((n) => !n.children.length && !n.closest("svg, .bp-ob-more")).map((n) => n.textContent.trim()).filter(Boolean));
+    const en = readFileSync(join(root, "i18n/en.msg"), "utf8").split("\n").filter((l) => l.startsWith("onboard.step.")).map((l) => l.slice(l.indexOf(" = ") + 3));
+    const left = raw.filter((w) => en.includes(w) && w !== "Experimental");
+    check(left.length === 0, `step 1 in ${lang} leaves no English`, left.join(" | "));
+    await p2.context().close();
+  }
+  await at("ob-skip").click();
+  check(!!(await until(async () => (await page.locator(".bp-ob-shell").count()) === 0, 10000)), "Finish later closes setup");
+  await at("ob-resume-banner").click();
+  check(!!(await until(async () => (await step()) === "setup", 10000)), "Finish setup in the sidebar brings it back");
+
   await at("ob-next").click();
   check(!!(await until(async () => (await step()) === "project", 10000)), "Continue opens step 2", String(await step()));
   const name = page.locator('[data-field="obname"]'); const folder = page.locator('[data-field="obproject"]');
