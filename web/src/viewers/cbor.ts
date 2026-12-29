@@ -156,15 +156,21 @@ export class VarintReader {
   }
 }
 
-/** FNV-1a 64-bit hex digest matching native/host/src/kicad/plot.rs `mesh_id`. */
+/** FNV-1a 64-bit hex digest matching native/host/crates/bp-kicad-core/src/plot.rs `mesh_id`. */
 export function fnv1a64Hex(b: Uint8Array): string {
-  let h = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
+  // Two unsigned 32-bit halves avoid per-byte BigInt allocations on multi-MB meshes.
+  // Prime 0x100000001b3 = 2^40 + 0x1b3:
+  // (hi*2^32 + lo) * (2^40 + 0x1b3) mod 2^64 = lo*0x1b3 + ((hi*0x1b3 + (lo << 8)) << 32).
+  let lo = 0x84222325;
+  let hi = 0xcbf29ce4;
   for (let i = 0; i < b.length; i++) {
-    h = ((h ^ BigInt(b[i])) * prime) & mask;
+    lo = (lo ^ b[i]) >>> 0;
+    const lo0 = (lo & 0xffff) * 0x1b3;
+    const lo1 = (lo >>> 16) * 0x1b3 + (lo0 >>> 16);
+    hi = (Math.imul(hi, 0x1b3) + (lo << 8) + (lo1 >>> 16)) >>> 0;
+    lo = (((lo1 & 0xffff) << 16) | (lo0 & 0xffff)) >>> 0;
   }
-  return h.toString(16).padStart(16, "0");
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
 }
 
 export interface PlotPiece {
