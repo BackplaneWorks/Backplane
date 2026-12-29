@@ -36,6 +36,24 @@ object BytePatch {
     }
 }
 
+/** The frame of the 3D model received last, so that the next one can be a patch of it. For one thread. */
+class HeldModel {
+    private var key = ""
+    private var frame: ByteArray? = null
+    fun clear() { key = ""; frame = null }
+    /** The frame to read in place of `b` (`o` is what it holds): itself, or the whole one its patch gives. Null: the patch does not fit;
+     *  it is dropped, and the whole model is to be asked for. */
+    @Suppress("UNCHECKED_CAST")
+    fun take(b: ByteArray, o: Map<String, Any?>): ByteArray? {
+        val of = o["key"] as? String ?: ""
+        val ops = o["patch"] as? List<Any?>
+        if (ops == null) { if (PlotStore.isModel(o)) { key = of; frame = b }; return b }
+        if (key != of) return null
+        frame = frame?.let { BytePatch.apply(it, ops, o["hash"] as? String ?: "") }
+        return frame
+    }
+}
+
 /** A reply that is read again and again (the sidebar's sections), held as the hub sent it so that the next one can be a patch of it. */
 class HeldReply {
     private var held: ByteArray? = null

@@ -85,7 +85,8 @@ run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" Voice
 run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
 run sent-photos SentPhotosTests.swift "" SentPhotos.swift
-run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
+run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift BytePatch.swift
+run model-patch ModelPatchTests.swift "$ROOT/test/mobile/model_patch_cases.json" Plot.swift PlotParts.swift BytePatch.swift
 run bom-values BomValuesTests.swift "" MgmtLogic.swift
 run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift

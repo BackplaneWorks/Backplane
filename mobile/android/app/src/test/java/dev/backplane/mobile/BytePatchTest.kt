@@ -44,6 +44,48 @@ class BytePatchTest {
         assertNull("another hash", BytePatch.apply(held, listOf(0, 9), h))
     }
 
+    /** The hub's own model frames and patches (test/mobile/model_patch_cases.json), through the reader every frame goes through. */
+    @Suppress("UNCHECKED_CAST")
+    private fun HeldModel.take(b: ByteArray) = take(b, Cbor.decode(b) as Map<String, Any?>)
+    private class Model(val name: String, val held: ByteArray, val patch: ByteArray, val whole: ByteArray)
+    private val models: List<Model> by lazy {
+        var f = File("").absoluteFile
+        while (!File(f, "test/mobile/model_patch_cases.json").exists()) f = f.parentFile
+        val a = JSONArray(File(f, "test/mobile/model_patch_cases.json").readText())
+        fun bytes(s: String) = java.util.Base64.getDecoder().decode(s)
+        List(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            Model(o.getString("name"), bytes(o.getString("held")), bytes(o.getString("patch")), bytes(o.getString("whole")))
+        }
+    }
+    @Test fun aChangedModelIsPutTogetherFromTheOneHeld() {
+        assertTrue(models.size >= 3)
+        var refused = 0
+        for (m in models) {
+            val h = HeldModel()
+            assertTrue(PlotStore.isPlot(m.patch))
+            assertNull("nothing held", h.take(m.patch))
+            assertSame(m.held, h.take(m.held))
+            assertArrayEquals(m.name, m.whole, h.take(m.patch))
+            // not of the one held now: refused, and nothing is held after it; or (a change in place) the same model again
+            val again = h.take(m.patch)
+            if (again != null) assertArrayEquals(m.name, m.whole, again)
+            else { refused++; assertNull("nothing is held after it", h.take(m.patch)) }
+            assertSame(m.whole, h.take(m.whole))
+        }
+        assertTrue(refused > 0)
+    }
+    @Test fun aPartOrAnotherSourcesModelIsNotTheOneHeld() {
+        val m = models[0]; val h = HeldModel()
+        h.take(m.held)
+        h.take(byteArrayOf(1), mapOf("key" to "2|/p|b", "part" to "R1", "mesh" to ByteArray(4)))
+        assertArrayEquals(m.whole, h.take(m.patch))
+        h.take(m.held, mapOf("key" to "2|/p|other", "mesh" to ByteArray(4)))
+        assertNull(h.take(m.patch))
+        h.take(m.held); h.clear()
+        assertNull(h.take(m.patch))
+    }
+
     /** A hub that answers from a list, and what it was asked. */
     private class Hub(vararg val says: String) {
         val asked = mutableListOf<String>()

@@ -96,6 +96,16 @@ pub fn json(old: &str, have: u64, new: &str) -> Option<String> {
     Some(o)
 }
 
+/// The most pieces of a model's patch: every app's reader of frames takes that many.
+const PIECES: usize = 50_000;
+/// A 3D model's frame `new` as a patch of the frame `old` of the same source (kicad/plot.rs `patch_frame`). None: send the whole.
+pub fn model(key: &str, old: &[u8], new: &[u8]) -> Option<Vec<u8>> {
+    use crate::files::kicad::plot::Op;
+    let pieces = find(old, new, false).filter(|p| p.len() <= PIECES)?;
+    let ops: Vec<Op> = pieces.iter().map(|p| match *p { Piece::Copy(at, n) => Op::Copy(at as u32, n as u32), Piece::New(a, b) => Op::New(&new[a..b]) }).collect();
+    Some(crate::files::kicad::plot::patch_frame(key, id(new), &ops))
+}
+
 /// The replies a connection was sent last that its client may name: two, for one asked again before the answer came.
 #[derive(Default)]
 pub struct Sent(std::collections::VecDeque<(u64, std::sync::Arc<str>)>);
@@ -212,6 +222,48 @@ mod tests {
         s.patch("", long.clone());
         assert_eq!(s.patch(&hex(id(long.as_bytes())), text(5)), None);
         assert!(s.bytes() <= 2 * MOST);
+    }
+    /// The models every app's test rebuilds (test/mobile/model_patch_cases.json) are what this hub sends.
+    #[test]
+    fn the_clients_models_are_this_hubs() {
+        use base64::Engine;
+        use crate::files::kicad::plot::{short_frame, solid_frame, Short, Solid};
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/mobile/model_patch_cases.json");
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let mut r = Rng(99);
+        let d: Vec<u8> = (0..900).map(|_| r.below(256) as u8).collect();
+        let so = |d: Vec<u8>, n| Solid { n, b: [0, 0, 0, 9, 9, 9], d, faces: vec![3, 4], without: "", short: None };
+        let (mut moved, mut longer) = (d.clone(), d.clone());
+        moved[400..410].fill(7);
+        longer.splice(300..300, (0..40).map(|i| i as u8));
+        let short = |s: &Solid| short_frame("2|/p|b", s, &Short { n: s.n, d: s.d.clone(), faces: vec![5], same: vec![1; 40], ..Default::default() });
+        let was = so(d, 20);
+        let made: Vec<serde_json::Value> = [
+            ("a track moved", solid_frame("2|/p|b", &was), solid_frame("2|/p|b", &so(moved.clone(), 20))),
+            ("a part more", solid_frame("2|/p|b", &was), solid_frame("2|/p|b", &so(longer, 21))),
+            ("equal parts written once", short(&was), short(&so(moved, 20))),
+        ].iter().map(|(name, old, new)| {
+            let ps = find(old, new, false).unwrap();
+            assert_eq!(apply(old, new, &ps), *new, "{name}");
+            let patch = model("2|/p|b", old, new).unwrap();
+            assert!(patch.len() < new.len() / 2, "{name}: {}", patch.len());
+            serde_json::json!({"name": name, "held": b64(old), "patch": b64(&patch), "whole": b64(new)})
+        }).collect();
+        assert_eq!(model("2|/p|b", b"", &solid_frame("2|/p|b", &was)), None);
+        let want = serde_json::to_string_pretty(&made).unwrap() + "\n";
+        if std::env::var_os("BLESS").is_some() { std::fs::write(path, &want).unwrap() }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), want, "BLESS=1 writes it again");
+    }
+    /// How long a 5 MB model takes: the frames made, the patch found, the hashes. `--ignored --nocapture`, FRAMES=<old>,<new>.
+    #[test] #[ignore]
+    fn how_long_a_model_takes() {
+        let f = std::env::var("FRAMES").unwrap(); let (a, b) = f.split_once(',').unwrap();
+        let (a, b) = (std::fs::read(a).unwrap(), std::fs::read(b).unwrap());
+        for _ in 0..5 {
+            let t = std::time::Instant::now(); let p = find(&a, &b, false).map(|p| p.len()); let found = t.elapsed();
+            let m = model("k", &a, &b).map(|m| m.len());
+            println!("{} -> {}: {p:?} pieces, {m:?} bytes, found in {found:?}, whole {:?}", a.len(), b.len(), t.elapsed() - found);
+        }
     }
     /// The cases both phones' and the web's tests rebuild (test/mobile/byte_patch_cases.json) are what this hub sends.
     #[test]
