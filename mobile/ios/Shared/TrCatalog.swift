@@ -6183,6 +6183,7 @@ web.machines.hint.title	Keep assistant running while {here} sleeps	{here} のス
 web.machines.hint	Pair a computer or Cloud VM, sign in your agents, then choose where Uberbot runs.	コンピューターまたはクラウド VM をペアリングし、エージェントにサインインしてから、Uberbot を実行する場所を選んでください。	Vincula un ordenador o una VM en la nube, inicia sesión con tus agentes y elige dónde se ejecutará Uberbot.
 web.machines.footnote	This browser has read-only access to machine setup. Manage its access in Settings → Devices on the desktop or phone.	このブラウザーではマシンの設定を閲覧できます。アクセス権はデスクトップまたはスマホの「設定」→「デバイス」で管理できます。	Este navegador puede consultar la configuración de máquinas. Gestiona su acceso en Ajustes → Dispositivos desde el ordenador o el teléfono.
 web.machines.do	To manage these machines here, grant this browser Machines control in the desktop or phone app under Settings → Devices.	ここでマシンを管理するには、デスクトップまたはスマホアプリの「設定」→「デバイス」で、このブラウザーにマシン管理を許可してください。	Para gestionar estas máquinas aquí, concede a este navegador el control de máquinas en Ajustes → Dispositivos de la aplicación de escritorio o móvil.
+web.room.nopage	The web app has no page for a room yet. Open #{name} in the desktop app or on your phone.	Web アプリにはまだルームのページがありません。#{name} はデスクトップアプリかスマートフォンで開いてください。	La app web aún no tiene una página para las salas. Abre #{name} en la app de escritorio o en tu teléfono.
 web.machines.kind.here	This computer	このコンピューター	Este ordenador
 web.machines.hint.pair	1. Pair a Cloud VM	1. クラウド VM をペアリング	1. Vincula una VM en la nube
 web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	そのスレッドとプロジェクトがサイドバーに表示されます。	Sus hilos y proyectos aparecen entonces en tu barra lateral.
@@ -11196,6 +11197,9 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
 
     /// web.machines.hint.title = Keep assistant running while {here} sleeps
     static func web_machines_hint_title(here: String) -> String { f("web.machines.hint.title", ["here": here]) }
+
+    /// web.room.nopage = The web app has no page for a room yet. Open #{name} in the desktop app or on your phone.
+    static func web_room_nopage(name: String) -> String { f("web.room.nopage", ["name": name]) }
 
     /// web.machines.hint.move.stays = Projects, KiCad, and hardware stay on {here}.
     static func web_machines_hint_move_stays(here: String) -> String { f("web.machines.hint.move.stays", ["here": here]) }

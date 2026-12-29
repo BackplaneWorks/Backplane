@@ -95,7 +95,7 @@ import { loadMachinePick, machineChips, menuKeys, placeUnder, saveMachinePick } 
 import { VoiceController } from "./voice";
 import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
 import { HubClient, HubRpcError, type DataPush, type HelloFrame, type FleetInfo, type HomeInfo, type PresenceInfo } from "./ws";
-import { swarmOfRoomLink } from "./linkroom";
+import { roomHasNoPage, swarmOfRoomLink } from "./linkroom";
 import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
 import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
@@ -935,6 +935,13 @@ function mountApp(): void {
         updateHeader();
       }
       sidebar.setData(projects, threads, bots, rooms);
+    },
+    // the list holds plain rooms only (a swarm is a row of its own, `onSelectSwarm`), and the web has no page for one: the press says so, in the thread it leaves open
+    onSelectRoom: (room) => {
+      closeSwarm();
+      closeProjectHome();
+      sidebarEl.classList.remove("bp-sidebar-open");
+      composer.showError(roomHasNoPage(room.name));
     },
     onDeleteRoom: async (room) => {
       await hub.rpc("room.delete", { room: room.id });

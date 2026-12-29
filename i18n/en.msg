@@ -6332,6 +6332,7 @@ web.machines.hint.title = Keep assistant running while {here} sleeps
 web.machines.hint = Pair a computer or Cloud VM, sign in your agents, then choose where Uberbot runs.
 web.machines.footnote = This browser has read-only access to machine setup. Manage its access in Settings → Devices on the desktop or phone.
 web.machines.do = To manage these machines here, grant this browser Machines control in the desktop or phone app under Settings → Devices.
+web.room.nopage = The web app has no page for a room yet. Open #{name} in the desktop app or on your phone.
 web.machines.kind.here = This computer
 web.machines.hint.pair = 1. Pair a Cloud VM
 web.machines.hint.pair.note = Its threads and projects then show in your sidebar.

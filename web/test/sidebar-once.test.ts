@@ -454,3 +454,27 @@ describe("what the hub sends draws only what it changes", () => {
     expect(whole).toBeGreaterThan(300);
   }, 60000);
 });
+
+describe("a press in the sidebar never falls into nothing", () => {
+  test("a room's row hands its room over, and app.ts gives every press the sidebar calls without looking", async () => {
+    const host = new StubEl("div");
+    const pressed: string[] = [];
+    const sb = new SidebarView(host as unknown as HTMLElement, { onSelectThread: () => {}, onNewThread: () => {}, onSelectBot: () => {}, onSelectRoom: (r) => { pressed.push(r.name); } });
+    sb.setSections([], [], [{ id: "r1", name: "lab" }], null, "");
+    sb.render();
+    host.find("crew-room-r1")!.click();
+    expect(pressed).toEqual(["lab"]);
+
+    const read = (p: string) => Bun.file(new URL(p, import.meta.url)).text();
+    const [side, app] = [await read("../src/sidebar.ts"), await read("../src/app.ts")];
+    const called = new Set([...side.matchAll(/this\.cb\.(on\w+)\?\.\(/g)].map((m) => m[1]!));
+    // one the sidebar asks for elsewhere (`if (this.cb.onNewRoom)`) draws no control without it
+    const asked = (n: string) => new RegExp(`this\\.cb\\.${n}\\b(?!\\?\\.\\()`).test(side);
+    expect([...called].filter((n) => !asked(n) && !new RegExp(`^    ${n}[:(]`, "m").test(app))).toEqual([]);
+  });
+
+  test("a room without a page says so by its name", async () => {
+    const { roomHasNoPage } = await import("../src/linkroom");
+    expect(roomHasNoPage("lab")).toBe("The web app has no page for a room yet. Open #lab in the desktop app or on your phone.");
+  });
+});
