@@ -36,7 +36,8 @@ until_() { local n=$1; shift; local i=0; while [ "$i" -lt $((n*4)) ]; do if "$@"
 release() { # release TAG SHOWN KEY [FAULT]
   local tag=$1 shown=$2 key=$3 fault=${4:-} d=$T/$CUR/feed/$1 w=$T/$CUR/w/$1
   mkdir -p "$d" "$w"
-  printf '#!/bin/sh\n%sexec "%s/backplane-hub" --version-string %s "$@"\n' "${fault:+BACKPLANE_FAULT=$fault }" "$BIN" "$shown" > "$w/backplane-hub"; chmod +x "$w/backplane-hub"
+  # (--prefold is no hub: the program takes it as its first word only)
+  printf '#!/bin/sh\n[ "$1" != --prefold ] || exec "%s/backplane-hub" "$@"\n%sexec "%s/backplane-hub" --version-string %s "$@"\n' "$BIN" "${fault:+BACKPLANE_FAULT=$fault }" "$BIN" "$shown" > "$w/backplane-hub"; chmod +x "$w/backplane-hub"
   local a=backplane-$tag-$TGT-native.tar.gz; tar -czf "$d/$a" -C "$w" backplane-hub
   python3 -I - "$d/manifest.json" "$tag" "$COMMIT" "$TGT" "$d/$a" <<'PY'
 import hashlib, json, os, sys
@@ -92,7 +93,8 @@ go() { CUR=$1; want "$1" || return 1; mkdir -p "$T/$CUR"; home; return 0; }
 if go good; then
   release v0.0.2 0.0.2 "$T/keys/e2e.key"; publish v0.0.2; guard
   if ! until_ 150 on v0.0.2; then no "never moved to v0.0.2 (on $(st build), /hello: $(hello))"; elif bad v0.0.2; then no "marked bad"
-  elif [ ! -f "$B/builds/v0.0.2/EXPECT" ]; then no "no EXPECT"; else ok "v0.0.1 -> v0.0.2 proven; /hello says 0.0.2 $COMMIT"; fi
+  elif [ ! -f "$B/builds/v0.0.2/EXPECT" ]; then no "no EXPECT"
+  elif [ "$(grep -c '^update: v0.0.2 folding the log before the switch: done' "$T/$CUR/hub.log")" != 1 ]; then no "the staged build did not fold once before the switch"; else ok "v0.0.1 -> v0.0.2 proven; /hello says 0.0.2 $COMMIT"; fi
 fi
 # a release that panics in a start step comes up without bots, which the build before had: on probation that fails like a crash, goes straight back, is marked bad, and is never fetched again
 if go panic; then

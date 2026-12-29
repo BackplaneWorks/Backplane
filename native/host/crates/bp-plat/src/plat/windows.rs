@@ -301,6 +301,9 @@ pub mod proc {
     pub fn lower_thread_priority_now() {}
     #[allow(dead_code)]
     pub fn lower_priority(_: &mut std::process::Command) {}
+    /// This process gets the processor only when nobody else wants it. (Not the background mode, PROCESS_MODE_BACKGROUND_BEGIN: that also keeps its memory tiny.)
+    #[allow(dead_code)] // bp-plot includes plat/windows.rs
+    pub fn lower_priority_now() { use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, IDLE_PRIORITY_CLASS}; unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS); } }
     #[allow(dead_code)]
     pub fn lower_priority_tokio(_: &mut tokio::process::Command) {}
     /// What a process has used so far: CPU seconds (kernel and user), bytes read and written, and seconds since it started (a KiCad
