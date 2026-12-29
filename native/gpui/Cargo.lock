@@ -3207,7 +3207,7 @@ dependencies = [
 [[package]]
 name = "kicad-blood-gpui"
 version = "0.1.0"
-source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=a12fecb71bf0404a6fb4df5086725e56eb098174#a12fecb71bf0404a6fb4df5086725e56eb098174"
+source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=e668ecac7a4797d290696c4b49f0efb694c9aef5#e668ecac7a4797d290696c4b49f0efb694c9aef5"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -3234,7 +3234,7 @@ dependencies = [
 [[package]]
 name = "kicad-blood-sys"
 version = "0.1.0"
-source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=a12fecb71bf0404a6fb4df5086725e56eb098174#a12fecb71bf0404a6fb4df5086725e56eb098174"
+source = "git+https://github.com/BackplaneWorks/kicad-blood?rev=e668ecac7a4797d290696c4b49f0efb694c9aef5#e668ecac7a4797d290696c4b49f0efb694c9aef5"
 dependencies = [
  "bindgen",
  "libloading 0.8.9",

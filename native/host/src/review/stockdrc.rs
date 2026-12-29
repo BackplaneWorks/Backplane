@@ -202,7 +202,7 @@ mod tests {
     #[tokio::test] async fn only_a_stock_kicad_10_is_found_never_one_of_ours() {
         let t = crate::plat::tmp::dir("stockdrc find é"); let r: &Path = &t;
         let put = |at: &str, version: &str| { let p = r.join(at).join("kicad-cli"); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); crate::plat::tmp::exe(&p, format!("#!/bin/sh\necho {version}\n")); p };
-        let (ours, next, old, stock) = (put("rt/bin", "10.0.8"), put("next/bin", "10.99.0-bp.18.1"), put("nine/bin", "9.0.4"), put("Program Files/KiCad/10.0/bin", "10.0.8"));
+        let (ours, next, old, stock) = (put("rt/bin", "10.0.8"), put("next/bin", "10.99.0-bp.18.2"), put("nine/bin", "9.0.4"), put("Program Files/KiCad/10.0/bin", "10.0.8"));
         std::fs::write(r.join("rt/manifest.json"), "{}").unwrap();
         let used = put("used/bin", "10.0.8"); let rt = used.to_string_lossy();
         let all = vec![r.join("gone/kicad-cli"), ours.clone(), used.clone(), next.clone(), old, stock.clone()];

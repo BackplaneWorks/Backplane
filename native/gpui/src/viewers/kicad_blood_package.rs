@@ -96,8 +96,8 @@ mod tests {
         let look = || find(&[root.join("nowhere"), root.to_owned()], "abc");
         assert_eq!(look(), Package::None, "no package");
         put(root, ".install-10.99.0-bp.18.0", "abc", true);
-        put(root, "10.99.0-bp.18.1", "abc", false);
-        std::fs::create_dir(root.join("10.99.0-bp.18.2")).unwrap();
+        put(root, "10.99.0-bp.18.2", "abc", false);
+        std::fs::create_dir(root.join("10.99.0-bp.18.3")).unwrap();
         assert_eq!(look(), Package::None, "half-written ones");
         put(root, "10.99.0-bp.9.0", "old", true);
         put(root, "10.99.0-bp.18.0", "other", true);
