@@ -243,12 +243,20 @@ fn touched_thread(e: &Value) -> Option<&str> {
     e[key].as_str().filter(|s| !s.is_empty())
 }
 
+static NEXT_MIRROR_ID: AtomicU64 = AtomicU64::new(1);
+
+fn mirror_cache_key_path(events_path: &Path) -> PathBuf {
+    let id = NEXT_MIRROR_ID.fetch_add(1, Ordering::Relaxed);
+    events_path.with_extension(format!("events.{id}"))
+}
+
 /// One mirror. The writer (epoch, head, the items file) is behind its own lock, held through the fsyncs of `take` and
 /// nothing else; the derived events store is read without any lock (`Store` readers never wait for a writer); the
 /// `Model` has a read-write lock held only to apply or to read an index. So a view of a mirrored thread never waits for a
 /// disk write, and one link never waits for another.
 struct Mirror {
     w: Mutex<Writer>,
+    cache_key_path: PathBuf,
     events: Store,
     model: RwLock<Model>,
     bots: RwLock<crate::bots::world::World>,
@@ -343,6 +351,7 @@ impl Mirror {
         save_meta(dir, link, epoch, 0, &items, &events);
         Ok(Mirror {
             w: Mutex::new(Writer { epoch: epoch.into(), head: 0, items }),
+            cache_key_path: mirror_cache_key_path(events.path()),
             events,
             model: RwLock::new(Model::default()),
             bots: Default::default(),
@@ -460,6 +469,7 @@ impl Mirror {
 
             return Ok(Mirror {
                 w: Mutex::new(Writer { epoch, head, items }),
+                cache_key_path: mirror_cache_key_path(events.path()),
                 events,
                 model: RwLock::new(model),
                 bots: RwLock::new(bots),
@@ -521,6 +531,7 @@ impl Mirror {
 
         Ok(Mirror {
             w: Mutex::new(Writer { epoch, head, items }),
+            cache_key_path: mirror_cache_key_path(events.path()),
             events,
             model: RwLock::new(model),
             bots: RwLock::new(bots),
@@ -727,6 +738,12 @@ impl FarView for FarStore {
         }
         for e in LINK_EXTS { let _ = std::fs::remove_file(path(&self.dir, link, e)); }
         had.is_some()
+    }
+    fn window_stamp(&self, thread: &str) -> Option<(PathBuf, crate::model::ThreadPageStamp)> {
+        let m = self.get(&far::link(thread))?;
+        let model = m.model.read().unwrap();
+        if !model.threads.contains_key(thread) { return None }
+        Some((m.cache_key_path.clone(), model.thread_page_stamp(thread)))
     }
 }
 

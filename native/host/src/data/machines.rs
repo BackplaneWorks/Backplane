@@ -6,6 +6,7 @@ use crate::present::screen::{machine_switch, new_on, Unified};
 use crate::state::{State, Turn};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 pub type Far<'a> = [(String, &'a State)];
 
@@ -59,11 +60,11 @@ pub(super) struct FarProjStats {
     pub waiting: u64,
 }
 
-pub(super) fn far_project_stats(st: &State) -> HashMap<&str, FarProjStats> {
-    let mut out: HashMap<&str, FarProjStats> = HashMap::with_capacity(st.projects.len());
+fn far_project_stats_owned(st: &State) -> HashMap<String, FarProjStats> {
+    let mut out: HashMap<String, FarProjStats> = HashMap::with_capacity(st.projects.len());
     for (tid, t) in &st.threads {
         if t.deleted || st.run_hidden(tid) { continue }
-        let entry = out.entry(t.project.as_str()).or_default();
+        let entry = out.entry(t.project.clone()).or_default();
         if !t.archived {
             entry.count += 1;
             if super::shelf_flags(t).1 { entry.settled += 1; }
@@ -78,17 +79,101 @@ pub(super) fn far_project_stats(st: &State) -> HashMap<&str, FarProjStats> {
         if !*open || st.run_hidden(th) { continue }
         if let Some(t) = st.threads.get(th) {
             if !t.deleted {
-                out.entry(t.project.as_str()).or_default().waiting += 1;
+                out.entry(t.project.clone()).or_default().waiting += 1;
             }
         }
     }
     out
 }
 
-pub(super) fn far_stats_by_machine<'a>(far: &'a Far<'a>, pick: &str) -> Vec<(&'a str, &'a State, HashMap<&'a str, FarProjStats>)> {
+/// Exact O(1 + |live_swarm_threads| + |open_asks|) cache key for `far_project_stats_owned(st)`.
+/// Covers all non-swarm mutations via `non_swarm_sidebar_rev` + `proj_sidebar_global_rev`, plus
+/// live swarm thread stats and open asks (which may not bump `non_swarm_sidebar_rev`), while
+/// ignoring unrelated `RoomPosted`, non-swarm `RoomSet`/`RoomDeleted`, and non-sidebar `SettingSet`.
+fn far_project_stats_key(st: &State) -> (u64, u64, u64, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut swarm_acc: u64 = 0;
+    for r in st.rooms_nav.values() {
+        if !r.swarm() || !r.swarm_live() { continue }
+        for tid in &r.threads {
+            if let Some(t) = st.threads.get(tid) {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                tid.hash(&mut h);
+                t.project.hash(&mut h);
+                t.deleted.hash(&mut h);
+                t.archived.hash(&mut h);
+                t.activity.max(t.created).hash(&mut h);
+                super::shelf_flags(t).1.hash(&mut h);
+                swarm_acc = swarm_acc.wrapping_add(h.finish());
+            }
+        }
+    }
+    let mut ask_acc: u64 = 0;
+    let mut ask_cnt: u64 = 0;
+    for (aid, (th, open)) in &st.asks {
+        if !*open { continue }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        aid.hash(&mut h);
+        th.hash(&mut h);
+        ask_acc = ask_acc.wrapping_add(h.finish());
+        ask_cnt += 1;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    swarm_acc.hash(&mut h);
+    ask_cnt.hash(&mut h);
+    ask_acc.hash(&mut h);
+    (st.state_id.0, st.non_swarm_sidebar_rev, st.proj_sidebar_global_rev, h.finish())
+}
+
+const FAR_PROJ_STATS_CACHE_CAP: usize = 64;
+static FAR_PROJ_STATS_CACHE: LazyLock<Mutex<HashMap<(u64, u64, u64, u64), Arc<HashMap<String, FarProjStats>>>>> =
+    LazyLock::new(Default::default);
+#[cfg(test)]
+static FAR_PROJ_STATS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+static FAR_PROJ_STATS_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(super) fn far_stats_cache_counts() -> (u64, u64) {
+    (
+        FAR_PROJ_STATS_HITS.load(std::sync::atomic::Ordering::Relaxed),
+        FAR_PROJ_STATS_MISSES.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+#[cfg(test)]
+pub(super) fn far_stats_cache_clear() {
+    FAR_PROJ_STATS_CACHE.lock().unwrap().clear();
+    FAR_PROJ_STATS_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
+    FAR_PROJ_STATS_MISSES.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn far_project_stats_cached(st: &State) -> Arc<HashMap<String, FarProjStats>> {
+    let key = far_project_stats_key(st);
+    {
+        let cache = FAR_PROJ_STATS_CACHE.lock().unwrap();
+        if let Some(hit) = cache.get(&key) {
+            #[cfg(test)]
+            FAR_PROJ_STATS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Arc::clone(hit);
+        }
+    }
+    #[cfg(test)]
+    FAR_PROJ_STATS_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stats = Arc::new(far_project_stats_owned(st));
+    let mut cache = FAR_PROJ_STATS_CACHE.lock().unwrap();
+    if cache.len() >= FAR_PROJ_STATS_CACHE_CAP && !cache.contains_key(&key) {
+        cache.retain(|k, _| k.0 != key.0);
+        if cache.len() >= FAR_PROJ_STATS_CACHE_CAP {
+            cache.clear();
+        }
+    }
+    cache.insert(key, Arc::clone(&stats));
+    stats
+}
+
+pub(super) fn far_stats_by_machine<'a>(far: &'a Far<'a>, pick: &str) -> Vec<(&'a str, &'a State, Arc<HashMap<String, FarProjStats>>)> {
     shown_far(far, pick)
         .into_iter()
-        .map(|(m, st)| (m.as_str(), *st, far_project_stats(st)))
+        .map(|(m, st)| (m.as_str(), *st, far_project_stats_cached(st)))
         .collect()
 }
 
@@ -156,7 +241,7 @@ pub fn partners_for(far: &Far, pick: &str, join: &HashMap<String, String>, targe
     out
 }
 /// The partners of this hub's projects from pre-aggregated per-machine stats (O(|join|) instead of O(|join| * |threads|)).
-pub(super) fn partners_with_stats<'a>(far_stats: &[(&'a str, &'a State, HashMap<&'a str, FarProjStats>)], join: &HashMap<String, String>) -> HashMap<String, Vec<Partner>> {
+pub(super) fn partners_with_stats<'a>(far_stats: &[(&'a str, &'a State, Arc<HashMap<String, FarProjStats>>)], join: &HashMap<String, String>) -> HashMap<String, Vec<Partner>> {
     let mut out: HashMap<String, Vec<Partner>> = HashMap::new();
     for (m, st, stats_map) in far_stats {
         for (fid, lid) in join {
@@ -302,7 +387,7 @@ pub fn project_row_for(far: &Far, pick: &str, join: &HashMap<String, String>, un
     None
 }
 /// The linked project rows from pre-aggregated per-machine stats (O(|projects|) instead of O(|projects| * |threads|)).
-pub(super) fn project_rows_with_stats<'a>(far_stats: &[(&'a str, &'a State, HashMap<&'a str, FarProjStats>)], join: &HashMap<String, String>, un: &Unified) -> Vec<(u64, String, Value)> {
+pub(super) fn project_rows_with_stats<'a>(far_stats: &[(&'a str, &'a State, Arc<HashMap<String, FarProjStats>>)], join: &HashMap<String, String>, un: &Unified) -> Vec<(u64, String, Value)> {
     let mut out = vec![];
     for (m, st, stats_map) in far_stats {
         let mark = un.marks.get(*m).cloned().unwrap_or_else(|| crate::mirror::mark_of(m, false));

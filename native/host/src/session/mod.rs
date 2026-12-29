@@ -1660,10 +1660,64 @@ impl Hub {
     async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<WindowForOut> {
         let t = p.get("target")?;
         let thread = thread?;
+        let anchor_id = p.get("anchor").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or("");
+        let anchor_offset = p.get("anchor").and_then(|a| a.get("offset")).and_then(Value::as_u64);
+        let target_kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
+        let target_id = t.get("id").and_then(Value::as_str).unwrap_or("");
         // a thread of a linked machine: its page and context come from the mirror (net/farstore.rs), not from this hub's model
         let far = self.far().filter(|f| f.has(thread));
         let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
         if let Some(f) = &far {
+            let far_stamp = f.window_stamp(thread);
+            let far_key_opt = if let Some((ref store_path, stamp)) = far_stamp {
+                let wkey_ref = WindowPageKeyRef {
+                    store_path: store_path.as_path(),
+                    thread,
+                    before,
+                    bot,
+                    epoch: &self.epoch,
+                    target_kind,
+                    target_id,
+                    anchor_id,
+                    anchor_offset,
+                    stamp,
+                };
+                if let Some(hit) = window_page_cache_get(&wkey_ref) {
+                    let window = match hit.window.try_load_hot() {
+                        Some(w) => w,
+                        None => {
+                            let h = Arc::clone(&hit);
+                            tokio::task::spawn_blocking(prof_carry!(move || h.window.load())).await.ok()?
+                        }
+                    };
+                    let hot_page = hit.page_json.try_load_hot();
+                    promote_window(&hit, &window, hot_page.as_ref(), true);
+                    let page_source = match hot_page {
+                        Some(pj) => crate::present::thread::CachedPageSource::from_arc(pj),
+                        None => {
+                            let h = Arc::clone(&hit);
+                            crate::present::thread::CachedPageSource::lazy(hit.key.thread.clone(), move || {
+                                let pj = h.page_json.load();
+                                promote_window_page(&h, &pj);
+                                pj
+                            })
+                        }
+                    };
+                    return Some(WindowForOut {
+                        window,
+                        page_source,
+                        bb: hit.bb,
+                        fp_bb: hit.fp_bb,
+                        rows_fp: hit.rows_fp,
+                        page_size: hit.page_size,
+                        fold_boundary: hit.fold_boundary.clone(),
+                        sub_log_ready: None,
+                    });
+                }
+                Some(wkey_ref.to_owned())
+            } else {
+                None
+            };
             let page = f.page(thread, before, 32)?;
             let bb = if bot { self.backend_before(Some(f), thread, &page).await } else { false };
             let mut req = Map::with_capacity(3);
@@ -1686,9 +1740,31 @@ impl Hub {
             let page_size = pj["pageSize"].as_u64().unwrap_or(32).min(rows_len as u64) as usize;
             let fold_boundary = pj["foldBoundary"].as_str().map(str::to_string);
             let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+            let window_arc = Arc::new(w);
+            let pj_arc = Arc::new(pj);
+            if let Some(wkey) = far_key_opt {
+                let w_expanded = crate::json_budget::weight(&window_arc);
+                let pj_expanded = crate::json_budget::weight(&pj_arc);
+                let (window, page_json) = WindowValue::pair(&window_arc, w_expanded, &pj_arc, pj_expanded);
+                let cached = Arc::new(CachedWindowPage {
+                    key: wkey,
+                    window_expanded_bytes: w_expanded,
+                    expanded_bytes: w_expanded + pj_expanded,
+                    bytes: window.packed.bytes() + page_json.packed.bytes(),
+                    window,
+                    page_json,
+                    bb,
+                    fp_bb,
+                    rows_fp,
+                    page_size,
+                    fold_boundary: fold_boundary.clone(),
+                });
+                promote_window(&cached, &window_arc, Some(&pj_arc), false);
+                window_page_cache_put(cached);
+            }
             return Some(WindowForOut {
-                window: Arc::new(w),
-                page_source: crate::present::thread::CachedPageSource::from_arc(Arc::new(pj)),
+                window: window_arc,
+                page_source: crate::present::thread::CachedPageSource::from_arc(pj_arc),
                 bb,
                 fp_bb,
                 rows_fp,
@@ -1698,10 +1774,6 @@ impl Hub {
             });
         }
         let sub_key = crate::agents::bg::log(thread);
-        let anchor_id = p.get("anchor").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or("");
-        let anchor_offset = p.get("anchor").and_then(|a| a.get("offset")).and_then(Value::as_u64);
-        let target_kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
-        let target_id = t.get("id").and_then(Value::as_str).unwrap_or("");
         let (cached_hit, cache_key_opt, ents_snap_opt, sub_raw) = {
             let m = self.model().await;
             if !m.threads.contains_key(thread) { return None }
@@ -2377,6 +2449,95 @@ mod nohelper_tests {
         assert_eq!(v4["calls"], oracle(&h).await);
         assert_eq!(v4["calls"]["c1"]["end"], json!("completed"));
         assert_eq!(v4["calls"]["c1"]["tokens"], json!(1234));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn far_window_for_cache_hit_invalidation_and_bench() {
+        use crate::net::far::Item;
+        use crate::net::farstore::FarStore;
+        use std::time::Instant;
+
+        let _cache_guard = WINDOW_CACHE_TEST.lock().await;
+        let home = crate::plat::tmp::dir("far-window-cache");
+        let cfg = crate::hub::Cfg {
+            home: home.to_path_buf(),
+            version: "0.1.0".into(),
+            commit: "c".into(),
+            listen: "127.0.0.1:0".into(),
+            os: "linux".into(),
+            arch: "x64".into(),
+        };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let fs = FarStore::open(&home).unwrap();
+        let mut items = vec![
+            Item { n: 1, c: json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp","at":1}) },
+            Item { n: 2, c: json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Far T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}) },
+        ];
+        for i in 0..40u64 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            items.push(Item {
+                n: 3 + i,
+                c: json!({"$":"MessagePosted","thread":"t1","msg":format!("fm{i}"),"role":role,"text":format!("far message {i}"),"at":10 + i}),
+            });
+        }
+        fs.take("L1", "ep1", 0, 42, &items).unwrap();
+        h.set_far(fs.clone());
+        clear_window_page_cache_for_test();
+
+        let req = json!({"target": {"kind": "thread", "id": "L1~t1"}});
+        // 1. Cold miss populates WINDOW_PAGE_CACHE
+        let s0 = fs.cache_stats();
+        let w1 = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        let s1 = fs.cache_stats();
+        assert_eq!(s1.misses - s0.misses, 1, "cold far window_for must read FarStore::page once");
+
+        // 2. Warm hit skips FarStore::page completely (0 hits & 0 misses on FarStore)
+        let w2 = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        let s2 = fs.cache_stats();
+        assert_eq!(s2, s1, "warm far window_for must hit WINDOW_PAGE_CACHE without calling FarStore::page");
+        assert_eq!(*w1.window, *w2.window);
+        assert_eq!(w1.rows_fp, w2.rows_fp);
+
+        // 3. New message via FarStore::take invalidates stamp immediately
+        fs.take("L1", "ep1", 42, 43, &[Item {
+            n: 43,
+            c: json!({"$":"MessagePosted","thread":"t1","msg":"fm_new","role":"assistant","text":"brand new far reply","at":100}),
+        }]).unwrap();
+        let w3 = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        assert_ne!(w3.rows_fp, w2.rows_fp, "new far message must invalidate far window_for cache");
+        assert!(w3.window.to_string().contains("fm_new"), "updated far window must include new message");
+
+        // 4. Epoch reset invalidates via unique mirror cache_key_path even with identical line count
+        fs.take("L1", "ep2", 0, 3, &[
+            Item { n: 1, c: json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp","at":1}) },
+            Item { n: 2, c: json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Far T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}) },
+            Item { n: 3, c: json!({"$":"MessagePosted","thread":"t1","msg":"fm_ep2","role":"user","text":"epoch 2","at":200}) },
+        ]).unwrap();
+        let w_ep2 = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        assert!(w_ep2.window.to_string().contains("fm_ep2"), "epoch reset must invalidate far window_for cache");
+
+        // 5. Microbenchmark: 100 calls uncached (clearing cache each time) vs 100 cached calls
+        let iters = 100usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            clear_window_page_cache_for_test();
+            let _ = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        }
+        let uncached_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let _ = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            let _ = h.window_for(&req, 0, Some("L1~t1")).await.unwrap();
+        }
+        let cached_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH view.window_for (far thread, {iters} calls): uncached={uncached_ms:.3} ms | cached={cached_ms:.3} ms ({:.1}x faster)",
+            uncached_ms / cached_ms.max(0.0001)
+        );
+        assert!(cached_ms < uncached_ms, "cached far window_for must be faster than uncached");
 
         let _ = std::fs::remove_dir_all(&home);
     }

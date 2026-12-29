@@ -222,6 +222,24 @@ pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
     for th in threads { *m.entry(th).or_insert(0) += 1 }
     m
 }
+fn open_ask_counts_sig(hub: &Hub) -> u64 {
+    use std::hash::{Hash, Hasher};
+    with_ask_index(hub, |ix| {
+        let mut acc: u64 = 0;
+        let mut cnt: u64 = 0;
+        for (aid, (th, _)) in &ix.open {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            aid.hash(&mut h);
+            th.hash(&mut h);
+            acc = acc.wrapping_add(h.finish());
+            cnt += 1;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        cnt.hash(&mut h);
+        acc.hash(&mut h);
+        h.finish()
+    })
+}
 /// (pinned, on the Settled shelf, when it was settled in unix ms): the desktop's own shelf (shelf.rs: a manual settle or an unsettle wins over the clock, a snooze is not a settle).
 pub(crate) fn shelf_flags(t: &crate::state::Thread) -> (bool, bool, u64) {
     let settled = crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled;
@@ -755,10 +773,84 @@ static FOLDER_GONE_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (std::time::
     std::sync::LazyLock::new(Default::default);
 static FOLDER_GONE_INFLIGHT: std::sync::LazyLock<Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(Default::default);
+static FOLDER_GONE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 #[cfg(test)]
 pub(crate) fn folder_gone_cache_clear() {
     FOLDER_GONE_CACHE.lock().unwrap().clear();
     FOLDER_GONE_INFLIGHT.lock().unwrap().clear();
+    FOLDER_GONE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LocalProjRowsKey {
+    store_path: std::path::PathBuf,
+    local_sig: u64,
+    asks_sig: u64,
+    roots_gen: u64,
+    folder_gone_gen: u64,
+}
+const LOCAL_PROJ_ROWS_CACHE_CAP: usize = 16;
+static LOCAL_PROJ_ROWS_CACHE: std::sync::LazyLock<Mutex<HashMap<LocalProjRowsKey, (std::time::Instant, Arc<Vec<(String, Value)>>)>>> =
+    std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+static LOCAL_PROJ_ROWS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+static LOCAL_PROJ_ROWS_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) fn local_proj_rows_cache_clear() {
+    LOCAL_PROJ_ROWS_CACHE.lock().unwrap().clear();
+    LOCAL_PROJ_ROWS_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
+    LOCAL_PROJ_ROWS_MISSES.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+#[cfg(test)]
+pub(crate) fn local_proj_rows_cache_counts() -> (u64, u64) {
+    (
+        LOCAL_PROJ_ROWS_HITS.load(std::sync::atomic::Ordering::Relaxed),
+        LOCAL_PROJ_ROWS_MISSES.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// Cached `build_local_project_rows_with(hub, ..., true)` keyed by `(store_path, local_projects_signature,
+/// open_ask_counts_sig, roots_cache_gen, FOLDER_GONE_GEN)`. Skips `model.read`, `capture_projects`,
+/// `origin_of_root`, `folder_gone_cached`, and 90x `Value` construction on warm `far_pushes` and `projects.list`.
+async fn local_project_rows_cached(hub: &Hub, precomputed_local_sig: Option<u64>) -> Arc<Vec<(String, Value)>> {
+    let local_sig = precomputed_local_sig.or_else(|| local_projects_signature(hub));
+    let Some(local_sig) = local_sig else {
+        let projs = { let g = hub.model().await; capture_projects(&g) };
+        let asks = open_ask_counts(hub);
+        return Arc::new(build_local_project_rows_with(hub, &projs, &asks, true));
+    };
+    let key = LocalProjRowsKey {
+        store_path: hub.store.path().to_path_buf(),
+        local_sig,
+        asks_sig: open_ask_counts_sig(hub),
+        roots_gen: crate::mirror::roots_cache_gen(),
+        folder_gone_gen: FOLDER_GONE_GEN.load(std::sync::atomic::Ordering::Acquire),
+    };
+    {
+        let cache = LOCAL_PROJ_ROWS_CACHE.lock().unwrap();
+        if let Some((built_at, rows)) = cache.get(&key) {
+            if built_at.elapsed() < FOLDER_GONE_TTL {
+                #[cfg(test)]
+                LOCAL_PROJ_ROWS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return Arc::clone(rows);
+            }
+        }
+    }
+    #[cfg(test)]
+    LOCAL_PROJ_ROWS_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let projs = { let g = hub.model().await; capture_projects(&g) };
+    let asks = open_ask_counts(hub);
+    let rows = Arc::new(build_local_project_rows_with(hub, &projs, &asks, true));
+    let mut cache = LOCAL_PROJ_ROWS_CACHE.lock().unwrap();
+    if cache.len() >= LOCAL_PROJ_ROWS_CACHE_CAP && !cache.contains_key(&key) {
+        cache.retain(|k, _| k.store_path != key.store_path);
+        if cache.len() >= LOCAL_PROJ_ROWS_CACHE_CAP {
+            cache.clear();
+        }
+    }
+    cache.insert(key, (std::time::Instant::now(), Arc::clone(&rows)));
+    rows
 }
 
 /// A project whose folder is not there any more (moved, deleted, an unplugged drive): its row says `gone`, and a phone's project page says so in red
@@ -794,7 +886,10 @@ pub(crate) fn folder_gone_cached(root: &str, nonblocking: bool) -> bool {
                     if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(&r) {
                         cache.clear();
                     }
-                    cache.insert(r.clone(), (ts, gone));
+                    let changed = cache.insert(r.clone(), (ts, gone)).map_or(gone, |(_, prev)| prev != gone);
+                    if changed {
+                        FOLDER_GONE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    }
                 }
                 FOLDER_GONE_INFLIGHT.lock().unwrap().remove(&r);
             };
@@ -812,7 +907,10 @@ pub(crate) fn folder_gone_cached(root: &str, nonblocking: bool) -> bool {
     if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(root) {
         cache.clear();
     }
-    cache.insert(root.to_string(), (now, gone));
+    let changed = cache.insert(root.to_string(), (now, gone)).map_or(gone, |(_, prev)| prev != gone);
+    if changed {
+        FOLDER_GONE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
     gone
 }
 
@@ -832,12 +930,13 @@ pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, 
     })
 }
 /// The merged project rows from pre-built local rows (zero `state.read` and zero `is_dir()` under `mirrors.shown`).
-fn merged_rows_from_local(local_rows: Vec<(String, Value)>, far: &machines::Far, un: &crate::present::screen::Unified) -> Vec<(u64, String, Value)> {
+fn merged_rows_from_local(local_rows: &[(String, Value)], far: &machines::Far, un: &crate::present::screen::Unified) -> Vec<(u64, String, Value)> {
     let far_stats = machines::far_stats_by_machine(far, "");
     let ps = machines::partners_with_stats(&far_stats, un.far);
-    let mut items: Vec<(u64, String, Value)> = local_rows.into_iter().map(|(i, mut v)| {
-        if let Some(x) = ps.get(&i) { machines::join_project(&mut v, x, un) }
-        (v["updatedAt"].as_u64().unwrap_or(0), i, v)
+    let mut items: Vec<(u64, String, Value)> = local_rows.iter().map(|(i, v)| {
+        let mut v = v.clone();
+        if let Some(x) = ps.get(i) { machines::join_project(&mut v, x, un) }
+        (v["updatedAt"].as_u64().unwrap_or(0), i.clone(), v)
     }).collect();
     items.extend(machines::project_rows_with_stats(&far_stats, un.far, un).into_iter().map(|(a, i, mut v)| { if let Some(x) = ps.get(&i) { machines::join_project(&mut v, x, un) } (a, i, v) }));
     items.extend(machines::off_rows(un));
@@ -849,7 +948,7 @@ fn merged_rows_from_local(local_rows: Vec<(String, Value)>, far: &machines::Far,
 #[cfg(test)]
 fn merged_rows(hub: &Hub, projs: &HashMap<String, ProjectSnap>, asks: &HashMap<String, u64>, far: &machines::Far, un: &crate::present::screen::Unified) -> Vec<(u64, String, Value)> {
     let local_rows = build_local_project_rows(hub, projs, asks);
-    merged_rows_from_local(local_rows, far, un)
+    merged_rows_from_local(&local_rows, far, un)
 }
 /// One merged project row by its id ("" pick), for a push: computes only the requested project instead of all projects.
 fn merged_row(hub: &Hub, projs: &HashMap<String, ProjectSnap>, asks: &HashMap<String, u64>, id: &str) -> Option<Value> {
@@ -2268,10 +2367,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             prof!("data.projects.list");
             // machines just linked whose origins are not known yet are asked first (all at once, 3 s in all), so their copies are in the merged rows of this answer
             crate::mirror::ask_unknown(hub).await;
-            let projs = { let g = hub.model().await; capture_projects(&g) };
-            let asks = open_ask_counts(hub);
-            let local_rows = build_local_project_rows_with(hub, &projs, &asks, true);
-            let (items, chips) = with_far(hub, s(p, "machine"), |far, un, pick| (machines::pick_rows(merged_rows_from_local(local_rows, far, un), pick), machines::chips(far, un, pick)));
+            let local_rows = local_project_rows_cached(hub, None).await;
+            let (items, chips) = with_far(hub, s(p, "machine"), |far, un, pick| (machines::pick_rows(merged_rows_from_local(&local_rows, far, un), pick), machines::chips(far, un, pick)));
             let (projects, next) = page_of(items, limit_of(p, 50, 200), s(p, "before")); Ok(json!({"projects":projects,"next":next,"machines":chips})) }
         // the sidebar's sections (docs/ALWAYS-ON.md section 8, present/sections.rs), the same the window draws: Needs you, Pinned, Active, the groups, Quiet;
         // `open` the folds opened ("sec:quiet", "sec:group:<gid>"), `query` the search, `page` a project's key for its page ("pageDone": its Done open).
@@ -2647,8 +2744,65 @@ impl std::hash::Hasher for Fnv64 {
         }
     }
 }
+type FarMachineRev = (u64, u64, u64, u64);
+
+/// Exact O(1 + |live_swarm_threads| + |open_asks| + |suggest.*|) rev for a far machine's thread list in `far_pushes`.
+/// Ignores unrelated `RoomPosted`, non-swarm `RoomSet`/`RoomDeleted`, and non-sidebar `SettingSet` churn that bumps `st.rev`.
+fn far_machine_threads_rev(st: &crate::state::State, suggest_on: bool) -> FarMachineRev {
+    use std::hash::{Hash, Hasher};
+    let mut swarm_acc: u64 = 0;
+    for r in st.rooms_nav.values() {
+        if !r.swarm() || !r.swarm_live() { continue }
+        for tid in &r.threads {
+            if let Some(t) = st.threads.get(tid) {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                tid.hash(&mut h);
+                t.project.hash(&mut h);
+                t.deleted.hash(&mut h);
+                t.archived.hash(&mut h);
+                t.pinned.hash(&mut h);
+                t.title.hash(&mut h);
+                let turn_u8: u8 = match t.turn { crate::state::Turn::Running => 1, crate::state::Turn::Failed => 2, _ => 0 };
+                turn_u8.hash(&mut h);
+                t.activity.max(t.created).hash(&mut h);
+                shelf_flags(t).hash(&mut h);
+                swarm_acc = swarm_acc.wrapping_add(h.finish());
+            }
+        }
+    }
+    let mut ask_acc: u64 = 0;
+    let mut ask_cnt: u64 = 0;
+    for (aid, (th, open)) in &st.asks {
+        if !*open { continue }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        aid.hash(&mut h);
+        th.hash(&mut h);
+        ask_acc = ask_acc.wrapping_add(h.finish());
+        ask_cnt += 1;
+    }
+    let mut suggest_acc: u64 = 0;
+    if suggest_on {
+        for (k, v) in st.settings.range::<str, _>((std::ops::Bound::Included("suggest."), std::ops::Bound::Excluded("suggest/"))) {
+            if v.is_empty() { continue }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            k.hash(&mut h);
+            v.hash(&mut h);
+            if let Some(th) = k.strip_prefix("suggest.") {
+                st.queue.get(th).is_some_and(|q| !q.is_empty()).hash(&mut h);
+            }
+            suggest_acc = suggest_acc.wrapping_add(h.finish());
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    swarm_acc.hash(&mut h);
+    ask_cnt.hash(&mut h);
+    ask_acc.hash(&mut h);
+    suggest_acc.hash(&mut h);
+    (st.state_id.0, st.non_swarm_sidebar_rev, st.proj_sidebar_global_rev, h.finish())
+}
+
 #[derive(Default)]
-struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with, in a push or in thread.open's own reply (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, ((u64, u64), HashMap<String, u128>)>>, far_suggest_on: Option<bool>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, local_proj_sig: Option<u64>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
+struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, /** the predicted next prompt each open far thread was last sent with, in a push or in thread.open's own reply (present/suggest.rs) */ far_suggest: HashMap<String, String>, far_seen: Option<HashMap<String, (FarMachineRev, HashMap<String, u128>)>>, far_suggest_on: Option<bool>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, local_proj_sig: Option<u64>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// The web client asks for its bots before subscribing to lists, phones after.
     pending_crew: Vec<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
@@ -3012,11 +3166,9 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
         }
         if need_far_threads || need_projs {
             let local_rows = if need_projs {
-                let projs = { let g = hub.model().await; capture_projects(&g) };
-                let asks = open_ask_counts(hub);
-                build_local_project_rows_with(hub, &projs, &asks, true)
+                Some(local_project_rows_cached(hub, new_local_sig).await)
             } else {
-                Vec::new()
+                None
             };
             let first = subs.far_seen.is_none();
             let prev_seen = subs.far_seen.as_ref();
@@ -3031,7 +3183,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                         && prev.join_rev == threads_fp.join_rev
                 });
             let (updated_machines, changed_ids, removed_ids, join, rows): (
-                Vec<(String, (u64, u64), HashMap<String, u128>)>,
+                Vec<(String, FarMachineRev, HashMap<String, u128>)>,
                 Vec<String>,
                 Vec<String>,
                 HashMap<String, String>,
@@ -3047,7 +3199,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                         HashSet::new()
                     };
                     for (mname, st) in machines::shown_far(far, pick) {
-                        let rev = (st.state_id.0, st.rev);
+                        let rev = far_machine_threads_rev(st, suggest_on);
                         let prev_m = prev_seen.and_then(|s| s.get(mname.as_str()));
                         if env_unchanged && prev_m.is_some_and(|(r, _)| *r == rev) {
                             continue;
@@ -3119,7 +3271,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                 } else {
                     HashMap::new()
                 };
-                let rows: HashMap<String, Value> = if need_projs {
+                let rows: HashMap<String, Value> = if let Some(local_rows) = local_rows.as_deref() {
                     merged_rows_from_local(local_rows, far, un).into_iter().map(|x| (x.1, x.2)).collect()
                 } else {
                     HashMap::new()
