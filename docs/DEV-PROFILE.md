@@ -65,6 +65,7 @@ entries, bots), `spans` [{name, site "file:line", module, n, sum_ns, max_ns, b: 
 `slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}],
 `long_holds` [{name, at_ms, dur_ns, moved, by}]: the up to 16 longest holds of a `prof_lock!` guard of 50 ms or more, longest first. `by` is our
 part of the stack where the guard was let go, the holder first; `moved` says it was let go on another thread, so the holder waited in between.
+(Windows profiles have no holder names because releases ship without `.pdb` symbol files.)
 
 ## For the optimizer bot
 

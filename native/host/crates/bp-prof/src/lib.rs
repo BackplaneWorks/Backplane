@@ -330,11 +330,12 @@ pub(crate) fn take_long_holds() -> Vec<serde_json::Value> {
     let mut h = std::mem::take(&mut *long_holds().lock().unwrap()); h.sort_by(|a, b| b.ns.cmp(&a.ns));
     h.iter().map(|x| serde_json::json!({"name": x.name, "at_ms": x.at_ms, "dur_ns": x.ns, "moved": x.moved, "by": own_frames(&x.stack.to_string())})).collect()
 }
-/// The first functions of ours in a printed stack, innermost first. (A build with line tables prints a plain function without its path: `long_hold`; on a Mac also the guard's own `drop`.)
+/// The first functions of ours in a printed stack, innermost first. (A build with line tables prints a plain function without its path: `long_hold`; on a Mac also the guard's own `drop`; on MSVC `bp_prof::impl$N::drop`.)
 fn own_frames(stack: &str) -> Vec<String> {
     const NOT_OURS: [&str; 7] = ["std::", "core::", "alloc::", "tokio::", "std[", "bp_prof::long_hold", "long_hold"];
+    let is_msvc_drop = |f: &str| f.strip_prefix("bp_prof::impl$").and_then(|r| r.strip_suffix("::drop")).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     stack.lines().filter_map(|l| l.trim().split_once(": ").filter(|(n, _)| n.bytes().all(|b| b.is_ascii_digit())).map(|x| x.1))
-        .filter(|f| { let f = f.trim_start_matches('<'); !f.starts_with("_") && !NOT_OURS.iter().any(|p| f.starts_with(p)) && !f.contains("bp_prof::HoldTimer") && !f.contains("bp_prof::Held<") })
+        .filter(|f| { let f = f.trim_start_matches('<'); !f.starts_with("_") && !NOT_OURS.iter().any(|p| f.starts_with(p)) && !f.contains("bp_prof::HoldTimer") && !f.contains("bp_prof::Held<") && !is_msvc_drop(f) })
         .skip_while(|f| *f == "drop").take(6).map(str::to_string).collect()
 }
 /// A lock guard that records how long it was held when dropped. Derefs to the guard it wraps.
@@ -374,9 +375,10 @@ mod tests {
    0: std::backtrace_rs::backtrace::dbghelp64::trace
    1: bp_prof::long_hold
    2: <bp_prof::HoldTimer as core::ops::drop::Drop>::drop
-   3: core::ptr::drop_in_place<bp_prof::Held<std::sync::poison::mutex::MutexGuard<tuple$<> > > >
-   4: bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept::holds_for
-   5: bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept
+   3: bp_prof::impl$12::drop
+   4: core::ptr::drop_in_place<bp_prof::Held<std::sync::poison::mutex::MutexGuard<tuple$<> > > >
+   5: bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept::holds_for
+   6: bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept
 ";
         assert_eq!(own_frames(msvc)[0], "bp_prof::snap::tests::a_long_hold_names_its_holder_and_its_window_is_kept::holds_for");
         let line_tables = "\
