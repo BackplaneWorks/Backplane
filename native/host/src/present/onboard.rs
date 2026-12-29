@@ -48,7 +48,7 @@ fn first_board_shown(user_home: &str) -> String {
 fn root_shown(root: &str) -> String {
     let b = root.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
-    if drive || root.starts_with("\\\\") { root.replace('/', "\\") } else { root.to_string() }
+    if drive || root.starts_with("\\\\") || root.starts_with("//") { root.replace('/', "\\") } else { root.to_string() }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -668,7 +668,9 @@ fn wants_new(f: &Facts, session: &Value, user_home: &str) -> bool {
     let asked = ["@f.obname", "@f.obproject", "@f.obprompt"].iter().any(|k| !draft(session, k).trim().is_empty());
     let (_, folder) = project_fields(session, user_home);
     let full = |p: &str| { let p = match p.strip_prefix('~') { Some(r) => format!("{user_home}{r}"), None => p.to_string() }; root_shown(p.trim_end_matches(['/', '\\'])) };
-    asked && !(draft(session, "@ob.made") == made_mark(session, user_home) && f.projects().iter().any(|p| full(&p.root) == full(folder.trim())))
+    let want = full(folder.trim());
+    let same = |a: &str, b: &str| if crate::plat::dirs::win_abs(a) || crate::plat::dirs::win_abs(b) { a.eq_ignore_ascii_case(b) } else { a == b };
+    asked && !(draft(session, "@ob.made") == made_mark(session, user_home) && f.projects().iter().any(|p| same(&full(&p.root), &want)))
 }
 /// What the boxes hold, as one text to compare.
 fn made_mark(session: &Value, user_home: &str) -> String { let (n, d) = project_fields(session, user_home); format!("{n}\u{1f}{d}\u{1f}{}", draft(session, "@f.obprompt")) }
@@ -1155,6 +1157,18 @@ mod tests {
         let mut again = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@f.obprompt": "  Two lines\nof work \n", "@ob.made": o.patch["drafts"]["@ob.made"]});
         let mut there = cst(claude(), &[]); there.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Motor driver","root":"/h/Backplane/Motor-driver","at":1}));
         assert!(sent(&press(&there, again.clone(), "ob-next", "").unwrap(), "project.new").is_empty());
+        // Windows: lowercase drive or UNC path (forward- or backslash) matches the canonicalized project root
+        let win_home = r"C:\Users\ann";
+        let win_d = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@f.obproject": r"c:\users\ann\Backplane\Motor-driver"});
+        let win_o = act(&s0, "h", &sess(win_d.clone()), &info("windows"), &desk(), win_home, "ob-next", "").unwrap();
+        let mut win_again = win_d; win_again["@ob.made"] = win_o.patch["drafts"]["@ob.made"].clone();
+        let mut win_there = cst(claude(), &[]); win_there.apply(&json!({"$":"ProjectCreated","id":"p3","title":"Motor driver","root":"C:/Users/ann/Backplane/Motor-driver","at":1}));
+        assert!(sent(&act(&win_there, "h", &sess(win_again), &info("windows"), &desk(), win_home, "ob-next", "").unwrap(), "project.new").is_empty());
+        let unc_d = json!({"@ob.step": "project", "@f.obname": "Motor driver", "@f.obproject": r"\\SERVER\Share\Backplane\Motor-driver"});
+        let unc_o = act(&s0, "h", &sess(unc_d.clone()), &info("windows"), &desk(), win_home, "ob-next", "").unwrap();
+        let mut unc_again = unc_d; unc_again["@ob.made"] = unc_o.patch["drafts"]["@ob.made"].clone();
+        let mut unc_there = cst(claude(), &[]); unc_there.apply(&json!({"$":"ProjectCreated","id":"p4","title":"Motor driver","root":"//server/share/Backplane/Motor-driver","at":1}));
+        assert!(sent(&act(&unc_there, "h", &sess(unc_again), &info("windows"), &desk(), win_home, "ob-next", "").unwrap(), "project.new").is_empty());
         again["@f.obprompt"] = json!("Something else"); assert_eq!(sent(&press(&there, again, "ob-next", "").unwrap(), "project.new")[0]["text"], "Something else");
         // a blank prompt sends no message
         let o2 = press(&s0, json!({"@ob.step": "project", "@f.obprompt": " \n "}), "ob-next", "").unwrap();

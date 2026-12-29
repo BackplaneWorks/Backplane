@@ -376,6 +376,121 @@ done < "$tmp/names"
 echo "Installed in $dest/$first"
 "#;
 
+/// `CODEX_SH` for Windows: downloads one or more pinned Codex release assets from GitHub via curl.exe (or WebClient fallback),
+/// verifies every asset's exact byte size and SHA-256 into a staging directory, and atomically moves them into `$dest` only after
+/// every asset passes. Uses no POSIX shell (`sh.exe`) or Git Bash, and contains no double quotes (for `ps_call`).
+pub const CODEX_PS: &str = r#"param($dest, $tag)
+$ErrorActionPreference = 'Stop'; $global:ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+if ($args.Count -lt 5 -or ($args.Count % 5) -ne 0) { [Console]::Error.WriteLine('Invalid Codex arguments'); exit 1 }
+if (-not $tag -or $tag -cnotmatch '^[A-Za-z0-9._-]+$') { [Console]::Error.WriteLine('Invalid Codex release'); exit 1 }
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('bp-codex-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$stage = Join-Path $tmp 'stage'
+$curl = Join-Path $env:SystemRoot 'System32\curl.exe'
+$hasCurl = Test-Path -LiteralPath $curl
+$names = @(); $why = ''
+try {
+  New-Item -ItemType Directory -Force -Path $stage | Out-Null
+  for ($i = 0; $i -lt $args.Count; $i += 5) {
+    $asset = [string]$args[$i]; $name = [string]$args[$i + 1]; $kind = [string]$args[$i + 2]; $want = [string]$args[$i + 3]; $size = [string]$args[$i + 4]
+    if ($asset -cnotlike 'codex-*' -or $asset.Contains('/') -or $asset.Contains('\')) { throw 'Invalid Codex asset' }
+    if (-not $name -or $name -eq '.' -or $name -eq '..' -or $name -cnotmatch '^[A-Za-z0-9._-]+$') { throw 'Invalid Codex binary name' }
+    if ($want -cnotmatch '^[0-9a-f]{64}$' -or -not $size) { throw ('No pinned checksum for ' + $asset) }
+    $wantSize = [long]$size
+    Write-Output ('Downloading ' + $asset)
+    $pkg = Join-Path $tmp 'pkg'
+    if (Test-Path -LiteralPath $pkg) { Remove-Item -LiteralPath $pkg -Force }
+    $url = 'https://github.com/openai/codex/releases/download/' + $tag + '/' + $asset
+    if ($hasCurl) {
+      & $curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 30 -o $pkg $url
+      if ($LASTEXITCODE -ne 0) { throw ('Could not download ' + $asset) }
+    } else {
+      $wc = New-Object Net.WebClient
+      try { $wc.DownloadFile($url, $pkg) } finally { $wc.Dispose() }
+    }
+    Write-Output 'Checking the checksum'
+    if ((Get-Item -LiteralPath $pkg).Length -ne $wantSize) { throw 'Codex size mismatch' }
+    if ((Get-FileHash -LiteralPath $pkg -Algorithm SHA256).Hash.ToLowerInvariant() -cne $want) { throw 'Codex checksum mismatch' }
+    if ($kind -ceq 'tar.gz') {
+      $x = Join-Path $tmp 'x'
+      if (Test-Path -LiteralPath $x) { Remove-Item -LiteralPath $x -Recurse -Force }
+      New-Item -ItemType Directory -Force -Path $x | Out-Null
+      $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
+      if (-not (Test-Path -LiteralPath $tar)) { throw 'Could not unpack Codex' }
+      & $tar -xzf $pkg -C $x
+      if ($LASTEXITCODE -ne 0) { throw 'Could not unpack Codex' }
+      $base = $name -replace '\.exe$', ''
+      $f = Get-ChildItem -LiteralPath $x -Recurse -File | Where-Object { $_.Name -like ($base + '*') } | Select-Object -First 1
+      if (-not $f) { throw 'The Codex archive holds no program' }
+      Move-Item -LiteralPath $f.FullName -Destination (Join-Path $stage $name) -Force
+      Remove-Item -LiteralPath $pkg -Force
+    } else {
+      Move-Item -LiteralPath $pkg -Destination (Join-Path $stage $name) -Force
+    }
+    $names += $name
+  }
+  New-Item -ItemType Directory -Force -Path $dest | Out-Null
+  $first = ''
+  $placed = @()
+  $keepBackups = @()
+  foreach ($name in $names) {
+    $target = Join-Path $dest $name
+    if (Test-Path -LiteralPath $target -PathType Container) { throw ($target + ' is a directory') }
+    $st = Join-Path $dest ('.codex-stage.' + $PID + '.' + $name)
+    Move-Item -LiteralPath (Join-Path $stage $name) -Destination $st -Force
+    $bak = ''
+    if (Test-Path -LiteralPath $target) {
+      $bak = Join-Path $dest ('.codex-old.' + $PID + '.' + $name)
+      try { Move-Item -LiteralPath $target -Destination $bak -Force } catch { throw ('Close every running ' + $name + ' first, then try again') }
+    }
+    try {
+      Move-Item -LiteralPath $st -Destination $target -Force
+      $placed += @{ target = $target; backup = $bak }
+    } catch {
+      if ($bak -and (Test-Path -LiteralPath $bak)) {
+        if (-not (Test-Path -LiteralPath $target)) {
+          try { Move-Item -LiteralPath $bak -Destination $target -Force } catch { $keepBackups += $bak }
+        } else {
+          $keepBackups += $bak
+        }
+      }
+      throw ('Close every running ' + $name + ' first, then try again')
+    }
+    if (-not $first) { $first = $name }
+  }
+  foreach ($p in $placed) {
+    if ($p.backup -and (Test-Path -LiteralPath $p.backup)) { Remove-Item -LiteralPath $p.backup -Force -ErrorAction SilentlyContinue }
+  }
+  Write-Output ('Installed in ' + (Join-Path $dest $first))
+} catch {
+  $why = $_.Exception.Message
+  if ($placed) {
+    for ($j = $placed.Count - 1; $j -ge 0; $j--) {
+      $p = $placed[$j]
+      $restored = $true
+      try {
+        if (Test-Path -LiteralPath $p.target) { Remove-Item -LiteralPath $p.target -Force }
+        if ($p.backup -and (Test-Path -LiteralPath $p.backup)) { Move-Item -LiteralPath $p.backup -Destination $p.target -Force }
+      } catch {
+        $restored = $false
+      }
+      if (-not $restored -and $p.backup -and (Test-Path -LiteralPath $p.backup)) {
+        $keepBackups += $p.backup
+      }
+    }
+  }
+  if ($keepBackups.Count -gt 0) {
+    $why = $why + ' (rollback incomplete; previous binary preserved at ' + ($keepBackups -join ', ') + ')'
+  }
+}
+Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($dest -and (Test-Path -LiteralPath $dest -PathType Container)) {
+  Get-ChildItem -LiteralPath $dest -Filter ('.codex-stage.' + $PID + '.*') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  Get-ChildItem -LiteralPath $dest -Filter ('.codex-old.' + $PID + '.*') -ErrorAction SilentlyContinue | Where-Object { $keepBackups -notcontains $_.FullName } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+if ($why) { [Console]::Error.WriteLine($why); exit 1 }
+"#;
+
 /// FreeCAD's own release for Linux and macOS, from its GitHub releases, into `$2` (the hub's `freecad` folder, where `freecad/command` names
 /// the console program the hub then finds: kicad/stepglb.rs `freecad_cmd`). `$1`: Linux-x86_64, Linux-aarch64, macOS-arm64 or macOS-x86_64.
 /// The digest GitHub lists for the asset is checked before anything is placed. Linux: the AppImage is unpacked (`--appimage-extract`: no
@@ -485,12 +600,12 @@ pub fn codex_bundle(os: &str, arch: &str) -> Option<CodexBundle> { CODEX_PINS.it
 pub fn codex_asset(os: &str, arch: &str) -> Option<CodexPin> { codex_bundle(os, arch).map(|b| b.codex) }
 pub fn codex_binary_name(os: &str) -> &'static str { if os == "windows" { "codex.exe" } else { "codex" } }
 pub fn codex_code_mode_host_name(os: &str) -> &'static str { if os == "windows" { "codex-code-mode-host.exe" } else { "codex-code-mode-host" } }
-pub fn codex_plan_for(tools: &Path, tag: &str, pins: &[CodexPin]) -> Plan {
+pub fn codex_plan_for(tools: &Path, os: &str, tag: &str, pins: &[CodexPin]) -> Plan {
     let mut args = vec![tools.to_string_lossy().into_owned(), tag.to_string()];
     for &(asset, name, kind, sha, size) in pins {
         args.extend([asset.into(), name.into(), kind.into(), sha.into(), size.to_string()]);
     }
-    Plan::Sh(CODEX_SH, args)
+    if os == "windows" { Plan::PsScript(CODEX_PS, args) } else { Plan::Sh(CODEX_SH, args) }
 }
 /// What the Install button says before it runs: whether the install is checked against a pin, or runs the vendor's own script (named, with its address).
 #[cfg(test)]
@@ -559,9 +674,9 @@ pub fn plan(tool: &str, os: &str, arch: &str, winget: bool, node: bool) -> Optio
         "omp" if os == "windows" => Some(Plan::Ps(OMP_PS)),
         _ if NPM_AGENTS.iter().any(|a| a.0 == tool) => { let a = NPM_AGENTS.iter().find(|a| a.0 == tool)?; npm_plan_for(&tools_dir(), a.0, a.1, os, arch) }
         "codex" => match codex_bundle(os, arch) {
-            Some(b) => Some(codex_plan_for(&tools_dir(), CODEX_TAG, &[b.codex, b.code_mode_host])),
+            Some(b) => Some(codex_plan_for(&tools_dir(), os, CODEX_TAG, &[b.codex, b.code_mode_host])),
             // no standalone build for this system: npm only when Node is already there
-            None if node => Some(Plan::Sh("exec npm install -g @openai/codex", vec![])),
+            None if node => Some(if os == "windows" { Plan::Ps("npm install -g @openai/codex") } else { Plan::Sh("exec npm install -g @openai/codex", vec![]) }),
             None => Some(Plan::Link(CODEX_RELEASES)),
         },
         _ => None,
@@ -609,9 +724,9 @@ pub fn codex_version_matches_tag(version_output: Option<&str>, tag: &str) -> boo
 pub fn codex_repair_plan_for(tools: &Path, os: &str, tag: &str, bundle: CodexBundle, installed_version: Option<&str>) -> Option<Plan> {
     if !codex_needs_companion_repair(tools, os) { return None }
     if codex_version_matches_tag(installed_version, tag) {
-        Some(codex_plan_for(tools, tag, &[bundle.code_mode_host]))
+        Some(codex_plan_for(tools, os, tag, &[bundle.code_mode_host]))
     } else {
-        Some(codex_plan_for(tools, tag, &[bundle.codex, bundle.code_mode_host]))
+        Some(codex_plan_for(tools, os, tag, &[bundle.codex, bundle.code_mode_host]))
     }
 }
 /// Repairs a Backplane-managed Codex install in `tools` when `codex` exists without `codex-code-mode-host`.
@@ -692,7 +807,17 @@ async fn say_bar(hub: &Arc<Hub>, tool: &str, state: &str, note: &str, bar: Optio
 pub fn last_line(text: &str) -> String { text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect() }
 
 /// A PowerShell script block called with these arguments, each a single-quoted literal.
-pub fn ps_call(script: &str, args: &[String]) -> String { args.iter().fold(format!("& {{ {script} }}"), |s, a| format!("{s} '{}'", a.replace('\'', "''"))) }
+/// PowerShell recognizes ASCII `'` and the four Unicode curly single quotes (`\u{2018}`..`\u{201B}`) as single-quote delimiters, so all five are doubled.
+pub fn ps_call(script: &str, args: &[String]) -> String {
+    args.iter().fold(format!("& {{ {script} }}"), |s, a| {
+        let mut q = String::with_capacity(a.len());
+        for c in a.chars() {
+            q.push(c);
+            if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') { q.push(c); }
+        }
+        format!("{s} '{q}'")
+    })
+}
 /// Program and arguments for a plan (None for a link).
 pub fn command(p: &Plan) -> Option<(String, Vec<String>)> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -750,7 +875,7 @@ pub fn update_plan(id: &str, path: &Path, tools: &Path, os: &str, arch: &str, no
     let s = super::agent_versions::of(id)?;
     if id == "codex" && codex_uses_managed_install(path, tools, os) {
         return match codex_bundle(os, arch) {
-            Some(b) => Some(codex_plan_for(tools, CODEX_TAG, &[b.codex, b.code_mode_host])),
+            Some(b) => Some(codex_plan_for(tools, os, CODEX_TAG, &[b.codex, b.code_mode_host])),
             None => plan("codex", os, arch, false, node),
         };
     }
@@ -834,12 +959,19 @@ pub async fn start(hub: &Arc<Hub>, tool: &str, winget: bool, node: bool, after: 
     // If an external `codex update` fails with an unknown installation method, fall back to Backplane's managed bundle.
     let codex_fallback = if tool == "update:codex" && matches!(&p, Plan::Run(..)) {
         codex_bundle(&hub.cfg.os, &hub.cfg.arch)
-            .and_then(|b| command(&codex_plan_for(&tools_dir(), CODEX_TAG, &[b.codex, b.code_mode_host])))
+            .and_then(|b| command(&codex_plan_for(&tools_dir(), &hub.cfg.os, CODEX_TAG, &[b.codex, b.code_mode_host])))
             .map(|(fp, fa)| (fp, fa, None))
     } else {
         None
     };
     let Some((prog, args)) = command(&p) else { return Err("open its download page".into()) };
+    let (prog, args) = if matches!(&p, Plan::Run(..)) {
+        let (unwrapped, mut pre) = super::accounts_io::unshim_cmd_with(Path::new(&prog), cli_path.as_deref());
+        pre.extend(args);
+        (unwrapped.to_string_lossy().into_owned(), pre)
+    } else {
+        (prog, args)
+    };
     let tool = tool.to_string(); let name = tool.clone();
     say(hub, &tool, "running", "Starting.").await;
     let h = hub.clone();
@@ -1146,6 +1278,9 @@ mod tests {
                 // no Node on the computer: none of them may need it
                 let p = plan(a, os, arch, false, false).unwrap_or_else(|| panic!("{a} on {os} {arch}"));
                 assert!(command(&p).is_some(), "{a} on {os} {arch} is a page, not an install");
+                if os == "windows" {
+                    assert!(!matches!(p, Plan::Sh(..)), "{a} on windows {arch} must not require sh/Git Bash: {p:?}");
+                }
                 assert!(!install_notice(a, os).ends_with("its vendor's own installer."), "{a} on {os} says where it comes from");
             }
         }
@@ -1170,8 +1305,160 @@ mod tests {
     }
     #[test] fn a_powershell_script_takes_its_arguments_as_plain_text() {
         assert_eq!(ps_call("param($a)", &["C:\\it's here".into(), "$env:X; exit".into()]), "& { param($a) } 'C:\\it''s here' '$env:X; exit'");
+        assert_eq!(ps_call("param($a)", &["C:\\ann\u{2019}s tools".into()]), "& { param($a) } 'C:\\ann\u{2019}\u{2019}s tools'");
         // passed inside one command-line argument: a double quote in it would need escaping of its own
-        for s in [NPM_PS, OPENCODE_PS] { assert!(!s.contains('"')) }
+        for s in [NPM_PS, OPENCODE_PS, CODEX_PS] { assert!(!s.contains('"')) }
+        #[cfg(windows)]
+        {
+            // Verify Windows PowerShell parses CODEX_PS with zero syntax errors.
+            let check = format!(
+                "$errs = $null; [void][System.Management.Automation.Language.Parser]::ParseInput(@'\n{}\n'@, [ref]$null, [ref]$errs); if ($errs.Count -gt 0) {{ $errs | ForEach-Object {{ [Console]::Error.WriteLine($_.Message) }}; exit 1 }}",
+                CODEX_PS
+            );
+            let o = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &check])
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "CODEX_PS parse failed: {}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn codex_ps_installs_verifies_rolls_back_and_cleans_up() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let files: std::collections::HashMap<String, Vec<u8>> = [
+            ("/rust-v9.9.9/codex-x86_64-pc-windows-msvc.exe".into(), b"MZ-new-codex-v2".to_vec()),
+            ("/rust-v9.9.9/codex-code-mode-host-x86_64-pc-windows-msvc.exe".into(), b"MZ-new-host-v2".to_vec()),
+        ]
+        .into_iter()
+        .collect();
+        let codex_bytes = files["/rust-v9.9.9/codex-x86_64-pc-windows-msvc.exe"].clone();
+        let host_bytes = files["/rust-v9.9.9/codex-code-mode-host-x86_64-pc-windows-msvc.exe"].clone();
+        let codex_sha = hex::encode(Sha256::digest(&codex_bytes));
+        let host_sha = hex::encode(Sha256::digest(&host_bytes));
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let srv = std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut sock, _)) => {
+                        let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                        let mut buf = [0u8; 2048];
+                        let n = sock.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
+                        if let Some(body) = files.get(path) {
+                            let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                            let _ = sock.write_all(hdr.as_bytes());
+                            let _ = sock.write_all(body);
+                        } else {
+                            let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // Test harness adapts only the base URL and curl --proto flag to hit the local loopback fixture server; CODEX_PS itself stays HTTPS-only.
+        let test_script = CODEX_PS
+            .replace("https://github.com/openai/codex/releases/download/", &format!("http://{addr}/"))
+            .replace("--proto '=https' --tlsv1.2", "--proto '=http'");
+        let run_ps = |dest: &Path, h_sha: &str, h_size: usize| {
+            let args = vec![
+                dest.to_string_lossy().into_owned(),
+                "rust-v9.9.9".into(),
+                "codex-x86_64-pc-windows-msvc.exe".into(), "codex.exe".into(), "raw".into(), codex_sha.clone(), codex_bytes.len().to_string(),
+                "codex-code-mode-host-x86_64-pc-windows-msvc.exe".into(), "codex-code-mode-host.exe".into(), "raw".into(), h_sha.into(), h_size.to_string(),
+            ];
+            let call = ps_call(&test_script, &args);
+            let o = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &call])
+                .output()
+                .unwrap();
+            (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+        };
+
+        let root = crate::plat::tmp::dir("codex-ps");
+        // 1. Checksum mismatch places nothing
+        let d_bad_sha = root.join("bad sha");
+        let (ok, out) = run_ps(&d_bad_sha, &"0".repeat(64), host_bytes.len());
+        assert!(!ok && out.contains("Codex checksum mismatch"), "{out}");
+        assert!(!d_bad_sha.join("codex.exe").exists() && !d_bad_sha.join("codex-code-mode-host.exe").exists());
+
+        // 2. Size mismatch places nothing
+        let d_bad_size = root.join("bad size");
+        let (ok, out) = run_ps(&d_bad_size, &host_sha, host_bytes.len() + 1);
+        assert!(!ok && out.contains("Codex size mismatch"), "{out}");
+        assert!(!d_bad_size.join("codex.exe").exists() && !d_bad_size.join("codex-code-mode-host.exe").exists());
+
+        // 3. Fresh install into path with space and apostrophe succeeds and leaves no stage/old files
+        let d_ok = root.join("it's my tools");
+        let (ok, out) = run_ps(&d_ok, &host_sha, host_bytes.len());
+        assert!(ok, "{out}");
+        assert_eq!(std::fs::read(d_ok.join("codex.exe")).unwrap(), codex_bytes);
+        assert_eq!(std::fs::read(d_ok.join("codex-code-mode-host.exe")).unwrap(), host_bytes);
+        let leftovers: Vec<_> = std::fs::read_dir(&d_ok).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(leftovers.len(), 2, "no stage/backup leftovers: {leftovers:?}");
+
+        // 4. Locked 2nd executable rolls back 1st executable to previous version and leaves no stage/backup files
+        let d_lock = root.join("locked");
+        std::fs::create_dir_all(&d_lock).unwrap();
+        std::fs::write(d_lock.join("codex.exe"), b"MZ-old-codex-v1").unwrap();
+        std::fs::write(d_lock.join("codex-code-mode-host.exe"), b"MZ-old-host-v1").unwrap();
+        // Hold exclusive share_mode(0) lock on the 2nd executable so Move-Item fails on it after replacing codex.exe.
+        let _lock = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(d_lock.join("codex-code-mode-host.exe")).unwrap();
+        let (ok, out) = run_ps(&d_lock, &host_sha, host_bytes.len());
+        drop(_lock);
+        assert!(!ok && out.contains("Close every running"), "{out}");
+        assert_eq!(std::fs::read(d_lock.join("codex.exe")).unwrap(), b"MZ-old-codex-v1", "first binary rolled back");
+        assert_eq!(std::fs::read(d_lock.join("codex-code-mode-host.exe")).unwrap(), b"MZ-old-host-v1", "second binary intact");
+        let leftovers: Vec<_> = std::fs::read_dir(&d_lock).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(leftovers.len(), 2, "no stage/backup leftovers after rollback: {leftovers:?}");
+
+        // 5. Failed restoration during rollback preserves the .codex-old backup and reports its recovery path
+        let d_keep = root.join("rollback-keep");
+        std::fs::create_dir_all(&d_keep).unwrap();
+        std::fs::write(d_keep.join("codex.exe"), b"MZ-old-codex-v1").unwrap();
+        std::fs::write(d_keep.join("codex-code-mode-host.exe"), b"MZ-old-host-v1").unwrap();
+        // Hold exclusive lock on 2nd executable, AND simulate a failed rollback on 1st executable by making its Remove-Item throw in the test copy.
+        let lock2 = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(d_keep.join("codex-code-mode-host.exe")).unwrap();
+        let rb_script = test_script.replace(
+            "if (Test-Path -LiteralPath $p.target) { Remove-Item -LiteralPath $p.target -Force }",
+            "if (Test-Path -LiteralPath $p.target) { throw 'target locked during rollback' }",
+        );
+        let rb_args = vec![
+            d_keep.to_string_lossy().into_owned(),
+            "rust-v9.9.9".into(),
+            "codex-x86_64-pc-windows-msvc.exe".into(), "codex.exe".into(), "raw".into(), codex_sha.clone(), codex_bytes.len().to_string(),
+            "codex-code-mode-host-x86_64-pc-windows-msvc.exe".into(), "codex-code-mode-host.exe".into(), "raw".into(), host_sha.clone(), host_bytes.len().to_string(),
+        ];
+        let rb_call = ps_call(&rb_script, &rb_args);
+        let rb_out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &rb_call])
+            .output()
+            .unwrap();
+        drop(lock2);
+        let rb_text = format!("{}{}", String::from_utf8_lossy(&rb_out.stdout), String::from_utf8_lossy(&rb_out.stderr));
+        assert!(!rb_out.status.success() && rb_text.contains("rollback incomplete; previous binary preserved at"), "{rb_text}");
+        let kept_bak = std::fs::read_dir(&d_keep).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with(".codex-old.") && e.file_name().to_string_lossy().ends_with(".codex.exe"))
+            .expect("backup preserved when rollback fails");
+        assert_eq!(std::fs::read(kept_bak.path()).unwrap(), b"MZ-old-codex-v1");
+        assert!(rb_text.contains(&kept_bak.path().to_string_lossy().into_owned()), "{rb_text}");
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = srv.join();
+        let _ = std::fs::remove_dir_all(&root);
     }
     #[test] fn what_setup_installed_from_npm_is_updated_by_installing_it_again() {
         let tools = Path::new("/h/tools/bin"); let up = |id: &str, p: &str, os: &str| update_plan(id, Path::new(p), tools, os, "x64", false);
@@ -1283,7 +1570,7 @@ mod tests {
         let fb_path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
 
         let tools_ok = r.join("tools-ok");
-        let fb_plan = codex_plan_for(&tools_ok, "rust-v0.170.0", &[
+        let fb_plan = codex_plan_for(&tools_ok, "darwin", "rust-v0.170.0", &[
             (codex_asset_name, "codex", "tar.gz", codex_sum, codex_size),
             (host_asset, "codex-code-mode-host", "tar.gz", host_sum, host_size),
         ]);
@@ -1307,7 +1594,7 @@ mod tests {
 
         // Unrelated update error does NOT trigger fallback
         let tools_no = r.join("tools-no");
-        let fb_plan_no = codex_plan_for(&tools_no, "rust-v0.170.0", &[
+        let fb_plan_no = codex_plan_for(&tools_no, "darwin", "rust-v0.170.0", &[
             (codex_asset_name, "codex", "tar.gz", codex_sum, codex_size),
             (host_asset, "codex-code-mode-host", "tar.gz", host_sum, host_size),
         ]);

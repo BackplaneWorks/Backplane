@@ -15,8 +15,9 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const SLOW: Duration = Duration::from_secs(45);
 
 /// What a program said: its exit, its stdout and stderr; None when it could not start or ran out of time.
+/// On Windows, agent CLI shims (`.cmd` or npm's extensionless `#!/bin/sh` beside `.cmd`) are unwrapped directly to their target executable or `node.exe <script>`.
 async fn run_with_path(kind: Kind, cmd: &Path, args: &[&str], path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<(i32, String, String)> {
-    let (prog, pre) = if matches!(kind, Kind::Agent) { crate::agents::proc::unshim_for_probe(cmd) } else { (cmd.to_path_buf(), vec![]) };
+    let (prog, pre) = if matches!(kind, Kind::Agent) { super::accounts_io::unshim_cmd_with(cmd, path) } else { (cmd.to_path_buf(), vec![]) };
     let mut c = proc::tokio_cmd(kind, &prog);
     if let Some(p) = path { c.env("PATH", p); }
     c.args(&pre).args(args);
@@ -89,10 +90,11 @@ fn codex_account_signed(a: &Value) -> Option<&'static str> {
 /// from `account/read` keeps the first result.
 pub async fn probe_codex_signed(cmd: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> &'static str {
     let deadline = tokio::time::Instant::now() + limit;
-    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    let (prog, pre) = super::accounts_io::unshim_cmd_with(cmd, path);
+    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     if let Some(p) = path { c.env("PATH", p); }
     for k in super::accounts_io::STORE_ENV { c.env_remove(k); }
-    c.args(["login", "status"]);
+    c.args(&pre).args(["login", "status"]);
     let said = output_of(c, limit).await
         .map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2));
     if said == "yes" { return said }
@@ -115,7 +117,7 @@ pub fn agy_models_signed(code: i32, out: &str, err: &str) -> &'static str {
     else { "unknown" }
 }
 fn agy_probe_cmd(cmd: &Path, path: Option<&std::ffi::OsStr>, home: &Path, args: &[&str]) -> tokio::process::Command {
-    let (prog, pre) = crate::agents::proc::unshim_for_probe(cmd);
+    let (prog, pre) = super::accounts_io::unshim_cmd_with(cmd, path);
     let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     if let Some(p) = path { c.env("PATH", p); }
     c.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
@@ -765,5 +767,53 @@ echo 10.99.0
         assert!(gone, "the hung probe (pid {pid}) is killed");
         assert_eq!(tree(&home), before, "no half-saved settings in the person's home");
         assert!(!Path::new(f[1]).exists(), "the probe's folder, with its temp, is removed");
+    }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn npm_shim_agent_probe_runs_without_git_bash() {
+        let d = crate::plat::tmp::dir("onboard-npm-shim");
+        let pkg = d.join("node_modules").join("fake-claude");
+        std::fs::create_dir_all(&pkg).unwrap();
+        // Direct .exe npm shim (no node required): extensionless #!/bin/sh beside .cmd unwraps directly to the target .exe.
+        let dummy_exe = pkg.join("fake.exe");
+        std::fs::write(&dummy_exe, b"MZ").unwrap();
+        let extless_exe = d.join("fake-exe-cli");
+        std::fs::write(&extless_exe, "#!/bin/sh\nexit 99\n").unwrap();
+        std::fs::write(
+            d.join("fake-exe-cli.cmd"),
+            "@echo off\r\n\"%dp0%\\node_modules\\fake-claude\\fake.exe\" %*\r\n",
+        )
+        .unwrap();
+        let (unwrapped, pre) = crate::settings::accounts_io::unshim_cmd_with(&extless_exe, None);
+        assert_eq!(unwrapped, dummy_exe);
+        assert!(pre.is_empty());
+
+        let Some(node) = crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true) else {
+            return;
+        };
+        std::fs::write(
+            pkg.join("cli.js"),
+            "const a = process.argv.slice(2).join(' '); if (a === '--version') console.log('2.1.300 (Claude Code)'); else if (a === 'auth status') console.log(JSON.stringify({loggedIn:true,email:'win@example.com'}));\n",
+        )
+        .unwrap();
+        // npm writes an extensionless #!/bin/sh shim beside the .cmd shim; onboarding probes must unwrap via .cmd -> node.exe without invoking sh.exe.
+        let extless = d.join("claude");
+        std::fs::write(&extless, "#!/bin/sh\nexit 99\n").unwrap();
+        std::fs::write(
+            d.join("claude.cmd"),
+            "@echo off\r\n\"%_prog%\" \"%dp0%\\node_modules\\fake-claude\\cli.js\" %*\r\n",
+        )
+        .unwrap();
+        let node_dir = node.parent().unwrap();
+        let (code, out, err) = run_with_path(Kind::Agent, &extless, &["--version"], Some(node_dir.as_os_str()), TIMEOUT)
+            .await
+            .expect("unshimmed --version should run");
+        assert_eq!(code, 0, "stderr={err}");
+        assert_eq!(version_of(&out), "2.1.300");
+        let (code2, out2, err2) = run_with_path(Kind::Agent, &extless, &["auth", "status"], Some(node_dir.as_os_str()), TIMEOUT)
+            .await
+            .expect("unshimmed auth status should run");
+        assert_eq!(code2, 0, "stderr={err2}");
+        assert_eq!(claude_signed(code2, &out2), ("yes", "win@example.com".to_string()));
     }
 }

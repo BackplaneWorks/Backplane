@@ -539,14 +539,22 @@ fn stranded_store(root: &Path, p: &Profile) -> Option<String> {
 // ---- child processes ----
 
 /// On Windows, unwrap npm `.cmd` / `#!/bin/sh` shims directly to their target `.exe` or `node.exe <script>` so probes never go through `cmd.exe` or `sh.exe`.
-fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
+pub(crate) fn unshim_cmd_with(cmd: &Path, path: Option<&std::ffi::OsStr>) -> (PathBuf, Vec<String>) {
     if cfg!(windows) {
-        if let Some((prog, pre)) = crate::agents::proc::unshim(cmd, &|| crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true)) {
+        let find_node = || {
+            path.and_then(|p| {
+                let dirs: Vec<PathBuf> = std::env::split_paths(p).collect();
+                crate::agents::proc::find_in(&dirs, "node", true)
+            })
+            .or_else(|| crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true))
+        };
+        if let Some((prog, pre)) = crate::agents::proc::unshim(cmd, &find_node) {
             return (prog, pre);
         }
     }
     (cmd.to_path_buf(), vec![])
 }
+fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) { unshim_cmd_with(cmd, None) }
 
 /// Codex's app-server over JSON lines on stdio: requests with ids, notifications to a channel. Closed after its timeout.
 struct Rpc { stdin: ChildStdin, next: u64, pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, How>>>>>, notes: mpsc::UnboundedReceiver<Value>, child: Child }
@@ -603,7 +611,7 @@ impl Rpc {
 /// `account`, null when there is none, and `requiresOpenaiAuth`, whether their provider needs one. None when it does not answer within `limit`.
 pub async fn codex_account(prog: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<Value> {
     let deadline = tokio::time::Instant::now() + limit;
-    let (prog, pre) = unshim_cmd(prog);
+    let (prog, pre) = unshim_cmd_with(prog, path);
     let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
     if let Some(p) = path { c.env("PATH", p); }
     apply_env(&mut c, &[], false);
