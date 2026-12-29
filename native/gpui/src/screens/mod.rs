@@ -51,6 +51,7 @@ pub mod swarm;
 pub mod drafts;
 pub mod first;
 pub mod onboard;
+pub mod onboard_steps;
 pub mod delivery_ladder;
 pub mod memory_conflicts;
 pub mod second_machine;
