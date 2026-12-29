@@ -347,6 +347,7 @@ object DataClient {
         chips = emptyList(); machine = ""; machinesJson = null // another hub's machines
         homeJson = null; presenceJson = null; fleetJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
         needsSoundTracker.reset()
+        sheetHierarchy = SheetHierarchyState()
         home = null; presence = null; fleet = null
         if (clearDisk) link?.let { Pairing.key(it) }?.let { cacheFile(it).delete(); if (this::snapCache.isInitialized) snapCache.deleteHub(it) }
     }
@@ -536,7 +537,7 @@ object DataClient {
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
                 commands = o.optJSONArray("commands")?.let { a -> (0 until a.length()).map { val w = a.getJSONObject(it); Word(w.optString("word"), w.optString("label"), w.optString("desc")) } } ?: emptyList()
-                conn = Conn.ONLINE; hubLine.back(); uploads.wake(); olderFailed = emptySet(); failure = ""; backoff = 250; plots.reset(); DataVoice.connected()
+                conn = Conn.ONLINE; hubLine.back(); uploads.wake(); olderFailed = emptySet(); failure = ""; backoff = 250; plots.reset(); sheetHierarchy = SheetHierarchyState(); DataVoice.connected()
                 restarting = null; heardBack(o.optString("hubBack"))
                 if (!onHome) downSince = 0L
                 val wsMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else 0L
@@ -558,8 +559,18 @@ object DataClient {
             "d" -> push(o)
             "voice" -> DataVoice.frame(o)
             "plot" -> scope.launch(Dispatchers.Main) { plots.receiveJSON(o) } // why a view has nothing to show (plots themselves are binary)
-            // a schematic's sheets (kicad/watch.rs `sheets`): the newest tree only (`gen` only grows)
-            "sheets" -> { val g2 = o.optString("gen").toLongOrNull() ?: 0L; scope.launch(Dispatchers.Main) { if (g2 >= sheetsGen) { sheetsGen = g2; sheets = parseSheets(o.optString("rows")) } } }
+            // a schematic's sheets (kicad/watch.rs `sheets`): the newest tree only (`gen` only grows per hub boot, scoped by root and empty slot)
+            "sheets" -> {
+                val slot = o.optString("slot")
+                val root = o.optString("root")
+                val genStr = o.optString("gen")
+                val rows = o.optString("rows")
+                val boxes = o.optString("boxes")
+                val refs = o.optString("refs")
+                scope.launch(Dispatchers.Main) {
+                    sheetHierarchy = sheetHierarchy.receive(slot, root, genStr, rows, boxes, refs)
+                }
+            }
             "star" -> { star = DStarOffer.of(o.optJSONObject("offer")) }
             "hub.restarting" -> { o.optString("text").takeIf { it.isNotEmpty() }?.let { restarting = RestartNote(it, System.currentTimeMillis()); strip() } }
             "telemetry.notice" -> { telemetryNotice = DTelemetryNotice.of(o.optJSONObject("notice")) }
@@ -1468,7 +1479,7 @@ object DataClient {
             "clone", "clone.repos", "clone.signin" -> Clones.pushed(o) // Clone from git (DataClone.kt): a job moved, the repository list was read again, GitHub's sign-in moved
             "locks" -> locks = parseLocks(o.optJSONArray("locks"))
             "home" -> { homeJson = o.optJSONObject("home"); home = parseHome(homeJson); save() }
-            "fleet" -> { fleetJson = o.optJSONObject("fleet"); fleet = parseFleet(fleetJson); save() }
+            "fleet" -> { fleetJson = o.optJSONObject("fleet"); fleet = parseFleet(fleetJson); sheetHierarchy = sheetHierarchy.resetGenerations(); save() }
             "secondMachinePrompt" -> secondMachinePrompt = parseSecondMachinePrompt(o.optJSONObject("secondMachinePrompt"))
             "memoryConflicts" -> acceptMemoryConflicts(o)
             "presence" -> { val was = presence?.revision; presenceJson = o.optJSONObject("presence"); presence = parsePresence(presenceJson); if (presence?.revision != was) presenceStale = false; save() }
@@ -2440,24 +2451,42 @@ object DataClient {
         return ViewerRail.parseReply(call("viewer.rail", p))
     }
     fun stopWatch(tid: String) { scope.launch { stopWatchAwait(tid) } }
-    suspend fun stopWatchAwait(tid: String) { withContext(Dispatchers.Main.immediate) { plots.stop() }; runCatching { call("viewer.watch", JSONObject().put("thread", tid).put("kind", "")) } }
+    suspend fun stopWatchAwait(tid: String) {
+        withContext(Dispatchers.Main.immediate) {
+            plots.stop()
+            sheetHierarchy = sheetHierarchy.resetGenerations()
+        }
+        runCatching { call("viewer.watch", JSONObject().put("thread", tid).put("kind", "")) }
+    }
     /** A viewer (tab, file, thread) opens: the last one's plots go at once and late ones for it are dropped (PlotStore.begin/shown);
      *  a 3D view shows its own cached model once the hub names that model's file among the view's. */
-    /** One sheet of the schematic on show: its depth in the hierarchy, whether it has no sheets of its own, its name, file, and pre-order ordinal for multi-instance sheets. */
-    data class Sheet(val depth: Int, val leaf: Boolean, val name: String, val file: String, val ordinal: Int = 0) {
+    /** One sheet of the schematic on show: its depth in the hierarchy, whether it flags a cycle, its name, file, pre-order ordinal, box (mm), and refs. */
+    data class Sheet(
+        val depth: Int,
+        val cycle: Boolean,
+        val name: String,
+        val file: String,
+        val ordinal: Int = 0,
+        val box: String = "",
+        val refs: Set<String> = emptySet(),
+    ) {
         val id: String get() = "$file|$ordinal"
     }
-    /** The rows of a `sheets` message: `depth TAB leaf TAB name TAB file` a line (the desktop's plot.rs `sheet_rows`). */
-    fun parseSheets(rows: String): List<Sheet> = parseSheetRows(rows)
-    var sheets by mutableStateOf<List<Sheet>>(emptyList())
-    private var sheetsGen = 0L
-    suspend fun watch(tid: String, kind: String, path: String = "", board: String = "", tree: String = "") {
+    /** The rows of a `sheets` message: `depth TAB cycle TAB name TAB file` a line (the desktop's plot.rs `sheet_rows`). */
+    fun parseSheets(rows: String, boxes: String = "", refs: String = ""): List<Sheet> = parseSheetRows(rows, boxes, refs)
+    internal var sheetHierarchy: SheetHierarchyState by mutableStateOf(SheetHierarchyState())
+    val sheets: List<Sheet> get() = sheetHierarchy.latestRows
+    suspend fun watch(tid: String, kind: String, path: String = "", board: String = "", tree: String = "", root: String = "") {
         val slot = if (kind.startsWith("3d")) listOf(hubAddr, tid, kind, path).joinToString("|") else ""
-        val begun = withContext(Dispatchers.Main.immediate) { plots.begin(slot) }
+        val wantsSheets = kind == "schematic" || kind == "split"
+        val begun = withContext(Dispatchers.Main.immediate) {
+            if (wantsSheets && root.isNotEmpty()) sheetHierarchy = sheetHierarchy.onWatchStarted(root)
+            plots.begin(slot)
+        }
         val kept = begun.kept; val serial = begun.serial
         val pages = PlotStore.pages(kind, threads.firstOrNull { it.id == tid }?.project ?: tid, path, board)
         val params = JSONObject().put("thread", tid).put("kind", kind).apply {
-            if (kind == "schematic") put("sheets", true)
+            if (wantsSheets) put("sheets", true)
             if (path.isNotEmpty()) put("path", path)
             if (board.isNotEmpty()) put("board", board)
             if (tree.isNotEmpty()) put("tree", tree)
@@ -2470,7 +2499,10 @@ object DataClient {
                         if (plots.needsRecovery(key, serial)) {
                             val reply = runCatching { call("viewer.resync", JSONObject().put("key", key)) }.getOrNull()
                             if (reply?.optBoolean("subscribed") != true && plots.needsRecovery(key, serial)) {
-                                runCatching { call("viewer.watch", full) }
+                                if (wantsSheets && root.isNotEmpty()) withContext(Dispatchers.Main.immediate) { sheetHierarchy = sheetHierarchy.onWatchStarted(root) }
+                                if (runCatching { call("viewer.watch", full) }.isFailure && wantsSheets && root.isNotEmpty()) {
+                                    withContext(Dispatchers.Main.immediate) { sheetHierarchy = sheetHierarchy.onWatchFailed(root) }
+                                }
                             }
                         }
                     }
@@ -2480,7 +2512,13 @@ object DataClient {
         }
         if (kept.isNotEmpty()) params.put("kept", kept)
         val r = try { call("viewer.watch", params) }
-            catch (e: Exception) { if (kind.isNotEmpty()) withContext(Dispatchers.Main) { plots.failed(serial) }; throw e }
+            catch (e: Exception) {
+                if (kind.isNotEmpty()) withContext(Dispatchers.Main) {
+                    if (wantsSheets && root.isNotEmpty()) sheetHierarchy = sheetHierarchy.onWatchFailed(root)
+                    plots.failed(serial)
+                }
+                throw e
+            }
         if (kind.isEmpty()) return
         val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
         withContext(Dispatchers.Main) {

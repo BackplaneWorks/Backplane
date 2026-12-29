@@ -116,6 +116,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     var boardPick by remember(thread.id) { mutableStateOf("") }
     var sheetPick by remember(thread.id, boardPick) { mutableStateOf("") }
     var sheetInstance by remember(thread.id, boardPick) { mutableStateOf("") }
+    var sheetNameHint by remember(thread.id, boardPick) { mutableStateOf("") }
+    var standaloneRoot by remember(thread.id, boardPick) { mutableStateOf("") }
     val designStep = DataClient.entries[thread.id]?.lastOrNull { it.kind == "step" }?.id.orEmpty()
     fun selectBoard(path: String, reply: DataClient.ProjectFiles) {
         val rel = BoardPreference.relativePath(path, reply.root)
@@ -167,7 +169,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     }
     LaunchedEffect(scope, online, liveThread?.state, designStep, filesListingSig) {
         if (loadedScope != null && loadedScope != scope) {
-            files = null; loadedScope = null; linkedBoard = ""; boardPick = ""; target = null; sheetPick = ""; sheetInstance = ""
+            files = null; loadedScope = null; linkedBoard = ""; boardPick = ""; target = null; sheetPick = ""; sheetInstance = ""; sheetNameHint = ""; standaloneRoot = ""
         }
         if (!online) return@LaunchedEffect
         if (files == null) {
@@ -389,6 +391,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                                     linkedBoard = ""
                                     sheetPick = ""
                                     sheetInstance = ""
+                                    sheetNameHint = ""
+                                    standaloneRoot = ""
                                     target = null
                                     DataClient.lightRefs = emptyList()
                                     accept(updated, scope)
@@ -409,9 +413,56 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 boardPick = picked.value
                 sheetPick = ""
                 sheetInstance = ""
+                sheetNameHint = ""
+                standaloneRoot = ""
                 target = null
                 DataClient.lightRefs = emptyList()
             }
+        }
+        val topSch = board?.sch.orEmpty().ifEmpty { files?.sch.orEmpty() }
+        val rawTargetSch = target?.path?.takeIf { target?.tab == "Schematic" }.orEmpty()
+        val activeSheets = remember(DataClient.sheetHierarchy, files?.root, topSch, rawTargetSch, standaloneRoot) {
+            val f = files ?: return@remember emptyList()
+            resolveActiveSheets(DataClient.sheetHierarchy, f.root, topSch, rawTargetSch, standaloneRoot)
+        }
+        fun openSheet(idOrPath: String, nameHint: String = "") {
+            if (idOrPath.isEmpty()) {
+                if (standaloneRoot.isNotEmpty()) {
+                    sheetPick = standaloneRoot
+                    sheetInstance = activeSheets.firstOrNull { !it.cycle && sheetFileMatches(it.file, standaloneRoot, root) }?.id.orEmpty()
+                } else {
+                    sheetPick = ""
+                    sheetInstance = ""
+                }
+                sheetNameHint = ""
+                target = null
+                DataClient.lightRefs = emptyList()
+                return
+            }
+            val matched = activeSheets.firstOrNull { it.id == idOrPath }
+                ?: activeSheets.firstOrNull { !it.cycle && sheetFileMatches(it.file, idOrPath, root) && (nameHint.isEmpty() || it.name == nameHint) }
+                ?: activeSheets.firstOrNull { !it.cycle && sheetFileMatches(it.file, idOrPath, root) }
+            val nextStandalone = resolveNextStandaloneRoot(
+                currentStandaloneRoot = standaloneRoot,
+                rawTargetSch = rawTargetSch,
+                topSch = topSch,
+                activeSheets = activeSheets,
+                root = root,
+            )
+            standaloneRoot = nextStandalone
+            if (matched != null) {
+                val isBoardRoot = matched.ordinal == 0 && matched.file == activeSheets.first().file && nextStandalone.isEmpty()
+                val safeFile = resolveProjectSheetPath(matched.file, "", root) ?: matched.file
+                sheetPick = if (isBoardRoot) "" else safeFile
+                sheetInstance = matched.id
+                sheetNameHint = matched.name
+            } else {
+                sheetPick = resolveProjectSheetPath(idOrPath, "", root) ?: normalizeWatchPath(idOrPath, root)
+                sheetInstance = ""
+                sheetNameHint = nameHint
+            }
+            target = null
+            DataClient.lightRefs = emptyList()
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
@@ -438,19 +489,52 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 }
                 "Schematic" -> Column(Modifier.fillMaxSize()) {
                     // the sheet on show: the one picked, else the board's top sheet; its sheets come with it (the hub's `sheets`, read from `tree`)
-                    val schPath = target?.path?.takeIf { target?.tab == "Schematic" } ?: sheetPick.ifEmpty { board?.sch.orEmpty() }
-                    if (DataClient.sheets.size > 1) SheetPicker(DataClient.sheets, schPath, sheetInstance) { picked ->
-                        sheetPick = if (picked.ordinal == 0 && picked.file == DataClient.sheets.first().file) "" else picked.file
-                        sheetInstance = picked.id
-                        target = null
-                        DataClient.lightRefs = emptyList()
+                    val schPath = rawTargetSch.ifEmpty { sheetPick.ifEmpty { board?.sch.orEmpty() } }
+                    val watchTree = when {
+                        rawTargetSch.isNotEmpty() -> ""
+                        standaloneRoot.isNotEmpty() -> standaloneRoot
+                        else -> board?.sch.orEmpty()
+                    }
+                    val currentSchFile = normalizeWatchPath(schPath, root).ifEmpty { activeSheets.firstOrNull()?.file ?: topSch }
+                    val showFallbackBar = activeSheets.size <= 1 && sheetPick.isNotEmpty() &&
+                        (standaloneRoot.isEmpty() || !sheetFileMatches(sheetPick, standaloneRoot, root))
+                    if (activeSheets.size > 1) SheetPicker(activeSheets, currentSchFile, sheetInstance, root, sheetNameHint) { picked ->
+                        openSheet(picked.id, picked.name)
+                    } else if (showFallbackBar) {
+                        PickerHead(
+                            what = Msg.android_viewer_sheet,
+                            name = sheetNameHint.ifEmpty { sheetPick.substringAfterLast('/') },
+                            sub = "",
+                            tag = "viewer.sheets",
+                            leadingAction = {
+                                Box(
+                                    Modifier.size(36.dp).clip(dShape).clickable { openSheet("") }.testTag("viewer.sheets.up"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, standaloneRoot.ifEmpty { topSch }.substringAfterLast('/').ifEmpty { Msg.android_viewer_sheet }, tint = dcs.primary, modifier = Modifier.size(18.dp))
+                                }
+                            },
+                        ) { openSheet("") }
                     }
                     var hasPanels by remember(root) { mutableStateOf(false) }
                     var mgmtOpen by remember(root) { mutableStateOf("") }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f)) {
-                                PlotTab(thread, "schematic", schPath, files == null || files?.sch.orEmpty().isNotEmpty() || board != null || target != null, Msg.android_viewer_nosch, tree = board?.sch.orEmpty())
+                                PlotTab(
+                                    thread = thread,
+                                    kind = "schematic",
+                                    path = schPath,
+                                    has = files == null || files?.sch.orEmpty().isNotEmpty() || board != null || target != null || sheetPick.isNotEmpty(),
+                                    none = Msg.android_viewer_nosch,
+                                    tree = watchTree,
+                                    sheets = activeSheets,
+                                    currentFile = currentSchFile,
+                                    sheetInstance = sheetInstance,
+                                    sheetNameHint = sheetNameHint,
+                                    root = root,
+                                    onSheet = ::openSheet,
+                                )
                             }
                             if (hasPanels && mgmtOpen != "plan") Spacer(Modifier.height(44.dp))
                         }
@@ -462,7 +546,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 }
                 "3D" -> PlotTab(thread, "3d", board?.pcb.orEmpty(), files == null || files?.pcb.orEmpty().isNotEmpty() || board != null, Msg.android_viewer_noboard)
                 "Gerbers" -> PlotTab(thread, "gerbers", "", true, Msg.gpui_panestate_empty_gerbers)
-                "Split" -> SplitTab(thread, files, board)
+                "Split" -> SplitTab(thread, files, board, sheetPick, sheetInstance, sheetNameHint, standaloneRoot, activeSheets, ::openSheet)
                 "Diff" -> DiffTab(thread)
                 "Review" -> ReviewTab(thread)
                 "Mech" -> MechTab(thread, target?.path?.takeIf { target?.tab == "Mech" })
@@ -480,6 +564,10 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                     onListingChanged = { filesListingSig = it },
                 ) { t ->
                     target = t
+                    sheetPick = ""
+                    sheetInstance = ""
+                    sheetNameHint = ""
+                    standaloneRoot = ""
                     files?.let { selectBoard(t.path, it) }
                     tab = t.tab
                     railState = railState.onLocalSelect()
@@ -596,26 +684,356 @@ private fun BoardPicker(boards: List<DataClient.BoardRow>, on: DataClient.BoardR
     }
 }
 
-/** Parse a `sheets` message (`depth TAB leaf TAB name TAB file` per line) with distinct pre-order ordinals for multi-instance sheets. */
-internal fun parseSheetRows(rows: String): List<DataClient.Sheet> =
-    rows.lines().mapNotNull { l ->
-        val f = l.split('\t')
-        if (f.size < 4) null else DataClient.Sheet(f[0].toIntOrNull() ?: 0, f[1] == "1", f[2], f[3])
-    }.mapIndexed { idx, s -> s.copy(ordinal = idx) }
+/** Live schematic sheet trees owned by a connection, keyed per project root.
+ *  Each root tracks its own overlapping watch burst independently so a pending watch on root B never blocks a restarted root A (gen resetting to 1). */
+internal data class SheetRootTree(
+    val gen: Long = 0L,
+    val rows: List<DataClient.Sheet> = emptyList(),
+    val inFlight: Int = 0,
+    val overlapped: Boolean = false,
+    val burstGen: Long = 0L,
+    val lastWatchAtMs: Long = 0L,
+)
 
-/** The active sheet row for [path] and optional per-instance [instanceId] (distinguishing repeated sheet files like 4x channel.kicad_sch). */
-internal fun activeSheet(sheets: List<DataClient.Sheet>, path: String, instanceId: String = ""): DataClient.Sheet =
-    sheets.firstOrNull { it.id == instanceId && it.file == path }
-        ?: sheets.firstOrNull { it.file == path }
+internal data class SheetHierarchyState(
+    val byRoot: Map<String, SheetRootTree> = emptyMap(),
+    val latestRoot: String = "",
+) {
+    val latestRows: List<DataClient.Sheet> get() = byRoot[latestRoot]?.rows.orEmpty()
+
+    companion object {
+        internal const val STALE_GEN_WINDOW_MS = 10_000L
+    }
+
+    private fun rootKey(projectRoot: String): String = projectRoot.replace('\\', '/').trimEnd('/')
+
+    /** Record that Android started a schematic/split watch for [projectRoot] expecting a `sheets` frame. */
+    fun onWatchStarted(projectRoot: String, nowMs: Long = System.currentTimeMillis()): SheetHierarchyState {
+        val key = rootKey(projectRoot)
+        val existing = byRoot[key] ?: SheetRootTree()
+        val activeFlight = if (existing.inFlight > 0 && (nowMs - existing.lastWatchAtMs) in 0L until STALE_GEN_WINDOW_MS) existing.inFlight else 0
+        val updated = if (activeFlight == 0) {
+            existing.copy(inFlight = 1, overlapped = false, burstGen = 0L, lastWatchAtMs = nowMs)
+        } else {
+            existing.copy(inFlight = activeFlight + 1, overlapped = true, lastWatchAtMs = nowMs)
+        }
+        val nextMap = LinkedHashMap(byRoot)
+        nextMap[key] = updated
+        while (nextMap.size > 16) nextMap.remove(nextMap.keys.first())
+        return copy(byRoot = nextMap)
+    }
+
+    /** Record that a started schematic/split watch for [projectRoot] failed before delivering a `sheets` frame. */
+    fun onWatchFailed(projectRoot: String): SheetHierarchyState {
+        val key = rootKey(projectRoot)
+        val existing = byRoot[key] ?: return this
+        val nextFlight = (existing.inFlight - 1).coerceAtLeast(0)
+        val updated = if (nextFlight == 0) {
+            existing.copy(inFlight = 0, overlapped = false, burstGen = 0L)
+        } else {
+            existing.copy(inFlight = nextFlight)
+        }
+        val nextMap = LinkedHashMap(byRoot)
+        nextMap[key] = updated
+        return copy(byRoot = nextMap)
+    }
+
+    fun receive(
+        slot: String,
+        projectRoot: String,
+        genStr: String,
+        rowsText: String,
+        boxesText: String = "",
+        refsText: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): SheetHierarchyState {
+        if (slot.isNotEmpty()) return this
+        val nextGen = genStr.toLongOrNull() ?: return this
+        val key = rootKey(projectRoot)
+        val existing = byRoot[key]
+        val burstActive = existing != null && existing.overlapped && existing.inFlight > 0 &&
+            (nowMs - existing.lastWatchAtMs) in 0L until STALE_GEN_WINDOW_MS
+        val nextFlight = if (existing != null && existing.inFlight > 0) existing.inFlight - 1 else 0
+        val keepBurst = burstActive && nextFlight > 0
+        if (burstActive && existing.burstGen > 0L && nextGen < existing.burstGen) {
+            val nextMap = LinkedHashMap(byRoot)
+            nextMap[key] = if (keepBurst) existing.copy(inFlight = nextFlight)
+            else existing.copy(inFlight = 0, overlapped = false, burstGen = 0L)
+            return copy(byRoot = nextMap)
+        }
+        val nextMap = LinkedHashMap(byRoot)
+        nextMap.remove(key)
+        val nextBurstGen = if (keepBurst) maxOf(existing?.burstGen ?: 0L, nextGen) else 0L
+        nextMap[key] = SheetRootTree(
+            gen = nextGen,
+            rows = parseSheetRows(rowsText, boxesText, refsText),
+            inFlight = nextFlight,
+            overlapped = keepBurst,
+            burstGen = nextBurstGen,
+            lastWatchAtMs = existing?.lastWatchAtMs ?: 0L,
+        )
+        while (nextMap.size > 16) nextMap.remove(nextMap.keys.first())
+        return SheetHierarchyState(byRoot = nextMap, latestRoot = key)
+    }
+
+    /** Reset generation floors and in-flight burst state (e.g. on stopWatch or fleet peer reconnect). */
+    fun resetGenerations(): SheetHierarchyState =
+        copy(byRoot = byRoot.mapValues { (_, v) -> v.copy(gen = 0L, inFlight = 0, overlapped = false, burstGen = 0L) })
+
+    fun sheetsFor(projectRoot: String, topSheet: String = ""): List<DataClient.Sheet> {
+        val key = rootKey(projectRoot)
+        val rows = byRoot[key]?.rows
+            ?: (if (key.isNotEmpty() && byRoot.size == 1) byRoot[""]?.rows else null)
+            ?: return emptyList()
+        if (rows.isEmpty()) return emptyList()
+        if (topSheet.isNotEmpty()) {
+            val firstFile = rows.firstOrNull()?.file.orEmpty()
+            if (!sheetFileMatches(firstFile, topSheet, projectRoot)) return emptyList()
+        }
+        return rows
+    }
+}
+
+/** Preserve a standalone schematic's root file across child navigation when opened from Files (whether or not the project also has a board/top schematic). */
+internal fun resolveNextStandaloneRoot(
+    currentStandaloneRoot: String,
+    rawTargetSch: String,
+    topSch: String,
+    activeSheets: List<DataClient.Sheet>,
+    root: String,
+): String = when {
+    currentStandaloneRoot.isNotEmpty() -> currentStandaloneRoot
+    rawTargetSch.isNotEmpty() && activeSheets.isNotEmpty() && !sheetFileMatches(activeSheets.first().file, topSch, root) -> activeSheets.first().file
+    rawTargetSch.isNotEmpty() && (topSch.isEmpty() || activeSheets.isEmpty()) -> normalizeWatchPath(rawTargetSch, root)
+    else -> ""
+}
+
+/** Resolve the active sheet tree for the Schematic/Split viewer, preventing a board's tree from being misapplied to an unrelated file opened from Files. */
+internal fun resolveActiveSheets(
+    hierarchy: SheetHierarchyState,
+    projectRoot: String,
+    topSch: String,
+    targetSch: String = "",
+    standaloneRoot: String = "",
+): List<DataClient.Sheet> {
+    if (projectRoot.isEmpty()) return emptyList()
+    if (targetSch.isNotEmpty()) {
+        val rows = hierarchy.sheetsFor(projectRoot, "")
+        return if (rows.any { sheetFileMatches(it.file, targetSch, projectRoot) }) rows else emptyList()
+    }
+    if (standaloneRoot.isNotEmpty()) {
+        return hierarchy.sheetsFor(projectRoot, standaloneRoot)
+    }
+    return hierarchy.sheetsFor(projectRoot, topSch)
+}
+
+internal fun isAbsSheetPath(path: String): Boolean {
+    val p = path.replace('\\', '/')
+    return p.startsWith("/") || (p.length >= 3 && p[0].isLetter() && p[1] == ':' && p[2] == '/')
+}
+
+/** Normalize a watch/sheet path against [root] the same way the host (`data/ext.rs`) resolves relative paths. */
+internal fun normalizeWatchPath(path: String, root: String): String {
+    if (path.isEmpty()) return ""
+    val norm = path.replace('\\', '/')
+    if (isAbsSheetPath(norm) || root.isEmpty()) return norm
+    return "${root.replace('\\', '/').trimEnd('/')}/${norm.trimStart('/')}"
+}
+
+/** Resolve a schematic's `file=` reference (Unix/Windows absolute, or relative including legitimate in-project `..`) to a clean normalized path inside [root]. */
+internal fun resolveProjectSheetPath(rawFile: String, currentFile: String, root: String = ""): String? {
+    val norm = rawFile.trim().replace('\\', '/')
+    if (norm.isEmpty() || norm.contains('\u0000')) return null
+    val joined = if (isAbsSheetPath(norm)) {
+        norm
+    } else {
+        val absCur = normalizeWatchPath(currentFile, root)
+        val baseDir = absCur.substringBeforeLast('/', "")
+        when {
+            baseDir.isNotEmpty() -> "$baseDir/$norm"
+            root.isNotEmpty() -> "${root.replace('\\', '/').trimEnd('/')}/${norm.trimStart('/')}"
+            else -> norm
+        }
+    }
+    val prefix = when {
+        joined.startsWith("//") -> "//"
+        joined.startsWith("/") -> "/"
+        joined.length >= 3 && joined[0].isLetter() && joined[1] == ':' && joined[2] == '/' -> joined.substring(0, 3)
+        else -> ""
+    }
+    val rest = joined.substring(prefix.length)
+    val stack = ArrayList<String>()
+    for (seg in rest.split('/')) {
+        when (seg) {
+            "", "." -> {}
+            ".." -> {
+                if (stack.isEmpty()) return null
+                stack.removeAt(stack.lastIndex)
+            }
+            else -> stack.add(seg)
+        }
+    }
+    if (stack.isEmpty()) return null
+    val cleaned = prefix + stack.joinToString("/")
+    if (root.isNotEmpty()) {
+        val normRoot = root.replace('\\', '/').trimEnd('/')
+        if (cleaned != normRoot && !cleaned.startsWith("$normRoot/")) return null
+    }
+    return cleaned
+}
+
+internal fun sheetFileMatches(sheetFile: String, path: String, root: String = ""): Boolean {
+    if (path.isEmpty() || sheetFile.isEmpty()) return false
+    val normSheet = sheetFile.replace('\\', '/')
+    val normPath = normalizeWatchPath(path, root)
+    return normSheet == normPath || normSheet == path.replace('\\', '/')
+}
+
+/** Parse a `sheets` message (`depth TAB cycle TAB name TAB file` per line) plus optional per-parent `boxes` (mm) and `refs`,
+ *  assigning distinct pre-order ordinals for multi-instance sheets (matching iOS DSheet.rows). */
+internal fun parseSheetRows(rows: String, boxes: String = "", refs: String = ""): List<DataClient.Sheet> {
+    fun table(text: String): Map<String, List<String>> {
+        if (text.isEmpty()) return emptyMap()
+        val out = HashMap<String, List<String>>()
+        for (line in text.lines()) {
+            if (line.isEmpty()) continue
+            val fields = line.split('\t')
+            if (fields.isNotEmpty() && fields[0].isNotEmpty()) out[fields[0]] = fields.drop(1)
+        }
+        return out
+    }
+    val rectangles = table(boxes)
+    val refNames = table(refs).mapValues { (_, vals) -> vals.filter { it.isNotEmpty() }.toSet() }
+    val result = ArrayList<DataClient.Sheet>()
+    val stack = ArrayList<Pair<String, Int>>()
+    for (line in rows.lines()) {
+        val f = line.split('\t')
+        if (f.size < 4) continue
+        val depth = f[0].toIntOrNull() ?: continue
+        if (depth < 0 || depth > stack.size) continue
+        while (stack.size > depth) stack.removeAt(stack.lastIndex)
+        val rawFile = f[3]
+        val file = resolveProjectSheetPath(rawFile, "", "") ?: rawFile.replace('\\', '/')
+        var box = ""
+        if (depth > 0) {
+            val (parentFile, nextIdx) = stack[depth - 1]
+            box = rectangles[parentFile]?.getOrNull(nextIdx).orEmpty()
+            stack[depth - 1] = parentFile to (nextIdx + 1)
+        }
+        val row = DataClient.Sheet(
+            depth = depth,
+            cycle = f[1] == "1",
+            name = f[2],
+            file = file,
+            ordinal = result.size,
+            box = box,
+            refs = refNames[rawFile].orEmpty(),
+        )
+        stack.add(rawFile to 0)
+        result.add(row)
+    }
+    return result
+}
+
+/** The active sheet row for [path] and optional per-instance [instanceId] or [nameHint] (distinguishing repeated sheet files like 4x channel.kicad_sch). */
+internal fun activeSheet(
+    sheets: List<DataClient.Sheet>,
+    path: String,
+    instanceId: String = "",
+    root: String = "",
+    nameHint: String = "",
+): DataClient.Sheet =
+    sheets.firstOrNull { it.id == instanceId && (path.isEmpty() || sheetFileMatches(it.file, path, root)) }
+        ?: (if (nameHint.isNotEmpty()) sheets.firstOrNull { !it.cycle && it.name == nameHint && sheetFileMatches(it.file, path, root) } else null)
+        ?: sheets.firstOrNull { !it.cycle && sheetFileMatches(it.file, path, root) }
+        ?: sheets.firstOrNull { sheetFileMatches(it.file, path, root) }
         ?: sheets.first()
+
+/** Immediate parent sheet of [current] in pre-order [sheets], or null at depth 0. */
+internal fun parentSheet(sheets: List<DataClient.Sheet>, current: DataClient.Sheet): DataClient.Sheet? {
+    if (current.depth <= 0) return null
+    val idx = sheets.indexOfFirst { it.id == current.id }.takeIf { it >= 0 } ?: return null
+    for (j in idx - 1 downTo 0) {
+        if (sheets[j].depth < current.depth) return sheets[j]
+    }
+    return null
+}
+
+/** Direct non-cycle child sheets of the active sheet for [currentFile] / [instanceId]. */
+internal fun childSheetsOf(
+    sheets: List<DataClient.Sheet>,
+    currentFile: String,
+    instanceId: String = "",
+    root: String = "",
+    nameHint: String = "",
+): List<DataClient.Sheet> {
+    if (sheets.isEmpty()) return emptyList()
+    val idx = if (currentFile.isEmpty()) 0 else {
+        sheets.indexOfFirst { it.id == instanceId && sheetFileMatches(it.file, currentFile, root) }.takeIf { it >= 0 }
+            ?: (if (nameHint.isNotEmpty()) sheets.indexOfFirst { !it.cycle && it.name == nameHint && sheetFileMatches(it.file, currentFile, root) }.takeIf { it >= 0 } else null)
+            ?: sheets.indexOfFirst { !it.cycle && sheetFileMatches(it.file, currentFile, root) }
+    }
+    if (idx < 0) return emptyList()
+    val depth = sheets[idx].depth
+    val out = ArrayList<DataClient.Sheet>()
+    for (i in idx + 1 until sheets.size) {
+        val row = sheets[i]
+        if (row.depth <= depth) break
+        if (row.depth == depth + 1 && !row.cycle) out.add(row)
+    }
+    return out
+}
+
+/** Hit-test boxes (micrometres) for direct child sheet symbols of [currentFile]. */
+internal fun sheetHitsFor(
+    sheets: List<DataClient.Sheet>,
+    currentFile: String,
+    instanceId: String = "",
+    root: String = "",
+    nameHint: String = "",
+): List<SheetHit> = childSheetsOf(sheets, currentFile, instanceId, root, nameHint).mapNotNull { child ->
+    val coords = child.box.trim().split(Regex("\\s+")).mapNotNull { it.toFloatOrNull() }
+    if (coords.size != 4) null else SheetHit(
+        id = child.id,
+        box = floatArrayOf(
+            minOf(coords[0], coords[2]) * 1000f,
+            minOf(coords[1], coords[3]) * 1000f,
+            maxOf(coords[0], coords[2]) * 1000f,
+            maxOf(coords[1], coords[3]) * 1000f,
+        ),
+    )
+}
 
 /** The schematic's sheet on show (the hub's `sheets`, top first); a press opens the hierarchy in a sheet, each indented by its depth.
  *  A search (more than 10 sheets, as the desktop's) keeps the sheets whose name has every word, flat, each under its parent path. */
 @Composable
-private fun SheetPicker(sheets: List<DataClient.Sheet>, path: String, instanceId: String = "", pick: (DataClient.Sheet) -> Unit) {
+private fun SheetPicker(
+    sheets: List<DataClient.Sheet>,
+    path: String,
+    instanceId: String = "",
+    root: String = "",
+    nameHint: String = "",
+    pick: (DataClient.Sheet) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
-    val on = activeSheet(sheets, path, instanceId)
-    PickerHead(Msg.android_viewer_sheet, on.name, Msg.android_viewer_sheets_n(sheets.size), "viewer.sheets") { open = true }
+    val on = activeSheet(sheets, path, instanceId, root, nameHint)
+    val parent = parentSheet(sheets, on)
+    PickerHead(
+        what = Msg.android_viewer_sheet,
+        name = on.name,
+        sub = Msg.android_viewer_sheets_n(sheets.size),
+        tag = "viewer.sheets",
+        leadingAction = parent?.let { p ->
+            {
+                Box(
+                    Modifier.size(36.dp).clip(dShape).clickable { pick(p) }.testTag("viewer.sheets.up"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Default.ArrowUpward, p.name, tint = dcs.primary, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
+    ) { open = true }
     if (open) PickerSheet(Msg.android_viewer_sheets, close = { open = false }, search = sheets.size > 10) { q ->
         val words = q.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         sheets.forEachIndexed { i, sh ->
@@ -636,8 +1054,19 @@ internal fun sheetPath(sheets: List<DataClient.Sheet>, i: Int): String {
 
 /** The bar a picker shows on the page: what it is, the choice whole, a line under it, and Change. */
 @Composable
-private fun PickerHead(what: String, name: String, sub: String, tag: String, press: () -> Unit) {
+private fun PickerHead(
+    what: String,
+    name: String,
+    sub: String,
+    tag: String,
+    leadingAction: (@Composable () -> Unit)? = null,
+    press: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth().background(dcs.surface).clickable(onClick = press).padding(horizontal = 12.dp, vertical = 8.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
+        if (leadingAction != null) {
+            leadingAction()
+            Spacer(Modifier.width(6.dp))
+        }
         DMono(what.uppercase(), dfaint, 10, Modifier.padding(end = 10.dp))
         Column(Modifier.weight(1f)) {
             DMono(name, dcs.onSurface, 13, bold = true, lines = 2)
@@ -680,7 +1109,21 @@ private fun PickerRow(name: String, sub: String, on: Boolean, depth: Int, tag: S
 
 // ---- Board, Schematic and 3D: the hub's plot, drawn by the GPU view
 @Composable
-private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, none: String, tree: String = "", cover: Int = 0) {
+private fun PlotTab(
+    thread: DThread,
+    kind: String,
+    path: String,
+    has: Boolean,
+    none: String,
+    tree: String = "",
+    cover: Int = 0,
+    sheets: List<DataClient.Sheet> = emptyList(),
+    currentFile: String = path,
+    sheetInstance: String = "",
+    sheetNameHint: String = "",
+    root: String = "",
+    onSheet: (String, String) -> Unit = { _, _ -> },
+) {
     val scope = rememberCoroutineScope()
     val three = kind == "3d"
     val head = if (three) "2|" else if (kind == "schematic") "1|" else "0|"
@@ -695,7 +1138,7 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
     LaunchedEffect(thread.id, kind, path, has, DataClient.conn == DataClient.Conn.ONLINE) {
         if (!has) return@LaunchedEffect
         error = ""; layers = null; refs = null; comparing = ""; info = ""; picked = ""; lit = emptyList()
-        runCatching { DataClient.watch(thread.id, kind, path, tree = tree) }.onFailure { error = it.message ?: "" }
+        runCatching { DataClient.watch(thread.id, kind, path, tree = tree, root = root) }.onFailure { error = it.message ?: "" }
     }
     val plots = DataClient.plots
     val frame = plots.frame?.takeIf { it.key.startsWith(if (three) "0|" else head) }
@@ -738,6 +1181,10 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
     var hiddenBodies by remember(thread.id, kind, path) { mutableStateOf(emptySet<Int>()) }
     var hudCollapsed by remember(thread.id, kind, path) { mutableStateOf(false) }
     var drawnFam by remember(thread.id, kind, path) { mutableStateOf<String?>(null) }
+    val sheetHits = remember(kind, sheets, currentFile, sheetInstance, sheetNameHint, root, frame?.key, frame?.none) {
+        if (kind == "schematic" && frame != null && frame.none.isEmpty()) sheetHitsFor(sheets, currentFile, sheetInstance, root, sheetNameHint) else emptyList()
+    }
+    val onSheetNow by rememberUpdatedState(onSheet)
     Box(Modifier.fillMaxSize().background(dcs.background)) {
         AndroidView(factory = { PlotSurface(it).also { s -> s.defaultBg(bg); surfaceRef = s } }, modifier = Modifier.fillMaxSize().testTag("viewer.surface"), onRelease = { it.releaseGl(); if (surfaceRef === it) surfaceRef = null }, update = { s ->
             surfaceRef = s
@@ -754,14 +1201,30 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
                 s.setShadingMode(shadingMode)
                 s.setHiddenBodies(hiddenBodies)
             }
+            s.sheetHits = sheetHits
+            s.onSheet = { id ->
+                info = ""; picked = ""; lit = emptyList(); s.mark("")
+                onSheetNow(id, "")
+            }
             // The canvas has already resolved overlapping pieces. A miss deselects.
             s.onPick = { p ->
                 if (p == null || frame == null) { info = ""; picked = ""; lit = emptyList(); s.mark("") }
-                else { val (at, idx) = p; picked = "$at,$idx"; lit = emptyList(); s.mark(picked)
+                else {
+                    val (at, idx) = p
+                    val f = frame
+                    val wantPick = "$at,$idx"
+                    picked = wantPick; lit = emptyList(); s.mark(wantPick)
                     scope.launch {
-                        info = runCatching { DataClient.info(frame.key, at, idx) }.getOrDefault("").ifEmpty { Msg.android_viewer_piece("$at,$idx") }
-                        lit = Probe.light(info, listOf(frame.key))[frame.key].orEmpty()
-                    } }
+                        val got = runCatching { DataClient.info(f.key, at, idx) }.getOrDefault("").ifEmpty { Msg.android_viewer_piece(wantPick) }
+                        if (DataClient.plots.frame?.key == f.key && DataClient.plots.frame?.at == f.at && picked == wantPick) {
+                            info = got
+                            val light = Probe.light(got, listOf(f.key))[f.key].orEmpty()
+                            if (DataClient.plots.frame?.key == f.key && DataClient.plots.frame?.at == f.at && picked == wantPick) {
+                                lit = light
+                            }
+                        }
+                    }
+                }
             }
             if (frame != null && frame.none.isEmpty()) s.show(frame, AeTheme.background(aeLight, frame.key), 0x1f6f43, AeTheme.look(aeLight, frame.key))
             s.mark(picked) // closing the card deselects
@@ -795,13 +1258,21 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
                 ViewChip(Tr.t(l.head), l.mode > 0, "viewer.layers") { refs = null; menu = !menu }
                 if (kind != "gerbers") {
                     if (comparing.isEmpty()) ViewChip(Msg.viewer_history_compare, refs != null, "viewer.compare") { menu = false; if (refs != null) refs = null else scope.launch { refs = runCatching { DataClient.refs(thread.id) }.getOrDefault(emptyList()) } }
-                    else ViewChip(Msg.android_compare_close, true, "viewer.compare.close") { comparing = ""; scope.launch { runCatching { DataClient.watch(thread.id, kind, path) }.onFailure { error = it.message ?: "" } } }
+                    else ViewChip(Msg.android_compare_close, true, "viewer.compare.close") { comparing = ""; scope.launch { runCatching { DataClient.watch(thread.id, kind, path, tree = tree, root = root) }.onFailure { error = it.message ?: "" } } }
                 }
             }
             if (menu) LayerMenu(l, layersPresent, act, Modifier.align(Alignment.TopStart).padding(top = 44.dp, start = 8.dp))
             refs?.let { rows -> RefMenu(rows, { c -> refs = null; scope.launch { runCatching { DataClient.compare(thread.id, kind, c, l.bits, path); comparing = c }.onFailure { error = it.message ?: "" } } }, Modifier.align(Alignment.TopStart).padding(top = 44.dp, start = 8.dp)) }
         }
-        if (info.isNotEmpty()) ProbeCard(info, lit.size, Modifier.align(Alignment.BottomCenter)) { info = ""; picked = ""; lit = emptyList() }
+        if (info.isNotEmpty()) {
+            val openTarget = if (kind == "schematic") Probe.sheetTarget(info, sheets, currentFile, sheetInstance, root, sheetNameHint) else null
+            ProbeCard(
+                info = info,
+                lit = lit.size,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                onOpenSheet = openTarget?.let { (id, name) -> { info = ""; picked = ""; lit = emptyList(); onSheetNow(id, name) } },
+            ) { info = ""; picked = ""; lit = emptyList() }
+        }
         if (three && mesh?.mesh != null && !mesh.decoding) {
             Solid3dHudOverlay(
                 orbitProvider = { orbitHolder.value },
@@ -1966,16 +2437,34 @@ private val splitThree = androidx.compose.runtime.snapshots.SnapshotStateMap<Str
 // ---- Split: the schematic, and the board or its 3D model (stacked in portrait, side by side in landscape). On a phone the board and 3D take
 // turns in one pane (the person, 2026-11-04/05: layout XOR 3D on phones, all three only on the desktop); Board/3D on that pane switches, per thread.
 @Composable
-private fun SplitTab(thread: DThread, files: DataClient.ProjectFiles?, board: DataClient.BoardRow? = null) {
+private fun SplitTab(
+    thread: DThread,
+    files: DataClient.ProjectFiles?,
+    board: DataClient.BoardRow? = null,
+    sheetPick: String = "",
+    sheetInstance: String = "",
+    sheetNameHint: String = "",
+    standaloneRoot: String = "",
+    sheets: List<DataClient.Sheet> = emptyList(),
+    onSheet: (String, String) -> Unit = { _, _ -> },
+) {
     val three = splitThree[thread.id] == true
     val root = files?.root.orEmpty()
     // a board picked in the viewer: its file and the schematic beside it are the panes' sources, keyed by their paths ("" the project's own)
     val bp = board?.pcb.orEmpty(); val sp = board?.sch.orEmpty()
+    val schAt = normalizeWatchPath(sheetPick.ifEmpty { sp }, root)
+    val watchTree = standaloneRoot.ifEmpty { sp }
+    val currentSchFile = schAt.ifEmpty { sheets.firstOrNull()?.file ?: files?.sch.orEmpty() }
     // asked again once the line is back: the hub forgets what a connection watched when it closes
-    LaunchedEffect(thread.id, root, bp, DataClient.conn == DataClient.Conn.ONLINE) { if (root.isNotEmpty()) runCatching { DataClient.watch(thread.id, "split", board = bp) } }
+    LaunchedEffect(thread.id, root, bp, sheetPick, watchTree, DataClient.conn == DataClient.Conn.ONLINE) {
+        if (root.isNotEmpty()) runCatching { DataClient.watch(thread.id, "split", path = normalizeWatchPath(sheetPick, root), board = bp, tree = watchTree, root = root) }
+    }
     val plots = DataClient.plots
     val seen = plots.frame to plots.mesh   // the store changes on each frame: read it so the panes follow
-    val sch = plots.cachedFrame("1|$root|$sp"); val brd = plots.cachedFrame("0|$root|$bp"); val mdl = plots.cachedMesh("2|$root|$bp")
+    val sch = plots.cachedFrame("1|$root|$schAt"); val brd = plots.cachedFrame("0|$root|$bp"); val mdl = plots.cachedMesh("2|$root|$bp")
+    val sheetHits = remember(sheets, currentSchFile, sheetInstance, sheetNameHint, root, sch?.key, sch?.none) {
+        if (sch != null && sch.none.isEmpty()) sheetHitsFor(sheets, currentSchFile, sheetInstance, root, sheetNameHint) else emptyList()
+    }
     // the parts that stream in after the board model, as the 3D tab draws them (Split showed the bare board only)
     val prt = mdl?.let { m -> plots.parts.parts?.takeIf { it.key == m.key } }
     val bg = dcs.background.toArgb() and 0xFFFFFF
@@ -1983,22 +2472,76 @@ private fun SplitTab(thread: DThread, files: DataClient.ProjectFiles?, board: Da
     val scope = rememberCoroutineScope()
     var info by remember(thread.id) { mutableStateOf("") }
     var lit by remember(thread.id) { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
-    val tap: (String, Int, Int) -> Unit = { key, at, idx -> scope.launch {
-        info = runCatching { DataClient.info(key, at, idx) }.getOrDefault("").ifEmpty { Msg.android_viewer_piece("$at,$idx") }
-        lit = Probe.light(info, listOf("1|$root|$sp", "0|$root|$bp"))
-    } }
-    val clear = { info = ""; lit = emptyMap() }
-    BoxWithConstraints(Modifier.fillMaxSize().testTag("split")) {
-        val panes: @Composable (Modifier) -> Unit = { m ->
-            SplitPane("Schematic", thread.id + "|split|sch", sch, null, false, bg, if (root.isEmpty() || (files?.sch.isNullOrEmpty() && board == null)) Msg.android_viewer_nosch else "", m, lit = lit["1|$root|$sp"].orEmpty(), tap = tap, untap = clear)
-            val pick: @Composable (Modifier) -> Unit = { a -> Row(a.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ViewChip(Msg.viewer_board, !three, "split.pick.board") { splitThree[thread.id] = false }; ViewChip(Msg.viewer_solid, three, "split.pick.3d") { splitThree[thread.id] = true } } }
-            if (three) SplitPane("3D", thread.id + "|split|3d", brd, mdl, true, bg, if (files?.pcb.isNullOrEmpty() && board == null) Msg.android_viewer_noboard else "", m, pick, lit["0|$root|$bp"].orEmpty(), tap, clear, prt)
-            else SplitPane("Board", thread.id + "|split|brd", brd, null, false, bg, if (files?.pcb.isNullOrEmpty() && board == null) Msg.android_viewer_noboard else "", m, pick, lit["0|$root|$bp"].orEmpty(), tap, clear)
+    var pickSeq by remember(thread.id) { mutableIntStateOf(0) }
+    LaunchedEffect(schAt, bp) { pickSeq++; info = ""; lit = emptyMap() }
+    val tap: (String, Int, Int) -> Unit = { key, at, idx ->
+        val seq = ++pickSeq
+        scope.launch {
+            val got = runCatching { DataClient.info(key, at, idx) }.getOrDefault("").ifEmpty { Msg.android_viewer_piece("$at,$idx") }
+            if (seq != pickSeq) return@launch
+            info = got
+            val light = Probe.light(got, listOf("1|$root|$schAt", "0|$root|$bp"))
+            if (seq == pickSeq) lit = light
         }
-        if (maxWidth > maxHeight) Row(Modifier.fillMaxSize()) { panes(Modifier.weight(1f).fillMaxHeight()) }
-        else Column(Modifier.fillMaxSize()) { panes(Modifier.weight(1f).fillMaxWidth()) }
-        if (info.isNotEmpty()) ProbeCard(info, lit.values.sumOf { it.size }, Modifier.align(Alignment.BottomCenter), clear)
+    }
+    val clear = { pickSeq++; info = ""; lit = emptyMap() }
+    val openSheetFromSplit: (String, String) -> Unit = { id, name -> clear(); onSheet(id, name) }
+    val showFallbackBar = sheets.size <= 1 && sheetPick.isNotEmpty() &&
+        (standaloneRoot.isEmpty() || !sheetFileMatches(sheetPick, standaloneRoot, root))
+    Column(Modifier.fillMaxSize().testTag("split")) {
+        if (sheets.size > 1) SheetPicker(sheets, currentSchFile, sheetInstance, root, sheetNameHint) { picked ->
+            openSheetFromSplit(picked.id, picked.name)
+        } else if (showFallbackBar) {
+            PickerHead(
+                what = Msg.android_viewer_sheet,
+                name = sheetNameHint.ifEmpty { sheetPick.substringAfterLast('/') },
+                sub = "",
+                tag = "viewer.sheets",
+                leadingAction = {
+                    Box(
+                        Modifier.size(36.dp).clip(dShape).clickable { openSheetFromSplit("", "") }.testTag("viewer.sheets.up"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.ArrowUpward, Msg.android_viewer_sheet, tint = dcs.primary, modifier = Modifier.size(18.dp))
+                    }
+                },
+            ) { openSheetFromSplit("", "") }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val panes: @Composable (Modifier) -> Unit = { m ->
+                SplitPane(
+                    "Schematic",
+                    thread.id + "|split|sch|" + schAt,
+                    sch,
+                    null,
+                    false,
+                    bg,
+                    if (root.isEmpty() || (files?.sch.isNullOrEmpty() && board == null && sheetPick.isEmpty())) Msg.android_viewer_nosch else "",
+                    m,
+                    lit = lit["1|$root|$schAt"].orEmpty(),
+                    tap = tap,
+                    untap = clear,
+                    sheetHits = sheetHits,
+                    onSheet = { id -> openSheetFromSplit(id, "") },
+                )
+                val pick: @Composable (Modifier) -> Unit = { a -> Row(a.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ViewChip(Msg.viewer_board, !three, "split.pick.board") { splitThree[thread.id] = false }; ViewChip(Msg.viewer_solid, three, "split.pick.3d") { splitThree[thread.id] = true } } }
+                if (three) SplitPane("3D", thread.id + "|split|3d", brd, mdl, true, bg, if (files?.pcb.isNullOrEmpty() && board == null) Msg.android_viewer_noboard else "", m, pick, lit["0|$root|$bp"].orEmpty(), tap, clear, prt)
+                else SplitPane("Board", thread.id + "|split|brd", brd, null, false, bg, if (files?.pcb.isNullOrEmpty() && board == null) Msg.android_viewer_noboard else "", m, pick, lit["0|$root|$bp"].orEmpty(), tap, clear)
+            }
+            if (maxWidth > maxHeight) Row(Modifier.fillMaxSize()) { panes(Modifier.weight(1f).fillMaxHeight()) }
+            else Column(Modifier.fillMaxSize()) { panes(Modifier.weight(1f).fillMaxWidth()) }
+            if (info.isNotEmpty()) {
+                val openTarget = Probe.sheetTarget(info, sheets, currentSchFile, sheetInstance, root, sheetNameHint)
+                ProbeCard(
+                    info = info,
+                    lit = lit.values.sumOf { it.size },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onOpenSheet = openTarget?.let { (id, name) -> { openSheetFromSplit(id, name) } },
+                    close = clear,
+                )
+            }
+        }
     }
 }
 @Composable
@@ -2011,8 +2554,9 @@ private fun PlotRetry(frame: PlotFrame, modifier: Modifier) {
 
 @Composable
 private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: MeshFrame?, three: Boolean, bg: Int, none: String, modifier: Modifier, pick: (@Composable (Modifier) -> Unit)? = null,
-                      lit: List<String> = emptyList(), tap: (String, Int, Int) -> Unit = { _, _, _ -> }, untap: () -> Unit = {}, parts: PartsFrame? = null) {
-    val tapNow by rememberUpdatedState(tap); val untapNow by rememberUpdatedState(untap); val frameNow by rememberUpdatedState(frame)
+                      lit: List<String> = emptyList(), tap: (String, Int, Int) -> Unit = { _, _, _ -> }, untap: () -> Unit = {}, parts: PartsFrame? = null,
+                      sheetHits: List<SheetHit> = emptyList(), onSheet: (String) -> Unit = {}) {
+    val tapNow by rememberUpdatedState(tap); val untapNow by rememberUpdatedState(untap); val frameNow by rememberUpdatedState(frame); val onSheetNow by rememberUpdatedState(onSheet)
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
     val aeLight = !appDark()
     Box(modifier.border(BorderStroke(1.dp, dcs.outlineVariant)).background(dcs.background)) {
@@ -2022,6 +2566,8 @@ private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: Me
             s.backdrop(vbg)
             if (frame != null && frame.none.isEmpty()) s.show(frame, AeTheme.background(aeLight, frame.key), 0x1f6f43, AeTheme.look(aeLight, frame.key))
             if (three) { s.mesh(mesh); s.parts(parts) }
+            s.sheetHits = sheetHits
+            s.onSheet = { id -> onSheetNow(id) }
             s.onPick = { p ->
                 val f = frameNow
                 if (p == null || f == null) untapNow() else tapNow(f.key, p.first, p.second)
@@ -2274,6 +2820,32 @@ object Probe {
         val rest = fs.filter { '=' in it && !it.startsWith("ref=") && !it.startsWith("symbol=") && !it.startsWith("g=") && !it.startsWith("datasheet=") }.joinToString(" · ") { it.substringBefore('=') + " " + it.substringAfter('=') }
         return head to rest
     }
+    /** When the tapped piece is a hierarchical sheet symbol (`sheet;name=...;file=...`), resolve its target sheet id (or normalized absolute path) and display name. */
+    fun sheetTarget(
+        info: String,
+        sheets: List<DataClient.Sheet>,
+        currentFile: String,
+        instanceId: String = "",
+        root: String = "",
+        nameHint: String = "",
+    ): Pair<String, String>? {
+        val fs = info.substringBefore('\u0000').split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val kind = fs.firstOrNull { '=' !in it }.orEmpty()
+        if (kind != "sheet") return null
+        val rawFile = field(info, "file").trim()
+        val name = field(info, "name").trim()
+        if (rawFile.isEmpty()) return null
+        val resolved = resolveProjectSheetPath(rawFile, currentFile, root) ?: return null
+        val children = childSheetsOf(sheets, currentFile, instanceId, root, nameHint)
+        val matched = children.firstOrNull { name.isNotEmpty() && it.name == name && sheetFileMatches(it.file, resolved, root) }
+            ?: children.firstOrNull { sheetFileMatches(it.file, resolved, root) }
+            ?: if (children.isEmpty()) {
+                sheets.firstOrNull { !it.cycle && name.isNotEmpty() && it.name == name && sheetFileMatches(it.file, resolved, root) }
+                    ?: sheets.firstOrNull { !it.cycle && sheetFileMatches(it.file, resolved, root) }
+            } else null
+        if (matched != null) return matched.id to matched.name.ifEmpty { name.ifEmpty { matched.file.substringAfterLast('/') } }
+        return resolved to name.ifEmpty { resolved.substringAfterLast('/') }
+    }
     /** A part's links (issue #2581), as the desktop's card (screens/viewer.rs `card_links`): its datasheet when the hub gave a web address, and a
      *  search for its LCSC number, else its part number. (true: the datasheet, false: the search) to the address. */
     fun links(info: String): List<Pair<Boolean, String>> = buildList {
@@ -2287,7 +2859,13 @@ object Probe {
 
 /** What was tapped, small (the person: the cross-probe's popup took too much room, 11-04): two lines and how many pieces are lit; × closes it and the light. */
 @Composable
-private fun ProbeCard(info: String, lit: Int, modifier: Modifier, close: () -> Unit) {
+private fun ProbeCard(
+    info: String,
+    lit: Int,
+    modifier: Modifier,
+    onOpenSheet: (() -> Unit)? = null,
+    close: () -> Unit,
+) {
     val (head, rest) = Probe.lines(info)
     // the words can be selected (a long press), and Copy takes them all: what was picked and its values (the person: the value at the foot should copy)
     Row(modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant.copy(alpha = .94f)).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(start = 12.dp, top = 6.dp, bottom = 6.dp).testTag("viewer.info"), verticalAlignment = Alignment.CenterVertically) {
@@ -2295,6 +2873,9 @@ private fun ProbeCard(info: String, lit: Int, modifier: Modifier, close: () -> U
             Text(streamed(head), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (rest.isNotEmpty() || lit > 1) Text(streamed(listOf(rest, if (lit > 1) Msg.android_probe_lit(lit) else "").filter { it.isNotEmpty() }.joinToString(" · ")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         } } }
+        if (onOpenSheet != null) {
+            DBtn(Msg.viewer_sheet_open, true, small = true, modifier = Modifier.padding(start = 6.dp).testTag("viewer.info.open_sheet"), onClick = onOpenSheet)
+        }
         val uri = androidx.compose.ui.platform.LocalUriHandler.current
         for ((sheet, url) in Probe.links(info)) Box(Modifier.size(44.dp).clickable { runCatching { uri.openUri(url) } }.testTag(if (sheet) "viewer.info.datasheet" else "viewer.info.search"), contentAlignment = Alignment.Center) {
             Icon(if (sheet) Icons.Default.Description else Icons.Default.Search, if (sheet) Msg.gpui_c_card_datasheet else Msg.gpui_c_card_search_part, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
