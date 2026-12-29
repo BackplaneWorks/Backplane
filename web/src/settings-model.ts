@@ -252,6 +252,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     icon: "mic",
     keywords: [
       "ring", "pebble", "index", "voice", "mic", "microphone", "dictation", "whisper",
+      "auto-send", "auto send", "autosend",
       "note", "notes", "recording", "recordings", "play", "hear", "transcribe", "audio", "search",
     ],
   },
@@ -306,6 +307,7 @@ export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   "agents-permissions": ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
   "agents-sandbox": ["sandbox", "shield", "bwrap", "bubblewrap", "landlock", "seatbelt", "strict", "workspace", "writable", "isolation", "network"],
   "agents-skills": ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete", "prompt", "instructions"],
+  "voice-auto-send": ["dictation", "voice", "auto-send", "auto send", "autosend", "composer", "manual", "review", "mic", "microphone"],
   "voice-recordings": ["ring", "pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
   "machines-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
   "machines-paired": ["phone", "pair", "pair phone", "qr code", "android", "iphone", "revoke", "browser", "proxy", "network", "tailscale", "remote"],

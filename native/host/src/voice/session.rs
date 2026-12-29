@@ -98,7 +98,7 @@ struct Live { browser_owner: Option<String>, chunk_window: Instant, chunks: u32,
 /// How much of an upload the helper was given, when the last of it came, and whether the client says where each request's sound begins.
 struct Got { bytes: u64, /** when the last byte came, also of a piece sent again */ at: Instant, /** when the first byte of the last request came */ began: Instant, resumes: bool }
 /// To a live session's reader: a client's send while dictating (cut, seq), Keep talking in an end-of-turn countdown, Jev's answer about a pause.
-enum Ctl { Cut(u64, u64), Hold, Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String), /** another start took its place: end now, and say so */ End(tokio::sync::oneshot::Sender<()>) }
+enum Ctl { Cut(u64, u64), Hold, AutoSend(bool), Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String), /** another start took its place: end now, and say so */ End(tokio::sync::oneshot::Sender<()>) }
 /// Always-on (always.rs): who turned it on and how to start it again; why it is paused ("" listening); muted by the person; the window's focus.
 struct Always { client: u64, params: Value, /** the draft and the caret of the start that waits for the first look: that one start only */ typed: Option<(Value, Value)>, paused: String, off: bool, focused: bool, watching: bool }
 #[derive(Default)]
@@ -213,10 +213,11 @@ impl Voice {
         let upload_info = if browser_owner.is_some() { json!({"session":key}) }
             else if upload { json!({"path":format!("/voice/in?s={key}")}) } else { json!({"path":""}) };
         let id = { let mut g = self.st.lock().unwrap(); g.next += 1; g.cut.remove(&client); let id = g.next; g.live = Some(Live { browser_owner, chunk_window: Instant::now(), chunks: 0, accepted_bytes: 0, always, id, client, thread: thread.clone(), key: key.clone(), upload, audio: Some(tx), got: Arc::new(Mutex::new(Got { bytes: 0, at: self.clock.now(), began: self.clock.now(), resumes: false })), asked: None, stopped: None, ctl: ctl_tx.clone() }); id };
-        self.with(&thread, |x| { x.begin(); x.engine = engine.to_string(); x.always = always; });
+        let auto_send = super::auto_send_enabled(&pr);
+        self.with(&thread, |x| { x.auto_send = auto_send; x.begin(); x.engine = engine.to_string(); x.always = always; });
         self.tell(hub, client, &thread);
         if upload { hub.push(client, frame(&thread, "audio", upload_info.clone())); }
-        let reader = Reader::new(d, engine == "local", draft, caret).with_cmds(super::cmds::Cmds::of(&pr)).with_eot(super::eot::Cfg::of(&pr))
+        let reader = Reader::new(d, engine == "local", draft, caret).with_cmds(super::cmds::Cmds::of(&pr)).with_eot(super::eot::Cfg::of(&pr)).with_auto_send(auto_send)
             .with_stt(if engine == "local" { vdict::model_id(&model) } else { "gpt-live-transcribe" });
         let ac = super::always::Cfg::of(&pr);
         let reader = if always { let r = reader.with_gate(ac.gate); if ac.speaker { r.with_speaker(super::speaker::Print::load(&home)) } else { r } } else { reader };
@@ -247,15 +248,22 @@ impl Voice {
                 }
                 Some(c) = ctl.recv() => {
                     let outs = match c { Ctl::End(gone) => { let _ = child.start_kill(); let _ = child.wait().await; let _ = gone.send(()); return }
-                        Ctl::Cut(n, seq) => self.with(&thread, |d| r.cut(n, seq, d)), Ctl::Hold => r.eot_hold(), Ctl::Jev(gen, p) => r.eot_answer(gen, p),
+                        Ctl::Cut(n, seq) => self.with(&thread, |d| r.cut(n, seq, d)), Ctl::Hold => r.eot_hold(),
+                        Ctl::AutoSend(on) => { self.with(&thread, |d| d.auto_send = on); self.tell(&hub, client, &thread); r.set_auto_send(on) }
+                        Ctl::Jev(gen, p) => r.eot_answer(gen, p),
                         Ctl::Target(t) => { if !r.started() && !t.is_empty() && t != thread { self.retarget(&hub, client, id, &mut thread, &t); } vec![] } };
                     self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                 }
                 _ = async { match at { Some(t) => tokio::time::sleep_until(t).await, None => std::future::pending().await } } => {
-                    let gen = due.take().map_or(0, |d| d.1); let outs = r.eot_fire(gen); self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
+                    let gen = due.take().map_or(0, |d| d.1);
+                    let outs = if super::auto_send_enabled(&prefs(&hub).await) { r.eot_fire(gen) } else { self.with(&thread, |d| d.auto_send = false); r.set_auto_send(false) };
+                    self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                 }
                 _ = tick.tick() => {
-                    let outs = self.with(&thread, |_| r.idle(Instant::now())); self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
+                    let auto_now = super::auto_send_enabled(&prefs(&hub).await);
+                    let mut outs = if !auto_now { r.set_auto_send(false) } else { vec![] };
+                    outs.extend(self.with(&thread, |d| { d.auto_send = auto_now; r.idle(Instant::now()) }));
+                    self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                     if !hub.is_attached(client) { self.close_audio(id) } // the client went away: nobody is listening to this microphone
                     let late = self.st.lock().unwrap().live.as_ref().filter(|l| l.id == id).and_then(|l| l.stopped).map_or(false, |t| self.clock.now() > t + STOP_LIMIT);
                     if late { let _ = child.start_kill(); }
@@ -265,7 +273,8 @@ impl Voice {
         let code = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(|r| r.ok()).and_then(|s| s.code());
         { let mut g = self.st.lock().unwrap(); let Some(l) = g.live.take_if(|l| l.id == id) else { return }; if l.upload { g.past = Some((l.key, l.got)) } }
         self.freed.notify_waiters();
-        self.with(&thread, |d| { d.idle(); if code != Some(0) && d.err.is_empty() { d.err = "the voice helper stopped".into() } });
+        let auto_now = super::auto_send_enabled(&prefs(&hub).await);
+        self.with(&thread, |d| { d.auto_send = auto_now; d.idle(); if code != Some(0) && d.err.is_empty() { d.err = "the voice helper stopped".into() } });
         self.tell(&hub, client, &thread);
         // always on: it listens again unless the person muted it, it is paused (the watcher starts it when that ends) or nobody is there
         let again = { let mut g = self.st.lock().unwrap(); match g.always.as_mut() { Some(a) if !a.off && a.paused.is_empty() && hub.is_attached(client) => { a.params["thread"] = json!(thread); Some(a.params.clone()) } _ => None } };
@@ -496,6 +505,11 @@ impl Voice {
         match action {
             "setting" => {
                 let (k, v) = value.split_once('=').unwrap_or((value, "")); if !k.starts_with("voice.") { return Err("not a voice setting".into()) } commit(hub, &[(k.to_string(), v.to_string())]).await?; if let Some(r) = resident::of(&hub.cfg.home) { r.kick() }
+                if k == super::AUTO_SEND {
+                    let on = v != "off";
+                    let live_ctl = self.st.lock().unwrap().live.as_ref().map(|l| l.ctl.clone());
+                    if let Some(ctl) = live_ctl { let _ = ctl.send(Ctl::AutoSend(on)); }
+                }
                 if k == super::always::SPEAKER && v == "on" { if let Some(r) = resident::of(&hub.cfg.home) { r.may_fetch() } }
                 if [super::always::PAUSE_LOCK, super::always::PAUSE_CALL, super::always::PAUSE_AWAY].contains(&k) { self.pauses(hub, client).await }
                 // always on turned on: this client starts it in its open thread; off: it stops

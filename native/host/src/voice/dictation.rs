@@ -3,13 +3,21 @@
 use super::{cmds::{Cmd, Cmds}, eot, place::{Edit, Place}, vdict::{self, Settle, VDict, VFix, VFx, VW}, words::{self as v, Unsure}};
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Dictation {
     /// "starting", "live", "stopping", "" when off
     pub state: String, pub device: String, pub engine: String, pub loaded: bool, pub writing: bool, pub level: u32, pub hint: String, pub err: String,
     pub fixes: Vec<VFx>, pub unsure: Vec<Unsure>, pub ignored: Vec<String>, pub fixing: bool,
     /// always on (always.rs): it is this thread's, and why it is paused ("" listening)
     pub always: bool, pub paused: String,
+    /// master auto-send switch (`voice.auto_send`): false leaves dictated text in the composer for manual send
+    pub auto_send: bool,
+}
+impl Default for Dictation {
+    fn default() -> Self {
+        Self { state: String::new(), device: String::new(), engine: String::new(), loaded: false, writing: false, level: 0, hint: String::new(), err: String::new(),
+            fixes: vec![], unsure: vec![], ignored: vec![], fixing: false, always: false, paused: String::new(), auto_send: true }
+    }
 }
 fn btn(label: &str, action: &str, value: &str, primary: bool) -> Value { json!({"label": label, "action": action, "value": value, "primary": primary}) }
 
@@ -54,11 +62,11 @@ impl Dictation {
     pub fn view(&self) -> Value {
         let fixes: Vec<Value> = self.fixes.iter().enumerate().map(|(i, f)| json!({"label": format!("{} ↶", if f.out.is_empty() { format!("{} dropped", f.heard) } else { format!("{} ← {}", f.out, f.heard) }),
             "tip": format!("Put back what was heard ({}), and stop fixing it this way", f.heard), "action": "voice-undo", "value": i.to_string(), "primary": false})).collect();
-        json!({"always": {"on": self.always, "paused": self.paused}, "on": self.on(), "state": self.state, "status": self.status(), "level": self.level, "note": self.note(), "bad": !self.err.is_empty(),
+        json!({"always": {"on": self.always, "paused": self.paused}, "auto_send": self.auto_send, "on": self.on(), "state": self.state, "status": self.status(), "level": self.level, "note": self.note(), "bad": !self.err.is_empty(),
             "mic": "Dictate with this device's microphone", "stop": "Stop dictating", "fixes": fixes, "ask": self.ask()})
     }
     /// A session begins: a fresh strip, what was left to clarify stays until it is answered.
-    pub fn begin(&mut self) { *self = Dictation { state: "starting".into(), unsure: std::mem::take(&mut self.unsure), ignored: std::mem::take(&mut self.ignored), always: self.always, paused: std::mem::take(&mut self.paused), ..Dictation::default() } }
+    pub fn begin(&mut self) { *self = Dictation { state: "starting".into(), unsure: std::mem::take(&mut self.unsure), ignored: std::mem::take(&mut self.ignored), always: self.always, paused: std::mem::take(&mut self.paused), auto_send: self.auto_send, ..Dictation::default() } }
     /// The session ended.
     pub fn idle(&mut self) { self.state.clear(); self.writing = false; self.level = 0; self.hint.clear(); self.loaded = false; }
     /// New words to clarify, after those still waiting, never one skipped, at most five.
@@ -111,7 +119,7 @@ struct Eot { fired: bool, held: bool, cfg: Option<eot::Cfg>, gen: u64, audio: Op
 pub struct Reader { d: VDict, timed: bool, place: Place, set: Settle, acc: String, seg: Vec<VW>, ask: Vec<Unsure>, tail: String, fixes: Vec<VFx>,
     pub cuts: u64, pub seq: u64, hist: std::collections::VecDeque<(u64, String, Option<vdict::Mark>)>, done: (String, Vec<VW>),
     /// the voice commands on; when words were last heard; whether any were written since the last cut (auto-send has something to send)
-    cmds: Cmds, heard: Option<std::time::Instant>, wrote: bool, eot: Eot,
+    cmds: Cmds, heard: Option<std::time::Instant>, wrote: bool, eot: Eot, auto_send: bool,
     /// always on (always.rs): what starts a message, whether one has started, and the leading words of an item that named where it goes
     gate: Option<super::always::Gate>, started: bool, skip: (String, usize),
     /// always on's speaker check (speaker.rs): the person's voiceprint, and the last segment's voice (its item, and whether it is the person's)
@@ -123,9 +131,17 @@ pub struct Reader { d: VDict, timed: bool, place: Place, set: Settle, acc: Strin
 const HIST: usize = 64;
 impl Reader {
     pub fn new(d: VDict, timed: bool, draft: &str, caret: usize) -> Reader {
-        Reader { d, timed, place: Place::new(draft, caret), set: Settle::default(), acc: String::new(), seg: vec![], ask: vec![], tail: String::new(), fixes: vec![], cuts: 0, seq: 0, hist: Default::default(), done: Default::default(), cmds: Cmds::default(), heard: None, wrote: false, eot: Eot::default(), gate: None, started: false, skip: Default::default(), print: None, voice: Default::default(), stt: String::new(), probs: vec![], doubt: vec![], sent: None, held: None }
+        Reader { d, timed, place: Place::new(draft, caret), set: Settle::default(), acc: String::new(), seg: vec![], ask: vec![], tail: String::new(), fixes: vec![], cuts: 0, seq: 0, hist: Default::default(), done: Default::default(), cmds: Cmds::default(), heard: None, wrote: false, eot: Eot::default(), auto_send: true, gate: None, started: false, skip: Default::default(), print: None, voice: Default::default(), stt: String::new(), probs: vec![], doubt: vec![], sent: None, held: None }
     }
     pub fn with_cmds(mut self, c: Cmds) -> Reader { self.cmds = c; self }
+    /// Master switch for automatic sending (`voice.auto_send`): when false, dictated text stays in the composer until manually sent.
+    pub fn with_auto_send(mut self, on: bool) -> Reader { self.auto_send = on; self }
+    /// Updates the master auto-send switch mid-session; turning it off immediately cancels any running countdown.
+    pub fn set_auto_send(&mut self, on: bool) -> Vec<Out> {
+        self.auto_send = on;
+        if !on && self.eot.countdown.take().is_some() { self.eot.gen += 1; return vec![Out::Countdown(0, "")] }
+        vec![]
+    }
     /// The engine's name, for the mark of a spoken message.
     pub fn with_stt(mut self, stt: &str) -> Reader { self.stt = stt.to_string(); self }
     /// What is known of the message dictated so far (voice/mark.rs), sent the way `via` says.
@@ -167,12 +183,13 @@ impl Reader {
     }
     /// The segment closed at a pause, its words written: ask about it (once).
     fn pause(&mut self) -> Vec<Out> {
-        if self.eot.held || self.eot.cfg.is_none() || self.eot.asked || !self.wrote || self.place.is_empty() { return vec![] }
+        if !self.auto_send || self.eot.held || self.eot.cfg.is_none() || self.eot.asked || !self.wrote || self.place.is_empty() { return vec![] }
         self.eot.asked = true;
         vec![Out::Ask(Ask { gen: self.eot.gen, draft: self.place.text().to_string(), audio: self.eot.audio, pause_ms: 500 })]
     }
     /// Jev's answer about pause `gen` (None: off, slow or failed): the countdown starts, or listening goes on.
     pub fn eot_answer(&mut self, gen: u64, jev: Option<f64>) -> Vec<Out> {
+        if !self.auto_send { return vec![] }
         let Some(c) = self.eot.cfg.clone() else { return vec![] };
         if self.eot.held || gen != self.eot.gen { return vec![] }
         self.eot.answered = true;
@@ -184,7 +201,7 @@ impl Reader {
     }
     /// The countdown of pause `gen` ran out with no new speech: the message goes (a cut, then the client's send with its undo window).
     pub fn eot_fire(&mut self, gen: u64) -> Vec<Out> {
-        if self.eot.held || self.eot.countdown.map(|c| c.0) != Some(gen) || gen != self.eot.gen { return vec![] }
+        if !self.auto_send || self.eot.held || self.eot.countdown.map(|c| c.0) != Some(gen) || gen != self.eot.gen { return vec![] }
         self.eot.countdown = None; self.eot.fired = true; self.cut_here(); self.eot.fired = false; self.eot.gen += 1;
         vec![Out::AutoSent, Out::Command("send")] // counted before the client hears, so its undo always finds the send
     }
@@ -199,7 +216,7 @@ impl Reader {
     fn edit(&mut self, item: &str, e: Edit) -> Out { self.seq += 1; self.hist.push_back((self.seq, item.to_string(), None)); if self.hist.len() > HIST { self.hist.pop_front(); } Out::Edit(e) }
     /// Auto-send (cmds.rs `AUTO`): after that many seconds with no words heard, no segment open and words written since the last send, the message goes.
     pub fn idle(&mut self, now: std::time::Instant) -> Vec<Out> {
-        if self.eot.held { return vec![] }
+        if !self.auto_send || self.eot.held { return vec![] }
         // end of turn with no model's word at all: decided again as the silence grows (a sentence's end and two seconds)
         if self.eot.cfg.is_some() && self.eot.answered && self.eot.audio.is_none() && self.eot.countdown.is_none() && self.set.item.is_empty() {
             let silence = self.heard.map_or(0, |h| now.duration_since(h).as_millis() as u64);
@@ -237,7 +254,10 @@ impl Reader {
         let fx = self.d.fix(&x.commit); let tail = vdict::text(&self.d.fix(&x.tail).words);
         if !fin && fx.words.is_empty() && tail == self.tail { return vec![] }
         // a command at the very end of the utterance (the segment's last decode, after its pause): its words are not written, or are taken back
-        let cmd = if fin { let all: Vec<&str> = self.seg.iter().chain(fx.words.iter()).map(|w| w.w.as_str()).collect(); self.cmds.at_end(&all) } else { None };
+        let cmd = if fin {
+            let all: Vec<&str> = self.seg.iter().chain(fx.words.iter()).map(|w| w.w.as_str()).collect();
+            self.cmds.at_end(&all).filter(|(c, _)| self.auto_send || *c != Cmd::Send)
+        } else { None };
         let mut fx = fx; let mut unsay = 0;
         if let Some((_, k)) = cmd { let f = fx.words.len(); if k <= f { fx.words.truncate(f - k) } else { fx.words.clear(); unsay = k - f } }
         let commit = vdict::text(&fx.words); let first = self.seg.is_empty();
@@ -280,7 +300,7 @@ impl Reader {
             let p = o["p"].as_f64().map(|p| p as f32); pre.extend(self.speech()); self.eot.audio = p; self.eot.audio_item = s("item");
             // the pause, heard: the countdown starts now when the audio says done (the segment's last words land while it runs), and Jev is asked at
             // once alongside (it can still stop it, or start it). Once Keep talking is pressed, no auto-send runs for the rest of this turn.
-            if !self.eot.held {
+            if self.auto_send && !self.eot.held {
                 if let Some(c) = self.eot.cfg.clone() { if !self.place.is_empty() && (self.wrote || self.started || self.gate.is_none()) {
                     self.eot.asked = true;
                     if let Some(by) = eot::decide(&c, None, p, self.place.text(), 0).filter(|b| *b == eot::By::Audio) { let g = self.eot.gen; self.eot.countdown = Some((g, by)); pre.push(Out::Countdown(eot::countdown_ms(c.threshold), by.name())) }
@@ -442,5 +462,53 @@ mod tests {
         // after it is sent, the gate is back
         let o = r.eot_hold(); c.take(&r, o); r.cut_here(); c.text.clear(); c.mark = 0; c.mine = r.cuts;
         c.hear(&mut r, &mut st, &[segp("l5", &[("Hmm.", 400, 420, 95)])]); assert_eq!(c.text, "");
+    }
+    #[test] fn auto_send_disabled_inserts_text_without_auto_sending() {
+        let mut st = Dictation::default();
+        assert_eq!(st.view()["auto_send"], true);
+        st.auto_send = false;
+        st.begin();
+        assert_eq!(st.view()["auto_send"], false, "begin preserves auto_send");
+
+        let (mut r, mut c) = (
+            Reader::new(dict(), true, "", 0)
+                .with_cmds(cmds(&[("voice.cmd.auto", "3"), ("voice.cmd.newline", "on")]))
+                .with_eot(eot_on(true))
+                .with_auto_send(false),
+            Cl::new(),
+        );
+        // Finished sentence with high EOT audio + Jev scores: inserted into draft, no countdown, no auto-send.
+        let o = pause(&mut r, &mut st, &mut c, "l0", &[("Check", 0, 20), ("the", 20, 30), ("board.", 30, 60)], 0.99, Some(0.95));
+        assert!(!counting(&o), "no countdown when auto-send is disabled: {o:?}");
+        assert!(r.eot_counting().is_none());
+        assert_eq!(c.text, "Check the board.");
+        assert!(c.went.is_empty(), "must not auto-send: {:?}", c.went);
+
+        // Long silence with voice.cmd.auto=3: still no auto-send.
+        let idle_out = r.idle(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        assert!(idle_out.is_empty(), "silence auto-send must stay off: {idle_out:?}");
+        assert_eq!(c.text, "Check the board.");
+
+        // Spoken send phrase at utterance end: treated as normal dictated words, never triggers send.
+        c.hear(&mut r, &mut st, &[seg("l1", &[("Then", 100, 120), ("send", 120, 140), ("it.", 140, 160)])]);
+        assert!(c.went.is_empty(), "spoken send phrase must not auto-send when disabled: {:?}", c.went);
+        assert_eq!(c.text, "Check the board. Then send it.");
+
+        // Non-sending voice commands still work when auto-send is disabled.
+        c.hear(&mut r, &mut st, &[seg("l2", &[("New", 200, 220), ("line.", 220, 250)])]);
+        assert!(c.went.is_empty());
+        assert_eq!(c.text, "Check the board. Then send it.\n");
+
+        // Mid-session toggle off cancels an active countdown and blocks eot_fire.
+        let mut r2 = Reader::new(dict(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(true)).with_auto_send(true);
+        let mut c2 = Cl::new();
+        let o2 = pause(&mut r2, &mut st, &mut c2, "l0", &[("Ship", 0, 20), ("it.", 20, 50)], 0.95, Some(0.9));
+        assert!(counting(&o2));
+        let gen = r2.eot_counting().unwrap();
+        let cancel = r2.set_auto_send(false);
+        assert_eq!(cancel, vec![Out::Countdown(0, "")]);
+        assert!(r2.eot_fire(gen).is_empty());
+        assert!(c2.went.is_empty());
+        assert_eq!(c2.text, "Ship it.");
     }
 }

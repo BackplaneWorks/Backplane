@@ -133,6 +133,8 @@ being committed into the empty box.
 
 ## End of turn
 
+`voice.auto_send` (Settings, Voice, **Auto-send dictation**; on by default) is the master switch for every automatic dictation send (end of turn, spoken send phrases, send after silence, and hold-to-talk release). When set to `off`, dictated words are inserted into the composer and stay there until the person presses Send manually; every `view` frame carries `auto_send` so clients suppress hold-to-talk auto-send too.
+
 `voice/eot.rs`, `voice/jev.rs`, the helper's `turn.rs`. When the person stops after a finished thought the
 message sends itself; a thinking pause, "and…" or "um" keeps listening, however long.
 

@@ -16,7 +16,7 @@ struct DVoiceAsk: Hashable {
     var buttons: [DVoiceButton] = []
 }
 struct DVoiceView: Hashable {
-    var on = false, bad = false
+    var on = false, bad = false, autoSend = true
     var status = "", note = "", stop = ""
     var fixes: [DVoiceButton] = []
     var ask: DVoiceAsk?
@@ -24,6 +24,7 @@ struct DVoiceView: Hashable {
     init() {}
     init(_ o: [String: Any]) {
         on = o["on"] as? Bool ?? false; bad = o["bad"] as? Bool ?? false
+        autoSend = o["auto_send"] as? Bool ?? true
         status = o["status"] as? String ?? ""; note = o["note"] as? String ?? ""; stop = o["stop"] as? String ?? ""
         fixes = (o["fixes"] as? [[String: Any]] ?? []).map(DVoiceButton.init)
         if let a = o["ask"] as? [String: Any] {
@@ -154,9 +155,10 @@ final class VoiceModel {
         if over, always { Task { try? await Task.sleep(for: .seconds(3)); if always, !alwaysWaits, !recorder.active, alwaysPaused.isEmpty { always = false } } }
         if views[thread]?.on != true { sendHeld(thread) }
     }
-    /// Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes, with the undo window.
+    /// Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes unless auto-send is disabled.
     private func sendHeld(_ thread: String) {
         guard finishing != thread, sendsOnEnd.remove(thread) != nil else { return }
+        guard VoiceEdit.shouldSendHeld(autoSend: views[thread]?.autoSend) else { return }
         var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v])
     }
     /// Always-on's stop: the last request goes when the hub has it (a second at most). A session that ends before the hub knows of the stop is started

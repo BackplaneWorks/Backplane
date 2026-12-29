@@ -201,7 +201,7 @@ object SettingsCatalog {
         }
         // Voice
         if (cap.voice) {
-            list += SettingsSearchEntry(SettingsSectionId.VOICE, "dictation", "Speech to text", "Voice dictation and microphone", listOf("voice", "dictation", "mic", "microphone", "speech", "transcribe", "whisper", "always on"))
+            list += SettingsSearchEntry(SettingsSectionId.VOICE, "dictation", "Speech to text", "Voice dictation and microphone", listOf("voice", "dictation", "mic", "microphone", "speech", "transcribe", "whisper", "always on", "auto-send", "auto send", "autosend"))
             list += SettingsSearchEntry(SettingsSectionId.VOICE, "voice-adv", "Voice dictionary & commands", "Custom terms and silence tuning", listOf("dictionary", "learned fixes", "eagerness", "silence", "voice commands", "advanced"), inAdvanced = true)
         }
         if (cap.ring) {

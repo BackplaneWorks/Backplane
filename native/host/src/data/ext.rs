@@ -583,6 +583,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 "quotaWeekly": quota_weekly,
                 "timeZone": tz,
                 "timeZoneAuto": tz_auto,
+                "voiceAutoSend": setting_of(crate::voice::AUTO_SEND) != "off",
             }))
         }
         "limits.set" => {
@@ -1751,6 +1752,9 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
     }
     let clean = match key {
         crate::agents::mcp::kicad_code::SETTING if matches!(val, "on" | "off") => val.to_owned(),
+        k if k == crate::voice::AUTO_SEND && matches!(val, "on" | "off" | "") => {
+            if val == "off" { "off".to_owned() } else { String::new() }
+        }
         "kicad.engine" if matches!(val, "auto" | "blood" | "legacy") => val.to_owned(),
         "eda.backend" if matches!(val, "auto" | "kicad" | "tscircuit") => val.to_owned(),
         k if k == crate::agents::budget::DEFAULT_KEY => crate::agents::budget::validate_input(val)?,
@@ -1925,6 +1929,13 @@ mod pick_tests {
         assert_eq!(choices[1]["label"], "Opus 5.6 \u{b7} claude-opus-5-6");
         assert_eq!(choices[2]["value"], "haiku");
         assert_eq!(choices[2]["label"], "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001");
+    }
+
+    #[test] fn limits_set_request_handles_voice_auto_send() {
+        assert_eq!(limits_set_request("voice.auto_send", "off"), Ok(("setting.set", json!({"key": "voice.auto_send", "value": "off"}), "off".to_string())));
+        assert_eq!(limits_set_request("voice.auto_send", "on"), Ok(("setting.set", json!({"key": "voice.auto_send", "value": ""}), String::new())));
+        assert_eq!(limits_set_request("voice.auto_send", ""), Ok(("setting.set", json!({"key": "voice.auto_send", "value": ""}), String::new())));
+        assert!(limits_set_request("voice.auto_send", "maybe").is_err());
     }
 
 }

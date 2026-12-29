@@ -49,6 +49,8 @@ object VoiceText {
     /** Only attach voice metadata when there are spoken words, and either there are no attachments or the hub supports voice+attachments together. */
     fun shouldMarkVoice(text: String, hasAttachments: Boolean, hubSupportsVoiceAttachments: Boolean): Boolean =
         text.isNotBlank() && (!hasAttachments || hubSupportsVoiceAttachments)
+    /** Whether hold-to-talk release should auto-send (defaults to true when omitted by an older hub). */
+    fun shouldSendHeld(view: JSONObject?): Boolean = view?.optBoolean("auto_send", true) != false
 }
 
 /** Dictation on the phone (docs/PHONE-DATA.md): the hub decides everything; this keeps the mark per thread, the recorder and what the hub last drew. */
@@ -173,9 +175,9 @@ object DataVoice {
         show(tid, v)
         if (!v.optBoolean("on")) sendHeld(tid)
     }
-    /** Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes, with the undo window. */
+    /** Hold-to-talk let go: the session ended with its last words written and all the sound arrived; the draft goes unless auto-send is disabled. */
     private fun sendHeld(tid: String) {
-        if (!recorder.sending(tid) && sendOnEnd.remove(tid)) command(tid, "send", 0, JSONObject((meta[tid] ?: JSONObject()).toString()).put("via", "hold"))
+        if (!recorder.sending(tid) && sendOnEnd.remove(tid) && VoiceText.shouldSendHeld(views[tid])) command(tid, "send", 0, JSONObject((meta[tid] ?: JSONObject()).toString()).put("via", "hold"))
     }
     private val late = LateStop()
     private val sendOnEnd = HashSet<String>(); private var holdStarted: String? = null

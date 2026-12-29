@@ -282,4 +282,53 @@ cat > /dev/null; kill $b
             println!("ALL STEPS"); std::process::exit(0);
         });
     }
+
+    #[test] fn hold_to_talk_respects_auto_send_in_composer() {
+        let tmp = crate::tmp::dir("mic-autosend");
+        let o = child("screens::voice_mic::tests::one_hold_auto_send", &tmp).output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(o.status.success() && out.contains("HOLD AUTO_SEND OK"), "status={} out={out} err={e}", o.status);
+    }
+
+    #[test] #[ignore = "run by hold_to_talk_respects_auto_send_in_composer"]
+    fn one_hold_auto_send() {
+        in_a_window(async move |window, cx| {
+            let timers = cx.background_executor().clone();
+            let frame = |f: serde_json::Value| move |a: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| a.voice_frame(f, cx);
+
+            // Case 1: auto_send=false -> hold-to-talk release stops dictation and leaves text in composer without sending.
+            window.update(cx, |a, _, cx| {
+                a.voice_down(cx);
+            }).unwrap();
+            window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": true, "auto_send": false}}))).unwrap();
+            window.update(cx, frame(json!({"ev": "edit", "thread": "t1", "del": 0, "ins": "Keep in composer.", "adv": 17, "to": 17, "cut": 0, "seq": 1}))).unwrap();
+            timers.timer(super::super::voice::PRESS_HOLD + Duration::from_millis(50)).await;
+            window.update(cx, |a, _, cx| { a.voice_up(cx); }).unwrap();
+            window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": false, "auto_send": false}}))).unwrap();
+            window.update(cx, |a, _, cx| {
+                assert_eq!(a.input.read(cx).content.as_str(), "Keep in composer.");
+                assert!(a.screens.voice.recent.is_none(), "must not send when auto_send=false");
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                a.drafts.remove("t1");
+            }).unwrap();
+
+            // Case 2: auto_send=true -> hold-to-talk release sends the dictated draft and empties the composer.
+            window.update(cx, |a, _, cx| {
+                a.voice_down(cx);
+            }).unwrap();
+            window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": true, "auto_send": true}}))).unwrap();
+            window.update(cx, frame(json!({"ev": "edit", "thread": "t1", "del": 0, "ins": "Send on release.", "adv": 16, "to": 16, "cut": 0, "seq": 1}))).unwrap();
+            timers.timer(super::super::voice::PRESS_HOLD + Duration::from_millis(50)).await;
+            window.update(cx, |a, _, cx| { a.voice_up(cx); }).unwrap();
+            window.update(cx, frame(json!({"ev": "view", "thread": "t1", "view": {"on": false, "auto_send": true}}))).unwrap();
+            window.update(cx, |a, _, cx| {
+                assert_eq!(a.input.read(cx).content.as_str(), "");
+                assert_eq!(a.screens.voice.recent.as_ref().map(|r| r.2.as_str()), Some("Send on release."));
+            }).unwrap();
+
+            println!("HOLD AUTO_SEND OK");
+            std::process::exit(0);
+        });
+    }
 }

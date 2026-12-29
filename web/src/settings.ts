@@ -156,6 +156,7 @@ export interface SkillPageReply {
 
 export type HubLimitKey =
   | "labs.kicad_code"
+  | "voice.auto_send"
   | "eda.backend"
   | "kicad.engine"
   | "person.tz"
@@ -169,6 +170,7 @@ export interface HubLimitsSnapshot {
   quotaWeekly?: string;
   timeZone?: string;
   timeZoneAuto?: string;
+  voiceAutoSend?: boolean;
   edaBackend?: string;
   blood?: BloodOffer | null;
   kicadCodeSupported?: boolean;
@@ -643,7 +645,7 @@ export class SettingsModal {
     this.backdrop.classList.remove("bp-hidden");
     this.render();
     void this.loadDevices();
-    if (this.activePage === "voice") void this.loadRing();
+    if (this.activePage === "voice") { void this.loadLimits(); void this.loadRing(); }
     if (this.activePage === "agents") { void this.loadMcp(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (this.activePage === "editors" || this.activePage === "labs") void this.loadLimits();
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
@@ -895,6 +897,7 @@ export class SettingsModal {
       si("agents", agentsTitle, workspaceLbl, "Permissions", "Tool approvals granted without prompting.", "agents-permissions", "permissions,grants,approval,approvals,revoke,allow,tool"),
       si("agents", agentsTitle, workspaceLbl, trs("Sandbox"), trs("What agent CLIs may write, read and reach on this machine."), "agents-sandbox", "sandbox,shield,bwrap,bubblewrap,landlock,seatbelt,strict,workspace,writable,isolation,network"),
       si("agents", agentsTitle, workspaceLbl, t("settings.skills.custom", "Custom skills"), "Custom SKILL.md workflows and built-in skills.", "agents-skills", "skill,skills,custom,skill.md,bundled,workflow,autocomplete"),
+      si("voice", voiceTitle, workspaceLbl, "Auto-send dictation", "Send automatically after a pause, send phrase, or hold-to-talk.", "voice-auto-send", "dictation,voice,auto-send,auto send,autosend,composer,manual,review"),
       si("voice", voiceTitle, workspaceLbl, "Ring & recordings", "Voice notes and recordings from Pebble Index.", "voice-recordings", "ring,pebble,voice,mic,microphone,dictation,note,recording,play,hear,transcribe"),
       si("machines", machinesTitle, workspaceLbl, "Assistant home", home?.name ? `${home.name}` : "Where your assistant runs and what stays local.", "machines-linked", "cloud vm,cloud,vm,assistant,always-on,home,move,online,away,queued,machine,pair,server"),
       si("machines", machinesTitle, workspaceLbl, "Paired devices", this.devicesRows.map((r) => `${r.title || r.head || ""} ${r.detail || r.text || ""}`).join(" ") || "Paired phones and browsers on this hub.", "machines-paired", "phone,pair,pair phone,qr code,revoke,browser,proxy,network"),
@@ -987,7 +990,7 @@ export class SettingsModal {
         this.searchBrowseAll = false;
         this.litRowId = null;
         this.render();
-        if (p.id === "voice") void this.loadRing();
+        if (p.id === "voice") { void this.loadLimits(); void this.loadRing(); }
         if (p.id === "agents") { void this.loadMcp(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
         if (p.id === "editors" || p.id === "labs") void this.loadLimits();
     if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
@@ -1016,7 +1019,7 @@ export class SettingsModal {
       this.litTimer = null;
     }
     this.render();
-    if (item.pageId === "voice") void this.loadRing();
+    if (item.pageId === "voice") { void this.loadLimits(); void this.loadRing(); }
     if (item.pageId === "agents") { void this.loadMcp(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (item.pageId === "editors" || item.pageId === "labs") void this.loadLimits();
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
@@ -1100,6 +1103,8 @@ export class SettingsModal {
         this.renderPaw(frag);
         break;
       case "voice":
+        this.renderVoiceDictationSection(frag);
+        this.appendGroupHeading(frag, "Ring & recordings");
         this.renderRingPage(frag);
         break;
       case "keybinds": frag.append(keybindPage(trs)); break;
@@ -1942,7 +1947,7 @@ export class SettingsModal {
     if (!this.cb.onLoadLimits) return;
     const gen = ++this.limitsGen;
     this.limitsLoading = !this.limitsLoaded;
-    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors" || this.activePage === "labs")) {
+    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors" || this.activePage === "labs" || this.activePage === "voice")) {
       this.renderPane();
     }
     try {
@@ -1966,7 +1971,7 @@ export class SettingsModal {
     } finally {
       if (gen === this.limitsGen) {
         this.limitsLoading = false;
-        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors" || this.activePage === "labs")) {
+        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors" || this.activePage === "labs" || this.activePage === "voice")) {
           this.renderPane();
         }
       }
@@ -1981,6 +1986,7 @@ export class SettingsModal {
         this.hubLimits = { ...this.hubLimits, ...updated };
       } else {
         if (key === "labs.kicad_code") this.hubLimits.kicadCode = value === "on";
+        else if (key === "voice.auto_send") this.hubLimits.voiceAutoSend = value !== "off";
         else if (key === "eda.backend") this.hubLimits.edaBackend = value;
         else if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
         else if (key === "task.budget.default_usd") this.hubLimits.budgetDefault = value;
@@ -1992,7 +1998,7 @@ export class SettingsModal {
       return true;
     } catch (e) {
       const msg = e instanceof Error && e.message ? e.message : "Could not save setting.";
-      if (key === "labs.kicad_code") this.limitsError = msg;
+      if (key === "labs.kicad_code" || key === "voice.auto_send") this.limitsError = msg;
       else if (key === "task.budget.default_usd") this.budgetError = msg;
       else if (key === "quota.stop.five_hour_pct") this.q5hError = msg;
       else if (key === "quota.stop.weekly_pct") this.qwkError = msg;
@@ -2557,12 +2563,31 @@ export class SettingsModal {
     frag.append(note);
   }
 
+  private renderVoiceDictationSection(frag: DocumentFragment): void {
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-voice-dictation");
+    const autoSend = this.hubLimits.voiceAutoSend !== false;
+    const note = this.limitsError || (this.limitsLoading
+      ? "Loading…"
+      : autoSend
+        ? "Send automatically after a pause, send phrase, or hold-to-talk."
+        : "Off. Dictated text stays in the composer until you press Send.");
+    const row = this.makeSwitchRow("Auto-send dictation", note, autoSend, "voice-auto-send", "voice-auto-send", async (next) => {
+      sw.disabled = true;
+      await this.saveHubLimit("voice.auto_send", next ? "on" : "off");
+      this.renderPane();
+    });
+    const sw = row.querySelector("button")!;
+    sw.disabled = !this.cb.onSetLimit;
+    sec.append(row);
+    frag.append(sec);
+  }
+
   private renderRingPage(frag: DocumentFragment): void {
     const sec = mkEl("section", "bp-settings-section", undefined, "settings-ring");
     this.applyRowHighlight(sec, "voice-recordings");
 
     if (!this.cb.onRingList || !(this.cb.hasRing?.() ?? false)) {
-      const empty = mkEl("div", "bp-settings-empty", "No voice recordings yet. Microphone and speech-to-text settings are managed in the desktop app.");
+      const empty = mkEl("div", "bp-settings-empty", "No voice recordings yet. Microphone, speech engine, and voice command settings are managed in the desktop app.");
       sec.append(empty);
       frag.append(sec);
       return;
@@ -2614,7 +2639,7 @@ export class SettingsModal {
     this.ringRows.clear();
     this.ringShownQuery = this.ringQuery;
     for (const n of this.ringList.notes) sec.append(this.renderRingNote(n));
-    const foot = mkEl("div", "bp-settings-footnote", "Microphone and speech-to-text settings are managed in the desktop app.");
+    const foot = mkEl("div", "bp-settings-footnote", "Microphone, speech engine, and voice command settings are managed in the desktop app.");
     sec.append(foot);
     frag.append(sec);
   }
