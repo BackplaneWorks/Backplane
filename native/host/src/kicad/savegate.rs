@@ -51,13 +51,45 @@ pub fn upgrade_line(versions: &[u64], runtime: u64) -> Option<String> {
     let old = versions.iter().copied().filter(|v| *v > 0 && *v < runtime).min()?;
     Some(format!("KiCad also upgraded the file format in this save (version {old} to {runtime}): most of the diff is KiCad's rewrite, not the edit."))
 }
+// Only accept the standard first child, with the entire version inside the prefix.
+fn board_header(mut reader: impl std::io::Read) -> Option<u64> {
+    let mut buf = [0; 128];
+    reader.read_exact(&mut buf).ok()?;
+    let text = std::str::from_utf8(&buf).ok()?;
+    let rest = text.strip_prefix("(kicad_pcb")?.trim_start().strip_prefix("(version ")?;
+    let (digits, _) = rest.split_once(')')?;
+    if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) { return None }
+    digits.parse().ok()
+}
+
+fn saved_version(file: &str) -> Option<u64> {
+    if file.ends_with(".kicad_pcb") {
+        if let Some(v) = std::fs::File::open(file).ok().and_then(board_header) { return Some(v) }
+    }
+    file_version(&std::fs::read_to_string(file).ok()?)
+}
+
+#[cfg(test)]
+#[test]
+fn only_clear_board_headers_take_the_short_read() {
+    let mut bytes = b"(kicad_pcb\r\n\t(version 20241229)".to_vec();
+    bytes.resize(100_000, b' ');
+    let mut input = bytes.as_slice();
+    assert_eq!(board_header(&mut input), Some(20241229));
+    assert_eq!(bytes.len() - input.len(), 128);
+    for head in ["(kicad_sch (version 20241229)", "(kicad_pcb (version 20241229", "(kicad_pcb (version 20241229x)", "(kicad_pcb (other) (version 20241229)"] {
+        assert_eq!(board_header(format!("{head:200}").as_bytes()), None);
+    }
+    assert_eq!(board_header(&bytes[..30]), None);
+}
+
 /// The same for a document about to be saved through the open KiCad (`route`): the runtime's own format from GetCapabilities.
 pub async fn upgrade_of(route: &super::embed::GuiRoute, doc: &str) -> Option<String> {
     let caps = super::embed::gui_call(route, "kiapi.backplane.GetCapabilities", json!({})).await;
     let field = if doc.ends_with(".kicad_pcb") { "board_file_version" } else { "schematic_file_version" };
     let runtime = caps["message"][field].as_u64().or_else(|| caps["message"][field].as_str().and_then(|s| s.parse().ok()))?;
     let files = files_of(doc);
-    let versions = tokio::task::spawn_blocking(move || files.iter().filter_map(|f| std::fs::read_to_string(f).ok().and_then(|t| file_version(&t))).collect::<Vec<u64>>()).await.ok()?;
+    let versions = tokio::task::spawn_blocking(move || files.iter().filter_map(|f| saved_version(f)).collect::<Vec<u64>>()).await.ok()?;
     upgrade_line(&versions, runtime)
 }
 /// Whether the open KiCad says `document` (a DocumentSpecifier) is modified; Err when KiCad could not be probed or returned an unknown state (fail-closed callers refuse).
