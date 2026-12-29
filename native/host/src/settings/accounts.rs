@@ -97,18 +97,37 @@ impl RpcHandler for AccountsDefault {
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if !super::accounts_hub::is_granted(who) { return vec![json!({"t":"reply","id":id,"ok":false,"error":GATE})] }
+            // The onboarding star chooses the provider as well. Use the settings
+            // writer so model invalidation and settings sync follow the usual path.
+            if p["agentDefault"] == true {
+                let Some(writer) = hub.rpc_for("setting.set") else {
+                    return vec![json!({"t":"reply","id":id,"ok":false,"error":"Settings are unavailable."})]
+                };
+                let params = json!({"key":"agent.provider", "value":p["provider"], "account":p});
+                return writer.call(hub, who, id, "setting.set", &params).await
+            }
             vec![make_default(hub, id, p).await]
         })
     }
 }
+pub(super) const RECONNECT: &str = "Check and reconnect this account before making it the default.";
+
+pub(super) async fn default_event(hub: &Hub, p: &Value, at: u64) -> Option<Value> {
+    let provider = p["provider"].as_str()?;
+    let prof = p["profile"].as_str().unwrap_or("");
+    let epoch = p["epoch"].as_u64().unwrap_or(0);
+    let inventory = hub.setting("accounts.inventory").await.unwrap_or_default();
+    let valid = if prof.is_empty() { epoch == 0 } else { ready(&profile(&inventory, prof), provider, epoch) };
+    if !supported(provider) || !valid { return None }
+    Some(json!({"$":"SettingSet","key":format!("account.default.{provider}"),"value":binding_show(prof, epoch),"at":at}))
+}
+
 /// AccountsRpc.default.step: make a connected profile (or the CLI's own login) the default for new threads.
 pub async fn make_default(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
-    let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let (provider, prof, epoch) = (g("provider"), g("profile"), p.get("epoch").and_then(Value::as_u64).unwrap_or(0));
-    let inventory = hub.setting("accounts.inventory").await.unwrap_or_default();
-    let ok = supported(&provider) && ((prof.is_empty() && epoch == 0) || ready(&profile(&inventory, &prof), &provider, epoch));
-    if !ok { return json!({"t":"reply","id":id,"ok":false,"error":"Check and reconnect this account before making it the default."}) }
-    match hub.commit(&json!({"$":"SettingSet","key":format!("account.default.{provider}"),"value":binding_show(&prof, epoch),"at":now_ms() / 1000})).await {
+    let Some(event) = default_event(hub, p, now_ms() / 1000).await else {
+        return json!({"t":"reply","id":id,"ok":false,"error":RECONNECT})
+    };
+    match hub.commit(&event).await {
         Ok(_) => json!({"t":"reply","id":id,"ok":true}), Err(e) => json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")}),
     }
 }

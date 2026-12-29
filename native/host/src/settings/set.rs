@@ -61,6 +61,17 @@ impl RpcHandler for SettingSet {
             let _fav_guard = if key == super::models::FAVORITES_KEY { Some(favorites_lock().lock().await) } else { None };
             let at = now_ms() / 1000;
             let mut batch = vec![json!({"$":"SettingSet","key":key,"value":value,"at":at})];
+            // An account star must never switch providers if the login has
+            // expired since it was drawn. Validate before committing either.
+            if let Some(account) = p.get("account").filter(|_| key == "agent.provider") {
+                if !super::accounts_hub::is_granted(_who) || account["provider"] != value {
+                    return vec![json!({"t":"reply","id":id,"ok":false,"error":ACCOUNT_GATE})]
+                }
+                let Some(event) = super::accounts::default_event(hub, account, at).await else {
+                    return vec![json!({"t":"reply","id":id,"ok":false,"error":super::accounts::RECONNECT})]
+                };
+                batch.push(event);
+            }
             if matches!(key, "agent.provider" | "text.provider") {
                 let model_key = if key == "agent.provider" { "agent.model" } else { "text.model" };
                 let prev_prov = hub.setting(key).await.unwrap_or_default();
