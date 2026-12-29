@@ -1201,21 +1201,24 @@ async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
 fn rail_system(root: &str, now: std::time::Instant, look: impl FnOnce() -> bool) -> bool {
     use std::sync::{LazyLock, OnceLock};
     type Answer = Arc<OnceLock<(std::time::Instant, bool)>>;
-    static ROOTS: LazyLock<Mutex<HashMap<String, Answer>>> = LazyLock::new(Default::default);
+    static ROOTS: LazyLock<Mutex<HashMap<String, (std::time::Instant, Answer)>>> = LazyLock::new(Default::default);
     let answer = {
         let mut roots = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
         if roots.len() >= 256 && !roots.contains_key(root) {
             // If all slots are in use, do this request as before rather than evicting a walk in progress.
-            let oldest = roots.iter().filter(|(_, v)| Arc::strong_count(v) == 1)
-                .min_by_key(|(_, v)| v.get().map(|(at, _)| *at)).map(|(k, _)| k.clone());
+            let oldest = roots.iter().filter(|(_, (_, v))| Arc::strong_count(v) == 1)
+                .min_by_key(|(_, (_, v))| v.get().map(|(at, _)| *at)).map(|(k, _)| k.clone());
             let Some(old) = oldest else { drop(roots); return look() };
             roots.remove(&old);
         }
-        let entry = roots.entry(root.to_string()).or_default();
-        if entry.get().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= Duration::from_secs(1)) {
-            *entry = Answer::default();
-        }
-        entry.clone()
+        let entry = roots.entry(root.to_string()).or_insert_with(|| (now, Answer::default()));
+        let expired = match entry.1.get() {
+            Some((at, _)) => now.saturating_duration_since(*at) >= Duration::from_secs(1),
+            // A dead mount can strand the first walk even after the path has recovered.
+            None => now.saturating_duration_since(entry.0) > Duration::from_secs(2),
+        };
+        if expired { *entry = (now, Answer::default()); }
+        entry.1.clone()
     };
     answer.get_or_init(|| { let present = look(); (std::time::Instant::now(), present) }).1
 }
@@ -1775,6 +1778,34 @@ mod rail_tests {
             true
         }));
         assert_eq!(walks.load(SeqCst), 2);
+    }
+
+    #[test]
+    fn a_stuck_walk_does_not_strand_new_callers_after_two_seconds() {
+        use std::sync::mpsc::channel;
+        let (started, waiting) = channel();
+        let (release, blocked) = channel();
+        let (reply, result) = channel();
+        let now = Instant::now();
+        let started_at = now - Duration::from_millis(2001);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(move || rail_system("rail-stuck", started_at, || {
+                started.send(()).unwrap();
+                blocked.recv().unwrap();
+                false
+            }));
+            waiting.recv().unwrap();
+            scope.spawn(move || {
+                let answer = rail_system("rail-stuck", now, || true);
+                reply.send(answer).unwrap();
+            });
+            // Always release the original caller, even if the second joined it by mistake.
+            let recovered = result.recv_timeout(Duration::from_secs(5));
+            release.send(()).unwrap();
+            assert!(!first.join().unwrap());
+            assert_eq!(recovered, Ok(true));
+            assert!(rail_system("rail-stuck", now, || panic!("old walk displaced the new answer")));
+        });
     }
 
     #[test]
