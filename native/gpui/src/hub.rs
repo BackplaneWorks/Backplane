@@ -2387,11 +2387,13 @@ mod rpc_tests {
             for (what,lock,packed) in [("the hub",format!("{me} {port} flock\n"),false),("started again as another version",format!("{me} {port} flock 9.9.9\n"),false),
                 ("a tunnel on the port it had",format!("{gone} {port} flock\n"),true),("the hub on another port, a tunnel here",format!("{me} {} flock\n",port.wrapping_add(1)),true),("the hub is back",format!("{me} {port} flock\n"),false)] {
                 std::fs::write(home.join("hub.lock"),lock).unwrap();
+                // (a program on this computer that looks for a hub on a port it had, as this test's port may be: it is no window)
+                let mut other=tokio::net::TcpStream::connect(("127.0.0.1",port)).await.unwrap();tokio::io::AsyncWriteExt::write_all(&mut other,b"GET /hello HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap(); // i18n-ok: test
                 if client.is_none() {client=Some(connect(config.clone()));}
-                let (tcp,_)=tokio::time::timeout(Duration::from_secs(20),listener.accept()).await.expect(what).unwrap();
                 let mut asked=None;
                 // refused before any greeting: the window tries again after its usual wait
-                let _=tokio_tungstenite::accept_hdr_async(tcp,|r:&tokio_tungstenite::tungstenite::handshake::server::Request,a|{asked=Some(r.uri().query().unwrap_or("").split('&').any(|p|p=="z=deflate"));Ok(a)}).await;
+                tokio::time::timeout(Duration::from_secs(20),async {while asked.is_none() {let (tcp,_)=listener.accept().await.unwrap();
+                    let _=tokio_tungstenite::accept_hdr_async(tcp,|r:&tokio_tungstenite::tungstenite::handshake::server::Request,a|{asked=Some(r.uri().query().unwrap_or("").split('&').any(|p|p=="z=deflate"));Ok(a)}).await;}}).await.expect(what);
                 assert_eq!(asked,Some(packed),"{what}");
             }
             drop(client);let _=std::fs::remove_dir_all(&home);
