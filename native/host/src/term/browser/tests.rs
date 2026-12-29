@@ -182,7 +182,10 @@ mod pages {
         let (hub, _d) = hub_with_helper("landing").await; let b = get(&hub).unwrap();
         assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], START, "a page that never was anywhere");
         assert!(sent(&b, "t1", "attach", json!({"port": 1})).await.get("homeUrl").is_none(), "nothing to hand over");
+        let first = json!({"preferLive": true, "start": true, "seed": "about:blank"});
+        assert_eq!(sent(&b, "t1", "attach", first.clone()).await["homeUrl"], START);
         b.line(&tabs("t1", PAGE, false)).await;
+        assert_eq!(sent(&b, "t1", "attach", first).await["homeUrl"], PAGE);
         assert_eq!(sent(&b, "t1", "open", json!({})).await["homeUrl"], PAGE);
         let a = sent(&b, "t1", "attach", json!({"port": 1, "url": START, "start": true})).await;
         assert_eq!((a["homeUrl"].as_str(), a["page"].as_str()), (Some(PAGE), Some("t1")));

@@ -272,6 +272,12 @@ impl Backplane {
                 return;
             },
             Event::Plot(b)=>self.plot_received(b,cx),
+            #[cfg(feature="cef")]
+            Event::Answer(id,reply) if id>>48==0x6273=>{
+                for (_,page) in self.screens.browser.iter().chain(&self.screens.browser_kept) {
+                    page.update(cx,|p,cx|p.first_answer(id,&reply,cx));
+                }
+            },
             Event::Answer(id,reply) if id>>48==0x6272=>{
                 if let Some((_,page))=&self.screens.browser { page.update(cx,|p,cx|p.context_answer(id,&reply,cx)); }
             },

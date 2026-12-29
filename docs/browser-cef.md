@@ -25,11 +25,13 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
   (`op:"takeover"`, said again every 2 s at most while they go on: the agent's calls wait, and are refused after 45 s); the hub hands it back 20 s after
   the last input, or when the person sends a message or answers a question in the thread (`docs/browser-native.md`).
   The attach path assumes the client and hub share a machine (loopback).
-- **Whose page it shows**: an attach takes the owner's own tabs over, so the page the agent opened has to come along. The client's first tab opens the
-  active address in the tabs info (`browser.tabs.<owner>`), and attach says `start` when that first tab is still untouched (`seed`: what it was opened at); the helper then sends it to
-  the page the owner is on (or was on: the hub's `homeUrl`), never leaving the start page over it. When the desktop cannot load it, the attach fails
-  and the agent keeps the page it has. `target` is the tab's DevTools target id (`Tab::target`), by which the helper finds that very tab, never
-  another thread's at the same address. After a helper restart the desktop attaches its page again (`again`), and it stays where it was.
+- **Whose page it shows** — A window reuses its Browser for that owner. When a new pane finds a live tab in
+  `browser.tabs.<owner>`, it shows the hub's interactive frames for that exact tab, keeping form state and sibling tabs.
+  Without a live tab in the cache, the first CEF tab starts at the parked address or `about:blank`. Its automatic
+  attach asks for `preferLive`. If the agent already has a page or navigation in progress, the helper returns its
+  tab list and the client switches to those frames. Otherwise the helper opens the owner's last address or configured
+  start page. Explicit new tabs and tab switches still select the requested DevTools `target`. When a helper restarts,
+  the desktop can attach its own page again (`again`).
 - **Opening by itself**: `shown` in the tabs info is when an agent last showed the page. A window that comes to the thread after that opens its Browser once
   for each show, except where the person left it (`screens/browser_reveal.rs`; the web client has the same rule in `web/src/browser-reveal.ts`). A waiting
   question's card has **Open Browser** while a page is open and not on show.
@@ -50,8 +52,7 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
   the archive's own `libcef.so` with `LD_LIBRARY_PATH` unset. It also rejects unstripped CEF, SwiftShader and Vulkan libraries and loose copies of
   the JetBrains Mono and Noto Sans CJK JP fonts embedded in the Linux client.
 
-Not done / known limits: remote JPEG frames for attached pages (`--jpeg-dir` screencast skips them, so web/phone viewers do not mirror the embedded page);
-the first click is not swallowed (it both takes over and reaches the page); no downloads/file dialogs/drag-and-drop; only `window.open` popups that CEF reports to
+Known limits include the following. The first click is not swallowed (it both takes over and reaches the page); no downloads/file dialogs/drag-and-drop; only `window.open` popups that CEF reports to
 `on_before_popup` become tabs (script popups lose their opener); teach-mode recording is not wired to native clicks; GPU path untested (Xvfb software).
 
 **Layout**: CEF reads `icudtl.dat`, the paks and the snapshot from the directory `libcef.so` was loaded from (the link's own directory, not its target's). A missing file is a

@@ -550,12 +550,14 @@ function tabId(p: Page): string {
   if (!id) { id = `tab-${process.pid}-${++nextTabId}`; tabIds.set(p, id); }
   return id;
 }
-function tellTabs(o: Owner): void {
-  if (owners.get(o.name) !== o) return;
+function tabsEvent(o: Owner) {
   // external: the page is the desktop's own (attach). A desktop that was attached and hears of another page knows this helper is a new one.
-  send({ event: "tabs", page: o.name, url: o.active?.url() ?? "", external: !!o.active && externalPages.has(o.active), tabs: o.tabs.map((p, index) => ({
+  return { event: "tabs", page: o.name, url: o.active?.url() ?? "", external: !!o.active && externalPages.has(o.active), tabs: o.tabs.map((p, index) => ({
     id: tabId(p), index, url: p.url(), title: tabTitles.get(p) ?? "", active: p === o.active,
-  })) });
+  })) };
+}
+function tellTabs(o: Owner): void {
+  if (owners.get(o.name) === o) send(tabsEvent(o));
 }
 function titleChanged(o: Owner, p: Page): void {
   void p.title().then(title => {
@@ -1199,6 +1201,14 @@ const notLoaded = (p: Page) => blankPage(p.url()) || p.url().startsWith("chrome-
 async function attachOnce(a: Json, name: string): Promise<Json> {
   const ep = String(a.endpoint ?? "");
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/.test(ep)) throw new Error("attach needs a loopback http endpoint");
+  const o = ownerFor(name);
+  // Never replace a live target with an automatic first tab, even if the
+  // desktop hasn't received the tabs event yet. Check again after CDP setup.
+  const keepLive = () => {
+    const active = tabOf(name);
+    return a.preferLive === true && a.start === true && (o.going || (active && !blankPage(active.url())));
+  };
+  if (keepLive()) return { attached: false, live: tabsEvent(o) };
   let b = external.get(ep);
   if (!b || !b.isConnected()) {
     useBunWs(); process.env.PW_CHROMIUM_ATTACH_TO_OTHER = "1";
@@ -1210,7 +1220,7 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
   }
   const urls: string[] = Array.isArray(a.urls) ? a.urls.map(String) : [];
   const want = urls[Number(a.active) | 0] ?? "", target = typeof a.target === "string" ? a.target : undefined;
-  const o = ownerFor(name), at = b;
+  const at = b;
   const live = () => at.contexts().flatMap((c) => c.pages()).filter((p) => !p.isClosed());
   let p = await attachTarget(live(), want, target, o);
   // the page may not be known here yet, or not have committed the address the client names
@@ -1241,6 +1251,7 @@ async function attachOnce(a: Json, name: string): Promise<Json> {
   if (o.opening) await o.opening.catch(() => {});
   // the desktop's own load of the page may not have committed yet
   if (a.start === true && a.seed && !blankPage(String(a.seed))) for (let i = 0; blankPage(p.url()) && i < 25; i++) await new Promise((done) => setTimeout(done, 100));
+  if (keepLive() && !o.tabs.includes(p)) return { attached: false, live: tabsEvent(o) };
   const left = handedOver(a, o, p);
   if (left) {
     // Other requests for this owner wait for it (dispatch): it never overtakes one. When the desktop cannot load the page, the agent keeps the one it has.
@@ -1315,7 +1326,7 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     await sizePage(o, p);
     if (a.url) {
       await p.goto(normalizeUrl(a.url), { waitUntil: "load", timeout: timeoutOf(a) });
-    } else if (a.homeUrl && blankPage(p.url())) {
+    } else if (a.homeUrl && !o.going && p === o.active && blankPage(p.url())) {
       // Single-flight the initial start-page load so concurrent `open` calls never race `p.goto(homeUrl)`
       // and subsequent `navigate` calls wait for it via `dispatch`.
       if (o.homeOpening) {
@@ -1753,7 +1764,10 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
         // Chrome never answers a picture asked for (resize ends with one) while
         // the page leaves about:blank, and that resize would never be answered.
         if (o.sizing) await Promise.race([o.sizing, new Promise((done) => setTimeout(done, 3000))]);
-        await p.goto(normalizeUrl(a.homeUrl), { waitUntil: "load", timeout: timeoutOf(a) });
+        // A resize can outlive the placeholder it created.
+        if (p === o.active && !o.going && blankPage(p.url())) {
+          await p.goto(normalizeUrl(a.homeUrl), { waitUntil: "load", timeout: timeoutOf(a) });
+        }
       })();
       o.homeOpening = opening;
       try { await opening; }

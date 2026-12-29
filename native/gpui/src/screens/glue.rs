@@ -1019,7 +1019,7 @@ impl Backplane {
             let cached_tabs = self.screens.browser_tabs.get(&owner).cloned();
             let cached_taken = self.screens.browser_drive.get(&owner).is_some_and(|m| !m.is_empty());
             let page = cx.new(|cx| {
-                let mut p = crate::viewers::browser::BrowserPage::new(cx, base, o, tok, hubtx);
+                let mut p = crate::viewers::browser::BrowserPage::new(cx, base, o, tok, hubtx, cached_tabs.as_deref().unwrap_or(""));
                 if let Some(tabs) = cached_tabs { p.set_tabs(&tabs, cx); }
                 if cached_taken { p.set_taken(true, cx); }
                 for draft in [false,true] {

@@ -139,7 +139,8 @@ impl Browser {
         // an open with no address (an agent's preview_open, a Browser tab with no page yet) shows the owner's last page, else the start page, on
         // a new or blank page; an attach whose tab is an untouched start page takes the last page over (tools/browser `handedOver`)
         let with_home;
-        let args = if op == "open" && args.get("url").and_then(Value::as_str).map_or(true, |u| u.trim().is_empty()) {
+        let args = if (op == "open" && args.get("url").and_then(Value::as_str).map_or(true, |u| u.trim().is_empty()))
+            || (op == "attach" && args["preferLive"] == true && args["start"] == true) {
             with_home = with_home_url(args, self.landing(owner).await.as_deref()); &with_home
         } else if op == "attach" {
             let last = self.st.lock().await.last.get(owner).cloned();

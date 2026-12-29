@@ -80,6 +80,40 @@ try {
   await ask("t1", "attach", { endpoint, urls: [`${base}/account`], active: 0, target: one.target, start: true, seed: start, homeUrl: `${base}/signin` });
   check("a later attach leaves the person's page alone", one.page.url(), `${base}/account`);
 
+  // A new desktop has not heard the tabs event yet. The agent is driving an
+  // existing desktop target, which can outlive the pane being opened here.
+  const existing = await pane("live", start, { start: true, seed: start });
+  await ask("live", "navigate", { url: `${base}/signin` });
+  await existing.page.evaluate(() => { document.body.textContent = "unsaved"; });
+  const original = tabs.get("live").tabs.find((t: any) => t.active).id;
+  const reopened = await pane("live", start, { start: true, seed: start, preferLive: true });
+  check("a fresh automatic attach keeps the live sign-in tab", [await url("live"), tabs.get("live").tabs.find((t: any) => t.active).id], [`${base}/signin`, original]);
+  check("the new viewer receives the original tab without a reload", [reopened.r.result?.live?.tabs[0].id, await existing.page.textContent("body")], [original, "unsaved"]);
+  await ask("live", "attach", { endpoint, urls: [start], active: 0, target: reopened.target });
+  check("a deliberate switch to a new tab still works", await url("live"), start);
+  await existing.page.close();
+
+  // The frame viewer has no picture yet and asks to open while the agent's
+  // first request is still waiting for the response headers.
+  const pending = ask("loading", "navigate", { url: `${base}/slow` });
+  await until("pending request", () => held.length === 1);
+  const watch = ask("loading", "open", { homeUrl: start });
+  // A screenshot or title lookup can itself wait for the first commit.
+  const joining = await pane("loading", "about:blank", { start: true, seed: "about:blank", preferLive: true, homeUrl: start });
+  for (const done of held.splice(0)) done();
+  check("the desktop follows the pending target", joining.r.result?.live?.page, "loading");
+  check("a viewer opening during navigation leaves it in flight", [(await watch).ok, (await pending).ok, await url("loading")], [true, true, `${base}/slow`]);
+
+  const first = { start: true, seed: "about:blank", preferLive: true, homeUrl: start };
+  const fresh = await pane("empty", "about:blank", first);
+  check("a genuinely empty owner gets the configured start page", [fresh.r.result?.attached, fresh.page.url()], [true, start]);
+  await ask("headless", "open", { url: `${base}/cart` });
+  await ask("headless", "tabs", { new: `${base}/signin` });
+  const before = tabs.get("headless").tabs.map((t: any) => [t.id, t.active]);
+  const shown = await pane("headless", "about:blank", first);
+  check("a late viewer keeps both helper tabs and their selection", [shown.r.result?.live?.tabs.map((t: any) => [t.id, t.active]), await url("headless")], [before, `${base}/signin`]);
+  await joining.page.close(); await shown.page.close();
+
   const two = await pane("t2", start, { start: true, seed: start, homeUrl: `${base}/parked` });
   check("a page the last helper had opens again", two.page.url(), `${base}/parked`);
 

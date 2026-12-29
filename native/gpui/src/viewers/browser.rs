@@ -85,18 +85,18 @@ impl BrowserPage {
     /// `base` like http://127.0.0.1:3821 (plain or TLS, as the address says), `owner` the page's owner as the hub names it (a bot's id, or the thread's id
     /// for a thread's page: the host passes `BT.World.page`'s value), `token` the hub token (a Bearer header, never logged). The poller fetches only while
     /// `set_visible(true)`; mount the page with the tab and call `set_visible(false)` when another tab is shown.
-    pub fn new(cx: &mut Context<Self>, base: String, owner: String, token: String, hub: tokio::sync::mpsc::Sender<crate::hub::Command>) -> Self {
+    pub fn new(cx: &mut Context<Self>, base: String, owner: String, token: String, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, tabs: &str) -> Self {
         let tools = cx.new(|cx| super::browser_tools::BrowserTools::new(cx, owner.clone(), hub.clone()));
         cx.observe(&tools, |_,_,cx| cx.notify()).detach();
         let hub_tx = hub.clone(); let owner_bar = owner.clone(); let hub_at = (base.clone(), token.clone());
-        let remote = is_remote_browser(&base, &owner);
+        let use_frames = is_remote_browser(&base, &owner) || crate::screens::browser_reveal::live(tabs);
         let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); let asks: Arc<Asks> = Arc::default(); // fetches only after set_visible(true)
         let (wake, wake_rx) = std::sync::mpsc::sync_channel::<()>(1);
         let (tx, rx) = async_channel::bounded::<super::browser_shots::Msg>(2); // Ok(None): a good fetch of the frame already shown
         // with the `cef` feature and a usable runtime on a local hub, the page is embedded Chromium (cef_page.rs);
-        // for a remote hub or far thread, drive the hub's own browser directly so agent and user share the same tabs and session
+        // for a live page, remote hub or far thread, drive the hub's own browser directly so agent and user share the same tabs and session
         #[cfg(feature = "cef")]
-        let (cef, cef_starting, cef_why, cef_note, use_poller) = if remote {
+        let (cef, cef_starting, cef_why, cef_note, use_poller) = if use_frames {
             (None, false, String::new(), String::new(), true)
         } else { match super::cef_page::engine_port_ready() {
             Some(Ok(port)) => {
@@ -168,7 +168,7 @@ impl BrowserPage {
         } };
         #[cfg(not(feature = "cef"))]
         let (cef_starting, use_poller) = (false, true);
-        let _ = remote;
+        let _ = use_frames;
         #[cfg(feature = "cef")]
         let (cef_tx, poller_rx) = if use_poller {
             spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, asks.clone(), tx);
@@ -236,19 +236,34 @@ impl BrowserPage {
         #[cfg(feature = "cef")]
         if self.cef.is_some() && is_remote_attach_error(why) {
             eprintln!("GPUI_LOG {{\"cef_remote_fallback\":{}}}", serde_json::Value::String(why.to_string()));
-            self.cef = None;
-            self.banner.clear();
-            self.open_error = None;
-            self.opening_since = Instant::now();
-            /* i18n-ok: drawn through trs */ self.status = "Waiting for the first frame".to_string();
-            if let (Some(tx), Some(wrx)) = (self.cef_tx.take(), self.poller_rx.take()) {
-                spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, self.asks.clone(), tx);
-                let _ = self.wake.try_send(());
-            }
-            cx.notify();
+            self.use_frames(cx);
             return;
         }
         let _ = (why, cx);
+    }
+    #[cfg(feature = "cef")]
+    fn use_frames(&mut self, cx: &mut Context<Self>) {
+        self.cef = None;
+        self.banner.clear();
+        self.open_error = None;
+        self.opening_since = Instant::now();
+        /* i18n-ok: drawn through trs */ self.status = "Waiting for the first frame".to_string();
+        if let (Some(tx), Some(wrx)) = (self.cef_tx.take(), self.poller_rx.take()) {
+            spawn_poller(self.hub_at.0.clone(), self.cef_owner.clone(), self.hub_at.1.clone(), self.cef_hub.clone(), self.stop.clone(), self.visible.clone(), wrx, self.asks.clone(), tx);
+            let _ = self.wake.try_send(());
+        }
+        cx.notify();
+    }
+    #[cfg(feature = "cef")]
+    pub fn first_answer(&mut self, id: u64, reply: &serde_json::Value, cx: &mut Context<Self>) {
+        let Some(page) = &self.cef else { return };
+        if !page.update(cx, |p, _| p.first_answer(id, reply)) { return }
+        if let Some(live) = reply["result"].get("live") {
+            self.bar.set_tabs(&live.to_string());
+            self.use_frames(cx);
+        } else if reply["ok"] != true {
+            self.cef_attach_failed(&crate::hub::rpc_error(reply), cx);
+        }
     }
     /// Wake the frame fetcher immediately when the hub pushes `{"t":"shot","bot":...}`.
     pub fn shot_arrived(&self) { if self.visible.load(Ordering::Relaxed) { let _ = self.wake.try_send(()); } }
@@ -668,7 +683,7 @@ mod tests {
             let token = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("token"); std::fs::write(&token, "tok").unwrap();
             let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
                 // a hub on another machine: its pictures, never the engine
-                let page = cx.new(|cx| super::BrowserPage::new(cx, "http://192.0.2.1:9".into(), "t1".into(), "tok".into(), tx));
+                let page = cx.new(|cx| super::BrowserPage::new(cx, "http://192.0.2.1:9".into(), "t1".into(), "tok".into(), tx, ""));
                 let app = cx.new(|cx| { let mut a = crate::screens::text_bounds::test_app(w, cx, token); a.pair = None; a.usable = true; a });
                 Desk { page, focus: cx.focus_handle(), typed: String::new(), did: vec![], app }
             })).unwrap();

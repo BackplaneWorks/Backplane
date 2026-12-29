@@ -14,7 +14,9 @@ function fixture({existing=false,goto=async()=>{},shotNow=async()=>{}}={}){
  };
  const context={owners,homeStarted,ownerFor,performance:{now:()=>1},switching:null,engine:'chrome',
   CEF_INPUT:new Set(),normalizeUrl:url=>url,timeoutOf:()=>15000,
-  ensurePage:async name=>{const p={goto:async url=>{calls.push(url);await goto();}};ownerFor(name).tabs.push(p);return p;},
+  blankPage:url=>url==="about:blank",
+  ensurePage:async name=>{const o=ownerFor(name);if(o.active)return o.active;
+   const p={url:()=>"about:blank",goto:async url=>{calls.push(url);await goto();}};o.tabs.push(p);o.active=p;return p;},
   tellTabs(){},externalPages:new Set(),sizePage:async()=>{},status:()=>({}),castCheck:async()=>{},castQuiet(){},shotNow,shotFps:()=>30,
   scheduleShot(){},Buffer,setTimeout:()=>1,clearTimeout(){}};
  vm.createContext(context);
@@ -41,6 +43,12 @@ test('watching an existing or opening page never navigates it home',async()=>{
  const h=fixture({existing:true});await h.cast(args,'thread');assert.deepEqual(h.calls,[]);
  const opening=fixture();opening.ownerFor('thread').opening=Promise.resolve();
  await opening.cast(args,'thread');assert.deepEqual(opening.calls,[]);
+});
+test('a size-only page that navigated before the first lease stays put',async()=>{
+ const h=fixture();await h.dispatch('resize',h.resize,size,'thread');
+ h.ownerFor('thread').active.url=()=>'https://fab.example/login';
+ await h.dispatch('cast',h.cast,args,'thread');
+ assert.deepEqual(h.calls,[]);
 });
 test('a stopped lease does not open a page',async()=>{
  const h=fixture();await h.cast({...args,ms:0},'thread');assert.deepEqual(h.calls,[]);
