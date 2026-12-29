@@ -614,6 +614,7 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
 #[cfg(test)]
 mod tests;
 pub(crate) mod json_patch;
+pub mod bytepatch;
 pub mod z;
 pub mod beside;
 pub mod gather;

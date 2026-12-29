@@ -316,6 +316,9 @@ final class DataClient {
     private(set) var connection = 0
     @ObservationIgnored private var nextId = 1
     @ObservationIgnored private var calls: [Int: CheckedContinuation<Data, Error>] = [:]
+    /// The calls whose result is wanted in the hub's own bytes, not written again (`callRaw(asSent:)`)
+    @ObservationIgnored private var asSent: Set<Int> = []
+    @ObservationIgnored private let heldSections = HeldReply()
     @ObservationIgnored private var backoff = 0.25
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
@@ -651,7 +654,7 @@ final class DataClient {
         openingThread = nil
         inflater = nil
         for (_, k) in calls { k.resume(throwing: DError(code: "OFFLINE", message: "Offline")) }
-        calls = [:]
+        calls = [:]; asSent = []
         listSub = 0; threadSub = 0
         live.clear()
         mgmtAsked = ""
@@ -947,8 +950,9 @@ final class DataClient {
             needsSoundTracker.reset()
         case "reply":
             guard let id = o["id"] as? Int ?? (o["id"] as? Double).map(Int.init), let k = calls.removeValue(forKey: id) else { return }
+            let raw = asSent.contains(id) ? BytePatch.result(data, id: id) : nil
             if o["ok"] as? Bool == true {
-                k.resume(returning: o["result"].flatMap { $0 is NSNull ? nil : WireJSON.data($0) } ?? Data("{}".utf8))
+                k.resume(returning: raw ?? o["result"].flatMap { $0 is NSNull ? nil : WireJSON.data($0) } ?? Data("{}".utf8))
             } else if let e = o["error"] as? [String: Any] {
                 k.resume(throwing: DError(code: e["code"] as? String ?? "ERROR", message: e["message"] as? String ?? ""))
             } else { k.resume(throwing: DError(code: o["errorCode"] as? String ?? "ERROR", message: o["error"] as? String ?? "The hub refused")) }
@@ -993,11 +997,13 @@ final class DataClient {
         mgmtRev += 1
     }
 
-    private func callRaw(_ m: String, _ p: [String: Any] = [:]) async throws -> Data {
+    private func callRaw(_ m: String, _ p: [String: Any] = [:], asSent sent: Bool = false) async throws -> Data {
         guard conn != .offline, let task else { throw DError(code: "OFFLINE", message: "Offline") }
         let id = nextId; nextId += 1
         guard let msg = WireJSON.data(["id": id, "m": m, "p": p]) else { throw DError(code: "BAD_PARAMS", message: "Not JSON: \(m)") }
         let page = p["page"] as? String ?? ""
+        if sent { asSent.insert(id) }
+        defer { asSent.remove(id) }
         return try await withCheckedThrowingContinuation { k in
             calls[id] = k
             task.send(.string(String(decoding: msg, as: UTF8.self))) { [weak self] e in
@@ -1240,7 +1246,9 @@ final class DataClient {
     private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
         let asked = machine
-        guard has("sections"), let r: DSections = try? await call("sidebar.sections", machineQ(["open": Array(sectionsOpen)])),
+        guard has("sections"),
+              let d = try? await heldSections.read({ have in try await callRaw("sidebar.sections", machineQ(["open": Array(sectionsOpen), "have": have]), asSent: true) }),
+              let r = try? JSONDecoder().decode(DSections.self, from: d),
               asked == machine else { return } // (another machine was picked meanwhile: its own read is on the way)
         takeChips(r.machines)
         var changed = false

@@ -165,6 +165,9 @@ object DataClient {
     private var gen = 0
     private var nextId = 1
     private val calls = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
+    /** The calls whose reply is wanted as its text too ([callText]), and that text once it is here */
+    private val texts = ConcurrentHashMap<Int, String>()
+    private val heldSections = HeldReply()
     private var backoff = 250L
     private var listSub = 0; private var threadSub = 0
     private var open: String? = null
@@ -404,7 +407,7 @@ object DataClient {
         watchdog?.cancel(); reconnect?.cancel()
         ws?.cancel(); ws = null; DataVoice.down()
         inflater?.end(); inflater = null
-        calls.values.forEach { it.completeExceptionally(Exception(Msg.android_offline_cap)) }; calls.clear()
+        calls.values.forEach { it.completeExceptionally(Exception(Msg.android_offline_cap)) }; calls.clear(); texts.clear()
         listSub = 0; threadSub = 0
         live.clear(); showParas()
     }
@@ -557,7 +560,8 @@ object DataClient {
                 needsSoundTracker.reset()
             }
             "reply" -> {
-                val d = calls.remove(o.optInt("id", -1)) ?: return
+                val id = o.optInt("id", -1); val d = calls.remove(id) ?: return
+                if (texts.containsKey(id)) texts[id] = text
                 if (o.optBoolean("ok")) d.complete(o.optJSONObject("result") ?: JSONObject())
                 else { val e = o.opt("error"); d.completeExceptionally(Refused(if (e is JSONObject) e.optString("message", e.optString("code")) else e?.toString() ?: Msg.android_hub_refused, o.optString("errorCode"))) }
             }
@@ -693,13 +697,18 @@ object DataClient {
 
     /** the hub answered ok:false: it said no (any other failure of a call is the socket's) */
     class Refused(message: String, val code: String = "") : Exception(message)
-    suspend fun call(m: String, p: JSONObject = JSONObject()): JSONObject {
+    suspend fun call(m: String, p: JSONObject = JSONObject()): JSONObject = call(nextId++, m, p)
+    private suspend fun call(id: Int, m: String, p: JSONObject): JSONObject {
         val w = ws
         if (conn == Conn.OFFLINE || w == null) throw Exception(Msg.android_offline_cap)
-        val id = nextId++
         val d = CompletableDeferred<JSONObject>(); calls[id] = d
         w.send(JSONObject().put("id", id).put("m", m).put("p", p).toString())
         return try { withTimeout(ComeBack.callWaitMs(m, p.optString("page"))) { d.await() } } catch (e: TimeoutCancellationException) { calls.remove(id); throw Exception(Msg.android_hub_noanswer) }
+    }
+    /** [call], and the result's own text as the hub wrote it (null when the frame has another form). */
+    private suspend fun callText(m: String, p: JSONObject): Pair<JSONObject, String?> {
+        val id = nextId++; texts[id] = ""
+        try { val r = call(id, m, p); return r to texts[id]?.let { BytePatch.result(it, id) } } finally { texts.remove(id) }
     }
 
     // ---- sync
@@ -945,7 +954,8 @@ object DataClient {
         if (!has("sections")) return
         if (sectionsOpen.isEmpty()) sectionsOpen = prefs().getStringSet("sections.open", emptySet())?.toSet() ?: emptySet()
         val asked = machine
-        val r = runCatching { call("sidebar.sections", machineQ(JSONObject().put("open", openArr()))) }.getOrNull() ?: return
+        // (on this thread to the end, as the whole reply always was: an older answer never overtakes a newer one)
+        val r = runCatching { heldSections.read { have -> callText("sidebar.sections", machineQ(JSONObject().put("open", openArr())).put("have", have)) } }.getOrNull() ?: return
         if (asked != machine) return // another machine was picked meanwhile: its own read is on the way
         chipsOf(r)
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")

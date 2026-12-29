@@ -3968,3 +3968,44 @@ async fn check_bot_report(home: std::path::PathBuf, dir: crate::plat::tmp::TempD
     assert!(response.starts_with(b"HTTP/1.1 200"));
     assert!(response.ends_with(&std::fs::read(&paths[0]).unwrap()));
 }
+
+/// `sidebar.sections {have}`: a phone that names the reply it holds gets a byte patch of it; one that names none, another one, or nothing at all
+/// (an older app) gets the whole reply, the same text as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_names_the_sidebar_it_holds_gets_what_changed_in_it() {
+    use crate::wire::bytepatch::{hex, id};
+    let (h, port) = up("sections-patch").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    // (pinned: an idle thread is not in the sidebar, and of a project's pinned ones it shows only the first few; long ago, so that no age moves
+    // on between two answers)
+    for i in 0..30 {
+        h.commit(&json!({"$":"ThreadCreated","id":format!("tp{i}"),"project":"p1","title":format!("Board number {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000100 + i})).await.unwrap();
+        h.commit(&json!({"$":"ThreadPinned","id":format!("tp{i}"),"pinned":true,"at":1700000200 + i})).await.unwrap();
+    }
+    async fn text(ws: &mut Ws, n: u64, have: Option<&str>) -> String {
+        let mut p = json!({"open":["sec:all", "sec:recent"]}); if let Some(x) = have { p["have"] = json!(x) }
+        ws.send(Message::Text(json!({"id":n,"m":"sidebar.sections","p":p}).to_string().into())).await.unwrap();
+        let head = format!("{{\"t\":\"reply\",\"id\":{n},\"ok\":true,\"result\":");
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+            if let Message::Text(t) = m { if let Some(r) = t.strip_prefix(head.as_str()) { return r.strip_suffix('}').unwrap().to_string() } }
+        }
+    }
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let first = text(&mut ws, 1, Some("")).await;
+    assert!(first.starts_with("{\"") && first.contains("\"sections\""), "{first}");
+    let shown = (0..30).find(|i| first.contains(&format!("\"Board number {i}\""))).unwrap_or_else(|| panic!("none of them is shown: {first}"));
+    h.commit(&json!({"$":"ThreadRenamed","id":format!("tp{shown}"),"title":"Näher am Rand","at":1700000300})).await.unwrap();
+    let (mut n, mut patch) = (2, String::new());
+    while !patch.contains("Näher") { assert!(n < 200, "{patch}"); patch = text(&mut ws, n, Some(&hex(id(first.as_bytes())))).await; n += 1; if !patch.contains("Näher") { tokio::time::sleep(Duration::from_millis(20)).await; } }
+    let whole = text(&mut ws, 900, None).await;
+    let v: Value = serde_json::from_str(&patch).unwrap();
+    assert_eq!((v["from"].as_str(), v["hash"].as_str()), (Some(hex(id(first.as_bytes())).as_str()), Some(hex(id(whole.as_bytes())).as_str())), "{patch}");
+    let (mut out, mut at) = (String::new(), None);
+    for x in v["patch"].as_array().unwrap() { match (x.as_str(), at) { (Some(s), _) => out += s, (_, None) => at = x.as_u64(), (_, Some(a)) => { out += &first[a as usize..(a + x.as_u64().unwrap()) as usize]; at = None } } }
+    assert_eq!(out, whole);
+    assert!(patch.len() * 5 < whole.len(), "{} of {}", patch.len(), whole.len());
+    assert_eq!(text(&mut ws, 901, Some("0123456789abcdef")).await, whole, "a name this connection was never sent");
+    let mut other = open(port, "&enc=json").await; next(&mut other).await;
+    assert_eq!(text(&mut other, 902, Some(v["hash"].as_str().unwrap())).await, whole, "a new connection holds nothing");
+}
