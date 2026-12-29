@@ -90,7 +90,7 @@ pub fn tokens(s: &str) -> Vec<Tok> {
         i += at + nlen + len;
         flush(&mut text, &mut out);
         if hidden(&name) {
-            if !close && !self_closed {
+            if !close && !self_closed && name != "embed" {
                 // skip to its closing tag (or the end)
                 let want = format!("</{name}"); let lower = s[i..].to_ascii_lowercase();
                 i += match lower.find(&want) { Some(k) => k + s[i + k..].find('>').map_or(s.len() - i - k, |e| e + 1), None => s.len() - i };
@@ -136,6 +136,11 @@ fn attributes(s: &str) -> Option<(Vec<(String, String)>, usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn void_embed_keeps_following_text() {
+        for embed in ["<embed src=x>", "<EMBED src='x'>", "<embed/>"] {
+            assert_eq!(tokens(&format!("{embed}after")), vec![Tok::Text("after".into())]);
+        }
+    }
     #[test] fn scripts_styles_and_their_contents_are_gone() {
         let t = tokens("a<script>alert(1)</script>b<style>p{}</style><iframe src=x></iframe>c<!-- hid -->d<SCRIPT >x</SCRIPT>e");
         let text: String = t.iter().map(|x| match x { Tok::Text(s) => s.as_str(), _ => "" }).collect();
