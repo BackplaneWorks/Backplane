@@ -355,7 +355,7 @@ export function _keepOnboardI18nKeys(): string[] {
     t("onboard.step.settings.steps"),
     t("onboard.step.fact.working"),
     t("onboard.step.fact.setup"),
-    t("onboard.step.fact.yes"),
+    t("onboard.step.checking"), t("onboard.step.fact.yes"),
     t("onboard.step.fact.no"),
     t("tour.back"), t("common.refresh"), t("agy.install"), t("gpui.install.guide"), t("gpui.f.installed"), t("machines.setup.ui.absent"), t("machines.setup.ui.ready"), t("gpui.acct.cli.login"), t("teach.choice.continue"), t("gpui.f.finish.later"), t("bots.name"), t("gpui.folder"), t("web.accounts.signin"), t("gpui.mgmt.fab.drc.update"), t("gpui.f.check.again"), t("tools.retry"), t("voice.default"), t("mech.group.models"), t("files.download"), t("gpui.clone.change"), t("common.hide"), t("machines.setup.ui.busy.checking"), t("common.copy"), t("gpui.e.privacy.share"), t("gpui.acct.sign.in.expired"),
   ];

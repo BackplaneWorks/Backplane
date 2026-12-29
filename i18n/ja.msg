@@ -7482,5 +7482,6 @@ onboard.step.open.project = プロジェクトを開く
 onboard.step.settings.steps = 短い3ステップ: ツールとエージェント、最初のプロジェクト、ボット。
 onboard.step.fact.working = 動作OK
 onboard.step.fact.setup = セットアップ済み
+onboard.step.checking = 確認中
 onboard.step.fact.yes = はい
 onboard.step.fact.no = いいえ

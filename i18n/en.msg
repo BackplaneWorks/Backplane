@@ -7459,5 +7459,6 @@ onboard.step.open.project = Open my project
 onboard.step.settings.steps = Three short steps: your tools and agents, your first project, and your bots.
 onboard.step.fact.working = Working
 onboard.step.fact.setup = Set up
+onboard.step.checking = Checking
 onboard.step.fact.yes = Yes
 onboard.step.fact.no = No

@@ -7273,6 +7273,7 @@ onboard.step.open.project	Open my project	プロジェクトを開く	Abrir mi p
 onboard.step.settings.steps	Three short steps: your tools and agents, your first project, and your bots.	短い3ステップ: ツールとエージェント、最初のプロジェクト、ボット。	Tres pasos cortos: tus herramientas y agentes, tu primer proyecto y tus bots.
 onboard.step.fact.working	Working	動作OK	Funciona
 onboard.step.fact.setup	Set up	セットアップ済み	Configurado
+onboard.step.checking	Checking	確認中	Comprobando
 onboard.step.fact.yes	Yes	はい	Sí
 onboard.step.fact.no	No	いいえ	No
 """#
