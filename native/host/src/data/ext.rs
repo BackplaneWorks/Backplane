@@ -306,6 +306,13 @@ pub fn call_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, m: &'a str, p: &'a Val
     Box::pin(call(hub, c, m, p, is_browser))
 }
 
+// Desktop web uses data/1 instead of GPUI's view.open handshake. Continue
+// records the suggested star even if the person never picked another account.
+fn onboarding_account_pick(m: &str, p: &Value, is_browser: bool) -> bool {
+    !is_browser && m == "onboard.act" && p["web"] == true
+        && matches!(s(p, "action"), "ob-star" | "ob-next")
+}
+
 pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
     Some(match m {
         "thread.act" => Box::pin(thread_act(hub, c, p)).await,
@@ -370,9 +377,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "history.list" => Box::pin(history(hub, p)).await,
         // setup on a phone (present/onboard.rs): the hub's own step list, `step` held by the app
         "onboard.view" | "onboard.act" => {
-            // Desktop web uses data/1 instead of GPUI's view.open handshake.
-            // Grant the same access as account.act for a trusted account pick.
-            if !is_browser && m == "onboard.act" && p["web"] == true && p["action"] == "ob-star" {
+            if onboarding_account_pick(m, p, is_browser) {
                 crate::settings::accounts_hub::grant_client(&c.gen, c.client);
             }
             rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone())
@@ -1700,6 +1705,17 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
 
 #[cfg(test)]
 mod pick_tests {
+    #[test] fn onboarding_star_and_continue_require_trusted_desktop_web() {
+        for action in ["ob-star", "ob-next"] {
+            let p = json!({"web":true, "action":action});
+            assert!(onboarding_account_pick("onboard.act", &p, false));
+            assert!(!onboarding_account_pick("onboard.act", &p, true));
+            assert!(!onboarding_account_pick("onboard.view", &p, false));
+            assert!(!onboarding_account_pick("onboard.act", &json!({"action":action}), false));
+        }
+        assert!(!onboarding_account_pick("onboard.act", &json!({"web":true,"action":"ob-back"}), false));
+    }
+
     #[test] fn only_an_account_method_is_a_google_accounts() {
         let act = |a: &str| serde_json::json!({"profile":"google:1","provider":"google","action":a});
         for a in ["remove", "add", "check", ""] { assert!(!super::googles("accounts.usage", &act(a)) && !super::googles("accounts.page", &act(a)), "{a}: a page a browser may read does nothing to an account"); }
