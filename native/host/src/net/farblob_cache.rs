@@ -250,7 +250,14 @@ pub fn sweep_disk(root: &Path, cap: u64) {
             let name = f.file_name();
             let name_s = name.to_string_lossy();
             if name_s.starts_with(".tmp.") {
-                let _ = std::fs::remove_file(&p);
+                // A concurrent put may still be writing before its atomic rename.
+                // Leave unknown or future timestamps alone too.
+                const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+                if f.metadata().and_then(|m| m.modified()).ok()
+                    .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE)
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
                 continue;
             }
             if let Ok(md) = f.metadata() {
@@ -405,6 +412,23 @@ pub fn put_diff(home: &Path, link: &str, thread: &str, from: &str, to: &str, dif
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sweep_preserves_a_pending_rename_and_removes_abandoned_temps() {
+        let home = crate::plat::tmp::dir("farblob-sweep");
+        let bucket = home.join("aa");
+        std::fs::create_dir_all(&bucket).unwrap();
+        let pending = bucket.join(".tmp.pending");
+        let stale = bucket.join(".tmp.stale");
+        std::fs::write(&pending, b"pending").unwrap();
+        std::fs::File::create(&stale).unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(48 * 3600)).unwrap();
+        sweep_disk(&home, 0);
+        let dest = bucket.join("done");
+        std::fs::rename(pending, &dest).unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"pending");
+        assert!(!stale.exists());
+    }
 
     #[tokio::test]
     async fn oversize_blob_is_verified_and_loaded_from_disk_without_becoming_resident() {
