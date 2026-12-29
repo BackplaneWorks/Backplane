@@ -101,16 +101,38 @@ pub fn inspect_file(path: &Path) -> Option<Seen> {
     Some(s)
 }
 
-/// Split a Windows command line into NUL-separated arguments (respecting double quotes) so `program_of` and `parent_pid_arg`
-/// handle paths with spaces such as `"C:\Program Files\KiCad\10.0\bin\kicad.exe" --parent-pid 42`.
+/// Split a Windows command line into NUL-separated arguments (respecting double quotes and `\"` escapes per
+/// CommandLineToArgvW rules) so `program_of` and `parent_pid_arg` handle paths with spaces cleanly.
+#[cfg(any(windows, test))]
 pub(crate) fn split_win_cmdline(raw: &str) -> String {
     let mut args = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
     let mut any = false;
-    for ch in raw.trim().chars() {
+    let mut chars = raw.trim().chars().peekable();
+    while let Some(ch) = chars.next() {
         match ch {
-            '"' => { in_quotes = !in_quotes; any = true; }
+            '\\' => {
+                let mut slashes = 1usize;
+                while chars.peek() == Some(&'\\') { chars.next(); slashes += 1; }
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.extend(std::iter::repeat('\\').take(slashes / 2));
+                    if slashes % 2 == 1 { cur.push('"'); } else { in_quotes = !in_quotes; }
+                } else {
+                    cur.extend(std::iter::repeat('\\').take(slashes));
+                }
+                any = true;
+            }
+            '"' => {
+                if in_quotes && chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = !in_quotes;
+                }
+                any = true;
+            }
             c if c.is_whitespace() && !in_quotes => {
                 if any || !cur.is_empty() {
                     args.push(std::mem::take(&mut cur));
@@ -186,17 +208,20 @@ fn win_cmdline_native(pid: u32) -> Option<String> {
             return None;
         }
         let us = &*(buf.as_ptr().cast::<UnicodeString>());
-        if us.buffer.is_null() || us.length < 2 {
+        let byte_len = us.length as usize;
+        if us.buffer.is_null() || byte_len < 2 || byte_len % 2 != 0 || us.length > us.maximum_length {
             return None;
         }
+        let buf_bytes = buf.len() * std::mem::size_of::<usize>();
+        let valid_bytes = if needed > 0 { (needed as usize).min(buf_bytes) } else { buf_bytes };
         let base = buf.as_ptr() as usize;
-        let end = base + buf.len() * std::mem::size_of::<usize>();
+        let end = base + valid_bytes;
         let ptr = us.buffer as usize;
-        let byte_len = us.length as usize;
         if ptr < base || ptr > end || byte_len > end - ptr || ptr % std::mem::align_of::<u16>() != 0 {
             return None;
         }
-        let slice = std::slice::from_raw_parts(us.buffer, byte_len / 2);
+        let offset = ptr - base;
+        let slice = std::slice::from_raw_parts(buf.as_ptr().cast::<u8>().add(offset).cast::<u16>(), byte_len / 2);
         let raw = String::from_utf16_lossy(slice);
         Some(split_win_cmdline(&raw))
     }

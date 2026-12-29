@@ -1927,6 +1927,7 @@ impl State {
                             !tid.is_empty()
                                 && self.swarm_of.contains_key(tid)
                                 && self.threads.get(tid).is_some_and(|t| (t.pebble_bits & PB_LIVE_SWARM_MEMBER) != 0)
+                                && self.pebble.task_all_children(tid).is_none()
                         }
                         _ => false,
                     };

@@ -302,12 +302,16 @@ fn is_dnp_cell(s: &str) -> bool {
     matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "yes" | "true" | "dnp" | "dnf" | "do not populate" | "not fitted")
 }
 /// Pre-upload sanity checks on an assembled board's `bom.csv`:
+/// - rejects malformed CSV (e.g. unclosed quotes) and invalid non-integer `Quantity` cells
 /// - flags duplicate LCSC part numbers split across multiple rows (ungrouped BOMs cause fabs to auto-uncheck rows)
 /// - flags BOM rows whose `Quantity` disagrees with the number of designators on that row
 /// (BOM vs CPL designator mismatches and DNP marks are checked against the KiCad design in `order_placed.rs`.)
 pub fn validate_assembly_bom(part_name: &str, bom_csv: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    let Some(bom_rows) = super::order_view::csv_rows(bom_csv) else { return problems };
+    let Some(bom_rows) = super::order_view::csv_rows(bom_csv) else {
+        problems.push(format!("{part_name}: bom.csv is malformed (unclosed quote)."));
+        return problems;
+    };
     let Some((bom_hdr, bom_data)) = bom_rows.split_first() else { return problems };
     let Some(bom_ref_col) = super::order_view::csv_col(bom_hdr, &super::order_view::REF_COLS) else { return problems };
     let qty_col = norm_csv_col(bom_hdr, &["quantity", "qty"]);
@@ -321,10 +325,10 @@ pub fn validate_assembly_bom(part_name: &str, bom_csv: &str) -> Vec<String> {
         let refs = super::order_view::csv_refs(row.get(bom_ref_col).map(String::as_str).unwrap_or(""));
         if refs.is_empty() { continue }
         if let Some(q_str) = qty_col.and_then(|c| row.get(c)).map(String::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-            if let Ok(q) = q_str.parse::<usize>() {
-                if q != refs.len() {
-                    qty_bad.push(format!("row {} ({}: qty {} != {} designators)", idx + 2, refs[0], q, refs.len()));
-                }
+            match q_str.parse::<usize>() {
+                Ok(q) if q == refs.len() => {}
+                Ok(q) => qty_bad.push(format!("row {} ({}: qty {} != {} designators)", idx + 2, refs[0], q, refs.len())),
+                Err(_) => qty_bad.push(format!("row {} ({}: invalid qty {:?})", idx + 2, refs[0], q_str)),
             }
         }
         if let Some(code) = lcsc_col.and_then(|c| row.get(c)).map(|s| s.trim().to_ascii_uppercase()).filter(|s| s.starts_with('C') && s.len() > 1 && s[1..].chars().all(|c| c.is_ascii_digit())) {
@@ -346,14 +350,20 @@ pub fn validate_assembly_bom(part_name: &str, bom_csv: &str) -> Vec<String> {
 /// Run `validate_manifest` plus assembled-board BOM grouping/quantity checks on files present inside `abs`.
 pub fn validate_manifest_files(abs: &Path, m: &Value, files: &[String]) -> Vec<String> {
     let mut problems = validate_manifest(m, files);
+    let is_assembled = |v: &Value| match v {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().unwrap_or(0.0) > 0.0,
+        Value::String(s) => !matches!(s.trim(), "" | "0"),
+        _ => false,
+    };
     for p in m["parts"].as_array().into_iter().flatten() {
-        let assemble = p["assemble"].as_u64().or_else(|| p["assemble"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
-        if assemble == 0 { continue }
+        if !is_assembled(&p["assemble"]) { continue }
         let bom_rel = p["files"]["bom"].as_str().unwrap_or("");
-        if !safe(bom_rel) { continue }
-        if let Ok(bom_csv) = std::fs::read_to_string(abs.join(bom_rel)) {
-            let name = p["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Board");
-            problems.extend(validate_assembly_bom(name, &bom_csv));
+        if bom_rel.is_empty() || !safe(bom_rel) { continue }
+        let name = p["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Board");
+        match std::fs::read_to_string(abs.join(bom_rel)) {
+            Ok(bom_csv) => problems.extend(validate_assembly_bom(name, &bom_csv)),
+            Err(e) => problems.push(format!("{name}: could not read {bom_rel}: {e}")),
         }
     }
     problems

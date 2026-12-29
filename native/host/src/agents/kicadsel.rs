@@ -277,7 +277,7 @@ mod tests {
         c.wait_with_output().unwrap()
     }
     #[test] fn a_windows_path_is_in_the_mixed_form_every_posix_sh_on_windows_takes() {
-        assert_eq!(sh_path(r"C:\Users\Jürgen O'Neil\AppData\Local\Backplane\kicad\10.99.0-bp.12\bin\kicad-cli.exe", true), "C:/Users/Jürgen O'Neil/AppData/Local/Backplane/kicad/10.99.0-bp.12/bin/kicad-cli.exe");
+        assert_eq!(sh_path(r"C:\Users\User Ä O'Test\AppData\Local\Backplane\kicad\10.99.0-bp.12\bin\kicad-cli.exe", true), "C:/Users/User Ä O'Test/AppData/Local/Backplane/kicad/10.99.0-bp.12/bin/kicad-cli.exe");
         assert_eq!(sh_path(r"\\?\C:\k\bin\kicad-cli.exe", true), "C:/k/bin/kicad-cli.exe");
         assert_eq!(sh_path(r"\\?\UNC\srv\share\bin\kicad-cli.exe", true), "//srv/share/bin/kicad-cli.exe");
         assert_eq!(sh_path(r"\\srv\share\kicad-cli.exe", true), "//srv/share/kicad-cli.exe");

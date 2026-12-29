@@ -1434,8 +1434,18 @@ pub mod placeq {
         /// the worker is to end once its queue is empty: its pane's container went away, or it was idle for a while (a new placement clears it)
         pub stop: bool }
     impl Q {
-        /// Queue a placement: a newer one for the same window replaces the older, which is never run.
-        pub fn push(&mut self, mut j: Job) { self.stop = false; self.seq += 1; j.seq = self.seq; if self.jobs.insert(j.hwnd, j.clone()).is_none() { self.order.push_back(j.hwnd) } }
+        /// Queue a placement: a newer one for the same window replaces the older, preserving `SWP_FRAMECHANGED` if queued.
+        pub fn push(&mut self, mut j: Job) {
+            const SWP_FRAMECHANGED: u32 = 0x0020;
+            self.stop = false; self.seq += 1; j.seq = self.seq;
+            if let Some(prev) = self.jobs.insert(j.hwnd, j.clone()) {
+                if (prev.flags & SWP_FRAMECHANGED) != 0 {
+                    if let Some(cur) = self.jobs.get_mut(&j.hwnd) { cur.flags |= SWP_FRAMECHANGED; }
+                }
+            } else {
+                self.order.push_back(j.hwnd);
+            }
+        }
         /// The window was hidden, destroyed or left the pane: what is queued for it is dropped (a placement asked before a hide loses).
         pub fn cancel(&mut self, hwnd: u64) { if self.jobs.remove(&hwnd).is_some() { self.order.retain(|&h| h != hwnd) } }
         /// Every queued placement inside `parent` (a container going away), dropped.
@@ -1807,7 +1817,16 @@ mod imp {
                     if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() { eprintln!("GPUI_LOG {}", serde_json::json!({"kicad_place_dropped": {"window": j.hwnd, "alive": ok, "pid": pid, "want_pid": j.pid, "inside": inside}})); }
                     return
                 }
-                unsafe { super::SetWindowPos(h, super::hwnd(j.after), j.x, j.y, j.w, j.h, j.flags); }
+                unsafe {
+                    if j.parent != 0 && (j.flags & windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED) != 0 {
+                        let st = super::GetWindowLongPtrW(h, super::GWL_STYLE) as u32;
+                        if (st & (super::super::WIN_MAXIMIZE_STYLE | super::super::WIN_MINIMIZE_STYLE)) != 0 {
+                            let cleared = st & !(super::super::WIN_MAXIMIZE_STYLE | super::super::WIN_MINIMIZE_STYLE);
+                            super::SetWindowLongPtrW(h, super::GWL_STYLE, cleared as isize);
+                        }
+                    }
+                    super::SetWindowPos(h, super::hwnd(j.after), j.x, j.y, j.w, j.h, j.flags);
+                }
             }
         }
         /// Queue `SetWindowPos(hwnd, after, x, y, w, h, flags)` for a KiCad window (`parent`: the container it must still be in, 0 none).
@@ -2509,10 +2528,6 @@ mod imp {
                 if let Some((sr, _)) = geometry(show) {
                     let st = GetWindowLongPtrW(s, GWL_STYLE) as u32;
                     if super::child_needs_resync(sr, w, h, st) {
-                        if (st & (super::WIN_MAXIMIZE_STYLE | super::WIN_MINIMIZE_STYLE)) != 0 {
-                            let cleared = st & !(super::WIN_MAXIMIZE_STYLE | super::WIN_MINIMIZE_STYLE);
-                            SetWindowLongPtrW(s, GWL_STYLE, cleared as isize);
-                        }
                         placer::set_pos(
                             show,
                             0,

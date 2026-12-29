@@ -1984,7 +1984,17 @@ impl Accounts {
                         { let mut g = self.inner.lock().unwrap(); if g.default_identity != ident { g.default_allowance = None } g.default_identity = ident; }
                         match self.claude_usage(None).await {
                             Ok(u) => { let n = now_s(); let mut g = self.inner.lock().unwrap(); g.default_allowance = Some(u.allowance(n, &label(data["email"].as_str().unwrap_or("")))); g.revision += 1; }
-                            Err(reason) => { let mut g = self.inner.lock().unwrap(); if g.default_allowance.as_ref().map_or(true, |a| a["state"] != "ok") { g.default_allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now,"source":"claude-cli-usage","reason":reason,"windows":[]})); g.revision += 1; } }
+                            Err(reason) => {
+                                let mut g = self.inner.lock().unwrap();
+                                match g.default_allowance.as_mut() {
+                                    Some(a) if a["state"] == "ok" => { a["state"] = json!("stale"); g.revision += 1; }
+                                    Some(a) if a["state"] == "stale" && a["windows"].as_array().is_some_and(|w| !w.is_empty()) => {}
+                                    _ => {
+                                        g.default_allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now,"source":"claude-cli-usage","reason":reason,"windows":[]}));
+                                        g.revision += 1;
+                                    }
+                                }
+                            }
                         }
                     }
                     r => {
@@ -2060,7 +2070,6 @@ fn apply_claude_default_fallback(
         if let Some(a) = default_allowance.as_mut() {
             if a["state"] == "ok" {
                 a["state"] = json!("stale");
-                a["attempted_at"] = json!(now);
                 *revision += 1;
             }
         }
@@ -2089,7 +2098,6 @@ fn apply_codex_default_read(
         if let Some(a) = default_codex_allowance.as_mut() {
             if a["state"] == "ok" {
                 a["state"] = json!("stale");
-                a["attempted_at"] = json!(now);
                 *revision += 1;
             }
         }
@@ -3214,7 +3222,7 @@ for l in sys.stdin:
         assert_eq!(logins["claude"]["email"], "user@example.com");
         assert_eq!(ident, "id-hash");
         assert_eq!(claude_al.as_ref().unwrap()["state"], "stale");
-        assert_eq!(claude_al.as_ref().unwrap()["attempted_at"], 200);
+        assert_eq!(claude_al.as_ref().unwrap()["at"], 100, "stale allowance must not advance timestamp over newer measured data");
         assert_eq!(claude_al.as_ref().unwrap()["windows"][0]["used_pct"], 42.0);
         assert_eq!(rev, 2);
 

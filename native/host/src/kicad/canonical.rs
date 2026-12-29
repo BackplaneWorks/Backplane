@@ -396,27 +396,30 @@ fn nul_paths(paths: &[String]) -> Vec<u8> {
     for p in paths { out.extend_from_slice(p.as_bytes()); out.push(0); }
     out
 }
-/// Drop untracked (`??`) design paths that no longer exist on disk (or were already filtered out of `files`)
+/// Drop untracked (`??`) design paths that no longer exist on disk (`NotFound`) or were already filtered out of `files`
 /// from both `untracked` and `files`. Tracked deletions are untouched because they are not in `untracked`.
-/// Returns the number of vanished untracked paths removed.
-fn filter_existing_untracked(top: &str, untracked: &mut Vec<String>, files: &mut Vec<String>) -> usize {
+/// Non-`NotFound` metadata errors (e.g. permission denied) are propagated instead of silently dropping the file.
+fn filter_existing_untracked(top: &str, untracked: &mut Vec<String>, files: &mut Vec<String>) -> Result<usize, String> {
     let root = std::path::Path::new(top);
     let mut vanished = std::collections::HashSet::new();
-    untracked.retain(|p| {
-        if !files.contains(p) {
-            return false;
+    let mut kept = Vec::with_capacity(untracked.len());
+    for p in untracked.drain(..) {
+        if !files.contains(&p) {
+            continue;
         }
-        if std::fs::symlink_metadata(root.join(p)).is_ok() {
-            true
-        } else {
-            vanished.insert(p.clone());
-            false
+        match std::fs::symlink_metadata(root.join(&p)) {
+            Ok(_) => kept.push(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                vanished.insert(p);
+            }
+            Err(e) => return Err(format!("could not inspect {p}: {e}")),
         }
-    });
+    }
+    *untracked = kept;
     if !vanished.is_empty() {
         files.retain(|p| !vanished.contains(p));
     }
-    vanished.len()
+    Ok(vanished.len())
 }
 /// What a commit to main did: the commit (short) and its files, and whether it was pushed.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -574,6 +577,8 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
     let skipped = |p: &str| { let abs = same_file(&format!("{top}/{p}")); skip.iter().any(|d| abs == *d || abs.starts_with(&format!("{d}.")) ) };
     let dirty = dirty_design(&top, skipped).await?;
     let mut files = dirty.files;
+    let mut untracked = dirty.untracked;
+    filter_existing_untracked(&top, &mut untracked, &mut files)?;
     if files.is_empty() { return Ok(Recorded::default()) }
     // the board families this commit adds or removes, seen before it is made (usage counting: settings/telemetry_usage.rs)
     let had_head = git::run_ro(&top, &["rev-parse", "-q", "--verify", "HEAD"]).await.code == 0;
@@ -621,8 +626,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
             keep.push(p);
         }
         files = keep;
-        let mut untracked = dirty.untracked;
-        filter_existing_untracked(&top, &mut untracked, &mut files);
+        filter_existing_untracked(&top, &mut untracked, &mut files)?;
         if files.is_empty() { return Ok(Recorded::default()) }
         let base = if had_head { "HEAD".to_string() } else { String::new() };
         let head_before = if had_head { git::run_ro(&top, &["rev-parse", "HEAD"]).await.out.trim().to_string() } else { String::new() };
@@ -649,7 +653,7 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
         if !untracked.is_empty() {
             let r = git::run_env_in(&top, &["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
             if r.code != 0 {
-                if filter_existing_untracked(&top, &mut untracked, &mut files) > 0 {
+                if filter_existing_untracked(&top, &mut untracked, &mut files)? > 0 {
                     if files.is_empty() { return Ok(Recorded::default()) }
                     all_nul = nul_paths(&files);
                     untracked_nul = nul_paths(&untracked);
@@ -1454,7 +1458,7 @@ mod tests {
             kept_untracked.to_string(),
             vanished_untracked.to_string(),
         ];
-        let removed = filter_existing_untracked(&main, &mut untracked, &mut files);
+        let removed = filter_existing_untracked(&main, &mut untracked, &mut files).unwrap();
         assert_eq!(removed, 1);
         assert_eq!(untracked, vec![kept_untracked]);
         assert_eq!(files, vec!["boards/main/main.kicad_pcb", tracked_deleted, kept_untracked]);

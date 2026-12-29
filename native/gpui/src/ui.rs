@@ -505,6 +505,7 @@ pub(crate) fn error_notice(cx: &mut Context<Backplane>, light: bool, error: &str
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.error.clear();
                     this.screens.page_refused = None;
+                    this.screens.projects.push_refused = None;
                     this.ui_epoch += 1;
                     cx.notify();
                 }))

@@ -796,8 +796,12 @@ impl Backplane {
         cx.notify();}
     /// An action for the hub from a click or key; one that goes somewhere (projects::leaves_page) closes the project's page first.
     pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if action=="room" {self.clear_transient_error();} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(Command::Action(action.into(),value));cx.notify();}
-    /// Clear a thread- or project-scoped refusal/error banner on navigation, keeping connection loss notices visible.
+    /// Clear a thread- or project-scoped refusal/error banner on navigation, keeping connection loss
+    /// and tracked project-push refusal notices visible (the dismiss button can still clear them).
     fn clear_transient_error(&mut self) {
+        if self.screens.projects.push_refused.as_ref().is_some_and(|(_, why)| *why == self.error) {
+            return;
+        }
         if ui::is_dismissible_error(&self.error) {
             self.error.clear();
             self.screens.page_refused = None;
@@ -837,7 +841,7 @@ impl Backplane {
         let old=self.selected.clone();
         let words=screens::drafts::leaving(&self.drafts,&old,&self.input.read(cx).content,self.project_page.is_some());
         screens::drafts::switch(&mut self.drafts,&old,"",&words);self.screens.drafts.set(&old,&words);
-        self.thread_switch("");self.voice_leave(&old,"",cx);self.selected.clear();self.clear_transient_error();
+        self.thread_switch("");self.voice_leave(&old,"",cx);self.selected.clear();
         let pictures=screens::attach::pictures(&self.data["thread"]).len();
         if self.project_page.is_some() {return;} // the box holds the page's text, no words of the thread
         if pictures>0 {self.input.update(cx,|i,cx|i.discard_images(pictures,&(1..=pictures).collect::<Vec<_>>(),cx));}

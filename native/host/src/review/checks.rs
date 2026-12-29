@@ -366,37 +366,54 @@ pub fn assembly(u: &Usage, pos: Option<(&str, &str)>, assembled: bool) -> Vec<Fi
         let wrong: Vec<String> = rows.iter().filter_map(|(r, side, _)| { let p = u.parts.iter().find(|p| &p.reference == r)?; let bot = side.as_ref()?.to_ascii_lowercase().starts_with('b'); ((p.layer == "B.Cu") != bot).then(|| r.clone()) }).collect();
         if !wrong.is_empty() { v.push(finding("assembly", "error", "asm_pos_side", format!("{name} puts {} on the other side than the board: {}", wrong.len(), wrong.iter().take(8).cloned().collect::<Vec<_>>().join(", ")), String::new(), vec![file_anchor(name)], "Export the placement file again from the saved board")) }
 
-        // Estimate board-to-placement frame transform `(y_sign, dx, dy)` from centered placed SMD parts so we can
-        // distinguish raw off-center footprint origins from placement rows that were already centroid-corrected.
+        // Estimate board-to-placement frame transform `(x_sign, y_sign, dx, dy)` from centered placed SMD parts
+        // (separately per side to handle mirrored bottom-side exports, falling back to combined anchors when both sides share a frame).
+        // Require >=2 anchors with distinct Y spread and unambiguous fit separation so a single-anchor or collinear board never guesses the sign.
+        let fit_frame = |subset: &[(&Part, (f64, f64))]| -> Option<(f64, f64, f64, f64)> {
+            if subset.len() < 2 { return None }
+            let y_min = subset.iter().map(|(p, _)| p.y).fold(f64::INFINITY, f64::min);
+            let y_max = subset.iter().map(|(p, _)| p.y).fold(f64::NEG_INFINITY, f64::max);
+            if (y_max - y_min) < 1.0 { return None }
+            let eval = |x_sign: f64, y_sign: f64| -> (f64, f64, f64) {
+                let dxs: Vec<f64> = subset.iter().map(|(p, (px, _))| px - x_sign * p.x).collect();
+                let dys: Vec<f64> = subset.iter().map(|(p, (_, py))| py - y_sign * p.y).collect();
+                let (dx, dy) = (median(dxs), median(dys));
+                let err: f64 = subset.iter().map(|(p, (px, py))| (px - (x_sign * p.x + dx)).hypot(py - (y_sign * p.y + dy))).sum();
+                (err, dx, dy)
+            };
+            let mut cands = [
+                (1.0, -1.0, eval(1.0, -1.0)),
+                (1.0, 1.0, eval(1.0, 1.0)),
+                (-1.0, -1.0, eval(-1.0, -1.0)),
+                (-1.0, 1.0, eval(-1.0, 1.0)),
+            ];
+            cands.sort_by(|a, b| a.2.0.total_cmp(&b.2.0));
+            let (xs, ys, (best_err, dx, dy)) = cands[0];
+            let second_err = cands[1].2.0;
+            // Reject ambiguous ties or poorly fitting anchor sets.
+            if (second_err - best_err) <= 1e-3 || best_err / (subset.len() as f64) > 0.25 {
+                return None;
+            }
+            Some((xs, ys, dx, dy))
+        };
         let anchors: Vec<(&Part, (f64, f64))> = rows.iter().filter_map(|(r, _, xy)| {
             let xy = (*xy)?;
             let p = u.parts.iter().find(|p| &p.reference == r)?;
             (p.smd && !p.dnp && !p.no_pos && p.pad_centroid.is_some() && p.pad_offset_mm < 0.1).then_some((p, xy))
         }).collect();
-        let frame: Option<(f64, f64, f64)> = if !anchors.is_empty() {
-            let fit = |y_sign: f64| -> (f64, f64, f64) {
-                let dxs: Vec<f64> = anchors.iter().map(|(p, (px, _))| px - p.x).collect();
-                let dys: Vec<f64> = anchors.iter().map(|(p, (_, py))| py - y_sign * p.y).collect();
-                let (dx, dy) = (median(dxs), median(dys));
-                let err: f64 = anchors.iter().map(|(p, (px, py))| (px - (p.x + dx)).hypot(py - (y_sign * p.y + dy))).sum();
-                (err, dx, dy)
-            };
-            let neg = fit(-1.0);
-            let pos_y = fit(1.0);
-            if neg.0 <= pos_y.0 { Some((-1.0, neg.1, neg.2)) } else { Some((1.0, pos_y.1, pos_y.2)) }
-        } else {
-            None
-        };
+        let top_anchors: Vec<(&Part, (f64, f64))> = anchors.iter().copied().filter(|(p, _)| p.layer != "B.Cu").collect();
+        let bot_anchors: Vec<(&Part, (f64, f64))> = anchors.iter().copied().filter(|(p, _)| p.layer == "B.Cu").collect();
+        let shared_frame = fit_frame(&anchors);
+        let top_frame = fit_frame(&top_anchors).or(shared_frame);
+        let bot_frame = fit_frame(&bot_anchors).or(shared_frame);
+
         let mut off_center: Vec<(&Part, f64)> = vec![];
         for (r, _, xy) in &rows {
             let Some(p) = u.parts.iter().find(|p| &p.reference == r) else { continue };
             if !p.smd || p.dnp || p.no_pos || p.pad_offset_mm < CENTROID_WARN_MM { continue }
-            let drift = match (frame, *xy, p.pad_centroid) {
-                (Some((y_sign, dx, dy)), Some((px, py)), Some((bx, by))) => {
-                    (px - (bx + dx)).hypot(py - (y_sign * by + dy))
-                }
-                _ => p.pad_offset_mm,
-            };
+            let frame = if p.layer == "B.Cu" { bot_frame } else { top_frame };
+            let (Some((x_sign, y_sign, dx, dy)), Some((px, py)), Some((bx, by))) = (frame, *xy, p.pad_centroid) else { continue };
+            let drift = (px - (x_sign * bx + dx)).hypot(py - (y_sign * by + dy));
             if drift >= CENTROID_WARN_MM {
                 off_center.push((p, drift));
             }
@@ -525,21 +542,35 @@ mod tests {
 		(pad "1" smd roundrect (at -0.5 0.0) (size 0.5 0.5))
 		(pad "2" smd roundrect (at 0.5 0.0) (size 0.5 0.5))
 	)
+	(footprint "Custom:OffCenterBottom"
+		(layer "B.Cu")
+		(at 50.0 30.0 180)
+		(attr smd)
+		(property "Reference" "J2")
+		(property "Value" "Header")
+		(pad "1" smd roundrect (at 0.0 0.0) (size 0.5 0.5))
+		(pad "2" smd roundrect (at 2.0 0.0) (size 0.5 0.5))
+	)
 )"#;
         let u = usage(pcb);
         let j1 = u.parts.iter().find(|p| p.reference == "J1").unwrap();
         assert!((j1.pad_offset_mm - 2.0).abs() < 1e-6, "J1 pad centroid is 2.0 mm from origin: {}", j1.pad_offset_mm);
         let (bx, by) = j1.pad_centroid.unwrap();
         assert!((bx - 30.0).abs() < 1e-6 && (by - 38.0).abs() < 1e-6, "got ({bx}, {by})");
+        let j2 = u.parts.iter().find(|p| p.reference == "J2").unwrap();
+        let (b2x, b2y) = j2.pad_centroid.unwrap();
+        assert!((b2x - 49.0).abs() < 1e-6 && (b2y - 30.0).abs() < 1e-6, "J2 rotated 180: got ({b2x}, {b2y})");
 
-        let kicad_pos = "Ref,Val,Package,PosX,PosY,Rot,Side\n\"R1\",\"10k\",\"R_0402\",10.0,-20.0,0.0,top\n\"J1\",\"USB-C\",\"OffCenterConnector\",30.0,-40.0,90.0,top\n\"C1\",\"100nF\",\"C_0402\",15.0,-25.0,0.0,top\n";
-        let rules: Vec<String> = assembly(&u, Some(("mfg/board-all-pos.csv", kicad_pos)), true).into_iter().map(|f| f.rule).collect();
+        let kicad_pos = "Ref,Val,Package,PosX,PosY,Rot,Side\n\"R1\",\"10k\",\"R_0402\",10.0,-20.0,0.0,top\n\"J1\",\"USB-C\",\"OffCenterConnector\",30.0,-40.0,90.0,top\n\"C1\",\"100nF\",\"C_0402\",15.0,-25.0,0.0,top\n\"J2\",\"Header\",\"OffCenterBottom\",50.0,-30.0,180.0,bottom\n";
+        let findings = assembly(&u, Some(("mfg/board-all-pos.csv", kicad_pos)), true);
+        let rules: Vec<String> = findings.iter().map(|f| f.rule.clone()).collect();
         assert!(rules.iter().any(|r| r == "asm_pos_side"), "must catch C1 wrong side: {rules:?}");
-        assert!(rules.iter().any(|r| r == "asm_pos_centroid"), "must catch J1 uncentered CPL origin: {rules:?}");
+        let cent = findings.iter().find(|f| f.rule == "asm_pos_centroid").expect("must catch off-center J1 and J2");
+        assert!(cent.title.contains("J1") && cent.title.contains("J2"), "{}", cent.title);
 
-        let fixed_cpl = "Designator,Mid X,Mid Y,Layer,Rotation\nR1,10.0mm,-20.0mm,Top,0\nJ1,30.0mm,-38.0mm,Top,90\nC1,15.0mm,-25.0mm,Bottom,0\n";
+        let fixed_cpl = "Designator,Mid X,Mid Y,Layer,Rotation\nR1,10.0mm,-20.0mm,Top,0\nJ1,30.0mm,-38.0mm,Top,90\nC1,15.0mm,-25.0mm,Bottom,0\nJ2,49.0mm,-30.0mm,Bottom,180\n";
         let rules2: Vec<String> = assembly(&u, Some(("mfg/cpl.csv", fixed_cpl)), true).into_iter().map(|f| f.rule).collect();
         assert!(!rules2.iter().any(|r| r == "asm_pos_side"), "unexpected side warning: {rules2:?}");
-        assert!(!rules2.iter().any(|r| r == "asm_pos_centroid"), "corrected CPL centroid must not false-positive: {rules2:?}");
+        assert!(!rules2.iter().any(|r| r == "asm_pos_centroid"), "corrected CPL centroids must not false-positive: {rules2:?}");
     }
 }
