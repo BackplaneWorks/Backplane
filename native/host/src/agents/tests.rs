@@ -2778,6 +2778,7 @@ mod tool_wait;
 mod wake_gap;
 mod parts;
 mod retry;
+mod hung_start;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD in an isolated folder"]
