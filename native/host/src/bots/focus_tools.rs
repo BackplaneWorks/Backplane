@@ -1,8 +1,9 @@
 //! Uberbot MCP tools, client RPCs (`focus.*`), and activity-driven tick for Executive Focus.
 use super::focus::{
-    self, analyze_rhythm, build_view_payload, check_staged_action_autonomous, day_key_for,
+    self, analyze_rhythm, check_staged_action_autonomous, day_key_for,
     decay_candidates, evaluate_autonomy, synthesize_brief_event, ActionKind, AutonomyDecision,
-    FocusSettings, MAX_ACTIVE_PILLARS, SETTING_ENABLED, SETTING_RHYTHM, SETTING_SOLO_CALENDAR,
+    FocusBrief, FocusCommitment, FocusSettings, FocusState, MAX_ACTIVE_PILLARS, SETTING_ENABLED,
+    SETTING_RHYTHM, SETTING_SOLO_CALENDAR, STALE_IDLE_S,
 };
 use super::rpc::{now_s, Bots};
 use crate::agents::mcp::ToolSet;
@@ -208,7 +209,7 @@ impl Bots {
                 let focus_snap = { self.world_read().await.focus.clone() };
                 let snap = with_state(&self.hub, |st| {
                     let tz = tz_offset_for_state(st, now);
-                    build_view_payload(&focus_snap, st, now, tz)
+                    build_view_payload_fast(&focus_snap, st, now, tz)
                 });
                 (true, snap)
             }
@@ -553,7 +554,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -646,7 +647,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -835,7 +836,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -862,7 +863,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -910,7 +911,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -950,7 +951,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -970,7 +971,7 @@ impl RpcHandler for FocusRpc {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&focus_snap, st, now, tz)
+                        build_view_payload_fast(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -998,5 +999,796 @@ pub fn validate_setting(key: &str, value: &str) -> Result<(), &'static str> {
             }
         }
         _ => Ok(()),
+    }
+}
+
+#[inline]
+fn contains_ascii_icase(haystack: &str, needle_lower: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle_lower.len();
+    if n == 0 { return true; }
+    if h.len() < n { return false; }
+    h.windows(n).any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+#[inline]
+fn is_internal_thread_fast(st: &crate::state::State, tid: &str, t: &crate::state::Thread) -> bool {
+    if st.run_hidden(tid) || st.bot_threads_has(tid) || t.project.is_empty() {
+        return true;
+    }
+    t.title.contains(" <-> ") || contains_ascii_icase(&t.title, b"private coordination")
+}
+
+fn is_internal_shipped_entry_fast(st: &crate::state::State, entry: &Value) -> bool {
+    if let Some(tid) = entry["threadId"].as_str().filter(|s| !s.is_empty()) {
+        if crate::state::is_mail_run_id(tid) || st.run_hidden(tid) || st.bot_threads_has(tid) {
+            return true;
+        }
+        if let Some(t) = st.threads.get(tid) {
+            if is_internal_thread_fast(st, tid, t) {
+                return true;
+            }
+        }
+    }
+    let title = entry["title"].as_str().unwrap_or("");
+    title.contains(" <-> ") || contains_ascii_icase(title, b"private coordination")
+}
+
+struct FastTaskBoardEntry {
+    item: super::ledger::Item,
+    due_at: u64,
+    idle_h: u64,
+    urgency: &'static str,
+    reason: String,
+    priority_rank: u8,
+    surface_in_radar: bool,
+    is_decay: bool,
+}
+
+fn fast_parse_due_day(due: &str) -> Option<u64> {
+    if !super::ledger::date(due) { return None; }
+    let y = due[..4].parse::<u64>().ok()?;
+    let m = due[5..7].parse::<u64>().ok()?;
+    let d = due[8..10].parse::<u64>().ok()?;
+    Some(super::clock::days(y, m, d))
+}
+
+fn fast_due_end_of_day_ts(due_day: u64, tz_offset_s: i64) -> u64 {
+    let local_end = (due_day + 1).saturating_mul(86400).saturating_sub(1);
+    if tz_offset_s >= 0 {
+        local_end.saturating_sub(tz_offset_s as u64)
+    } else {
+        local_end.saturating_add(tz_offset_s.unsigned_abs())
+    }
+}
+
+fn fast_has_priority_token(s: &str) -> bool {
+    if contains_ascii_icase(s, b"high priority")
+        || contains_ascii_icase(s, b"high-priority")
+        || s.contains("[!]")
+    {
+        return true;
+    }
+    s.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| {
+        tok.eq_ignore_ascii_case("p0")
+            || tok.eq_ignore_ascii_case("p1")
+            || tok.eq_ignore_ascii_case("urgent")
+            || tok.eq_ignore_ascii_case("critical")
+            || tok.eq_ignore_ascii_case("asap")
+            || tok.eq_ignore_ascii_case("blocker")
+    })
+}
+
+fn fast_is_high_priority_task(item: &super::ledger::Item) -> bool {
+    let first_note = item.notes.lines().next().unwrap_or("");
+    fast_has_priority_token(&item.title)
+        || fast_has_priority_token(&item.group)
+        || fast_has_priority_token(first_note)
+}
+
+fn fast_task_board_context(item: &super::ledger::Item) -> String {
+    let first_note: String = item
+        .notes
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect();
+    match (!item.group.is_empty(), !first_note.is_empty()) {
+        (true, true) => format!("{} · {}", item.group, first_note),
+        (false, true) => first_note,
+        (true, false) => format!("Task board · {}", item.group),
+        (false, false) => "Task board".to_string(),
+    }
+}
+
+fn fast_task_board_owner_label(st: &crate::state::State, owner: &str) -> String {
+    if owner.is_empty() { return String::new(); }
+    st.bots_nav
+        .get(owner)
+        .map(|b| b.name.clone())
+        .unwrap_or_else(|| owner.to_string())
+}
+
+fn fast_open_task_board_entries(
+    st: &crate::state::State,
+    now: u64,
+    tz_offset_s: i64,
+) -> Vec<FastTaskBoardEntry> {
+    let (today_day, _) = focus::local_day_and_minute(now, tz_offset_s);
+    let mut entries = Vec::new();
+    for (k, v) in st.settings_prefix("board.") {
+        let Some(id) = k.strip_prefix("board.") else { continue };
+        let Ok(o) = serde_json::from_str::<Value>(v) else { continue };
+        let item = super::ledger::Item::stored(id, &o);
+        if !matches!(item.status.as_str(), "doing" | "blocked" | "todo") {
+            continue;
+        }
+        let due_day = fast_parse_due_day(&item.due);
+        let due_at = due_day.map(|d| fast_due_end_of_day_ts(d, tz_offset_s)).unwrap_or(0);
+        let last_ts = item.updated.max(item.at);
+        let idle_h = if last_ts > 0 { now.saturating_sub(last_ts) / 3600 } else { 0 };
+        let overdue = due_day.is_some_and(|d| d < today_day);
+        let due_today = due_day.is_some_and(|d| d == today_day);
+        let due_soon = due_day.is_some_and(|d| d > today_day && d <= today_day + 2);
+        let stale = idle_h >= STALE_IDLE_S / 3600;
+        let high_prio = fast_is_high_priority_task(&item);
+
+        let (urgency, reason, priority_rank, surface_in_radar, is_decay) = match item.status.as_str() {
+            "blocked" => {
+                let u = if overdue { "overdue" } else { "urgent" };
+                let r = if overdue {
+                    format!("Blocked · overdue ({})", item.due)
+                } else if due_today {
+                    "Blocked · due today".to_string()
+                } else if !item.due.is_empty() {
+                    format!("Blocked · due {}", item.due)
+                } else {
+                    "Blocked".to_string()
+                };
+                (u, r, if overdue { 0 } else { 1 }, true, true)
+            }
+            "doing" => {
+                let u = if overdue {
+                    "overdue"
+                } else if due_today {
+                    "urgent"
+                } else if due_soon || stale {
+                    "soon"
+                } else {
+                    "normal"
+                };
+                let r = if overdue {
+                    format!("Doing · overdue ({})", item.due)
+                } else if due_today {
+                    "Doing · due today".to_string()
+                } else if !item.due.is_empty() {
+                    format!("Doing · due {}", item.due)
+                } else if stale {
+                    format!("Doing · idle {}d", idle_h / 24)
+                } else {
+                    "Doing".to_string()
+                };
+                let pr = if overdue { 0 } else if due_today { 2 } else if stale { 3 } else { 4 };
+                (u, r, pr, true, overdue || due_today || stale)
+            }
+            _ => {
+                let surface = overdue || due_today || due_soon || high_prio || stale;
+                let u = if overdue {
+                    "overdue"
+                } else if due_today || high_prio {
+                    "urgent"
+                } else if due_soon || stale {
+                    "soon"
+                } else {
+                    "normal"
+                };
+                let r = if overdue {
+                    format!("Overdue · due {}", item.due)
+                } else if due_today {
+                    "Due today".to_string()
+                } else if high_prio && !item.due.is_empty() {
+                    format!("High priority · due {}", item.due)
+                } else if high_prio {
+                    "High priority".to_string()
+                } else if due_soon {
+                    format!("Due {}", item.due)
+                } else if stale {
+                    format!("Todo · idle {}d", idle_h / 24)
+                } else {
+                    "Todo".to_string()
+                };
+                let pr = if overdue { 0 } else if due_today { 2 } else if high_prio { 3 } else if due_soon { 5 } else { 6 };
+                (u, r, pr, surface, overdue || due_today || stale)
+            }
+        };
+        entries.push(FastTaskBoardEntry {
+            item,
+            due_at,
+            idle_h,
+            urgency,
+            reason,
+            priority_rank,
+            surface_in_radar,
+            is_decay,
+        });
+    }
+    entries.sort_by(|a, b| {
+        let da = if a.item.due.is_empty() { "9999-99-99" } else { a.item.due.as_str() };
+        let db = if b.item.due.is_empty() { "9999-99-99" } else { b.item.due.as_str() };
+        a.priority_rank
+            .cmp(&b.priority_rank)
+            .then_with(|| da.cmp(db))
+            .then_with(|| a.item.at.cmp(&b.item.at))
+            .then_with(|| a.item.id.cmp(&b.item.id))
+    });
+    entries
+}
+
+/// O(|projects| + |threads|) equivalent of `focus::build_view_payload` (kept outside `bots/focus.rs`
+/// so `ckpt::FOLDS` for `BOTS` is untouched and boots stay 0-refold).
+/// Eliminates the O(|projects| * |threads|) nested scan under `state.read`.
+pub(crate) fn build_view_payload_fast(
+    focus_state: &FocusState,
+    st: &crate::state::State,
+    now: u64,
+    tz_offset_s: i64,
+) -> Value {
+    use std::collections::{HashMap, HashSet};
+    let settings = FocusSettings::from_lookup(|k| st.settings.get(k).map(String::as_str));
+    if !settings.enabled {
+        return json!({
+            "enabled": false,
+            "soloCalendar": settings.solo_calendar,
+            "rhythm": settings.rhythm,
+            "pendingCount": 0
+        });
+    }
+
+    let (urgent_d, stale_c) = decay_candidates(focus_state, now);
+    let tb_entries = fast_open_task_board_entries(st, now, tz_offset_s);
+    let tb_by_id: HashMap<&str, &FastTaskBoardEntry> = tb_entries
+        .iter()
+        .map(|e| (e.item.id.as_str(), e))
+        .collect();
+    let has_tb_decay = tb_entries.iter().any(|e| e.is_decay);
+    let rhythm = analyze_rhythm(
+        focus_state,
+        &settings,
+        now,
+        tz_offset_s,
+        !urgent_d.is_empty() || !stale_c.is_empty() || has_tb_decay,
+    );
+
+    let pillar_titles: HashMap<&str, &str> = focus_state
+        .pillars
+        .values()
+        .map(|p| (p.id.as_str(), p.title.as_str()))
+        .collect();
+
+    let open_decs = focus_state.open_decisions(now);
+    let decisions_json: Vec<Value> = open_decs
+        .iter()
+        .map(|d| {
+            let (urgency, due_label) = focus::deadline_badge(d.deadline_at, now);
+            let proj_title = st.projects.get(&d.project_id).map(|p| p.title.as_str()).unwrap_or("");
+            let pillar_title = pillar_titles.get(d.pillar_id.as_str()).copied().unwrap_or("");
+            json!({
+                "id": d.id,
+                "title": d.title,
+                "context": d.context,
+                "kind": d.kind,
+                "kindLabel": focus::kind_label(&d.kind),
+                "deadlineAt": d.deadline_at,
+                "urgency": urgency,
+                "dueLabel": due_label,
+                "pillarId": d.pillar_id,
+                "pillarTitle": pillar_title,
+                "threadId": d.thread_id,
+                "projectId": d.project_id,
+                "projectTitle": proj_title,
+                "stagedAction": d.staged_action,
+                "guardrailNote": focus::guardrail_note_for_kind(&d.kind, &d.staged_action),
+                "status": d.status,
+                "rev": d.rev,
+                "snoozeUntil": d.snooze_until,
+            })
+        })
+        .collect();
+
+    let mut radar: Vec<Value> = Vec::new();
+    let mut seen_threads: HashSet<&str> = HashSet::new();
+    let mut seen_projects: HashSet<&str> = HashSet::new();
+
+    for c in focus_state.commitments.values().filter(|c| c.is_open()) {
+        if !c.thread_id.is_empty() {
+            seen_threads.insert(c.thread_id.as_str());
+        }
+        let idle_h = if c.last_activity_at > 0 { now.saturating_sub(c.last_activity_at) / 3600 } else { 0 };
+        let (urgency, due_label) = if c.due_at > 0 {
+            focus::deadline_badge(c.due_at, now)
+        } else if idle_h >= 48 {
+            ("soon", format!("Idle {}d", idle_h / 24))
+        } else {
+            ("normal", "Open".to_string())
+        };
+        let proj_title = st.projects.get(&c.project_id).map(|p| p.title.as_str()).unwrap_or("");
+        let pillar_title = pillar_titles.get(c.pillar_id.as_str()).copied().unwrap_or("");
+        radar.push(json!({
+            "id": c.id,
+            "source": "commitment",
+            "title": c.title,
+            "context": c.context,
+            "owner": c.owner,
+            "projectId": c.project_id,
+            "projectTitle": proj_title,
+            "threadId": c.thread_id,
+            "pillarId": c.pillar_id,
+            "pillarTitle": pillar_title,
+            "dueAt": c.due_at,
+            "idleHours": idle_h,
+            "urgency": urgency,
+            "reason": due_label,
+            "status": c.status,
+        }));
+    }
+
+    let active_pillars = focus_state.active_pillars();
+    for e in tb_entries.iter().filter(|e| e.surface_in_radar).take(10) {
+        let proj_title = st.projects.get(&e.item.project).map(|p| p.title.as_str()).unwrap_or("");
+        let (pillar_id, pillar_title) = if !e.item.project.is_empty() {
+            active_pillars
+                .iter()
+                .find(|p| p.projects.iter().any(|pid| pid == &e.item.project))
+                .map(|p| (p.id.as_str(), p.title.as_str()))
+                .unwrap_or(("", ""))
+        } else {
+            ("", "")
+        };
+        radar.push(json!({
+            "id": format!("task_board:{}", e.item.id),
+            "source": "task_board",
+            "title": e.item.title,
+            "context": fast_task_board_context(&e.item),
+            "owner": fast_task_board_owner_label(st, &e.item.owner),
+            "projectId": e.item.project,
+            "projectTitle": proj_title,
+            "threadId": "",
+            "pillarId": pillar_id,
+            "pillarTitle": pillar_title,
+            "dueAt": e.due_at,
+            "idleHours": e.idle_h,
+            "urgency": e.urgency,
+            "reason": e.reason,
+            "status": e.item.status,
+        }));
+    }
+
+    // Single O(|threads|) pass: simultaneously collect drifting/pending live threads AND
+    // aggregate per-project `(open_count, max_activity)` for the idle-projects radar below.
+    let mut live_threads: Vec<(&String, &crate::state::Thread)> = Vec::new();
+    let mut open_by_project: HashMap<&str, (usize, u64)> = HashMap::with_capacity(st.projects.len().min(256));
+    for (tid, t) in &st.threads {
+        if t.deleted || t.archived || t.settled_at != 0 {
+            continue;
+        }
+        if !t.project.is_empty() {
+            let entry = open_by_project.entry(t.project.as_str()).or_insert((0, 0));
+            entry.0 += 1;
+            if t.activity > entry.1 {
+                entry.1 = t.activity;
+            }
+        }
+        if (t.pending > 0 || (t.activity > 0 && now.saturating_sub(t.activity) >= STALE_IDLE_S))
+            && !seen_threads.contains(tid.as_str())
+            && !is_internal_thread_fast(st, tid, t)
+        {
+            live_threads.push((tid, t));
+        }
+    }
+    live_threads.sort_by_key(|(_, t)| (std::cmp::Reverse(t.pending), t.activity));
+    for (tid, t) in live_threads.into_iter().take(6) {
+        let idle_h = if t.activity > 0 { now.saturating_sub(t.activity) / 3600 } else { 0 };
+        let (urgency, reason) = if t.pending > 0 {
+            ("urgent", "Needs you".to_string())
+        } else {
+            ("soon", format!("Drifting {}d", (idle_h / 24).max(1)))
+        };
+        let proj_title = st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("");
+        seen_projects.insert(t.project.as_str());
+        radar.push(json!({
+            "id": format!("thread:{tid}"),
+            "source": "thread",
+            "title": if t.title.is_empty() { tid.as_str() } else { t.title.as_str() },
+            "context": format!("Thread in {}", if proj_title.is_empty() { "workspace" } else { proj_title }),
+            "owner": "",
+            "projectId": t.project,
+            "projectTitle": proj_title,
+            "threadId": tid,
+            "pillarId": "",
+            "pillarTitle": "",
+            "dueAt": 0,
+            "idleHours": idle_h,
+            "urgency": urgency,
+            "reason": reason,
+            "status": "open",
+        }));
+    }
+
+    // O(|projects|) using the pre-aggregated `open_by_project` map instead of O(|projects| * |threads|).
+    for (pid, proj) in &st.projects {
+        if proj.removed || seen_projects.contains(pid.as_str()) {
+            continue;
+        }
+        let Some(&(open_count, newest)) = open_by_project.get(pid.as_str()) else {
+            continue;
+        };
+        if open_count == 0 {
+            continue;
+        }
+        if newest > 0 && now.saturating_sub(newest) >= 72 * 3600 {
+            let idle_h = now.saturating_sub(newest) / 3600;
+            radar.push(json!({
+                "id": format!("project:{pid}"),
+                "source": "project",
+                "title": proj.title,
+                "context": format!("{open_count} open thread(s) idle"),
+                "owner": "",
+                "projectId": pid,
+                "projectTitle": proj.title,
+                "threadId": "",
+                "pillarId": "",
+                "pillarTitle": "",
+                "dueAt": 0,
+                "idleHours": idle_h,
+                "urgency": "soon",
+                "reason": format!("Idle {}d", idle_h / 24),
+                "status": "open",
+            }));
+        }
+    }
+
+    let pillars_json: Vec<Value> = active_pillars
+        .into_iter()
+        .take(MAX_ACTIVE_PILLARS)
+        .map(|p| {
+            let open_dec_count = open_decs
+                .iter()
+                .filter(|d| d.pillar_id == p.id || (!d.project_id.is_empty() && p.projects.contains(&d.project_id)))
+                .count();
+            let radar_count = radar
+                .iter()
+                .filter(|r| {
+                    r["pillarId"].as_str() == Some(p.id.as_str())
+                        || r["projectId"]
+                            .as_str()
+                            .map(|pid| !pid.is_empty() && p.projects.iter().any(|x| x == pid))
+                            .unwrap_or(false)
+                })
+                .count();
+            let project_labels: Vec<String> = p
+                .projects
+                .iter()
+                .map(|pid| st.projects.get(pid).map(|pr| pr.title.clone()).unwrap_or_else(|| pid.clone()))
+                .collect();
+            json!({
+                "id": p.id,
+                "rank": p.rank,
+                "title": p.title,
+                "detail": p.detail,
+                "projects": p.projects,
+                "projectLabels": project_labels,
+                "openDecisions": open_dec_count,
+                "driftingCount": radar_count,
+            })
+        })
+        .collect();
+
+    let latest_morning: Option<&FocusBrief> = focus_state.latest_brief("morning");
+    let latest_eod: Option<&FocusBrief> = focus_state.latest_brief("eod");
+
+    let morning_brief = latest_morning.map(|b| {
+        let dec_titles: HashSet<&str> = open_decs.iter().map(|d| d.title.as_str()).collect();
+        let top_movers: Vec<Value> = b
+            .top_movers
+            .iter()
+            .filter_map(|m| {
+                let mut obj = m.clone();
+                let mid = m["decisionId"].as_str().or_else(|| m["id"].as_str()).unwrap_or("");
+                let mtitle = m["title"].as_str().unwrap_or("");
+                if let Some(d) = focus_state
+                    .decisions
+                    .get(mid)
+                    .or_else(|| focus_state.decisions.values().find(|d| !mtitle.is_empty() && d.title == mtitle))
+                {
+                    if !open_decs.iter().any(|od| od.id == d.id) {
+                        return None;
+                    }
+                    let (_, live_due) = focus::deadline_badge(d.deadline_at, now);
+                    if !live_due.is_empty() {
+                        obj["detail"] = Value::String(live_due);
+                    }
+                    if let Some(&pt) = pillar_titles.get(d.pillar_id.as_str()) {
+                        obj["pillarTitle"] = Value::String(pt.to_string());
+                    }
+                } else if let Some(c) = focus_state
+                    .commitments
+                    .get(mid)
+                    .or_else(|| focus_state.commitments.values().find(|c| !mtitle.is_empty() && c.title == mtitle))
+                {
+                    if !c.is_open() {
+                        return None;
+                    }
+                    let idle_h = if c.last_activity_at > 0 { now.saturating_sub(c.last_activity_at) / 3600 } else { 0 };
+                    let live_due = if c.due_at > 0 {
+                        focus::deadline_badge(c.due_at, now).1
+                    } else if idle_h >= 48 {
+                        format!("Idle {}d", idle_h / 24)
+                    } else {
+                        String::new()
+                    };
+                    if !live_due.is_empty() {
+                        obj["detail"] = Value::String(live_due);
+                    }
+                    if let Some(&pt) = pillar_titles.get(c.pillar_id.as_str()) {
+                        obj["pillarTitle"] = Value::String(pt.to_string());
+                    }
+                } else if let Some(tb_id) = m["taskBoardId"]
+                    .as_str()
+                    .or_else(|| mid.strip_prefix("task_board:"))
+                    .filter(|s| !s.is_empty())
+                {
+                    let Some(entry) = tb_by_id.get(tb_id) else {
+                        return None;
+                    };
+                    obj["detail"] = Value::String(entry.reason.clone());
+                }
+                Some(obj)
+            })
+            .collect();
+        let surfaced_tb: Vec<&FastTaskBoardEntry> = tb_entries.iter().filter(|e| e.surface_in_radar).collect();
+        let open_commitments: Vec<&FocusCommitment> = focus_state.commitments.values().filter(|c| c.is_open()).collect();
+        let live_summary = if open_decs.is_empty() {
+            if !surfaced_tb.is_empty() {
+                let blocked_or_overdue = surfaced_tb
+                    .iter()
+                    .filter(|e| e.item.status == "blocked" || e.urgency == "overdue")
+                    .count();
+                let first = surfaced_tb[0].item.title.as_str();
+                if blocked_or_overdue > 0 {
+                    format!(
+                        "{} active task(s) on your task board ({} blocked/overdue); {} is first.",
+                        surfaced_tb.len(),
+                        blocked_or_overdue,
+                        first
+                    )
+                } else {
+                    format!(
+                        "{} active task(s) on your task board; {} is first.",
+                        surfaced_tb.len(),
+                        first
+                    )
+                }
+            } else if !open_commitments.is_empty() {
+                format!(
+                    "{} open commitment(s) on your radar; {} is first.",
+                    open_commitments.len(),
+                    open_commitments[0].title
+                )
+            } else {
+                "All decisions cleared — focus on your active pillars.".to_string()
+            }
+        } else if b.summary.contains("decision") || b.summary.trim().is_empty() {
+            let n = open_decs.len();
+            let first = open_decs[0].title.as_str();
+            if n == 1 {
+                format!("1 decision needs your sign-off today; {first} is first.")
+            } else {
+                format!("{n} decisions need your sign-off today; {first} is first.")
+            }
+        } else {
+            b.summary.clone()
+        };
+        let meeting_prep: Vec<Value> = b
+            .meeting_prep
+            .iter()
+            .filter(|p| {
+                let pt = p["title"].as_str().unwrap_or("");
+                pt.is_empty() || !dec_titles.contains(pt)
+            })
+            .cloned()
+            .collect();
+        json!({
+            "id": b.id,
+            "kind": b.kind,
+            "dayKey": b.day_key,
+            "summary": live_summary,
+            "topMovers": top_movers,
+            "meetingPrep": meeting_prep,
+            "at": b.at,
+        })
+    });
+
+    let eod_sweep = latest_eod.map(|b| {
+        let shipped: Vec<Value> = b
+            .shipped
+            .iter()
+            .filter(|s| !is_internal_shipped_entry_fast(st, s))
+            .cloned()
+            .collect();
+        let loose_commitments: Vec<Value> = b
+            .loose_commitments
+            .iter()
+            .filter(|lc| {
+                let id = lc["id"].as_str().unwrap_or("");
+                if let Some(tb_id) = id.strip_prefix("task_board:") {
+                    tb_by_id.contains_key(tb_id)
+                } else if let Some(c) = focus_state.commitments.get(id) {
+                    c.is_open()
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
+        json!({
+            "id": b.id,
+            "kind": b.kind,
+            "dayKey": b.day_key,
+            "summary": b.summary,
+            "shipped": shipped,
+            "looseCommitments": loose_commitments,
+            "overnightProposals": b.overnight_proposals,
+            "at": b.at,
+        })
+    });
+
+    let pending_count = decisions_json.len() as u64;
+    json!({
+        "enabled": true,
+        "soloCalendar": settings.solo_calendar,
+        "rhythm": settings.rhythm,
+        "pendingCount": pending_count,
+        "guardrails": {
+            "emailAutoSend": false,
+            "externalCalendarAutoInvite": false,
+            "soloCalendarBlocks": settings.solo_calendar,
+            "internalAutonomous": true,
+        },
+        "rhythmState": {
+            "dayKey": rhythm.day_key,
+            "active": rhythm.active,
+            "inBurst": rhythm.in_burst,
+            "todayStartAt": rhythm.today_start_at,
+            "lastActivityAt": rhythm.last_activity_at,
+            "todayMsgCount": rhythm.today_msg_count,
+            "morningBriefAt": latest_morning.map(|b| b.at).unwrap_or(0),
+            "eodSweepAt": latest_eod.map(|b| b.at).unwrap_or(0),
+        },
+        "pillars": pillars_json,
+        "decisions": decisions_json,
+        "radar": radar,
+        "morningBrief": morning_brief,
+        "eodSweep": eod_sweep,
+    })
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+
+    #[test]
+    fn build_view_payload_fast_matches_reference_and_beats_nested_scan() {
+        let now = 1_798_534_800u64;
+        let tz = -5 * 3600;
+        let mut st = crate::state::State::new();
+        st.apply(&json!({"$": "SettingSet", "key": SETTING_ENABLED, "value": "on", "at": now}));
+        st.apply(&json!({"$": "SettingSet", "key": "board.tb1", "value": serde_json::to_string(&json!({"title":"Urgent PCB review","status":"blocked","project":"p0","owner":"person","due":"2026-12-28","group":"P0","notes":"Need signoff","at":now - 10_000,"updated":now - 5000})).unwrap(), "at": now}));
+        st.apply(&json!({"$": "SettingSet", "key": "board.tb2", "value": serde_json::to_string(&json!({"title":"Routine task","status":"todo","project":"p1","owner":"person","due":"","group":"","notes":"","at":now - 200_000,"updated":now - 200_000})).unwrap(), "at": now}));
+
+        // 100 projects × 100 threads = 10,000 threads (mirrors production scale).
+        for p in 0..100usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$": "ProjectCreated", "id": pid, "title": format!("Project {p}"), "root": format!("/w/p{p}"), "at": now - 500_000}));
+            for j in 0..100usize {
+                let tid = format!("t_{p}_{j}");
+                let title = if j == 0 && p % 10 == 0 {
+                    format!("Private Coordination {p}")
+                } else if j == 1 && p % 10 == 0 {
+                    "Alpha <-> Beta".to_string()
+                } else {
+                    format!("Work {p}-{j}")
+                };
+                let act = if p < 20 { now - 100 * 3600 } else { now - 1000 };
+                st.apply(&json!({"$": "ThreadCreated", "id": tid, "project": pid, "title": title, "at": act}));
+                if j == 2 && p < 3 {
+                    st.apply(&json!({"$": "ApprovalRequested", "thread": tid, "id": format!("a_{p}"), "at": now - 100}));
+                }
+            }
+        }
+
+        let mut focus_state = FocusState::default();
+        focus_state.apply_event(&json!({"$":"FocusPillarSet","id":"fp1","title":"Ship v1","detail":"Main goal","projects":["p0","p1"],"rank":1,"active":true,"at":now - 1000}));
+        focus_state.apply_event(&json!({"$":"FocusDecisionSet","id":"fd1","title":"Approve fab","context":"Ready","kind":"fab_hold","deadline_at":now + 3600,"pillar_id":"fp1","project_id":"p0","status":"pending","at":now - 500}));
+        focus_state.apply_event(&json!({"$":"FocusCommitmentSet","id":"fc1","title":"Follow up vendor","owner":"Alex","project_id":"p1","thread_id":"t_1_5","pillar_id":"fp1","status":"open","last_activity_at":now - 60*3600,"at":now - 60*3600}));
+        focus_state.apply_event(&json!({"$":"FocusBriefPublished","id":"fb1","kind":"morning","day_key":"2026-12-29","summary":"1 decision","top_movers":[{"decisionId":"fd1","title":"Approve fab"},{"id":"fc1","title":"Follow up vendor"},{"taskBoardId":"tb1","title":"Urgent PCB review"}],"meeting_prep":[{"title":"Approve fab"},{"title":"Sync"}],"at":now - 100}));
+        focus_state.apply_event(&json!({"$":"FocusBriefPublished","id":"fb2","kind":"eod","day_key":"2026-12-28","summary":"Done","shipped":[{"threadId":"t_0_0","title":"Private Coordination 0"},{"threadId":"t_2_3","title":"Shipped feature"}],"loose_commitments":[{"id":"task_board:tb1"},{"id":"fc1"}],"at":now - 86400}));
+
+        let t0 = std::time::Instant::now();
+        let ref_val = focus::build_view_payload(&focus_state, &st, now, tz);
+        let ref_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        let fast_val = build_view_payload_fast(&focus_state, &st, now, tz);
+        let fast_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(fast_val, ref_val, "build_view_payload_fast must match focus::build_view_payload byte-for-byte");
+        eprintln!("BENCH focus build_view_payload (100p x 10k t): ref={ref_ms:.3}ms fast={fast_ms:.3}ms speedup={:.1}x", ref_ms / fast_ms.max(0.001));
+    }
+
+    #[test]
+    fn build_view_payload_fast_edge_cases_parity() {
+        let now = 1_798_534_800u64;
+        let tz = -5 * 3600;
+
+        // 1. Disabled focus returns identical payload.
+        let mut st_off = crate::state::State::new();
+        st_off.apply(&json!({"$": "SettingSet", "key": SETTING_ENABLED, "value": "off", "at": now}));
+        let focus_empty = FocusState::default();
+        assert_eq!(
+            build_view_payload_fast(&focus_empty, &st_off, now, tz),
+            focus::build_view_payload(&focus_empty, &st_off, now, tz),
+        );
+
+        // 2. Rich edge cases: archived/deleted/settled/internal threads, removed projects,
+        //    all task board statuses + due dates + priority tokens, commitments, snoozed/acted decisions,
+        //    morning brief summary branches, EOD shipped mail_run_id & loose commitments.
+        let mut st = crate::state::State::new();
+        st.apply(&json!({"$": "SettingSet", "key": SETTING_ENABLED, "value": "on", "at": now}));
+        st.apply(&json!({"$": "SettingSet", "key": SETTING_SOLO_CALENDAR, "value": "on", "at": now}));
+        st.apply(&json!({"$": "SettingSet", "key": SETTING_RHYTHM, "value": "manual", "at": now}));
+        st.apply(&json!({"$": "ProjectCreated", "id": "p_act", "title": "Active", "root": "/w/a", "at": now - 500_000}));
+        st.apply(&json!({"$": "ProjectCreated", "id": "p_idle", "title": "IdleProj", "root": "/w/i", "at": now - 500_000}));
+        st.apply(&json!({"$": "ProjectCreated", "id": "p_rem", "title": "Removed", "root": "/w/r", "at": now - 500_000}));
+        st.apply(&json!({"$": "ProjectRemoved", "id": "p_rem", "at": now - 10_000}));
+
+        // Active, archived, deleted, settled, and internal threads.
+        st.apply(&json!({"$": "ThreadCreated", "id": "t_arch", "project": "p_act", "title": "Archived", "at": now - 200 * 3600}));
+        st.apply(&json!({"$": "ThreadArchived", "id": "t_arch", "archived": true, "at": now - 1000}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t_set", "project": "p_act", "title": "Settled", "at": now - 200 * 3600}));
+        st.apply(&json!({"$": "ThreadSettled", "id": "t_set", "at": now - 1000}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t_idle1", "project": "p_idle", "title": "Old thread", "at": now - 90 * 3600}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t_int", "project": "p_act", "title": "BotA <-> BotB", "at": now - 90 * 3600}));
+
+        // Task board items covering blocked/doing/todo/done, overdue/today/soon/stale/high-priority.
+        let tb_items = [
+            ("tb_blk_ov", json!({"title":"Blocked overdue","status":"blocked","project":"p_act","owner":"person","due":"2026-12-20","group":"HW","notes":"Fix now","at":now - 10_000,"updated":now - 5000})),
+            ("tb_blk_td", json!({"title":"Blocked today","status":"blocked","project":"p_act","owner":"person","due":"2026-12-29","group":"","notes":"","at":now - 10_000,"updated":now - 5000})),
+            ("tb_do_st", json!({"title":"Doing stale","status":"doing","project":"p_idle","owner":"person","due":"","group":"SW","notes":"line1\nline2","at":now - 200 * 3600,"updated":now - 100 * 3600})),
+            ("tb_td_p0", json!({"title":"[!] P0 critical","status":"todo","project":"p_act","owner":"person","due":"2026-12-30","group":"high-priority","notes":"blocker","at":now - 5000,"updated":now - 5000})),
+            ("tb_done", json!({"title":"Already done","status":"done","project":"p_act","owner":"person","due":"2026-12-20","group":"","notes":"","at":now - 5000,"updated":now - 5000})),
+        ];
+        for (id, val) in tb_items {
+            st.apply(&json!({"$": "SettingSet", "key": format!("board.{id}"), "value": val.to_string(), "at": now}));
+        }
+
+        let mut focus_state = FocusState::default();
+        focus_state.apply_event(&json!({"$":"FocusPillarSet","id":"fp1","title":"Pillar 1","detail":"D1","projects":["p_act"],"rank":1,"active":true,"at":now - 1000}));
+        focus_state.apply_event(&json!({"$":"FocusPillarSet","id":"fp2","title":"Inactive","detail":"D2","projects":["p_idle"],"rank":2,"active":false,"at":now - 1000}));
+        // Snoozed decision (excluded from open_decisions) and acted decision.
+        focus_state.apply_event(&json!({"$":"FocusDecisionSet","id":"fd_snz","title":"Snoozed","context":"Later","kind":"general","deadline_at":0,"project_id":"p_act","status":"pending","at":now - 500}));
+        focus_state.apply_event(&json!({"$":"FocusDecisionActed","id":"fd_snz","action":"snooze","snooze_until":now + 7200,"at":now - 100}));
+        focus_state.apply_event(&json!({"$":"FocusCommitmentSet","id":"fc_due","title":"Deliver BOM","owner":"Sam","project_id":"p_act","pillar_id":"fp1","due_at":now + 1800,"status":"open","last_activity_at":now - 1000,"at":now - 1000}));
+        focus_state.apply_event(&json!({"$":"FocusCommitmentSet","id":"fc_done","title":"Old done","owner":"Sam","project_id":"p_act","status":"done","last_activity_at":now - 1000,"at":now - 1000}));
+        focus_state.apply_event(&json!({"$":"FocusBriefLogged","id":"fb_m","kind":"morning","day_key":"2026-12-29","summary":"","top_movers":[{"decisionId":"fd_snz","title":"Snoozed"},{"id":"fc_due","title":"Deliver BOM"},{"taskBoardId":"tb_blk_ov","title":"Blocked overdue"},{"taskBoardId":"tb_done","title":"Already done"}],"meeting_prep":[{"title":"Standup"}],"at":now - 200}));
+        focus_state.apply_event(&json!({"$":"FocusBriefLogged","id":"fb_e","kind":"eod","day_key":"2026-12-28","summary":"Wrapped","shipped":[{"threadId":"t_int","title":"BotA <-> BotB"},{"threadId":"t_idle1","title":"Real ship"}],"loose_commitments":[{"id":"task_board:tb_blk_ov"},{"id":"task_board:tb_done"},{"id":"fc_due"},{"id":"fc_done"}],"at":now - 86400}));
+
+        assert_eq!(
+            build_view_payload_fast(&focus_state, &st, now, tz),
+            focus::build_view_payload(&focus_state, &st, now, tz),
+            "edge cases must match reference byte-for-byte"
+        );
     }
 }

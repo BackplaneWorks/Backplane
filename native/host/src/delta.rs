@@ -355,6 +355,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_window: Option<&'a Value>,
     pub old_thread_parts: Option<&'a crate::present::thread::DeferredThreadParts>,
     pub new_thread_parts: Option<&'a crate::present::thread::DeferredThreadParts>,
+    pub old_enrich: Option<&'a crate::session::EnrichPayload>,
+    pub new_enrich: Option<&'a crate::session::EnrichPayload>,
 }
 
 impl<'a> SnapDiffCtx<'a> {
@@ -410,6 +412,28 @@ fn resolve_thread_key_val<'a>(
                     return v;
                 }
             }
+        }
+    }
+    body_val
+}
+
+#[inline]
+fn is_enrich_shown_key(k: &str) -> bool {
+    matches!(
+        k,
+        "home" | "presence" | "fleet" | "secondMachinePrompt" | "memoryConflicts" | "memoryConflictUid"
+    )
+}
+
+#[inline]
+fn resolve_enrich_val<'a>(
+    k: &str,
+    body_val: &'a Value,
+    enrich: Option<&'a crate::session::EnrichPayload>,
+) -> &'a Value {
+    if let Some(e) = enrich {
+        if let Some(v) = e.get(k) {
+            return v;
         }
     }
     body_val
@@ -536,6 +560,7 @@ fn hydrate_shown_clone(
     project_page: Option<&crate::present::screen::DeferredProjectPage>,
     usage: Option<(u64, &Value)>,
     thread_parts: Option<&crate::present::thread::DeferredThreadParts>,
+    enrich: Option<&crate::session::EnrichPayload>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     let has_thread_defer = picker_agents.is_some()
@@ -561,6 +586,10 @@ fn hydrate_shown_clone(
                 continue;
             }
         }
+        if let Some(ev) = enrich.and_then(|e| e.get(k.as_str())) {
+            out.insert(k.clone(), ev.clone());
+            continue;
+        }
         let val = resolve_snap_val(k.as_str(), v, snap, bots_in_body);
         out.insert(k.clone(), val.into_owned());
     }
@@ -571,7 +600,7 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
     let Some(sc) = snap_ctx else { return n.clone() };
     let Some(b) = n.as_object() else { return n.clone() };
     match at {
-        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() => {
+        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() => {
             let mut out = serde_json::Map::with_capacity(b.len());
             for (k, v) in b {
                 if k == "window" {
@@ -581,8 +610,8 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
                     }
                 } else if k == "shown" {
                     if let Some(sm) = v.as_object() {
-                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() {
-                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts));
+                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() {
+                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts, sc.new_enrich));
                             continue;
                         }
                     }
@@ -594,8 +623,8 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
         [StepRef::Key("window")] => {
             if let Some(w) = sc.new_window { w.clone() } else { n.clone() }
         }
-        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() => {
-            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts)
+        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() => {
+            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts, sc.new_enrich)
         }
         [StepRef::Key("shown"), StepRef::Key("thread")] if sc.has_new_thread_defer() => {
             hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_thread_parts)
@@ -1014,6 +1043,20 @@ fn diff_node<'a>(
                                 }
                                 at.push(StepRef::Key(kstr));
                                 if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
+                                at.pop();
+                                continue;
+                            }
+                            if is_enrich_shown_key(kstr) && (sc.old_enrich.is_some() || sc.new_enrich.is_some()) {
+                                if matches!((sc.old_enrich, sc.new_enrich), (Some(oe), Some(ne)) if std::ptr::eq(oe, ne)) {
+                                    continue;
+                                }
+                                let rx = resolve_enrich_val(kstr, x, sc.old_enrich);
+                                let ry = resolve_enrich_val(kstr, y, sc.new_enrich);
+                                if std::ptr::eq(rx, ry) {
+                                    continue;
+                                }
+                                at.push(StepRef::Key(kstr));
+                                if !diff_plain(rx, ry, at, ops, fuel) { return false }
                                 at.pop();
                                 continue;
                             }
@@ -1907,5 +1950,159 @@ mod tests {
         }
         let defer_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!("BENCH view.delta shown.usage: inline={full_us:.2}us deferred={defer_us:.2}us speedup={:.1}x", full_us / defer_us.max(0.001));
+    }
+
+    #[test]
+    fn deferred_enrich_parity_and_bench() {
+        use std::sync::Arc;
+        use crate::session::EnrichPayload;
+
+        // Realistic enrich payload: home (with linked machines + steps), presence, fleet, optional prompt & conflicts.
+        let make_home = |label: &str| -> Value {
+            let linked: Vec<Value> = (0..6).map(|i| json!({
+                "id": format!("peer-{i}"),
+                "name": format!("machine-{i}.tailnet.ts.net"),
+                "online": i % 2 == 0,
+                "steps": [
+                    {"id": "install", "done": true, "label": "Install runtime"},
+                    {"id": "pair", "done": true, "label": "Pair device"},
+                    {"id": "sync", "done": i % 2 == 0, "label": "Sync workspace"}
+                ],
+                "tools": ["kicad", "solidcraft", "git"]
+            })).collect();
+            json!({
+                "here": "workstation",
+                "label": label,
+                "at": {"link": "peer-0", "name": "machine-0"},
+                "linked": linked,
+                "staysOn": true,
+                "hidden": ["peer-4"],
+                "tools": ["peer-0", "peer-1", "peer-2"]
+            })
+        };
+        let make_presence = |away: bool| -> Value {
+            json!({
+                "away": away,
+                "home": "machine-0",
+                "here": "workstation",
+                "uberName": "Alex",
+                "machines": [
+                    {"id": "peer-0", "name": "machine-0", "status": "here"},
+                    {"id": "peer-1", "name": "machine-1", "status": "away"}
+                ]
+            })
+        };
+        let make_fleet = |status: &str| -> Value {
+            json!({
+                "label_key": status,
+                "members": [
+                    {"link": "peer-0", "name": "machine-0", "role": "home", "online": true},
+                    {"link": "peer-1", "name": "machine-1", "role": "peer", "online": false}
+                ]
+            })
+        };
+
+        let e1 = Arc::new(EnrichPayload::new(
+            make_home("v1"),
+            make_presence(false),
+            make_fleet("fleet.ok"),
+            None,
+            None,
+        ));
+        let e2 = Arc::new(EnrichPayload::new(
+            make_home("v2"),
+            make_presence(true),
+            make_fleet("fleet.ok"),
+            None,
+            None,
+        ));
+        let e3 = Arc::new(EnrichPayload::new(
+            make_home("v2"),
+            make_presence(true),
+            make_fleet("fleet.ok"),
+            Some(json!({"bot": "Alex", "link": "peer-1", "prompt": "Allow tools?"})),
+            Some((json!([{"id": "mc-1", "path": "notes.md", "summary": "Conflict"}]), "uber-1".into())),
+        ));
+
+        let make_body = |title: &str, en: &EnrichPayload, defer: bool| -> Value {
+            let mut sm = serde_json::Map::new();
+            sm.insert("title".into(), json!(title));
+            if defer {
+                en.place_placeholders(&mut sm);
+            } else {
+                en.hydrate_in_place(&mut sm);
+            }
+            json!({"shown": Value::Object(sm)})
+        };
+
+        let o_def_1 = make_body("T", &e1, true);
+        let n_def_1 = make_body("T", &e1, true);
+        let n_def_2 = make_body("T", &e2, true);
+        let n_def_3 = make_body("T", &e3, true);
+        let o_full_1 = make_body("T", &e1, false);
+        let n_full_1 = make_body("T", &e1, false);
+        let n_full_2 = make_body("T", &e2, false);
+        let n_full_3 = make_body("T", &e3, false);
+
+        // 1. Same Arc<EnrichPayload>: zero ops via ptr_eq fast path.
+        let ctx_same = SnapDiffCtx { old_enrich: Some(&e1), new_enrich: Some(&e1), ..Default::default() };
+        let ops_same = diff_with_snaps(&o_def_1, &n_def_1, &ctx_same).unwrap();
+        assert!(ops_same.is_empty());
+        assert_eq!(ops_same, diff(&o_full_1, &n_full_1).unwrap());
+
+        // 2. Changed enrich values (same keys): exact parity with materialized diff.
+        let ctx_diff = SnapDiffCtx { old_enrich: Some(&e1), new_enrich: Some(&e2), ..Default::default() };
+        let ops_diff = diff_with_snaps(&o_def_1, &n_def_2, &ctx_diff).unwrap();
+        assert!(!ops_diff.is_empty());
+        assert_eq!(ops_diff, diff(&o_full_1, &n_full_2).unwrap());
+        assert_eq!(apply(&ops_diff, &o_full_1), n_full_2);
+
+        // 3. Added optional enrich keys (secondMachinePrompt + memoryConflicts + memoryConflictUid).
+        let ctx_add = SnapDiffCtx { old_enrich: Some(&e2), new_enrich: Some(&e3), ..Default::default() };
+        let ops_add = diff_with_snaps(&n_def_2, &n_def_3, &ctx_add).unwrap();
+        assert_eq!(ops_add, diff(&n_full_2, &n_full_3).unwrap());
+        let applied_add = apply(&ops_add, &n_full_2);
+        assert_eq!(applied_add, n_full_3);
+        assert_eq!(
+            applied_add["shown"].as_object().unwrap().keys().collect::<Vec<_>>(),
+            n_full_3["shown"].as_object().unwrap().keys().collect::<Vec<_>>(),
+        );
+
+        // 4. Removed optional enrich keys (e3 -> e2).
+        let ctx_rem = SnapDiffCtx { old_enrich: Some(&e3), new_enrich: Some(&e2), ..Default::default() };
+        let ops_rem = diff_with_snaps(&n_def_3, &n_def_2, &ctx_rem).unwrap();
+        assert_eq!(ops_rem, diff(&n_full_3, &n_full_2).unwrap());
+        assert_eq!(apply(&ops_rem, &n_full_3), n_full_2);
+
+        // 5. Mixed: old materialized (None) -> new deferred (Some), and vice versa.
+        let ctx_mat_to_def = SnapDiffCtx { old_enrich: None, new_enrich: Some(&e2), ..Default::default() };
+        let ops_m2d = diff_with_snaps(&o_full_1, &n_def_2, &ctx_mat_to_def).unwrap();
+        assert_eq!(ops_m2d, diff(&o_full_1, &n_full_2).unwrap());
+        let ctx_def_to_mat = SnapDiffCtx { old_enrich: Some(&e1), new_enrich: None, ..Default::default() };
+        let ops_d2m = diff_with_snaps(&o_def_1, &n_full_2, &ctx_def_to_mat).unwrap();
+        assert_eq!(ops_d2m, diff(&o_full_1, &n_full_2).unwrap());
+
+        // 6. Benchmark: before (deep clone enrich into shown + deep diff) vs after (Arc placeholders + ptr_eq skip).
+        let iters = 1000usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut sm = serde_json::Map::new();
+            sm.insert("title".into(), json!("T"));
+            e3.hydrate_in_place(&mut sm);
+            let n_body = json!({"shown": Value::Object(sm)});
+            std::hint::black_box(diff(&n_full_3, &n_body).unwrap());
+        }
+        let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let ctx_same_3 = SnapDiffCtx { old_enrich: Some(&e3), new_enrich: Some(&e3), ..Default::default() };
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut sm = serde_json::Map::new();
+            sm.insert("title".into(), json!("T"));
+            e3.place_placeholders(&mut sm);
+            let n_body = json!({"shown": Value::Object(sm)});
+            std::hint::black_box(diff_with_snaps(&n_def_3, &n_body, &ctx_same_3).unwrap());
+        }
+        let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH view.enrich+delta (clone+diff vs Arc ptr_eq): before={before_us:.2}us after={after_us:.2}us speedup={:.1}x", before_us / after_us.max(0.001));
     }
 }

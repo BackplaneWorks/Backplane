@@ -598,88 +598,170 @@ impl Bots {
             } else {
                 store.get_many(&last_idxs).unwrap_or_default()
             };
-            let mut updates = Vec::new();
-            let mut out = Vec::with_capacity(slots.len());
-            for (slot, pos) in slots.into_iter().zip(last_pos) {
+            struct MissState {
+                slot_idx: usize,
+                id: String,
+                name: String,
+                total_len: usize,
+                lines: Vec<usize>,
+                seen: u64,
+                prev: Option<Arc<NewsWindow>>,
+                unread: usize,
+                last: u64,
+                posts: Option<Vec<(u64, bool)>>,
+                complete: bool,
+                stopped_at_seen: bool,
+                end: usize,
+                chunk_size: usize,
+            }
+            impl MissState {
+                #[inline]
+                fn record(&mut self, at: u64, other: bool) {
+                    if other { self.unread += 1 }
+                    if let Some(p) = &mut self.posts {
+                        if p.len() < 16_384 { p.push((at, other)); } else { self.posts = None; }
+                    }
+                }
+            }
+
+            let mut out: Vec<Option<super::plane::RoomNews>> = (0..slots.len()).map(|_| None).collect();
+            let mut misses: Vec<MissState> = Vec::new();
+            for (slot_idx, (slot, pos)) in slots.into_iter().zip(last_pos).enumerate() {
                 let Slot::Miss { id, name, total_len, lines, seen, prev } = slot else {
                     if let Slot::Hit { id, name, window, seen } = slot {
-                        out.push(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
+                        out[slot_idx] = Some(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
                     }
                     continue;
                 };
-                let (mut unread, mut last) = (0, 0);
-                let mut posts = Some(Vec::new());
-                let mut record = |at, other: bool| {
-                    if other { unread += 1 }
-                    if let Some(p) = &mut posts {
-                        if p.len() < 16_384 { p.push((at, other)); } else { posts = None; }
-                    }
+                let mut st = MissState {
+                    slot_idx,
+                    id,
+                    name,
+                    total_len,
+                    lines,
+                    seen,
+                    prev,
+                    unread: 0,
+                    last: 0,
+                    posts: Some(Vec::new()),
+                    complete: true,
+                    stopped_at_seen: true,
+                    end: 0,
+                    chunk_size: 32,
                 };
-                let mut complete = true;
                 if let Some(p) = pos {
                     let mut need_older = false;
                     if let Some(raw) = newest_raw.get(p) {
                         if let Ok(e) = serde_json::from_str::<Value>(raw) {
                             let at = e["at"].as_u64().unwrap_or(0);
-                            last = at;
-                            if at > seen {
-                                record(at, e["from"] != "you");
+                            st.last = at;
+                            if at > st.seen {
+                                st.record(at, e["from"] != "you");
                                 need_older = true;
                             }
                         } else {
                             need_older = true;
                         }
                     } else {
-                        complete = false;
+                        st.complete = false;
                         need_older = true;
                     }
-                    let mut stopped_at_seen = !need_older;
-                    if need_older && lines.len() > 1 {
-                        // Progressive chunk sizing (32 -> 128 -> 512) keeps small unread scans tiny while
-                        // coalescing archive frame decodes on rooms with deep unread backlogs.
-                        let mut end = lines.len() - 1;
-                        let mut chunk_size = 32usize;
-                        while end > 0 {
-                            let start = end.saturating_sub(chunk_size);
-                            let chunk = &lines[start..end];
-                            let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
-                            let Ok(raws) = store.get_many(&idxs) else { complete = false; break };
-                            let mut done = false;
-                            for raw in raws {
-                                let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-                                let at = e["at"].as_u64().unwrap_or(0);
-                                if last == 0 { last = at }
-                                if at <= seen { done = true; break }
-                                record(at, e["from"] != "you");
-                            }
-                            if done { stopped_at_seen = true; break }
-                            end = start;
-                            chunk_size = (chunk_size * 4).min(512);
-                        }
-                    }
-                    if complete && !stopped_at_seen {
-                        if let Some(c) = prev {
-                            if last == 0 { last = c.at; }
-                            if let Some(prev_posts) = &c.posts {
-                                for &(at, other) in prev_posts {
-                                    if at <= seen { break }
-                                    record(at, other);
-                                }
-                            } else {
-                                // Oversized cached window with exact `seen == c.seen`: combine counts directly.
-                                unread += c.unread;
-                                posts = None;
-                            }
-                        }
+                    st.stopped_at_seen = !need_older;
+                    if need_older && st.lines.len() > 1 {
+                        st.end = st.lines.len() - 1;
                     }
                 }
-                let last_line = lines.last().copied().unwrap_or(0);
-                if complete {
-                    updates.push((id.clone(), NewsWindow { len: total_len, last_line, seen, at: last, unread, posts }));
-                }
-                out.push(super::plane::RoomNews { id, name, unread, at: last });
+                misses.push(st);
             }
-            (out, updates)
+
+            // Wave-batch older-line scans across all active Miss rooms in lockstep so shared
+            // archive zstd frames across concurrent unread rooms are decoded once in parallel
+            // instead of issuing N separate sequential `store.get_many` loops.
+            let mut active: Vec<usize> = (0..misses.len()).filter(|&i| misses[i].end > 0).collect();
+            let mut wave_idxs: Vec<usize> = Vec::new();
+            let mut wave_slices: Vec<(usize, usize, usize, usize)> = Vec::new();
+            while !active.is_empty() {
+                wave_idxs.clear();
+                wave_slices.clear();
+                for &mi in &active {
+                    let m = &misses[mi];
+                    let start = m.end.saturating_sub(m.chunk_size);
+                    let off = wave_idxs.len();
+                    for &l in m.lines[start..m.end].iter().rev() {
+                        if l > 0 {
+                            wave_idxs.push(l - 1);
+                        }
+                    }
+                    let count = wave_idxs.len() - off;
+                    wave_slices.push((mi, start, off, count));
+                }
+                let wave_raws: Option<Vec<String>> = if wave_idxs.is_empty() {
+                    Some(Vec::new())
+                } else {
+                    store.get_many(&wave_idxs).ok()
+                };
+                let mut next_active: Vec<usize> = Vec::with_capacity(active.len());
+                for &(mi, start, off, count) in &wave_slices {
+                    let m = &mut misses[mi];
+                    let fallback_raws;
+                    let slice: &[String] = if let Some(ref all) = wave_raws.as_ref().filter(|a| a.len() >= off + count) {
+                        &all[off..off + count]
+                    } else {
+                        match store.get_many(&wave_idxs[off..off + count]) {
+                            Ok(v) => { fallback_raws = v; &fallback_raws }
+                            Err(_) => {
+                                m.complete = false;
+                                m.end = 0;
+                                continue;
+                            }
+                        }
+                    };
+                    let mut done = false;
+                    for raw in slice {
+                        let Ok(e) = serde_json::from_str::<Value>(raw) else { continue };
+                        let at = e["at"].as_u64().unwrap_or(0);
+                        if m.last == 0 { m.last = at }
+                        if at <= m.seen { done = true; break }
+                        m.record(at, e["from"] != "you");
+                    }
+                    if done {
+                        m.stopped_at_seen = true;
+                        m.end = 0;
+                    } else {
+                        m.end = start;
+                        m.chunk_size = (m.chunk_size * 4).min(512);
+                        if m.end > 0 {
+                            next_active.push(mi);
+                        }
+                    }
+                }
+                active = next_active;
+            }
+
+            let mut updates = Vec::with_capacity(misses.len());
+            for mut m in misses {
+                if m.complete && !m.stopped_at_seen {
+                    if let Some(c) = m.prev.take() {
+                        if m.last == 0 { m.last = c.at; }
+                        if let Some(prev_posts) = &c.posts {
+                            for &(at, other) in prev_posts {
+                                if at <= m.seen { break }
+                                m.record(at, other);
+                            }
+                        } else {
+                            // Oversized cached window with exact `seen == c.seen`: combine counts directly.
+                            m.unread += c.unread;
+                            m.posts = None;
+                        }
+                    }
+                }
+                let last_line = m.lines.last().copied().unwrap_or(0);
+                if m.complete {
+                    updates.push((m.id.clone(), NewsWindow { len: m.total_len, last_line, seen: m.seen, at: m.last, unread: m.unread, posts: m.posts }));
+                }
+                out[m.slot_idx] = Some(super::plane::RoomNews { id: m.id, name: m.name, unread: m.unread, at: m.last });
+            }
+            (out.into_iter().flatten().collect::<Vec<_>>(), updates)
         }).await.unwrap_or_default();
         if !updates.is_empty() {
             let mut cache = self.room_news_cache.lock().unwrap();
@@ -955,5 +1037,51 @@ mod perf_tests {
         let news3 = bots.room_news_unlocked(now).await;
         let news3_fresh = bots_fresh.room_news_unlocked(now).await;
         assert_eq!((news3[0].unread, news3[0].at), (news3_fresh[0].unread, news3_fresh[0].at));
+    }
+
+    #[tokio::test]
+    async fn room_news_wave_batches_interleaved_unread_rooms_into_few_get_many_calls() {
+        let dir = crate::plat::tmp::dir("room-news-wave-batch");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let now = 2_500_000u64;
+        let seen = now - 50_000;
+        let n_rooms = 16usize;
+        let mut evs = Vec::new();
+        for r in 0..n_rooms {
+            let rid = format!("r-wave-{r:02}");
+            evs.push(json!({"$":"RoomSet","id":rid,"name":format!("Wave {r:02}"),"at":1}));
+            evs.push(json!({"$":"SettingSet","key":format!("room.seen.{rid}"),"value":seen.to_string(),"at":seen}));
+            evs.push(json!({"$":"RoomPosted","room":rid,"id":format!("old-{r}"),"from":"bot1","text":"old","at":seen}));
+        }
+        // Interleave 60 unread posts across all 16 rooms (50 from bots, 10 from "you" per room).
+        for step in 0..60u64 {
+            for r in 0..n_rooms {
+                let rid = format!("r-wave-{r:02}");
+                let from = if step % 6 == 0 { "you" } else { "bot1" };
+                evs.push(json!({"$":"RoomPosted","room":rid,"id":format!("p-{r}-{step}"),"from":from,"text":format!("msg {step}"),"at":seen + 1 + step * 10 + r as u64}));
+            }
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Warm `room.seen.*` setting cache once, then test cold `room_news_cache` with a fresh Bots instance.
+        let _ = hub.settings_with_prefix("room.seen.").await;
+        let bots_cold = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        hub.store.reset_get_many_calls();
+        let news = bots_cold.room_news_unlocked(now).await;
+        let calls = hub.store.get_many_calls();
+        assert_eq!(news.len(), n_rooms);
+        for (r, item) in news.iter().enumerate() {
+            assert_eq!(item.id, format!("r-wave-{r:02}"));
+            assert_eq!(item.unread, 50, "room {r} unread mismatch");
+            assert_eq!(item.at, seen + 1 + 59 * 10 + r as u64, "room {r} last timestamp mismatch");
+        }
+        // 1 newest-line wave + 2 older-line waves (32 + 128) = 3 total `store.get_many` calls for 16 rooms
+        // (previously 1 + 16*2 = 33 separate calls!).
+        assert!(calls <= 4, "wave-batched 16-room scan must take <=4 store.get_many calls, got {calls}");
+        eprintln!("BENCH room_news (16 interleaved unread rooms x 60 posts): get_many_calls={calls} (was 33)");
     }
 }
