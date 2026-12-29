@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 data class PushCategoryDef(
     val key: String,
@@ -322,6 +324,11 @@ object DataNotify {
             if (action == "setting" && value.startsWith("notify.sound=")) {
                 DataClient.notifySoundEnabled = value != "notify.sound=off"
             }
+            if (action == "setting" && value.startsWith("notify.sound.volume=")) {
+                value.removePrefix("notify.sound.volume=").toIntOrNull()?.let {
+                    DataClient.notifySoundVolume = it.coerceIn(0, 100)
+                }
+            }
             ""
         } catch (e: Exception) { e.message ?: "" }
         load()
@@ -435,6 +442,30 @@ internal fun NotifySettings(highlighted: Boolean = false) {
         // the hub's rows this page has no control of its own for: sounds, quiet hours and urgent asks
         PageRows("", "notify", PushNotifyLogic.others(DataNotify.rows), DataNotify.error, highlighted = highlighted) { action, value, sent ->
             if (DataNotify.act(action, value, sent) && action == "notify-quiet") QUIET_BOXES else null
+        }
+
+        // Notification volume slider (synced via `notify.sound.volume`)
+        val hubVol = snap.settings["notify.sound.volume"]?.toIntOrNull()?.coerceIn(0, 100) ?: DataClient.notifySoundVolume
+        var sliderVol by remember(hubVol) { mutableStateOf(hubVol.toFloat()) }
+        Column(Modifier.fillMaxWidth().testTag("notify.sound.volume")) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(Msg.settings_notify_volume, color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                DMono("${sliderVol.roundToInt()}%", dcs.onSurfaceVariant, size = 12)
+            }
+            Slider(
+                value = sliderVol,
+                onValueChange = { raw ->
+                    val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(0, 100)
+                    sliderVol = snapped.toFloat()
+                    DataClient.notifySoundVolume = snapped
+                },
+                onValueChangeFinished = {
+                    val v = sliderVol.roundToInt().coerceIn(0, 100)
+                    scope.launch { DataNotify.act("setting", "notify.sound.volume=$v") }
+                },
+                valueRange = 0f..100f,
+                steps = 19,
+            )
         }
 
         DLine()

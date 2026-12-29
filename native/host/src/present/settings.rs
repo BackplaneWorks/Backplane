@@ -29,7 +29,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("general", &["Appearance", "Theme", "Dark", "Light", "Font", "Font size", "Scale", "Text size", "Sidebar", "Thread list", "Tray", "System tray", "Menu bar", "Menu bar icon", "Threads", "Threads and git", "Git", "Worktrees", "Attachments", "Mouse", "Trackpad", "Zoom", "Pan", "Scroll", "Browser", "Start page", "Keyboard", "Shortcuts"]),
     ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
     ("enterprise", &["Cloud", "SSO", "Hubs", "Remote hub", "Sync", "Autolink", "Sign in"]),
-    ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound"]),
+    ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound", "Volume", "Ding"]),
     ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus"]),
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
@@ -372,6 +372,22 @@ pub fn notifications(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     let mut sound_btns = chips(&["on", "off"], onoff(sound), crate::push::SOUND);
     sound_btns.push(btn("Test sound", "notify-sound-test", "", false));
     v.push(row("Notification sounds", "", sound_btns));
+    let vol = crate::push::sound_volume(st.settings.get(crate::push::SOUND_VOLUME).map(String::as_str));
+    let mut vol_row = row(
+        "Notification volume",
+        if vol == 0 { "Muted." } else { "Adjust alert chime loudness." },
+        vec![],
+    );
+    vol_row["slider"] = json!({
+        "name": crate::push::SOUND_VOLUME,
+        "action": "setting",
+        "min": 0,
+        "max": 100,
+        "step": 5,
+        "value": vol,
+        "unit": "%",
+    });
+    v.push(vol_row);
     v.push(row("Phones", "Push alerts pause while the thread is open.", vec![]));
     let ends = quiet_ends(st);
     v.push(row("Quiet hours", "",
@@ -2133,6 +2149,15 @@ pub fn mark_changed(rows: &mut [Value], fresh: &[Value]) {
         let r = &all[i];
         if r["fields"].as_array().map_or(false, |f| !f.is_empty()) { return None }
         let d = fresh.iter().filter(|f| f["label"] == r["label"]).nth(nth(all, i))?;
+        if let (Some(rs), Some(ds)) = (r["slider"].as_object(), d["slider"].as_object()) {
+            let (rv, dv) = (rs.get("value").and_then(Value::as_u64), ds.get("value").and_then(Value::as_u64));
+            if rv == dv { return None }
+            let reset = match (ds.get("action").and_then(Value::as_str), ds.get("name").and_then(Value::as_str), dv) {
+                (Some("setting"), Some(name), Some(val)) => json!({"action": "setting", "value": format!("{name}={val}")}),
+                _ => Value::Null,
+            };
+            return Some(reset);
+        }
         let (now, was) = (lit(r), lit(d));
         if now.is_empty() || was.is_empty() || names(&now) == names(&was) { return None }
         Some(if was.len() == 1 && presses(r) == presses(d) { json!({"action": was[0]["action"], "value": was[0]["value"]}) } else { Value::Null })

@@ -38,6 +38,7 @@ impl RpcHandler for SettingSet {
             // quiet hours are a window the push gate can read, or off; urgent is on or off: a value it could not read would silently turn the respect off
             if key == crate::push::QUIET && !(value.is_empty() || value == "off" || crate::push::window(value).is_some()) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"quiet hours are HH:MM-HH:MM, or off"})] }
             if key == crate::push::QUIET_URGENT && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"urgent is on or off"})] }
+            if key == crate::push::SOUND_VOLUME && !crate::push::sound_volume_ok(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"volume must be 0..100"})] }
             if key == "tray.enabled" && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"tray.enabled is on or off"})] }
             if key == crate::agents::budget::ENABLED_KEY && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"limits.budgets is on or off"})] }
             if matches!(key, "update.silent.app" | "update.silent.providers" | "update.silent.peers") && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{key} is on or off")})] }

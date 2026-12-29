@@ -3458,6 +3458,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         sm.insert("bots".into(), bots_val);
         sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
         sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
+        sm.insert("notifySoundVolume".into(), Value::from(crate::push::sound_volume(st.settings.get(crate::push::SOUND_VOLUME).map(String::as_str))));
         sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"panInvert":setting(st,crate::mouse::PAN_INVERT_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));
         sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
         sm.insert("renaming".into(), renaming);
@@ -4232,6 +4233,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             sm.insert("bots".into(), bots_val);
             sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
             sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
+        sm.insert("notifySoundVolume".into(), Value::from(crate::push::sound_volume(st.settings.get(crate::push::SOUND_VOLUME).map(String::as_str))));
             sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"panInvert":setting(st,crate::mouse::PAN_INVERT_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));
             sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
             sm.insert("renaming".into(), renaming);
@@ -4283,6 +4285,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             sm.insert("bots".into(), Value::Array({ prof!("present.unified.bots"); bots(st, far, un, hub, opts.now) }));
             sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
             sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
+        sm.insert("notifySoundVolume".into(), Value::from(crate::push::sound_volume(st.settings.get(crate::push::SOUND_VOLUME).map(String::as_str))));
             sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"panInvert":setting(st,crate::mouse::PAN_INVERT_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));
             sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
             sm.insert("renaming".into(), renaming);

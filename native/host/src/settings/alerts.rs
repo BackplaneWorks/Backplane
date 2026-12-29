@@ -314,7 +314,9 @@ impl Observer for Alerts {
                     let title = { let m = hub.model().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
                     let Some(c) = lead(&desks.live(&hub)) else { return };
                     let mut f = secret_frame(&name, &purpose, &thread, &title);
-                    f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref()));
+                    let vol = crate::push::sound_volume(hub.setting(crate::push::SOUND_VOLUME).await.as_deref());
+                    f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref()) && vol > 0);
+                    f["soundVolume"] = json!(vol);
                     hub.push(c, f);
                     let mut m = desks.secrets.lock().unwrap(); if m.len() > 256 { m.clear() } m.insert(name, (c, thread));
                 });
@@ -342,7 +344,9 @@ impl Observer for Alerts {
                 if !watched {
                     if let Some(c) = lead(&looks) {
                         let mut f = frame_target(&thread, &title, &text_body, &kind, &key, &ask, "", "", "");
-                        f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref()));
+                        let vol = crate::push::sound_volume(hub.setting(crate::push::SOUND_VOLUME).await.as_deref());
+                        f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref()) && vol > 0);
+                        f["soundVolume"] = json!(vol);
                         hub.push(c, f);
                         if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); }
                     }

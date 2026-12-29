@@ -922,6 +922,8 @@ final class DataClient {
             heardOffer(o["hubOffer"] as? String ?? "")
             noProvider = DNoProvider.of(o["noProvider"])
             if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
+            if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
+            else if let v = o["notifySoundVolume"] as? Double { notifySoundVolume = max(0, min(100, Int(v.rounded()))) }
             needsSoundTracker.reset()
         case "reply":
             guard let id = o["id"] as? Int ?? (o["id"] as? Double).map(Int.init), let k = calls.removeValue(forKey: id) else { return }
@@ -1206,11 +1208,12 @@ final class DataClient {
     }
 
     var notifySoundEnabled = true
+    var notifySoundVolume = 100
     @ObservationIgnored private var needsSoundTracker = NeedsSoundTracker()
     private func observeNeedsSound(_ list: [DSection]) {
         let ids = list.filter { $0.id == "needs" }.flatMap { $0.rows.map(\.id) }
-        if needsSoundTracker.observe(ids, enabled: notifySoundEnabled && AppSettings.shared.alertSound) {
-            NotifySound.play()
+        if needsSoundTracker.observe(ids, enabled: notifySoundEnabled && notifySoundVolume > 0 && AppSettings.shared.alertSound) {
+            NotifySound.play(volume: notifySoundVolume)
         }
     }
     private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
@@ -1785,6 +1788,10 @@ final class DataClient {
             }
         case "swarm":
             if let r = o["room"] as? String { swarmMoved[r, default: 0] += 1; swarmsMoved() }
+        case "notifySound":
+            if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
+            if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
+            else if let v = o["notifySoundVolume"] as? Double { notifySoundVolume = max(0, min(100, Int(v.rounded()))) }
         case "notify":
             notified(o)
         case "clear":
@@ -2742,9 +2749,11 @@ final class DataClient {
             if UIApplication.shared.applicationState == .active { SurfaceCenter.shared.toast(SurfaceToast(info: o, title: "", body: "", category: Self.category(o))) }
             return
         }
-        let soundOn = notifySoundEnabled && AppSettings.shared.alertSound && (o["sound"] as? Bool ?? true)
+        if let v = o["soundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
+        else if let v = o["soundVolume"] as? Double { notifySoundVolume = max(0, min(100, Int(v.rounded()))) }
+        let soundOn = notifySoundEnabled && notifySoundVolume > 0 && AppSettings.shared.alertSound && (o["sound"] as? Bool ?? true)
         if UIApplication.shared.applicationState == .active {
-            if needsSoundTracker.takeSlot(enabled: soundOn) { NotifySound.play() }
+            if needsSoundTracker.takeSlot(enabled: soundOn) { NotifySound.play(volume: notifySoundVolume) }
             let t = SurfaceToast(info: o, title: o["title"] as? String ?? "", body: o["body"] as? String ?? "", category: Self.category(o))
             if t.thread != viewing || !t.target.sub.isEmpty { SurfaceCenter.shared.toast(t) }
             return

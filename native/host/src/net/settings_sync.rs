@@ -89,6 +89,9 @@ pub fn value_ok(key: &str, value: &str) -> bool {
     if key == crate::push::DESK_TIMEOUT {
         return crate::push::desk_timeout_ok(value);
     }
+    if key == crate::push::SOUND_VOLUME {
+        return crate::push::sound_volume_ok(value);
+    }
     if key == crate::push::QUIET_URGENT
         || matches!(
             key,

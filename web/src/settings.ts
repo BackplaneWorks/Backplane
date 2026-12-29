@@ -75,6 +75,7 @@ import {
   type PushStatusSnapshot,
   type PushTestResponse,
 } from "./notify-model";
+import { clampNotifyVolume } from "./notify-sound";
 
 function mkEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -223,7 +224,8 @@ export interface SettingsCallbacks {
   onGetThemePref?: () => WebThemePref;
   onSetThemePref?: (pref: WebThemePref) => void;
   onGetNotifySound?: () => boolean;
-  onSetNotifySound?: (on: boolean) => void | Promise<void>;
+  onSetNotifySound?: (on: boolean) => void;
+  onNotifyVolume?: (pct?: number) => number;
   onTestNotifySound?: () => void;
   onGetHubTheme?: () => "dark" | "light";
   onGetLocalePref?: () => WebLocalePref;
@@ -923,7 +925,7 @@ export class SettingsModal {
       si("accounts", accountsTitle, generalLbl, "Unattended 5-hour usage stop (%)", "", "accounts-quota-5h", "quota,usage,limit,5-hour,five hour,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
       si("accounts", accountsTitle, generalLbl, "Unattended weekly usage stop (%)", "", "accounts-quota-weekly", "quota,usage,limit,weekly,7-day,seven day,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
       si("enterprise", enterpriseTitle, generalLbl, "Enterprise & Cloud", "SSO sign-in, desktop hub autolink, and cloud sync.", "enterprise-status", "enterprise,cloud,sso,autolink,sync,remote,hub,hubs"),
-      si("notifications", notificationsTitle, generalLbl, t("settings.notify.sound", "Notification sounds"), "Chime when an item needs attention.", "notifications-sound", "sound,chime,audio,alert,ding,mute,notifications"),
+      si("notifications", notificationsTitle, generalLbl, t("settings.row.notification.sounds"), "Chime when an item needs attention.", "notifications-sound", "sound,volume,chime,audio,alert,ding,mute,bub"),
       si("notifications", notificationsTitle, generalLbl, t("settings.timezone", "Time zone"), "Time zone for schedules and quiet hours.", "notifications-timezone", "timezone,time zone,clock,utc,gmt,dst,iana,offset,night,quiet hours"),
       si("agents", agentsTitle, workspaceLbl, "Permissions", "Tool approvals granted without prompting.", "agents-permissions", "permissions,grants,approval,approvals,revoke,allow,tool"),
       si("agents", agentsTitle, workspaceLbl, trs("Sandbox"), trs("What agent CLIs may write, read and reach on this machine."), "agents-sandbox", "sandbox,shield,bwrap,bubblewrap,landlock,seatbelt,strict,workspace,writable,isolation,network"),
@@ -1669,6 +1671,41 @@ export class SettingsModal {
       );
     }
     frag.append(catCard);
+
+    const soundTitle = t("settings.row.notification.sounds");
+    const soundCard = mkEl("div", "bp-settings-card");
+    const soundOn = settings["notify.sound"] != null ? settings["notify.sound"] !== "off" : (this.cb.onGetNotifySound?.() ?? true);
+    const vRaw = settings["notify.sound.volume"];
+    const soundVol = clampNotifyVolume(vRaw != null ? +vRaw : (this.cb.onNotifyVolume?.() ?? 100));
+    const testSoundBtn = mkBtn("bp-btn", t("settings.notify.test"), "notify-sound-test");
+    testSoundBtn.onclick = () => this.cb.onTestNotifySound?.();
+    soundCard.append(this.makeSwitchRow(soundTitle, "", soundOn, "notify-sound", "notifications-sound", (nextOn) => {
+      const next = nextOn ? "on" : "off";
+      if (this.pushStatus) { this.pushStatus.settings["notify.sound"] = next; this.renderPane(); }
+      this.cb.onSetNotifySound?.(nextOn);
+      void this.actNotify("setting", `notify.sound=${next}`);
+    }, testSoundBtn));
+
+    const volRow = mkEl("div", "bp-settings-row");
+    const volTitle = t("settings.notify.volume");
+    const volInput = Object.assign(mkEl("input", "bp-vol", undefined, "notify-sound-volume"), { type: "range", min: "0", max: "100", step: "5", value: String(soundVol), ariaLabel: volTitle });
+    const volReadout = mkEl("span", "bp-vol-pct", `${soundVol}%`, "notify-sound-volume-value");
+    const applyVol = (save: boolean) => {
+      const n = clampNotifyVolume(+volInput.value);
+      volReadout.textContent = `${n}%`;
+      this.cb.onNotifyVolume?.(n);
+      if (save) {
+        if (this.pushStatus) this.pushStatus.settings["notify.sound.volume"] = String(n);
+        void this.actNotify("setting", `notify.sound.volume=${n}`);
+      }
+    };
+    volInput.oninput = () => applyVol(false);
+    volInput.onchange = () => applyVol(true);
+    const volCtrl = mkEl("div", "bp-settings-switch-wrap");
+    volCtrl.append(volInput, volReadout);
+    volRow.append(mkInfo(volTitle, ""), volCtrl);
+    soundCard.append(volRow);
+    frag.append(mkEl("div", "bp-notify-sec-head", soundTitle), soundCard);
 
     const timeoutVal = normalizeTimeoutValue(snap?.timeout_s ?? settings["notify.desk.timeout.s"] ?? "60");
     const timeoutDetail = timeoutVal === "0"

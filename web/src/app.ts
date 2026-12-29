@@ -1844,16 +1844,8 @@ function mountApp(): void {
     },
     onGetHubTheme: () => hubTheme,
     onGetNotifySound: () => notifySound.isEnabled(),
-    onSetNotifySound: async (on) => {
-      notifySound.setEnabled(on);
-      if (hub.getState() === "connected") {
-        await hub.rpc("notify.page.act", {
-          action: "setting",
-          value: on ? "notify.sound=on" : "notify.sound=off",
-          fields: {},
-        }).catch(() => {});
-      }
-    },
+    onSetNotifySound: (on) => { notifySound.setEnabled(on); },
+    onNotifyVolume: (pct) => { if (pct !== undefined) notifySound.setVolume(pct); return notifySound.getVolume(); },
     onTestNotifySound: () => notifySound.playTest(),
     onGetLocalePref: () => localePref,
     onSetLocalePref: (next) => {
@@ -3756,6 +3748,7 @@ function mountApp(): void {
       }
       if (hello.theme) applyHubTheme(hello.theme);
       if (typeof hello.notifySound === "boolean") notifySound.setEnabled(hello.notifySound);
+      if (typeof hello.notifySoundVolume === "number") notifySound.setVolume(hello.notifySoundVolume);
       if (hello.name) {
         hostDisplayName = hello.name;
         sidebar.setHostName(hello.name);
@@ -3821,7 +3814,7 @@ function mountApp(): void {
       return;
     }
     if (frame.t === "notify") {
-      notifySound.onNotifyFrame({ sound: frame.sound });
+      notifySound.onNotifyFrame(frame);
       webNotifier.onNotify(frame as Record<string, unknown>);
       return;
     }
@@ -3875,8 +3868,14 @@ function mountApp(): void {
     if (onboard.isOpen() && (p.k === "enterprise" || p.k === "enterprise.status" || p.k === "info" || p.k === "setting" || p.k === "onboard" || p.k === "project" || p.k === "bot" || p.k === "accounts")) {
       void onboard.refresh();
     }
+    if (p.k === "notifySound") {
+      if (typeof p.notifySound === "boolean") notifySound.setEnabled(p.notifySound);
+      if (typeof p.notifySoundVolume === "number") notifySound.setVolume(p.notifySoundVolume);
+      if (settings.isOpen()) void settings.refresh();
+      return;
+    }
     if (p.k === "notify") {
-      notifySound.onNotifyFrame({ sound: p.sound });
+      notifySound.onNotifyFrame(p);
       webNotifier.onNotify(p as unknown as Record<string, unknown>);
       return;
     }

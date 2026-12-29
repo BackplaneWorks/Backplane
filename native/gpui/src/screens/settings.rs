@@ -290,16 +290,24 @@ pub fn short_tail(raw: &Value, n: usize) -> Vec<f32> {
 pub fn short_line_w(boxes: &[f32], buttons: &[f32]) -> f32 { let all = boxes.iter().chain(buttons); all.clone().sum::<f32>() + 4. * all.count().saturating_sub(1) as f32 }
 pub fn chip_w(label: &str) -> f32 { 24. + crate::scale::s() * label.chars().map(|c| if (c as u32) >= 0x1100 && !c.is_whitespace() { 12.5 } else { 7.6 }).sum::<f32>() }
 
-/// A row's slider (a local row's `raw.slider`: the `local:<name>` it sets, its range, step and value): dragged or pressed anywhere on its
-/// track, it sets the value at that point, snapped to a step.
+/// A row's slider (`raw.slider`: either a `local:<name>` setting when `action` is absent, or a hub `setting` when `action == "setting"`):
+/// dragged or pressed anywhere on its track, it sets the value at that point, snapped to a step.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Slider { pub name: String, pub min: u32, pub max: u32, pub step: u32, pub value: u32 }
+pub struct Slider { pub name: String, pub action: Option<String>, pub unit: Option<String>, pub min: u32, pub max: u32, pub step: u32, pub value: u32 }
 pub const SLIDER_W: f32 = 220.;
 const THUMB: f32 = 14.;
 pub fn slider_of(raw: &Value) -> Option<Slider> {
     let o = raw["slider"].as_object()?; let n = |k: &str| o.get(k).and_then(Value::as_u64).map(|v| v as u32);
     let (min, max) = (n("min")?, n("max")?); if max <= min { return None }
-    Some(Slider { name: o.get("name")?.as_str()?.to_string(), min, max, step: n("step").unwrap_or(1).max(1), value: n("value").unwrap_or(min).clamp(min, max) })
+    Some(Slider {
+        name: o.get("name")?.as_str()?.to_string(),
+        action: o.get("action").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+        unit: o.get("unit").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+        min,
+        max,
+        step: n("step").unwrap_or(1).max(1),
+        value: n("value").unwrap_or(min).clamp(min, max),
+    })
 }
 /// Where along the track (0 to 1) a value sits.
 pub fn slider_frac(sl: &Slider) -> f32 { (sl.value.clamp(sl.min, sl.max) - sl.min) as f32 / (sl.max - sl.min) as f32 }
@@ -312,8 +320,11 @@ pub fn slider_at(sl: &Slider, x: f32, left: f32, w: f32) -> u32 {
 struct SliderDrag(Slider);
 struct NoGhost;
 impl Render for NoGhost { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() } }
-// the track's left edge and width as last drawn, and the value last set (a drag sets it only when it moves to another stop)
-thread_local! { static SLIDER_BOX: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0., 0.)) }; static SLIDER_LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+// each slider's track left edge and width as last drawn (keyed by name), and the value last set (a drag sets it only when it moves to another stop)
+thread_local! {
+    static SLIDER_BOX: std::cell::RefCell<HashMap<String, (f32, f32)>> = std::cell::RefCell::new(HashMap::new());
+    static SLIDER_LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 // the window's text registry while Settings or setup draws (`with_sel`): their words select and copy as a message's do (timeline.rs, "outside")
 thread_local! { static SEL: std::cell::RefCell<Option<super::timeline::Reg>> = const { std::cell::RefCell::new(None) }; }
 /// Draw Settings or setup (`f`) with their words selectable, as the blocks of `id` (each frame's replace the last; closed, there are none).
@@ -329,17 +340,39 @@ pub(crate) fn words(cx: &mut Context<Backplane>, light: bool, d: Div, t: String)
         .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx))).child(super::timeline::line_text(&reg, light, t, ""))
 }
 fn slider_set(this: &mut Backplane, sl: &Slider, x: f32, cx: &mut Context<Backplane>) {
-    let (left, w) = SLIDER_BOX.with(|b| b.get()); if w <= 0. { return }
+    let Some((left, w)) = SLIDER_BOX.with(|b| b.borrow().get(&sl.name).copied()) else { return };
+    if w <= 0. { return }
     let v = slider_at(sl, x, left, w);
-    if SLIDER_LAST.with(|l| l.replace(v)) != v { this.local_press(&sl.name, &v.to_string(), cx); }
+    if SLIDER_LAST.with(|l| l.replace(v)) != v {
+        if sl.action.as_deref() == Some("setting") {
+            if sl.name == "notify.sound.volume" {
+                super::sound::set_volume(v.min(100) as u8);
+            }
+            if let Some(rows) = this.data["settings"]["rows"].as_array_mut() {
+                for r in rows {
+                    if r["slider"]["name"].as_str() == Some(sl.name.as_str()) {
+                        r["slider"]["value"] = Value::from(v);
+                        if sl.name == "notify.sound.volume" {
+                            r["note"] = Value::from(if v == 0 { "Muted." } else { "Adjust alert chime loudness." }); // i18n-ok: drawn through tr_lines/trs in row_el
+                        }
+                    }
+                }
+            }
+            let _ = this.tx.try_send(Command::Action("setting".into(), format!("{}={v}", sl.name)));
+            cx.notify();
+        } else {
+            this.local_press(&sl.name, &v.to_string(), cx);
+        }
+    }
 }
 fn slider_el(cx: &mut Context<Backplane>, light: bool, sl: &Slider) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let f = slider_frac(sl);
     let down = sl.clone();
+    let box_name = sl.name.clone();
     let n = format!("slider:{}", sl.name);
     div().id(SharedString::from(n.clone())).relative().w(px(SLIDER_W)).h(px(24.)).flex_none().cursor_pointer()
-        .child(canvas(move |b, w, _| { SLIDER_BOX.with(|x| x.set((f32::from(b.left()), f32::from(b.size.width)))); crate::art::report(&n, b, w.scale_factor()); }, |_, _, _, _| {}).absolute().size_full())
+        .child(canvas(move |b, w, _| { SLIDER_BOX.with(|x| { x.borrow_mut().insert(box_name.clone(), (f32::from(b.left()), f32::from(b.size.width))); }); crate::art::report(&n, b, w.scale_factor()); }, |_, _, _, _| {}).absolute().size_full())
         // crisp square track with accent fill up to the square thumb
         .child(div().absolute().left(px(THUMB / 2.)).right(px(THUMB / 2.)).top(px(10.)).h(px(4.)).bg(c("bg")).border_1().border_color(c("line")).child(div().h_full().w(relative(f)).bg(c("accent"))))
         .child(div().absolute().top(px(5.)).left(px(f * (SLIDER_W - THUMB))).size(px(THUMB)).bg(if light { c("accent") } else { c("text") }).border_1().border_color(c("bg")))
@@ -1337,7 +1370,8 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     let has_field = r.fields.iter().any(|f| fields.contains_key(&f.name));
     let select = select_ui.and_then(|_| super::dropdown::parse(&r.raw));
     let has_ctrl_box = has_field || select.is_some();
-    let controls = !r.buttons.is_empty() || has_ctrl_box || !r.qr.is_empty();
+    let slider = slider_of(&r.raw);
+    let controls = !r.buttons.is_empty() || has_ctrl_box || !r.qr.is_empty() || slider.is_some();
     if !controls && r.note.is_empty() && r.raw["step"].is_null() && setup_status(&r.raw).is_none() && !r.raw["readiness"].is_object() {
         return section_micro_head(light, &trs(&r.label), None);
     }
@@ -1349,7 +1383,6 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     let show_buttons = select.is_none() && !r.buttons.is_empty();
     // a text field takes the room the controls have beside the words (a folder path or an address is longer than 260 px, and wrapped in the field)
     let field_w = (avail - LABEL_MIN - GAP).clamp(240., CONTROLS_MAX).min(avail);
-    let slider = slider_of(&r.raw);
     let btn_ws: Vec<f32> = if show_buttons { r.buttons.iter().map(btn_w).collect() } else { vec![] };
     // short boxes (the hub's `w`: quiet hours' From and Until, a pairing code) at their own width on one line with the buttons, at the right
     // edge the row's chips share; a longer box before them keeps its own line above (`short_tail`)
@@ -1366,7 +1399,8 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         else { btn_ws };
     // the room the boxes take: a long box's, or the short line's alone
     let field_room = if short.is_empty() { field_w } else if tail_at == 0 { line_w } else { field_w.max(line_w) };
-    let slider_w = slider.as_ref().map_or(0., |_| SLIDER_W + r.buttons.iter().map(|b| 8. + chip_w(&trs(&b.label))).sum::<f32>());
+    let slider_unit_w = slider.as_ref().and_then(|s| s.unit.as_deref()).map_or(0., |_| 8. + 38. * crate::scale::s());
+    let slider_w = slider.as_ref().map_or(0., |_| SLIDER_W + slider_unit_w + r.buttons.iter().map(|b| 8. + chip_w(&trs(&b.label))).sum::<f32>());
     let RowFit { stack, lines } = row_fit(avail, &widths, if has_ctrl_box { field_room } else { slider_w }, if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) });
     // the words keep their least width beside the controls (never squeezed to a letter a line), or the whole row's under a stack
     let mut left = div().flex().flex_col().gap(px(3.)).min_w_0();
@@ -1480,7 +1514,17 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     if !r.qr.is_empty() && crate::streamer::is_on() { right = right.child(div().w(px(qr_w(r.qr.len()))).h(px(qr_w(r.qr.len()))).flex().items_center().justify_center().p_3().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The code is hidden in streamer mode."))); }
     else if !r.qr.is_empty() { right = right.child(qr(light, &r.qr)); if !r.qrnote.is_empty() { right = right.child(words(cx, light, div().max_w(px(right_w)).text_size(crate::scale::tpx(11.)).text_color(c("dim")), trs(&r.qrnote))); } }
     if let Some(sl) = &slider {
-        right = right.child(div().flex().items_center().gap_2().child(slider_el(cx, light, sl)).children(r.buttons.iter().enumerate().map(|(j, b)| {
+        let readout = sl.unit.as_deref().map(|u| {
+            div()
+                .w(px(38. * crate::scale::s()))
+                .flex_none()
+                .text_right()
+                .font(crate::art::mono_font())
+                .text_size(crate::scale::tpx(12.))
+                .text_color(c("dim"))
+                .child(format!("{}{}", sl.value, u))
+        });
+        right = right.child(div().flex().items_center().gap_2().child(slider_el(cx, light, sl)).children(readout).children(r.buttons.iter().enumerate().map(|(j, b)| {
             let b2 = b.clone();
             let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(4.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
             let d = if b.on { d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD) }
@@ -1726,7 +1770,7 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
     if matches!(b2.action.as_str(), "machine-terminal-open" | "machine-signin-shell") {
         this.machine_terminal(&b2.value,cx); return
     }
-    if super::onboard::press(this, b2, cx) { return; } if let Some(a) = super::hubpick::parse(&b2.action) { super::hubpick::act(this, a, cx); return; } if let Some(name) = b2.action.strip_prefix("local:") { this.local_press(name, &b2.value, cx); return; } if b2.action == "notify-sound-test" { super::sound::play_test(); return; } if b2.action == "setting" { if let Some(v) = b2.value.strip_prefix("notify.sound=") { super::sound::set_enabled(v != "off"); } } if b2.action == "update-check" { this.app_check(cx); } if b2.action == "open-url" { if openable(&b2.value) { cx.open_url(&b2.value); } return; } if b2.action == "open-licenses" { if let Some(d) = crate::hub::licenses_dir() { cx.open_with_system(&d); } return; } flush_fields(this);
+    if super::onboard::press(this, b2, cx) { return; } if let Some(a) = super::hubpick::parse(&b2.action) { super::hubpick::act(this, a, cx); return; } if let Some(name) = b2.action.strip_prefix("local:") { this.local_press(name, &b2.value, cx); return; } if b2.action == "notify-sound-test" { super::sound::play_test(); return; } if b2.action == "setting" { if let Some(v) = b2.value.strip_prefix("notify.sound=") { super::sound::set_enabled(v != "off"); } else if let Some(v) = b2.value.strip_prefix("notify.sound.volume=") { if let Ok(n) = v.parse::<u8>() { super::sound::set_volume(n); } } } if b2.action == "update-check" { this.app_check(cx); } if b2.action == "open-url" { if openable(&b2.value) { cx.open_url(&b2.value); } return; } if b2.action == "open-licenses" { if let Some(d) = crate::hub::licenses_dir() { cx.open_with_system(&d); } return; } flush_fields(this);
     if is_vault_save(b2) {
         save_vault(this, b2, cx);
     } else if pending_action_label(&b2.action, &b2.value).is_some() {
@@ -2484,5 +2528,21 @@ mod tests {    use super::*;
         assert!(p.start("secret-save", "@signin\u{1f}p1\u{1f}claude", String::new(), Some("signin")).is_some());
         p.finish_rpc("signin");
         assert!(!p.is_pending("secret-save", "@signin\u{1f}p1\u{1f}claude"));
+    }
+
+    #[test]
+    fn setting_slider_parses_action_unit_and_snaps_0_to_100() {
+        let raw = serde_json::json!({
+            "slider": { "name": "notify.sound.volume", "action": "setting", "unit": "%", "min": 0, "max": 100, "step": 5, "value": 40 }
+        });
+        let sl = slider_of(&raw).expect("slider parses");
+        assert_eq!(sl.name, "notify.sound.volume");
+        assert_eq!(sl.action.as_deref(), Some("setting"));
+        assert_eq!(sl.unit.as_deref(), Some("%"));
+        assert_eq!(sl.value, 40);
+        assert!((slider_frac(&sl) - 0.4).abs() < 1e-6);
+        assert_eq!(slider_at(&sl, 0., 0., SLIDER_W), 0);
+        assert_eq!(slider_at(&sl, SLIDER_W / 2., 0., SLIDER_W), 50);
+        assert_eq!(slider_at(&sl, SLIDER_W, 0., SLIDER_W), 100);
     }
 }
