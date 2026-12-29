@@ -38,6 +38,9 @@ interface Doc {
   line: number;
   /** The bytes instead of the file's own viewer (the head's Hex switch). */
   hex: boolean;
+  saving: boolean;
+  saveAgain: { overwrite: boolean } | null;
+  reloadGen: number;
 }
 type EditorModule = { mountCodeEditor(host: HTMLElement, o: CodeEditorOptions): CodeEditorHandle };
 
@@ -82,6 +85,7 @@ export function mountFilesExplorer(
   onOpenViewer: (kind: string, relPath: string) => void,
   initial?: { path?: string; line?: number },
   onScope?: (label: string) => void,
+  editorLoader: () => Promise<EditorModule> = loadEditor,
 ): PaneHandle {
   let alive = true;
   const far = threadId.includes("~");
@@ -99,6 +103,7 @@ export function mountFilesExplorer(
   const docs: Doc[] = [];
   let active = -1;
   let editor: CodeEditorHandle | null = null;
+  let editorDoc: Doc | null = null;
   /** The byte or media viewer on show (hex, archive, JSON tree, font, player): torn down before the next draw. */
   let rich: RichView | MediaPlayerHandle | null = null;
   let editing: { kind: "rename" | "new-file" | "new-folder"; path: string; dir: string } | null = null;
@@ -543,7 +548,7 @@ export function mountFilesExplorer(
     let i = docs.findIndex((d) => d.path === path);
     if (i < 0) {
       const kind = viewerOf(path);
-      const doc: Doc = { path, kind, mode: asText || kind === "code" ? "edit" : "view", diff: "off", head: null, sha: "", saved: "", text: "", dirty: false, size: 0, binary: false, truncated: false, loaded: false, conflict: "", line, hex: false };
+      const doc: Doc = { path, kind, mode: asText || kind === "code" ? "edit" : "view", diff: "off", head: null, sha: "", saved: "", text: "", dirty: false, size: 0, binary: false, truncated: false, loaded: false, conflict: "", line, hex: false, saving: false, saveAgain: null, reloadGen: 0 };
       // one preview tab: an unedited one is replaced, as an editor's preview tab is
       const prev = docs.findIndex((d, k) => k === active && !d.dirty && d.mode === "view");
       if (prev >= 0 && docs.length >= 6) { docs.splice(prev, 1, doc); i = prev; } else { docs.push(doc); i = docs.length - 1; }
@@ -560,7 +565,10 @@ export function mountFilesExplorer(
   }
   function keepEditorText(): void {
     const d = docs[active];
-    if (d && editor) d.text = editor.text();
+    if (d && editor && editorDoc === d) {
+      d.text = editor.text();
+      d.dirty = d.text !== d.saved;
+    }
   }
   async function loadDoc(d: Doc): Promise<void> {
     const r = await rpc<Loaded>("files.load", { path: d.path });
@@ -684,23 +692,63 @@ export function mountFilesExplorer(
       } catch (e) { note(e instanceof Error ? e.message : String(e), true); return; }
     }
     d.diff = m;
-    drawHead(d);
-    editor?.diff(m, d.head);
+    if (docs[active] === d) {
+      drawHead(d);
+      if (editorDoc === d) editor?.diff(m, d.head);
+    }
   }
 
   async function saveDoc(d: Doc, overwrite = false): Promise<void> {
-    if (!editor || d.truncated) return;
-    const text = editor.text();
+    if (d.truncated) return;
+    if (d.saving) {
+      d.saveAgain = { overwrite: overwrite || Boolean(d.saveAgain?.overwrite) };
+      return;
+    }
+    const isShown = () => docs[active] === d && editorDoc === d && editor !== null;
+    if (!isShown() && !d.loaded) return;
+    d.saving = true;
+    let nextOverwrite = overwrite;
     try {
-      const r = await rpc<{ sha?: string; conflict?: boolean }>("files.act", { op: "save", path: d.path, text, base: overwrite ? d.conflict : d.sha });
-      if (r?.conflict) { d.conflict = r.sha ?? ""; drawConflict(d); return; }
-      d.sha = r?.sha ?? d.sha; d.saved = text; d.text = text; d.dirty = false; d.conflict = ""; d.size = new TextEncoder().encode(text).length;
-      editor.saved(text);
-      conflictBar.hidden = true;
-      drawTabs(); drawHead(d); drawStatus(d); drawTreeSoon();
-      note(`Saved ${baseName(d.path)}`);
-      void loadGit().then((ch) => { if (ch) drawTree(); });
-    } catch (e) { note(e instanceof Error ? e.message : String(e), true); }
+      while (alive) {
+        const genAtStart = d.reloadGen;
+        const text = isShown() ? editor!.text() : d.text;
+        const r = await rpc<{ sha?: string; conflict?: boolean }>("files.act", { op: "save", path: d.path, text, base: nextOverwrite && d.conflict ? d.conflict : d.sha });
+        if (!alive || d.reloadGen !== genAtStart) { d.saveAgain = null; return; }
+        if (r?.conflict) {
+          d.conflict = r.sha ?? "";
+          d.saveAgain = null;
+          if (docs[active] === d) drawConflict(d);
+          return;
+        }
+        d.sha = r?.sha ?? d.sha;
+        d.saved = text;
+        d.conflict = "";
+        d.size = new TextEncoder().encode(text).length;
+        if (isShown()) {
+          d.text = editor!.text();
+          editor!.saved(text);
+        }
+        d.dirty = d.text !== d.saved;
+        drawTabs();
+        drawTreeSoon();
+        if (docs[active] === d) {
+          conflictBar.hidden = true;
+          drawHead(d);
+          drawStatus(d);
+        }
+        note(`Saved ${baseName(d.path)}`);
+        void loadGit().then((ch) => { if (ch && alive) drawTree(); });
+        const queued = d.saveAgain;
+        d.saveAgain = null;
+        if (!queued) break;
+        nextOverwrite = queued.overwrite;
+      }
+    } catch (e) {
+      d.saveAgain = null;
+      note(e instanceof Error ? e.message : String(e), true);
+    } finally {
+      d.saving = false;
+    }
   }
   function drawConflict(d: Doc): void {
     conflictBar.replaceChildren();
@@ -709,9 +757,19 @@ export function mountFilesExplorer(
     conflictBar.append(
       el("span", "bp-fx-cfmsg", `“${baseName(d.path)}” changed on disk since you opened it.`),
       btn("bp-v-btn", "Compare", "Your text beside the file on disk", async () => {
-        try { const r = await rpc<Loaded>("files.load", { path: d.path }); d.head = r.text; d.diff = "split"; drawHead(d); editor?.diff("split", r.text); } catch (e) { note(String(e), true); }
+        try {
+          const r = await rpc<Loaded>("files.load", { path: d.path });
+          d.head = r.text; d.diff = "split";
+          if (docs[active] === d) { drawHead(d); if (editorDoc === d) editor?.diff("split", r.text); }
+        } catch (e) { note(String(e), true); }
       }),
-      btn("bp-v-btn", "Reload", "Drop your edits and load the file from disk", async () => { await loadDoc(d); editor?.replace(d.text); editor?.saved(d.text); conflictBar.hidden = true; drawTabs(); drawHead(d); drawStatus(d); }),
+      btn("bp-v-btn", "Reload", "Drop your edits and load the file from disk", async () => {
+        d.reloadGen++;
+        d.saveAgain = null;
+        await loadDoc(d);
+        if (docs[active] === d && editorDoc === d && editor) { editor.replace(d.text); editor.saved(d.text); }
+        if (docs[active] === d) { conflictBar.hidden = true; drawTabs(); drawHead(d); drawStatus(d); }
+      }),
       btn("bp-v-btn is-danger", "Overwrite", "Save your text over the file on disk", () => void saveDoc(d, true)),
     );
   }
@@ -720,7 +778,7 @@ export function mountFilesExplorer(
 
   async function drawDoc(): Promise<void> {
     const gen = ++bodyGen;
-    if (editor) { editor.destroy(); editor = null; }
+    if (editor) { editor.destroy(); editor = null; editorDoc = null; }
     if (rich) { rich.destroy(); rich = null; }
     body.replaceChildren();
     body.className = "bp-fx-body";
@@ -766,11 +824,12 @@ export function mountFilesExplorer(
       const host = el("div", "bp-fx-cm");
       body.append(host);
       let mod: EditorModule;
-      try { mod = await loadEditor(); } catch { if (gen === bodyGen) host.replaceChildren(el("div", "bp-fx-empty is-bad", "The editor could not load")); return; }
+      try { mod = await editorLoader(); } catch { if (gen === bodyGen) host.replaceChildren(el("div", "bp-fx-empty is-bad", "The editor could not load")); return; }
       if (gen !== bodyGen) return;
+      editorDoc = d;
       editor = mod.mountCodeEditor(host, {
         path: d.path, text: d.text, readOnly: d.truncated,
-        onDirty: (dirty) => { d.dirty = dirty; drawTabs(); drawHead(d); drawStatus(d); drawTreeSoon(); },
+        onDirty: (dirty) => { d.dirty = dirty; drawTabs(); if (docs[active] === d) { drawHead(d); drawStatus(d); } drawTreeSoon(); },
         onSave: () => void saveDoc(d),
         onCursor: (l, c, s) => { curText = `Ln ${l}, Col ${c}${s ? ` (${s} selected)` : ""}`; curEl.textContent = curText; if (!curEl.isConnected) status.prepend(curEl); },
       });
@@ -1053,12 +1112,13 @@ export function mountFilesExplorer(
     if (!alive) return;
     if ((changed || gitChanged) && !editing && menu.hidden) { if (changed) allPaths = null; drawTree(); }
     const d = docs[active];
-    if (d && d.loaded && !d.conflict && (isTextKind(d.kind) || d.mode === "edit")) {
+    if (d && d.loaded && !d.conflict && !d.saving && (isTextKind(d.kind) || d.mode === "edit")) {
       try {
         const r = await loadIfChanged((p) => rpc("files.load", p), d.path, d.sha);
-        if (r && r.sha !== d.sha && docs[active] === d) {
-          if (d.dirty) { d.conflict = r.sha; drawConflict(d); }
-          else { d.sha = r.sha; d.saved = r.text; d.text = r.text; d.size = r.size; if (editor) { editor.replace(r.text); editor.saved(r.text); } else void drawDoc(); note(`${baseName(d.path)} changed on disk: reloaded`); }
+        if (r && r.sha !== d.sha && docs[active] === d && !d.saving) {
+          const hasUnsaved = d.dirty || (editorDoc === d && editor ? editor.dirty() : d.text !== d.saved);
+          if (hasUnsaved) { d.conflict = r.sha; drawConflict(d); }
+          else { d.sha = r.sha; d.saved = r.text; d.text = r.text; d.size = r.size; if (editorDoc === d && editor) { editor.replace(r.text); editor.saved(r.text); } else void drawDoc(); note(`${baseName(d.path)} changed on disk: reloaded`); }
         }
       } catch { /* gone: the tree shows it */ }
     }
