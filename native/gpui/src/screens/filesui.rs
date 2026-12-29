@@ -110,7 +110,8 @@ pub struct FilesUi {
     pub filter: Option<Entity<Composer>>, pub name: Option<Entity<Composer>>, pub focus: Option<FocusHandle>,
     /// The selected row, as an index into the *visible* rows (after the filter).
     pub sel: Option<usize>,
-    pub menu: Option<(usize, Point<Pixels>)>,
+    owner: String,
+    menu: Option<(String, Point<Pixels>)>,
     pub mode: Mode,
     pub status: String,
     pub editor_notice: Option<(bool, String)>,
@@ -373,6 +374,45 @@ fn rows_now(this: &Backplane, cx: &App) -> (Vec<FileRow>, Vec<u16>, String) {
 }
 fn filter_text(this: &Backplane, cx: &App) -> String { this.screens.files.filter.as_ref().map_or(String::new(), |f| f.read(cx).content.to_string()) }
 
+impl FilesUi {
+    fn follow_owner(&mut self, owner: &str) {
+        if self.owner == owner { return }
+        self.owner = owner.to_owned();
+        self.mode = Mode::Browse;
+        self.menu = None;
+        self.sel = None;
+        self.kids.clear();
+        self.open_dirs.clear();
+        self.found = None;
+        self.hits.clear();
+        self.found_asked = false;
+        self.git_asked = 0;
+    }
+
+    fn reconcile_targets(&mut self, rows: &[FileRow]) {
+        if let Mode::Rename(p) | Mode::Delete(p) = &self.mode {
+            if !rows.iter().any(|r| &r.value == p) { self.mode = Mode::Browse; }
+        }
+        if self.menu.is_some() {
+            self.sel = self.menu_index(rows);
+            if self.sel.is_none() { self.menu = None; }
+        }
+    }
+
+    fn menu_index(&self, rows: &[FileRow]) -> Option<usize> {
+        let (value, _) = self.menu.as_ref()?;
+        rows.iter().position(|r| r.value == *value)
+    }
+}
+
+fn reconcile(this: &mut Backplane, cx: &App) {
+    this.screens.files.follow_owner(this.data["thread"]["id"].as_str().unwrap_or(""));
+    if this.screens.files.menu.is_some() || matches!(this.screens.files.mode, Mode::Rename(_) | Mode::Delete(_)) {
+        let rows = rows_now(this, cx).0;
+        this.screens.files.reconcile_targets(&rows);
+    }
+}
+
 /// Called each frame (glue.rs): make the fields once, reset on a new folder, start the fetch a preview needs.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.files.filter.is_none() {
@@ -385,6 +425,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         cx.subscribe(&n, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { commit_name(this, cx); }).detach();
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
     }
+    reconcile(this, cx);
     this.screens.files.far = thread_id_of(&this.data).contains('~');
     this.screens.files.remote = this.screens.files.far || this.screens.elsewhere.is_some();
     this.screens.files.drag_root = if !this.screens.files.remote {
@@ -609,6 +650,7 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
         "files-tree" => {
             let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
             if !ok { let why = tree_refused(&mut this.screens.files, &v); return say(this, why, cx) }
+            if v["thread"].as_str().is_some_and(|t| t != thread_id(this)) { return }
             let rows = viewer::file_rows(&v);
             if v["find"] == true {
                 // more matches move the rows: the selected file stays the selected one
@@ -617,6 +659,7 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
                 if let Some(p) = sel { this.screens.files.sel = rows_now(this, cx).0.iter().position(|r| r.value == p); }
                 let q = filter_text(this, cx).trim().to_string(); ask_hits(this, q, cx);
             } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
+            reconcile(this, cx);
             cx.notify();
         }
         "files-git" => {
@@ -661,6 +704,7 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
 }
 
 fn commit_name(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    reconcile(this, cx);
     let Some(name) = this.screens.files.name.clone() else { return };
     let text = name.read(cx).content.trim().to_string();
     let dir = this.screens.files.dir.clone();
@@ -705,6 +749,8 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
     let (rows, depth, dir) = rows_now(this, cx);
     let vis: Vec<usize> = (0..rows.len()).collect();
     let row = |i: usize| vis.get(i).and_then(|&k| rows.get(k)).cloned();
+    this.screens.files.follow_owner(this.data["thread"]["id"].as_str().unwrap_or(""));
+    this.screens.files.reconcile_targets(&rows);
     this.screens.files.menu = None;
     match d {
         // a folder opens or closes in place (its rows asked for again each time it opens; a linked machine's from that machine, net/farfiles.rs)
@@ -927,6 +973,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         let (d, is_dir) = (depth.get(k).copied().unwrap_or(0) as f32, r.kind == "folder");
         let opened = is_dir && ui.open_dirs.contains(&r.value);
         let searching = !q.trim().is_empty();
+        let menu_path = r.value.clone();
         let row_el = div().id(SharedString::from(format!("file-{n}"))).flex().items_center().gap_2().pr_3().pl(px(8. + d * 16.)).py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } }).when(on, |d| d.bg(c("raise"))) /* every row keeps the bar's 2 px, so the picked one does not move */
             .child(div().flex_none().w(px(14.)).when(is_dir && !searching, |x| x.child(crate::art::icon(if opened { "chevron-down" } else { "chevron-right" }, 12., c("dim")))))
             .child(crate::art::icon(ic, 15., c(tok)))
@@ -950,7 +997,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
                 // a folder: one press opens or closes it in place, two enter it; a file: one press picks it, two (or a press on the picked one) open it
                 if is_dir && !searching { if e.click_count() >= 2 { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Toggle(a_open), Some(w), cx) } }
                 else if e.click_count() >= 2 || this.screens.files.sel == Some(a_open) { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Select(a_open), Some(w), cx) } }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| { this.screens.files.sel = Some(a_open); this.screens.files.menu = Some((a_open, e.position)); if let Some(f) = &this.screens.files.focus { w.focus(f); } cx.notify(); }));
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| { this.screens.files.sel = Some(a_open); this.screens.files.menu = Some((menu_path.clone(), e.position)); if let Some(f) = &this.screens.files.focus { w.focus(f); } cx.notify(); }));
         // drag a row out to another app as the file itself (Participant #1's verified XDND source on X11, AppKit's dragging session on
         // macOS, the Shell's IDataObject/SHDoDragDrop on Windows): only a file of this machine's project (`localRoot`), never a linked one's
         let local = files["localRoot"].as_str().map(std::path::Path::new).filter(|root| !ui.remote && root.is_absolute() && !r.value.is_empty()
@@ -976,8 +1023,9 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     list = list.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| { this.m("files_drop", json!({"paths": paths.paths().iter().map(|p| p.display().to_string()).collect::<Vec<_>>()})); act(this, Do::Upload(paths.paths().to_vec()), None, cx) }));
     let list = if standalone { super::viewer::main_body(list) } else { list };
     col = col.child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(super::scrollbar::bar("files-list", super::scrollbar::Src::Handle(ui.scroll.clone()), light)));
-    if let Some((i, pos)) = ui.menu {
-        if let Some(r) = vis.get(i).and_then(|&k| rows.get(k)) {
+    if let Some((_, pos)) = &ui.menu {
+        let pos = *pos;
+        if let Some(r) = ui.menu_index(&rows).and_then(|i| rows.get(i)) {
             let items = menu_items_on(r, ui.far);
             let menu = div().id("fm-menu").occlude().min_w(px(230.)).py_1().border_1().border_color(c("line")).bg(c("view")).shadow_md().text_size(crate::scale::tpx(12.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.screens.files.menu = None; cx.notify(); }))
@@ -989,7 +1037,9 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
                         .child(div().flex_1().child(trs(label))).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(hint));
                     if !on { return item.into_any_element() }
                     item.cursor_pointer().hover(|s| s.bg(c("raise")))
-                        .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "copy-abs" => Do::CopyAbs(i), "editor" => Do::Editor(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), "new-file" => Do::NewFile, "new-folder" => Do::NewFolder, _ => Do::Delete(i) }; act(this, d, Some(w), cx) })).into_any_element()
+                        .on_click(cx.listener(move |this, _, w, cx| { reconcile(this, cx);
+                            let Some(i) = this.screens.files.menu_index(&rows_now(this, cx).0) else { return };
+                            let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "copy-abs" => Do::CopyAbs(i), "editor" => Do::Editor(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), "new-file" => Do::NewFile, "new-folder" => Do::NewFolder, _ => Do::Delete(i) }; act(this, d, Some(w), cx) })).into_any_element()
                 }));
             col = col.child(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2));
         }
@@ -1211,7 +1261,7 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
         /* i18n-ok: a script step's error */ "rename" => { let (a, to) = arg.split_once(':').ok_or("rename:N:name")?; let i = idx(a, this, cx)?; act(this, Do::Rename(i), None, cx); let n = this.screens.files.name.clone().ok_or("no name field")?; n.update(cx, |x, cx| x.set(to.to_string(), cx)); commit_name(this, cx) }
         "delete" => { let i = idx(arg, this, cx)?; act(this, Do::Delete(i), None, cx) }
         "confirm_delete" => act(this, Do::ConfirmDelete, None, cx),
-        "menu" => { let i = idx(arg, this, cx)?; /* at the row, as a right-click on it would: the list starts about 120 px down the pane, rows 28 px apart */ this.screens.files.menu = Some((i, point(px(960.), px(132. + 28. * i as f32)))); this.screens.files.sel = Some(i); cx.notify() }
+        "menu" => { let i = idx(arg, this, cx)?; /* at the row, as a right-click on it would: the list starts about 120 px down the pane, rows 28 px apart */ let Some(row) = rows_now(this, cx).0.into_iter().nth(i) else { return Ok(()) }; this.screens.files.menu = Some((row.value, point(px(960.), px(132. + 28. * i as f32)))); this.screens.files.sel = Some(i); cx.notify() }
         "upload" => act(this, Do::Upload(vec![PathBuf::from(arg)]), None, cx),
         "download" => { let i = idx(arg, this, cx)?; act(this, Do::Download(i), None, cx) }
         "zip" => act(this, Do::DownloadDir, None, cx),
@@ -1389,5 +1439,56 @@ mod tests {
     }
     #[test] fn downloads_never_take_a_path() {
         assert_eq!(save_name("../../etc/passwd"), "passwd"); assert_eq!(save_name(".bashrc"), "bashrc"); assert_eq!(save_name(""), "download"); assert_eq!(save_name("dir/"), "download");
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prompts_follow_the_file() {
+        let home = crate::tmp::dir("prompts_follow_the_file");
+        let out = crate::screens::size_matrix::child("screens::filesui::owner_tests::prompts_follow_the_file_window", &home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "launched in an isolated home"]
+    fn prompts_follow_the_file_window() {
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                crate::screens::text_bounds::test_app(w, cx, home.join("token"))
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                a.tx = tx;
+                a.data = json!({"thread":{"id":"a","viewer":{"open":"files","files":{"rows":[{"value":"a"},{"value":"b"}]}}}});
+                sync(a, cx);
+                act(a, Do::Rename(1), None, cx);
+                a.screens.files.menu = Some(("b".into(), point(px(0.), px(0.))));
+                a.data["thread"]["viewer"]["files"]["rows"] = json!([{"value":"0"},{"value":"a"},{"value":"b"}]);
+                sync(a, cx);
+                assert_eq!(a.screens.files.menu_index(&rows_now(a,cx).0), Some(2));
+                a.data["thread"]["viewer"]["files"]["rows"] = json!([{"value":"a"}]);
+                sync(a, cx);
+                assert!(a.screens.files.menu.is_none() && a.screens.files.mode == Mode::Browse);
+                act(a, Do::Delete(0), None, cx);
+                assert!(matches!(a.screens.files.mode, Mode::Delete(_)));
+                a.data["thread"]["id"] = json!("b");
+                sync(a,cx);
+                act(a, Do::ConfirmDelete, None, cx);
+                while let Ok(cmd) = rx.try_recv() {
+                    assert!(!matches!(cmd, Command::Rpc(_, _, "files-op")));
+                }
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 }
