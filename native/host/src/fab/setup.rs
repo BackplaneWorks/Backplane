@@ -18,16 +18,19 @@ pub fn field(pro_key: &str) -> Option<&'static str> {
         "min_text_thickness" => "min_silk_text_thickness", _ => return None,
     })
 }
-/// The SetBoardDesignRules message: the board's own constraints (from GetBoardDesignRules' answer) with one raised to `mm`.
+/// The SetBoardDesignRules message: the board's own rules (from GetBoardDesignRules' answer, preserving
+/// `severities` and all sibling fields) with one constraint raised to `mm`.
 /// Err when the answer has no constraints or the value would lower the board's own.
 pub fn set_message(board: &Value, got: &Value, pro_key: &str, mm: f64) -> Result<(Value, f64), String> {
     let f = field(pro_key).ok_or_else(|| format!("{pro_key} is not a board setup minimum Backplane can set"))?;
-    let mut c = got.pointer("/rules/constraints").cloned().filter(Value::is_object).ok_or("KiCad's answer has no design rule constraints")?;
+    let mut rules = got.get("rules").cloned().filter(Value::is_object).ok_or("KiCad's answer has no design rules")?;
+    let mut c = rules.get("constraints").cloned().filter(Value::is_object).ok_or("KiCad's answer has no design rule constraints")?;
     let nm = |v: &Value| v["value_nm"].as_i64().or_else(|| v["value_nm"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
     let was = nm(&c[f]) as f64 / 1e6; let to = (mm * 1e6).round() as i64;
     if (to as f64) < nm(&c[f]) as f64 { return Err(format!("the board's {pro_key} is already {was} mm, stricter than {mm} mm")) }
     c[f] = json!({"value_nm": to});
-    Ok((json!({"board": board, "rules": {"constraints": c}}), was))
+    rules["constraints"] = c;
+    Ok((json!({"board": board, "rules": rules}), was))
 }
 /// The board's document specifier for KiCad's API.
 pub fn spec(pcb: &str) -> Value {
@@ -116,5 +119,29 @@ mod tests {
         let (out, was) = edit_pro(pro, "min_clearance", 0.1).unwrap();
         assert_eq!(was, 0.0); assert_eq!(out, pro.replace("\"min_clearance\": 0.0", "\"min_clearance\": 0.1"), "only that number, in rules, not the one before it");
         assert!(edit_pro(pro, "min_track_width", 0.1).unwrap_err().contains("already")); assert!(edit_pro(pro, "min_hole_to_hole", 0.2).is_err()); assert!(edit_pro("x", "min_clearance", 0.1).is_err());
+    }
+
+    #[test] fn fab_setup_set_message_preserves_severities_and_other_rule_fields() {
+        let board = spec("/p/main.kicad_pcb");
+        let got = json!({
+            "rules": {
+                "constraints": {
+                    "min_clearance": {"value_nm": 100000},
+                    "min_track_width": {"value_nm": 200000}
+                },
+                "severities": {
+                    "clearance": "RS_ERROR",
+                    "silk_over_copper": "RS_WARNING"
+                },
+                "drc_exclusions": ["rule|1"]
+            }
+        });
+        let (msg, was) = set_message(&board, &got, "min_clearance", 0.15).unwrap();
+        assert_eq!(was, 0.1);
+        assert_eq!(msg["rules"]["constraints"]["min_clearance"]["value_nm"], json!(150000));
+        assert_eq!(msg["rules"]["constraints"]["min_track_width"]["value_nm"], json!(200000));
+        assert_eq!(msg["rules"]["severities"], got["rules"]["severities"], "DRC severities must be preserved");
+        assert_eq!(msg["rules"]["drc_exclusions"], got["rules"]["drc_exclusions"], "sibling rule fields must be preserved");
+        assert!(set_message(&board, &got, "min_track_width", 0.15).is_err(), "never lower a stricter minimum");
     }
 }
