@@ -33,18 +33,26 @@ pub(crate) fn save(this: &mut Backplane, mut p: Value) {
     p["mac"] = json!(keys::mac());
     this.screens.settings_ui.binds.note.clear();
     this.screens.settings_ui.binds.owner.clear();
-    if this
+    let queued = this
         .tx
         .try_send(Command::Rpc(
             "keybinds.set".into(),
             Secret(p),
             "keybinds-save",
         ))
-        .is_err()
-    {
-        this.screens.settings_ui.binds.note = trs("Connection busy. Try again.");
+        .is_ok();
+    finish_recording(&mut this.screens.settings_ui, queued);
+}
+
+// The next key belongs to the next recording even if this save is still in flight.
+fn finish_recording(ui: &mut SettingsUi, queued: bool) {
+    if queued {
+        ui.rec = None;
+    } else {
+        ui.binds.note = trs("Connection busy. Try again.");
     }
 }
+
 pub fn receive(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     let ui = &mut this.screens.settings_ui;
     if v["ok"] != true {
@@ -53,7 +61,6 @@ pub fn receive(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
         return;
     }
     if v["result"]["saved"] == true {
-        ui.rec = None;
         fetch(this);
         cx.notify();
         return;
@@ -847,4 +854,46 @@ fn reset_view(ui: &mut SettingsUi) {
     ui.binds.owner.clear();
     ui.binds.selected = None;
     to_top(ui);
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shortcut_ack_keeps_next_recording() {
+        let home = crate::tmp::dir("shortcut_ack_keeps_next_recording");
+        let out = crate::screens::size_matrix::child("screens::settings::keybinds::owner_tests::shortcut_ack_keeps_next_recording_window", &home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "launched in an isolated home"]
+    fn shortcut_ack_keeps_next_recording_window() {
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                crate::screens::text_bounds::test_app(w, cx, home.join("token"))
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                a.tx = tx;
+                start(&mut a.screens.settings_ui, "first".into());
+                save(a, json!({"id":"first","key":"ctrl-k"}));
+                assert!(rx.try_recv().is_ok());
+                start(&mut a.screens.settings_ui, "second".into());
+                receive(a, json!({"ok":true,"result":{"saved":true}}), cx);
+                assert_eq!(a.screens.settings_ui.rec.as_deref(), Some("second"));
+                drop(rx);
+                save(a, json!({"id":"second","key":"ctrl-l"}));
+                assert_eq!(a.screens.settings_ui.rec.as_deref(), Some("second"));
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 }
