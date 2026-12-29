@@ -119,30 +119,51 @@ fn onoff(on: bool) -> &'static str { if on { "on" } else { "off" } }
 
 /// The channel a stored value means, by the rule the updater itself follows (`update::rel::channel`): the unknown is stable.
 fn update_channel(raw: &str) -> &'static str { crate::update::rel::channel(raw) }
-/// What to say about updates, and whether Check now is offered, from info `update.status` (`update/svc.rs`). One sentence for every client: the phones get it in `update.status`.
-pub fn update_line(status: &str) -> (String, bool) {
+/// What every client shows of the hub's updater (info `update.status`, `update/svc.rs`): one sentence, how much is here (0 to 1), and what may be pressed. The desktop
+/// draws it as a row, the web and the phones get it in `update.status`. `check`: Check now is offered (all a phone's page asks). `key` and `args`: the sentence in the
+/// catalogs (`i18n/*.msg`), for the web; "" for one with words of its own (why it failed).
+#[derive(Default)]
+pub struct UpdateLook { pub line: String, pub key: &'static str, pub args: Value, pub check: bool, pub progress: Option<f64>, pub tone: &'static str, pub buttons: Vec<Value> }
+pub fn update_look(status: &str) -> UpdateLook {
     let v: Value = serde_json::from_str(status).unwrap_or_default();
-    let g = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let (avail, note) = (g("available"), g("note"));
+    let g = |k: &str| v[k].as_str().unwrap_or("").to_string(); let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let (avail, note) = (g("available"), g("note")); let (done, total, speed) = (n("done"), n("total"), n("speed"));
+    // the two versions in one form: a tag has its v, the running build's version has none
+    let (from, to) = (g("current").trim_start_matches('v').to_string(), avail.trim_start_matches('v').to_string());
+    let check = || btn("Check now", "update-check", "", false);
+    let install = || btn("Restart & install", "update-now", "", true);
+    let l = |line: String, key: &'static str, buttons: Vec<Value>| UpdateLook { line, key, buttons, args: json!({"version": avail}), ..Default::default() };
     match g("state").as_str() {
-        "" | "package" => ("Updated by its package.".to_string(), false),
-        "off" => ("Updates are off on this machine.".to_string(), false),
-        "checking" => ("Checking for updates.".to_string(), false),
-        "downloading" => (format!("Downloading {avail}."), false),
-        "waiting" => (format!("{avail} installs when running turns finish."), false),
-        "installing" => (format!("Installing {avail}. Backplane restarts once it is ready."), false),
-        "failed" => (if note.is_empty() { "The last update failed.".to_string() } else { note }, true),
-        _ => (if note.is_empty() { "Up to date, checked hourly.".to_string() } else { note }, true),
+        "" | "package" => l("Updated by its package.".into(), "settings.update.packaged", vec![]),
+        "off" => l("Updates are off on this machine.".into(), "android.hub.update.off", vec![]),
+        "checking" => l("Checking for updates.".into(), "android.hub.update.checking", vec![]),
+        "available" => UpdateLook { check: true, ..l(format!("{avail} is available. Its download was cancelled."), "update.line.available", vec![btn("Download now", "update-check", "", true)]) },
+        "downloading" => {
+            let cancel = vec![btn("Cancel download", "update-cancel", "", false)];
+            if total == 0 { return l(format!("Downloading {avail}."), "android.hub.update.downloading", cancel) }
+            let (pct, have, all) = (done.min(total) * 100 / total, done / 1_000_000, total.div_ceil(1_000_000));
+            let (mut line, mut key) = (format!("{from} → {to} · Downloading {pct}% · {have} of {all} MB"), "update.line.downloading");
+            if speed > 0 { line += &format!(" · {}", rate_words(speed)); key = "update.line.downloading.speed"; }
+            UpdateLook { progress: Some((done as f64 / total as f64).min(1.)), args: json!({"from": from, "to": to, "percent": pct, "done": have, "total": all, "speed": rate_words(speed)}), ..l(line, key, cancel) }
+        }
+        "verifying" => UpdateLook { progress: Some(1.), args: json!({"from": from, "to": to}), ..l(format!("{from} → {to} · Verifying the download."), "update.line.verifying", vec![]) },
+        "waiting" => l(format!("{avail} installs when running turns finish."), "android.hub.update.waiting", vec![install(), btn("Later", "update-later", "", false)]),
+        "ready" => UpdateLook { check: true, ..l(format!("{avail} is ready. Installing it restarts Backplane."), "update.line.ready", vec![install(), if v["held"] == true { check() } else { btn("Later", "update-later", "", false) }]) },
+        "installing" => l(format!("Installing {avail}. Backplane restarts once it is ready."), "android.hub.update.installing", vec![]),
+        "failed" => { let (line, key) = if note.is_empty() { ("The last update failed.".to_string(), "android.hub.update.failed") } else { (note, "") };
+            UpdateLook { check: true, tone: "bad", ..l(line, key, vec![btn("Retry", "update-check", "", true)]) } }
+        _ => { let (line, key) = if note.is_empty() { ("Up to date, checked hourly.".to_string(), "settings.update.current") } else { (note, "") };
+            UpdateLook { check: true, ..l(line, key, vec![check()]) } }
     }
 }
+fn rate_words(bytes: u64) -> String { if bytes >= 100_000 { format!("{:.1} MB/s", bytes as f64 / 1e6) } else { format!("{} kB/s", (bytes / 1000).max(1)) } }
 fn update_row(version: &str, status: &str) -> Value {
-    let (line, check) = update_line(status);
-    // waiting on running turns: Update now goes ahead anyway (update.now; the turns continue after the restart)
-    let waiting = serde_json::from_str::<Value>(status).map_or(false, |v| v["state"] == "waiting");
-    let mut b = if check { vec![btn("Check now", "update-check", "", false)] } else { vec![] };
-    if waiting { b.push(btn("Update now", "update-now", "", false)); }
+    let l = update_look(status);
     // "Hub": a desktop client puts its own version beside this row (native/gpui selfupdate.rs), and the two can differ
-    row(&format!("Hub: Backplane {version}"), &line, b)
+    let mut r = row(&format!("Hub: Backplane {version}"), &l.line, l.buttons);
+    if let Some(p) = l.progress { r["progress"] = json!(p); }
+    if !l.tone.is_empty() { r["tone"] = json!(l.tone); }
+    r
 }
 
 /// Settings › Browser: the start page a new or empty Browser tab opens (settings/browser_start.rs, the phones draw the same rows from `browser.page`).
@@ -545,7 +566,7 @@ fn ordering(st: &State) -> Vec<Value> {
     v
 }
 
-/// Settings > About and updates, its first rows: the hub's version with what its updater is doing (Check now, Update now), the channel it follows,
+/// Settings > About and updates, its first rows: the hub's version with what its updater is doing (its download and what may be pressed: `update_look`), the channel it follows,
 /// the one-click fleet update card, and the silent idle-safe background auto-update toggles + status log.
 fn updates(st: &State, info: &Value) -> Vec<Value> {
     let version = info["version"].as_str().unwrap_or("");
@@ -2256,6 +2277,8 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "agent-update" => { send(hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
         "update-check" => { send(hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
         "update-now" => { send(hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
+        "update-cancel" => { send(hub, "update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
+        "update-later" => { send(hub, "update.later", json!({}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-start" => {
             let params = if value.is_empty() { json!({}) } else { json!({"machines": [value]}) };
             send(hub, "fleet.update.start", params, &mut cmds, &mut rid);
@@ -3008,6 +3031,37 @@ mod tests {
     }
     /// The window finds a masked box by the Save in its row (gpui screens/settings.rs `own_box`): a row with such a box has one Save, a row with a
     /// Save has one such box, and no two rows of a page share a box or a Save. A box that breaks this could store another box's text.
+    #[test] fn the_hub_s_update_says_how_far_it_is_and_what_may_be_pressed() {
+        let look = |v: Value| update_look(&v.to_string());
+        let press = |l: &UpdateLook| l.buttons.iter().map(|b| (b["label"].as_str().unwrap().to_string(), b["action"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let p = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let of = |state: &str| json!({"state": state, "current": "0.17.3", "available": "v0.17.4", "note": ""});
+        let mut d = of("downloading"); d["done"] = json!(148_900_000u64); d["total"] = json!(411_200_000u64); d["speed"] = json!(8_240_000u64);
+        let l = look(d.clone());
+        assert_eq!(l.line, "0.17.3 → 0.17.4 · Downloading 36% · 148 of 412 MB · 8.2 MB/s"); assert_eq!(press(&l), p(&[("Cancel download", "update-cancel")]));
+        assert!((l.progress.unwrap() - 0.362).abs() < 0.001 && !l.check);
+        d["speed"] = json!(0); assert_eq!(look(d.clone()).line, "0.17.3 → 0.17.4 · Downloading 36% · 148 of 412 MB", "no speed yet, or none any more");
+        d["speed"] = json!(42_000); assert!(look(d.clone()).line.ends_with("42 kB/s"));
+        d["total"] = json!(0); let l = look(d); assert_eq!((l.line.as_str(), l.progress), ("Downloading v0.17.4.", None), "a size nobody knows is no bar");
+        let l = look(of("verifying")); assert_eq!((l.progress, press(&l).len()), (Some(1.), 0));
+        assert_eq!(press(&look(of("waiting"))), p(&[("Restart & install", "update-now"), ("Later", "update-later")]));
+        let mut r = of("ready"); assert_eq!(press(&look(r.clone())), p(&[("Restart & install", "update-now"), ("Later", "update-later")]));
+        r["held"] = json!(true); assert_eq!(press(&look(r)), p(&[("Restart & install", "update-now"), ("Check now", "update-check")]), "Later was said");
+        assert_eq!(press(&look(of("available"))), p(&[("Download now", "update-check")]));
+        let mut f = of("failed"); f["note"] = json!("the download's checksum does not match"); let l = look(f);
+        assert_eq!((l.line.as_str(), l.tone, l.check), ("the download's checksum does not match", "bad", true)); assert_eq!(press(&l), p(&[("Retry", "update-check")]));
+        assert_eq!(press(&look(of("idle"))), p(&[("Check now", "update-check")]));
+        for s in ["", "package", "off", "checking", "installing"] { assert!(look(of(s)).buttons.is_empty(), "{s}"); }
+        // the row the desktop draws; and each sentence is the catalog's own, so every client can say it in its language
+        let row = update_row("0.17.3", &of("verifying").to_string()); assert_eq!((row["label"].as_str(), row["progress"].as_f64()), (Some("Hub: Backplane 0.17.3"), Some(1.)));
+        let en = include_str!("../../../../i18n/en.msg");
+        let mut some = of("downloading"); some["done"] = json!(1); some["total"] = json!(9_000_000); let mut fast = some.clone(); fast["speed"] = json!(5_000_000);
+        for v in ["package", "off", "checking", "available", "downloading", "verifying", "waiting", "ready", "installing", "failed", "idle"].map(of).into_iter().chain([some, fast]) {
+            let l = look(v); let mut said = en.lines().find_map(|x| x.strip_prefix(&format!("{} = ", l.key))).unwrap_or_else(|| panic!("no {}", l.key)).to_string();
+            for (k, a) in l.args.as_object().unwrap() { said = said.replace(&format!("{{{k}}}"), &a.as_str().map_or_else(|| a.to_string(), str::to_string)); }
+            assert_eq!(said, l.line, "{}", l.key);
+        }
+    }
     #[test] fn every_masked_box_stands_beside_one_save_of_its_own() {
         let (st, none) = (State::default(), json!({}));
         let mut pages: Vec<(String, Vec<Value>)> = PAGES.iter().map(|(id, _)| (id.to_string(), rows_of(&st, &none, &none, id))).collect();

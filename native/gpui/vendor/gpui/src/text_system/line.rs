@@ -152,6 +152,16 @@ impl WrappedLine {
         Some(Self { layout, text: self.text.clone(), decoration_runs })
     }
 
+    /// This line with room beside some of its words, its glyphs kept. `rooms`: ranges of the text, in order and apart, each with the room before
+    /// its first glyph and after its last; places, hits and wraps count it.
+    pub fn spaced(&self, rooms: &[(std::ops::Range<usize>, Pixels, Pixels)]) -> Self {
+        Self {
+            layout: Arc::new(self.layout.spaced(&self.text, rooms)),
+            text: self.text.clone(),
+            decoration_runs: self.decoration_runs.clone(),
+        }
+    }
+
     /// The length of the underlying, unwrapped layout, in utf-8 bytes.
     #[allow(clippy::len_without_is_empty)]
     pub fn len(&self) -> usize {

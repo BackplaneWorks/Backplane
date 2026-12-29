@@ -7500,3 +7500,13 @@ gpui.press.elsewhere = Nothing was changed: that button was for a thread that is
 # ---- a press while the hub is away (GPUI) ----
 gpui.press.away = The hub was away, so something you pressed was not done. Press it again.
 gpui.press.moved = Some changes were not made: they were waiting for the hub you left.
+# ---- hub update: Settings, About: the download, and what may be pressed (GPUI, web) ----
+update.line.available = {version} is available. Its download was cancelled.
+update.line.downloading = {from} → {to} · Downloading {percent}% · {done} of {total} MB
+update.line.downloading.speed = {from} → {to} · Downloading {percent}% · {done} of {total} MB · {speed}
+update.line.verifying = {from} → {to} · Verifying the download.
+update.line.ready = {version} is ready. Installing it restarts Backplane.
+update.do.download = Download now
+update.do.cancel = Cancel download
+update.do.install = Restart & install
+gpui.appupdate.progress = {percent}% · {done} of {total} MB

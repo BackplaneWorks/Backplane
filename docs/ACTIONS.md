@@ -175,6 +175,8 @@ Counts: covered 22, hand case 2, helper 197, session 1 of 222.
 | `pdf-page` | helper |
 | `fm-page` | helper |
 | `update-now` | helper |
+| `update-cancel` | helper |
+| `update-later` | helper |
 | `work-cancel` | helper |
 | `task-cancel` | helper |
 | `view-layer-pick` | helper |

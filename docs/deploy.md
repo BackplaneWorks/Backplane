@@ -42,10 +42,12 @@ The feed is GitHub Releases (`run::FEED`); only the environment (`BACKPLANE_UPDA
 ## What triggers an update
 
 - The hourly check (`Hourly`, `svc::due`), on every managed hub.
-- `update.check` from any client: desktop Settings > Network's Check now, either phone's Settings > Updates (`update.check` over data/1), or a linked machine over the link. It looks now and installs what it finds.
+- `update.check` from any client: desktop Settings > Network's Check now, either phone's Settings > Updates (`update.check` over data/1), or a linked machine over the link. It looks now, downloads what it finds and installs it once no turn runs; with automatic updates off it waits, staged, for the person's Restart & install (a phone has no such button: its Check now installs).
 - `app.update`: the same, as an explicit wish to install.
 
-Every client gets the same answer, `update.status` → `{current, version, channel, state, note, checked, line, canCheck}`, where `line` is the sentence to show (`present::settings::update_line`). The clients draw it and decide nothing. Phones set the channel with `update.channel {channel}` (docs/PHONE-DATA.md).
+Every client gets the same answer, `update.status` → `{current, version, channel, state, note, checked, line, key, args, canCheck, done, total, speed, progress, tone, buttons}`, where `line` is the sentence to show (`present::settings::update_look`; `key` and `args` say it in the catalogs), `progress` the download's share (0 to 1, null for no bar) and `buttons` what may be pressed (`{label, action, on}`: `update-check`, `update-cancel`, `update-now`, `update-later`). The clients draw it and decide nothing. Phones set the channel with `update.channel {channel}` (docs/PHONE-DATA.md).
+
+**The person decides.** `update.cancel` ends a running download within a second and keeps the part that is here; the state is `available` and no automatic check fetches that build again until someone asks (Download now, Check now, Update all). `update.later` keeps a staged build from installing by itself: the state is `ready` until Restart & install (`update.now`). Both are about that one build, are kept over a restart (`<home>/update/hold`), and end when a newer release comes. Between them a download says `downloading` with its bytes and speed each second, then `verifying`.
 
 **The new build folds first.** Between staging and the look at running turns, an automatic update lets the staged build fold the log for its own start, for 600 s at most; Update now does without. See docs/STARTUP.md, "Folding before the switch".
 

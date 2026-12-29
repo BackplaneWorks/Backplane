@@ -5,6 +5,7 @@ import {keybindPage} from "./keybinds";
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
 // Connect (Devices & browser, Machines).
 import { getLocale, t, trs } from "./i18n";
+import { hubUpdatePoll, renderHubUpdate, type HubUpdate, type HubUpdateAct } from "./hub-update";
 import { machineToolsLine, machineToolsLines } from "./machines-tools";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import type { NoProviderNotice } from "./provider-notice";
@@ -254,6 +255,9 @@ export interface SettingsCallbacks {
   /** The usage charts (data/1 `accounts.usage`), when the hub has them. */
   onAccountsUsage?: () => ((frame: string) => Promise<unknown>) | undefined;
   onAccountAct?: (params: ActParams) => Promise<unknown>;
+  /** The hub's own update: its state, and Check now, Cancel download, Restart & install and Later. */
+  onHubUpdateStatus?: () => Promise<HubUpdate>;
+  onHubUpdateAct?: (act: HubUpdateAct) => Promise<HubUpdate>;
   /** Fleet-wide update status, start, cancel, and silent background auto-update settings. */
   onFleetUpdateStatus?: () => Promise<FleetUpdateSnapshot>;
   onFleetUpdateStart?: (machines?: string[], providers?: string[], retryFailed?: boolean) => Promise<{ state?: FleetUpdateSnapshot; deduped?: boolean }>;
@@ -1409,6 +1413,8 @@ export class SettingsModal {
   }
 
   private renderAboutPage(frag: DocumentFragment): void {
+    const mine = this.hubUpdateCard();
+    if (mine) frag.append(mine);
     frag.append(
       renderFleetUpdateCard(
         this.fleetUpdate,
@@ -1466,7 +1472,63 @@ export class SettingsModal {
     }
   }
 
+  private hubUpdate: HubUpdate | null = null;
+  private hubUpdateBusy = false;
+  private hubUpdateProblem = "";
+  private hubUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private hubUpdateCard(): HTMLElement | null {
+    if (!this.hubUpdate) return null;
+    return renderHubUpdate(this.hubUpdate, this.hubUpdateBusy, this.hubUpdateProblem, (act) => { void this.pressHubUpdate(act); });
+  }
+
+  /** Draw the card again where it stands: a download moves it each second, and the rest of the page keeps its scroll and focus. */
+  private drawHubUpdate(): void {
+    if (!this.openState || this.activePage !== "about") return;
+    const old = this.backdrop.querySelector<HTMLElement>('[data-testid="hub-update"]');
+    const card = this.hubUpdateCard();
+    if (!old || !card) { this.renderPane(); return; }
+    const held = old.contains(document.activeElement) ? document.activeElement?.getAttribute("data-testid") : null;
+    old.replaceWith(card);
+    if (held) card.querySelector<HTMLElement>(`[data-testid="${held}"]`)?.focus();
+  }
+
+  private async loadHubUpdate(): Promise<void> {
+    if (!this.cb.onHubUpdateStatus) return;
+    if (this.hubUpdateTimer) clearTimeout(this.hubUpdateTimer);
+    this.hubUpdateTimer = null;
+    let wait = this.hubUpdate ? 3000 : 0; // the hub is away (it restarts into the update): asked again. One that never answered has no such request
+    try {
+      const u = await this.cb.onHubUpdateStatus();
+      if (u && typeof u.line === "string") {
+        this.hubUpdate = u;
+        wait = hubUpdatePoll(u.state);
+        this.drawHubUpdate();
+      }
+    } catch { /* the last word stays */ }
+    if (this.hubUpdateTimer) clearTimeout(this.hubUpdateTimer);
+    this.hubUpdateTimer = wait && this.openState && this.activePage === "about" ? setTimeout(() => { void this.loadHubUpdate(); }, wait) : null;
+  }
+
+  private async pressHubUpdate(act: HubUpdateAct): Promise<void> {
+    if (!this.cb.onHubUpdateAct || this.hubUpdateBusy) return;
+    this.hubUpdateBusy = true;
+    this.hubUpdateProblem = "";
+    this.drawHubUpdate();
+    try {
+      await this.cb.onHubUpdateAct(act);
+    } catch (e) {
+      this.hubUpdateProblem = trs(e instanceof Error ? e.message : String(e));
+    }
+    this.hubUpdateBusy = false;
+    this.drawHubUpdate();
+    // the press is answered before the hub has begun
+    if (this.hubUpdateTimer) clearTimeout(this.hubUpdateTimer);
+    this.hubUpdateTimer = setTimeout(() => { void this.loadHubUpdate(); }, 300);
+  }
+
   private async loadFleetUpdate(): Promise<void> {
+    if (this.activePage === "about") void this.loadHubUpdate();
     if (!this.cb.onFleetUpdateStatus) return;
     try {
       const snap = await this.cb.onFleetUpdateStatus();

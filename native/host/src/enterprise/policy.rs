@@ -2547,7 +2547,7 @@ impl PolicyState {
             "order.buy" | "order.cancel" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
 
             // Admin / updates
-            "app.update" | "update.now" | "update.channel" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => {
+            "app.update" | "update.now" | "update.cancel" | "update.later" | "update.channel" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => {
                 self.check_capability(Capability::AdminManage)
             }
 

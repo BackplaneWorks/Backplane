@@ -79,10 +79,12 @@ fn row_for_offset(rows: &[Row], offset: usize) -> Option<&Row> {
 /// The draft's pills (its reference words: `@bot`, `>thread`, `$skill`...): each one's place in the text and the colours of its sigil and of the rest of
 /// the word (the pill's box is painted behind the text, in prepaint).
 #[derive(Clone, Default)]
-pub struct Chips { pills: Rc<Vec<Pill>> }
+pub struct Chips { pills: Rc<Vec<Pill>>, /** the room a pill keeps to a character right beside it (`Chips::boxed`); 0: colours only */ pub(super) room: Pixels }
 type Pill = (Range<usize>, gpui::Hsla, gpui::Hsla);
 impl Chips {
-    pub fn new(pills: Vec<Pill>) -> Self { Self { pills: Rc::new(pills) } }
+    pub fn new(pills: Vec<Pill>) -> Self { Self { pills: Rc::new(pills), room: px(0.) } }
+    /// The same pills drawn as boxes, at the client's scale `s`: each keeps what its box and the caret at its edge take (`PILL_ROOM`).
+    pub fn boxed(self, s: f32) -> Self { Self { room: px(PILL_OUT * s + PILL_ROOM), ..self } }
     /// The pills by their start.
     pub(super) fn sorted(&self) -> Rc<Vec<Pill>> {
         if self.pills.windows(2).all(|w| w[0].0.start <= w[1].0.start) { return self.pills.clone() }
@@ -93,7 +95,7 @@ impl Chips {
 }
 /// Colour spans (`syntax`): one colour each.
 impl FromIterator<(Range<usize>, gpui::Hsla)> for Chips { fn from_iter<I: IntoIterator<Item = (Range<usize>, gpui::Hsla)>>(i: I) -> Self { Self::new(i.into_iter().map(|(r, c)| (r, c, c)).collect()) } }
-impl PartialEq for Chips { fn eq(&self, o: &Self) -> bool { Rc::ptr_eq(&self.pills, &o.pills) || self.pills == o.pills } }
+impl PartialEq for Chips { fn eq(&self, o: &Self) -> bool { self.room == o.room && (Rc::ptr_eq(&self.pills, &o.pills) || self.pills == o.pills) } }
 /// The pills that colour the line of `len` bytes at `start`, placed in it: those wholly in the line.
 /// `pills` must be sorted by `r.start`; `cursor` advances monotonically across lines so shaping a multi-line file is O(lines + spans) instead of O(lines * spans).
 pub(super) fn line_pills<'a>(len: usize, start: usize, pills: &'a [Pill], cursor: &mut usize) -> impl Iterator<Item = Pill> + 'a {
@@ -104,7 +106,7 @@ pub(super) fn line_pills<'a>(len: usize, start: usize, pills: &'a [Pill], cursor
         .map(move |(r, mark, name)| (r.start - start..r.end - start, *mark, *name))
 }
 /// The runs of one logical line that starts at `start` of the text: a pill's sigil and the rest of its word in their colours, everything else as `base`.
-/// Colours only: the layout measures the same line with no pills and must find the same widths.
+/// Colours only: the room beside a boxed pill is `line_rooms`'s.
 pub(super) fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[Pill], cursor: &mut usize) -> Vec<TextRun> {
     let mut spans: Vec<(usize, usize, gpui::Hsla)> = Vec::new();
     for (Range { start: a, end: b }, mark, name) in line_pills(line.len(), start, pills, cursor) {
@@ -133,6 +135,39 @@ pub(super) fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[Pill]
 }
 /// How far a pill's box reaches past its word on each side, and how far the caret at its edge stands off it.
 const PILL_OUT: f32 = 2.5;
+/// Beyond the box, what lies between a pill and a character right beside it: the caret (2 px), a pixel off the box and one off the character.
+const PILL_ROOM: f32 = 4.;
+/// The room the boxed pills of the line `line` (at `start` of the text) keep on each side. A space beside a pill is room enough, and so is the padding
+/// around the text at a line's start; at its end the caret needs the room, or it would stand outside the text's box.
+pub(super) fn line_rooms(line: &str, start: usize, chips: &Chips, pills: &[Pill]) -> Vec<(Range<usize>, Pixels, Pixels)> {
+    if chips.room <= px(0.) { return vec![] }
+    let (mut out, mut cursor) = (Vec::<(Range<usize>, Pixels, Pixels)>::new(), 0);
+    for (r, _, _) in line_pills(line.len(), start, pills, &mut cursor) {
+        if !line.is_char_boundary(r.start) || !line.is_char_boundary(r.end) || out.last().is_some_and(|l| l.0.end > r.start) { continue }
+        let before = line[..r.start].chars().next_back().is_some_and(|c| !c.is_whitespace());
+        let after = line[r.end..].chars().next().is_none_or(|c| !c.is_whitespace());
+        if before || after { out.push((r, if before { chips.room } else { px(0.) }, if after { chips.room } else { px(0.) })) }
+    }
+    out
+}
+/// Where a pill's box is drawn and where the caret stands at its edges, in the text's own coordinates (`row`: the pill's logical line, `r`: its place in
+/// the text). `boxes`: left, right and top of each visual row's part.
+pub(super) struct PillPlace { pub boxes: Vec<(Pixels, Pixels, Pixels)>, /** the caret's left edge before and after it, and its row's top */ pub before: Point<Pixels>, pub after: Point<Pixels> }
+pub(super) fn pill_place(row: &super::rows::Row, r: &Range<usize>, lh: Pixels, s: f32) -> PillPlace {
+    let out = px(PILL_OUT * s); let (a, b) = (r.start - row.start, r.end - row.start);
+    let (edge, pb) = (row.pos(a, lh), row.pos(b, lh));
+    // a pill a soft wrap put at a row's start: its first place is given as the end of the row above, so its box starts where its word does
+    let inner = row.pos(a + 1, lh); let pa = if inner.y != edge.y { point(px(0.), inner.y) } else { edge };
+    // the word's own right edge: what follows it is `room` further
+    let right = pb.x - row.room(b);
+    let mut boxes = vec![];
+    if pa.y == pb.y { boxes.push((pa.x - out, right + out, row.top + pa.y)) } else {
+        boxes.push((pa.x - out, row.width() + out, row.top + pa.y)); let mut y = pa.y + lh;
+        while y < pb.y { boxes.push((-out, row.width() + out, row.top + y)); y += lh; }
+        boxes.push((-out, right + out, row.top + pb.y));
+    }
+    PillPlace { boxes, before: point(edge.x - out - px(2.), row.top + edge.y), after: point(right + out + px(1.), row.top + pb.y) }
+}
 
 // GPUI remembers the last text field across activation changes. A native child can
 // also own the keyboard without deactivating its containing window.
@@ -218,6 +253,13 @@ impl Composer {
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.pills.live = None; self.sync(cx); }
     /// The draft's reference words as the hub knows them (word, a `$word` that names no skill): the box draws each as a pill. True when that changed what is drawn.
     pub fn set_skills(&mut self, known: Vec<(String, bool)>, cx: &mut Context<Self>) -> bool { if self.pills.known == known { return false } self.pills.known = known; cx.notify(); true }
+    /// The draft's pills as the text is shaped with them: its sigil in the accent and the rest of the word in `text`, the colour around it; a `$word`
+    /// that names no skill is dim. None while the input method composes, as no box is drawn then.
+    fn pill_chips(&self, text: gpui::Hsla) -> Chips {
+        if self.content.is_empty() || self.ed.marked.is_some() { return Chips::default() }
+        let c = |n: &str| gpui::Hsla::from(theme::color(self.light, n));
+        Chips::new(self.pill_marks().into_iter().map(|(r, missing)| if missing { (r, c("faint"), c("dim")) } else { (r, c("accent"), text) }).collect()).boxed(crate::scale::s())
+    }
     /// The pills of the draft as drawn now: each one's place and whether it names no skill.
     pub fn pill_marks(&self) -> Vec<(Range<usize>, bool)> { if self.masked || self.code { vec![] } else { self.pills.marks(self.ed.text()) } }
     /// The editor's text model (the code editor's find and replace select and replace through it).
@@ -552,10 +594,12 @@ impl gpui::Element for Element_ {
         let (max_lines, painted_w) = (input.max_lines, input.painted_w);
         let (font_size, lh) = (style.font_size.to_pixels(window.rem_size()), window.line_height());
         let base = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+        // the pills keep room beside them, so the box is measured with them; code's colours change no width
+        let chips = if input.code { Chips::default() } else { input.pill_chips(style.color) };
         let (measured, masker) = (input.measured.clone(), crate::streamer::active());
         let layout = window.request_measured_layout(Style { size: gpui::Size { width: relative(1.).into(), height: gpui::Length::Auto }, ..Default::default() }, move |known, avail, window, _| {
             let w = known.width.or(match avail.width { gpui::AvailableSpace::Definite(w) => Some(w), _ => None });
-            let look = Look { text: text.clone(), base: base.clone(), marked: None, font_size, width: wrap_width_for(max_lines, measure_wrap(painted_w, w)), lh, chips: Chips::default(), masker: masker.clone() };
+            let look = Look { text: text.clone(), base: base.clone(), marked: None, font_size, width: wrap_width_for(max_lines, measure_wrap(painted_w, w)), lh, chips: chips.clone(), masker: masker.clone() };
             let mut rows = measured.borrow_mut();
             *rows = Rows::shape(&rows, None, look, window.text_system());
             let h = rows.height(lh);
@@ -574,9 +618,7 @@ impl gpui::Element for Element_ {
         let base = TextRun { len: text.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
         let marked = if empty { None } else { input.ed.marked.clone() };
         let marks = if empty || marked.is_some() { vec![] } else { input.pill_marks() };
-        // a pill: its sigil in the accent and the rest of the word as the text around it; a `$word` that names no skill is dim
-        let chips = if empty || input.masked { Chips::default() } else if input.code { input.syntax.clone() } else { let a = theme::color(light, "accent");
-            Chips::new(marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect()) };
+        let chips = if empty || input.masked { Chips::default() } else if input.code { input.syntax.clone() } else { input.pill_chips(style.color) };
         // a one-row box's hint longer than the box ends in an ellipsis (its text scrolls)
         let text = if empty && input.max_lines <= 1.0 { window.text_system().line_wrapper(style.font(), font_size).truncate_line(text, bounds.size.width, "…", &mut vec![base.clone()]) } else { text };
         let look = Look { text, base, marked, font_size, width: wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, chips, masker: crate::streamer::active() };
@@ -601,24 +643,23 @@ impl gpui::Element for Element_ {
         let range = input.ed.selection();
         // the pills' boxes: the accent's tint with its border around a skill's word, a dashed dim border around a word that names none; a word wrapped
         // over two rows (longer than the box is wide) gets a box on each
-        let out = px(PILL_OUT * crate::scale::s());
+        let s = crate::scale::s();
         let mut pill_quads = Vec::new();
         for (r, missing) in &marks {
             let Some(row) = row_for_offset(&rows, r.start) else { continue };
-            let (pa, pb) = (row.pos(r.start - row.start, lh), row.pos(r.end - row.start, lh));
-            // a pill a soft wrap put at a row's start: its first place is given as the end of the row above, so its box starts where its word does
-            let after = row.pos(r.start + 1 - row.start, lh);
-            let pa = if after.y != pa.y { point(px(0.), after.y) } else { pa };
             let (bg, border): (gpui::Hsla, gpui::Hsla) = if *missing { (gpui::transparent_black(), theme::color(light, "faint").into()) } else { let a: gpui::Hsla = accent.into(); (a.opacity(0.12), a.opacity(0.45)) };
-            let mut boxed = |x0: Pixels, x1: Pixels, y: Pixels| pill_quads.push(gpui::quad(Bounds::from_corners(point(origin.x + x0 - out, origin.y + row.top + y + px(1.)), point(origin.x + x1 + out, origin.y + row.top + y + lh - px(1.))),
-                gpui::Corners::default(), bg, gpui::Edges::all(px(1.)), border, if *missing { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid }));
-            if pa.y == pb.y { boxed(pa.x, pb.x, pa.y); } else { boxed(pa.x, row.width(), pa.y); let mut y = pa.y + lh; while y < pb.y { boxed(px(0.), row.width(), y); y += lh; } boxed(px(0.), pb.x, pb.y); }
+            for (x0, x1, y) in pill_place(row, r, lh, s).boxes {
+                pill_quads.push(gpui::quad(Bounds::from_corners(point(origin.x + x0, origin.y + y + px(1.)), point(origin.x + x1, origin.y + y + lh - px(1.))),
+                    gpui::Corners::default(), bg, gpui::Edges::all(px(1.)), border, if *missing { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid }));
+            }
         }
-        // the caret at a pill's edge stands just outside its box
-        let caret_dx = |at: usize| marks.iter().find_map(|(r, _)| if r.end == at { Some(out + px(1.)) } else if r.start == at { Some(-out - px(2.)) } else { None }).unwrap_or(px(0.));
+        // the caret at a pill's edge stands just outside its box, in the room the pill keeps
+        let at_pill = |at: usize| marks.iter().find(|(r, _)| r.end == at).or_else(|| marks.iter().find(|(r, _)| r.start == at)).and_then(|(r, _)| {
+            let p = pill_place(row_for_offset(&rows, r.start)?, r, lh, s); Some(if r.end == at { p.after } else { p.before })
+        });
         if empty || range.is_empty() {
-            let at = if empty { Some(point(px(0.), px(0.))) } else { row_for_offset(&rows, head).map(|r| { let p = r.pos(head - r.start, lh); point(p.x, r.top + p.y) }) };
-            if let Some(p) = at { carets.push(fill(Bounds::new(point(origin.x + p.x + if empty { px(0.) } else { caret_dx(head) }, origin.y + p.y), size(px(2.), lh)), accent)); }
+            let at = if empty { Some(point(px(0.), px(0.))) } else { at_pill(head).or_else(|| row_for_offset(&rows, head).map(|r| { let p = r.pos(head - r.start, lh); point(p.x, r.top + p.y) })) };
+            if let Some(p) = at { carets.push(fill(Bounds::new(point(origin.x + p.x, origin.y + p.y), size(px(2.), lh)), accent)); }
         } else {
             let c = super::select::highlight(light); let w = bounds.size.width;
             for r in rows.iter() {
@@ -659,7 +700,7 @@ impl gpui::Element for Element_ {
         let lh = window.line_height();
         let origin = point(bounds.left() - pre.scroll_x, bounds.top() - pre.scroll);
         // a pill at a row's start or end reaches a little past the text's own box, into the padding around it (a one-row box scrolls sideways and keeps its edge)
-        let side = if self.input.read(cx).max_lines > 1.0 { px((PILL_OUT + 2.) * crate::scale::s()) } else { px(0.) };
+        let side = if self.input.read(cx).max_lines > 1.0 { px(PILL_OUT * crate::scale::s() + 2.) } else { px(0.) };
         let mask = Bounds::from_corners(point(bounds.left() - side, bounds.top()), point(bounds.right() + side, bounds.bottom()));
         let gutter = px(self.input.read(cx).gutter * crate::scale::s());
         if gutter > px(0.) {
@@ -954,6 +995,65 @@ mod tests {
         assert_eq!(caret_line_of(s, 999), 2);
     }
 
+    #[test] fn a_pill_keeps_room_only_where_a_character_or_the_line_s_end_is() {
+        let pills = |v: &[Range<usize>]| Chips::new(v.iter().map(|r| (r.clone(), gpui::red(), gpui::white())).collect()).boxed(1.);
+        let of = |line: &str, v: &[Range<usize>]| { let c = pills(v); line_rooms(line, 0, &c, &c.sorted()).into_iter().map(|(r, a, b)| (r.start, a > px(0.), b > px(0.))).collect::<Vec<_>>() };
+        assert_eq!(of("aalso[Image 2] also", &[5..14]), [(5, true, false)]);
+        assert_eq!(of("aalso [Image 2]also", &[6..15]), [(6, false, true)]);
+        assert_eq!(of("see [Image 2] now", &[4..13]), [], "spaces are room enough: nothing moves");
+        assert_eq!(of("[Image 1][Image 2]", &[0..9, 9..18]), [(0, false, true), (9, true, true)], "the caret at the line's end needs it too");
+        let c = Chips::new(vec![(5..14, gpui::red(), gpui::red())]); assert!(line_rooms("aalso[Image 2] also", 0, &c, &c.sorted()).is_empty(), "code's colours keep none");
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn a_pill_s_box_and_caret_never_touch_the_text_beside_it() {
+        let o = crate::screens::size_matrix::child("screens::composer::tests::pill_places", &crate::tmp::dir("pill-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// `[Image N]` with letters, spaces, other pills and line ends beside it, at every text size and at widths that wrap it at any place.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: a_pill_s_box_and_caret_never_touch_the_text_beside_it runs it in a home of its own"]
+    fn pill_places() {
+        use gpui::{AppContext as _, Application};
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            let window = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
+            gpui::AnyWindowHandle::from(window).update(cx, |_, w, _| {
+                let mut seen = 0;
+                for text in ["s out. aalso[Image 2] also when", "[Image 1]x y[Image 2]", "[Image 1][Image 2][Image 3]", "日本語[Image 12]日本 fi[Image 3]ffl", "see [Image 2] here", "a\nb[Image 1]\n[Image 2]c"] {
+                    let pills: Vec<Range<usize>> = super::super::image_tokens::references(text, 12).into_iter().map(|(r, _)| r).collect(); assert!(!pills.is_empty());
+                    for s in [0.75f32, 1., 1.1, 1.25, 1.5, 2.] { for width in [None].into_iter().chain((90..420).step_by(11).map(|n| Some(px(n as f32 * s)))) {
+                        let lh = px(20. * s); let base = TextRun { len: text.len(), font: gpui::font("JetBrains Mono"), color: gpui::white(), background_color: None, underline: None, strikethrough: None };
+                        let look = Look { text: text.into(), base, marked: None, font_size: px(13. * s), width, lh, chips: Chips::new(pills.iter().map(|r| (r.clone(), gpui::red(), gpui::white())).collect()).boxed(s), masker: None };
+                        let rows = Rows::shape(&Default::default(), None, look, w.text_system());
+                        // each character outside the pills: left, right, top. The place of the next one is moved by a pill's room, so its own width is the font's
+                        let mut glyphs: Vec<(Pixels, Pixels, Pixels)> = vec![];
+                        for row in rows.iter() { let t = &text[row.start..row.start + row.len]; for (i, c) in t.char_indices() {
+                            if c.is_whitespace() || pills.iter().any(|p| p.contains(&(row.start + i))) { continue }
+                            let (mut a, b) = (row.pos(i, lh), row.pos(i + c.len_utf8(), lh)); if a.y != b.y { a = point(px(0.), b.y) } // the first of a wrapped row
+                            glyphs.push((a.x, b.x - row.room(i + c.len_utf8()), row.top + b.y));
+                        } }
+                        let places: Vec<PillPlace> = pills.iter().map(|r| pill_place(row_for_offset(&rows, r.start).unwrap(), r, lh, s)).collect();
+                        let boxes: Vec<_> = places.iter().flat_map(|p| p.boxes.clone()).collect();
+                        let what = |k: &str| format!("{k}: {text:?} at {s}, {width:?} wide");
+                        let clear = |a: (Pixels, Pixels, Pixels), b: &(Pixels, Pixels, Pixels), gap: f32| a.2 != b.2 || a.1 + px(gap) <= b.0 || b.1 + px(gap) <= a.0;
+                        for (i, b) in boxes.iter().enumerate() {
+                            assert!(glyphs.iter().all(|g| clear(*b, g, 1.)), "{}", what("a box on a letter"));
+                            assert!(boxes[i + 1..].iter().all(|o| clear(*b, o, 1.)), "{}", what("two boxes"));
+                        }
+                        for p in &places { for c in [p.before, p.after] {
+                            let caret = (c.x, c.x + px(2.), c.y); seen += 1;
+                            assert!(glyphs.iter().chain(&boxes).all(|g| clear(caret, g, -0.01)), "{}", what("the caret on a letter or a box"));
+                            if let Some(w) = width { assert!(caret.1 <= w + px(PILL_OUT * s + 2.), "{}", what("the caret outside what is drawn")); }
+                        } }
+                    } }
+                }
+                assert!(seen > 1000);
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
     #[cfg(target_os = "linux")]
     #[test] fn tab_takes_the_predicted_prompt_in_a_window() {
         let o = crate::screens::size_matrix::child("screens::composer::tests::ghost_keys", &crate::tmp::dir("ghost-home")).output().unwrap();

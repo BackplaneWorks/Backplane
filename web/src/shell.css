@@ -1339,15 +1339,16 @@ html.light .bp-code-block { background: var(--panel); }
 .bp-composer-field.has-pills .bp-composer-input { background: transparent; color: transparent; caret-color: var(--text); }
 .bp-composer-field.has-pills .bp-composer-input::selection { color: transparent; background: color-mix(in srgb, var(--accent) 30%, transparent); }
 .bp-composer-field.has-pills .bp-composer-input::placeholder { color: var(--faint); }
-/* a pill is its word's own characters: nothing here may change a width, so the box is an outline (no border, no padding) */
+/* a pill is its word's own characters: nothing here may change a width, or the layer's text would leave the box's. So its box is an outline drawn
+   inside the word's own width, on its outermost pixel: a letter right beside it stays clear of it, and so do its own brackets. (Padding above and below moves nothing.) */
 .bp-pill {
+  padding-block: 3px;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-  outline-offset: 1px;
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
+  outline-offset: -1px;
 }
 .bp-pill-sigil { color: var(--accent); }
-.bp-pill.is-missing { background: transparent; box-shadow: none; outline: 1px dashed var(--faint); color: var(--dim); }
+.bp-pill.is-missing { background: transparent; outline: 1px dashed var(--faint); color: var(--dim); }
 .bp-pill.is-missing .bp-pill-sigil { color: var(--faint); }
 .bp-composer-input:focus { border-color: var(--accent); }
 .bp-composer-input:focus-visible { outline: none; }
@@ -5986,6 +5987,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   color: var(--dim);
   line-height: 1.4;
 }
+.bp-fleet-note.bp-bad { color: var(--bad); }
 .bp-fleet-actions {
   display: flex;
   align-items: center;

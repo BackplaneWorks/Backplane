@@ -7523,3 +7523,13 @@ gpui.press.elsewhere = 何も変更していません。そのボタンは、こ
 # ---- a press while the hub is away (GPUI) ----
 gpui.press.away = ハブに接続できなかったため、押した操作の一部が実行されませんでした。もう一度押してください。
 gpui.press.moved = 一部の変更は実行されませんでした。切り替える前のハブへの接続を待っていたものです。
+# ---- hub update: Settings, About: the download, and what may be pressed (GPUI, web) ----
+update.line.available = {version}を利用できます。ダウンロードはキャンセルされました。
+update.line.downloading = {from} → {to} · ダウンロード中 {percent}% · {done} / {total} MB
+update.line.downloading.speed = {from} → {to} · ダウンロード中 {percent}% · {done} / {total} MB · {speed}
+update.line.verifying = {from} → {to} · ダウンロードを検証しています。
+update.line.ready = {version}の準備ができました。インストールするとBackplaneが再起動します。
+update.do.download = 今すぐダウンロード
+update.do.cancel = ダウンロードをキャンセル
+update.do.install = 再起動してインストール
+gpui.appupdate.progress = {percent}% · {done} / {total} MB
