@@ -375,8 +375,9 @@ async fn output_with_etxtbsy_retry(
 }
 
 async fn probe_cli_version(path: &Path, cli_path: Option<&std::ffi::OsStr>) -> String {
-    let mut cmd = proc::tokio_cmd(Kind::Local, path);
-    cmd.arg("--version")
+    let (prog, pre) = crate::settings::accounts_io::unshim_cmd_with(path, cli_path);
+    let mut cmd = proc::tokio_cmd(Kind::Local, &prog);
+    cmd.args(&pre).arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -511,8 +512,13 @@ async fn run_provider_update(
                 let argv = argv.to_vec();
                 let cp = if use_path { child_path.clone() } else { None };
                 async move {
-                    let mut cmd = proc::tokio_cmd(Kind::Local, &exe);
-                    cmd.args(&argv)
+                    let (prog, pre) = if use_path {
+                        crate::settings::accounts_io::unshim_cmd_with(Path::new(&exe), cp.as_deref())
+                    } else {
+                        (PathBuf::from(&exe), vec![])
+                    };
+                    let mut cmd = proc::tokio_cmd(Kind::Local, &prog);
+                    cmd.args(&pre).args(&argv)
                         .stdin(Stdio::null())
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped())
@@ -547,6 +553,7 @@ async fn run_provider_update(
                             if let Some(bundle) = tools_install::codex_bundle(os, arch) {
                                 let fb_plan = tools_install::codex_plan_for(
                                     tools,
+                                    os,
                                     tools_install::CODEX_TAG,
                                     &[bundle.codex, bundle.code_mode_host],
                                 );
