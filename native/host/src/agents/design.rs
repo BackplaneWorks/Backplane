@@ -604,6 +604,9 @@ impl Agents {
         let mut push = crate::present::viewer::show_push(thread, kind, &shown);
         let token = push["token"].as_str().unwrap_or("").to_string();
         if let Some(f) = frame { push["frame"] = json!(f) }
+        // a window has a connection from before it opens its first page: with none at all nobody here got the push. The owner's windows on linked
+        // machines get it below and report back over the link (`viewer.state`), so a machine it goes to is waited for like a window here
+        let nobody = self.hub.clients().is_empty() && self.hub.far_machines().is_empty();
         self.hub.push_all(&push);
         // (the owner's windows on other machines show it too)
         { let (hub, ann) = (self.hub.clone(), json!({"thread":thread,"path":shown.clone(),"kind":kind})); tokio::spawn(async move { hub.far_announce("viewer.show", &ann).await }); }
@@ -639,7 +642,7 @@ impl Agents {
         for _ in 0..60 {
             // a refusal any session recorded is part of the answer whatever else was seen: the agent is told why
             if let Some(why) = crate::present::viewer::show_refusal_of(&token) { return (false, json!({"error": why, "shown": shown, "viewer": now.2, "settled": settled(&now)})) }
-            if settled(&now) { break }
+            if settled(&now) || (nobody && self.hub.clients().is_empty()) { break }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await; now = crate::files::kicad::watch::viewer_snapshot(thread);
         }
         if let Some(why) = crate::present::viewer::show_refusal_of(&token) { return (false, json!({"error": why, "shown": shown, "viewer": now.2, "settled": settled(&now)})) }
