@@ -30,7 +30,7 @@ impl SolidCraftPane {
         } else {
             if self.code.editor.is_none() {
                 let example = if self.info["runtime"]["measure_summary"] == true {
-                    "inspect.measure({summary: true})"
+                    "inspect.measure({summary:true})"
                 } else {
                     "inspect.measure({})"
                 };
