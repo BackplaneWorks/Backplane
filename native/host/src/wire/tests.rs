@@ -300,7 +300,7 @@ async fn http_auth_consistency_across_hub_endpoints_for_root_and_paired_devices(
         0, 0, 0, 13, b'I', b'H', b'D', b'R',
         0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0,
     ];
-    png.extend([0u8; 16]);
+    png.extend([0u8; 16]); png.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
     let img_path = proj.join("render.png");
     std::fs::write(&img_path, &png).unwrap();
     let img_s = img_path.to_string_lossy().into_owned();

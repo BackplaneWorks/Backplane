@@ -318,7 +318,8 @@ fn read_opened_image(mut f: std::fs::File, st: &std::fs::Metadata) -> Result<Vec
 /// mi_regular + mi_read: a regular file (not a link), 1..=24 MiB, opened without following, unchanged while read.
 pub fn read_image(file: &Path) -> Result<Vec<u8>, &'static str> {
     let before = std::fs::symlink_metadata(file).map_err(|_| "Image unavailable")?;
-    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 || before.len() > MI_BYTES { return Err("Image unavailable") }
+    if before.is_file() && before.len() == 0 { return Err("Image pending") }
+    if !before.is_file() || before.file_type().is_symlink() || before.len() > MI_BYTES { return Err("Image unavailable") }
     let f = std::fs::OpenOptions::new().read(true).custom_flags(crate::plat::fs::O_NONBLOCK | crate::plat::fs::O_NOFOLLOW).open(file).map_err(|_| "Image unavailable")?;
     let st = f.metadata().map_err(|_| "Image unavailable")?;
     if !st.is_file() || st.dev() != before.dev() || st.ino() != before.ino() || st.len() != before.len() { return Err("Image changed") }
@@ -379,7 +380,7 @@ fn source_with(src: &str, normalize: impl FnOnce(PathBuf) -> PathBuf) -> Result<
     let l = file.to_string_lossy().to_lowercase();
     if !file.is_absolute() || !(l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".gif") || l.ends_with(".webp") || l.ends_with(".bmp")) { return Err("Invalid image path") }
     let file = normalize(file);
-    if !crate::plat::fs::no_link_on(&file).map_err(|_| "Invalid image path")? { return Err("Image symlink") }
+    if !crate::plat::fs::no_link_on(&file).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "Image pending" } else { "Invalid image path" })? { return Err("Image symlink") }
     Ok(file)
 }
 
@@ -431,12 +432,35 @@ fn read_source_bytes(link: impl FnOnce() -> Result<std::fs::File, &'static str>,
         Err(e) => Err(e),
     }
 }
+// A renderer may pause long enough for both metadata reads to agree, even after
+// writing a valid header. Never pin that incomplete version in an immutable ref.
+fn snapshot_type(b: &[u8]) -> Result<&'static str, &'static str> {
+    for (magic, min) in [
+        (&b"\x89PNG\r\n\x1a\n"[..], 24), (b"GIF87a", 10), (b"GIF89a", 10),
+        (b"BM", 26), (b"RIFF", 30), (b"\xff\xd8", 4),
+    ] {
+        if b.len() < min && (magic.starts_with(b) || b.starts_with(magic)) { return Err("Image pending") }
+    }
+    let ext = match image_type(b) {
+        Err(_) if b.starts_with(b"\xff\xd8") && !b.ends_with(b"\xff\xd9") => return Err("Image pending"),
+        other => other?,
+    };
+    let complete = match ext {
+        "png" => b.ends_with(b"\0\0\0\0IEND\xaeB`\x82"),
+        "jpg" => b.ends_with(b"\xff\xd9"),
+        "gif" => b.ends_with(b";"),
+        "webp" => b.len() as u64 >= 8 + u32::from_le_bytes(b[4..8].try_into().unwrap()) as u64,
+        "bmp" => b.len() >= u32::from_le_bytes(b[2..6].try_into().unwrap()) as usize,
+        _ => false,
+    };
+    if complete { Ok(ext) } else { Err("Image pending") }
+}
 fn snapshot_inner(home: &Path, link: impl FnOnce() -> Result<std::fs::File, &'static str>, entry: &str, src: &str, thread: &str, normalize: impl Fn(PathBuf) -> PathBuf) -> Result<Snap, &'static str> {
     if entry.is_empty() || entry.len() > 1024 { return Err("") }
     let dir = snapshot_dir(home)?; let rf = dir.join(ref_name(entry, src));
     if rf.exists() { return lookup(home, entry, src) }
     let b = read_source_bytes(link, src, &normalize)?;
-    let ext = image_type(&b)?; let name = format!("{}.{ext}", sha_hex(&b)); let out = dir.join(&name);
+    let ext = snapshot_type(&b)?; let name = format!("{}.{ext}", sha_hex(&b)); let out = dir.join(&name);
     match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out) {
         Ok(mut f) => { use std::io::Write; f.write_all(&b).map_err(|_| "")? }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => { if read_image(&out)? != b { return Err("Image snapshot changed") } }
@@ -467,7 +491,7 @@ mod tests {
     use super::*;
     // canonical: `source()` refuses a path with a link anywhere on it, so a TMPDIR that is itself a link (symlinked Linux /tmp, macOS /var) must be resolved first
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::canonical(&format!("mi-{n}")) }
-    fn png(w: u32, h: u32) -> Vec<u8> { let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; v.extend(w.to_be_bytes()); v.extend(h.to_be_bytes()); v.extend([8, 6, 0, 0, 0]); v.extend([0u8; 16]); v }
+    fn png(w: u32, h: u32) -> Vec<u8> { let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; v.extend(w.to_be_bytes()); v.extend(h.to_be_bytes()); v.extend([8, 6, 0, 0, 0]); v.extend([0u8; 16]); v.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82"); v }
     /// Windows: an image an agent names as C:\\x\\y.png (the hub's own attachments are written so) is allowed, a climb under either separator is not.
     #[cfg(windows)] #[test] fn a_windows_path_is_allowed_and_a_climb_is_not() {
         let p = r"C:\x\home\attachments\t1\a-pasted-1.png";

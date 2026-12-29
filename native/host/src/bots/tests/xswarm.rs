@@ -321,7 +321,7 @@ async fn room_images_cross_the_link_before_the_peers_are_steered() {
     let p=pair("images").await;
     let (room,des,crit)=swarm(&p).await;
     let mut png=b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
-    png.resize(310_000,0);
+    png.resize(310_000,0); png.extend_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
     let img=json!({"name":"shot.png","mime":"image/png","data":inputs::b64(&png)});
     for (hub,caption) in [(&p.ha,""),(&p.hb,"caption")] {
         let paused=rpc(&p.ha,"swarm.act",json!({"room":room,"action":"pause"})).await;
