@@ -84,3 +84,16 @@ fn file_urls_are_local_to_the_owner() {
         assert_eq!(resolve(s).as_deref(), cfg!(windows).then_some("C:/a b.rs"), "{s}");
     }
 }
+
+#[test]
+fn remote_links_use_the_owners_separators_and_folder_boundary() {
+    let root = r"C:\Work\Board";
+    for s in [r"c:\work\board\out\a.png", "file:///C:/Work/Board/out/a.png#L2", "out/a.png"] {
+        assert_eq!(peer_relative(root, s).as_deref(), Some("out/a.png"), "{s}");
+    }
+    for s in ["file:///C:/Work/Board/%2e%2e/x", "C:/Work/Board2/x", "../x", "file://server/x", "out/NUL.txt"] {
+        assert_eq!(peer_relative(root, s), None, "{s}");
+    }
+    assert_eq!(peer_relative("/Users/user/P", "/Users/user/p/a.png"), None);
+    assert_eq!(peer_relative("/Users/user/P", "/Users/user/P/a.png").as_deref(), Some("a.png"));
+}

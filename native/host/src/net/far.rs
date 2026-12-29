@@ -59,7 +59,7 @@ pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "qu
     "project.add", "project.new", "project.remove", "fs.list", "fs.mkdir", "fs.find", "thread.detach", "todos.edit", "viewer.state", "boards.list",
     // never `kicad.open` (the viewer's "Open the KiCad app instead" opens a synced mirror in local KiCad via kicad/remote.rs::open_for_thread, #2378)
     // the viewers of a thread whose project is there: its Diff and its Files (listing, and a file's bytes to show here)
-    "git.diff", "files.dir", "files.get", "viewer.documents", "file.piece",
+    "git.diff", "files.dir", "files.get", "viewer.documents", "file.piece", "files.resolve",
     // its side explorer's badges and edits (load, guarded save, trash, duplicate, new file, rename): done on that machine, to its files;
     // never `files.reveal` (a file there has no window here)
     "files.op", "files.git",

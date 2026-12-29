@@ -2697,7 +2697,7 @@ fn header_mark(far: &[(String,&State)],tst: &State,un: &Unified) -> Option<Value
 /// What `link-file` does to the session, before it is presented: the thread it opens (and the thread on show), the session with that
 /// thread's viewer on the file, and the commands (its watch); or a note, or a path for the system (a file of no design in no project).
 enum LinkFile { Open { thread: String, shown: String, session: Value, cmds: Vec<Value> }, Note(&'static str), Os(String) }
-fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
+fn link_file_of(st: &State,far: &[(String,&State)],p: &Value,href: &str) -> LinkFile {
     use super::filelink::{plan, Plan};
     let hub=text(p,"hub").to_string();
     let mut session=p.get("session").filter(|s|s.is_object()).cloned().unwrap_or(json!({}));
@@ -2712,6 +2712,27 @@ fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
         _ => String::new(),
     };
     let shown=shown.rsplit_once('|').map_or(shown.as_str(),|(_,r)|r).to_string();
+    let reference = crate::md::refs::parse(crate::data::link::split_line(href).0).filter(|r| r.kind=="file");
+    let scope = reference.as_ref().and_then(|r| r.rest.first()).map_or("", String::as_str);
+    let target = if scope.contains('~') { scope } else { &shown };
+    if target.contains('~') {
+        let Some((peer, thread)) = far.iter().find_map(|(_, peer)| {
+            if peer.threads.get(target).is_some_and(|t| !t.deleted) { return Some((*peer, target.to_string())) }
+            super::filelink::thread_for(peer, target, &shown).map(|thread| (*peer, thread))
+        }) else { return LinkFile::Note("That file is not on this hub.") };
+        let root = super::viewer::root_of(peer, &thread);
+        let raw = if let Some(mut r) = reference {
+            if !r.rest[0].contains('~') { r.rest[0] = crate::net::far::id(&crate::net::far::link(&thread), &r.rest[0]); }
+            let Some(path) = super::filelink::file_ref(peer, &r.rest) else { return LinkFile::Note("That file is not on this hub.") };
+            path
+        } else { href.to_string() };
+        let Some(rel) = super::filelink::peer_relative(&root, &raw) else { return LinkFile::Note("That file is not in this project.") };
+        session["sel"] = json!(thread);
+        let Some(o) = super::viewer::files_action(peer, &hub, &session, "fm-open", &rel) else { return LinkFile::Note("That file does not open here.") };
+        crate::session::patch::merge(&mut session, &o.patch);
+        session["drafts"]["@ppage"]=json!("");
+        return LinkFile::Open { thread, shown, session, cmds:o.before }
+    }
     let home=crate::plat::dirs::home_or_empty();
     // a design file named alone (`main.kicad_sch`) that is not at the thread's root: the one of that name below it
     let base=super::filelink::root_of(st,&shown);
@@ -2740,7 +2761,7 @@ fn link_file(st: &State,far: &[(String,&State)],un: &Unified,p: &Value,href: &st
     if !mine(p) { return refused("target.or-native-sidebar") }
     let hub=text(p,"hub").to_string();
     let mut c=p.clone(); c["action"]=json!(""); c["value"]=json!("");
-    match link_file_of(st,p,href) {
+    match link_file_of(st,far,p,href) {
         LinkFile::Note(n) => { c["action"]=json!("link-note"); c["value"]=json!(n); recent_unified(st,far,un,&c) }
         LinkFile::Os(path) => {
             let mut v=recent_unified(st,far,un,&c)?; let rid=v["session"]["rid"].as_u64().unwrap_or(0);
@@ -2825,7 +2846,10 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // a file clicked in a message or a note (present/filelink.rs): its project's thread and the viewer tab that draws it, never the system's app;
     // a `backplane://file/<scope>/<path>` link is the same
     if text(p,"action")=="link-file" { let href=text(p,"value").to_string(); return link_file(st,far,un,p,&href).map(plain) }
-    if text(p,"action")=="link-open" { if let Some(r)=crate::md::refs::parse(text(p,"value").trim()).filter(|r|r.kind=="file") {
+    if text(p,"action")=="link-open" { if let Some(r)=crate::md::refs::parse(crate::data::link::split_line(text(p,"value").trim()).0).filter(|r|r.kind=="file") {
+        if text(&p["target"],"id").contains('~') || r.rest.first().is_some_and(|s| s.contains('~')) {
+            return link_file(st,far,un,p,text(p,"value")).map(plain)
+        }
         let Some(path)=super::filelink::file_ref(st,&r.rest) else { let mut c=p.clone(); c["action"]=json!("link-note"); c["value"]=json!("That file is not on this hub."); return recent_unified(st,far,un,&c).map(plain) };
         return link_file(st,far,un,p,&path).map(plain) } }
     // `backplane://settings/<page>` (an agent's "Open Settings, CAD" when KiCad or FreeCAD is missing): Settings on that page, as its own button
@@ -4977,6 +5001,26 @@ mod state_tests {
     /// machine; a linked project of another repository keeps its own row; the Active view names this hub's project for both.
     /// A KiCad file clicked in a message opens inside Backplane: the target moves to its project's thread with the Schematic tab on that file,
     /// and its watch is sent; in the thread on show it stays there; nothing goes to the system's app (`file.open`).
+    #[test] fn mirrored_file_links_never_open_a_local_file() {
+        let mut peer = State::new();
+        peer.lean = true;
+        event(&mut peer, json!({"$":"ProjectCreated","id":"peer~p1","title":"Amp","root":"C:/Work/Amp","at":1}));
+        event(&mut peer, json!({"$":"ThreadCreated","id":"peer~t1","project":"peer~p1","title":"A","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        let local = State::new();
+        let far = [("desktop".into(), &peer)];
+        let mut q = params();
+        q["target"] = json!({"kind":"thread","id":"peer~t1"});
+        q["session"] = json!({"open":{},"drafts":{}});
+        for href in [r"C:\Work\Amp\main.kicad_pcb", "file:///C:/Work/Amp/main.kicad_pcb", "backplane://file/peer~t1/main.kicad_pcb"] {
+            let LinkFile::Open { thread, session, cmds, .. } = link_file_of(&local, &far, &q, href) else { panic!("{href}") };
+            assert_eq!(thread, "peer~t1");
+            assert_eq!(session["drafts"]["@view:peer~t1"], "board");
+            assert!(cmds.iter().any(|c| serde_json::from_str::<Value>(text(c,"text")).is_ok_and(|v| v["m"]=="kicad.watch" && v["p"]["on"]=="peer")));
+        }
+        for href in ["/etc/hostname", "../escape.png", "file://server/a", "backplane://file/peer~t1/%2e%2e/x"] {
+            assert!(matches!(link_file_of(&local,&far,&q,href), LinkFile::Note(_)), "{href}");
+        }
+    }
     #[test] fn a_kicad_file_link_opens_its_projects_thread_on_the_viewer_tab() {
         // the folder by its real path: the file a link names is opened by its real path (macOS: /private/var; Windows: RUNNER~1 is runneradmin)
         let d=crate::plat::tmp::canonical("filelink"); use crate::plat::tmp::sl;
@@ -5000,11 +5044,11 @@ mod state_tests {
         let w=sends(&v); assert!(w.iter().any(|c|c["m"]=="kicad.watch" && c["p"]["kind"]=="schematic"),"{w:?}"); assert!(!w.iter().any(|c|c["m"]=="file.open"),"never the system's app");
         // in the thread on show (a path from its folder): no move, the Board tab on the board
         let mut q=params(); q["target"]=json!({"kind":"thread","id":"ta"});
-        let LinkFile::Open { thread, shown, session, cmds }=link_file_of(&st,&q,"boards/main/main.kicad_pcb") else { panic!("opens") };
+        let LinkFile::Open { thread, shown, session, cmds }=link_file_of(&st,&[],&q,"boards/main/main.kicad_pcb") else { panic!("opens") };
         assert_eq!((thread.as_str(),shown.as_str(),session["drafts"]["@view:ta"].as_str()),("ta","ta",Some("board")));
         assert!(sends(&json!({"cmds":cmds})).iter().any(|c|c["m"]=="kicad.watch" && c["p"]["kind"]=="board"));
         // a file the viewer does not draw, in no project: the system's, as a click on a path always did
-        assert!(matches!(link_file_of(&st,&q,"/etc/hostname"),LinkFile::Os(p) if p=="/etc/hostname"));
+        assert!(matches!(link_file_of(&st,&[],&q,"/etc/hostname"),LinkFile::Os(p) if p=="/etc/hostname"));
         // a backplane://file link is the same as its path
         let mut q=params(); q["target"]=json!({"kind":"thread","id":"to"}); q["action"]=json!("link-open"); q["value"]=json!("backplane://file/pa/boards/main/main.kicad_pcb");
         let v=recent_unified(&st,&[],&un,&q).unwrap(); assert_eq!(v["nextTarget"]["id"],"ta"); assert_eq!(v["session"]["drafts"]["@view:ta"],"board");
@@ -5025,7 +5069,7 @@ mod state_tests {
         q_rel["target"]=json!({"kind":"bot","id":"b1"});
         q_rel["botPage"]=json!({"chat":"tb"});
         q_rel["session"]=json!({"sel":"ta","open":{},"drafts":{}});
-        assert!(matches!(link_file_of(&st,&q_rel,"boards/main/main.kicad_pcb"),LinkFile::Note("That link does not open here.")));
+        assert!(matches!(link_file_of(&st,&[],&q_rel,"boards/main/main.kicad_pcb"),LinkFile::Note("That link does not open here.")));
         let _=std::fs::remove_dir_all(&d);
     }
     /// A press names the thread its button was drawn for (`of`). Pressed on A and read once the view is on B, it changes nothing in either and
