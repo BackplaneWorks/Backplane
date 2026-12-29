@@ -27,7 +27,10 @@ pub struct CatalogSearch {
 }
 
 #[derive(Default)]
-pub struct Ui { pub scroll: ScrollHandle, pub sort: Col, pub desc: bool, pub filter: Option<Entity<Composer>>, pub sel: Option<String>,
+pub struct Ui {
+    requests: [Option<(u64, String, Option<String>)>; 4],
+    undo_project: String,
+    submitted: Option<(String, String)>, pub scroll: ScrollHandle, pub sort: Col, pub desc: bool, pub filter: Option<Entity<Composer>>, pub sel: Option<String>,
     pub stock_filter: StockFilter, pub rechecking: bool, pub recheck_note: Option<String>, pub catalog: CatalogSearch,
     /// the selected line's fields (EDIT order), the line they hold, and what the last edit said (ok, words)
     pub fields: Vec<Entity<Composer>>, pub filled: String, pub filled_vals: Vec<String>,
@@ -346,7 +349,7 @@ pub fn select(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let d = app.screens.mgmt.data("bom");
     let Some(l) = d["lines"].as_array().into_iter().flatten().find(|l| l["id"] == id) else { return };
     let refs = l["refs"].clone();
-    app.screens.mgmt.bom.sel = Some(id.to_string());
+    app.screens.mgmt.bom.select_line(id);
     let tid = crate::screens::attach::raw_id(app.data["thread"]["id"].as_str().unwrap_or("")).to_string();
     eprintln!("GPUI_LOG {}", json!({"event": "bom_select", "id": id, "refs": refs}));
     let _ = app.tx.try_send(Command::Rpc("editor.kicad.select".into(), Secret(json!({"thread": tid, "references": refs, "zoom": true, "quick": true})), "xsel"));
@@ -369,7 +372,9 @@ pub fn edit(app: &mut Backplane, field: &str, value: &str, cx: &mut Context<Back
 fn send_edit(app: &mut Backplane, id: &str, refs: Value, field: &str, value: &str, cx: &mut Context<Backplane>) {
     let p = json!({"project": app.screens.mgmt.project, "refs": refs, "field": field, "value": value});
     eprintln!("GPUI_LOG {}", json!({"event": "bom_edit", "id": id, "field": field, "value": value}));
-    let _ = app.tx.try_send(Command::Ask("mgmt.bom.edit".into(), p, EDIT_TAG));
+    let tag = app.screens.mgmt.bom.request(WRITE, &app.screens.mgmt.project);
+    let _ = app.tx.try_send(Command::Ask("mgmt.bom.edit".into(), p, tag));
+    app.screens.mgmt.bom.submitted = Some((field.to_owned(), value.to_owned()));
     app.screens.mgmt.bom.sending = true; app.screens.mgmt.bom.said = None; cx.notify();
 }
 /// What the editor says after an edit: (tone, words, whether it offers its own Undo). KiCad's Ctrl+Z is promised only where the hub said
@@ -393,11 +398,69 @@ pub fn edit_note(said: Option<&(bool, String)>, last: Option<&Value>) -> Option<
     let words = if others.is_empty() { words } else { format!("{words} {}", crate::i18n::tf("gpui.mgmt.bom.shared", &[("others", others.join(", ").into())])) }; // i18n-ok: two catalog sentences joined
     Some((tone, words, undoable))
 }
-/// The tag of `mgmt.bom.edit`'s answer (Command::Ask).
-pub const EDIT_TAG: u64 = 0x6d67_6564;
+const WRITE: usize = 0;
+const ALTS: usize = 1;
+const SEARCH: usize = 2;
+const RECHECK: usize = 3;
+const PREFIX: u64 = 0x626f << 48;
+
+impl Ui {
+    fn select_line(&mut self, id: &str) {
+        if self.sel.as_deref() == Some(id) { return }
+        self.sel = Some(id.to_owned());
+        self.requests[..RECHECK].fill(None);
+        self.sending = false;
+        self.undoing = false;
+        self.last = None;
+        self.said = None;
+        self.submitted = None;
+        self.alts = None;
+        self.catalog.loading = false;
+        self.catalog.open = false;
+    }
+
+    fn request(&mut self, kind: usize, project: &str) -> u64 {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(PREFIX);
+        let id = SEQ.fetch_add(4, std::sync::atomic::Ordering::Relaxed) + kind as u64;
+        self.requests[kind] = Some((id, project.to_owned(), self.sel.clone()));
+        id
+    }
+
+    fn accept(&mut self, id: u64, project: &str) -> bool {
+        let kind = (id & 3) as usize;
+        let Some((tag, owner, line)) = &self.requests[kind] else { return false };
+        if *tag != id || owner != project || (kind != RECHECK && line != &self.sel) { return false }
+        self.requests[kind] = None;
+        true
+    }
+
+    fn failed_field(&self, key: &str, submitted: &str, current: &str) -> Option<String> {
+        if current != submitted { return None }
+        self.filled_vals.get(EDIT.iter().position(|e| e.0 == key)?).cloned()
+    }
+
+    fn take_undo(&mut self, project: &str) -> Option<Value> {
+        if self.undo_project != project { return None }
+        self.last.take()
+    }
+}
+
+pub fn answered(app: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
+    if id >> 48 != PREFIX >> 48 { return false }
+    let m = &mut app.screens.mgmt;
+    if m.bom.accept(id, &m.project) {
+        match (id & 3) as usize {
+            WRITE => edited(app, reply, cx),
+            ALTS => alts_answered(app, reply, cx),
+            SEARCH => search_answered(app, reply, cx),
+            _ => recheck_answered(app, reply, cx),
+        }
+    }
+    true
+}
 /// The panel's own undo of its last edit (offered where KiCad's Ctrl+Z does not take it back): the old value written back the same way.
 pub fn undo(app: &mut Backplane, cx: &mut Context<Backplane>) {
-    let Some(last) = app.screens.mgmt.bom.last.take() else { return };
+    let Some(last) = app.screens.mgmt.bom.take_undo(&app.screens.mgmt.project) else { return };
     if last["changed"].as_u64().unwrap_or(0) == 0 { return }
     let (field, was) = (last["field"].as_str().unwrap_or("").to_string(), last["was"].as_str().unwrap_or("").to_string());
     let id = last["refs"][0].as_str().unwrap_or("").to_string();
@@ -406,16 +469,11 @@ pub fn undo(app: &mut Backplane, cx: &mut Context<Backplane>) {
 }
 /// A line's value for one of the edited fields.
 pub fn edit_value(l: &Value, field: &str) -> String { match field { "dnp" => if l["dnp"] == true { "yes".into() } else { "no".into() }, f => s(l, f).to_string() } }
-/// The tag of `mgmt.bom.alts`' answer (Command::Ask).
-pub const ALTS_TAG: u64 = 0x6d67_616c;
-/// The tag of `mgmt.bom.search`'s answer (Command::Ask).
-pub const SEARCH_TAG: u64 = 0x6d67_7372;
-/// The tag of `mgmt.bom.recheck`'s answer (Command::Ask).
-pub const RECHECK_TAG: u64 = 0x6d67_7263;
 fn ask_alts(app: &mut Backplane, id: &str, fab: &str, need: u64, cx: &mut Context<Backplane>) {
     app.screens.mgmt.bom.alts = Some((id.to_string(), Value::Null));
     if let Some(f) = app.screens.mgmt.bom.alt_filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); }
-    let _ = app.tx.try_send(Command::Ask("mgmt.bom.alts".into(), json!({"project": app.screens.mgmt.project, "fab": fab, "need": need}), ALTS_TAG));
+    let tag = app.screens.mgmt.bom.request(ALTS, &app.screens.mgmt.project);
+    let _ = app.tx.try_send(Command::Ask("mgmt.bom.alts".into(), json!({"project": app.screens.mgmt.project, "fab": fab, "need": need}), tag));
     cx.notify();
 }
 pub fn alts_answered(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
@@ -429,7 +487,8 @@ pub fn recheck_stock(app: &mut Backplane, cx: &mut Context<Backplane>) {
     if app.screens.mgmt.project.is_empty() || app.screens.mgmt.bom.rechecking { return }
     app.screens.mgmt.bom.rechecking = true;
     app.screens.mgmt.bom.recheck_note = None;
-    let _ = app.tx.try_send(Command::Ask("mgmt.bom.recheck".into(), json!({"project": app.screens.mgmt.project}), RECHECK_TAG));
+    let tag = app.screens.mgmt.bom.request(RECHECK, &app.screens.mgmt.project);
+    let _ = app.tx.try_send(Command::Ask("mgmt.bom.recheck".into(), json!({"project": app.screens.mgmt.project}), tag));
     cx.notify();
 }
 pub fn recheck_answered(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
@@ -488,10 +547,11 @@ pub fn run_catalog_search(app: &mut Backplane, cx: &mut Context<Backplane>) {
     let lt = if app.screens.mgmt.bom.catalog.no_fee_only { "no_fee" } else { "all" };
     let min_stock = if app.screens.mgmt.bom.catalog.in_stock_only { 10 } else { 0 };
     app.screens.mgmt.bom.catalog.loading = true;
+    let tag = app.screens.mgmt.bom.request(SEARCH, &app.screens.mgmt.project);
     let _ = app.tx.try_send(Command::Ask(
         "mgmt.bom.search".into(),
         json!({"project": app.screens.mgmt.project, "query": q, "package": pkg, "library_type": lt, "min_stock": min_stock, "need": need, "limit": 20}),
-        SEARCH_TAG,
+        tag,
     ));
     cx.notify();
 }
@@ -509,10 +569,20 @@ pub fn edited(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
     eprintln!("GPUI_LOG {}", json!({"event": "bom_edited", "ok": ok, "why": why, "via": r["via"], "undo": r["undo"], "was": r["was"], "deferred": r["deferred"]}));
     let b = &mut app.screens.mgmt.bom; b.sending = false;
     // an undo's own answer offers no undo of itself
+    b.undo_project = app.screens.mgmt.project.clone();
     b.last = if ok && !b.undoing { Some(r.clone()) } else { None };
     b.said = Some((ok, if ok { if b.undoing { "undone".into() } else { r["via"].as_str().unwrap_or("").to_string() } } else { why.to_string() }));
     b.undoing = false;
-    if !ok { b.filled.clear(); } // the fields show the line as it is again
+    if let Some((key, value)) = b.submitted.take().filter(|_| !ok) {
+        // Only the submitted value may be replaced. Other drafts and later typing survive.
+        if let Some(i) = EDIT.iter().position(|e| e.0 == key) {
+            if let Some(f) = b.fields.get(i) {
+                if let Some(old) = b.failed_field(&key, &value, f.read(cx).content.as_ref()) {
+                    f.update(cx, |input, cx| input.set(old, cx));
+                }
+            }
+        }
+    }
     cx.notify();
 }
 pub fn act(app: &mut Backplane, a: &str, cx: &mut Context<Backplane>) {
@@ -881,5 +951,67 @@ mod tests {
             let fixed: f32 = cols.iter().filter_map(|(_, w)| *w).sum::<f32>() + 8.0 * (cols.len() as f32 - 1.0) + 16.0;
             assert!(width - fixed >= 34.0, "width {width} left only {}px for MPN (cols: {cols:?})", width - fixed);
         }
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_current_bom_replies_apply() {
+        let home = crate::tmp::dir("only_current_bom_replies_apply");
+        let out = crate::screens::size_matrix::child("screens::mgmt_bom::owner_tests::only_current_bom_replies_apply_window", &home).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "launched in an isolated home"]
+    fn only_current_bom_replies_apply_window() {
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                crate::screens::text_bounds::test_app(w, cx, home.join("token"))
+            })).unwrap();
+            window.update(cx, |a, _, cx| {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                a.tx = tx;
+                a.screens.mgmt.project = "one".into();
+                a.screens.mgmt.bom.select_line("R1");
+                send_edit(a, "R1", json!(["R1"]), "value", "1k", cx);
+                let Command::Ask(_, _, old) = rx.try_recv().unwrap() else { panic!() };
+                a.screens.mgmt.project = "two".into();
+                a.screens.mgmt.bom = Ui::default();
+                a.screens.mgmt.bom.select_line("R1");
+                crate::screens::mgmt::answered(a, old, &json!({"ok":true,"result":{"changed":1,"was":"10k","refs":["R1"]}}), cx);
+                undo(a, cx);
+                assert!(rx.try_recv().is_err());
+                ask_alts(a, "R1", "first", 1, cx);
+                let Command::Ask(_, _, r1) = rx.try_recv().unwrap() else { panic!() };
+                a.screens.mgmt.bom.select_line("R2");
+                ask_alts(a, "R2", "second", 1, cx);
+                let Command::Ask(_, _, r2) = rx.try_recv().unwrap() else { panic!() };
+                crate::screens::mgmt::answered(a, r2, &json!({"ok":true,"result":{"part":"second"}}), cx);
+                crate::screens::mgmt::answered(a, r1, &json!({"ok":true,"result":{"part":"first"}}), cx);
+                assert_eq!(a.screens.mgmt.bom.alts.as_ref().unwrap().1["part"], "second");
+                let l = json!({"id":"R2","mpn":"old","refs":["R2"]});
+                drop(line_editor(a,&l,false,cx));
+                let fields = a.screens.mgmt.bom.fields.clone();
+                fields[0].update(cx, |i,cx| i.set("new".into(),cx));
+                send_edit(a, "R2", json!(["R2"]), "mpn", "new", cx);
+                let Command::Ask(_, _, tag) = rx.try_recv().unwrap() else { panic!() };
+                fields[1].update(cx, |i,cx| i.set("typing".into(),cx));
+                crate::screens::mgmt::answered(a,tag,&json!({"ok":false,"error":"busy"}),cx);
+                drop(line_editor(a,&l,false,cx));
+                assert_eq!(fields[0].read(cx).content.as_ref(), "old");
+                assert_eq!(fields[1].read(cx).content.as_ref(), "typing");
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
 }

@@ -146,11 +146,8 @@ fn want(app: &mut Backplane, project: &str) {
 }
 /// `mgmt.watch`'s answer: the project's digest (what its info keys end in).
 pub fn answered(app: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
-    if id == super::mgmt_bom::EDIT_TAG { super::mgmt_bom::edited(app, reply, cx); return true }
+    if super::mgmt_bom::answered(app, id, reply, cx) { return true }
     if id == super::mgmt_life::PART_TAG { super::mgmt_life::answered(app, reply, cx); return true }
-    if id == super::mgmt_bom::ALTS_TAG { super::mgmt_bom::alts_answered(app, reply, cx); return true }
-    if id == super::mgmt_bom::SEARCH_TAG { super::mgmt_bom::search_answered(app, reply, cx); return true }
-    if id == super::mgmt_bom::RECHECK_TAG { super::mgmt_bom::recheck_answered(app, reply, cx); return true }
     if super::mgmt_plan_canvas::is_board_tag(id) { super::mgmt_plan_canvas::board_answered(app, id, reply, cx); return true }
     if !is_watch_tag(id) { return false }
     if !app.screens.mgmt.apply_watch_reply(id, reply) { return true }
