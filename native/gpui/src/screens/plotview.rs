@@ -469,7 +469,11 @@ fn tess_ahead(this: &Entity<Backplane>, cx: &mut App, slot: usize, chunks: &[std
             let (geo, ms) = job.await;
             let mut geo = geo; if !geo.culled { geo.key.pad = f32::INFINITY; }
             let _ = weak.update(cx, |app, cx| {
-                if !finish_tess(&running, app.screens.plots.owner == owner && app.screens.plots[slot].key == source) { return }
+                if !finish_tess(&running, app.screens.plots.owner == owner && app.screens.plots[slot].key == source) {
+                    // another plot is in this slot now: a zoom of it while this pass ran got none of its own, so paint again, which begins it
+                    if !wide { cx.notify(); }
+                    return
+                }
                 let pv = app.screens.pv(slot);
                 if !wide { pv.canvas_ms = ms; }
                 let (Some(view), Some(b)) = (pv.view, pv.bounds) else { return };
