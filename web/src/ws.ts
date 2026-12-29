@@ -101,12 +101,15 @@ export class HubRpcError extends Error {
   public code?: string;
   public machine?: string;
   public thread?: string;
-  constructor(message: string, opts?: { code?: string; machine?: string; thread?: string }) {
+  /** The hub says the thing is not ready yet, not that it failed (a picture still being made). */
+  public pending?: boolean;
+  constructor(message: string, opts?: { code?: string; machine?: string; thread?: string; pending?: boolean }) {
     super(message);
     this.name = "HubRpcError";
     this.code = opts?.code;
     this.machine = opts?.machine;
     this.thread = opts?.thread;
+    this.pending = opts?.pending;
   }
 }
 
@@ -313,7 +316,7 @@ export class HubClient {
             const code = typeof frame.errorCode === "string" ? frame.errorCode : undefined;
             const machine = typeof frame.machine === "string" ? frame.machine : undefined;
             const thread = typeof frame.thread === "string" ? frame.thread : undefined;
-            call.reject(new HubRpcError(this.words(msg), { code, machine, thread }));
+            call.reject(new HubRpcError(this.words(msg), { code, machine, thread, pending: errObj && typeof errObj === "object" ? (errObj as { pending?: unknown }).pending === true : undefined }));
           }
         }
         return;

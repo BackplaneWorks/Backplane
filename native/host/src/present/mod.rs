@@ -44,6 +44,7 @@ pub mod home;
 pub mod fleet;
 pub mod bot_tasks;
 pub mod linkopen;
+pub mod reflabel;
 pub mod filelink;
 mod native_sidebar;
 

@@ -136,26 +136,30 @@ struct DLinkText: View {
     var size: CGFloat = 15
     var mono = false
     var thread = ""
+    var links: [DNamedLink] = []
     @ScaledMetric(relativeTo: .footnote) private var scaled: CGFloat = 15
-    init(text: String, size: CGFloat = 15, mono: Bool = false, thread: String = "") {
-        self.text = text; self.size = size; self.mono = mono; self.thread = thread
+    init(text: String, size: CGFloat = 15, mono: Bool = false, thread: String = "", links: [DNamedLink] = []) {
+        self.text = text; self.size = size; self.mono = mono; self.thread = thread; self.links = links
         _scaled = ScaledMetric(wrappedValue: size, relativeTo: .footnote)
     }
     var body: some View {
-        Text(dLinked(streamed(text), size: scaled, mono: mono)).textSelection(.enabled)
+        Text(dLinked(streamed(text), size: scaled, mono: mono, links: links)).textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in dMdOpen(url, thread: thread) })
     }
 }
 
 private final class DLinkedCache { nonisolated(unsafe) static let c = NSCache<NSString, Box>(); final class Box { let v: AttributedString; init(_ v: AttributedString) { self.v = v } } }
-func dLinked(_ text: String, size: CGFloat, mono: Bool = false) -> AttributedString {
-    let key = "\(mono ? "m" : "s")|\(Int(size.rounded()))|" + text
+func dLinked(_ text: String, size: CGFloat, mono: Bool = false, links: [DNamedLink] = []) -> AttributedString {
+    let key = "\(mono ? "m" : "s")|\(Int(size.rounded()))|" + links.map { $0.ref + "\u{1}" + $0.text + "\u{1}" + $0.open }.joined(separator: "\u{2}") + "|" + Tr.lang + "|" + text
     if let c = DLinkedCache.c.object(forKey: key as NSString) { return c.v }
     var out = AttributedString()
-    for run in dLinkRuns(text) {
+    for run in dNameText(text, links: links, words: dRefWords).runs {
         var a = AttributedString(run.text)
         a.font = mono ? Font.mono(size: size, weight: .regular) : Font.system(size: size, weight: .regular)
-        if let u = run.url { a.link = u; a.foregroundColor = BackplaneDesign.accent; a.underlineStyle = .single }
+        if let u = run.url {
+            a.link = u; a.foregroundColor = BackplaneDesign.accent
+            if dRefKind(u.absoluteString).isEmpty { a.underlineStyle = .single } else { a.backgroundColor = BackplaneDesign.accent.opacity(0.14) }
+        }
         out.append(a)
     }
     DLinkedCache.c.setObject(DLinkedCache.Box(out), forKey: key as NSString); return out

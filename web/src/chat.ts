@@ -10,6 +10,8 @@ import { editorButton } from "./editor";
 import { Pictures } from "./picture-again";
 import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
+import { learnLinks, linkedText, type MessageLink } from "./ref-links";
+import { pictureState } from "./picture-state";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { LiveParas, type ParaRow, type ParasPush } from "./live-paras";
 import { parseProposal, ProposalCards } from "./proposal-card";
@@ -174,6 +176,10 @@ export interface EntryItem {
   push?: EntryPush;
   replyTo?: { id: string; quote: string };
   refs?: MessageRef[];
+  /** What `message.image` is asked with for a message of a linked machine. */
+  imageEntry?: string;
+  /** What the hub calls the Backplane references of `text` (docs/links.md). */
+  links?: MessageLink[];
   images?: string[];
   attachments?: EntryAttachment[];
   attached?: EntryAttachedFile[];
@@ -358,11 +364,11 @@ function formatDuration(deltaMs: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
-function renderUserBody(text: string, refs: MessageRef[] | undefined, opts: SkillPillOptions): DocumentFragment {
+function renderUserBody(text: string, refs: MessageRef[] | undefined, links: MessageLink[] | undefined, openLink: ((href: string) => void) | undefined, opts: SkillPillOptions): DocumentFragment {
   const frag = document.createDocumentFragment();
   for (const seg of splitUserRefs(text, refs)) {
     // a reference word (`@bot >thread %project #room &model ~machine $skill`): a pill in its place (its card says what it is and opens it)
-    frag.appendChild(seg.kind === "text" ? document.createTextNode(seg.text) : makeRefPill(seg.word, seg.ref, opts));
+    frag.appendChild(seg.kind === "text" ? linkedText(seg.text, links, openLink) : makeRefPill(seg.word, seg.ref, opts));
   }
   return frag;
 }
@@ -653,7 +659,7 @@ export class ChatView {
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
-  private pictures = new Pictures(new ImageUrlCache(), showSmallPicture);
+  private pictures = new Pictures(new ImageUrlCache(), showSmallPicture, pictureState);
 
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();
@@ -1796,6 +1802,7 @@ export class ChatView {
       e.at,
       row.prevUserAt ?? 0,
       e.images?.length ?? 0,
+      e.links?.map((l) => l.text).join("|") ?? "",
       e.attachments?.length ?? 0,
       e.attached?.length ?? 0,
       e.files?.length ?? 0,
@@ -2589,13 +2596,14 @@ export class ChatView {
       const body = document.createElement("div");
       body.className = "bp-entry-body";
       if (entry.kind === "user") {
-        body.appendChild(renderUserBody(entry.text || "", entry.refs, {
+        body.appendChild(renderUserBody(entry.text || "", entry.refs, entry.links, this.cb.onOpenLink, {
           onOpen: this.cb.onOpenLink ? (path) => this.cb.onOpenLink?.(path) : undefined,
           canOpenRef: this.cb.canOpenRef,
           onOpenRef: this.cb.onOpenRef,
         }));
       } else {
-        body.appendChild(renderMarkdown(entry.kind === "note" && entry.tone === "warn" ? trs(entry.text || "") : entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
+        learnLinks(entry.links);
+        body.appendChild(renderMarkdown(entry.kind === "note" && entry.tone === "warn" ? trs(entry.text || "") : entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, links: entry.links, allowRelativePaths: this.allowsRelativePaths() }));
       }
       row.appendChild(body);
     }
@@ -2686,7 +2694,7 @@ export class ChatView {
         img.alt = p;
         if (openPath) this.makeImageOpenable(img, p, openPath);
         this.pictures.show(img, `${entry.id}|${p}`, async () => {
-          const res = await this.cb.onLoadImage(entry.id, p);
+          const res = await this.cb.onLoadImage(entry.imageEntry ?? entry.id, p);
           return res?.url ?? (res?.mime && res.data ? `data:${res.mime};base64,${res.data}` : "");
         });
         const frame = document.createElement("div");
@@ -3129,7 +3137,7 @@ export class ChatView {
       this.renderEntries(false);
     };
     const md = (text: string): DocumentFragment =>
-      renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: false });
+      renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, links: entry.links, allowRelativePaths: false });
     /** A field's Markdown, or its plain words from a hub that sends none. */
     const rich = (cls: string, mdText: string | undefined, plain: string | undefined): HTMLElement => {
       const box = el("div", cls);

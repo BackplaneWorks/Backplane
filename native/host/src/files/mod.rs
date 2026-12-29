@@ -15,6 +15,7 @@ mod editor;
 pub mod imgroutes;
 pub mod mimg;
 pub mod ops;
+pub mod openlink;
 pub mod watch_dir;
 pub mod tools;
 pub mod git;

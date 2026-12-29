@@ -66,7 +66,9 @@ data class DSwarmPost(val id: String, val from: String, val thread: String, val 
     /** its author's machine ("" for one here) */
     val machine: String = "",
     /** made on a copy while the swarm's home is away: it waits to be sent, and says for which machine */
-    val pending: Boolean = false, val pendingSay: String = "")
+    val pending: Boolean = false, val pendingSay: String = "",
+    /** what the hub calls the Backplane references of the text */
+    val links: List<DNamedLink> = emptyList())
 /** `line`: in a swarm across machines the claim in one line ("held by critic@Desk", "waiting for builder"); `say` is set when its holder's machine is out of reach. */
 data class DSwarmClaim(val post: String, val thread: String, val files: List<String>, val state: String, val line: String = "", val say: String = "")
 data class DSwarmBoard(val room: DSwarmRoom, val members: List<DSwarmMember>, val posts: List<DSwarmPost>, val claims: List<DSwarmClaim>)
@@ -98,7 +100,7 @@ object SwarmParse {
                 it.s("machine"), it.s("reachSay"), it.s("about")) },
             o.optJSONArray("posts").objs { DSwarmPost(it.s("id"), it.s("from"), it.s("thread"), it.s("color"), it.s("text"), it.optJSONArray("tags").nonEmptyStrings(), it.s("reply"), it.optJSONArray("mentions").nonEmptyStrings(),
                 it.optJSONArray("files").nonEmptyStrings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), images(it),
-                it.s("machine"), it.optBoolean("pending"), it.s("pendingSay")) },
+                it.s("machine"), it.optBoolean("pending"), it.s("pendingSay"), parseNamedLinks(it.optJSONArray("links"))) },
             o.optJSONArray("claims").objs { DSwarmClaim(it.s("post"), it.s("thread"), it.optJSONArray("files").nonEmptyStrings(), it.s("state"), it.s("line"), it.s("say")) })
     }
     /** `models.list`: provider -> its models, in the hub's order. */
@@ -393,7 +395,7 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, authorOff: Boole
                     .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                MdText(p.text, thread = null, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, fillWidth = false, project = project)
+                MdText(p.text, links = p.links, images = p.images, thread = null, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, fillWidth = false, project = project)
                 p.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(p.id, it, 240) }
                 if (p.files.isNotEmpty()) {
                     val mark = SwarmUi.claim(p, claims)
@@ -433,7 +435,7 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, authorOff: Boole
                 }
                 if (p.guard) SelectionContainer { Text(streamed(p.text), color = dfaint, fontFamily = BpMono, fontSize = 12.sp) }
                 else {
-                    MdText(p.text, thread = p.thread.ifEmpty { null }, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, project = project)
+                    MdText(p.text, links = p.links, images = p.images, thread = p.thread.ifEmpty { null }, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, project = project)
                     p.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(p.id, it, 240) }
                 }
                 if (p.files.isNotEmpty()) {

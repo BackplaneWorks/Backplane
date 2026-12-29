@@ -2270,11 +2270,14 @@ final class DataClient {
         return d
     }
     /// An image a reply names (feature replyImages): the hub's snapshot of it (`message.image`), so it reads the same over the relay as on the tailnet.
-    func replyImage(entry: String, path: String) async -> Data? {
+    /// Throws DPicturePending while the picture's file is not finished: not a failure, ask again (docs/message-images.md).
+    func replyImage(entry: String, path: String) async throws -> Data? {
         let key = "mi:" + entry + "\n" + path
         if let d = Self.attachmentCache.object(forKey: key as NSString) { return d as Data }
-        let params = ReplyImages.request(entry: entry, path: path, blobs: has("blobs"))
-        guard let r: DAttachmentData = try? await call("message.image", params) else { return nil }
+        let r: DAttachmentData
+        do { r = try await call("message.image", ReplyImages.request(entry: entry, path: path, blobs: has("blobs"))) }
+        catch let e as DError where e.message == "image pending" { throw DPicturePending() }
+        catch { return nil }
         let fetched: Data?
         if !r.blob.isEmpty { fetched = await blobBytes(r.blob) } else { fetched = nil }
         guard let d = fetched ?? (r.data.isEmpty ? nil : Data(base64Encoded: r.data)) else { return nil }

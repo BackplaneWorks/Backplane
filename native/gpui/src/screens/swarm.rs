@@ -642,7 +642,7 @@ impl Backplane {
                 d.child(crate::ui::link_address(light, &hover_text, self.screens.swarm_list.viewport_bounds().size.width))
             });
 
-        if !self.screens.img_poll && self.screens.images.loading() {
+        if !self.screens.img_poll && self.screens.images.wanted() {
             self.screens.img_poll = true;
             super::timeline::poll(window, cx);
         }

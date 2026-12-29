@@ -58,6 +58,9 @@ spelling, at most 32. `open` is `view` when Backplane's viewers draw the file (b
   on every file link's menu) fetches `/file?path=` with the resume rule above, saves it to the device's Downloads folder or the share sheet,
   and then offers to open it.
 For a thread of another machine (`<link>~<id>`), the request adds `thread=<that id>`.
+Such an entry carries no `files`: a file of the same name on this machine says nothing about the other one's.
+
+How an agent writes a link to a file (with a line range), and the `link_open` tool that opens one in the person's window: `docs/links.md`.
 
 ## Shares (MCP tool `file_share {path, expires?, tailnet?}`)
 A bot can also share generated documents and media in its own workspace. The hub checks the originating thread’s bot at creation,

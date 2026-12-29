@@ -2209,7 +2209,7 @@ private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, reveal: () -> Unit
         }
         if (open) Row(Modifier.padding(start = 6.dp, top = 2.dp, bottom = 4.dp).height(IntrinsicSize.Min)) {
             Box(Modifier.width(1.dp).fillMaxHeight().background(dcs.outlineVariant)); Spacer(Modifier.width(10.dp))
-            Box(Modifier.alpha(.85f).testTag("thought.body.${e.id}")) { MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), false), allowRelativePaths = threadAllowsRelativePaths(tid)) }
+            Box(Modifier.alpha(.85f).testTag("thought.body.${e.id}")) { MdText(e.text, thread = tid, links = e.links, copy = CopyLookup.of(e.copy, DataClient.has("copy"), false), allowRelativePaths = threadAllowsRelativePaths(tid)) }
         }
         if (open && DataFold.detailLines(e.text) >= 8) FoldCollapse("thought:${e.id}") { toggle(); reveal() }
     }
@@ -2390,7 +2390,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
             val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
             if (e.text.isNotEmpty()) Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false, refs = e.refs)
+                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false, refs = e.refs, links = e.links)
                 DropdownMenu(menu, { menu = false }) {
                     ReplyMenuItems(e, rr, { menu = false }, reply, del)
                     if (e.restore != null) DropdownMenuItem({ Text(Msg.thread_restore_action, fontFamily = BpUi) }, { menu = false; asking = true }, Modifier.testTag("thread.entry.restore"))
@@ -2423,10 +2423,10 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
         "assistant" -> if (e.push != null && e.push.items.isNotEmpty()) {
             PushCard(tid, e, e.push, rr, reply)
         } else Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 14.dp, vertical = 6.dp)) {
-            MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live), allowRelativePaths = threadAllowsRelativePaths(tid))
+            MdText(e.text, thread = tid, links = e.links, images = e.images, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live), allowRelativePaths = threadAllowsRelativePaths(tid))
             // the pictures the reply names (the hub lists them as attachments or `images`), tap for the full size
             e.attachments.forEach { Spacer(Modifier.height(6.dp)); PicById(it.id, 240, zoom = true) }
-            e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.id, it, 240, tid) }
+            e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.imageEntry.ifEmpty { e.id }, it, 240, tid) }
             e.files.filter { it.open == "download" || VideoMedia.isVideoName(it.name) }.forEach {
                 MessageFile(DAttachedFile(it.name, it.path), tid)
             }
@@ -2478,7 +2478,7 @@ private fun ReviewSentCard(tid: String, e: DEntry) {
             if (count.isNotEmpty()) Text(" · $count", Modifier.weight(1f), color = dfaint, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) else Spacer(Modifier.weight(1f))
             DMono(dStamp(e.at), dfaint)
         }
-        if (e.text.isNotBlank()) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), allowRelativePaths = threadAllowsRelativePaths(tid))
+        if (e.text.isNotBlank()) MdText(e.text, thread = tid, links = e.links, copy = CopyLookup.of(e.copy, DataClient.has("copy")), allowRelativePaths = threadAllowsRelativePaths(tid))
     }
 }
 
@@ -3257,10 +3257,19 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     val owner = DataClient.link
     var picture by remember(owner, thread, entry, path) { mutableStateOf<DataClient.ReplyPicture?>(null) }
     var failed by remember(owner, thread, entry, path) { mutableStateOf(false) }
+    // still being made: asked again after a while, only while this row is drawn and the app is in front
+    var waiting by remember(owner, thread, entry, path) { mutableStateOf(false) }
+    val life = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(owner, thread, entry, path, DataClient.conn) {
-        if (picture == null && DataClient.conn == DataClient.Conn.ONLINE) {
-            picture = DataClient.replyImage(entry, path, thread)
-            failed = picture == null
+        if (picture != null || DataClient.conn != DataClient.Conn.ONLINE) return@LaunchedEffect
+        var tries = 0
+        life.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (picture == null) {
+                val pending = try { picture = DataClient.replyImage(entry, path, thread); false } catch (_: DataClient.PicturePending) { true }
+                waiting = pending; failed = !pending && picture == null
+                if (!pending) break
+                kotlinx.coroutines.delay(pictureAgainMs(tries++))
+            }
         }
     }
     val p = picture
@@ -3269,7 +3278,11 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             if (p.live) DMono(Msg.history_file_tip, dcs.onSurfaceVariant, 12)
             PicZoomable(p.bytes, size, zoom = true)
         }
-        failed -> DText(Msg.android_picture_bad, dcs.onSurfaceVariant, 13)
+        waiting -> Column(Modifier.widthIn(min = 220.dp).heightIn(min = 72.dp).border(1.dp, dcs.outlineVariant).background(dcs.surfaceVariant).padding(12.dp).testTag("picture.waiting"), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+            DText(Msg.image_pending, dcs.onSurface, 13)
+            DMono(path.substringAfterLast('/').substringAfterLast('\\'), dcs.onSurfaceVariant, 11)
+        }
+        failed -> DText(Msg.image_missing(path.substringAfterLast('/').substringAfterLast('\\')), dcs.onSurfaceVariant, 13)
         else -> Box(Modifier.size(size.dp, (size / 2).dp).background(dcs.surfaceVariant))
     }
 }

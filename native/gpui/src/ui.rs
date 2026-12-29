@@ -767,7 +767,8 @@ impl Backplane {
         let row: AnyElement = match kind {
             "user" => {
                 // the message's reference words (`@bot >thread %project #room &model ~machine $skill`): a pill in each one's place
-                let pills: Vec<crate::screens::md::RefChip> = e["refs"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of).collect();
+                let pills: Vec<crate::screens::md::RefChip> = e["refs"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of)
+                    .chain(e["links"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of_link)).collect();
                 let (body, has_pills) = crate::screens::timeline::user_text_with_pills_cached(&mut self.screens.parsed, &id, &reg, light, text, &pills, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(text, &e["attachments"], has_pills);
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, &self.screens.media_copy, self.screens.attacher.target.as_ref(), &self.screens.images);
@@ -2106,7 +2107,7 @@ impl Render for Backplane {
         // a link lost this moment is most often back before a word could be read: the foot and the line over the box wait a little (reconnect.rs)
         let quiet = crate::reconnect::quiet(self.lost, std::time::Instant::now());
         let connected = quiet || self.status == "Connected";
-        if !self.screens.img_poll && self.screens.images.loading() { self.screens.img_poll = true; crate::screens::timeline::poll(window, cx); }
+        if !self.screens.img_poll && self.screens.images.wanted() { self.screens.img_poll = true; crate::screens::timeline::poll(window, cx); }
 
         // a key typed in Backplane (any window of the app, before its bindings and actions: Enter, Backspace, Ctrl+V in the composer are
         // actions, which an element's key listener never sees): a hand-in to KiCad still waiting for its frame is dropped, the person is
@@ -2456,7 +2457,7 @@ impl Render for Backplane {
             })
             .into_any_element();
         self.controls = ctl;
-        if !self.screens.img_poll && self.screens.images.loading() { self.screens.img_poll = true; crate::screens::timeline::poll(window, cx); }
+        if !self.screens.img_poll && self.screens.images.wanted() { self.screens.img_poll = true; crate::screens::timeline::poll(window, cx); }
         // the selection's ends as ordinals of the blocks known now (the rows' part does the same when it draws)
         {
             let bot = &self.data["bot"];

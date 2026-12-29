@@ -456,7 +456,7 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
                 if (SwarmUi.isRoomPostMine(p.from)) {
                     Column(Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp).testTag("room.post.row"), horizontalAlignment = Alignment.End) {
                         Column(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            if (p.text.isNotBlank()) MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false, fillWidth = false)
+                            if (p.text.isNotBlank()) MdText(p.text, links = p.links, images = p.images, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false, fillWidth = false)
                             p.images.forEach { PicByReply(p.id, it, 240) }
                         }
                         Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -470,7 +470,7 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
                             DMono(p.from, dcs.primary, 11, bold = true)
                             if (p.at > 0L) { Spacer(Modifier.weight(1f)); DMono(dAgo(swarmMs(p.at)), dfaint, 10) }
                         }
-                        if (p.text.isNotBlank()) MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false)
+                        if (p.text.isNotBlank()) MdText(p.text, links = p.links, images = p.images, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false)
                         p.images.forEach { PicByReply(p.id, it, 240) }
                     }
                 }

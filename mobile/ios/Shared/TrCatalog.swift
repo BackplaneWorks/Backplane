@@ -3422,7 +3422,13 @@ gpui.file	FILE	ファイル	ARCHIVO
 gpui.attach.uploading	Uploading {name}…	{name} をアップロード中…	Subiendo {name}…
 gpui.timeline.more.rows	… {n, plural, one {# more row} other {# more rows}}	{n, plural, other {…ほか#行}}	… {n, plural, one {# fila más} other {# filas más}}
 gpui.timeline.loading	Loading {name}…	{name} を読み込み中…	Cargando {name}…
-gpui.timeline.could.not.load	Could not load {name}	{name} を読み込めませんでした	No se pudo cargar {name}
+image.pending	Rendering image…	画像を作成中…	Generando imagen…
+image.missing	Image not found: {name}	画像が見つかりません: {name}	No se encontró la imagen: {name}
+ref.thread.unknown	Unknown thread	不明なスレッド	Hilo desconocido
+ref.thread.away	Thread on another machine	別のマシンのスレッド	Hilo en otra máquina
+ref.project.unknown	Unknown project	不明なプロジェクト	Proyecto desconocido
+ref.room.unknown	Unknown room	不明なルーム	Sala desconocida
+ref.bot.unknown	Unknown bot	不明なボット	Bot desconocido
 gpui.md.alert.note	Note	注記	Nota
 gpui.md.alert.tip	Tip	ヒント	Consejo
 gpui.md.alert.important	Important	重要	Importante
@@ -9146,8 +9152,8 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
     /// gpui.timeline.loading = Loading {name}…
     static func gpui_timeline_loading(name: String) -> String { f("gpui.timeline.loading", ["name": name]) }
 
-    /// gpui.timeline.could.not.load = Could not load {name}
-    static func gpui_timeline_could_not_load(name: String) -> String { f("gpui.timeline.could.not.load", ["name": name]) }
+    /// image.missing = Image not found: {name}
+    static func image_missing(name: String) -> String { f("image.missing", ["name": name]) }
 
     /// gpui.timeline.more.images = +{n, plural, one {# more image} other {# more images}}
     static func gpui_timeline_more_images(n: Int) -> String { f("gpui.timeline.more.images", ["n": String(n)]) }

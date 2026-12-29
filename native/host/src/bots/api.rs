@@ -195,6 +195,8 @@ struct NonSwarmPostsCached {
     ats: Vec<u64>,
     eval_now: u64,
     valid_until: u64,
+    /// what the posts' links were called; a rename renders them again
+    names: Arc<crate::present::reflabel::Seen>,
 }
 
 const ROOM_PAGE_POSTS_CACHE_CAP: usize = 16;
@@ -556,16 +558,19 @@ pub fn rows_of(w: &super::world::World, uber: &str, mark: &Value) -> (Vec<Value>
     (bots.into_iter().map(|x| x.2).collect(), rooms.into_iter().map(|x| x.2).collect())
 }
 /// A post as a room's page shows it, with its Markdown blocks and code to copy (md/copy.rs: `copy`, [{text, cmd}]) when it has any.
-fn post_json(p: &Value, from: &str, now: u64) -> Value {
+/// `names` notes what its links were called, for a caller that keeps the result.
+fn post_json(p: &Value, from: &str, now: u64, names: &mut crate::present::reflabel::Seen) -> Value {
     let txt = p["text"].as_str().unwrap_or("");
     let mut blocks = crate::present::thread::md_blocks(txt);
     crate::md::links::filter_file_links(&mut blocks, &|_| false);
+    crate::present::reflabel::apply_now(&mut blocks, p["thread"].as_str().unwrap_or(""), txt, names);
     let mut o = json!({"id":p["id"],"from":from,"text":p["text"],"ago":ago(now, p["at"].as_u64().unwrap_or(0)),"mine":from == "you","blocks":blocks});
     if let Some(images) = p["images"].as_array() {
         let paths: Vec<_> = images.iter().filter_map(Value::as_str).map(str::to_owned).collect();
         o["images"] = json!(crate::present::thread::images_for_paths(p["id"].as_str().unwrap_or(""), &paths));
     }
     let c = crate::md::copy::spans(txt); if !c.is_empty() { o["copy"] = json!(c) }
+    crate::present::reflabel::with_links(&mut o, p["thread"].as_str().unwrap_or(""), names);
     o
 }
 /// MBots.room.view for a room here (MBots.room.view.loc): `{kind:"room", id, name, title, members, posts:[{id, from, text, ago, mine}], ephemeral, closed, keep}`
@@ -593,7 +598,7 @@ pub async fn room_page_deferred(hub: &Arc<Hub>, room: &str, now: u64) -> Option<
         let mut head = None; on_far(hub, &crate::net::far::link(room), |mark, w| head = w.room(room).map(|r| (r.name.clone(), r.members.iter().map(|m| w.bot(m).map_or(m.clone(), |b| b.name.clone())).collect::<Vec<_>>(), mark.clone(), (r.ephemeral, r.closed))));
         let (name, members, mark, life) = head?;
         let posts: Vec<Value> = room_posts(hub, room, 200).await?.into_iter().map(|p| { let from = p["from"].as_str().unwrap_or("").to_string();
-            post_json(&p, &from, now) }).collect();
+            post_json(&p, &from, now, &mut Default::default()) }).collect();
         return Some((json!({"kind":"room","id":room,"name":name,"title":name,"members":members.join(", "),"posts":posts,"mark":mark,"ephemeral":life.0,"closed":life.1,"keep":false}), None))
     }
     let b = of(hub)?;
@@ -615,6 +620,11 @@ pub async fn room_page_deferred(hub: &Arc<Hub>, room: &str, now: u64) -> Option<
             tail_hash: tail_lines_hash(&lines, 200),
             home_dir: hub.cfg.home.clone(),
         };
+        // looked up without the cache's lock (the names are read under the state's)
+        let names = NON_SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.key == key).map(|e| Arc::clone(&e.names));
+        if let Some(names) = names.filter(|n| !n.current()) {
+            NON_SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.key != key || !Arc::ptr_eq(&e.names, &names));
+        }
         let hit = {
             let mut g = NON_SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(pos) = g.iter().position(|e| e.key == key) {
@@ -631,7 +641,7 @@ pub async fn room_page_deferred(hub: &Arc<Hub>, room: &str, now: u64) -> Option<
             Some(rp) => Some(rp),
             None => {
                 let hub2 = hub.clone();
-                let (rendered, ats) = tokio::task::spawn_blocking(move || {
+                let (rendered, ats, names) = tokio::task::spawn_blocking(move || {
                     let raw = if lines.is_empty() {
                         Vec::new()
                     } else {
@@ -639,13 +649,14 @@ pub async fn room_page_deferred(hub: &Arc<Hub>, room: &str, now: u64) -> Option<
                     };
                     let mut out = Vec::with_capacity(raw.len());
                     let mut ats = Vec::with_capacity(raw.len());
+                    let mut names = crate::present::reflabel::Seen::default();
                     for e in raw {
                         let p = room_post(&hub2, &e);
                         let from = p["from"].as_str().unwrap_or("").to_string();
                         ats.push(p["at"].as_u64().unwrap_or(0));
-                        out.push(post_json(&p, &from, now));
+                        out.push(post_json(&p, &from, now, &mut names));
                     }
-                    (out, ats)
+                    (out, ats, names)
                 }).await.unwrap_or_default();
                 let valid_until = ats.iter().fold(u64::MAX, |acc, &at| acc.min(ago_next_change(now, at)));
                 let posts_arc = Arc::new(Value::Array(rendered));
@@ -661,6 +672,7 @@ pub async fn room_page_deferred(hub: &Arc<Hub>, room: &str, now: u64) -> Option<
                         ats,
                         eval_now: now,
                         valid_until,
+                        names: Arc::new(names),
                     });
                 }
                 Some(DeferredRoomPosts { id, is_swarm: false, posts: posts_arc })

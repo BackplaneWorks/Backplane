@@ -602,6 +602,20 @@ fn text_step(mut acc: S, out: &mut Vec<Piece>, c: char, t: &[char]) -> Scan {
 fn stops(c: char) -> bool { c.is_ascii_whitespace() || c == '\u{b}' || matches!(c, '<' | '>' | '"' | '`') }
 fn punct(c: char) -> bool { matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '\'' | ']') }
 
+/// The words of a pending picture's marker: `![pending: the release graphic](/abs/graphic.png)` says "the release graphic", `![pending](…)` the
+/// file's name. None for any other picture, and for an address that is not a file path.
+pub fn pending_label(label: &str, dest: &str) -> Option<String> {
+    let l = label.trim();
+    let head = l.get(..7).filter(|h| h.eq_ignore_ascii_case("pending"))?;
+    let rest = &l[head.len()..];
+    if !(rest.is_empty() || rest.starts_with(':')) { return None }
+    let (d, _) = unwrap_angle(dest);
+    if is_web(d) || refs::parse(d).is_some() { return None }
+    let words = rest.trim_start_matches(':').trim();
+    if !words.is_empty() { return Some(words.to_string()) }
+    let name = refs::unpct(d.rsplit(['/', '\\']).next().unwrap_or(d));
+    (!name.is_empty()).then_some(name)
+}
 fn piece(m: Option<Ref>, label: String, url: String) -> Piece { match m { Some(r) => Piece::Ref(label, refs::uri(&r), false), None => Piece::Link(label, url) } }
 
 /// Link.url_end: a bare address ended: trailing sentence punctuation (and a ) it did not open) goes back to the text
@@ -679,6 +693,11 @@ fn scan(s: &[char]) -> Vec<Piece> {
                             text(&before, &mut out);
                             out.push(Piece::Img(st(&l), src));
                             Scan::Text(vec![])
+                        } else if let Some(said) = pending_label(&st(&l), &us) {
+                            // a picture still to be written (`![pending: words](/abs/path.png)`): its words, its card stands under the message
+                            let mut before = acc; before.pop();
+                            text(&before, &mut out);
+                            out.push(piece(None, said, target(&us))); Scan::Text(vec![])
                         } else if href_ok(&us, &acc) {
                             text(&acc, &mut out);
                             let label = if l.is_empty() { us.clone() } else { st(&l) };

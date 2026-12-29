@@ -708,6 +708,8 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
             if !g("thread").is_empty() && !g("kind").is_empty() { hub.push_all(&json!({"t":"view","thread": far::id(&link, &g("thread")),"path": g("path"),"kind": g("kind")})); }
             return json_reply(&json!({"t":"reply","ok":true}))
         }
+        // an agent there opened a link: the window here that shows its thread opens it (files/openlink.rs)
+        "link.open" => return json_reply(&crate::files::openlink::far(hub, &link, &o["p"]).await),
         // a paired machine viewing a thread's browser here: newest JPEG frame + tabs metadata
         "browser.screen" => return json_reply(&crate::term::driver::far_screen(hub, &link, p["bot"].as_str().unwrap_or("")).await),
         // a paired machine's browser tabs changed: mirror under `browser.tabs.<link>~<bot>` so rail badges and tab strips stay live

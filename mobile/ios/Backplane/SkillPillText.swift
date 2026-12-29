@@ -317,16 +317,17 @@ private struct SkillTextRep: UIViewRepresentable {
     let size: CGFloat
     let refs: [String: DWordRef]
     let lang: String
+    var links: [DNamedLink] = []
     let onPill: (DWordRef, CGRect) -> Void
     let onLink: (URL) -> Void
 
     /// The message as DLinkText draws it (the system face, links in the accent colour and underlined), its reference words as pills.
-    static func attributed(_ text: String, size: CGFloat, refs: [String: DWordRef]) -> NSAttributedString {
+    static func attributed(_ named: DNamedText, size: CGFloat, refs: [String: DWordRef]) -> NSAttributedString {
         let font = UIFont.systemFont(ofSize: size)
         let out = NSMutableAttributedString()
-        for run in dLinkRuns(text) {
+        for run in named.runs {
             var a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: SkillPillStyle.text]
-            if let u = run.url { a[.skillTextLink] = u; a[.foregroundColor] = SkillPillStyle.accent; a[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            if let u = run.url { a[.skillTextLink] = u; a[.foregroundColor] = SkillPillStyle.accent; if dRefKind(u.absoluteString).isEmpty { a[.underlineStyle] = NSUnderlineStyle.single.rawValue } else { a[.backgroundColor] = SkillPillStyle.accent.withAlphaComponent(0.14) } }
             out.append(NSAttributedString(string: run.text, attributes: a))
         }
         var at = 0   // (never one pill inside another)
@@ -344,11 +345,12 @@ private struct SkillTextRep: UIViewRepresentable {
         return v
     }
     func updateUIView(_ v: SkillTextUIView, context: Context) {
-        v.set(Self.attributed(text, size: size, refs: refs))
+        let named = dNameText(text, links: links, words: dRefWords)
+        v.set(Self.attributed(named, size: size, refs: refs))
         v.onLink = onLink
         v.onPill = { word, rect in if let r = refs[word] { onPill(r, rect) } }
         // VoiceOver: the message with each pill said as its kind and name ("Thread Fix the lag", "Skill pdf"), and an action a pill that opens its card
-        let pieces = SkillPills.pieces(text, known: { refs[$0] != nil })
+        let pieces = SkillPills.pieces(named.text, known: { refs[$0] != nil })
         v.accessibilityLabel = pieces.map { p in p.pill ? (refs[p.text]?.said ?? p.text) : p.text }.joined()
         var said: [String] = []
         v.accessibilityCustomActions = pieces.compactMap { p in
@@ -400,10 +402,11 @@ extension DWordRef {
 struct DSkillText: View {
     let text: String
     let refs: [String: DWordRef]
+    var links: [DNamedLink] = []
     var thread = ""
     var open: (DWordRef) -> Void = { _ in }
     var body: some View {
-        DSkillTextBody(text: text, refs: refs, open: open)
+        DSkillTextBody(text: text, refs: refs, links: links, open: open)
             .environment(\.openURL, OpenURLAction { url in dMdOpen(url, thread: thread) })
     }
 }
@@ -411,6 +414,7 @@ struct DSkillText: View {
 private struct DSkillTextBody: View {
     let text: String
     let refs: [String: DWordRef]
+    let links: [DNamedLink]
     let open: (DWordRef) -> Void
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 15
     @Environment(\.openURL) private var openURL
@@ -419,7 +423,7 @@ private struct DSkillTextBody: View {
     @State private var at = CGRect.zero
     @State private var going: DWordRef?   // Open was pressed on its card: gone to once the card is off the screen
     var body: some View {
-        SkillTextRep(text: text, size: size, refs: refs, lang: Tr.lang, onPill: { r, rect in at = rect; card = r; shown = true }, onLink: { openURL($0) })
+        SkillTextRep(text: text, size: size, refs: refs, lang: Tr.lang, links: links, onPill: { r, rect in at = rect; card = r; shown = true }, onLink: { openURL($0) })
             .popover(isPresented: $shown, attachmentAnchor: .rect(.rect(at)), arrowEdge: .bottom) {
                 if let r = card {
                     // Open: the card goes first, and the screen it names is shown once the card is gone (a project's page replaces this thread's,

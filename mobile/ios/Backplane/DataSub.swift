@@ -50,10 +50,10 @@ private struct DataSubEntry: View {
         case "user":
             VStack(alignment: .leading, spacing: 4) {
                 Text(Tr.k("ios.ask.asked")).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                DLinkText(text: entry.text, thread: thread).foregroundStyle(BackplaneDesign.text)
+                DLinkText(text: entry.text, thread: thread, links: entry.links).foregroundStyle(BackplaneDesign.text)
             }.padding(10).frame(maxWidth: .infinity, alignment: .leading).dbox(fill: BackplaneDesign.raised, radius: DRadius.card).padding(.vertical, 4).accessibilityIdentifier("data.sub.asked")
         case "assistant":
-            DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: entry.live ? [] : entry.images, copy: entry.copy).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
+            DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: entry.copy, links: entry.links).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
         case "tool":
             let st = entry.tool?.state ?? "done"
             let (res, cut) = dSubResultLines(entry.tool?.result ?? "", open: open)

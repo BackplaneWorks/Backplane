@@ -2281,8 +2281,8 @@ object DataClient {
         if (uberAfterPair) bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.let { uberAfterPair = false; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it.thread) }
         if (changed) save()
     }
-    data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null, val id: String = "", val images: List<String> = emptyList())
-    suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy")), it.optString("id"), SwarmParse.images(it)) } } ?: emptyList()
+    data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null, val id: String = "", val images: List<String> = emptyList(), val links: List<DNamedLink> = emptyList())
+    suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy")), it.optString("id"), SwarmParse.images(it), parseNamedLinks(it.optJSONArray("links"))) } } ?: emptyList()
     suspend fun roomPost(room: String, text: String, images: List<ByteArray> = emptyList(), swarm: Boolean = false) {
         val p = JSONObject().put("room", room).put("text", text).put("clientId", UUID.randomUUID().toString())
         if (images.isNotEmpty()) p.put("attachments", withContext(Dispatchers.Default) { attachmentsJson(images) })
@@ -2753,6 +2753,8 @@ object DataClient {
             ?: return null
         pictures.put(id, b); return b
     }
+    /** The hub's answer for a picture whose file is not finished: not a failure, ask again (docs/message-images.md). */
+    class PicturePending : Exception("image pending")
     data class ReplyPicture(val bytes: ByteArray, val live: Boolean = false)
 
     // The hub cannot snapshot very large drawings. Only the very same reply's
@@ -2776,6 +2778,7 @@ object DataClient {
         val r = try {
             call("message.image", params)
         } catch (e: Refused) {
+            if (owner == link && e.message == "image pending") throw PicturePending()
             if (owner != link || thread == null || !has("fileLinks") ||
                 e.message !in setOf("image unavailable", "image too large for the phone")) return null
             return livePicture(owner, thread, entry, path)
