@@ -21,6 +21,7 @@ pub mod git;
 pub mod reach;
 mod idxmemo;
 mod oldindex;
+#[cfg(test)] mod mend_tests;
 mod swap;
 
 pub(crate) mod exclusive;
