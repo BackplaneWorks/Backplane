@@ -6355,6 +6355,7 @@ web.machines.hint.title = {here} のスリープ中も Uberbot を動かし続�
 web.machines.hint = コンピューターまたはクラウド VM をペアリングし、エージェントにサインインしてから、Uberbot を実行する場所を選んでください。
 web.machines.footnote = このブラウザーではマシンの設定を閲覧できます。アクセス権はデスクトップまたはスマホの「設定」→「デバイス」で管理できます。
 web.machines.do = ここでマシンを管理するには、デスクトップまたはスマホアプリの「設定」→「デバイス」で、このブラウザーにマシン管理を許可してください。
+web.room.nopage = Web アプリにはまだルームのページがありません。#{name} はデスクトップアプリかスマートフォンで開いてください。
 web.machines.kind.here = このコンピューター
 web.machines.hint.pair = 1. クラウド VM をペアリング
 web.machines.hint.pair.note = そのスレッドとプロジェクトがサイドバーに表示されます。

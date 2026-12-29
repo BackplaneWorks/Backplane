@@ -6332,6 +6332,7 @@ web.machines.hint.title = Mantén Uberbot en marcha mientras {here} duerme
 web.machines.hint = Vincula un ordenador o una VM en la nube, inicia sesión con tus agentes y elige dónde se ejecutará Uberbot.
 web.machines.footnote = Este navegador puede consultar la configuración de máquinas. Gestiona su acceso en Ajustes → Dispositivos desde el ordenador o el teléfono.
 web.machines.do = Para gestionar estas máquinas aquí, concede a este navegador el control de máquinas en Ajustes → Dispositivos de la aplicación de escritorio o móvil.
+web.room.nopage = La app web aún no tiene una página para las salas. Abre #{name} en la app de escritorio o en tu teléfono.
 web.machines.kind.here = Este ordenador
 web.machines.hint.pair = 1. Vincula una VM en la nube
 web.machines.hint.pair.note = Sus hilos y proyectos aparecen entonces en tu barra lateral.
