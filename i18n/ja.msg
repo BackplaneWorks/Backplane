@@ -5792,6 +5792,7 @@ mouse.pan.note = すべてのビューアでの2本指スクロールとホイ�
 gpui.review.mark = 読み取り専用
 gpui.review.mark.tip = レビューモード：このスレッドでは設計ファイルは読み取り専用です
 gpui.review.why = 読み取り専用：この依頼はレビューと判断されたため、Backplaneは設計ファイルへの変更を拒否します。
+gpui.review.why.pinned = 読み取り専用：このスレッドは読み取り専用で開始されたため、Backplaneは設計ファイルへの変更を拒否します。
 gpui.review.allow = 編集を許可
 gpui.review.allow.tip = レビューモードをオフにする：エージェントが設計ファイルを変更できます
 gpui.review.off = 編集可：このスレッドのレビューモードをオフにしました。

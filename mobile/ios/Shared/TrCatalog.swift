@@ -5635,6 +5635,7 @@ mouse.pan.note	Two-finger scroll and wheel pan, in every viewer.	すべてのビ
 gpui.review.mark	Read-only	読み取り専用	Solo lectura
 gpui.review.mark.tip	Review mode: the design files are read-only for this thread	レビューモード：このスレッドでは設計ファイルは読み取り専用です	Modo revisión: los archivos de diseño son de solo lectura en este hilo
 gpui.review.why	Read-only: this request looked like a review, so Backplane refuses changes to the design files.	読み取り専用：この依頼はレビューと判断されたため、Backplaneは設計ファイルへの変更を拒否します。	Solo lectura: esta petición parecía una revisión, así que Backplane rechaza cambios en los archivos de diseño.
+gpui.review.why.pinned	Read-only: this thread was started read-only, so Backplane refuses changes to the design files.	読み取り専用：このスレッドは読み取り専用で開始されたため、Backplaneは設計ファイルへの変更を拒否します。	Solo lectura: este hilo se inició en solo lectura, así que Backplane rechaza cambios en los archivos de diseño.
 gpui.review.allow	Allow edits	編集を許可	Permitir cambios
 gpui.review.allow.tip	Switch review mode off: the agent may change the design files	レビューモードをオフにする：エージェントが設計ファイルを変更できます	Desactivar el modo revisión: el agente puede cambiar los archivos de diseño
 gpui.review.off	Edits allowed: you switched review mode off for this thread.	編集可：このスレッドのレビューモードをオフにしました。	Cambios permitidos: desactivaste el modo revisión en este hilo.

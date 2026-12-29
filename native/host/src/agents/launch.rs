@@ -42,6 +42,7 @@ impl Agents {
         if let Some(error) = self.launch_check(&provider, &model, chosen.as_ref()).await { return (false, error) }
         let speed = match super::speed::arg(&crate::settings::models::info_value(), &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
         let (now, report) = (now_s(), a.get("report").and_then(Value::as_bool).unwrap_or(true));
+        let read_only = a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let seq = self.seq_n();
         // `_id`: a swarm names its member threads before they start (the room lists them first, so the agent's first tools/list has the room's tools)
         let given = s(a, "_id"); let th = if !given.is_empty() && given.len() <= 64 && given.starts_with('t') && given[1..].chars().all(|c| c.is_ascii_digit() || c == '-') && !self.world().await.threads.contains_key(given) { given.to_string() } else { hub_id("t", now, seq) };
@@ -51,6 +52,7 @@ impl Agents {
         ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
         if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
         if !speed.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed,"at":now})) }
+        if read_only { ev.push(json!({"$":"SettingSet","key":super::review_mode::review_key(&th),"value":super::review_mode::PINNED,"at":now})) }
         if !by.is_empty() { ev.push(json!({"$":"ThreadLaunched","id":th,"by":by,"report":report,"at":now})) }
         if !parent.is_empty() { ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":now})); ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":now})) }
         let mid = hub_id("m", now, seq + 1);
@@ -62,6 +64,7 @@ impl Agents {
         let mut v = json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
         if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
         if !speed.is_empty() { v["speed"] = json!(speed) }
+        if read_only { v["readOnly"] = json!(true) }
         (true, v)
     }
 }

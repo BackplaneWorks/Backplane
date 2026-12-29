@@ -5769,6 +5769,7 @@ mouse.pan.note = Two-finger scroll and wheel pan, in every viewer.
 gpui.review.mark = Read-only
 gpui.review.mark.tip = Review mode: the design files are read-only for this thread
 gpui.review.why = Read-only: this request looked like a review, so Backplane refuses changes to the design files.
+gpui.review.why.pinned = Read-only: this thread was started read-only, so Backplane refuses changes to the design files.
 gpui.review.allow = Allow edits
 gpui.review.allow.tip = Switch review mode off: the agent may change the design files
 gpui.review.off = Edits allowed: you switched review mode off for this thread.
