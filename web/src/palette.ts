@@ -112,13 +112,13 @@ export class CommandPalette {
         e.preventDefault();
         if (this.listed.length > 0) {
           this.activeIdx = (this.activeIdx + 1) % this.listed.length;
-          this.renderList(true);
+          this.updateActiveClass(true);
         }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         if (this.listed.length > 0) {
           this.activeIdx = (this.activeIdx - 1 + this.listed.length) % this.listed.length;
-          this.renderList(true);
+          this.updateActiveClass(true);
         }
       } else if (e.key === "Enter") {
         e.preventDefault();
@@ -298,13 +298,17 @@ export class CommandPalette {
     }
   }
 
-  private updateActiveClass(): void {
+  private updateActiveClass(scrollActive = false): void {
     if (!this.listEl) return;
     const children = this.listEl.children;
     for (let i = 0; i < children.length; i++) {
       const isAct = i === this.activeIdx;
       children[i].classList.toggle("active", isAct);
       children[i].setAttribute("aria-selected", isAct ? "true" : "false");
+    }
+    if (scrollActive) {
+      const activeEl = children[this.activeIdx] as HTMLElement | undefined;
+      activeEl?.scrollIntoView?.({ block: "nearest" });
     }
   }
 }

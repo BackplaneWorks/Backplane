@@ -79,6 +79,39 @@ const DEFAULT_LABELS: PaletteLabels = {
 // prefill the composer draft and focus it so the user can supply arguments.
 const DIRECT_COMMANDS = new Set(["/settle"]);
 
+function isAsciiAlnum(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 97 && c <= 122);
+}
+
+function isPureAsciiAlnum(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    if (!isAsciiAlnum(s.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
+function rankLabelNorm(label: string, query: string, alnumQuery: boolean): number {
+  if (!query) return 1;
+  const low = label.toLowerCase();
+  if (low.startsWith(query)) return 3;
+  // Equivalent to low.split(/[^a-z0-9]+/i).some(w => w.startsWith(query)) without allocating.
+  // A split word only contains [a-z0-9], so a non-alnum query can never prefix-match a word.
+  if (alnumQuery) {
+    let at = low.indexOf(query, 1);
+    while (at > 0) {
+      if (!isAsciiAlnum(low.charCodeAt(at - 1))) return 2;
+      at = low.indexOf(query, at + 1);
+    }
+  }
+  let pos = 0;
+  for (let i = 0; i < query.length; i++) {
+    const idx = low.indexOf(query[i], pos);
+    if (idx < 0) return 0;
+    pos = idx + 1;
+  }
+  return 1;
+}
+
 /**
  * Match ranking identical to GPUI's `screens/palette.rs::rank`:
  * - empty query -> 1
@@ -90,17 +123,7 @@ const DIRECT_COMMANDS = new Set(["/settle"]);
 export function rankLabel(label: string, q: string): number {
   const query = q.trim().toLowerCase();
   if (!query) return 1;
-  const low = label.toLowerCase();
-  if (low.startsWith(query)) return 3;
-  const words = low.split(/[^a-z0-9]+/i);
-  if (words.some((w) => w.startsWith(query))) return 2;
-  let pos = 0;
-  for (let i = 0; i < query.length; i++) {
-    const idx = low.indexOf(query[i], pos);
-    if (idx < 0) return 0;
-    pos = idx + 1;
-  }
-  return 1;
+  return rankLabelNorm(label, query, isPureAsciiAlnum(query));
 }
 
 /**
@@ -406,39 +429,48 @@ export function filterPaletteItems(
     }
   }
 
-  const scored: Array<{ score: number; index: number; item: PaletteItem }> = [];
+  const queryLow = trimmed.toLowerCase();
+  const alnumQuery = !empty && isPureAsciiAlnum(queryLow);
+  const kindOrder = (k: string, sc: number): number => {
+    if (sc >= 3) return k === "thread" ? 0 : k === "project" ? 1 : 2;
+    return k === "bot" ? 0 : k === "thread" ? 1 : k === "project" ? 2 : 3;
+  };
+  // Bucket directly in exact priority order (urgency/score, kindOrder, input index)
+  // so we never sort all 13k+ items just to take `maxLocal` unique entries.
+  const bucketCount = empty ? 16 : 12;
+  const buckets: PaletteItem[][] = Array.from({ length: bucketCount }, () => []);
+  const bucketSeen: Set<string>[] = Array.from({ length: bucketCount }, () => new Set());
   for (let i = 0; i < combined.length; i++) {
     const it = combined[i];
-    const labelRank = rankLabel(it.label, trimmed);
-    const placeRank = it.place ? Math.min(1, rankLabel(it.place, trimmed)) : 0;
-    const score = Math.max(labelRank, placeRank);
-    if (score > 0) scored.push({ score, index: i, item: it });
+    const score = empty
+      ? 1
+      : (() => {
+          const labelRank = rankLabelNorm(it.label, queryLow, alnumQuery);
+          if (labelRank >= 1) return labelRank;
+          return it.place ? Math.min(1, rankLabelNorm(it.place, queryLow, alnumQuery)) : 0;
+        })();
+    if (score === 0) continue;
+    const b = empty
+      ? (3 - Math.min(3, Math.max(0, it.urgency ?? 0))) * 4 + kindOrder(it.kind, 1)
+      : (3 - score) * 4 + kindOrder(it.kind, score);
+    if (buckets[b].length >= maxLocal) continue;
+    const key = `${it.label}\0${it.place}\0${it.kind}`;
+    if (bucketSeen[b].has(key)) continue;
+    bucketSeen[b].add(key);
+    buckets[b].push(it);
+    if (b === 0 && buckets[0].length >= maxLocal) break;
   }
-
-  scored.sort((a, b) => {
-    if (empty) {
-      const urgDiff = (b.item.urgency ?? 0) - (a.item.urgency ?? 0);
-      if (urgDiff !== 0) return urgDiff;
-    }
-    if (b.score !== a.score) return b.score - a.score;
-    const kindOrder = (k: string, sc: number): number => {
-      if (sc >= 3) return k === "thread" ? 0 : k === "project" ? 1 : 2;
-      return k === "bot" ? 0 : k === "thread" ? 1 : k === "project" ? 2 : 3;
-    };
-    const ka = kindOrder(a.item.kind, a.score);
-    const kb = kindOrder(b.item.kind, b.score);
-    if (ka !== kb) return ka - kb;
-    return a.index - b.index;
-  });
 
   const seen = new Set<string>();
   const local: PaletteItem[] = [];
-  for (const s of scored) {
-    const key = `${s.item.label}\0${s.item.place}\0${s.item.kind}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    local.push(s.item);
-    if (local.length >= maxLocal) break;
+  for (let b = 0; b < bucketCount && local.length < maxLocal; b++) {
+    for (const it of buckets[b]) {
+      const key = `${it.label}\0${it.place}\0${it.kind}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      local.push(it);
+      if (local.length >= maxLocal) break;
+    }
   }
 
   if (search?.messages && search.messages.length > 0 && local.length < maxTotal) {
