@@ -500,6 +500,7 @@ pub fn format_row(page: &str, is_mac: bool, app_ver: &str, hub_ver: &str, mode: 
     let hub_v = hub_ver.trim_start_matches('v');
     let differ = !hub_v.is_empty() && !app_v.is_empty() && hub_v != app_v;
     let label = tf(if is_mac { "gpui.appupdate.label.mac" } else { "gpui.appupdate.label" }, &[("tag", app_v.into())]);
+    // a download's share, in the row's thin bar (`share`)
     let mk = |note: String, buttons: Vec<Btn>, tone: String| Some(Row { label: label.clone(), note, buttons, local: true, tone, ..Default::default() });
     match (page, mode) {
         ("about", _) => {
@@ -523,11 +524,16 @@ pub fn format_row(page: &str, is_mac: bool, app_ver: &str, hub_ver: &str, mode: 
                 tone = "warn".into();
             }
             let b = |lbl: String, name: &str, value: &str, on: bool| Btn { label: lbl, action: format!("local:{name}"), value: value.into(), on };
+            let share = share(&s);
+            if let Some((done, total)) = share {
+                note = format!("{} {}", note, tf("gpui.appupdate.progress", &[("percent", (done.min(total) * 100 / total).into()), ("done", (done / 1_000_000).into()), ("total", total.div_ceil(1_000_000).into())])); // i18n-ok: both parts come from the catalog
+            }
             let mut buttons: Vec<Btn> = if restart_to.is_some() { vec![b(trs("Restart to update"), "app-restart", "", true)] } else { vec![] };
-            if check { buttons.push(b(trs("Check now"), "app-check", "", false)) }
+            if state == "downloading" { buttons.push(b(trs("Cancel download"), "app-check-stop", "", false)) }
+            if check { buttons.push(if state == "failed" { b(trs("Retry"), "app-check", "", false) } else { b(trs("Check now"), "app-check", "", false) }) }
             buttons.push(b(tf("gpui.appupdate.samehub", &[("channel", channel("", hub_channel).to_string().into())]), "app-channel", "", local_channel.is_empty()));
             buttons.extend(crate::local::APP_CHANNELS.iter().map(|c| b(c.to_string(), "app-channel", c, local_channel == *c)));
-            mk(note, buttons, tone)
+            mk(note, buttons, tone).map(|mut r| { if let Some((done, total)) = share { r.raw = json!({"progress": (done as f64 / total as f64).min(1.)}); } r })
         }
         ("network", RowMode::Local { guarded, restart_to }) => {
             let mut note = tf(if guarded { "gpui.appupdate.local" } else { "gpui.appupdate.package" }, &[]);
@@ -541,6 +547,23 @@ pub fn format_row(page: &str, is_mac: bool, app_ver: &str, hub_ver: &str, mode: 
         }
         _ => None,
     }
+}
+
+/// Bytes here and in all of a status that is downloading, when both are known.
+fn share(s: &Value) -> Option<(u64, u64)> { (s["state"] == "downloading").then(|| Some((s["done"].as_u64()?, s["total"].as_u64().filter(|t| *t > 0)?))).flatten() }
+/// The archive `keep` fetches (update/part.rs): what is here of it, and its size by the signed manifest (`for`).
+fn part(prefix: &Path) -> Option<(u64, u64)> {
+    let d = prefix.join("builds/.part");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(d.join("for")).ok()?).ok()?;
+    let done = ["archive.zip", "archive.tar.gz"].iter().filter_map(|n| std::fs::metadata(d.join(n)).ok()).map(|m| m.len()).sum();
+    Some((done, v["size"].as_u64()?))
+}
+/// What changes on screen while a check runs: its state, and the download's megabytes.
+pub fn moved() -> (String, u64) { (status_state(), here().and_then(|h| part(&h.prefix)).map_or(0, |p| p.0 / 1_000_000)) }
+/// Cancel download: the check that runs ends within a second and keeps what it has. The next look, by a press or by the clock, goes on from there.
+pub fn stop_check() {
+    CHECK_AGAIN.store(false, Ordering::SeqCst);
+    if let Some(h) = here() { appkeep::want(&h.prefix, "cancelled"); } // i18n-ok: no channel's name, so the check is nobody's (keep.rs `mine`)
 }
 
 /// This computer's app beside the hub's version, on the hub's Network and About pages, whenever this client is connected to a hub: the two can
@@ -560,6 +583,7 @@ pub fn row(l: &crate::local::Local, page: &str) -> Option<crate::screens::settin
                 s["state"] = json!("failed");
                 s["note"] = json!("");
             }
+            if let Some((done, total)) = part(&h.prefix) { s["done"] = json!(done); s["total"] = json!(total); }
             let (_, _, _, hh, mm, ss) = crate::plat::local_now();
             let when = hhmm(s["checked"].as_u64().unwrap_or(0), appkeep::now(), (hh, mm, ss));
             let hub_ch = hub_channel(&h.prefix);
@@ -598,6 +622,18 @@ mod tests {
         assert!(!remote(true, false, "", false, true, "http://192.0.2.7:3787", false), "a local hub this client was started on");
         assert!(!remote(true, false, "", false, false, "", false), "launch.json names a home");
         assert!(!remote(false, true, "wss://desktop.ts.net", false, false, "", true), "special/script modes never self-update");
+    }
+    #[test] fn this_app_s_download_shows_its_share_and_can_be_cancelled() {
+        let row = |s: Value| format_row("network", false, "v0.17.3", "0.17.3", RowMode::Remote { status: &s, when: "", off: false, restart_to: None, hub_channel: "stable" }, "").unwrap();
+        let acts = |r: &crate::screens::settings::Row| r.buttons.iter().map(|b| b.action.clone()).filter(|a| a != "local:app-channel").collect::<Vec<_>>();
+        let r = row(json!({"state": "downloading", "available": "v0.17.4", "done": 148_900_000u64, "total": 411_200_000u64}));
+        assert!(r.note.ends_with("36% · 148 of 412 MB"), "{}", r.note); assert!((r.raw["progress"].as_f64().unwrap() - 0.362).abs() < 0.001); assert_eq!(acts(&r), ["local:app-check-stop"]);
+        let r = row(json!({"state": "downloading", "available": "v0.17.4"})); assert!(r.raw["progress"].is_null(), "a size nobody knows is no bar");
+        let r = row(json!({"state": "idle", "done": 1, "total": 2})); assert!(r.raw["progress"].is_null()); assert_eq!(acts(&r), ["local:app-check"]);
+        let r = row(json!({"state": "failed", "note": "curl 6"})); assert_eq!(r.buttons[0].label, "Retry");
+        let d = crate::tmp::dir("app-part"); std::fs::create_dir_all(d.join("builds/.part")).unwrap(); assert_eq!(part(&d), None);
+        std::fs::write(d.join("builds/.part/for"), r#"{"tag":"v0.17.4","size":9}"#).unwrap(); assert_eq!(part(&d), Some((0, 9)));
+        std::fs::write(d.join("builds/.part/archive.tar.gz"), b"1234").unwrap(); assert_eq!(part(&d), Some((4, 9)));
     }
     #[test] fn per_hub_channel_storage_and_failover_isolate_different_hubs() {
         let v = json!({

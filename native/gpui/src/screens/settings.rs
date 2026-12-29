@@ -132,7 +132,7 @@ pub fn pending_action_label(action: &str, value: &str) -> Option<&'static str> {
         "enterprise-connect" | "enterprise-vm-connect" | "enterprise-autolink-reconnect" => Some("Connecting…"),
         "fleet-update-start" => Some("Updating…"),
         "fleet-update-retry" | "fleet-update-retry-failed" => Some("Retrying…"),
-        "fleet-update-cancel" => Some("Cancelling…"),
+        "fleet-update-cancel" | "update-cancel" => Some("Cancelling…"),
         _ => None,
     }
 }

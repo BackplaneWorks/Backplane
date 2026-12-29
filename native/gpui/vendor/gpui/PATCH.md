@@ -128,6 +128,8 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   before keeps its paragraphs (`LineLayoutIndex::paragraphs_index`). `paragraphs_kept` and `lines_shaped` are for the client's tests (`src/paragraphs.rs`).
 - `src/text_system/line.rs`, `src/text_system/line_layout.rs`: `WrappedLine::restyled` gives a shaped line other colours or another wrap width and keeps its glyphs (None when the styles would change at
   other places), for the client's text boxes, which keep their rows (`src/screens/rows.rs`). A `WrappedLine` holds one decoration run inline (upstream: 32, about 3 KB a line); more go to the heap.
+- `src/text_system/line.rs`, `src/text_system/line_layout.rs`: `WrappedLine::spaced` gives a shaped line room before and after some of its words (widths, places, hits and wraps count it),
+  for the pills in the client's text boxes, whose box and caret reach past the word (`src/screens/rows.rs`).
 - `src/taffy.rs`, `src/window.rs`: `Window::unrounded_height(LayoutId)`, a laid out node's height in device pixels before the layout rounds it. The rounded height
   is a device pixel more or less by where the node stands, so it cannot be kept and used for the same row elsewhere (the client's Diff page, `screens/diffview.rs`).
 - `src/platform/linux/headless/window.rs`, `src/window.rs`: `gpui::set_headless_scale` gives headless windows a display scale other than 1, and

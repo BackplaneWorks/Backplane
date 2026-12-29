@@ -1,13 +1,14 @@
 //! A text box's rows: each line of its text shaped and wrapped, with its place. Shaping is the cost of a box, so what was shaped is kept:
 //! nothing is done while text, width, font and colours stay the same (a blink, the wheel, an arrow key), an edit shapes the lines it
 //! changed and moves the others, and a new width or new colours keep the glyphs. The result is always what shaping it all again gives.
-use super::composer::{chip_runs, line_pills, runs_for, Chips};
+use super::composer::{chip_runs, line_pills, line_rooms, runs_for, Chips};
 use crate::streamer::Masker;
 use gpui::{px, Pixels, Point, SharedString, TextRun, WindowTextSystem, WrappedLine};
 use std::{collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 
 /// One logical line, shaped on its own so an empty line (and a trailing newline) is a row too.
-pub(super) struct Row { offsets: Vec<(usize, usize)>, pub start: usize, pub len: usize, pub top: Pixels, pub line: Option<Rc<WrappedLine>> }
+pub(super) struct Row { offsets: Vec<(usize, usize)>, pub start: usize, pub len: usize, pub top: Pixels, pub line: Option<Rc<WrappedLine>>,
+    /** the pills beside which `line` keeps room, and the line as shaped, without it (`Chips::boxed`) */ rooms: Vec<(Range<usize>, Pixels, Pixels)>, tight: Option<Rc<WrappedLine>> }
 // Shaping uses bullet glyphs. Keep the editor and all its ranges in source bytes.
 pub(super) fn display_offset(offsets: &[(usize, usize)], byte: usize, reverse: bool) -> usize {
     if offsets.is_empty() { return byte }
@@ -20,6 +21,10 @@ impl Row {
     pub fn height(&self, lh: Pixels) -> Pixels { self.line.as_ref().map_or(lh, |l| l.size(lh).height.max(lh)) }
     pub fn width(&self) -> Pixels { self.line.as_ref().map_or(px(0.), |l| l.width()) }
     pub fn pos(&self, off: usize, lh: Pixels) -> Point<Pixels> { self.line.as_ref().and_then(|l| l.position_for_index(display_offset(&self.offsets, off.min(self.len), false), lh)).unwrap_or_default() }
+    /// The room between a pill that ends at `off` and what comes after it.
+    pub fn room(&self, off: usize) -> Pixels { self.rooms.iter().map(|(r, a, b)| if r.end == off { *b } else if r.start == off { *a } else { px(0.) }).fold(px(0.), |x, y| x + y) }
+    /// The line with its glyphs where the font puts them.
+    fn shaped(&self) -> Option<&Rc<WrappedLine>> { self.tight.as_ref().or(self.line.as_ref()) }
     pub fn hit(&self, p: Point<Pixels>, lh: Pixels) -> usize {
         match &self.line { Some(l) => match l.closest_index_for_position(p, lh) { Ok(i) | Err(i) => display_offset(&self.offsets, i, true).min(self.len) }, None => 0 }
     }
@@ -83,6 +88,7 @@ fn shape(was: &Rows, plain: Option<&Rows>, look: &Look, ts: &WindowTextSystem) -
     let (tail_at, old_tail_at) = (lines.len() - tail, old_rows.len() - tail);
     let moved: HashMap<&str, usize> = if tail_at > head { (head..old_tail_at).map(|i| (old_text(&old_rows[i]), i)).collect() } else { HashMap::new() };
     let same_look = old.is_some_and(|o| o.same_line_look(look));
+    let same_room = old.is_some_and(|o| o.chips.room == look.chips.room);
     let old_pills = old.map_or_else(Default::default, |o| o.chips.sorted());
     let pills = look.chips.sorted();
     let (mut rows, mut start, mut top, mut cursor, mut old_cursor) = (Vec::with_capacity(lines.len()), 0usize, px(0.), 0usize, 0usize);
@@ -90,9 +96,9 @@ fn shape(was: &Rows, plain: Option<&Rows>, look: &Look, ts: &WindowTextSystem) -
         let in_place = if i < head { Some(i) } else if i >= tail_at { Some(i - tail_at + old_tail_at) } else { None };
         let from = in_place.or_else(|| moved.get(l).copied()).map(|i| &old_rows[i]);
         let marked = look.mark_in(start, l.len());
-        let kept = from.filter(|r| same_look && in_place.is_some() && marked.is_none() && old.is_some_and(|o| o.mark_in(r.start, r.len).is_none())
+        let kept = from.filter(|r| same_look && same_room && in_place.is_some() && marked.is_none() && old.is_some_and(|o| o.mark_in(r.start, r.len).is_none())
             && line_pills(l.len(), start, &pills, &mut cursor).eq(line_pills(l.len(), r.start, &old_pills, &mut old_cursor)));
-        let (offsets, line) = if let Some(r) = kept { (r.offsets.clone(), r.line.clone()) } else {
+        let (offsets, line, rooms, tight) = if let Some(r) = kept { (r.offsets.clone(), r.line.clone(), r.rooms.clone(), r.tight.clone()) } else {
             let masked = look.masker.as_ref().map(|m| m.same_width(l, true)).filter(|t| t != l);
             let offsets: Vec<_> = masked.as_deref().map(|shown| {
                 l.char_indices().map(|(i, _)| i).chain([l.len()])
@@ -109,15 +115,19 @@ fn shape(was: &Rows, plain: Option<&Rows>, look: &Look, ts: &WindowTextSystem) -
                     }
                 }
                 let shown = masked.as_deref().unwrap_or(l);
-                [from, plain.map(|p| &p[i])].into_iter().flatten().filter_map(|r| r.line.as_ref()).filter(|w| w.text.as_ref() == shown)
+                [from, plain.map(|p| &p[i])].into_iter().flatten().filter_map(Row::shaped).filter(|w| w.text.as_ref() == shown)
                     .find_map(|w| w.restyled(&runs, look.width)).or_else(|| {
                         #[cfg(test)] SHAPED.with(|n| n.set(n.get() + 1));
                         ts.shape_text(SharedString::from(shown.to_string()), look.font_size, &runs, look.width, None).ok().and_then(|v| v.into_iter().next())
                     }).map(Rc::new)
             };
-            (offsets, line)
+            let rooms = if marked.is_none() && line.is_some() { line_rooms(l, start, &look.chips, &pills) } else { vec![] };
+            if rooms.is_empty() { (offsets, line, rooms, None) } else {
+                let shown: Vec<_> = rooms.iter().map(|(r, a, b)| (display_offset(&offsets, r.start, false)..display_offset(&offsets, r.end, false), *a, *b)).collect();
+                (offsets, line.as_ref().map(|w| Rc::new(w.spaced(&shown))), rooms, line)
+            }
         };
-        let row = Row { offsets, start, len: l.len(), top, line };
+        let row = Row { offsets, start, len: l.len(), top, line, rooms, tight };
         top += row.height(look.lh); start += l.len() + 1; rows.push(row);
     }
     rows
@@ -162,7 +172,9 @@ mod tests {
                 if !offsets.is_empty() { for run in &mut runs { let end = at + run.len; run.len = display_offset(&offsets, end, false) - display_offset(&offsets, at, false); at = end; } }
                 ts.shape_text(SharedString::from(masked.unwrap_or_else(|| l.to_string())), look.font_size, &runs, look.width, None).ok().and_then(|v| v.into_iter().next()).map(Rc::new)
             };
-            let row = Row { offsets, start, len: l.len(), top, line };
+            let rooms = if look.marked.as_ref().is_none_or(|m| m.start.max(start) >= m.end.min(start + l.len())) && line.is_some() { line_rooms(l, start, &look.chips, &pills) } else { vec![] };
+            let line = if rooms.is_empty() { line } else { let at = |i| display_offset(&offsets, i, false); line.map(|w| Rc::new(w.spaced(&rooms.iter().map(|(r, a, b)| (at(r.start)..at(r.end), *a, *b)).collect::<Vec<_>>()))) };
+            let row = Row { offsets, start, len: l.len(), top, line, rooms, tight: None };
             top += row.height(look.lh); start += l.len() + 1; rows.push(row);
         }
         rows
@@ -246,7 +258,7 @@ mod tests {
                         let mut at = 0; let mut v = vec![];
                         while at < text.len() { let len = 1 + d.roll(30) * if d.roll(20) == 0 { 10 } else { 1 }; let c = color(&mut d); if d.roll(3) > 0 { v.push((at..at + len, c, if d.roll(2) == 0 { c } else { color(&mut d) })); } at += len + d.roll(12); if d.roll(9) == 0 { at = at.saturating_sub(5); } }
                         if d.roll(4) == 0 { v.reverse(); }
-                        if d.roll(2) == 0 { look.chips = Chips::new(v); }
+                        if d.roll(2) == 0 { look.chips = Chips::new(v); if d.roll(2) == 0 { look.chips = look.chips.clone().boxed(*d.pick(&[1., 1.5])); } }
                     }
                     if text.len() > 1600 { text = text[..{ let mut i = 700; while !text.is_char_boundary(i) { i -= 1 } i }].into(); }
                     if text.is_empty() { text.push('a'); }

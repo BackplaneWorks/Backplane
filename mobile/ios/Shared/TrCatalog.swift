@@ -7309,6 +7309,15 @@ cat.lounge.call	pspsps	にゃ？	psps psps
 gpui.press.elsewhere	Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.	何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。	No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.
 gpui.press.away	The hub was away, so something you pressed was not done. Press it again.	ハブに接続できなかったため、押した操作の一部が実行されませんでした。もう一度押してください。	El hub no estaba disponible y algo que pulsaste no se hizo. Vuelve a pulsarlo.
 gpui.press.moved	Some changes were not made: they were waiting for the hub you left.	一部の変更は実行されませんでした。切り替える前のハブへの接続を待っていたものです。	Algunos cambios no se hicieron: esperaban al hub que dejaste.
+update.line.available	{version} is available. Its download was cancelled.	{version}を利用できます。ダウンロードはキャンセルされました。	{version} está disponible. Su descarga se canceló.
+update.line.downloading	{from} → {to} · Downloading {percent}% · {done} of {total} MB	{from} → {to} · ダウンロード中 {percent}% · {done} / {total} MB	{from} → {to} · Descargando {percent}% · {done} de {total} MB
+update.line.downloading.speed	{from} → {to} · Downloading {percent}% · {done} of {total} MB · {speed}	{from} → {to} · ダウンロード中 {percent}% · {done} / {total} MB · {speed}	{from} → {to} · Descargando {percent}% · {done} de {total} MB · {speed}
+update.line.verifying	{from} → {to} · Verifying the download.	{from} → {to} · ダウンロードを検証しています。	{from} → {to} · Verificando la descarga.
+update.line.ready	{version} is ready. Installing it restarts Backplane.	{version}の準備ができました。インストールするとBackplaneが再起動します。	{version} está lista. Al instalarla se reinicia Backplane.
+update.do.download	Download now	今すぐダウンロード	Descargar ahora
+update.do.cancel	Cancel download	ダウンロードをキャンセル	Cancelar descarga
+update.do.install	Restart & install	再起動してインストール	Reiniciar e instalar
+gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} / {total} MB	{percent}% · {done} de {total} MB
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11540,4 +11549,22 @@ gpui.press.moved	Some changes were not made: they were waiting for the hub you l
 
     /// cat.lounge.pets = {n, plural, one {# pet} other {# pets}}
     static func cat_lounge_pets(n: Int) -> String { f("cat.lounge.pets", ["n": String(n)]) }
+
+    /// update.line.available = {version} is available. Its download was cancelled.
+    static func update_line_available(version: String) -> String { f("update.line.available", ["version": version]) }
+
+    /// update.line.downloading = {from} → {to} · Downloading {percent}% · {done} of {total} MB
+    static func update_line_downloading(from: String, to: String, percent: String, done: String, total: String) -> String { f("update.line.downloading", ["from": from, "to": to, "percent": percent, "done": done, "total": total]) }
+
+    /// update.line.downloading.speed = {from} → {to} · Downloading {percent}% · {done} of {total} MB · {speed}
+    static func update_line_downloading_speed(from: String, to: String, percent: String, done: String, total: String, speed: String) -> String { f("update.line.downloading.speed", ["from": from, "to": to, "percent": percent, "done": done, "total": total, "speed": speed]) }
+
+    /// update.line.verifying = {from} → {to} · Verifying the download.
+    static func update_line_verifying(from: String, to: String) -> String { f("update.line.verifying", ["from": from, "to": to]) }
+
+    /// update.line.ready = {version} is ready. Installing it restarts Backplane.
+    static func update_line_ready(version: String) -> String { f("update.line.ready", ["version": version]) }
+
+    /// gpui.appupdate.progress = {percent}% · {done} of {total} MB
+    static func gpui_appupdate_progress(percent: String, done: String, total: String) -> String { f("gpui.appupdate.progress", ["percent": percent, "done": done, "total": total]) }
 }

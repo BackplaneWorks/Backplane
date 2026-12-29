@@ -533,6 +533,7 @@ impl Backplane {
     /// A press of a `local:<name>` button in the settings dialog: this device's own setting, applied here and kept in the local file; the hub hears nothing.
     pub fn local_press(&mut self,name:&str,value:&str,cx:&mut Context<Self>){
         if name=="app-check"{self.app_check(cx);return;}
+        if name=="app-check-stop"{selfupdate::stop_check();cx.notify();return;}
         if name=="app-restart"{
             if !selfupdate::can_restart_now() {
                 self.note=crate::i18n::trs("Close other Backplane windows first to update.");
@@ -600,7 +601,7 @@ impl Backplane {
             cx.notify();
             return;
         };
-        let mut last_state=selfupdate::status_state();
+        let mut last_state=selfupdate::moved();
         cx.spawn(async move|this,cx|{
             let mut exit_ok=true;
             loop{
@@ -610,7 +611,7 @@ impl Backplane {
                     Ok(None)=>{}
                     Err(_)=>{exit_ok=false;break;}
                 }
-                let state_now=selfupdate::status_state();
+                let state_now=selfupdate::moved();
                 if state_now!=last_state{
                     last_state=state_now;
                     if this.update(cx,|_,cx|cx.notify()).is_err(){break;}

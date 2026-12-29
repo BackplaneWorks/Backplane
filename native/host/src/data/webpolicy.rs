@@ -237,12 +237,15 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
             Some("signin" | "add" | "code" | "cancel" | "check") => Activity,
             _ => Denied,
         },
-        // Changes hub software, installation or update channel.
-        "app.update"
-        | "update.channel"
-        | "update.check"
+        // The hub's own update: what it is doing, and Check now, Cancel download, Restart & install and Later, as `fleet.update.start` already does for every
+        // machine. The hub installs only what the release key signed, on the channel set natively: the channel stays native.
+        "update.status" => Passive,
+        "update.check"
         | "update.now"
-        | "update.status" => Denied,
+        | "update.cancel"
+        | "update.later" => Activity,
+        "app.update"
+        | "update.channel" => Denied,
         // Phone pane input. Native debugger attachment is outside this interface.
         "browser" => match params["op"].as_str() {
             Some("navigate" | "click" | "type" | "press" | "scroll" | "takeover" | "handback") => Activity,

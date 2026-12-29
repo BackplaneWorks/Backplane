@@ -7500,3 +7500,13 @@ gpui.press.elsewhere = No se cambió nada: ese botón era de un hilo que ya no e
 # ---- a press while the hub is away (GPUI) ----
 gpui.press.away = El hub no estaba disponible y algo que pulsaste no se hizo. Vuelve a pulsarlo.
 gpui.press.moved = Algunos cambios no se hicieron: esperaban al hub que dejaste.
+# ---- hub update: Settings, About: the download, and what may be pressed (GPUI, web) ----
+update.line.available = {version} está disponible. Su descarga se canceló.
+update.line.downloading = {from} → {to} · Descargando {percent}% · {done} de {total} MB
+update.line.downloading.speed = {from} → {to} · Descargando {percent}% · {done} de {total} MB · {speed}
+update.line.verifying = {from} → {to} · Verificando la descarga.
+update.line.ready = {version} está lista. Al instalarla se reinicia Backplane.
+update.do.download = Descargar ahora
+update.do.cancel = Cancelar descarga
+update.do.install = Reiniciar e instalar
+gpui.appupdate.progress = {percent}% · {done} de {total} MB

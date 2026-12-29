@@ -642,7 +642,7 @@ pub fn app_item_from_status(
         "" | "package" => ("package".into(), format!("{} · updated outside Backplane", vstr(&cur)), false),
         "off" => ("off".into(), format!("{} · self-updates disabled", vstr(&cur)), false),
         "checking" => ("checking".into(), vstr(&cur), false),
-        "downloading" => ("downloading".into(), format!("{} → {}", vstr(&cur), vstr(&avail)), false),
+        "downloading" | "verifying" => ("downloading".into(), format!("{} → {}", vstr(&cur), vstr(&avail)), false),
         "waiting" => (
             "waiting_idle".into(),
             if active_turns > 0 {
@@ -654,6 +654,8 @@ pub fn app_item_from_status(
             },
             false,
         ),
+        "ready" => ("waiting_idle".into(), format!("{} ready · installs when you say so", vstr(&avail)), false),
+        "available" => ("waiting_idle".into(), format!("{} available · its download was cancelled", vstr(&avail)), false),
         "installing" => ("updating".into(), format!("{} → {}", vstr(&cur), vstr(&avail)), false),
         "failed" => ("failed".into(), if note.is_empty() { "Backplane update failed".into() } else { note }, true),
         _ => {
@@ -1094,6 +1096,7 @@ impl FleetUpdater {
                 item.app.state = "checking".into();
                 item.app.note = "Checking for Backplane updates…".into();
                 on_progress(&item);
+                self.updates.asked(hub); // Update all is the person's word for this machine's own update too
                 self.updates.pass(hub, now_ms() / 1000).await;
                 let info = hub.info_now();
                 let ch = rel::channel(&hub.setting("update.channel").await.unwrap_or_default()).to_string();

@@ -98,6 +98,12 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "menu.settle",
     "phone.unsettle",
     "tools.retry",
+    // the hub's own update (src/hub-update.ts): the hub names the line's key and the buttons' English
+    "settings.update.check", "settings.update.packaged", "settings.update.current", "native.mailroom.later",
+    "update.do.download", "update.do.cancel", "update.do.install",
+    "update.line.available", "update.line.downloading", "update.line.downloading.speed", "update.line.verifying", "update.line.ready",
+    "android.hub.update.off", "android.hub.update.checking", "android.hub.update.downloading", "android.hub.update.waiting", "android.hub.update.installing",
+    "android.hub.update.failed", "android.hub.update.done",
     "tools.pinned",
     "notify.settled",
     "secret.you",

@@ -229,7 +229,56 @@ pub struct WrapBoundary {
     pub glyph_ix: usize,
 }
 
+impl LineLayout {
+    /// backplane: the same glyphs with room beside some of them. `rooms`: ranges of the text, in order and apart, each with the room before its
+    /// first glyph and after its last. Walked as the glyphs are drawn, so nothing is moved over its neighbour in right-to-left text either.
+    fn spaced(&self, rooms: &[(Range<usize>, Pixels, Pixels)]) -> Self {
+        let of = |index: usize| {
+            let i = rooms.partition_point(|(r, _, _)| r.end <= index);
+            rooms.get(i).filter(|(r, _, _)| r.contains(&index)).map(|_| i)
+        };
+        let mut by = px(0.);
+        let mut prev: Option<(usize, Option<usize>)> = None;
+        let mut runs = self.runs.clone();
+        for glyph in runs.iter_mut().flat_map(|run| run.glyphs.iter_mut()) {
+            let (index, here) = (glyph.index, of(glyph.index));
+            let (was_index, was) = prev.map_or((None, None), |(i, r)| (Some(i), r));
+            if here != was {
+                if let Some(i) = was {
+                    by += if index >= rooms[i].0.end { rooms[i].2 } else { rooms[i].1 };
+                }
+                if let (Some(i), Some(from)) = (here, was_index) {
+                    by += if from < rooms[i].0.start { rooms[i].1 } else { rooms[i].2 };
+                }
+            }
+            glyph.position.x += by;
+            prev = Some((index, here));
+        }
+        // the line ends in one of them: its room is part of the line
+        if let Some((_, Some(i))) = prev && rooms[i].0.end >= self.len {
+            by += rooms[i].2;
+        }
+        Self {
+            font_size: self.font_size,
+            width: self.width + by,
+            ascent: self.ascent,
+            descent: self.descent,
+            runs,
+            len: self.len,
+        }
+    }
+}
+
 impl WrappedLineLayout {
+    /// The same line with room beside some of its glyphs, wrapped again at its width.
+    pub(crate) fn spaced(&self, text: &str, rooms: &[(Range<usize>, Pixels, Pixels)]) -> Self {
+        let unwrapped_layout = Arc::new(self.unwrapped_layout.spaced(rooms));
+        let wrap_boundaries = self.wrap_width.map_or_else(SmallVec::new, |width| {
+            unwrapped_layout.compute_wrap_boundaries(text, width, None)
+        });
+        Self { unwrapped_layout, wrap_boundaries, wrap_width: self.wrap_width }
+    }
+
     /// The same line wrapped at another width.
     pub(crate) fn rewrapped(&self, text: &str, wrap_width: Option<Pixels>) -> Self {
         let wrap_boundaries = wrap_width.map_or_else(SmallVec::new, |width| {

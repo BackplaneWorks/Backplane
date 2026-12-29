@@ -1890,6 +1890,14 @@ function mountApp(): void {
       await hub.rpc("notify.page.act", { action, value, fields: fields ?? {} });
     },
     onPushTest: async (force) => hub.rpc("push.test", { force }),
+    onHubUpdateStatus: async () => hub.rpc("update.status", {}),
+    onHubUpdateAct: async (act) => {
+      if (act === "cancel") return hub.rpc("update.cancel", {});
+      if (act === "now") return hub.rpc("update.now", {});
+      if (act === "later") return hub.rpc("update.later", {});
+      // `ask`: this page offers Restart & install itself, so a look installs nothing that automatic updates would not
+      return hub.rpc("update.check", { ask: true });
+    },
     onFleetUpdateStatus: async () => hub.rpc("fleet.update.status", {}),
     onFleetUpdateStart: async (machines, providers, retryFailed) => hub.rpc("fleet.update.start", { ...(machines ? { machines } : {}), ...(providers ? { providers } : {}), ...(retryFailed ? { retryFailed: true } : {}) }),
     onFleetUpdateCancel: async () => hub.rpc("fleet.update.cancel", {}),
