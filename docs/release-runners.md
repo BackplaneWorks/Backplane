@@ -3,7 +3,7 @@
 0.16.0 on: release.yml's macOS and Windows jobs build on our own machines, through self-hosted runners that GitHub dispatches. GitHub's
 machines only build Linux (x64, arm64) and Android, which are quick and run in parallel, and run `publish` (ubuntu-latest), which signs manifest.json. The
 release key (`BACKPLANE_RELEASE_KEY`, `BACKPLANE_RELEASE_KEY_ID`), the Android keystore and the telemetry key (`BACKPLANE_TELEMETRY_KID`/`KEY`, baked into the
-hub on a tag push) are repo secrets only. A self-hosted job gets them from GitHub just as a hosted one does, so a hub built on the mini or on bp-win is the
+hub on every tag push and nightly build) are repo secrets only. A self-hosted job gets them from GitHub just as a hosted one does, so a hub built on the mini or on bp-win is the
 same hub that GitHub would build.
 
 ## Routing (repo variables)
@@ -26,8 +26,8 @@ them once its jobs are done:
 
 If a variable is set and its runner is offline, the job waits in the queue (up to 24 hours) and never falls back to GitHub. Start the machine and its runner first.
 
-Run a release through `scripts/release-dispatch.sh dispatch` (a dry run) or `watch RUN_ID` (a tag push): GitHub cannot start a deallocated VM or the
-mini's runner, and the script brings each named machine up under its lock and stops it after. Check first with
+Run a release through `scripts/release-dispatch.sh dispatch` (a dry run) or `watch RUN_ID` (a tag push or nightly): GitHub cannot start a deallocated VM or the
+mini's runner, and the script brings each named machine up under its lock and stops it after. The script waits for the workflow result and exits nonzero on failure, including a failed [telemetry gate](release-playbook.md#telemetry-is-required-for-publication). Check first with
 `gh api repos/BackplaneWorks/Backplane/actions/runners`; on 2026-11-19 all four runners were offline, as they are between releases.
 
 Pre-merge gates never run on these runners (the guards below refuse pull requests, and `ci.yml` from main too: a runner that builds what ships

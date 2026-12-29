@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Verify a stable Backplane app release directory before publication.
+"""Verify staged Backplane assets before stable, prerelease or nightly publication.
 
-Usage: scripts/backplane-verify-release-assets.py DIR --version 0.17.4 --expected-commit SHA
+Usage: scripts/backplane-verify-release-assets.py DIR --version VERSION --expected-commit SHA [--platforms all|linux|linux-x64]
+Run before renaming nightly manifest files. Only nightlies may select a subset of targets.
 The signed manifest covers native archives. SHA256SUMS also covers the installer,
 legacy upgrade bundles and Android packages. Check the Android signers separately.
 """
@@ -16,6 +17,7 @@ import zipfile
 
 KEYS = Path(__file__).resolve().parents[1] / "native/host/src/update"
 PLATFORMS = ("linux-x64", "linux-arm64", "darwin-arm64", "windows-x64")
+TARGETS = {"all": PLATFORMS, "linux": ("linux-x64", "linux-arm64"), "linux-x64": ("linux-x64",)}
 SIGNED = {"manifest.json", "manifest.json.sig", "manifest.json.keyid"}
 
 
@@ -74,17 +76,23 @@ def tar_entries(path, wanted):
         check(entries[name] == sha, f"unexpected {name} in {path}")
 
 
-def verify(root, version, commit):
-    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "expected stable version X.Y.Z")
+def verify(root, version, commit, platforms="all"):
+    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version), "invalid version")
+    channel = "nightly" if "-nightly." in version else "beta" if "-" in version else "stable"
+    check(platforms == "all" or channel == "nightly", "only nightlies can select fewer targets")
+    targets = TARGETS[platforms]
     check(re.fullmatch(r"[0-9a-f]{40}", commit), "expected full commit SHA")
     tag = f"v{version}"
     prefix = f"backplane-{tag}-"
     native = {p: prefix + p + "-native." + ("zip" if p == "windows-x64" else "tar.gz")
-              for p in PLATFORMS}
+              for p in targets}
     compat = {p: prefix + p + ("-cef" if p == "linux-x64" else "") + ".tar.gz"
-              for p in PLATFORMS if p != "windows-x64"}
-    payload = set(native.values()) | set(compat.values()) | {
-        "install.sh", prefix + "android.apk", prefix + "android.aab"}
+              for p in targets if p != "windows-x64"}
+    payload = set(native.values()) | set(compat.values()) | {"install.sh"}
+    # Android is optional for nightlies. When present, verify the pair together.
+    android = {prefix + "android.apk", prefix + "android.aab"}
+    if channel != "nightly" or any((root / name).exists() for name in android):
+        payload.update(android)
     expected = payload | SIGNED | {"SHA256SUMS"}
     present = {p.name for p in root.iterdir()}
     check(present == expected, f"unexpected or missing files: {present ^ expected}")
@@ -100,7 +108,7 @@ def verify(root, version, commit):
     manifest = json.loads((root / "manifest.json").read_bytes())
     assets = {p: {"name": n, "sha256": sums[n], "size": (root / n).stat().st_size}
               for p, n in native.items()}
-    check(manifest == {"schema": 1, "tag": tag, "version": version, "channel": "stable",
+    check(manifest == {"schema": 1, "tag": tag, "version": version, "channel": channel,
                        "commit": commit, "assets": assets}, "signed manifest disagrees with release")
     hashes = {}
     for name in sorted(expected):
@@ -135,5 +143,6 @@ if __name__ == "__main__":
     args.add_argument("directory", type=Path)
     args.add_argument("--version", required=True)
     args.add_argument("--expected-commit", required=True)
+    args.add_argument("--platforms", choices=TARGETS, default="all")
     options = args.parse_args()
-    verify(options.directory, options.version, options.expected_commit)
+    verify(options.directory, options.version, options.expected_commit, options.platforms)

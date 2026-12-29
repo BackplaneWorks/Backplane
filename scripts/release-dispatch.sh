@@ -9,7 +9,8 @@
 # (scripts/bp-lock.sh) and holds it until the run's windows-x64 build ends; the desktop's watcher deallocates the VM 30 min after the lock is free.
 # RELEASE_MAC_RUNNER=bp-mac starts ~/bp-runner/run.sh on the Mac mini under mac-heavy (ssh only: nothing of the person's session) and stops it after
 # the darwin-arm64 build. RELEASE_LINUX_RUNNER needs nothing: the desktop's runner container is always up (bp-ci-runner.service).
-# Prints each build job's minutes at the end.
+# Only release.yml can publish. Propagate its final result, including a failed
+# telemetry check after the build runners have already stopped.
 set -euo pipefail
 repo=BackplaneWorks/Backplane; here=$(cd "$(dirname "$0")" && pwd)
 . "$here/lib-boat-ssh.sh"   # boat ssh works under a hardened ~/.ssh/config
@@ -32,7 +33,7 @@ fi
 [ "$mode" != _resolve ] || { echo "win=$win mac=$mac lin=$lin"; exit 0; }
 
 # the job "build <target>" of run $1: its status (queued, in_progress, completed) or "none"
-job_status() { gh run view "$1" -R "$repo" --json jobs -q ".jobs[] | select(.name == \"build $2\") | .status" 2>/dev/null | head -1 | grep . || echo none; }
+job_status() { gh run view "$1" -R "$repo" --json jobs -q ".jobs[] | select(.name == \"build $2\" or (.name | endswith(\" / build $2\"))) | .status" 2>/dev/null | head -1 | grep . || echo none; }
 # wait for the run's build of target $2 to end (or the run to end without one)
 wait_job() {
   local run=$1 t=$2 s
@@ -84,9 +85,8 @@ if [ "$lin" = bp-linux-release ] && [ -n "$box" ]; then
   pids+=($!)
 fi
 rc=0; for p in "${pids[@]}"; do wait "$p" || rc=1; done
-[ ${#pids[@]} -gt 0 ] || gh run watch "$run" -R "$repo" --exit-status >/dev/null || true
-wait_job "$run" linux-x64
-gh run view "$run" -R "$repo" --json jobs -q '.jobs[] | select(.name | startswith("build")) | [.name, .conclusion, .startedAt, .completedAt] | @tsv' |
+gh run watch "$run" -R "$repo" --exit-status >/dev/null || rc=1
+gh run view "$run" -R "$repo" --json jobs -q '.jobs[] | select(.name | test("(^| / )build ")) | [.name, .conclusion, .startedAt, .completedAt] | @tsv' |
   while IFS=$'\t' read -r n c s e; do
     [ -n "$e" ] && [ "$e" != 0001-01-01T00:00:00Z ] || { echo "$n: $c (not finished)"; continue; }
     awk -v n="$n" -v c="$c" -v d=$(( $(date -d "$e" +%s) - $(date -d "$s" +%s) )) 'BEGIN { printf "%-22s %-9s %5.1f min\n", n, c, d / 60 }'

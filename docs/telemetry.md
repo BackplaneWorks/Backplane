@@ -170,15 +170,21 @@ endpoint and the key in, on tag pushes and nightlies, using `option_env!`:
 | `BACKPLANE_TELEMETRY_KID` | Actions secret `BACKPLANE_TELEMETRY_KID` (`rel-…`) |
 | `BACKPLANE_TELEMETRY_KEY` | Actions secret `BACKPLANE_TELEMETRY_KEY` (64 lowercase hex) |
 
-Missing or malformed credentials fail a tag build. Each target runs its
-packaged hub to check the compiled configuration and a signed loopback
-install with disposable test credentials. The offline verifier also checks
-each native archive for a build marker emitted only with valid configuration. Dry runs (workflow_dispatch)
-and every developer build bake nothing, so they can never send, whatever their
-environment says. The hub also checks the configuration at start (the
-canonical endpoint, a `rel-` key id, 64 hex digits); anything else closes the
-gate. The channel comes from the package version: `-nightly.` means
-`nightly`, otherwise `release`.
+Missing or malformed credentials fail every stable, prerelease and nightly
+build. This includes manually started nightlies and Linux-only nightlies.
+Each target runs its packaged hub to check the compiled configuration and
+version channel, then sends a signed install to a loopback receiver with
+disposable credentials. The publish job independently checks the compiled
+marker in every native archive and verifies the copies inside the legacy
+bundles against the signed manifest. A missing target or marker stops
+publication. See [the release playbook](release-playbook.md).
+
+Only a direct dry run of `release.yml` (`workflow_dispatch` without
+`inputs.nightly`) skips these checks. The build clears inherited telemetry
+variables and never publishes. Local builds without compiled credentials
+cannot send production events. The hub checks the canonical endpoint, a
+`rel-` key id and 64 lowercase hex digits at startup. A version containing
+`-nightly.` sends on the `nightly` channel. Other versions use `release`.
 
 Normal runtime environment variables cannot replace the baked values or
 redirect traffic. Only `BACKPLANE_TELEMETRY_TEST=1` accepts

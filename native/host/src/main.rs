@@ -136,7 +136,8 @@ fn tune_allocator() {}
 /// before main's first line, so a SIGCHLD the launcher had blocked (macOS's GCD thread in the desktop app, #1456) stayed blocked in all of them.
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--check-release-telemetry") {
-        if !settings::telemetry_send::cfg().is_some_and(|c| c.url == settings::telemetry_send::ENDPOINT && c.channel == "release") {
+        use settings::telemetry_send::{cfg, package_config_ok};
+        if !cfg().is_some_and(|c| package_config_ok(c, build_version::VERSION)) {
             std::process::exit(1);
         }
         println!("{}", env!("BP_TELEMETRY_MARKER"));

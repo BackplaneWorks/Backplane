@@ -43,6 +43,10 @@ pub fn config_ok(test: bool, c: &Cfg) -> bool {
     hex64(&c.key) && (c.kid.starts_with("dev-") || c.kid.starts_with("rel-")) && c.kid.len() <= 32
         && if test { loopback(&c.url) && matches!(c.channel.as_str(), "release" | "nightly" | "dev") } else { c.url == ENDPOINT && c.kid.starts_with("rel-") && matches!(c.channel.as_str(), "release" | "nightly") }
 }
+/// The packaged hub must use the production receiver and the channel of its stamped version.
+pub fn package_config_ok(c: &Cfg, version: &str) -> bool {
+    config_ok(false, c) && c.channel == channel_of(version)
+}
 /// Tm.gate: the environment's kill switches (any one closes it).
 pub fn gate(env: &dyn Fn(&str) -> String, sandbox_arg: bool) -> bool {
     let sb = env("BACKPLANE_SANDBOX"); let tm = env("BACKPLANE_TELEMETRY");
