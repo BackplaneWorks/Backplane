@@ -22,6 +22,7 @@ pub mod reach;
 mod idxmemo;
 mod oldindex;
 #[cfg(test)] mod mend_tests;
+mod mend;
 mod swap;
 
 pub(crate) mod exclusive;
@@ -56,6 +57,7 @@ use std::{path::PathBuf, sync::Arc};
 pub fn start(hub: Arc<Hub>) {
     watch_dir::start(hub.clone());
     oldindex::start(&hub);
+    mend::start(&hub);
     hub.register_http(Arc::new(Img));
     hub.register_http(Arc::new(webimg::WebImg));
     hub.register_http(Arc::new(blob::BlobHttp));

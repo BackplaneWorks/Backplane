@@ -763,7 +763,7 @@ async fn capture_on(cwd: &str, thread: &str, n: u64, prev: Option<String>) -> Re
         a.extend(parents.iter().map(String::as_str));
         let env = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
         let sha = seq(proc("git", &a, cwd, &env).await, false)?;
-        seq(run(cwd, &["update-ref", &checkpoint_ref(thread, n), &sha]).await, false)?;
+        let r = checkpoint_ref(thread, n); let a = ["update-ref", r.as_str(), sha.as_str()]; seq(super::mend::again(cwd, &r, || run(cwd, &a)).await, false)?;
         Ok(sha)
     }).await
 }

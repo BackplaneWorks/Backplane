@@ -768,7 +768,7 @@ async fn snapshot_held(
     let point = if made && !on_branch { full.clone() } else { noted_point(top, &full, msg, safe).await };
     let ref_args = ["update-ref", "-m", ref_msg, reference, &point];
     let (ref_res, short_id) = tokio::join!(
-        g_fast(top, &ref_args),
+        super::mend::again(top, reference, || g_fast(top, &ref_args)),
         short(top, &full)
     );
     ok(ref_res, "update-ref")?;
@@ -815,7 +815,7 @@ async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &
     let point = if made && !on_branch { full.clone() } else { noted_point(top, &full, msg, safe).await };
     let ref_args = ["update-ref", "-m", ref_msg, reference, &point];
     let (ref_res, short_id) = tokio::join!(
-        g_fast(top, &ref_args),
+        super::mend::again(top, reference, || g_fast(top, &ref_args)),
         short(top, &full)
     );
     ok(ref_res, "update-ref")?;
@@ -1117,7 +1117,8 @@ pub async fn record_on_ref<F, Fut>(top: &str, reference: &str, files: &[String],
 where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = String> {
     if crate::copy::on() { return Err("a hub on a copy records no commits".into()) }
     let head = git::run_ro(top, &["rev-parse", "-q", "--verify", "HEAD^{commit}"]).await.answer().to_string();
-    let tip = git::run_ro(top, &["rev-parse", "-q", "--verify", &format!("{reference}^{{commit}}")]).await.answer().to_string();
+    let at = format!("{reference}^{{commit}}"); let read = || async { git::run_ro(top, &["rev-parse", "-q", "--verify", &at]).await.answer().to_string() };
+    let mut tip = read().await; if tip.is_empty() && super::mend::one(top, reference).await { tip = read().await } // broken by a crash
     let on_tip = !tip.is_empty() && (head.is_empty() || git::run_ro(top, &["merge-base", "--is-ancestor", &head, &tip]).await.code == 0);
     let base = if on_tip { tip.clone() } else { head.clone() };
     let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")?;
