@@ -13,11 +13,27 @@ const SLACK: usize = 2;
 /// The smallest difference marked (mm, its larger side).
 const MIN: f32 = 0.3;
 
-pub struct Grid { x0: f32, y0: f32, pub w: usize, pub h: usize, bits: Vec<bool> }
+pub struct Grid { x0: f32, y0: f32, pub w: usize, pub h: usize, bits: Vec<bool>, touched: Bounds }
+
+/// Half-open cell bounds. Use the rasterizer's actual clipped spans, including its
+/// minimum stroke width and polygon edge rounding, rather than a second conversion from mm.
+struct Bounds { left: usize, top: usize, right: usize, bottom: usize }
+impl Bounds {
+    const EMPTY: Self = Self { left: usize::MAX, top: usize::MAX, right: 0, bottom: 0 };
+    fn include(&mut self, left: usize, top: usize, right: usize, bottom: usize) {
+        if left < right && top < bottom {
+            self.left = self.left.min(left);
+            self.top = self.top.min(top);
+            self.right = self.right.max(right);
+            self.bottom = self.bottom.max(bottom);
+        }
+    }
+}
+
 impl Grid {
     pub fn new(b: [f32; 4]) -> Grid {
         let (w, h) = ((((b[2] - b[0]) / CELL).ceil() as usize + 2).min(8000), (((b[3] - b[1]) / CELL).ceil() as usize + 2).min(8000));
-        Grid { x0: b[0] - CELL, y0: b[1] - CELL, w, h, bits: vec![false; w * h] }
+        Grid { x0: b[0] - CELL, y0: b[1] - CELL, w, h, bits: vec![false; w * h], touched: Bounds::EMPTY }
     }
     fn cx(&self, i: usize) -> f32 { self.x0 + (i as f32 + 0.5) * CELL }
     fn cy(&self, j: usize) -> f32 { self.y0 + (j as f32 + 0.5) * CELL }
@@ -28,6 +44,7 @@ impl Grid {
         let r = r.max(CELL / 2.0);
         let (i0, i1) = self.span(a.x.min(b.x) - r, a.x.max(b.x) + r, self.w, self.x0);
         let (j0, j1) = self.span(a.y.min(b.y) - r, a.y.max(b.y) + r, self.h, self.y0);
+        self.touched.include(i0, j0, i1, j1);
         let (dx, dy) = (b.x - a.x, b.y - a.y); let l2 = dx * dx + dy * dy;
         for j in j0..j1 { for i in i0..i1 {
             let (px, py) = (self.cx(i) - a.x, self.cy(j) - a.y);
@@ -51,6 +68,7 @@ impl Grid {
             xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             for pair in xs.chunks_exact(2) {
                 let (i0, i1) = (((pair[0] - self.x0) / CELL - 0.5).ceil().max(0.0) as usize, (((pair[1] - self.x0) / CELL - 0.5).floor() as i64 + 1).clamp(0, self.w as i64) as usize);
+                self.touched.include(i0, j, i1, j + 1);
                 for i in i0..i1.max(i0) { self.set(i, j, v) }
             }
         }
@@ -176,17 +194,38 @@ pub fn describe(info: &str, l: u32) -> String {
             h if !r.is_empty() => format!("{} of {r}", h.trim_start_matches("fp_")), h => h.trim_start_matches("gr_").to_string() } };
     if l == 24 { format!("hole of {what}") } else { what }
 }
+type Holder = for<'a> fn([f32; 4], &Grid, &[bool], &[(&'a Item, [f32; 4])]) -> Option<&'a Item>;
+
+#[cfg(test)]
+thread_local! { static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// The board's item that holds most of a difference's cells (`cells`, of grid `g`, within `b`): the one its name comes from.
 fn holder<'a>(b: [f32; 4], g: &Grid, cells: &[bool], cands: &[(&'a Item, [f32; 4])]) -> Option<&'a Item> {
     let (i0, i1) = g.span(b[0], b[2], g.w, g.x0); let (j0, j1) = g.span(b[1], b[3], g.h, g.y0);
     if i1 <= i0 || j1 <= j0 { return None }
+    // Keep the original origin, dimensions and stride. Rebasing on the candidate
+    // changes which side of a pixel centre a rounded edge falls on.
+    let mut sub = Grid { x0: g.x0 + i0 as f32 * CELL, y0: g.y0 + j0 as f32 * CELL,
+        w: i1 - i0, h: j1 - j0, bits: Vec::new(), touched: Bounds::EMPTY };
     let mut best: Option<(&Item, usize)> = None;
     for (it, ib) in cands {
         if ib[0] > b[2] || ib[2] < b[0] || ib[1] > b[3] || ib[3] < b[1] { continue }
-        let mut sub = Grid { x0: g.x0 + i0 as f32 * CELL, y0: g.y0 + j0 as f32 * CELL, w: i1 - i0, h: j1 - j0, bits: vec![false; (i1 - i0) * (j1 - j0)] };
+        if sub.bits.is_empty() { sub.bits.resize(sub.w * sub.h, false) }
         sub.draw(&it.prim, true);
+        let area = std::mem::replace(&mut sub.touched, Bounds::EMPTY);
         let mut n = 0;
-        for j in 0..sub.h { for i in 0..sub.w { if sub.bits[j * sub.w + i] && cells[(j + j0) * g.w + i + i0] { n += 1 } } }
+        for j in area.top..area.bottom {
+            let start = j * sub.w;
+            let row = &mut sub.bits[start + area.left..start + area.right];
+            let at = (j + j0) * g.w + i0 + area.left;
+            #[cfg(test)]
+            SCANNED.with(|s| s.set(s.get() + row.len()));
+            let mask = &cells[at..at + row.len()];
+            for (pixel, &cell) in row.iter_mut().zip(mask) {
+                n += (*pixel & cell) as usize;
+                *pixel = false;
+            }
+        }
         if n > 0 && best.map_or(true, |x| n > x.1) { best = Some((it, n)) }
     }
     best.map(|x| x.0)
@@ -245,7 +284,7 @@ fn compared() -> Vec<(&'static str, u32, bool)> {
 const PADS: u32 = 13; const VIAS: u32 = 23;
 
 /// One layer's comparison (None when the set has not got the layer).
-fn one_layer(gerber: &[Item], board_items: &[Item], pads: &[(Pt, &str)], b: [f32; 4], name: &'static str, l: u32, optional: bool) -> Option<(Vec<Item>, Layer)> {
+fn one_layer(gerber: &[Item], board_items: &[Item], pads: &[(Pt, &str)], b: [f32; 4], name: &'static str, l: u32, optional: bool, holder: Holder) -> Option<(Vec<Item>, Layer)> {
     let mut marks = vec![];
     let g_items: Vec<&Item> = gerber.iter().filter(|i| i.layer == l).collect();
     if g_items.is_empty() { return None }
@@ -299,6 +338,10 @@ fn one_layer(gerber: &[Item], board_items: &[Item], pads: &[(Pt, &str)], b: [f32
 /// The comparison of a Gerber set's items with its board's: marks (tints on the layers they are of: BOARD_ONLY, GERBERS_ONLY striped) and what each layer came to. Only the layers
 /// the set has are compared (a set without inner layers says nothing of them).
 pub fn compare(gerber: &[Item], board_items: &[Item]) -> (Vec<Item>, Vec<Layer>) {
+    compare_using(gerber, board_items, holder)
+}
+
+fn compare_using(gerber: &[Item], board_items: &[Item], holder: Holder) -> (Vec<Item>, Vec<Layer>) {
     let (mut marks, mut out) = (vec![], vec![]);
     let all: Vec<&Item> = gerber.iter().chain(board_items.iter()).collect();
     let b = bbox(&all);
@@ -307,7 +350,7 @@ pub fn compare(gerber: &[Item], board_items: &[Item]) -> (Vec<Item>, Vec<Layer>)
     let pads: Vec<(Pt, &str)> = board_items.iter().filter(|i| i.layer == PADS).filter_map(|i| { let r = field(&i.info, "ref"); let q = bbox(&[i]); (!r.is_empty()).then(|| (Pt { x: (q[0] + q[2]) / 2.0, y: (q[1] + q[3]) / 2.0 }, r)) }).collect();
     // each layer on a thread of its own (a large board's ten layers at once)
     let per: Vec<Option<(Vec<Item>, Layer)>> = std::thread::scope(|sc| {
-        let hs: Vec<_> = compared().into_iter().map(|(name, l, optional)| { let pads = &pads; sc.spawn(move || one_layer(gerber, board_items, pads, b, name, l, optional)) }).collect();
+        let hs: Vec<_> = compared().into_iter().map(|(name, l, optional)| { let pads = &pads; sc.spawn(move || one_layer(gerber, board_items, pads, b, name, l, optional, holder)) }).collect();
         hs.into_iter().map(|h| h.join().unwrap_or(None)).collect()
     });
     for (m, lay) in per.into_iter().flatten() { marks.extend(m); out.push(lay) }
@@ -352,3 +395,6 @@ mod tests {
         assert!(compare(&[], &board).1.is_empty());
     }
 }
+
+#[cfg(test)]
+mod bounds_tests;
