@@ -365,6 +365,16 @@ final class NotifyModel {
 
 struct DataNotifySection: View {
     @Bindable var client: DataClient
+    @State private var refusal: String?
+
+    private func press(action: String, value: String) {
+        let hub = client.usingKey
+        Task {
+            guard hub == client.usingKey else { return }
+            let error = await client.notify.act(action: action, value: value)
+            if let message = NotifyRows.refusal(error, from: hub, current: client.usingKey) { refusal = message }
+        }
+    }
     var highlighted: Bool = false
 
     var body: some View {
@@ -389,7 +399,7 @@ struct DataNotifySection: View {
                     let setAction = "setting"
                     Toggle(isOn: Binding(
                         get: { isOn },
-                        set: { v in Task { _ = await client.notify.act(action: setAction, value: "\(catKey)=\(v ? "on" : "off")") }; return }
+                        set: { v in press(action: setAction, value: "\(catKey)=\(v ? "on" : "off")"); return }
                     )) {
                         Text(Tr.k(cat.titleKey)).dui(14).foregroundStyle(BackplaneDesign.text)
                     }
@@ -408,7 +418,7 @@ struct DataNotifySection: View {
                     options: PushNotifyHelpers.timeoutPresets.map { (label: Tr.k($0.key), value: $0.value) },
                     value: Binding(
                         get: { curTimeout },
-                        set: { v in Task { _ = await client.notify.act(action: "setting", value: "notify.desk.timeout.s=\(v)") }; return }
+                        set: { v in press(action: "setting", value: "notify.desk.timeout.s=\(v)"); return }
                     )
                 )
                 .accessibilityIdentifier("notify.timeout")
@@ -440,7 +450,7 @@ struct DataNotifySection: View {
                         onEditingChanged: { editing in
                             if !editing {
                                 let v = client.notifySoundVolume
-                                Task { _ = await client.notify.act(action: "setting", value: "notify.sound.volume=\(v)") }
+                                press(action: "setting", value: "notify.sound.volume=\(v)")
                             }
                         }
                     )
@@ -521,6 +531,9 @@ struct DataNotifySection: View {
             EnterpriseAccountView(client: client, showHubs: false)
         }
         .task(id: client.conn) { if client.conn == .online { await client.notify.load() } }
+        .alert(Tr.t("Notifications"), isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } })) {
+            Button(Tr.k("common.close"), role: .cancel) { refusal = nil }
+        } message: { Text(Tr.t(refusal ?? "")) }
     }
 
     private func activeSummary(_ st: PushStatusReply, curTimeout: String) -> some View {
@@ -574,7 +587,7 @@ struct DataNotifySection: View {
                 }
                 Spacer(minLength: 4)
                 Button(streamed(dev.mute ? Tr.k("push.ui.device.unmute.btn") : Tr.k("push.ui.device.mute.btn"))) {
-                    Task { _ = await client.notify.act(action: "notify-mute", value: "\(dev.handle)=\(dev.mute ? "off" : "on")") }
+                    press(action: "notify-mute", value: "\(dev.handle)=\(dev.mute ? "off" : "on")")
                 }
                 .buttonStyle(DButton())
             }

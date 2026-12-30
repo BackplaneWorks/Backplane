@@ -621,6 +621,11 @@ struct StreamerMask {
 
 /// The hub's Notifications rows the phone's page has no control of its own for: sounds, quiet hours (on or off, the two times) and urgent asks.
 enum NotifyRows {
+    static func refusal(_ error: String, from hub: String, current: String) -> String? {
+        guard !error.isEmpty, hub == current else { return nil }
+        return error
+    }
+
     static func other(_ action: String, _ value: String) -> Bool {
         action == "notify-quiet" || action == "setting" && ["notify.sound", "notify.quiet.urgent"].contains(String(value.prefix { $0 != "=" }))
     }

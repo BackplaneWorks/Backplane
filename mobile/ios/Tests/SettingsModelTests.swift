@@ -157,6 +157,8 @@ check(
 )
 
 // Notifications: the hub's rows without a control of the phone's own, and none that has one (no doubles)
+check(NotifyRows.refusal("unregistered", from: "a", current: "a") == "unregistered", "device refusal is shown")
+check(NotifyRows.refusal("", from: "a", current: "a") == nil && NotifyRows.refusal("late", from: "a", current: "b") == nil, "success and another hub trigger no alert")
 for (action, value) in [("notify-quiet", "on"), ("notify-quiet", "save"), ("setting", "notify.sound=on"), ("setting", "notify.quiet.urgent=off")] { check(NotifyRows.other(action, value), "drawn: " + action + " " + value) }
 for (action, value) in [("setting", "notify.needs=on"), ("setting", "notify.reminders=off"), ("notify-mute", "ab=on"), ("notify-sound-test", ""), ("setting", "notify.desk.timeout.s=120")] { check(!NotifyRows.other(action, value), "not twice: " + action + " " + value) }
 
