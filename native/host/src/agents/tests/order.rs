@@ -589,7 +589,7 @@ async fn assembled_order(r: &super::lost::Rig, d: &std::path::Path, ps: &[crate:
         let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
         let ev = until(&r.hub, from, 60, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
         let said = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap(); assert!(late(said), "{said}");
-        assert_eq!(r.hub.setting(&format!("order.wait.{T1}")).await.unwrap_or_default(), "", "the thread waits no more"); assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
+        waits_no_more(&r, "or-dnp-hs").await; assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
     };
     tokio::join!(quote, send);
 }
@@ -631,6 +631,14 @@ async fn send(r: &super::lost::Rig, ask: &Value) -> (String, Vec<String>) {
     (ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string(),
         ev.iter().filter(|e| is_note(e)).map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect())
 }
+/// The thread waits on no quote. The log has a message before the hub's model has what was written with it, so a test that saw it there looks again for a while.
+async fn waits_no_more(r: &super::lost::Rig, name: &str) {
+    let (key, end) = (format!("order.wait.{T1}"), Instant::now() + Duration::from_secs(10));
+    loop {
+        let v = r.hub.setting(&key).await.unwrap_or_default(); if v.is_empty() { return }
+        assert!(Instant::now() < end, "{name}: the thread still waits on its order ({v})"); tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
 fn posts(f: &Shared) -> usize { f.lock().unwrap().hits.iter().filter(|h| h.starts_with("POST /v1/quotes ")).count() }
 #[tokio::test(flavor = "multi_thread")] async fn a_file_that_changed_after_the_question_is_not_sent() {
     type Change = fn(&std::path::Path);
@@ -652,7 +660,7 @@ fn posts(f: &Shared) -> usize { f.lock().unwrap().hits.iter().filter(|h| h.start
         let (told, lines) = send(&r, &ask).await;
         assert!(told.contains("nothing was sent") && told.contains(says) && told.contains("Call order_quote again"), "{name}: {told}");
         assert_eq!(lines, [format!("Not sent: in mfg/1 these files are no longer as you approved them: {}.", named(says))], "{name}: one line for the person, and it does not say that it was sent");
-        assert!(f.lock().unwrap().hits.is_empty(), "{name}: nothing left this computer"); assert_eq!(r.hub.setting(&format!("order.wait.{T1}")).await.unwrap_or_default(), "", "{name}");
+        assert!(f.lock().unwrap().hits.is_empty(), "{name}: nothing left this computer"); waits_no_more(&r, name).await;
         r.ag.shutdown();
     }
 }
@@ -703,7 +711,7 @@ const UNKNOWN: &str = "It is not known whether the order server took the files: 
     for (name, broken) in [("cut", false), ("504", true)] {
         let (r, f, d) = buy_rig(&format!("or-unclear-{name}"), 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; { let mut g = f.lock().unwrap(); g.mute = !broken; g.broken = broken; }
         let (told, lines) = send(&r, &ask).await; assert_eq!(lines, [UNKNOWN], "{name}"); assert!(told.contains("it is not known whether the order server took them") && told.contains("call order_quote again only when they ask"), "{name}: {told}");
-        tokio::time::sleep(Duration::from_millis(400)).await; assert_eq!(f.lock().unwrap().hits.len(), 1, "{name}: it went out once and is not sent again"); assert_eq!(r.hub.setting(&format!("order.wait.{T1}")).await.unwrap_or_default(), "", "{name}"); no_note(&r, &ask);
+        tokio::time::sleep(Duration::from_millis(400)).await; assert_eq!(f.lock().unwrap().hits.len(), 1, "{name}: it went out once and is not sent again"); waits_no_more(&r, name).await; no_note(&r, &ask);
         r.ag.shutdown();
     }
     // nobody there at all, and a plain no: these are known
