@@ -2821,9 +2821,9 @@ function mountApp(): void {
   }, () => threads.length + projects.length);
   window.addEventListener("pagehide", () => sidebarSaver.flush());
   document.addEventListener("visibilitychange", () => { if (document.hidden) sidebarSaver.flush(); });
-  // Files on their way are in this page only: closed or loaded again, it takes them along. The file viewer asks for its own unsaved edits; the browser puts one question for all.
+  // Files on their way, and a draft the browser's store had no room for, are in this page only: closed or loaded again, it takes them along. The file viewer asks for its own unsaved edits; the browser puts one question for all.
   window.addEventListener("beforeunload", (e) => {
-    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going())) return;
+    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going() || draftStore.onlyHere())) return;
     e.preventDefault();
     e.returnValue = "";
   });
