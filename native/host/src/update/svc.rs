@@ -183,10 +183,11 @@ impl Updates {
     /// Nobody wants the build of a pass begun on `channel` any more: another channel was chosen, or updates were switched off (`silent`: they were on then)
     /// and no person asked for this one.
     async fn unwanted(&self, hub: &Hub, channel: &str, silent: bool) -> bool { Self::channel(hub).await != channel || (silent && !self.wanted.load(SeqCst) && !Self::silent(hub).await) }
-    /// A pass that failed. One that brought a piece of the archive goes on soon; where a piece is kept, "Update now" stays wanted, for the next hour.
+    /// Retry a partial download as before. Permission to interrupt a turn lasts only for the current attempt.
     fn failed(&self, now: u64, before: u64, held: u64) {
+        self.forced.store(false, SeqCst);
         let gained = held >= before + part::GAIN;
-        if gained { *self.next.lock().unwrap() = now + part::SOON } else if held > 0 && self.wanted.load(SeqCst) { *self.next.lock().unwrap() = now + EVERY } else { self.wanted.store(false, SeqCst); self.forced.store(false, SeqCst) }
+        if gained { *self.next.lock().unwrap() = now + part::SOON } else if held > 0 && self.wanted.load(SeqCst) { *self.next.lock().unwrap() = now + EVERY } else { self.wanted.store(false, SeqCst) }
     }
     async fn turns_run(hub: &Arc<Hub>) -> bool { let g = hub.model().await; busy(g.threads.values().map(|t| t.turn.as_str())) }
     async fn dialogs_open(_hub: &Arc<Hub>) -> bool { crate::statehost::policies().and_then(|p| p.with_state(|st| st.asks.values().any(|(_, open)| *open))).unwrap_or(false) }
@@ -242,7 +243,7 @@ impl Updates {
         let at = now;
         let found = match found {
             Err(e) => { self.failed(now, before, before); self.tell(hub, |s| { s.state = "failed".into(); s.note = e; s.checked = at; }).await; self.working.store(false, SeqCst); return } // the person presses again, or the next hour comes: no retry every minute
-            Ok(None) => { self.wanted.store(false, SeqCst); self.tell(hub, |s| { s.state = "idle".into(); s.available.clear(); s.checked = at; }).await; self.working.store(false, SeqCst); return }
+            Ok(None) => { self.forced.store(false, SeqCst); self.wanted.store(false, SeqCst); self.tell(hub, |s| { s.state = "idle".into(); s.available.clear(); s.checked = at; }).await; self.working.store(false, SeqCst); return }
             Ok(Some(f)) => f,
         };
         let tag = found.tag.clone();
@@ -312,6 +313,7 @@ impl Updates {
     }
     /// Nobody wants this pass's build any more.
     async fn let_go(&self, hub: &Arc<Hub>, b: &Path) {
+        self.forced.store(false, SeqCst);
         // off: nothing is kept for it. Another channel: the next tick looks there
         if Self::silent(hub).await || self.wanted.load(SeqCst) { *self.next.lock().unwrap() = Self::now_s() } else { let b = b.to_path_buf(); let _ = tokio::task::spawn_blocking(move || part::forget(&b)).await; }
         self.tell(hub, |s| { s.state = "idle".into(); s.available.clear(); }).await;
@@ -504,9 +506,16 @@ mod tests {
         set(super::super::fleet::SETTING_SILENT_APP, "off").await; assert!(u.unwanted(&hub, "beta", true).await, "switched off meanwhile");
         assert!(!u.unwanted(&hub, "beta", false).await, "off before: a check the person asked for");
         u.wanted.store(true, SeqCst); assert!(!u.unwanted(&hub, "beta", true).await, "Update now is wanted all the same");
+        u.forced.store(true, SeqCst);
+        u.let_go(&hub, &home).await;
+        assert!(!u.forced.load(SeqCst), "the other channel cannot interrupt a running turn");
         let next = || *u.next.lock().unwrap();
+        u.forced.store(true, SeqCst);
         u.failed(1000, 5, 5 + part::GAIN); assert_eq!((next(), u.wanted.load(SeqCst)), (1000 + part::SOON, true), "it brought something");
+        assert!(!u.forced.load(SeqCst), "a retry is wanted but waits for idle");
+        u.forced.store(true, SeqCst);
         u.failed(2000, 5, 6); assert_eq!((next(), u.wanted.load(SeqCst)), (2000 + EVERY, true), "it brought nothing: the hour, and it stays wanted");
+        assert!(!u.forced.load(SeqCst), "an hourly retry cannot interrupt a running turn");
         *u.next.lock().unwrap() = 0; u.failed(3000, 0, 0); assert_eq!((next(), u.wanted.load(SeqCst)), (0, false), "nothing is here: as ever");
     }
     /// The fold before the switch, counted with stand-ins for the staged hub: each writes a line when it starts.
