@@ -1154,6 +1154,8 @@ function mountApp(): void {
       return p?.title ?? "";
     },
     onBotTaskAction: async (row, actionId) => {
+      const gen = threadGen;
+      const tid = selectedThreadId;
       try {
         const updated = await hub.rpc<import("./bot-tasks").TaskRowView>("bot.tasks.act", {
           realm: "realm" in row && typeof row.realm === "string" && row.realm ? row.realm : "personal",
@@ -1164,6 +1166,7 @@ function mountApp(): void {
         const list = await hub.rpc<{ tasks?: import("./bot-tasks").TaskRowView[] }>("bot.tasks.get", {
           bot_id: row.bot_id,
         });
+        if (gen !== threadGen || selectedThreadId !== tid) return;
         const tasks = list.tasks ?? (updated ? [updated] : []);
         chat.setBotTasks(tasks, preDispatchForTasks(tasks));
       } catch (e) {
@@ -3098,12 +3101,13 @@ function mountApp(): void {
     if (!keepHome) closeProjectHome();
     closeSwarm();
     const matchedBot = bots.find((b) => b.thread === threadId);
+    const taskGen = threadGen + 1;
     if (matchedBot) {
       void hub
         .rpc<{ tasks?: import("./bot-tasks").TaskRowView[] }>("bot.tasks.get", { bot_id: matchedBot.id })
         .then((res) => {
           const tasks = res.tasks ?? [];
-          if (selectedThreadId === threadId) chat.setBotTasks(tasks, preDispatchForTasks(tasks));
+          if (taskGen === threadGen && selectedThreadId === threadId) chat.setBotTasks(tasks, preDispatchForTasks(tasks));
         })
         .catch(() => {});
     } else {
