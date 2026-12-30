@@ -137,20 +137,22 @@ pub fn parse_delete(op: &Value, board: bool) -> Result<DeleteSpec, String> {
 /// and only actually deleted/deferred items are counted.
 pub fn check_delete_response(
     r: &Value,
-    fallback_count: usize,
+    expected: usize,
     optional: bool,
-) -> Result<usize, String> {
-    let Some(items) = r["deleted_items"].as_array() else {
-        return Ok(fallback_count);
-    };
-    if items.is_empty() {
-        return Ok(fallback_count);
+) -> Result<(usize, usize), String> {
+    if let Some(status) = r["status"].as_str().filter(|s| *s != "IRS_OK") {
+        return Err(format!("DeleteItems: {status}"));
     }
-    let mut deleted = 0usize;
+    let items = r["deleted_items"].as_array().map_or(&[][..], Vec::as_slice);
+    if items.len() != expected {
+        return Err(format!("DeleteItems returned {} results for {expected} items", items.len()));
+    }
+    let (mut deleted, mut deferred) = (0, 0);
     for d in items {
-        let status = d["status"].as_str().unwrap_or("IDS_OK");
-        match status {
-            "IDS_OK" | "IDS_DEFERRED" | "" => deleted += 1,
+        match d["status"].as_str().unwrap_or("") {
+            "IDS_OK" => deleted += 1,
+            "IDS_DEFERRED" => { deleted += 1; deferred += 1; }
+            "" => return Err("DeleteItems returned no item status".into()),
             "IDS_NONEXISTENT" if optional => {}
             other => {
                 return Err(format!(
@@ -160,7 +162,7 @@ pub fn check_delete_response(
             }
         }
     }
-    Ok(deleted)
+    Ok((deleted, deferred))
 }
 
 fn validate_near(v: &Value) -> Result<(), String> {
@@ -1523,6 +1525,19 @@ pub fn build_split_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_deletion_still_needs_one_answer_per_item() {
+        for reply in [json!({}), json!({"deleted_items":[]}),
+            json!({"status":"IRS_DOCUMENT_NOT_FOUND","deleted_items":[{"status":"IDS_OK"}]}),
+            json!({"deleted_items":[{}]})] {
+            assert!(check_delete_response(&reply, 1, true).is_err());
+        }
+        let mixed = json!({"deleted_items":[{"status":"IDS_OK"},{"status":"IDS_NONEXISTENT"},{"status":"IDS_DEFERRED"}]});
+        assert_eq!(check_delete_response(&mixed, 3, true), Ok((2, 1)));
+        assert!(check_delete_response(&mixed, 3, false).is_err());
+        assert!(check_delete_response(&mixed, 4, true).is_err());
+    }
 
     #[test]
     fn parse_delete_supports_optional_and_keeps_safety_guard() {
