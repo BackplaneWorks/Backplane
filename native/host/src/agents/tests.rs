@@ -2520,6 +2520,28 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     ag.shutdown();
 }
 
+/// A queued message sent by itself while a limit holds the thread: nothing starts, and the answer says why (the caller puts the message back in the queue).
+/// The hub's own starts (Task.repair, a worktree that is ready) get an Ok, as they did, and do not try again.
+#[tokio::test(flavor = "multi_thread")] async fn a_paused_thread_says_why_it_does_not_take_one_queued_message() {
+    let sd = dir("paused-one-bin"); script(&sd, "claude", RECORDS);
+    let (hub, ag, _h, _w) = start("paused-one", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;
+    let set_to = |k: &str, v: &str| json!({"$":"SettingSet","key":k,"value":v,"at":20});
+    hub.commit(&json!({"$":"TurnUsage","thread":T1,"provider":"claude","model":"opus","key":"u1","input":1000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":5_500_000_000u64,"known":"co","basis":"c:1","at":10})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":"allowance.claude","value":json!({"provider":"claude","state":"ok","at":now_s(),"windows":[{"scope":"five_hour","used_percent":95.0,"resets_at":now_s() + 7200}]}).to_string(),"at":10})).await.unwrap();
+    for (on, off, why) in [(set_to(budget::DEFAULT_KEY, "5"), set_to(budget::DEFAULT_KEY, ""), BUDGET_PAUSE), (set_to(quota::FIVE_HOUR_KEY, "50"), set_to(quota::FIVE_HOUR_KEY, ""), QUOTA_PAUSE)] {
+        hub.commit(&on).await.unwrap(); let from = len(&hub).await;
+        assert_eq!(ag.start_one(T1, "the queued words").await, Err(why.to_string()));
+        assert_eq!(ag.resume_with(T1, "a task's result").await, Ok(()));
+        assert_eq!(ag.start_queued(T1, "all that waited").await, Ok(()));
+        let ev = log_from(&hub, from).await; assert!(!ev.iter().any(|e| turn_is(e, "running") || is(e, "QueueTaken")), "{ev:?}");
+        hub.commit(&off).await.unwrap();
+    }
+    // no limit: it runs
+    let from = len(&hub).await; assert_eq!(ag.start_one(T1, "the queued words").await, Ok(()));
+    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await; assert!(ev.iter().any(|e| turn_is(e, "running")));
+    ag.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")] async fn only_explicit_mentions_in_a_reply_post_to_rooms_and_wake_bots() {
     let sd = dir("reply-mentions-bin"); fast_standin(&sd, 1);
     let (hub, ag, _h, _w) = start("reply-mentions", |w| {
