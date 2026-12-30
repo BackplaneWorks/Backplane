@@ -1,6 +1,7 @@
 //! Hub-side MCP tool `viewer_render`: render KiCad schematics, 2D PCBs, 3D PCBs, and STEP/GLB/STL
 //! mechanical models to cached PNGs with optional hierarchical sheet selection and refdes/bbox zoom crops.
 use super::{board, render, schematic, sexpr, svgpic};
+use crate::agents::proc::file_work;
 use crate::hub::Hub;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -1187,9 +1188,9 @@ fn drawings_at_once(cores: usize) -> usize {
     cores.saturating_sub(1).clamp(2, MAX_VIEWS_AT_ONCE)
 }
 
-/// `svgpic::png` on a blocking thread, then written to `part_path`: a drawing given up on writes nothing later. A panic in it is an error
-/// like any other. A few at a time in the whole hub (`drawings_at_once`): all the memory a drawing takes is given back after.
-async fn draw_builtin(svg_path: &Path, part_path: &Path, px_w: u32) -> Result<(u32, u32), String> {
+/// `svgpic::png` on a blocking thread, then written to `part_path` and renamed to `png_path` in one job there: a drawing given up on writes
+/// nothing later, and a call given up on leaves no part file. A panic in the drawing is an error like any other. A few at a time in the whole hub (`drawings_at_once`): all the memory a drawing takes is given back after.
+async fn draw_builtin(svg_path: &Path, part_path: &Path, png_path: &Path, px_w: u32) -> Result<(u32, u32), String> {
     static SEATS: std::sync::LazyLock<tokio::sync::Semaphore> = std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(drawings_at_once(views_room().0)));
     let svg = svg_path.to_path_buf();
     let drawing = async {
@@ -1207,7 +1208,15 @@ async fn draw_builtin(svg_path: &Path, part_path: &Path, px_w: u32) -> Result<(u
     let (png, w, h) = tokio::time::timeout(CLI_TIMEOUT, drawing)
         .await
         .map_err(|_| format!("timed out after {}s", CLI_TIMEOUT.as_secs()))??;
-    std::fs::write(part_path, png).map_err(|e| e.to_string())?;
+    let (part, to) = (part_path.to_path_buf(), png_path.to_path_buf());
+    file_work(move || {
+        #[cfg(test)] crate::agents::proc::tests::note(&part, "write");
+        let done = std::fs::write(&part, png).map_err(|e| e.to_string())
+            .and_then(|()| crate::plat::fs::rename(&part, &to).map_err(|_| "the picture could not be put in place".to_string()));
+        if done.is_err() { let _ = std::fs::remove_file(&part); }
+        done
+    })
+    .await??;
     Ok((w, h))
 }
 
@@ -1227,12 +1236,10 @@ async fn rasterize_svg_to_png(
     let mut last_err = String::new();
 
     if svgpic::on() {
-        match draw_builtin(svg_path, &part_path, px_w).await {
-            Ok(dims) if crate::plat::fs::rename(&part_path, png_path).is_ok() => return Ok(dims),
-            Ok(_) => last_err = "the picture could not be put in place".into(),
+        match draw_builtin(svg_path, &part_path, png_path, px_w).await {
+            Ok(dims) => return Ok(dims),
             Err(e) => last_err = clip_raster_output(&e, RASTER_ERR_MAX_CHARS, false).to_string(),
         }
-        let _ = std::fs::remove_file(&part_path);
         eprintln!("viewer_render: the built-in SVG drawing failed, asking the converters on the PATH: {last_err}");
         tried.push("built-in".into());
         last_err = format!("built-in: {last_err}");
@@ -1386,13 +1393,24 @@ impl StageDir {
     pub(super) fn new(base: &Path) -> Result<Self, String> {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = base.join(format!(".tmp-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        #[cfg(test)] crate::agents::proc::tests::note(&dir, "write");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("could not create render staging dir {}: {e}", dir.display()))?;
         Ok(StageDir(dir))
     }
+    /// `new` on the blocking pool. A call given up on meanwhile leaves no folder: it goes as the job's answer is dropped.
+    async fn make(base: &Path) -> Result<Self, String> {
+        let base = base.to_path_buf();
+        file_work(move || Self::new(&base)).await?
+    }
+    /// The folder removed on the blocking pool (its files are some MB, one delete each); returns when it is gone.
+    async fn put_away(self) {
+        let _ = file_work(move || drop(self)).await;
+    }
 }
 impl Drop for StageDir {
     fn drop(&mut self) {
+        #[cfg(test)] crate::agents::proc::tests::note(&self.0, "remove");
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -1554,7 +1572,9 @@ impl SheetExport {
         if let Some((_, dir)) = kept.as_ref().filter(|(h, _)| h == hash) {
             return Ok(dir.clone());
         }
+        // (made here, not on the blocking pool: the call's other pictures wait for this lock)
         let dir = Arc::new(StageDir::new(cache_root)?);
+        make_svg_dir(&dir.0)?;
         export_sheets(cli, root_sch, None, &dir.0).await?;
         *kept = Some((hash.to_string(), dir.clone()));
         Ok(dir)
@@ -1564,11 +1584,16 @@ impl SheetExport {
 /// Where `export_sheets` writes in its staging dir.
 const SHEET_SVGS: &str = "sch_svg";
 
-/// The schematic's sheets as SVGs from kicad-cli, all of them or one page.
+fn make_svg_dir(stage: &Path) -> Result<(), String> {
+    let svg_dir = stage.join(SHEET_SVGS);
+    #[cfg(test)] crate::agents::proc::tests::note(&svg_dir, "write");
+    std::fs::create_dir_all(&svg_dir)
+        .map_err(|e| format!("could not create {}: {e}", svg_dir.display()))
+}
+
+/// The schematic's sheets as SVGs from kicad-cli, all of them or one page, into `make_svg_dir`'s folder.
 async fn export_sheets(cli: &str, root_sch: &Path, page: Option<&str>, stage: &Path) -> Result<(), String> {
     let svg_dir = stage.join(SHEET_SVGS);
-    std::fs::create_dir_all(&svg_dir)
-        .map_err(|e| format!("could not create {}: {e}", svg_dir.display()))?;
     let mut args = vec![
         "sch".into(),
         "export".into(),
@@ -1639,6 +1664,8 @@ async fn render_schematic(
             Some(export.at(hash, cli, &root_sch, stage.parent().unwrap_or(stage)).await?)
         }
         _ => {
+            let dir = stage.to_path_buf();
+            file_work(move || make_svg_dir(&dir)).await??;
             export_sheets(cli, &root_sch, page, stage).await?;
             None
         }
@@ -1818,13 +1845,19 @@ pub(super) async fn live_review(
         .map_err(|e| e.to_string())?;
     let (width, height) = png_dimensions(&bytes).ok_or("Invalid review PNG")?;
     let dir = cache.join(hex::encode(Sha256::digest(&bytes)));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let png = dir.join("review.png");
-    if !png.exists() {
-        let part = unique_part_path(&png, "part");
-        std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
-        crate::plat::fs::rename(&part, &png).map_err(|e| e.to_string())?;
-    }
+    let to = png.clone();
+    file_work(move || {
+        #[cfg(test)] crate::agents::proc::tests::note(&to, "write");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        if !to.exists() {
+            let part = unique_part_path(&to, "part");
+            std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+            crate::plat::fs::rename(&part, &to).map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(())
+    })
+    .await??;
     Ok(
         json!({"paths":[png],"width":width,"height":height,"renderer":"blood-live","kind":params.kind.as_str(),
         "cached":false,"seq":reply["seq"],"matched_nets":reply["matched_nets"],"matched_refs":reply["matched_refs"],
@@ -1912,16 +1945,24 @@ async fn try_render_blood_review_view(
         part_path.to_string_lossy().into_owned(),
         src.to_string_lossy().into_owned(),
     ]);
-    if run_kicad_cli(cli, &args, None).await.is_err() {
-        let _ = std::fs::remove_file(&part_path);
-        return None;
-    }
-    let bytes = std::fs::read(&part_path).ok()?;
-    let dims = png_dimensions(&bytes)?;
-    if crate::plat::fs::rename(&part_path, &png_path).is_err() {
-        let _ = std::fs::remove_file(&part_path);
-        return None;
-    }
+    let drawn = run_kicad_cli(cli, &args, None).await.is_ok();
+    let to = png_path.clone();
+    let dims = file_work(move || {
+        #[cfg(test)] crate::agents::proc::tests::note(&part_path, "write");
+        if !drawn {
+            let _ = std::fs::remove_file(&part_path);
+            return None;
+        }
+        let bytes = std::fs::read(&part_path).ok()?;
+        let dims = png_dimensions(&bytes)?;
+        if crate::plat::fs::rename(&part_path, &to).is_err() {
+            let _ = std::fs::remove_file(&part_path);
+            return None;
+        }
+        Some(dims)
+    })
+    .await
+    .ok()??;
     Some(json!({
         "paths": [png_path.to_string_lossy()],
         "width": dims.0,
@@ -1971,12 +2012,19 @@ async fn render_pcb_2d(
     ];
     run_kicad_cli(cli, &args, None).await?;
 
-    let svg_text = std::fs::read_to_string(&svg_path)
-        .map_err(|e| format!("could not read {}: {e}", svg_path.display()))?;
-    let (rewritten, vb) = rewrite_svg_viewport(&svg_text, focus_bbox, true)?;
     let cropped_svg = stage.join("pcb_crop.svg");
-    std::fs::write(&cropped_svg, rewritten.as_bytes())
-        .map_err(|e| format!("could not write {}: {e}", cropped_svg.display()))?;
+    let to = cropped_svg.clone();
+    // some MB, as a sheet's
+    let vb = file_work(move || {
+        #[cfg(test)] crate::agents::proc::tests::note(&to, "write");
+        let svg_text = std::fs::read_to_string(&svg_path)
+            .map_err(|e| format!("could not read {}: {e}", svg_path.display()))?;
+        let (rewritten, vb) = rewrite_svg_viewport(&svg_text, focus_bbox, true)?;
+        std::fs::write(&to, rewritten.as_bytes())
+            .map_err(|e| format!("could not write {}: {e}", to.display()))?;
+        Ok::<_, String>(vb)
+    })
+    .await??;
 
     let (px_w, _) = target_pixel_size(vb, params.width, params.dpi);
     let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("pcb"));
@@ -2560,14 +2608,19 @@ pub(super) async fn render_with(hub: &Arc<Hub>, path: &str, a: &Value, once: Opt
         return Ok((cached, params.inline));
     }
 
-    std::fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("could not create cache dir {}: {e}", out_dir.display()))?;
+    let dir = out_dir.clone();
+    file_work(move || {
+        #[cfg(test)] crate::agents::proc::tests::note(&dir, "write");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("could not create cache dir {}: {e}", dir.display()))
+    })
+    .await??;
 
     let meta = match params.kind {
         Kind::Schematic => {
             let rt = cli_env.as_ref().unwrap();
-            let stage = StageDir::new(&cache_root)?;
-            if let Some(rv) = params.review_view.clone() {
+            let stage = StageDir::make(&cache_root).await?;
+            let made = async { Ok::<Value, String>(if let Some(rv) = params.review_view.clone() {
                 if let Some(m) = try_render_blood_review_view(&rt.cli, src, &params, &rv, &out_dir).await {
                     m
                 } else {
@@ -2586,12 +2639,14 @@ pub(super) async fn render_with(hub: &Arc<Hub>, path: &str, a: &Value, once: Opt
                 }
             } else {
                 render_schematic(&rt.cli, &hash_src, &params, &out_dir, &stage.0, once.map(|o| (o, chash.as_str()))).await?
-            }
+            }) }.await;
+            stage.put_away().await; // before the answer, and after a picture that failed too
+            made?
         }
         Kind::Pcb => {
             let rt = cli_env.as_ref().unwrap();
-            let stage = StageDir::new(&cache_root)?;
-            if let Some(rv) = params.review_view.clone() {
+            let stage = StageDir::make(&cache_root).await?;
+            let made = async { Ok::<Value, String>(if let Some(rv) = params.review_view.clone() {
                 if let Some(m) = try_render_blood_review_view(&rt.cli, src, &params, &rv, &out_dir).await {
                     m
                 } else {
@@ -2613,7 +2668,9 @@ pub(super) async fn render_with(hub: &Arc<Hub>, path: &str, a: &Value, once: Opt
                 }
             } else {
                 render_pcb_2d(&rt.cli, src, &params, &out_dir, &stage.0).await?
-            }
+            }) }.await;
+            stage.put_away().await; // before the answer, and after a picture that failed too
+            made?
         }
         Kind::Pcb3d => {
             if let Some(meta) = try_render_pcb_3d_sexcrandr(hub, src, &params, &out_dir).await {
@@ -2632,10 +2689,15 @@ pub(super) async fn render_with(hub: &Arc<Hub>, path: &str, a: &Value, once: Opt
         Kind::Mech => render_mech(&hub.cfg.home, src, &params, &out_dir).await?,
     };
 
-    let meta_part = unique_part_path(&meta_path, "part");
-    if std::fs::write(&meta_part, meta.to_string()).is_ok() {
-        let _ = crate::plat::fs::rename(&meta_part, &meta_path);
-    }
+    let text = meta.to_string();
+    let _ = file_work(move || {
+        let meta_part = unique_part_path(&meta_path, "part");
+        #[cfg(test)] crate::agents::proc::tests::note(&meta_part, "write");
+        if std::fs::write(&meta_part, text).is_ok() {
+            let _ = crate::plat::fs::rename(&meta_part, &meta_path);
+        }
+    })
+    .await;
 
     Ok((meta, params.inline))
 }
@@ -2887,6 +2949,59 @@ mod tests {
         drop((a, b, c, d));
         assert_eq!(*s.0.lock().unwrap(), (0, 0));
         assert_eq!([0, 5 << 20, 21 << 20].map(view_mb), [350, 925, 2765]);
+    }
+
+    /// A picture's files are made, put in place and removed on the blocking pool; its staging folder is gone with the answer, also when
+    /// KiCad failed, and goes when the call is given up on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pictures_files_are_never_touched_on_a_hub_worker() {
+        let tmp = crate::plat::tmp::dir("vrender-pool");
+        let d = tmp.path();
+        let (home, bin) = (d.join("hub"), d.join("kicad/bin"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(d.join("kicad/manifest.json"), "{\"version\":\"99.99.0-test\"}").unwrap();
+        let cli = bin.join("kicad-cli");
+        crate::plat::tmp::exe(&cli, format!(r##"#!/bin/sh
+D='{}'
+[ "$1" = --version ] && {{ echo 10.0.9; exit 0; }}
+[ -e "$D/fail" ] && exit 3
+[ -e "$D/hang" ] && {{ echo up > "$D/up"; exec sleep 5; }}
+while [ $# -gt 1 ]; do case $1 in -o) out=$2;; esac; shift; done
+[ -d "$out" ] && out="$out/a.svg"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="0" y="0" width="50" height="100" fill="#000000"/></svg>' > "$out"
+"##, d.display()));
+        let (sch, pcb) = (d.join("a.kicad_sch"), d.join("a.kicad_pcb"));
+        std::fs::write(&sch, "(kicad_sch)").unwrap();
+        std::fs::write(&pcb, "(kicad_pcb)").unwrap();
+        let cfg = crate::hub::Cfg { home: home.clone(), version: "0.0.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        hub.commit(&json!({"$":"SettingSet","key":"kicad.path","value":cli.to_string_lossy(),"at":1})).await.unwrap();
+        let cache = home.join("cache/viewer-render");
+        let stages = || std::fs::read_dir(&cache).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-")).count();
+        let parts = || std::fs::read_dir(&cache).unwrap().flatten().flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten().collect::<Vec<_>>()).filter(|e| e.file_name().to_string_lossy().contains(".part")).count();
+        let touched = || crate::agents::proc::tests::touched(&cache);
+        let ask = |width: u32| json!({"width": width});
+        for (path, seen) in [(&sch, (5, 1, 0)), (&pcb, (10, 2, 0))] {
+            let (m, _) = render_inner(&hub, &path.to_string_lossy(), &ask(300)).await.unwrap();
+            assert!(png_dimensions(&std::fs::read(m["paths"][0].as_str().unwrap()).unwrap()).is_some());
+            assert_eq!((touched(), stages(), parts()), (seen, 0, 0), "{}", path.display());
+            assert_eq!(render_inner(&hub, &path.to_string_lossy(), &ask(300)).await.unwrap().0["cached"], true, "the answer was kept");
+        }
+        std::fs::write(d.join("fail"), "").unwrap();
+        assert!(render_inner(&hub, &sch.to_string_lossy(), &ask(301)).await.is_err());
+        assert_eq!((touched(), stages()), ((13, 3, 0), 0), "a failed one leaves no staging folder");
+        std::fs::remove_file(d.join("fail")).unwrap();
+        // given up on while KiCad draws
+        std::fs::write(d.join("hang"), "").unwrap();
+        let (h, p) = (hub.clone(), pcb.to_string_lossy().into_owned());
+        let call = tokio::spawn(async move { render_inner(&h, &p, &json!({"width": 302})).await.map(|_| ()) });
+        for _ in 0..200 { if d.join("up").exists() { break } tokio::time::sleep(Duration::from_millis(20)).await }
+        assert!(d.join("up").exists() && stages() == 1);
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+        assert_eq!((stages(), parts()), (0, 0));
     }
 
     /// The pictures of one call share KiCad's export of the sheet; an edit between two of them, in the sheet or in one below it, is
