@@ -45,6 +45,11 @@ async def up(r, w, room_asked):
                 q = json.loads(plain)
                 if q.get("m") == "room.posts" and q.get("id") is not None:
                     room_asked[q["id"]] = q.get("p", {}).get("room", "")
+            if b'"room.post"' in plain:   # "hold-post" keeps a room post from the hub, "fail-post" has it refused
+                while mode() == "hold-post": await asyncio.sleep(0.05)
+                if mode() == "fail-post":
+                    plain = plain.replace(b'"room.post"', b'"room.pozt"')
+                    body = bytes(b ^ mask[i & 3] for i, b in enumerate(plain))
             if b'"thread.open"' in plain:
                 t = json.loads(plain).get("p", {}).get("thread")
                 while mode() == f"open:{t}": await asyncio.sleep(0.05)

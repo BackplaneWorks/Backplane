@@ -109,6 +109,7 @@ run design-review DesignReviewTests.swift "" DesignReview.swift
 run review-model ReviewModelTests.swift "" ReviewModel.swift
 run picture-tries PictureTriesTests.swift "" PictureTries.swift
 run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift
+run room-posting RoomPostingTests.swift "" RoomPosting.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
