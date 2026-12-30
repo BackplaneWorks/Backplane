@@ -325,12 +325,8 @@ struct DataPlanFloorplannerView: View {
                             }
                         },
                         onNote: { text in
-                            Task {
-                                do {
-                                    let sendBase = max(panel.revision, ackedRev)
-                                    _ = try await client.planUpdate(pro, ops: [["op": "note", "target": item.item.id, "text": text]], base: sendBase)
-                                } catch { errMsg = error.localizedDescription }
-                            }
+                            let sendBase = max(panel.revision, ackedRev)
+                            _ = try await client.planUpdate(pro, ops: [["op": "note", "target": item.item.id, "text": text]], base: sendBase)
                         }
                     )
                     .presentationDetents([.medium, .large])
@@ -1463,9 +1459,9 @@ private struct PlanItemInspectorSheet: View {
     let onApprove: (Bool) -> Void
     let onSteer: () -> Void
     let onCommit: (PlanOptimisticPatch) -> Void
-    let onNote: (String) -> Void
+    let onNote: @MainActor (String) async throws -> Void
 
-    @State private var noteText = ""
+    @State private var note = PlanNoteDraft()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -1558,17 +1554,22 @@ private struct PlanItemInspectorSheet: View {
 
             DLine()
             HStack(spacing: 6) {
-                TextField(Tr.k("gpui.mgmt.plan.note.placeholder"), text: $noteText)
+                TextField(Tr.k("gpui.mgmt.plan.note.placeholder"), text: $note.text).disabled(note.busy)
                     .dmono(12).padding(.horizontal, 10).frame(height: 36).dbox()
                 Button(Tr.k("gpui.mgmt.plan.addnote")) {
-                    let t = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !t.isEmpty else { return }
-                    noteText = ""
-                    onNote(t)
-                    dismiss()
+                    let t = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !note.busy, !t.isEmpty else { return }
+                    note.busy = true
+                    Task {
+                        do {
+                            try await onNote(t)
+                            if note.finish(error: nil) { dismiss() }
+                        } catch { _ = note.finish(error: error.localizedDescription) }
+                    }
                 }.buttonStyle(DButton(primary: true, compact: true))
-                    .disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(note.busy || note.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+            if !note.problem.isEmpty { Text(Tr.t(note.problem)).dmono(11).foregroundStyle(BackplaneDesign.bad) }
             Spacer(minLength: 0)
         }
         .padding(14)
