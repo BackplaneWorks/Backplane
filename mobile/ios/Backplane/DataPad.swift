@@ -311,53 +311,90 @@ struct DataPadView: View {
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(Tr.t("Draw")).dmono(15, bold: true).foregroundStyle(BackplaneDesign.text)
-            Text(hint).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.pad.hint")
-            HStack(spacing: 6) {
-                ForEach([(PadTool.pen, "Pen"), (.boxes, "Box"), (.eraser, "Eraser")], id: \.1) { t, label in
-                    Button(streamed(Tr.t(label))) { pad.setTool(t) }.buttonStyle(DButton(primary: pad.tool == t)).accessibilityIdentifier("data.pad." + label.lowercased())
-                        .accessibilityAddTraits(pad.tool == t ? .isSelected : [])
-                }
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var paper: some View {
+        GeometryReader { geo in
+            let k = padW / max(geo.size.width, 1)
+            Canvas { ctx, size in
+                ctx.withCGContext { c in c.scaleBy(x: size.width / padW, y: size.width / padW); padPaint(c, pad, marks: true) }
             }
-            HStack(spacing: 6) {
-                ForEach(padColors.indices, id: \.self) { i in
-                    let on = pad.next % padColors.count == i
-                    Button { pad.setColor(i) } label: { Rectangle().fill(Color(cgColor: cg(padColors[i]))).frame(width: 28, height: 28).padding(on ? 3 : 1).overlay(Rectangle().strokeBorder(on ? BackplaneDesign.text : BackplaneDesign.line, lineWidth: on ? 3 : 1)) }
-                        .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_pad_colour(n: String(i + 1)))).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("data.pad.color.\(i)")
+            .background(Color.white)
+            .overlay(Rectangle().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .updating($pressing) { _, s, _ in s = true }
+                .onChanged { v in
+                    // a side is a fingertip wide (14 pt) and so is the eraser, whatever the phone's size; never less than the desktop's
+                    pad.edge = max(7, 14 * k); pad.eraser = max(12, 14 * k)
+                    if !pad.dragging { pad.down(v.startLocation.x * k, v.startLocation.y * k) }
+                    pad.moved(v.location.x * k, v.location.y * k)
                 }
-            }
-            GeometryReader { geo in
-                let k = padW / max(geo.size.width, 1)
-                Canvas { ctx, size in
-                    ctx.withCGContext { c in c.scaleBy(x: size.width / padW, y: size.width / padW); padPaint(c, pad, marks: true) }
-                }
-                .background(Color.white)
-                .overlay(Rectangle().strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .updating($pressing) { _, s, _ in s = true }
-                    .onChanged { v in
-                        // a side is a fingertip wide (14 pt) and so is the eraser, whatever the phone's size; never less than the desktop's
-                        pad.edge = max(7, 14 * k); pad.eraser = max(12, 14 * k)
-                        if !pad.dragging { pad.down(v.startLocation.x * k, v.startLocation.y * k) }
-                        pad.moved(v.location.x * k, v.location.y * k)
+                .onEnded { _ in if pad.up() { length = pad.lengthText(); asking = true } })
+            .accessibilityLabel(Tr.t("Drawing paper")).accessibilityIdentifier("data.pad.paper")
+        }
+        .aspectRatio(padW / padH, contentMode: .fit)
+        // a touch the system took away ends with no onEnded: what was being drawn is dropped (after onEnded has had its chance)
+        .onChange(of: pressing) { _, on in if !on { DispatchQueue.main.async { if pad.dragging { pad.cancel() } } } }
+    }
+
+    private var controls: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                McpFlow(spacing: 6, align: .center) {
+                    ForEach([(PadTool.pen, "Pen"), (.boxes, "Box"), (.eraser, "Eraser")], id: \.1) { t, label in
+                        Button(streamed(Tr.t(label))) { pad.setTool(t) }.buttonStyle(DButton(primary: pad.tool == t)).accessibilityIdentifier("data.pad." + label.lowercased())
+                            .accessibilityAddTraits(pad.tool == t ? .isSelected : [])
                     }
-                    .onEnded { _ in if pad.up() { length = pad.lengthText(); asking = true } })
-                .accessibilityLabel(Tr.t("Drawing paper")).accessibilityIdentifier("data.pad.paper")
+                }
+                McpFlow(spacing: 0, align: .center) {
+                    ForEach(padColors.indices, id: \.self) { i in
+                        let on = pad.next % padColors.count == i
+                        Button { pad.setColor(i) } label: {
+                            Circle().fill(Color(cgColor: cg(padColors[i])))
+                                .frame(width: 28, height: 28)
+                                .padding(4)
+                                .overlay(Circle().strokeBorder(on ? BackplaneDesign.text : Color.clear, lineWidth: 2))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(streamed(Tr.ios_pad_colour(n: String(i + 1))))
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                        .accessibilityIdentifier("data.pad.color.\(i)")
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button(Tr.t("Undo")) { pad.undo() }.buttonStyle(DButton()).disabled(!pad.canUndo).accessibilityIdentifier("data.pad.undo")
+                    Button(streamed(Tr.t(pad.picked != nil ? "Delete" : "Clear"))) { pad.delete() }.buttonStyle(DButton()).disabled(pad.isEmpty).accessibilityIdentifier("data.pad.delete")
+                }
+                Text(hint).dui(14).foregroundStyle(BackplaneDesign.dim)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.pad.hint")
             }
-            .aspectRatio(padW / padH, contentMode: .fit)
-            // a touch the system took away ends with no onEnded: what was being drawn is dropped (after onEnded has had its chance)
-            .onChange(of: pressing) { _, on in if !on { DispatchQueue.main.async { if pad.dragging { pad.cancel() } } } }
-            HStack(spacing: 6) {
-                Button(Tr.t("Undo")) { pad.undo() }.buttonStyle(DButton()).disabled(!pad.canUndo).accessibilityIdentifier("data.pad.undo")
-                Button(streamed(Tr.t(pad.picked != nil ? "Delete" : "Clear"))) { pad.delete() }.buttonStyle(DButton()).disabled(pad.isEmpty).accessibilityIdentifier("data.pad.delete")
-                Spacer(minLength: 0)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Button(Tr.t("Cancel")) { dismiss() }.buttonStyle(DButton()).accessibilityIdentifier("data.pad.cancel")
+                Spacer(minLength: 0)
+                Text(Tr.t("Draw")).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                Spacer(minLength: 0)
                 Button(Tr.t("Attach")) { if let d = padPicture(pad) { attach(d) }; dismiss() }.buttonStyle(DButton(primary: true)).disabled(pad.isEmpty).accessibilityIdentifier("data.pad.attach")
             }
-            Spacer(minLength: 0)
+            // Only the controls scroll. A drag anywhere on the paper belongs to the drawing.
+            if verticalSizeClass == .compact {
+                HStack(spacing: 12) {
+                    paper
+                    controls.frame(width: 228)
+                }
+            } else {
+                paper
+                controls
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
