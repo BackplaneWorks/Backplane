@@ -9,6 +9,13 @@ fn id_of(profile: &str) -> &str { profile.strip_prefix("google:").unwrap_or("") 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 
 impl Google {
+    fn phone_attempt(&self, profile: &str) -> Option<super::Attempt> {
+        let account = if profile == NEW { "" } else { id_of(profile) };
+        let now = super::now_s();
+        self.attempts.lock().unwrap().iter().rev()
+            .find(|a| a.account == account && now.saturating_sub(a.at) < super::WAIT_S * 2).cloned()
+    }
+
     /// The provider block `accounts.page` lists after Claude's and Codex's.
     pub async fn phone_provider(&self) -> Value {
         let v = self.view().await;
@@ -19,9 +26,9 @@ impl Google {
     /// `account.view` of a Google profile (None when it is gone).
     pub async fn phone_view(&self, profile: &str) -> Option<Value> {
         let v = self.view().await;
-        let newest = self.newest();
+        let newest = self.phone_attempt(profile);
         if profile == NEW {
-            let a = newest.filter(|a| a.account.is_empty())?;
+            let a = newest?;
             return Some(json!({"id":NEW,"provider":"google","title":"Google","label":"New account","email":a.email,"plan":"","state":if a.status == "done" { "connected" } else { "connecting" },
                 "line":if a.status == "done" { "connected" } else if a.status == "failed" { "not signed in" } else { "signing in" },"tone":if a.status == "done" { "ok" } else if a.status == "failed" { "dim" } else { "warn" },
                 "message":"","limits":[],"hold":"","signin":self.signin_json(&a),
@@ -37,7 +44,7 @@ impl Google {
             actions.push(json!({"label":format!("{}: {}", s(b, "name"), if on { "allowed" } else { "not allowed" }),"action":format!("bot:{}", s(b, "id")),"danger":false}));
         }
         actions.push(json!({"label":"Remove","action":"remove","danger":true}));
-        let signin = newest.filter(|x| x.account == id).map(|x| self.signin_json(&x));
+        let signin = newest.map(|x| self.signin_json(&x));
         let bots_line = s(&a, "bots");
         Some(json!({"id":profile,"provider":"google","title":"Google","label":s(&a, "email"),"email":s(&a, "email"),"plan":"","state":s(&a, "state"),"line":s(&a, "line"),"tone":s(&a, "tone"),
             "message":format!("{}{}", if bots_line.is_empty() { "No bot may use it yet: allow one below.".to_string() } else { format!("Bots: {bots_line}") }, if s(&a, "why").is_empty() { String::new() } else { format!("\n{}", s(&a, "why")) }),
@@ -51,11 +58,14 @@ impl Google {
             "add" => { self.begin(s(p, "redirect"), "").await?; return Ok(self.phone_view(NEW).await) }
             "signin" => { let acct = if profile == NEW || profile.is_empty() { String::new() } else { id.clone() }; self.begin(s(p, "redirect"), &acct).await?; }
             "code" => {
-                let att = self.newest().filter(|a| if profile == NEW { a.account.is_empty() } else { a.account == id }).map(|a| a.id).unwrap_or_default();
+                let att = self.phone_attempt(profile).ok_or("No sign-in for this account. Start again.")?.id;
                 let email = self.finish(s(p, "code"), &att).await?;
                 if profile == NEW { return Ok(self.phone_view(&format!("google:{}", store::id_of(&email))).await.or(self.phone_view(NEW).await)) }
             }
-            "cancel" => { if let Some(a) = self.newest() { self.cancel(&a.id) } }
+            "cancel" => {
+                let a = self.phone_attempt(profile).filter(|a| a.status == "waiting").ok_or("No pending sign-in for this account.")?;
+                self.cancel(&a.id)
+            }
             "remove" => { self.remove(&id).await?; return Ok(None) }
             x if x.starts_with("bot:") => {
                 let bot = &x[4..]; let on = self.grants(bot).await.contains(&id);
