@@ -253,6 +253,17 @@ async fn settled(h: &Arc<Hub>, n0: usize, want: usize) -> Vec<Value> {
 
 async fn mk(h: &Arc<Hub>, th: &str) { h.commit(&json!({"$":"ThreadCreated","id":th,"project":"p1","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":9})).await.unwrap(); }
 async fn queue(h: &Arc<Hub>, th: &str, msg: &str, text: &str) { h.commit(&json!({"$":"TurnQueued","thread":th,"msg":msg,"text":text,"at":9})).await.unwrap(); }
+/// Remove, Edit (which removes it), a move and Steer of a message that is not in the queue any more: refused in the same words, and nothing is logged.
+#[tokio::test] async fn a_message_that_left_the_queue_is_not_removed_moved_or_sent_again() {
+    let h = hub("notwaiting").await; let no = json!({"t":"reply","id":7,"ok":false,"error":"That message is no longer waiting in the queue."});
+    let (e, r) = ask(&h, "queue.edit", json!({"thread":"t1","msg":"q2","text":"other"})).await; assert_eq!((e.len(), r), (1, ok()));
+    let (e, r) = ask(&h, "queue.move", json!({"thread":"t1","msg":"q2","to":0})).await; assert_eq!((e.len(), r), (1, ok()));
+    let (e, r) = ask(&h, "queue.remove", json!({"thread":"t1","msg":"q2"})).await; assert_eq!((e, r), (vec![json!({"$":"QueueRemoved","thread":"t1","msg":"q2","at":0})], ok()));
+    h.commit(&json!({"$":"QueueTaken","thread":"t1","at":9})).await.unwrap(); // the turn that took what was left
+    for m in ["q1", "q2"] { for (what, p) in [("queue.remove", json!({"thread":"t1","msg":m})), ("queue.edit", json!({"thread":"t1","msg":m,"text":"x"})), ("queue.move", json!({"thread":"t1","msg":m,"to":0})), ("queue.steer", json!({"thread":"t1","msg":m}))] {
+        assert_eq!(ask(&h, what, p).await, (vec![], no.clone()), "{what} {m}");
+    } }
+}
 /// A message sent from the queue that the agent does not take: the answer is the agent's reason and the message waits again, same id, same place. When the agent
 /// stopped with it in its hands nobody knows: the answer says so and nothing is put back. Resume the same way, with the hold it cleared.
 #[tokio::test] async fn what_the_agent_does_not_take_from_the_queue_waits_there_again() {
