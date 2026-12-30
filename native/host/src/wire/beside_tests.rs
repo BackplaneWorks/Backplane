@@ -114,9 +114,17 @@ impl T {
     for (sign_in, id, m) in [(21, 22, "accounts.default"), (23, 24, "onboard.check")] {
         t.ask(sign_in, "onboard.connect", json!({"provider":"codex","gate":true})).await; t.held_by(sign_in, id, m, json!({})).await;
     }
+    // a list of the accounts, which every thread opened asks for, comes after it too, and the window goes on
+    t.ask(28, "onboard.connect", json!({"gate":true})).await;
+    for (id, m, p) in [(29, "accounts", json!({"op":"list","thread":"t2"})), (30, "accounts", json!({"op":"usage"})), (31, "turn.start", json!({"thread":"t2"})), (32, "files.save", json!({}))] {
+        tokio::time::timeout(Duration::from_secs(10), t.ask(id, m, p)).await.unwrap_or_else(|_| panic!("the window stands still behind {m}"));
+    }
+    assert!(!t.f.log().contains("29+") && !t.f.log().contains("30+") && t.f.log().contains("32-"), "{}", t.f.log());
+    t.held_by(28, 33, "accounts", json!({"op":"login"})).await; t.answers(asks.len() + 12).await;
+    assert!(t.f.at("28-") < t.f.at("29+") && t.f.at("29-") < t.f.at("30+") && t.f.at("30-") < t.f.at("33+"), "{}", t.f.log());
     // a second Connect comes after the first
     t.ask(25, "onboard.connect", json!({"gate":true})).await; t.ask(26, "onboard.connect", json!({})).await; t.ask(27, "files.save", json!({})).await;
-    assert!(!t.f.log().contains("26+"), "{}", t.f.log()); t.f.open(25); t.answers(asks.len() + 9).await; assert!(t.f.at("25-") < t.f.at("26+"), "{}", t.f.log());
+    assert!(!t.f.log().contains("26+"), "{}", t.f.log()); t.f.open(25); t.answers(asks.len() + 15).await; assert!(t.f.at("25-") < t.f.at("26+"), "{}", t.f.log());
 }
 /// A tick writes the checklist the running checks have read: it comes after their report, or that would show it gone. So do the next checks and a release. A commit
 /// does not wait for them: the loop waits for a commit, and would stand still behind both.
