@@ -3176,12 +3176,15 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
         else DBtn(if (starting) Msg.state_starting else Msg.android_start, true, !starting && !DataClient.hasActiveUploads(box), btnMod.testTag("new.start")) {
             err = ""
             if (pendingVideos.isEmpty()) DataClient.start(box, target, choice, pending.toList())
-            else { DataClient.takeBack(box); busy = true; scope.launch { // videos go up from this page, so this one does not wait
+            else {
+                // Start owns the words and attachments at the press, even through a slow upload.
+                val words = text; val pictures = pending.toList(); val videos = pendingVideos.toList()
+                DataClient.takeBack(box); busy = true; scope.launch {
                 try {
                     val t = DataClient.createThread(target, "", choice, emptyList(), box)
                     val uploaded = mutableListOf<DAttachedFile>()
-                    for (u in pendingVideos.toList()) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
-                    DataClient.send(t.id, text, pending.toList(), files = uploaded); DataClient.boxSent(box, text)
+                    for (u in videos) { uploaded.add(DataClient.attachFile(ctx, t.id, u)) }
+                    DataClient.send(t.id, words, pictures, files = uploaded); DataClient.boxSent(box, words)
                     created(t.id)
                 } catch (e: Exception) { err = e.message ?: ""; busy = false }
             } }
