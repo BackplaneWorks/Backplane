@@ -2122,10 +2122,9 @@ fn project_row_with_vu(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &
     let folder_shown: usize = folders_json.iter().map(|f| f["threads"].as_array().map_or(0, Vec::len)).sum();
     let live: Vec<Value> = if !q.is_empty() {
         sw.iter().filter(|x| !x.settled() && (hit(&p.name, q) || hit(x.title(), q))).map(|x| x.materialize(p, c)).collect()
-    } else if !every {
+    } else if !every || folded {
+        // a folded project hides all its swarms, working ones too; its own row's `running` and `needsCount` still count them
         vec![]
-    } else if folded {
-        sw.iter().filter(|x| !x.settled() && x.word() == "running").map(|x| x.materialize(p, c)).collect()
     } else {
         sw_unfolded.iter().map(|x| x.materialize(p, c)).collect()
     };
@@ -6247,13 +6246,7 @@ fn build_with_deferred<'a>(
                                             if matches!(w, "needs" | "failed") { sw_needs += 1; }
                                             let is_unfolded = w == "running" || (w == "idle" && c.now.saturating_sub(x.activity()) < crate::sidebar::SWARM_STALE);
                                             if is_unfolded { sw_unfolded_len += 1; }
-                                            if every_mode {
-                                                if entry.folded {
-                                                    if w == "running" { live.push(x.materialize(it.p, c)); }
-                                                } else if is_unfolded {
-                                                    live.push(x.materialize(it.p, c));
-                                                }
-                                            }
+                                            if every_mode && !entry.folded && is_unfolded { live.push(x.materialize(it.p, c)); }
                                         }
                                     }
                                     let mut new_base_vu = entry.base_valid_until;

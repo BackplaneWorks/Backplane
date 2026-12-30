@@ -733,15 +733,11 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   return null;
 }
 
-/** Whether a swarm row under a project should be shown in the sidebar. */
+/** Whether a swarm row under a project should be shown in the sidebar: never while the project is folded, working or not. */
 export function isSwarmVisibleUnderProject(sw: SectionThreadRow, folded: boolean): boolean {
   if (sw.settled) return false;
   if (sw.state === "done" || sw.state === "stopped") return false;
-  if (!folded) return true;
-  const working = sw.working ?? 0;
-  const monitoring = Boolean(sw.monitoring);
-  const needs = Boolean(parseNeed(sw.need)) || sw.word === "needs";
-  return ((working > 0 || monitoring) && sw.state !== "paused") || needs;
+  return !folded;
 }
 
 export interface StatusPill {

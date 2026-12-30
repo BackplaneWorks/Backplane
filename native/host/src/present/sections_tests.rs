@@ -2022,6 +2022,19 @@ fn proj_row_cache_swarm_patch_and_ended_index_jump_parity() {
         let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None);
     }
 
+    // A folded project lists no swarm, even one at work, but still counts it; an unfolded one lists its own
+    {
+        let c = Ctx { hub: "h1", now, query: "", open: &open, selected: "t1_00" };
+        let rows = cm.hydrate(&st, &far);
+        let (sec, _, _, _, _) = build_and_jump_cached_with_page(&st, &rows, &Value::Null, &c, None, None, None, None);
+        let all: Vec<&Value> = sec.as_array().unwrap().iter().flat_map(|s| s["rows"].as_array().unwrap()).collect();
+        let row = |t: &str| *all.iter().find(|r| r["title"] == t && r["swarms"].is_array()).unwrap();
+        assert_eq!(row("Folded")["folded"], true);
+        assert_eq!(row("Folded")["swarms"], json!([]));
+        assert_eq!(row("Folded")["running"], 2, "the member at work and its swarm");
+        assert_eq!(row("Mega")["swarms"].as_array().unwrap().len(), 1);
+    }
+
     // Mutate live swarms: swm1 fails (word -> failed, needsCount +1, running -1), swm2 completes (idle on folded p2)
     st.apply(&json!({"$":"TurnChanged","thread":"swm1","state":"failed","at":now + 2}));
     st.apply(&json!({"$":"TurnChanged","thread":"swm2","state":"completed","at":now + 3}));

@@ -66,18 +66,10 @@ pub fn add_value(add: &Value, role: &str) -> String { format!("add|{}|{}|{}", st
 
 // ---- the sidebar ----
 
-/// Whether a swarm row should show under a project row in the sidebar:
-/// settled or finished swarms never show; under a collapsed project (`folded`),
-/// only actively working/monitoring (unpaused) or attention-needing swarms show.
+/// Whether a swarm row should show under a project row in the sidebar: never under a
+/// folded project, working or not (an older hub still sends those), and never once settled or finished.
 pub fn visible_under_project(r: &Value, folded: bool) -> bool {
-    if r["settled"] == true { return false }
-    let state = string(r, "state");
-    if matches!(state.as_str(), "done" | "stopped") { return false }
-    if !folded { return true }
-    let working = r["working"].as_u64().unwrap_or(0);
-    let monitoring = r["monitoring"] == true;
-    let needs = r["need"].is_object() || matches!(r["word"].as_str(), Some("needs"));
-    ((working > 0 || monitoring) && state != "paused") || needs
+    !folded && r["settled"] != true && !matches!(r["state"].as_str(), Some("done" | "stopped"))
 }
 
 /// Context-menu items for a swarm row (hub-provided `menu` when present, else Pause/Resume + Stop swarm).
@@ -102,7 +94,7 @@ pub fn side_rows(cx: &mut Context<Backplane>, light: bool, project: &Value, open
     render_side_rows(cx, light, arr(project, "swarms"), open_room, ctl)
 }
 
-/// A project's swarm rows under its sidebar entry, applying collapsed-project visibility rules.
+/// A project's swarm rows under its sidebar entry, none while the project is folded.
 pub fn project_side_rows(cx: &mut Context<Backplane>, light: bool, project: &Value, open_room: &str, ctl: &mut Vec<CtlEntry>) -> Vec<AnyElement> {
     let folded = project["folded"] == true;
     render_side_rows(cx, light, arr(project, "swarms").filter(|r| visible_under_project(r, folded)), open_room, ctl)
@@ -876,6 +868,13 @@ pub fn controls(data: &Value) -> Vec<(String, String, Ctl)> {
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
+    #[test] fn a_folded_project_hides_every_swarm() {
+        let working = json!({"state": "active", "word": "running", "working": 5});
+        let needs = json!({"state": "active", "word": "needs", "need": {"line": "Paused"}});
+        assert!(!visible_under_project(&working, true) && !visible_under_project(&needs, true));
+        assert!(visible_under_project(&working, false) && visible_under_project(&needs, false));
+        assert!(!visible_under_project(&json!({"state": "done"}), false));
+    }
     use serde_json::json;
     #[test] fn post_sigs_and_diff_range_compute_minimal_splice() {
         let mut claims = HashMap::new();
