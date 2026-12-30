@@ -59,14 +59,14 @@ private enum WidgetPress {
                 let v: Any = switch a["value"] ?? .null { case .bool(let b): b; case .number(let n): n; default: t("value") }
                 _ = try await HubWire.call(h.socket, "widgets.act", ["id": widget, "do": "set", "key": t("key"), "value": v])
             case "prompt":
-                let to = await SurfaceHubs.widgetThread(t("thread")) { await SurfaceHubs.glance(h).glance.bub?.thread ?? "" }
-                guard !to.isEmpty else { throw HubWire.Refused(message: Tr.k("surface.talk.nobody")) }
+                let to = try await SurfaceHubs.widgetThread(t("thread")) { await SurfaceHubs.glance(h).glance.bub?.thread ?? "" }
                 try await SurfaceHubs.send(hub, thread: to, t("text"))
                 SurfaceNote.put(widget, Tr.k("surface.sent"), bad: false, hub: hub); return
             case "refresh": // the numbers are read again below; when the widget says how, its maker is asked for new ones too
                 if let w = SurfaceVault.widgets(hub).first(where: { $0.id == widget }), !w.how.isEmpty {
-                    let to = await SurfaceHubs.widgetThread(w.by) { await SurfaceHubs.glance(h).glance.bub?.thread ?? "" }
-                    if !to.isEmpty { try await SurfaceHubs.send(hub, thread: to, WidgetAsk.refresh(w)); SurfaceNote.put(widget, Tr.k("surface.widget.asked"), bad: false, hub: hub); return }
+                    let to = try await SurfaceHubs.widgetThread(w.by) { await SurfaceHubs.glance(h).glance.bub?.thread ?? "" }
+                    try await SurfaceHubs.send(hub, thread: to, WidgetAsk.refresh(w))
+                    SurfaceNote.put(widget, Tr.k("surface.widget.asked"), bad: false, hub: hub); return
                 }
             default: return
             }

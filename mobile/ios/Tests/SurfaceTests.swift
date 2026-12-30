@@ -144,8 +144,15 @@ check(HomeActions.dynamic(home, last: lastOne, hidden: true).allSatisfy { $0.sub
 check(HomeActions.route("talk") == .talk(hub: "", thread: "") && HomeActions.route("needs") == .needs && HomeActions.route("new") == .compose, "the fixed ones")
 check(HomeActions.route("resume", menu[1].info) == .project(hub: "h1", id: "p2", title: "Firmware") && HomeActions.route("resume") == nil && HomeActions.route("x") == nil, "resume needs a project")
 
-let directWidget = await SurfaceHubs.widgetThread("maker") { fatalError("explicit widget thread fetched glance") }
-let defaultWidget = await SurfaceHubs.widgetThread("") { "bub" }
+do {
+    _ = try await SurfaceHubs.widgetThread("") { "" }
+    check(false, "missing maker and Bub must refuse refresh")
+} catch let refusal as HubWire.Refused {
+    check(refusal.message == Tr.k("surface.talk.nobody"), "explain why refresh was not sent")
+}
+
+let directWidget = try await SurfaceHubs.widgetThread("maker") { fatalError("explicit widget thread fetched glance") }
+let defaultWidget = try await SurfaceHubs.widgetThread("") { "bub" }
 check(directWidget == "maker" && defaultWidget == "bub", "only untargeted widget actions need Bub")
 
 let composing = ToastReply(writing: true)
