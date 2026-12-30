@@ -3655,13 +3655,9 @@ function mountApp(): void {
     const threadId = selectedThreadId;
     const held = parts({ attachments, videos });
     const refused = (error: unknown) => {
-      if (selectedThreadId === threadId) {
-        composer.restoreDraftIfEmpty(text, held);
-        showSendError(error, "Command refused");
-      } else if (!draftStore.get(threadId) && !draftStore.getAttachments(threadId).length) {
-        draftStore.set(threadId, text);
-        draftStore.setAttachments(threadId, held);
-      }
+      const here = selectedThreadId === threadId;
+      composer.restoreCommand(threadId, here, draftStore, text, held);
+      if (here) showSendError(error, "Command refused");
     };
     type CommandResult = { kind?: string; thread?: string; q?: string; a?: string; text?: string; repo?: string;
       error?: string; errorCode?: string; machine?: string; note?: string; unsent?: string };

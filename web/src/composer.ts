@@ -4,7 +4,9 @@ import { preparePicture } from "./image-upload";
 import { pictureKey, type PictureUpload } from "./picture-uploads";
 import { sameParts } from "./sent-once";
 import {matchesKey} from "./keybinds";
-import { discardImages, insertImage } from "./image-tokens";
+import type { DraftStore } from "./drafts";
+import { draftWithEdit } from "./queue-strip";
+import { imageTokens, discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
 // Tall bordered input box ("Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw"),
 // slash-command popup (composer.complete), mentions popup, and bottom toolbar row
@@ -1213,6 +1215,24 @@ export class ComposerView {
   public beginCommand(word: string): void {
     this.setDraft(word + " ");
     this.updatePopups();
+  }
+
+  public restoreCommand(thread: string, here: boolean, drafts: DraftStore<PendingAttachment>, text: string, held: PendingAttachment[]): void {
+    const current = here ? this.getAttachments() : drafts.getAttachments(thread);
+    const offset = current.filter(a => !a.file).length;
+    if (offset) {
+      for (const {start, end, n} of imageTokens(text, held.filter(a => !a.file).length).reverse()) {
+        text = text.slice(0, start) + `[Image ${offset + n}]` + text.slice(end);
+      }
+    }
+    const next = draftWithEdit(here ? this.getDraft() : drafts.get(thread), text);
+    if (here) {
+      this.setAttachments([...current, ...held]);
+      this.setDraft(next);
+    } else {
+      drafts.set(thread, next);
+      drafts.setAttachments(thread, [...current, ...held]);
+    }
   }
 
   /** Restore a failed send's draft and attachments only while the composer is still empty. */
