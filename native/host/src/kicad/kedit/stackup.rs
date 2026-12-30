@@ -679,8 +679,8 @@ pub fn run_file(path: &str, args: &[&Value]) -> Result<(Vec<Value>, bool), Strin
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let (out, new) = run_text(&text, args)?;
     let Some(new) = new else { return Ok((out, false)) };
-    let tmp = format!("{path}.stackup.tmp");
-    std::fs::write(&tmp, new).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| { let _ = std::fs::remove_file(&tmp); format!("cannot write {path}: {e}") })?;
+    crate::files::syncsafe::write_atomic(std::path::Path::new(path), new.as_bytes())
+        .map_err(|e| format!("cannot write {path}: {e}"))?;
     Ok((out, true))
 }
 
@@ -927,6 +927,8 @@ mod tests {
     #[test] fn the_file_is_rewritten_whole_or_not_at_all() {
         let dir = crate::plat::tmp::dir("kedit-stackup");
         let p = dir.join("b.kicad_pcb"); std::fs::write(&p, board(4)).unwrap(); let path = p.to_string_lossy().to_string();
+        let neighbor = dir.join("b.kicad_pcb.stackup.tmp");
+        std::fs::write(&neighbor, "earlier recovery data").unwrap();
         let (out, wrote) = run_file(&path, &[&json!("get")]).unwrap();
         assert!(!wrote); assert_eq!(out[0]["stackup"]["copper_layers"], 4);
         let (out, wrote) = run_file(&path, &[&json!({"preset": "JLC04161H-7628"}), &json!({"finish": "ENIG"}), &json!("get")]).unwrap();
@@ -936,7 +938,7 @@ mod tests {
         let before = std::fs::read_to_string(&p).unwrap();
         assert!(run_file(&path, &[&json!({"finish": "ENIG"}), &json!({"finish": "shiny"})]).is_err());
         assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
-        assert!(!dir.join("b.kicad_pcb.stackup.tmp").exists());
+        assert_eq!(std::fs::read_to_string(neighbor).unwrap(), "earlier recovery data");
         assert!(run_file(&dir.join("b.kicad_sch").to_string_lossy(), &[&json!("get")]).unwrap_err().contains(".kicad_pcb"));
     }
 }
