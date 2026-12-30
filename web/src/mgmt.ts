@@ -133,6 +133,8 @@ export class MgmtStrip {
   private planDrawTool: PlanDrawTool = "select";
   private planZoneRailIdx = 0;
   private planNoteOpen = false;
+  private planNoteDrafts = new Map<string, string>();
+  private planNoteBusyIds = new Set<string>();
   private planMoveLayerOpen = false;
   private planCanvas: PlanFloorplannerCanvas | null = null;
   private planCommitFields: ((id: string, fields: Record<string, unknown>) => void) | null = null;
@@ -214,6 +216,8 @@ export class MgmtStrip {
     this.planHydratedDraw = null;
     this.planHydratedPlacements = null;
     this.planNoteOpen = false;
+    this.planNoteDrafts.clear();
+    this.planNoteBusyIds.clear();
     this.planMoveLayerOpen = false;
     this.planCanvas?.destroy();
     this.planCanvas = null;
@@ -265,6 +269,8 @@ export class MgmtStrip {
       this.planHydratedBoard = null;
       this.planHydratedDraw = null;
       this.planNoteOpen = false;
+      this.planNoteDrafts.clear();
+      this.planNoteBusyIds.clear();
       this.planMoveLayerOpen = false;
       this.planCanvas?.destroy();
       this.planCanvas = null;
@@ -458,6 +464,21 @@ export class MgmtStrip {
       document.activeElement instanceof HTMLElement &&
       this.panelEl.contains(document.activeElement) &&
       (document.activeElement === this.planCanvas.root || this.planCanvas.root.contains(document.activeElement));
+    const prevNoteInput =
+      this.openPanel === "plan" &&
+      this.planNoteOpen &&
+      document.activeElement &&
+      this.panelEl.contains(document.activeElement) &&
+      (document.activeElement as Element).getAttribute?.("data-testid") === "mgmt-plan-note-input"
+        ? (document.activeElement as HTMLInputElement)
+        : null;
+    const keepNoteFocus = prevNoteInput
+      ? {
+          id: prevNoteInput.getAttribute("data-plan-item") || "",
+          start: prevNoteInput.selectionStart,
+          end: prevNoteInput.selectionEnd,
+        }
+      : null;
     const body = document.createDocumentFragment();
     if (this.errorMsg) {
       const err = document.createElement("div");
@@ -485,6 +506,20 @@ export class MgmtStrip {
     this.panelEl.replaceChildren(body);
     if (keepCanvasFocus) {
       this.planCanvas?.root.focus({ preventScroll: true });
+    } else if (
+      keepNoteFocus &&
+      keepNoteFocus.id &&
+      this.openPanel === "plan" &&
+      this.planNoteOpen &&
+      this.planSelectedId === keepNoteFocus.id
+    ) {
+      const nextNote = this.panelEl.querySelector<HTMLInputElement>('[data-testid="mgmt-plan-note-input"]');
+      if (nextNote && nextNote.getAttribute("data-plan-item") === keepNoteFocus.id && !nextNote.disabled) {
+        nextNote.focus({ preventScroll: true });
+        if (keepNoteFocus.start !== null && keepNoteFocus.end !== null) {
+          try { nextNote.setSelectionRange(keepNoteFocus.start, keepNoteFocus.end); } catch { /* ignore */ }
+        }
+      }
     }
   }
 
@@ -1322,16 +1357,18 @@ export class MgmtStrip {
       return wrap;
     }
 
-    const sendPlan = (method: Family<"plan">, params: Record<string, unknown>): void => {
+    const sendPlan = (method: Family<"plan">, params: Record<string, unknown>): Promise<boolean> => {
       const gen = this.watchGen;
       const proj = this.project;
       this.planStatus = "";
-      void this.cb.hub.rpc(method, { pro: proj, ...params })
+      return this.cb.hub.rpc(method, { pro: proj, ...params })
+        .then(() => true)
         .catch((e) => {
-          if (gen !== this.watchGen || proj !== this.project) return;
+          if (gen !== this.watchGen || proj !== this.project) return false;
           this.planOptimistic.clear();
           this.planStatus = e instanceof Error ? e.message : t("gpui.mgmt.plan.refused", "KiCad refused");
           this.render();
+          return false;
         });
     };
 
@@ -2255,30 +2292,52 @@ export class MgmtStrip {
         }
 
         if (this.planNoteOpen) {
+          const itemId = selItem.id;
+          const isBusy = this.planNoteBusyIds.has(itemId);
           const nf = document.createElement("form");
           nf.className = "bp-plan-note-form";
           const ni = document.createElement("input");
           ni.type = "text";
           ni.className = "bp-plan-note-input";
           ni.setAttribute("data-testid", "mgmt-plan-note-input");
+          ni.setAttribute("data-plan-item", itemId);
           ni.placeholder = t("gpui.mgmt.plan.note.placeholder", "Steering note for router…");
+          ni.value = this.planNoteDrafts.get(itemId) ?? "";
+          ni.disabled = isBusy;
+          ni.addEventListener("input", () => {
+            if (ni.value) this.planNoteDrafts.set(itemId, ni.value);
+            else this.planNoteDrafts.delete(itemId);
+          });
           const nb = document.createElement("button");
           nb.type = "submit";
           nb.className = "primary bp-mgmt-btn bp-plan-mini-btn";
           nb.setAttribute("data-testid", "mgmt-plan-note-submit");
           nb.textContent = t("gpui.mgmt.plan.addnote", "Add note");
+          nb.disabled = isBusy;
           nf.append(ni, nb);
           nf.addEventListener("submit", (e) => {
             e.preventDefault();
+            if (this.planNoteBusyIds.has(itemId)) return;
             const txt = ni.value.trim();
             if (!txt) return;
-            ni.value = "";
-            this.planNoteOpen = false;
+            const gen = this.watchGen;
+            const proj = this.project;
             const baseRev = typeof d.revision === "number" ? d.revision : undefined;
-            this.render();
-            sendPlan("plan.update", {
-              ops: [{ op: "note", target: selItem!.id, text: txt }],
+            this.planNoteDrafts.set(itemId, ni.value);
+            this.planNoteBusyIds.add(itemId);
+            ni.disabled = true;
+            nb.disabled = true;
+            void sendPlan("plan.update", {
+              ops: [{ op: "note", target: itemId, text: txt }],
               ...(baseRev !== undefined ? { base: baseRev } : {}),
+            }).then((ok) => {
+              if (gen !== this.watchGen || proj !== this.project) return;
+              this.planNoteBusyIds.delete(itemId);
+              if (ok) {
+                this.planNoteDrafts.delete(itemId);
+                if (this.planSelectedId === itemId) this.planNoteOpen = false;
+              }
+              this.render();
             });
           });
           ins.appendChild(nf);

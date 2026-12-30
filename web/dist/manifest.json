@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 958925,
+  "totalAssetGzipBytes": 959262,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1285,7 +1285,7 @@
     "web/src/methods.ts": "a98c37639aa5bd833d55ce392d4b220a83a70455daaa018e69d83fe07cdbf0aa",
     "web/src/mgmt-lazy.ts": "dd4fddad8cfcbcd82d6437ab9301341e80fc3360f0625945faf57e089ab44679",
     "web/src/mgmt-model.ts": "57ff7b24b66b2f2e6262f061307b7e769fea8f0cb6b827beb672f98b5aeb4502",
-    "web/src/mgmt.ts": "cd2f209ca08c58a02d976de3d3c01c2b8e069a600f21344f137df7db31d77feb",
+    "web/src/mgmt.ts": "da6e17dd116a9493b067bce4d5d759b60c642d37c1a7e999f51c7cfb3e2364d1",
     "web/src/model-picker-model.ts": "42f91d56a23da81c5caae40e37867887e6ed8e594eedcd7f3ebd75f36819b4df",
     "web/src/notify-model.ts": "49f5e192258a481ef434b7800f4507d7dea6625825fd6453c4b0d7b2f510eafd",
     "web/src/notify-sound.ts": "e6a51bd4a2feb4dbade796d8ecc9511bce23181082a455a7b505b978709f12bd",
@@ -1463,9 +1463,9 @@
       "sha256": "eab9fb28b32d3c1e9a030ebe4a20d1f886664463f5093fa6acb9cea02c2c2838"
     },
     "assets/mgmt.js": {
-      "bytes": 117340,
-      "gzipBytes": 31861,
-      "sha256": "69e64562d419ffc0ff28c3274ee1249d990a9a0b0742e1e78284467d66df971c"
+      "bytes": 118747,
+      "gzipBytes": 32198,
+      "sha256": "ec8fdc953374f46eb5161f117a825d90b96af2fd2eb8b1c0a1ae3de1a3c896ba"
     },
     "assets/notify.mp3": {
       "bytes": 12581,
