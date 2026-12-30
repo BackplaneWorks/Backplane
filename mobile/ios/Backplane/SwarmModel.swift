@@ -171,6 +171,7 @@ enum Swarm {
     /// A re-read after `since` added to what is shown: new posts at the end, a post already shown replaced in place (a held mark may come later).
     static func merge(_ old: [DSwarmPost], _ new: [DSwarmPost]) -> [DSwarmPost] {
         // a post that waited for the swarm's home is listed again while it waits, and under its board id once it was sent
+        if new.isEmpty && !old.contains(where: { $0.pending }) { return old }
         let kept = old.filter { !$0.pending }
         var out = kept; var at = Dictionary(kept.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
         for p in new { if let i = at[p.id] { out[i] = p } else { at[p.id] = out.count; out.append(p) } }
