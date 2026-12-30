@@ -138,23 +138,8 @@ impl Run<'_> {
                 json!({"header":self.header(&Value::Null),"item_ids":ids}),
             )
             .await?;
-        let deleted = response["deleted_items"]
-            .as_array()
-            .ok_or("missing route deletion results")?;
-        if deleted.len() != ids.len() {
-            return Err(format!(
-                "KiCad returned {} deletion results for {} route items",
-                deleted.len(),
-                ids.len()
-            ));
-        }
-        for d in deleted {
-            match d["status"].as_str().unwrap_or("missing delete status") {
-                "IDS_OK" => (),
-                "IDS_DEFERRED" => self.deferred += 1,
-                status => return Err(format!("route delete: {status} {}", d["id"]["value"])),
-            }
-        }
+        let (_, deferred) = batch::check_delete_response(&response, ids.len(), false)?;
+        self.deferred += deferred;
         Ok(())
     }
 }
@@ -242,7 +227,7 @@ mod tests {
     #[test]
     fn refused_create_does_not_allow_ripup_to_commit() {
         assert!(check_items(
-            &json!({"status":"IRS_INVALID_DOCUMENT"}),
+            &json!({"status":"IRS_DOCUMENT_NOT_FOUND"}),
             "created_items",
             1
         )

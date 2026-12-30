@@ -2998,18 +2998,26 @@ impl Run<'_> {
                     if spec.optional { return Ok(json!({"deleted": 0})) }
                     return Err(format!("nothing matches {}", &op["delete"]))
                 }
-                // an item of a sheet used more than once is there once: the first use's request removes it
-                let mut seen = std::collections::HashSet::new(); if !self.board { ids.retain(|(id, _)| seen.insert(id.to_string())) }
+                // KiCad returns one deletion result per distinct KIID, including for mixed-case UUIDs.
+                // On a reused sheet, keep the first use's request.
+                let mut seen = std::collections::HashSet::new();
+                ids.retain(|(id, _)| id["value"].as_str().is_none_or(|v| seen.insert(v.to_ascii_lowercase())));
                 self.begin_update().await?; let mut by: Vec<(Value, Vec<Value>)> = vec![];
                 for (id, sheet) in ids { match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.push(id), None => by.push((sheet, vec![id])) } }
+                let before = self.deferred;
                 let mut n = 0usize;
                 for (sheet, ids) in by {
                     let sent_n = ids.len();
                     let r = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&sheet), "item_ids": ids})).await?;
-                    n += batch::check_delete_response(&r, sent_n, spec.optional)?;
+                    let (count, deferred) = batch::check_delete_response(&r, sent_n, spec.optional)?;
+                    n += count;
+                    self.deferred += deferred;
                 }
                 if n > 0 && refill { self.staged_refill.all = true }
-                Ok(if also.is_empty() { json!({"deleted": n}) } else { json!({"deleted": n, "also_on": also}) })
+                let mut out = json!({"deleted": n});
+                if !also.is_empty() { out["also_on"] = json!(also); }
+                if self.deferred > before { out["deferred"] = json!(self.deferred - before); }
+                Ok(out)
             }
             "corridor" => {
                 if !self.board { return Err("corridor needs a board".into()) }
@@ -4306,6 +4314,22 @@ mod tests {
         fn sheet_texts(&self) -> Option<Vec<String>> { Some(self.texts.clone()) }
         fn caps(&self) -> Vec<String> { vec![super::super::blood::SHEETS_CAP.into()] }
     }
+    #[tokio::test] async fn delete_sends_each_uuid_once_on_boards_and_sheets() {
+        let a = "abcde123-1234-4000-8000-123456789012";
+        let b = "abcde123-1234-4000-8000-123456789013";
+        let args = json!({"ops":[{"delete":[a, b, a, b.to_ascii_uppercase()]}], "check":false});
+        let expected = json!([{"value":a}, {"value":b}]);
+        let board = fake(None);
+        let out = run(&board, "/p/b.kicad_pcb", &args).await.unwrap();
+        assert_eq!(out["results"][0]["deleted"], 2);
+        assert_eq!(sent(&board, "DeleteItems")["item_ids"], expected);
+        let sch = Repeated { texts: vec![], log: Mutex::new(vec![]) };
+        let out = run(&sch, "/p/b.kicad_sch", &args).await.unwrap();
+        assert_eq!(out["results"][0]["deleted"], 2);
+        let log = sch.log.into_inner().unwrap();
+        assert_eq!(log.iter().find(|(t, _)| t == "DeleteItems").unwrap().1["item_ids"], expected);
+    }
+
     #[test] fn a_repeated_sheet_has_a_row_for_each_use_and_says_what_an_edit_shares() {
         let file = |a: &str, b: &str| format!("(kicad_sch\n\t(symbol\n\t\t(uuid \"s1\")\n\t\t(property \"Reference\" \"{b}\")\n\t\t(property \"Value\" \"LM\")\n\t\t(instances (project \"b\" (path \"/root/a\" (reference \"{a}\") (unit 1)) (path \"/root/b\" (reference \"{b}\") (unit 1))))\n\t)\n)");
         let try_on = |text: String, ops: Value| { let k = Repeated { texts: vec![text], log: Mutex::new(vec![]) };
