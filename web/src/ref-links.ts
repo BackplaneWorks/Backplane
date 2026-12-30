@@ -54,12 +54,26 @@ function rawWords(s: string): boolean {
 }
 
 function missingText(kind: string, away: boolean): string {
-  switch (kind) {
-    case "project": return t("ref.project.unknown", "Unknown project");
-    case "room": return t("ref.room.unknown", "Unknown room");
-    case "bot": return t("ref.bot.unknown", "Unknown bot");
-    default: return away ? t("ref.thread.away", "Thread on another machine") : t("ref.thread.unknown", "Unknown thread");
-  }
+  return kind === "project" ? t("ref.project.unknown", "Unknown project")
+    : kind === "room" ? t("ref.room.unknown", "Unknown room")
+    : kind === "bot" ? t("ref.bot.unknown", "Unknown bot")
+    : away ? t("ref.thread.away", "Thread on another machine") : t("ref.thread.unknown", "Unknown thread");
+}
+
+function part(parent: Node, tag: string, cls: string, text: string): HTMLElement {
+  const e = document.createElement(tag);
+  e.className = cls;
+  e.textContent = text;
+  parent.appendChild(e);
+  return e;
+}
+
+/** A link that leaves Backplane: a web address in a new tab, or a mail address. */
+export function outsideLink(parent: Node, href: string, text: string): HTMLAnchorElement {
+  const a = part(parent, "a", "bp-md-link", text) as HTMLAnchorElement;
+  a.href = href;
+  if (!href.startsWith("mailto:")) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
+  return a;
 }
 
 /** What the pill says: the hub's name, or the author's own words under the project's name (present/reflabel.rs `said`). */
@@ -85,19 +99,10 @@ export function linkPill(uri: string, label: string, links: MessageLink[] | unde
   a.href = "#";
   a.setAttribute("data-bp-link", to);
   a.setAttribute("data-ref-word", uri);
-  a.setAttribute("data-testid", "link-pill");
   a.title = missing ? words : link?.title || words;
   const sigil = /^[%#@]/.test(words) ? words[0] : "";
-  if (sigil) {
-    const s = document.createElement("span");
-    s.className = "bp-ref-sigil";
-    s.textContent = sigil;
-    a.appendChild(s);
-  }
-  const l = document.createElement("span");
-  l.className = "bp-ref-label";
-  l.textContent = words.slice(sigil.length);
-  a.appendChild(l);
+  if (sigil) part(a, "span", "bp-ref-sigil", sigil);
+  part(a, "span", "bp-ref-label", words.slice(sigil.length));
   a.addEventListener("click", (ev) => {
     ev.preventDefault();
     if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
@@ -127,12 +132,7 @@ export function appendAddresses(parent: Node, text: string, rest: (parent: Node,
     let href = "mailto:" + word;
     if (web) { try { const u = new URL(word); if (!u.hostname || u.username || u.password) continue; href = word; } catch { continue; } }
     if (m.index > at) rest(parent, text.slice(at, m.index));
-    const a = document.createElement("a");
-    a.className = "bp-md-link";
-    a.href = href;
-    if (web) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
-    a.textContent = word;
-    parent.appendChild(a);
+    outsideLink(parent, href, word);
     at = m.index + word.length;
   }
   if (at < text.length) rest(parent, text.slice(at));

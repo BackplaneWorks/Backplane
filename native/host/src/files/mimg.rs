@@ -18,7 +18,7 @@ fn sep(c: char) -> bool { matches!(c, ' ' | '\n' | '\t' | '\r' | '(' | ')' | '['
 fn abs_or_home(p: &str) -> bool { crate::plat::fs::is_abs(p) || p.starts_with("~/") }
 /// Img.is_image
 pub fn is_image(p: &str) -> bool {
-    abs_or_home(p) && crate::present::filelink::local_spelling(p)
+    abs_or_home(p) && crate::present::spelling::local_spelling(p)
         && has_ext(p)
         && crate::md::links::share_route(p).is_none()
         && crate::md::links::blob_route(p).is_none()
@@ -75,7 +75,7 @@ fn without_code(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 fn exists(p: &str) -> bool { match source(p) { Ok(f) => std::fs::symlink_metadata(&f).map_or(false, |m| m.is_file()), Err(_) => false } }
-fn is_dir(p: &str) -> bool { if !crate::present::filelink::local_spelling(p) { return false } let f = match p.strip_prefix("~/") { Some(r) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(r), None => PathBuf::from(p) }; f.is_absolute() && std::fs::metadata(&f).map_or(false, |m| m.is_dir()) }
+fn is_dir(p: &str) -> bool { if !crate::present::spelling::local_spelling(p) { return false } let f = match p.strip_prefix("~/") { Some(r) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(r), None => PathBuf::from(p) }; f.is_absolute() && std::fs::metadata(&f).map_or(false, |m| m.is_dir()) }
 #[inline]
 fn line_bare_image_name(line: &str) -> Option<&str> {
     let t = line.trim_start().trim_start_matches(|c: char| matches!(c, '-' | '*' | '+' | '>' | '`' | ' ' | '\t'));
@@ -96,7 +96,7 @@ fn paths_with_cleaned(cleaned: &str, check_folders: bool) -> Vec<String> {
             let name = bare(w);
             let decoded;
             let p = if w.trim_start_matches(['*', '~']).starts_with("file://") {
-                decoded = crate::present::filelink::url_path(name);
+                decoded = crate::present::spelling::url_path(name);
                 decoded.as_str()
             } else { name };
             if is_image(p) {
@@ -408,7 +408,7 @@ fn normalize_source_path(file: PathBuf) -> PathBuf {
 
 fn source_with(src: &str, normalize: impl FnOnce(PathBuf) -> PathBuf) -> Result<PathBuf, &'static str> {
     // (Windows: a backslash is a separator there, not refused)
-    if src.len() > 1024 || (cfg!(windows) && (src.chars().skip(2).any(|c| c == ':') || super::fm::check_win_path(src).is_err())) || !crate::present::filelink::local_spelling(src) || src.contains(['\0', '\r', '\n']) || (cfg!(unix) && src.contains('\\')) || src.split(crate::plat::fs::SEPS).any(|x| x == "." || x == "..") { return Err("Invalid image path") }
+    if src.len() > 1024 || (cfg!(windows) && (src.chars().skip(2).any(|c| c == ':') || super::fm::check_win_path(src).is_err())) || !crate::present::spelling::local_spelling(src) || src.contains(['\0', '\r', '\n']) || (cfg!(unix) && src.contains('\\')) || src.split(crate::plat::fs::SEPS).any(|x| x == "." || x == "..") { return Err("Invalid image path") }
     let file = match src.strip_prefix("~/") { Some(rest) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(rest), None => PathBuf::from(src) };
     let l = file.to_string_lossy().to_lowercase();
     if !file.is_absolute() || !(l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".gif") || l.ends_with(".webp") || l.ends_with(".bmp")) { return Err("Invalid image path") }
