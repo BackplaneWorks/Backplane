@@ -2,6 +2,7 @@
 // Hidden cleanly when `focus.enabled` is OFF (default). Driven 100% by hub `focus.*` RPCs.
 import type { Family } from "./methods";
 import { trs } from "./i18n";
+import { HeldReply } from "./held-reply";
 import type { HubClient } from "./ws";
 
 export interface FocusPillar {
@@ -165,6 +166,7 @@ export const FOCUS_SHUT_MS = 10_000;
 
 export class FocusView {
   private hub: HubClient;
+  private readonly held = new HeldReply();
   private soonTimer: ReturnType<typeof setTimeout> | null = null;
   private askedAt = -Infinity;
   private onStateChange: (snap: FocusSnapshot) => void;
@@ -204,7 +206,7 @@ export class FocusView {
     this.soonTimer = null;
     this.askedAt = Date.now();
     try {
-      const res = await this.hub.rpc<{ result?: FocusSnapshot } & Partial<FocusSnapshot>>("focus.get", {});
+      const res = await this.hub.rpcHeld<{ result?: FocusSnapshot } & Partial<FocusSnapshot>>(this.held, "focus.get", {});
       const data = (res && typeof res === "object" && "result" in res && res.result ? res.result : res) as FocusSnapshot;
       this.snap = data && typeof data.enabled === "boolean"
         ? data

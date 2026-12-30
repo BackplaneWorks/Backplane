@@ -4110,12 +4110,12 @@ async fn launched_thread_links_push_live_and_persist_across_reload() {
     assert_eq!(say_reloaded["launched"][0]["url"], "backplane://thread/t2");
 }
 
-/// Answers a list of 60 rows, one of them with the number of times it was asked; refuses at the fifth.
+/// Answers a list of 60 rows, one of them with the number of times it was asked, seven a list; refuses at the fifth.
 struct Lists(std::sync::atomic::AtomicU64);
 impl RpcHandler for Lists {
-    fn methods(&self) -> &'static [&'static str] { &["swarm.list"] }
+    fn methods(&self) -> &'static [&'static str] { &["swarm.list", "focus.get"] }
     fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> {
-        let n = 1 + self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = 1 + self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 7;
         let rows: Vec<Value> = (0..60).map(|i| json!({"id":format!("sw{i}"),"name":format!("Näher am Rand {i}"),"count":if i == 30 { n } else { 0 }})).collect();
         Box::pin(async move { vec![if n == 5 { json!({"t":"reply","id":id,"ok":false,"error":"no"}) } else { json!({"t":"reply","id":id,"ok":true,"result":{"swarms":rows}}) }] })
     }
@@ -4128,7 +4128,7 @@ async fn the_lists_read_again_and_again_come_as_what_changed_in_them() {
     let (h, port) = up("lists-patch").await;
     h.register_rpc(Arc::new(Lists(Default::default())));
     let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
-    for m in ["swarm.list"] {
+    for m in ["swarm.list", "focus.get"] {
         assert_eq!(super::patched(m), Some(m));
         let name = |v: &Value| hex(id(v.to_string().as_bytes()));
         let count = |v: &Value| v["swarms"][30]["count"].as_u64().unwrap();
