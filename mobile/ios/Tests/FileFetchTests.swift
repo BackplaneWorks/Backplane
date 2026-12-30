@@ -81,6 +81,11 @@ let f = try! JSONDecoder().decode(DFileLink.self, from: Data(j.utf8))
 check(f == DFileLink(path: "/x/y.zip", name: "y.zip", size: 104857600, open: "download", project: "pa", absPath: "/real/x/y.zip"), "decode \(f)")
 check(FileFetch.find("/real/x/y.zip", in: [f])?.project == "pa", "find by absPath")
 
+let downloadA = DownloadSource(hub: "A"), downloadB = DownloadSource(hub: "B")
+let queryA = FileFetch.fileQuery(path: "board.pdf", thread: "t")
+check(downloadA.key("/file", queryA) != downloadB.key("/file", queryA), "separate rows and partial files on two hubs")
+check(downloadA.accepts("A") && !downloadA.accepts("B") && !downloadA.accepts(""), "retry only on the original hub")
+
 // resume planning
 check(FileFetch.ask(have: 0, etag: "\"1-2\"").isEmpty, "nothing yet")
 check(FileFetch.ask(have: 500, etag: "").isEmpty, "no tag: the start again")

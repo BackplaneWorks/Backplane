@@ -3,7 +3,7 @@ import Foundation
 // One download, start to whole (docs/file-links.md, "Resuming downloads"): the requests FileFetch plans, each answer's body streamed straight into the
 // `.part` file, never held in memory. Foundation only.
 enum FileFetchRun {
-    /// Where to ask, as it is now (the hub the app is connected to may change between tries); nil: not connected.
+    /// Where to ask, as it is now (the original hub may reconnect between tries); nil: not connected.
     struct Where { var url: URL; var token: String? }
     enum Out: Equatable { case whole(URL); case fail(String) }
     /// Each answer's head as it comes (the Range asked, or "-", and the status): a hook for tests, unset in the app.
