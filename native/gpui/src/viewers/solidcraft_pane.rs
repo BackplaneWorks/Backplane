@@ -254,6 +254,7 @@ pub fn opening_file(info: &Value, want: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneStatus {
     PoppedOut,
+    External(String),
     Ready,
     NotInstalled,
     Installing { done: u64, total: u64 },
@@ -265,6 +266,9 @@ pub enum PaneStatus {
 
 /// The header's Full screen / Pop out / Bring back: only with a SolidCraft window, in the pane or popped out.
 pub fn window_tools(st: &PaneStatus) -> bool { matches!(st, PaneStatus::Ready | PaneStatus::PoppedOut) }
+
+// AppKit does not adopt SolidCraft frames. Its native event queue is for KiCad.
+const SEPARATE_WINDOW: bool = cfg!(target_os = "macos");
 
 pub fn pane_status(info: &Value, has_child: bool, popped: bool) -> PaneStatus {
     if popped {
@@ -278,6 +282,8 @@ pub fn pane_status(info: &Value, has_child: bool, popped: bool) -> PaneStatus {
         Some("ready") => {
             if has_child {
                 PaneStatus::Ready
+            } else if SEPARATE_WINDOW {
+                PaneStatus::External(trs("SolidCraft is open in its own window."))
             } else {
                 PaneStatus::Starting(trs("Waiting for SolidCraft window…"))
             }
@@ -910,7 +916,7 @@ impl SolidCraftPane {
 
     pub fn settled(&self) -> Option<&'static str> {
         match self.status() {
-            PaneStatus::Ready | PaneStatus::PoppedOut => Some("ready"),
+            PaneStatus::Ready | PaneStatus::PoppedOut | PaneStatus::External(_) => Some("ready"),
             PaneStatus::Failed(_) => Some("error"),
             PaneStatus::NotInstalled | PaneStatus::Stopped => Some("empty"),
             PaneStatus::Installing { .. } | PaneStatus::Starting(_) | PaneStatus::Unresponsive(_) => {
@@ -1346,7 +1352,7 @@ impl SolidCraftPane {
     }
 
     fn ensure_tick(&mut self, cx: &mut Context<Self>) {
-        if self.ticking {
+        if SEPARATE_WINDOW || self.ticking {
             return;
         }
         self.ticking = true;
@@ -1957,7 +1963,7 @@ impl Render for SolidCraftPane {
                         .into_any_element(),
                 )
             }
-            PaneStatus::Starting(msg) => Some(
+            PaneStatus::Starting(msg) | PaneStatus::External(msg) => Some(
                 div()
                     .w_full()
                     .flex_grow()
@@ -3012,6 +3018,20 @@ impl Backplane {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn ready_without_an_adopted_frame() {
+        let ready = json!({"state":"ready"});
+        let status = pane_status(&ready, false, false);
+        if cfg!(target_os = "macos") {
+            assert!(matches!(status, PaneStatus::External(_)));
+        } else {
+            assert!(matches!(status, PaneStatus::Starting(_)));
+        }
+        assert!(!window_tools(&status));
+        assert_eq!(pane_status(&ready, true, false), PaneStatus::Ready);
+        assert_eq!(pane_status(&ready, false, true), PaneStatus::PoppedOut);
+    }
 
     #[test]
     fn packed_step_and_osd_open_in_mech() {
