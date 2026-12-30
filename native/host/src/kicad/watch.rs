@@ -9,6 +9,8 @@ use crate::{api::{Caller, Fut, RpcHandler}, hub::{Hub, Pushed}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, Mutex}, time::Duration};
 
+mod selection;
+
 const READERS: usize = 2;
 /// The most Mech parts meshed ahead when one is shown.
 const WARM_MECH: usize = 24;
@@ -1466,7 +1468,7 @@ pub fn board_under_root(root: &str, board: &str) -> bool {
 }
 
 impl RpcHandler for KicadRpc {
-    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.resync", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "sexcrandr.open", "sexcrandr.pane", "kicad.install", "kicad.install.cancel", "kicad.optimize", "viewer.state", "history.steps"] }
+    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.resync", "kicad.box_select", "kicad.mech_select", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "sexcrandr.open", "sexcrandr.pane", "kicad.install", "kicad.install.cancel", "kicad.optimize", "viewer.state", "history.steps"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1586,6 +1588,12 @@ impl RpcHandler for KicadRpc {
                 "viewer.state" => { // the client says what its viewer shows (the thread is the raw id)
                     viewer_report_from(who.client, &s("thread"), p.get("state").cloned().unwrap_or(Value::Null));
                     vec![json!({"t":"reply","id":id,"ok":true})]
+                }
+                "kicad.box_select" | "kicad.mech_select" => {
+                    match selection::query(&self.0, who.client, &s("key"), method == "kicad.mech_select", p).await {
+                        Ok(v) => vec![json!({"t":"reply","id":id,"ok":true,"result":v})],
+                        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
+                    }
                 }
                 "kicad.probe" => {
                     let m = self.0.probe(who.client, &s("key"), &s("name"), &s("value")).await;

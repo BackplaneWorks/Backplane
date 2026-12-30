@@ -209,7 +209,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "viewer.diff"
         | "viewer.review"
         | "viewer.files"
-        | "viewer.resync" | "viewer.info"
+        | "viewer.resync" | "viewer.box_select" | "viewer.mech_select" | "viewer.info"
         | "viewer.layers"
         | "viewer.layout"
         | "viewer.probe"

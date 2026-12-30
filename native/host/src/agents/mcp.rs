@@ -2,6 +2,7 @@
 //! one URL per thread and process generation (`/mcp/<thread>.<gen>?k=<HMAC>`), as src/core/mcp and server's
 //! Mcp.* do.
 //! tools/list is the JS hub's own definitions (fixtures/mcp-tools.json) for the tools implemented, plus the order tools, which depend on the thread (settings/order.rs).
+pub(crate) mod activity;
 mod gate;
 pub(crate) mod page;
 mod human;
@@ -737,7 +738,9 @@ impl Mcp {
                 loop { tokio::select! { r = &mut run => break r, r = sock.read(&mut probe) => if matches!(r, Ok(0) | Err(_)) { return None } } } }
             "kicad_bring_back" => ag.tool_bring_back(thread, &a).await,
             // the person's KiCad (and Backplane's viewers) select what the agent names (kicad/xprobe.rs), as a reference clicked in the chat does
-            "kicad_select" => { let mut p = a.clone(); p["project"] = json!(crate::files::kicad::canonical::route(sv(&a, "path"))); match crate::files::kicad::xprobe::select(&ag.hub, &p).await { Ok(v) => (true, v), Err(e) => fail(&e) } }
+            "kicad_select" => {
+                let _presence = activity::begin(&ag.hub, thread, name, &a, sv(&a, "path"), false).await;
+                let mut p = a.clone(); p["project"] = json!(crate::files::kicad::canonical::route(sv(&a, "path"))); match crate::files::kicad::xprobe::select(&ag.hub, &p).await { Ok(v) => (true, v), Err(e) => fail(&e) } }
             // the person's running Altium Designer (Windows): a DelphiScript run in it (altium/live.rs)
             "altium_status" => match crate::files::altium::live::run(crate::files::altium::live::STATUS_SCRIPT, 30).await {
                 Ok(r) if r.ok => (true, json!({"running": true, "status": r.output})),

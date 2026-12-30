@@ -28,7 +28,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -3710,6 +3710,12 @@ async fn crew_pushes(hub: &Arc<Hub>, subs: &mut Subs, ids: &[String]) -> Vec<Val
     out
 }
 /// Out-of-band UI updates. Raw agent deltas belong to the log protocol only.
+fn viewer_activity(f: &Value, viewer: &str, subscribed: bool) -> Option<Value> {
+    let thread = s(f, "thread");
+    if thread.is_empty() || !(subscribed || viewer == thread) { return None }
+    Some(json!({"t":"d","k":"viewer.agent_activity","thread":thread,"activity":f["activity"]}))
+}
+
 fn live_pushes(f: &Value, subs: &Subs) -> Vec<Value> {
     let th = s(f, "thread"); let mut out = vec![];
     match s(f, "t") {
@@ -3794,7 +3800,7 @@ fn waits_far(v: &Value) -> bool {
     // A command can name a remote project in the draft itself.
     if m == "composer.run" && matches!(crate::session::composer::word_of(s(p, "text")), Some(crate::session::composer::Word::Spawn)) { return true }
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
-    machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe")
+    machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.box_select" | "viewer.mech_select")
 }
 /// A press on Settings' Notifications or Voice page is answered when it is on the disk, and a busy disk takes seconds: it runs beside the socket's loop, so a thread
 /// opened meanwhile does not wait for it. The presses of one connection run one after the other in the order they came (two quick ones on a switch: the last one
@@ -3973,6 +3979,11 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let (mut changes, mut frames) = (hub.changed.subscribe(), hub.frames.subscribe());
     let mut seen = hub.store.len();
     let mut wants_sheets = false;
+    let mut viewer_thread = String::new();
+    // Send the first step immediately, then at most one per thread per
+    // 80 ms. Fast batches keep their latest target. No timer when idle.
+    let mut activity_due = tokio::time::Instant::now();
+    let mut pending_activity = HashMap::<String,Value>::new();
     let mut catching_up = false;
     let (hub_offer, notice, migrating) = if browser.is_some() {
         (String::new(), Value::Null, Value::Null)
@@ -4098,7 +4109,10 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     continue
                 }
                 // Opt in per watch. Clients predating this field keep their old frame set.
-                if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
+                if method == "viewer.watch" {
+                    wants_sheets = params["sheets"] == true;
+                    viewer_thread = if s(params,"kind").is_empty() { String::new() } else { s(params,"thread").to_owned() };
+                }
                 let watch = matches!(method, "viewer.watch" | "viewer.resync" | "viewer.compare");
                 let checks = is_checks(method, params);
                 let post = is_post(method);
@@ -4235,12 +4249,25 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 catching_up = len > seen;
             }
+            _ = tokio::time::sleep_until(activity_due), if !pending_activity.is_empty() => {
+                activity_due = tokio::time::Instant::now() + Duration::from_millis(80);
+                for (th, f) in std::mem::take(&mut pending_activity) {
+                    if let Some(p) = viewer_activity(&f, &viewer_thread, subs.watches(&th)) {
+                        if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
+                    }
+                }
+            }
             f = frames.recv() => {
                 if let Ok(f) = f {
                     // a thread's memory progress moved (bots/recall/progress.rs), with no line in the log: its row again, with `memory`
                     if f["t"] == "memory" { for p in memory_pushes(&hub, s(&f, "thread"), &subs).await {
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
                     } }
+                    if f["t"] == "viewer.agent_activity" {
+                        let th = s(&f, "thread");
+                        if viewer_thread == th || subs.watches(th) { pending_activity.insert(th.to_owned(), f); }
+                        continue
+                    }
                     for p in live_pushes(&f, &subs) {
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
                     }

@@ -2544,8 +2544,8 @@ impl PolicyState {
             "mgmt.bom.alts" | "mgmt.life.part" => self.check_capability(Capability::PartsRead),
             "mgmt.bom.edit" => self.check_capability(Capability::PartsWrite),
             "review.release" => self.check_capability(Capability::PartsRelease),
-            "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.layers" | "viewer.probe" | "viewer.resync" | "viewer.info"
-            | "viewer.rail" | "kicad.watch" | "kicad.probe" | "kicad.resync" | "kicad.info" | "boards.list"
+            "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.layers" | "viewer.probe" | "viewer.resync" | "viewer.box_select" | "viewer.mech_select" | "viewer.info"
+            | "viewer.rail" | "kicad.watch" | "kicad.probe" | "kicad.resync" | "kicad.box_select" | "kicad.mech_select" | "kicad.info" | "boards.list"
             | "kicad.blood.scene" | "kicad.blood.review_focus" | "kicad.components" | "review.page" | "review.bom" | "review.checks"
             | "review.released" | "review.list" | "kicad.checks.list" | "kicad.checks.watch"
             | "plan.get" | "fab.profile" => self.check_capability(Capability::BoardsRead),

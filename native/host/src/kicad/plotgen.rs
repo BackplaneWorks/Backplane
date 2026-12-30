@@ -582,7 +582,7 @@ pub fn info_find(t: &str, sig: u32, idx: usize) -> String {
 }
 
 /// Every piece's info in an info file, as (chunk sig, piece index, info).
-fn info_all(t: &str) -> Vec<(u32, usize, &str)> {
+pub(super) fn info_all(t: &str) -> Vec<(u32, usize, &str)> {
     let (mut by_sig, mut rest): (std::collections::HashMap<u32, &str>, &str) = (Default::default(), t);
     while !rest.is_empty() {
         let Some((s, r)) = rest.split_once(' ') else { break };
