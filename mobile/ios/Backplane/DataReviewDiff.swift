@@ -34,6 +34,7 @@ struct DReviewDraft: Identifiable {
     var file = ""
     var a = 0
     var b = 0
+    var rows: [ReviewModel.Row] = []
     var comment = ""
     /// where it goes, as the person reads it ("src/a.rs:12-14")
     var place: String
@@ -127,7 +128,7 @@ struct DataReviewDiff: View {
         }
         .task(id: "\(refresh)|\(gen)") { await load() }
         .sheet(item: $draft) { d in
-            DataReviewComposer(draft: d, held: page?.held ?? 0) { text, send in submit(d, text, send) }
+            DataReviewComposer(draft: d, held: page?.held ?? 0) { text, send in try await submit(d, text, send) }
         }
         // an alert, not a confirmation dialog: on iOS 26 that one is a popover hung from the page's top, far from the button, with no Cancel.
         // It says what is lost, that the file goes back, and that Undo on this page puts it back.
@@ -206,19 +207,21 @@ struct DataReviewDiff: View {
         }
     }
 
-    private func submit(_ d: DReviewDraft, _ text: String, _ send: Bool) {
+    private func submit(_ d: DReviewDraft, _ text: String, _ send: Bool) async throws {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft = nil
-        guard !t.isEmpty else { return }
+        defer { gen += 1 }
         switch d.kind {
-        case .edit: code("edit", ["id": d.comment, "text": t], done: "")
-        case .reply: code("add", ["parent": d.comment, "text": t], done: "")
+        case .edit: try await client.reviewCode(thread.id, "edit", ["id": d.comment, "text": t])
+        case .reply: try await client.reviewCode(thread.id, "add", ["parent": d.comment, "text": t])
         case .lines:
-            guard let f = page?.files.first(where: { $0.name == d.file }), let at = ReviewModel.commentAnchor(f.lines, d.a, d.b) else { gen += 1; return }
+            guard let f = page?.files.first(where: { $0.name == d.file }), f.lines == d.rows,
+                  let at = ReviewModel.commentAnchor(f.lines, d.a, d.b) else {
+                throw DError(code: "STALE", message: Tr.k("gpui.keybinds.written"))
+            }
+            try await client.reviewCode(thread.id, "add", ["file": d.file, "side": at.side, "l0": at.l0, "l1": at.l1, "text": t, "scope": scope, "context": context, "send": send])
             pick = nil
-            code("add", ["file": d.file, "side": at.side, "l0": at.l0, "l1": at.l1, "text": t, "scope": scope, "context": context, "send": send],
-                 done: Tr.k(send ? "gpui.c.dv.comment.sent" : "gpui.c.dv.comment.held"))
         }
+        say(d.kind == .lines ? Tr.k(send ? "gpui.c.dv.comment.sent" : "gpui.c.dv.comment.held") : "")
     }
 
     // MARK: the bar
@@ -737,7 +740,7 @@ struct DataReviewDiff: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         if at != nil {
-                            Button(Tr.t("Comment")) { draft = DReviewDraft(kind: .lines, file: f.name, a: k.a, b: k.b, place: place) }
+                            Button(Tr.t("Comment")) { draft = DReviewDraft(kind: .lines, file: f.name, a: k.a, b: k.b, rows: f.lines, place: place) }
                                 .buttonStyle(DReviewButton(primary: true)).accessibilityIdentifier("data.diff.sel.comment")
                         }
                         if let t = target {
@@ -814,7 +817,18 @@ struct DataReviewComposer: View {
     /// comments already waiting in the review
     let held: Int
     /// the text, and whether to send it now
-    let done: (String, Bool) -> Void
+    let done: (String, Bool) async throws -> Void
+    @State private var save = ReviewModel.CommentSave()
+    private func submit(_ send: Bool) {
+        guard !empty, save.begin() else { return }
+        let words = text
+        Task {
+            do {
+                try await done(words, send)
+                if save.finish(error: nil) { dismiss() }
+            } catch { _ = save.finish(error: error.localizedDescription) }
+        }
+    }
     @State private var text = ""
     @FocusState private var typing: Bool
     @Environment(\.dismiss) private var dismiss
@@ -826,6 +840,7 @@ struct DataReviewComposer: View {
                 Spacer(minLength: 0)
                 Button(Tr.t("Cancel")) { dismiss() }.buttonStyle(DReviewLink()).accessibilityIdentifier("data.diff.composer.cancel")
             }
+            if let reason = save.refusal { Text(verbatim: reason).dui(13).foregroundStyle(BackplaneDesign.bad).textSelection(.enabled) }
             Text(verbatim: draft.place).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(2).truncationMode(.head).accessibilityIdentifier("data.diff.composer.place")
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text).dui(15).scrollContentBackground(.hidden).padding(6).focused($typing).accessibilityIdentifier("data.diff.composer.text")
@@ -840,15 +855,17 @@ struct DataReviewComposer: View {
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 if draft.kind == .lines {
-                    Button(Tr.k("gpui.c.dv.send.now")) { done(text, true) }.buttonStyle(DButton()).disabled(empty).accessibilityIdentifier("data.diff.composer.send")
+                    Button(Tr.k("gpui.c.dv.send.now")) { submit(true) }.buttonStyle(DButton()).disabled(empty).accessibilityIdentifier("data.diff.composer.send")
                 }
-                Button(draft.kind == .edit ? Tr.t("Save") : draft.kind == .reply ? Tr.t("Reply") : Tr.k("gpui.c.dv.add")) { done(text, false) }
+                Button(draft.kind == .edit ? Tr.t("Save") : draft.kind == .reply ? Tr.t("Reply") : Tr.k("gpui.c.dv.add")) { submit(false) }
                     .buttonStyle(DButton(primary: true)).disabled(empty).accessibilityIdentifier("data.diff.composer.add")
             }
         }
         .padding(16)
         .chatSurface(BackplaneDesign.panel)
-        .onAppear { text = draft.text; typing = true }
+        .disabled(save.busy)
+        .interactiveDismissDisabled(save.busy)
+        .onAppear { if text.isEmpty { text = draft.text }; typing = true }
         .presentationDetents([.medium, .large]).dataSheet()
         .accessibilityElement(children: .contain).accessibilityIdentifier("data.diff.composer")
     }
