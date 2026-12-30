@@ -25,7 +25,6 @@ export function pictureState(img: HTMLImageElement, state: PictureState): void {
   const card = old ?? document.createElement("div");
   card.className = `bp-image-wait is-${state}`;
   card.setAttribute("role", "status");
-  card.setAttribute("data-testid", `image-${state}`);
   card.title = img.alt;
   const word = document.createElement("span");
   word.textContent = state === "waiting" ? t("image.pending", "Rendering image…") : t("image.missing", "Image not found: {name}", { name });
