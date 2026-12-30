@@ -91,7 +91,8 @@ struct DBouncingBotCat: View {
 /// `bot.cat` and the bots are read again.
 struct DataUberSection: View {
     @Bindable var client: DataClient
-    @State private var typed = ""
+    @State private var nameField = BotNameField()
+    private var typed: String { nameField.text }
     @State private var custom = ""
     @State private var err = ""
     @State private var nameLook: Int?
@@ -116,7 +117,7 @@ struct DataUberSection: View {
                 if !shown.isEmpty { CatView(rig: shown, size: 72).id(shownKey).transition(.opacity) }
             }.frame(width: 72, height: 72).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 6) {
-                TextField(Tr.t("Name"), text: $typed).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField(Tr.t("Name"), text: $nameField.text).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("settings.uber.name")
                     .onSubmit { save(b) }
                 Button(Tr.t("Save")) { save(b) }.buttonStyle(DButton(primary: true))
@@ -152,9 +153,14 @@ struct DataUberSection: View {
             Button(Tr.t("Different cat")) { send(["shuffle": true]) }.buttonStyle(DButton()).accessibilityIdentifier("settings.uber.shuffle")
             Button(Tr.t("The name's cat")) { send(["auto": true]) }.buttonStyle(DButton(primary: false)).disabled(!picked).accessibilityIdentifier("settings.uber.auto")
         }.disabled(busy)
-        // the name as the hub has it fills the field (again after a save or a rename elsewhere); the look it gives says whether the look was picked
+        // Follow renames only while the field still shows the previous name.
         Color.clear.frame(height: 0)
-            .task(id: b.name) { typed = b.name; nameLook = nil; nameLook = await client.cats.lookOf(b.name) }
+            .task(id: b.name) {
+                nameField.receive(b.name)
+                nameLook = nil
+                let look = await client.cats.lookOf(b.name)
+                if !Task.isCancelled { nameLook = look }
+            }
             // the preview: a moment after the last key, the cat the name typed gives (or the picked one), faded in
             .task(id: "\(typed)|\(b.color)|\(b.look)|\(picked)") {
                 if !shown.isEmpty { try? await Task.sleep(for: .milliseconds(120)) }
