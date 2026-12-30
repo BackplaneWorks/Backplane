@@ -201,7 +201,7 @@ fn button(cx: &mut Context<Backplane>, light: bool, i: usize, t: &Item, fold: bo
     let d = if fold { d } else { d.child(div().flex_shrink_0().flex().flex_col().child(word.to_string())
         .children(toggle_twin(&t.action).map(|tw| div().h(px(0.)).overflow_hidden().invisible().child(crate::i18n::trs(tw))))) };
     let d = d.when(!fold && !est.is_empty(), |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("faint")).child(est.to_string())));
-    d.tooltip(crate::keys::tip(&tip.0, &tip.1, light)).on_click(cx.listener(move |this, _, _, cx| { super::settings::flush_fields(this); if super::tools::makes_thread(&a) { this.arm_new(); } let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); cx.notify(); }))
+    d.tooltip(crate::keys::tip(&tip.0, &tip.1, light)).on_click(cx.listener(move |this, _, _, cx| { super::settings::flush_fields(this); if super::tools::makes_thread(&a) { this.arm_new(cx); } let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); cx.notify(); }))
 }
 
 /// The tools: one shape each, the groups apart by spacing alone; with `icons`, the foldable ones as icons with their words in their tooltips;

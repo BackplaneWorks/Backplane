@@ -1318,7 +1318,7 @@ impl Backplane {
                 }
                 /* i18n-ok: scripted e2e metric, not drawn */ self.ui_epoch += 1; format!("solidcraft {a}")
             }
-            /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Node(a, p) => { if a == "open-thread" { self.select_id(p.clone(), cx); return format!("view.action {a}"); } if a == "run-on" { if let Some((pj, to)) = p.split_once('|') { self.screens.projects.picked.insert(pj.to_string(), to.to_string()); } } if a == "flag" && p == "settings" { self.open_settings(cx); return format!("view.action {a}"); } if a == "proj-add" || a == "proj-new" || a == "new-thread" || crate::screens::tools::makes_thread(&a) { self.arm_new(); } self.go(&a, p.clone(), cx); format!("view.action {a}") }
+            /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Node(a, p) => { if a == "open-thread" { self.select_id(p.clone(), cx); return format!("view.action {a}"); } if a == "run-on" { if let Some((pj, to)) = p.split_once('|') { self.screens.projects.picked.insert(pj.to_string(), to.to_string()); } } if a == "flag" && p == "settings" { self.open_settings(cx); return format!("view.action {a}"); } if a == "proj-add" || a == "proj-new" || a == "new-thread" || crate::screens::tools::makes_thread(&a) { self.arm_new(cx); } self.go(&a, p.clone(), cx); format!("view.action {a}") }
         }
     }
     /// A step that only waits `ms`, then the next one runs.

@@ -40,6 +40,7 @@ pub const MAX_LINES: f32 = 12.0;
 /// `*` for every byte of every character, so a byte offset in the secret is the same offset in what is shown.
 pub fn mask(s: &str) -> String { let mut o = String::with_capacity(s.len()); for ch in s.chars() { if ch == '\n' { o.push('\n'); } else { for _ in 0..ch.len_utf8() { o.push('*'); } } } o }
 
+#[derive(Clone)]
 pub enum ComposerEvent {
     RemoveImages(Vec<usize>),
     /// A clipboard image (encoded bytes and extension).

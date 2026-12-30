@@ -336,7 +336,7 @@ impl Backplane {
                 else if self.input.read(cx).content.trim()==item.text {self.empty_box(cx);} // a command kept its text in the box until now
                 self.screens.unsent.adopt(item);self.send_unsent();self.sync_unsent_bubbles();self.timeline_to_end();cx.notify(); } }
             // no thread was made (a refused fork, New thread, Buy it...): the window waits for none, so another one that appears does not take it there
-            Event::Data("make-refused",_) => { self.arm_new=None; }
+            Event::Data("make-refused",_) => { self.arm_new=None; self.end_new_words(cx); }
             Event::Data(tag,why) if tag=="create-refused" => { if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.arm_new=None; self.screens.projects.refused=crate::i18n::tf("gpui.hub.refused.it", &[("why", crate::i18n::trs(why.as_str().unwrap_or("")).into())]);
                 let now=self.input.read(cx).content.to_string(); if let Some(t)=screens::projects::give_back(text,&now,&mut self.screens.projects.restore) { self.input.update(cx,|i,cx|i.set(t,cx)); } } cx.notify(); }
             // the hub made the thread a New thread asked for (here or on a linked machine): it is opened by the id the reply carries, not looked for in the lists
@@ -352,7 +352,7 @@ impl Backplane {
             // /project: the hub made the project (its thread is opened as a New thread's is, `created` next); the command leaves the box. A folder that
             // holds something: the Add project dialog opens on it, where Add takes it as it is
             Event::Data(tag,v) if tag=="project-made" => { let now=self.input.read(cx).content.to_string(); if screens::sidebox::makes_project(&now) { self.input.update(cx,|i,cx|i.set(String::new(),cx)); self.drafts.remove(&self.selected); self.screens.drafts.set(&self.selected,""); let _=self.tx.try_send(Command::Draft(String::new())); } if let Some(n)=v.as_str().filter(|n|!n.is_empty()) { self.note=crate::i18n::trs(n); } cx.notify(); }
-            Event::Data(tag,v) if tag=="project-exists" => { self.arm_new=None; if let Some(d)=v.as_str() { let _=self.tx.try_send(Command::Action("proj-exists".into(),d.to_string())); } cx.notify(); }
+            Event::Data(tag,v) if tag=="project-exists" => { self.arm_new=None; self.end_new_words(cx); if let Some(d)=v.as_str() { let _=self.tx.try_send(Command::Action("proj-exists".into(),d.to_string())); } cx.notify(); }
             Event::Data("keybinds-changed",_)=>screens::settings::keybinds::fetch(self),
             Event::Data("keybinds", v)=>screens::settings::keybinds::receive(self,v,cx),
             Event::Data("pdf-session", v) => screens::filesui::pdf_session(self, &v),
@@ -840,7 +840,7 @@ impl Backplane {
             self.screens.page_refused = None;
         }
     }
-    pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
+    pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {self.end_new_words(cx);let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
         let raw=id.rsplit_once('|').map_or(id.as_str(),|(_,id)|id).to_string();
         if raw!=self.selected || page_open {self.clear_transient_error();}
         self.leave_refused_list(cx);
@@ -907,6 +907,8 @@ impl Backplane {
         let text=self.input.read(cx).content.to_string();
         // more than one request can carry: said, and the text stays where it is
         if text.len()>wire::TEXT_MAX {self.error=crate::i18n::t("gpui.hub.text.long");cx.notify();return;}
+        // New thread was pressed and the hub is still making it: this text is that thread's, not the one's on show
+        if self.hold_for_new(&text) {cx.notify();return;}
         if let Some(method) = screens::sidebox::registry::lookup(&text).and_then(|s|s.launch) {
             if self.status!="Connected" {
                 self.error=crate::i18n::trs("Not connected");
@@ -937,13 +939,13 @@ impl Backplane {
             let (cmd,text)=match screens::projects::page_send(&self.data,&pid,&text,picked.as_deref()) { None=>return, Some(Ok(x))=>x, Some(Err(why))=>{ self.screens.projects.refused=why; cx.notify(); return } };
             // (the text stays in the box until the hub has made the thread: a refusal leaves it where it is, never emptied and put back)
             self.screens.projects.first_send=Some((self.selected.rsplit('|').next().unwrap_or("").to_string(),text,Instant::now()));
-            self.error.clear(); self.screens.projects.refused.clear(); self.arm_new();let _=self.tx.try_send(cmd);cx.notify();return;
+            self.error.clear(); self.screens.projects.refused.clear(); self.arm_new(cx);let _=self.tx.try_send(cmd);cx.notify();return;
         }
         // no thread open and no page: the text starts a chat with it (as New chat and Send would), the page's way: the box keeps it until the hub made the chat
         if let Some(cmd)=screens::projects::no_thread_send(&self.selected,self.project_page.is_some(),&text) {
             if self.status!="Connected"||self.screens.projects.first_send.is_some() {return;}
             self.screens.projects.first_send=Some((String::new(),text,Instant::now()));
-            self.error.clear(); self.arm_new();let _=self.tx.try_send(cmd);cx.notify();return;
+            self.error.clear(); self.arm_new(cx);let _=self.tx.try_send(cmd);cx.notify();return;
         }
         // Do not send a text-only draft ahead of a pending upload or accepted attachment.
         if self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.active()) { return; }
@@ -972,7 +974,7 @@ impl Backplane {
             self.error.clear();self.note.clear();
             cx.notify();return;
         }
-        if (!text.trim().is_empty()||has_att)&&self.status=="Connected" {self.voice_cut(true);let echo_id=if !text.trim().is_empty()&&!command{self.echo_sent(&text)}else{None}; if command&&screens::sidebox::makes_project(&text) {self.arm_new();}
+        if (!text.trim().is_empty()||has_att)&&self.status=="Connected" {self.voice_cut(true);let echo_id=if !text.trim().is_empty()&&!command{self.echo_sent(&text)}else{None}; if command&&screens::sidebox::makes_project(&text) {self.arm_new(cx);}
             // a message leaves the box at the press (the hub can take a while to answer, and a box still holding it was sent again); a command keeps the
             // hub's own handling (it may leave text in the box). Clear the local draft state BEFORE emptying the input so the input observer does not fire
             // a redundant `view.action("draft", "")` right after `Command::Send`. The hub's yes then leaves the box alone: the person may be typing the next one.
@@ -1019,8 +1021,6 @@ impl Backplane {
         self.timeline_to_end();
         Some(eid)
     }
-    /// A thread (or a project with its first thread) is being made on the person's say: the first new thread row to appear is opened.
-    pub fn arm_new(&mut self){self.arm_new=Some((Instant::now(),self.thread_ids().into_iter().collect()));}
     fn adopt_new(&mut self,cx:&mut Context<Self>){
         // A thread of this hub opens at once by that id: the sidebar lists a project's pins and one other thread (the one that runs, if any), so a new
         // idle thread beside a running one is never in the lists and waiting for it there left the window where it was. One on a linked machine waits
@@ -1030,12 +1030,13 @@ impl Backplane {
                 self.screens.projects.made = None;
             }
         }
-        if let Some((id,_))=self.screens.projects.made.clone() { if let Some(q)=screens::projects::open_made(&id,&self.thread_ids()) { self.screens.projects.made=None;self.arm_new=None;self.note.clear();self.select_id(q,cx);self.want_focus=true;return } }
+        if let Some((id,_))=self.screens.projects.made.clone() { if let Some(q)=screens::projects::open_made(&id,&self.thread_ids()) { self.screens.projects.made=None;self.note.clear();self.open_new(q,cx);self.want_focus=true;return } }
         let Some((at,known))=self.arm_new.as_ref() else {return};
         // (a thread made on a linked machine shows once that machine has pushed it: a few seconds, more while it sets up a worktree)
-        if at.elapsed()>Duration::from_secs(30){self.arm_new=None;return;}
+        if at.elapsed()>Duration::from_secs(30){self.arm_new=None;self.end_new_words(cx);return;}
+        if self.new_words_sent() {return;}
         let fresh=self.thread_ids().into_iter().find(|t|!known.contains(t));
-        if let Some(id)=fresh{self.arm_new=None;self.select_id(id,cx);self.want_focus=true;}
+        if let Some(id)=fresh{self.open_new(id,cx);self.want_focus=true;}
     }
     fn thread_ids(&self)->Vec<String> {
         let mut ids=Vec::new();

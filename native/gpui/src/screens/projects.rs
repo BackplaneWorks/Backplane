@@ -472,7 +472,7 @@ fn key(this: &mut Backplane, k: Option<Key>, cx: &mut Context<Backplane>) {
     this.screens.projects.early = None;
     match k { Some(Key::Cd(p)) => cd(this, p, cx), Some(Key::Open(pid)) => { let _ = this.tx.try_send(close_cmd()); this.open_project(pid, cx); }
         Some(Key::Run(a, v)) if a == "proj-clone-open" => open_clone(this, &v, cx),
-        Some(Key::Run(a, v)) => { if a == "proj-clone-go" || a.starts_with("proj-mode") || a == "proj-clone" || a == "proj-clone-back" { this.screens.projects.folder_ix = None; } if a == "proj-add" || a == "proj-new" { this.arm_new(); } let _ = this.tx.try_send(Command::Action(a, v)); cx.notify(); } None => {} }
+        Some(Key::Run(a, v)) => { if a == "proj-clone-go" || a.starts_with("proj-mode") || a == "proj-clone" || a == "proj-clone-back" { this.screens.projects.folder_ix = None; } if a == "proj-add" || a == "proj-new" { this.arm_new(cx); } let _ = this.tx.try_send(Command::Action(a, v)); cx.notify(); } None => {} }
 }
 /// A clone that is done (`<thread>\u{1f}<project>`, the hub's): the dialog shuts and the window goes to its first thread, else its project's page.
 fn open_clone(this: &mut Backplane, v: &str, cx: &mut Context<Backplane>) {
@@ -571,7 +571,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         let shown = string(&this.data["thread"], "id"); let shown = shown.rsplit('|').next().unwrap_or("").to_string();
         if shown == th && this.selected.rsplit('|').next() == Some(th.as_str()) && this.data["thread"]["loading"] != true {
             // (as the header's Buy it: the hub makes the buy thread and this window goes to it)
-            this.screens.projects.buy_edit = None; this.arm_new();
+            this.screens.projects.buy_edit = None; this.arm_new(cx);
             let _ = this.tx.try_send(Command::Action("fab-buy".into(), String::new()));
         }
     }
@@ -1120,7 +1120,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
         { let pid2 = pid.to_string();
           /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "page-new-thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), pid.to_string()) });
           bar = bar.child(crate::ui::with_rect(action_button(light, "page-new-thread", "plus", crate::i18n::trs("New thread"), true), || "page-new-thread".to_string())
-            .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
+            .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(cx); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
         { let project = format!("project-home-{}",pid.rsplit('|').next().unwrap_or(pid));
           bar = bar.child(action_button(light, "page-editor", "external-link", crate::i18n::trs("Open in Editor"), false)
             .on_click(cx.listener(move |this, _, _, _| {

@@ -146,7 +146,7 @@ impl Backplane {
     pub(crate) fn new_thread(&mut self, cx: &mut Context<Self>) {
         let pid = new_target(&self.data, &self.selected, self.project_page.as_deref());
         if !pid.is_empty() {
-            self.arm_new();
+            self.arm_new(cx);
             let _ = self.tx.try_send(Command::Action("new-thread".into(), pid));
             cx.notify();
         }
@@ -159,7 +159,7 @@ impl Backplane {
         }
     }
     /// New chat: a thread in no project, opened as soon as the hub has made it. No picker, nothing to choose.
-    pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) { self.arm_new(); let _ = self.tx.try_send(Command::Action("new-thread".into(), CHATS.into())); cx.notify(); }
+    pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) { self.arm_new(cx); let _ = self.tx.try_send(Command::Action("new-thread".into(), CHATS.into())); cx.notify(); }
 }
 /// The shortcut a palette item or tool does, by the hub's action and value (`current`: the open thread's project, for New thread).
 pub fn id_for(action: &str, value: &str, current: &str) -> &'static str {
