@@ -515,3 +515,36 @@ async fn onboarding_star_selects_the_login_for_new_threads_and_rejects_stale_pic
     assert_eq!(events[1]["key"], accounts::binding_key(reply["thread"].as_str().unwrap(), "codex"));
     assert_eq!(events[1]["value"], accounts::binding_show("work", 3));
 }
+
+/// Agents of which one does not stop until it is let go.
+struct Slow { asked: tokio::sync::Notify, go: tokio::sync::Notify }
+impl super::seam::Seam for Slow {
+    fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.asked.notify_one(); self.go.notified().await }) }
+    fn interrupt<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+    fn start_queued<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    fn steer<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    fn start_one<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+}
+#[tokio::test] async fn an_agent_slow_to_stop_holds_up_its_own_thread_only() {
+    use crate::api::{Caller, RpcHandler}; const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+    let h = hub("slowstop").await; for p in ["p2", "p3"] { h.commit(&json!({"$":"ProjectCreated","id":p,"title":p,"root":format!("/work/{p}"),"at":6})).await.unwrap(); }
+    h.commit(&json!({"$":"ThreadCreated","id":"c1","project":"chats","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":6})).await.unwrap();
+    let slow = Arc::new(Slow { asked: Default::default(), go: Default::default() });
+    let c = Arc::new(super::Commands { fold: Arc::new(tokio::sync::Mutex::new(Default::default())), seam: Some(slow.clone()), turns: Default::default() });
+    let run = |m: &'static str, p: Value| { let (c, hub) = (c.clone(), h.hub.clone()); tokio::spawn(async move { c.call(&hub, &Caller { gen: String::new(), client: 0 }, &json!(1), m, &p).await[0].clone() }) };
+    // its project goes while the agent stops: the move sees it
+    let first = run("thread.move_project", json!({"thread":"c1","project":"p2"})); slow.asked.notified().await;
+    let r = tokio::time::timeout(LONG, run("project.remove", json!({"project":"p2"}))).await.expect("another command does not wait").unwrap(); assert_eq!(r["ok"], true, "{r}");
+    slow.go.notify_one(); let r = first.await.unwrap(); assert_eq!(r["ok"], false, "{r}");
+    // a thread is made meanwhile, and the same thread's own request comes after
+    let first = run("thread.move_project", json!({"thread":"c1","project":"p3"})); slow.asked.notified().await;
+    let own = run("thread.rename", json!({"thread":"c1","title":"Later"}));
+    for t in ["a", "b"] { let r = tokio::time::timeout(LONG, run("thread.create", json!({"project":"p1","title":t}))).await.expect("nor does this one").unwrap(); assert_eq!(r["ok"], true, "{r}") }
+    assert!(!own.is_finished()); slow.go.notify_one(); assert_eq!(first.await.unwrap()["ok"], true); assert_eq!(own.await.unwrap()["ok"], true);
+    let log: Vec<Value> = h.store.range(0, h.store.len()).unwrap().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let at = |f: &dyn Fn(&Value) -> bool| log.iter().position(|v| f(v)).unwrap();
+    let moved = at(&|v| v["summary"] == "Moved to p3"); assert!(moved < at(&|v| v["$"] == "ThreadRenamed" && v["title"] == "Later"), "the thread's own requests keep their order");
+    // each request its own numbers: the move's is past those given while it waited
+    let n = |s: &Value| s.as_str().unwrap().rsplit('-').next().unwrap().parse::<u64>().unwrap(); let made: Vec<u64> = log.iter().filter(|v| v["$"] == "ThreadCreated" && ["a", "b"].contains(&v["title"].as_str().unwrap())).map(|v| n(&v["id"])).collect();
+    assert_eq!(made.len(), 2); assert!(made.iter().all(|m| n(&log[moved]["act"]) > *m), "{made:?} {}", log[moved]);
+}
