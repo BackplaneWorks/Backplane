@@ -152,6 +152,8 @@ export interface ViewerHostApi {
   hideClose?: boolean;
   /** The pane's page or file changed (the popped-out window reports it to the main one and titles itself). */
   onPageChange?: (kind: string, label: string, file: string, path: string) => void;
+  /** Surface a late refusal (e.g. a file operation that failed after switching threads). */
+  onError?: (msg: string) => void;
 }
 
 export type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
@@ -2612,6 +2614,7 @@ function mountApp(): void {
         hub,
         getThreadId: () => activeViewerThread(),
         closeViewer: () => closeViewer(true, true),
+        onError: (msg) => composer.showError(msg),
         openLink: (href, project) => { void handleMessageLink(href, project); },
         setViewerFullscreen: (on) => {
           viewerFullscreen = resolveWebViewerFullscreen(viewerFullscreen, on, activeRailKind);
@@ -2655,6 +2658,7 @@ function mountApp(): void {
         hub,
         getThreadId: () => activeViewerThread(),
         closeViewer: () => closeSecondaryViewer(true),
+        onError: (msg) => composer.showError(msg),
         openLink: (href, project) => { void handleMessageLink(href, project); },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
