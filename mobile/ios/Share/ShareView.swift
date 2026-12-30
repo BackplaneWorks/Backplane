@@ -44,11 +44,11 @@ struct ShareView: View {
                 }.disabled(m.busy).accessibilityIdentifier("share.target")
                 if m.target?.kind == .project, !m.models.isEmpty {
                     Picker(Tr.k("surface.share.model"), selection: Binding(get: { m.model["model"].map { (m.model["provider"] ?? "") + "|" + $0 } ?? "" }, set: { v in
-                        let p = v.split(separator: "|", maxSplits: 1).map(String.init); m.model = p.count == 2 ? ["provider": p[0], "model": p[1]] : [:]
+                        m.model = ShareModelOption.selection(v, busy: m.busy, current: m.model)
                     })) {
                         Text(Tr.k("surface.share.model.own")).tag("")
-                        ForEach(m.models, id: \.value) { x in Text(verbatim: x.label).tag(x.provider + "|" + x.value) }
-                    }.accessibilityIdentifier("share.model")
+                        ForEach(m.models) { x in Text(verbatim: x.label).tag(x.id) }
+                    }.disabled(m.busy).accessibilityIdentifier("share.model")
                 }
             } header: { Text(Tr.k("surface.share.to")) } footer: {
                 if !m.away.isEmpty { Label(Tr.surface_share_away(names: m.away.joined(separator: ", ")), systemImage: "wifi.exclamationmark") }

@@ -150,6 +150,13 @@ check(composing.allowsDismissal(explicit: true, current: "a", original: "a"), "s
 check(!composing.allowsDismissal(explicit: true, current: "b", original: "a"), "late send cannot dismiss a newer alert")
 check(ToastReply().allowsDismissal(explicit: false, current: "a", original: "a"), "ordinary cards still expire")
 
+let optionA = ShareModelOption(provider: "A", value: "same", label: "A")
+let optionB = ShareModelOption(provider: "B", value: "same", label: "B")
+let chosenModel = ShareModelOption.selection(optionA.id, busy: false, current: [:])
+check(optionA.id != optionB.id && chosenModel["provider"] == "A", "model identity includes provider")
+check(ShareModelOption.selection(optionB.id, busy: true, current: chosenModel) == chosenModel, "upload keeps submitted model")
+check(ShareModelOption.selection("", busy: false, current: chosenModel).isEmpty, "model editable after refusal")
+
 // MARK: share
 let switchedProject = ShareTarget(kind: .project, hub: "h1", hubName: "Studio", ref: "p2", title: "Second")
 check(switchedProject.acceptsModels(from: "h1") && !switchedProject.acceptsModels(from: "h2"), "same hub can finish listing models across projects")

@@ -85,7 +85,7 @@ final class ShareModel {
     var words = ""
     /// For a new thread: what to run it with; empty is the hub's own choice.
     var model: [String: String] = [:]
-    private(set) var models: [(provider: String, value: String, label: String)] = []
+    private(set) var models: [ShareModelOption] = []
     let close: (Bool) -> Void
     @ObservationIgnored private lazy var job = ShareJob(.init(
         call: { hub, m, p in try await HubWire.call(try SurfaceHubs.hub(hub).socket, m, p, seconds: 30) },
@@ -128,7 +128,7 @@ final class ShareModel {
         struct Row: Decodable { var value: String; var label: String?; var ok: Bool? }
         struct List: Decodable { var models: [String: [Row]] }
         guard target?.acceptsModels(from: t.hub) == true, let l = try? JSONDecoder().decode(List.self, from: d) else { return }
-        models = l.models.sorted { $0.key < $1.key }.flatMap { p, rows in rows.filter { $0.ok != false && !$0.value.isEmpty }.map { (p, $0.value, $0.label ?? $0.value) } }
+        models = l.models.sorted { $0.key < $1.key }.flatMap { p, rows in rows.filter { $0.ok != false && !$0.value.isEmpty }.map { ShareModelOption(provider: p, value: $0.value, label: $0.label ?? $0.value) } }
     }
     var second: Bool { target.map { job.differs($0, words: words, model: model) } ?? false }
     func send() async {
