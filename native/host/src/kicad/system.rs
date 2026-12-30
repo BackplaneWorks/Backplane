@@ -215,7 +215,22 @@ fn join_parsed(root: &Path, real_root: Option<&Path>, p: &Path, parsed: Result<A
     let a = match parsed { Ok(a) => a, Err(why) => { s.asm_unsafe = true; s.unread.push((shown(root, p), why)); return } };
     if s.sch.is_empty() && !a.title.is_empty() { s.title = a.title }
     let base = p.parent().unwrap_or(root);
-    if ref_outside(root, real_root, base, &a.sch) { s.asm_unsafe = true; }
+    // A missing linked sheet blocks the assembly. Name the missing file in
+    // the existing unread diagnostic, even when it was absent from discovery.
+    if !a.sch.is_empty() {
+        match at(base, &a.sch) {
+            None => s.asm_unsafe = true,
+            Some(path) => match inspect_inside_with(root, real_root, &path) {
+                Inside::Outside => s.asm_unsafe = true,
+                Inside::Missing | Inside::Unverified => {
+                    s.asm_unsafe = true;
+                    let name = shown(root, &path);
+                    if !s.unread.iter().any(|(f, _)| f == &name) { s.unread.push((name, Unread::Closed)) }
+                }
+                Inside::File(_) => {}
+            },
+        }
+    }
     for [id, module, pcb] in &a.boards {
         let (m, _) = member_with(root, real_root, base, if module.is_empty() { id } else { module }, "", pcb, "");
         if m.outside { s.asm_unsafe = true; }
@@ -232,15 +247,20 @@ pub fn wire(root: &Path, all: &[System]) -> serde_json::Value {
     // Discovery can be stale. Authorize the current file and any linked schematic
     // here, even if they were not in the original directory listing.
     let file = |f: &str, kind: &str, blocked: bool| {
-        if blocked { return String::new() }
-        let Some(p) = at(root, f) else { return String::new() };
-        if checked_read(root, &p, kind).is_ok() { slashes(&p) } else { String::new() }
+        if blocked { return None }
+        let p = at(root, f)?;
+        checked_read(root, &p, kind).ok()?;
+        Some(slashes(&p))
     };
-    json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm,
-        "sch_file": file(&s.sch, "kicad_mbsch", s.sch_unsafe), "asm_file": file(&s.asm, "kicad_mbasm", s.asm_unsafe || s.sch_unsafe), "asm_missing": s.asm_missing,
-        "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
-        "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "rel": if b.missing || b.outside { String::new() } else { shown(root, Path::new(&b.full)) }, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
-    })).collect::<Vec<_>>())
+    serde_json::Value::Array(all.iter().map(|s| {
+        let mut item = json!({"title": s.title, "sch": s.sch, "asm": s.asm, "asm_missing": s.asm_missing,
+            "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
+            "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "rel": if b.missing || b.outside { String::new() } else { shown(root, Path::new(&b.full)) }, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
+        });
+        if let Some(p) = file(&s.sch, "kicad_mbsch", s.sch_unsafe) { item["sch_file"] = p.into() }
+        if let Some(p) = file(&s.asm, "kicad_mbasm", s.asm_unsafe || s.sch_unsafe) { item["asm_file"] = p.into() }
+        item
+    }).collect())
 }
 
 /// What a board (or its schematic, the file beside it) that a system names may do: open, by its path from `root`, or not, and why.
@@ -336,21 +356,26 @@ mod tests {
             for bad in rejected_samples(kind, child) {
                 std::fs::write(&file, &bad).unwrap();
                 let (w, probes) = trace_probes(|| wire(&root, &list()));
-                assert_eq!(w[0][field], "", "{bad}");
+                assert!(w[0].get(field).is_none(), "{bad}");
                 assert!(probes.iter().all(|p| p.starts_with(&root)), "{bad}: {probes:?}");
-                assert_eq!(wire(&root, &ok)[0][field], "", "changed since discovery: {bad}");
+                assert!(wire(&root, &ok)[0].get(field).is_none(), "changed since discovery: {bad}");
             }
             for bytes in [b"\xff".as_slice(), format!("({kind}) ()").as_bytes()] {
                 std::fs::write(&file, bytes).unwrap();
                 let all = list();
                 assert_eq!(all[0].unread, [(name.clone(), Unread::Other)]);
-                assert_eq!(wire(&root, &all)[0][field], "");
+                assert!(wire(&root, &all)[0].get(field).is_none());
             }
+            std::fs::write(&file, oversized(kind)).unwrap();
+            let oversized = list();
+            assert_eq!(oversized[0].unread, [(name.clone(), Unread::Closed)]);
+            assert!(wire(&root, &oversized)[0].get(field).is_none());
+            assert!(wire(&root, &ok)[0].get(field).is_none());
             std::fs::remove_file(&file).unwrap();
             let missing = list();
             assert_eq!(missing[0].unread, [(name.clone(), Unread::Closed)]);
             std::fs::write(&file, &clean).unwrap();
-            assert_eq!(wire(&root, &missing)[0][field], "", "never authorized");
+            assert!(wire(&root, &missing)[0].get(field).is_none(), "never authorized");
         }
     }
 
@@ -361,17 +386,24 @@ mod tests {
         let sch = "sys.kicad_mbsch";
         d.put("p/sys.kicad_mbasm", "(kicad_mbasm (schematic sys.kicad_mbsch))");
         let only = systems(&root, &[asm.into()]);
-        assert_eq!(wire(&root, &only)[0]["asm_file"], "");
+        assert!(only[0].asm_unsafe);
+        assert_eq!(only[0].unread, [(sch.to_owned(), Unread::Closed)]);
+        assert_eq!(wire(&root, &only)[0]["unread"][0]["file"], sch);
+        assert!(wire(&root, &only)[0].get("asm_file").is_none());
         d.put("p/sys.kicad_mbsch", "(kicad_mbsch (assembly sys.kicad_mbasm))");
         let both = d.systems();
-        for field in ["sch_file", "asm_file"] { assert_ne!(wire(&root, &both)[0][field], ""); }
+        let good = wire(&root, &both);
+        assert_eq!(good[0]["sch_file"], slashes(&root.join(sch)));
+        assert_eq!(good[0]["asm_file"], slashes(&root.join(asm)));
         d.put("p/sys.kicad_mbsch", "(kicad_mbsch) ()");
-        assert_eq!(wire(&root, &only)[0]["asm_file"], "");
+        assert!(wire(&root, &both)[0].get("asm_file").is_none());
+        let unlisted = systems(&root, &[asm.into()]);
+        assert!(wire(&root, &unlisted)[0].get("asm_file").is_none());
         d.put("p/sys.kicad_mbsch", "(kicad_mbsch (assembly sys.kicad_mbasm))");
         d.put("p/sys.kicad_mbasm", "(kicad_mbasm) ()");
         let named = systems(&root, &[sch.into()]);
         assert!(named[0].asm_unsafe);
-        assert_eq!(wire(&root, &named)[0]["asm_file"], "");
+        assert!(wire(&root, &named)[0].get("asm_file").is_none());
     }
 
     #[test] fn rejects_unc_device_and_outside_paths_lexically() {
@@ -506,11 +538,11 @@ mod tests {
 
         // Wire output omits sch_file and asm_file for any system with unsafe/outside references, while keeping clean systems openable.
         for item in w.as_array().unwrap() {
-            assert_eq!(item["asm_file"], "", "asm_file must be empty for {item}");
+            assert!(item.get("asm_file").is_none(), "asm_file must be absent for {item}");
             if item["sch"] == "clean.kicad_mbsch" {
                 assert!(!item["sch_file"].as_str().unwrap_or("").is_empty(), "clean schematic must stay openable");
             } else {
-                assert_eq!(item["sch_file"], "", "sch_file must be empty when file has unsafe/outside refs: {item}");
+                assert!(item.get("sch_file").is_none(), "sch_file must be absent when file has unsafe/outside refs: {item}");
             }
         }
         // `openable` rejects UNC/device paths with ZERO filesystem probes even on a crafted System with `outside: false`.
@@ -590,10 +622,10 @@ mod tests {
         let evil = all.iter().find(|s| s.sch == "evil.kicad_mbsch").unwrap();
         assert!(evil.boards.is_empty() && evil.unread == [("evil.kicad_mbsch".into(), Unread::Closed)]);
         let evil_wire = w.as_array().unwrap().iter().find(|s| s["sch"] == "evil.kicad_mbsch").unwrap();
-        assert_eq!(evil_wire["sch_file"], "");
+        assert!(evil_wire.get("sch_file").is_none());
         let safe_wire = w.as_array().unwrap().iter().find(|s| s["sch"] == "s.kicad_mbsch").unwrap();
-        assert_eq!(safe_wire["asm_file"], "");
-        assert_eq!(safe_wire["sch_file"], "", "schematic referencing escaping symlink assembly must not expose sch_file");
+        assert!(safe_wire.get("asm_file").is_none());
+        assert!(safe_wire.get("sch_file").is_none(), "schematic referencing escaping symlink assembly must not expose sch_file");
 
         // Absolute in-project symlink targeting an unresolved root alias (e.g. macOS `/var/...` -> `/private/var/...`) must still work.
         let alias_root = d.0.join("alias_p");

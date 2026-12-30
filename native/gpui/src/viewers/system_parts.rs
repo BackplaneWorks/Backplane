@@ -3,6 +3,8 @@
 #[allow(dead_code)]
 mod multiboard;
 pub(super) use multiboard::Block;
+#[cfg(feature = "kicad-blood")]
+pub(super) use multiboard::fs_read;
 #[cfg(all(test, feature = "kicad-blood"))]
 use multiboard::{tree, Node, known, PINS, LINKS};
 use std::path::Path;
@@ -133,6 +135,8 @@ mod tests {
             let guard = || inspect(Some(root), &file);
             assert_eq!(guard(), Err(Block::Unsafe));
             std::fs::write(&file, b"\xff").unwrap();
+            assert_eq!(guard(), Err(Block::Unsafe));
+            std::fs::write(&file, multiboard::oversized(kind)).unwrap();
             assert_eq!(guard(), Err(Block::Unsafe));
             for bad in multiboard::rejected_samples(kind, child) {
                 std::fs::write(&file, &bad).unwrap();

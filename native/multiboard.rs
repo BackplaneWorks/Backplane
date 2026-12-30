@@ -23,6 +23,10 @@ impl Node {
 #[derive(Debug)]
 pub enum ParseError { Cut, Other }
 
+// Bound both file bytes and tree allocations. A short word costs a whole Node.
+pub const MAX_BYTES: usize = 16 << 20;
+const MAX_NODES: usize = 500_000;
+
 /// Match parse_tree and Tree::word at the pinned editor revision, with a stricter
 /// acceptance rule. Require a single complete root, bounded depth and unambiguous
 /// tags (the editor compares some tags raw and others after decoding escapes).
@@ -32,7 +36,8 @@ pub fn tree(text: &str) -> Result<Node, ParseError> {
     let mut chars = text.chars().peekable();
     let mut open: Vec<Vec<Node>> = Vec::new();
     let mut done = None;
-    if text.contains('\0') { return Err(Other) }
+    let mut nodes = 0;
+    if text.len() > MAX_BYTES || text.contains('\0') { return Err(Other) }
     while let Some(c) = chars.next() {
         if blank(c) { continue }
         if matches!(c, '#' | ';') {
@@ -40,6 +45,10 @@ pub fn tree(text: &str) -> Result<Node, ParseError> {
             continue;
         }
         if done.is_some() { return Err(Other) }
+        if c != ')' {
+            nodes += 1;
+            if nodes > MAX_NODES { return Err(Other) }
+        }
         match c {
             '(' => {
                 if open.len() == 64 { return Err(Other) }
@@ -147,7 +156,19 @@ fn note_probe(_: &Path) {}
 pub fn fs_canonicalize(p: &Path) -> std::io::Result<PathBuf> { note_probe(p); bp_plat::plat::fs::canonicalize(p) }
 fn fs_symlink_metadata(p: &Path) -> std::io::Result<std::fs::Metadata> { note_probe(p); std::fs::symlink_metadata(p) }
 fn fs_read_link(p: &Path) -> std::io::Result<PathBuf> { note_probe(p); std::fs::read_link(p) }
-pub fn fs_read(p: &Path) -> std::io::Result<Vec<u8>> { note_probe(p); std::fs::read(p) }
+/// Check the open file and cap the read itself in case it grows. Never
+/// authorize a valid-looking prefix of a longer file.
+pub fn fs_read(p: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{ErrorKind, Read};
+    note_probe(p);
+    let file = std::fs::File::open(p)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES as u64 { return Err(ErrorKind::InvalidData.into()) }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_BYTES { return Err(ErrorKind::InvalidData.into()) }
+    Ok(bytes)
+}
 
 fn is_sep(b: u8) -> bool { b == b'/' || b == b'\\' }
 /// Leading double separator (`\\...`, `//...`, `\/...`, `/\...`): UNC or Win32 device/verbatim prefix.
@@ -452,11 +473,19 @@ pub fn check_text(root: &Path, file: &Path, kind: &str, text: &str) -> Result<()
     Ok(())
 }
 
+/// A complete document padded with legal whitespace, one byte over the limit.
+#[cfg(test)]
+pub fn oversized(kind: &str) -> Vec<u8> {
+    let mut bytes = format!("({kind})").into_bytes();
+    bytes.resize(MAX_BYTES + 1, b' ');
+    bytes
+}
+
 /// Run the same malformed and forbidden inputs through both production boundaries.
 #[cfg(test)]
 pub fn rejected_samples(kind: &str, child: &str) -> Vec<String> {
-    vec![
-        format!("({kind} ({child} a (pcb \"//placeholder.invalid/share/a\"))) ()"),
+    let mut samples = vec![
+        format!("\u{feff}({kind})"), format!("({kind}) ({kind})"),
         format!("({kind}) ()"), format!("({kind}) garbage"), format!("({kind}"),
         format!("({kind} ({child} a (pcb \"cut)))"), format!("({kind} ({child} a (pcb)))"),
         format!("({kind} ({child} a # (pcb safe)\n (pcb //placeholder.invalid/share/a)))"),
@@ -476,5 +505,20 @@ pub fn rejected_samples(kind: &str, child: &str) -> Vec<String> {
         format!("({kind} ({child} a (pcb \"\\\\??\\\\C:\\\\a\")))"),
         format!("({kind} ({child} a (pcb \"a\\\")))"),
         "(kicad_pcb)".into(), String::new(),
-    ]
+    ];
+    for raw in [r"\\placeholder.invalid\share\a", "//placeholder.invalid/share/a", r"\\?\C:\a", r"\\.\pipe\bp", "../outside"] {
+        samples.push(format!("({kind} ({child} a (pcb {raw:?}))) ()"));
+        for marker in ['#', ';'] {
+            samples.push(format!("({kind} ({child} a {marker} ) \"\n (pcb {raw:?})))"));
+        }
+    }
+    samples
+}
+
+#[cfg(test)]
+#[test]
+fn f020_tree_limits_include_words_and_lists() {
+    let text = format!("(kicad_mbsch {})", "(module x)".repeat(MAX_NODES / 3 + 1));
+    assert!(text.len() < MAX_BYTES);
+    assert!(tree(&text).is_err());
 }
