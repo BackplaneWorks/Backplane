@@ -85,6 +85,8 @@ pub fn delta(ns: &[Chunk], held: &[Chunk]) -> Vec<Ref> {
 /// Content-addressed delta: uses `Keep(idx)` for current-view chunks, `KeepHash(h)` for chunks in the
 /// client's persistent `keptChunks` cache, and `Fresh(i)` only for chunks the client does not hold anywhere.
 pub fn delta_kept(ns: &[Chunk], held: &[Chunk], kept: &std::collections::HashSet<u64>) -> Vec<Ref> {
+    // No advertised cache hits are possible. The frame writer hashes fresh chunks for the client.
+    if kept.is_empty() { return delta(ns, held) }
     let idx = HeldIndex::new(held);
     ns.iter().enumerate().map(|(i, n)| {
         if let Some(k) = idx.position(n) { Ref::Keep(k) }
@@ -229,6 +231,16 @@ mod tests {
             let (o, n): (Vec<Chunk>, Vec<Chunk>) = (old.iter().map(|i| all[*i].clone()).collect(), new.iter().map(|i| all[*i].clone()).collect());
             assert_eq!(apply(&delta(&n, &o), &n, &o), n);
         } }
+    }
+    #[test] fn empty_cache_keeps_held_indices_and_sends_fresh_hashes() {
+        let cs = vec![ch(1, b"same", ""), ch(2, b"new", "")];
+        let held = vec![ch(0, b"old", ""), cs[0].clone()];
+        let rs = delta_kept(&cs, &held, &Default::default());
+        assert_eq!(rs, [Ref::Keep(1), Ref::Fresh(1)]);
+        let p = Plot { cs, b: Rect::default(), thick: 0, solid: None, edge: Rect::default(), note: String::new(), warn: false };
+        let frame = frame_kept("k", "k", "k", &p, &rs, true);
+        let hash = format!("{:016x}", chunk_id(&p.cs[1]));
+        assert!(frame.windows(16).any(|w| w == hash.as_bytes()));
     }
     #[test] fn kept_chunks_avoids_resending_unchanged_board_geometry() {
         let cs: Vec<Chunk> = (0..12).map(|i| ch(i, &vec![i as u8; 1500], "")).collect();
