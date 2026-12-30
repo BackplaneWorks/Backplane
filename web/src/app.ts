@@ -1119,10 +1119,13 @@ function mountApp(): void {
         );
         if (res?.stale) {
           chat.showStaleApprovalBanner(res.label_key || "approval.stale");
+          return false;
         }
+        return true;
       } catch (e) {
         const msg = e instanceof Error ? e.message : "Could not save approval";
         composer.showError(msg);
+        return false;
       }
     },
     onOpenPermissions: () => {
