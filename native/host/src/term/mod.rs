@@ -239,7 +239,7 @@ impl Terms {
         let over: Vec<String> = { let mut g = self.inner.lock().await;
             g.lost.iter_mut().for_each(|(_, (_, n))| *n += 1);
             g.lost.iter().filter(|(_, (_, n))| *n >= KEPT).map(|(k, _)| k.clone()).collect() };
-        for key in over { self.kill(&key).await; self.inner.lock().await.lost.remove(&key); }
+        for key in over { self.kill_if(&key, true).await; }
     }
     /// Whether there is no place for one more program. The longest lost one makes room.
     fn full(g: &mut Inner) -> bool {
@@ -504,8 +504,14 @@ impl Terms {
         emb::note(&rs)
     }
     /// TKill: hang up the terminal's process group; running becomes stopped.
-    pub async fn kill(&self, key: &str) {
+    pub async fn kill(&self, key: &str) { self.kill_if(key, false).await }
+    async fn kill_if(&self, key: &str, expired_only: bool) {
         let mut g = self.inner.lock().await;
+        if expired_only {
+            // A window can reclaim the shell after age took its snapshot.
+            if !g.lost.get(key).is_some_and(|(_, ticks)| *ticks >= KEPT) { return }
+            g.lost.remove(key);
+        }
         if let Some(sh) = g.shells.get(key) { sh.pty.hangup(); let p = sh.pty.clone(); tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_secs(3)).await; p.force() }); }
         let mut sf = None;
         let live = g.shells.contains_key(key);
