@@ -16,11 +16,11 @@ impl Run<'_> {
     /// Pay for one snapshot only if a footprint has an applicable routing rule.
     pub(super) async fn routing_footprints<'a>(
         &self,
-        fps: &'a [Value],
+        fps: &'a [(Value, Value)],
     ) -> Result<Vec<(&'a Value, kr::P)>, String> {
-        let mut placed: Vec<_> = fps.iter().map(|fp| (fp, kr::P(1., 1.))).collect();
+        let mut placed: Vec<_> = fps.iter().map(|(fp, _)| (fp, kr::P(1., 1.))).collect();
         let mut wanted = std::collections::HashMap::new();
-        for (index, fp) in fps.iter().enumerate() {
+        for (index, (fp, _)) in fps.iter().enumerate() {
             if !fp["definition"]["items"]
                 .as_array()
                 .into_iter()

@@ -2496,14 +2496,16 @@ impl Run<'_> {
     async fn model(&mut self) -> Result<(super::kroute::Board, Value), String> {
         let en = self.c.call(&format!("{B}GetBoardEnabledLayers"), json!({"board": self.doc})).await?;
         let enabled: Vec<String> = en["layers"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
-        let mut raw: Vec<Vec<Value>> = vec![];
-        for k in ["footprint", "track", "arc", "via", "zone", "shape"] { raw.push(self.items(k).await?.into_iter().map(|(v, _)| v).collect()) }
+        // Populate all six lists before borrowing them. The model owns its geometry.
+        for k in ["footprint", "track", "arc", "via", "zone", "shape"] { self.read(k).await?; }
         let rules = self.c.call(&format!("{B}GetBoardDesignRules"), json!({"board": self.doc})).await?;
         let nets = self.c.call(&format!("{B}GetNets"), json!({"board": self.doc})).await?;
         let names: Vec<Value> = nets["nets"].as_array().into_iter().flatten().filter(|n| n["name"].as_str().is_some_and(|s| !s.is_empty())).map(|n| json!({"name": n["name"]})).collect();
         let classes = self.c.call(&format!("{B}GetNetClassForNets"), json!({"net": names})).await?["classes"].clone();
-        let fps = self.routing_footprints(&raw[0]).await?;
-        Ok((super::kroute::Board::from_raw(&enabled, fps, &raw[1], &raw[2], &raw[3], &raw[4], &raw[5], &rules["rules"]["constraints"], &classes), classes))
+        let fps = self.routing_footprints(&self.cache.items["footprint"]).await?;
+        let raw = |kind: &str| self.cache.items[kind].iter().map(|(v, _)| v);
+        Ok((super::kroute::Board::from_raw(&enabled, fps, raw("track"), raw("arc"), raw("via"),
+            raw("zone"), raw("shape"), &rules["rules"]["constraints"], &classes), classes))
     }
     /// A document setting read again after it was set (`now`): the setting as KiCad has it, and a warning for what stayed as it was.
     /// When KiCad cannot be asked again the answer is what was sent, and the warning says that nobody has confirmed it.
@@ -5790,6 +5792,18 @@ mod tests {
             assert!(k.run(json!([{"add": [at_pin(pin)]}, first, {"add": [at_pin(pin)]}])).unwrap_err().contains("no symbol"), "{pin}");
         }
     }
+    #[test]
+    fn clearance_checks_borrow_the_six_lists() {
+        let f = Fake { board_rules: true, ..fake(None) };
+        let check = json!({"check":{"tracks":[{"a":[1,0],"b":[3,0],"width":0.2,"net":"GND","layer":"F.Cu"}]}});
+        COPIES.with(|n| n.set(0));
+        let out = go(&f, json!({"ops":[check, check]})).unwrap();
+        assert_eq!(out["results"][0]["checks"][0]["ok"], false, "crossing the board edge: {out}");
+        assert_eq!(out["results"][0], out["results"][1]);
+        assert_eq!(names(&f).iter().filter(|name| *name == "GetItems").count(), 6);
+        assert_eq!(COPIES.with(|n| n.get()), 0);
+    }
+
     #[test] fn a_part_looked_up_by_name_copies_no_list() {
         let copies = |f: &dyn Fn()| { COPIES.with(|n| n.set(0)); f(); COPIES.with(|n| n.get()) };
         let labels = |n: usize| copies(&|| { let k = Pins::new(); k.run(json!([{"add": (0..n).map(|i| at_pin(&format!("R{}.{}", i % 20 + 1, i / 20 + 1))).collect::<Vec<_>>()}])).unwrap(); assert_eq!(k.made().len(), n); assert_eq!(k.0.count("GetItems"), 1); });
