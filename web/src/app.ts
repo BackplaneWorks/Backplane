@@ -31,6 +31,7 @@ import { folderSilent, NOT_FOR_BROWSER, onLocaleChange, refusedLine, setLocale, 
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
+import { PostOnce } from "./post-once";
 import {
   discard, Outgoing, parts, sendAgain, sendMessage as dispatchSendMessage, takeBack, withFiles,
   type OutgoingMessage, type SendMessageContext, type SendVideoAttachment, type WirePicture,
@@ -712,6 +713,7 @@ function mountApp(): void {
   }
 
   let selectedSwarmId = "";
+  const postOnce = new PostOnce();
   const swarmView = new SwarmView(centerEl, {
     onLoad: async (room, since) => {
       const res = await hub.rpc("swarm.get", since ? { room, since } : { room });
@@ -720,7 +722,8 @@ function mountApp(): void {
       return data;
     },
     onPost: async (room, text, attachments) => {
-      await hub.rpc("swarm.post", { room, text, attachments, clientId: makeClientId() });
+      await hub.rpc("swarm.post", { room, text, attachments, clientId: postOnce.start(room, text, attachments, makeClientId) });
+      postOnce.done(room);
     },
     drafts: draftStore,
     canDeletePosts: () => hub.hasFeature("delete"),
