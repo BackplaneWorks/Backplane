@@ -5,6 +5,7 @@
 import { Terminal } from "../../vendor/xterm/xterm.js";
 import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import {
+  HeldOutput,
   TerminalSwitchState,
   shellOver,
   TERM_FOCUS_EVENT,
@@ -226,6 +227,7 @@ export function mountTerminalPane(
     void api.hub.rpc("term.write", { key: sw.activeKey, b: encodeBase64Utf8(data) }).catch(() => {});
   });
 
+  const held = new HeldOutput();
   async function watchKey(key: string, existingGen?: number, priorKeyOverride?: string): Promise<void> {
     const prevKey = priorKeyOverride !== undefined ? priorKeyOverride : sw.activeKey;
     const gen = existingGen !== undefined ? existingGen : sw.beginSelect(key);
@@ -242,7 +244,7 @@ export function mountTerminalPane(
     statusEl.textContent = `${key} · connecting…`;
 
     try {
-      const snap = await api.hub.rpc<{ b?: string; reset?: unknown; state?: string }>("term.watch", { key });
+      const snap = await api.hub.rpc<{ b?: string; g?: unknown; o?: unknown; state?: string }>("term.watch", { key });
       if (!alive || !sw.resolveWatch(gen, key)) {
         if (key !== sw.activeKey) {
           void api.hub.rpc("term.unwatch", { key }).catch(() => {});
@@ -254,6 +256,7 @@ export function mountTerminalPane(
       if (typeof snap?.b === "string" && snap.b.length > 0) {
         term.write(decodeBase64Bytes(snap.b));
       }
+      held.snapshot(snap ?? {});
       statusEl.textContent = snap?.state ? `${key} · ${snap.state}` : key;
       lastCols = 0;
       lastRows = 0;
@@ -276,9 +279,9 @@ export function mountTerminalPane(
       return;
     }
     const gen = sw.beginSelect(key), far = key.includes("~") && !key.includes(":");
-    let snap: { b?: string; state?: string } | Error;
+    let snap: { b?: string; g?: unknown; o?: unknown; state?: string } | Error;
     try {
-      snap = await api.hub.rpc<{ b?: string; state?: string }>("term.watch", { key });
+      snap = await api.hub.rpc<{ b?: string; g?: unknown; o?: unknown; state?: string }>("term.watch", { key });
       // a far thread's shell sends its screen only when its size changes, and only to a page that watches it: opened a row smaller, then set right
       if (far && alive && sw.resolveWatch(gen, key)) {
         term.reset();
@@ -307,6 +310,7 @@ export function mountTerminalPane(
     notice.hide();
     if (!far) term.reset();
     if (snap.b) term.write(decodeBase64Bytes(snap.b));
+    if (!far) held.snapshot(snap);
     statusEl.textContent = snap.state ? `${key} · ${snap.state}` : key;
     lastCols = 0;
     lastRows = 0;
@@ -422,7 +426,7 @@ export function mountTerminalPane(
     if (f.key !== sw.activeKey) return;
     if (f.reset) term.reset();
     if (typeof f.b === "string" && f.b.length > 0) {
-      term.write(decodeBase64Bytes(f.b));
+      term.write(held.fresh(f, decodeBase64Bytes(f.b)));
     }
     if (typeof f.state === "string" && f.state) {
       statusEl.textContent = `${sw.activeKey} · ${f.state}`;
@@ -595,11 +599,12 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
         }
         session = key;
       }
-      const snap = await hub.rpc<{key?: string; on?: string; b?: string; state?: string}>("term.watch", { key: session });
+      const snap = await hub.rpc<{key?: string; on?: string; b?: string; g?: unknown; o?: unknown; state?: string}>("term.watch", { key: session });
       if (gen !== generation) return;
       if (snap.key !== session || snap.on !== link) throw Error("Terminal destination mismatch");
       term.reset();
       if (snap.b && snap.b.length <= 4194304) term.write(decodeBase64Bytes(snap.b));
+      held.snapshot(snap);
       ready = snap.state === "running";
       status.textContent = ready ? "Connected" : "Disconnected · " + (snap.state || "No session");
       ended = snap.state === "stopped" || !!snap.state?.startsWith("exited ");
@@ -608,6 +613,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
       term.focus();
     } catch (err) { if (gen === generation) fail(err); }
   };
+  const held = new HeldOutput();
   let writes = Promise.resolve();
   let queued = 0;
   term.onData((input) => {
@@ -626,7 +632,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   const off = hub.onFrame(f => {
     if (!ready || f.t !== "d" || f.k !== "term" || f.key !== session) return;
     if (f.reset) term.reset();
-    if (typeof f.b === "string" && f.b.length <= 4194304) term.write(decodeBase64Bytes(f.b));
+    if (typeof f.b === "string" && f.b.length <= 4194304) term.write(held.fresh(f, decodeBase64Bytes(f.b)));
     if (typeof f.state === "string" && f.state !== "running") {
       ended = f.state === "stopped" || f.state.startsWith("exited ");
       fail("Disconnected · " + f.state);
