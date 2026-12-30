@@ -209,8 +209,15 @@ pub fn user_segments(text: &str, pills: &[RefChip], allow_relative: bool) -> Vec
     let mut out = Vec::new();
     for s in linked {
         // an address (`t179…`, `backplane://thread/…`) stands under the name the hub gave it
-        if let Some(k) = s.style.link.as_ref().and_then(|l| pills.iter().find(|k| k.kind == "link" && k.word == l.href.split('#').next().unwrap_or(""))) {
-            out.push(UserSeg::Pill(RefChip { word: s.text, ..k.clone() })); continue
+        if let Some(l) = &s.style.link {
+            // One name per thread, but each occurrence can point to a different message.
+            let base = l.href.split('#').next().unwrap_or_default();
+            if let Some(k) = pills.iter().find(|k| k.kind == "link" && k.word == base) {
+                let mut chip = k.clone();
+                chip.word = s.text;
+                chip.id.push_str(&l.href[base.len()..]);
+                out.push(UserSeg::Pill(chip)); continue
+            }
         }
         if s.style != Style::default() { out.push(UserSeg::Span(s)); continue }
         let mut at = 0;
@@ -551,6 +558,21 @@ mod link_tests {
     use super::*; use core::prelude::v1::test;
     fn links(t: &str) -> Vec<(String, bool)> { linkify(t).into_iter().filter_map(|s| s.style.link.map(|l| (l.href, l.file))).collect() }
     #[test] fn the_spans_keep_every_character() { let t = "a https://x.io/p, b /tmp/q é"; assert_eq!(linkify(t).iter().map(|s| s.text.as_str()).collect::<String>(), t); }
+    #[test] fn sent_message_links_keep_each_fragment_on_the_named_destination() {
+        let base = "backplane://thread/t1798640000-1";
+        let remote = "backplane://thread/lab~t1798640000-1";
+        for target in [base, remote] {
+            let mut link = serde_json::json!({"ref":base, "text":"%Board · Review"});
+            if target != base { link["open"] = serde_json::json!(target); }
+            let pill = RefChip::of_link(&link).unwrap();
+            let text = format!("{base}#m1 {base}#m2 {base}");
+            let segments = user_segments(&text, &[pill], true);
+            let opened: Vec<_> = segments.iter().filter_map(|s| match s {
+                UserSeg::Pill(k) => k.opens().map(|(_, id)| id), _ => None,
+            }).collect();
+            assert_eq!(opened, [format!("{target}#m1"), format!("{target}#m2"), target.to_string()]);
+        }
+    }
     #[test] fn user_segments_put_a_pill_in_the_place_of_each_reference_word() {
         let j = |v: serde_json::Value| RefChip::of(&v).unwrap();
         let ok = j(serde_json::json!({"word": "$review", "kind": "skill", "name": "pk:review", "state": "ok", "desc": "Reviews a board.", "path": "/s/review/SKILL.md"}));
