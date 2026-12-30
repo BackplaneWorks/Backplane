@@ -41,8 +41,14 @@ pub enum View { #[default] Edit, Rendered, Diff }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Load { Loading, Ready, Failed(String) }
 
+/// A text file open for editing. It is one thread's copy on one hub: two threads of a project each have their own copy of a path.
 pub struct Doc {
+    /// The hub and the thread whose copy it is (`owner`); everything asked for it names this thread, whatever is on show.
+    at: (String, String),
     pub rel: String,
+    /// The requests for its text and for the last commit's: only their answers are taken.
+    load_id: u64,
+    head_id: u64,
     pub ed: Entity<Composer>,
     pub find: Entity<Composer>,
     pub repl: Entity<Composer>,
@@ -77,15 +83,41 @@ pub struct Doc {
 pub fn has_rendered(rel: &str) -> bool { let l = rel.to_ascii_lowercase(); l.ends_with(".md") || l.ends_with(".markdown") || l.ends_with(".csv") || l.ends_with(".tsv") }
 pub fn is_table(rel: &str) -> bool { let l = rel.to_ascii_lowercase(); l.ends_with(".csv") || l.ends_with(".tsv") }
 
-fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
-fn rpc(this: &Backplane, m: &str, mut p: Value, tag: &'static str) { p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc(m.into(), super::settings::Secret(p), tag)); }
+/// The hub in use and the thread on show.
+fn owner(this: &Backplane) -> (String, String) {
+    let hub = this.screens.offers.on_home.clone().or_else(|| this.hubs.first().map(|h| h.key.clone())).unwrap_or_default();
+    (hub, super::attach::raw_id(this.data["thread"]["id"].as_str().unwrap_or("")).to_string())
+}
+/// A document's requests have numbers of their own: an answer is told from any other's by it (`answered`).
+const ASK: u64 = 1 << 51;
+fn ask(tx: &tokio::sync::mpsc::Sender<Command>, d: &Doc, m: &str, mut p: Value) -> Option<u64> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(ASK);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    p["thread"] = json!(d.at.1); p["path"] = json!(d.rel);
+    tx.try_send(Command::Ask(m.into(), p, id)).ok().map(|_| id)
+}
 fn last(rel: &str) -> String { rel.rsplit('/').next().unwrap_or(rel).to_string() }
 fn sig(s: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
 fn sig_mix<T: std::hash::Hash>(v: T) -> u64 { use std::hash::Hasher; let mut h = std::collections::hash_map::DefaultHasher::new(); v.hash(&mut h); h.finish() }
 
-/// The page opened `rel`: a new document (loaded from the hub) unless it is the one on show.
+/// Documents with unsaved words that are not on show, oldest first. One more, and the oldest goes; the window says which.
+const KEPT: usize = 32;
+/// The document on show gives way to another: with unsaved words, or a save on its way, it is kept for the return.
+pub fn put_away(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let Some(d) = this.screens.files.doc.take() else { return };
+    if !holds(&d, cx) { return }
+    d.ed.update(cx, |c, _| c.forget_rows());
+    this.screens.files.kept.push(d);
+    if this.screens.files.kept.len() > KEPT { let old = this.screens.files.kept.remove(0); this.note = format!("{}: {}", trs("Not everything was saved"), old.rel); }
+}
+fn holds(d: &Doc, cx: &App) -> bool { dirty(d, cx) || !d.sent.is_empty() }
+
+/// The page opened `rel`: the document kept for this thread's copy, else a new one (loaded from the hub), unless it is the one on show.
 pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
-    if this.screens.files.doc.as_ref().map_or(false, |d| d.rel == rel) { return }
+    let at = owner(this); let is = |d: &Doc| d.at == at && d.rel == rel;
+    if this.screens.files.doc.as_ref().is_some_and(is) { return }
+    put_away(this, cx);
+    if let Some(i) = this.screens.files.kept.iter().position(is) { this.screens.files.doc = Some(this.screens.files.kept.remove(i)); return cx.notify() }
     let field = |cx: &mut Context<Backplane>, ctx: &'static str, hint: &str| { let e = cx.new(|cx| { let mut c = Composer::with_context(cx, ctx); c.max_lines = 1.0; c }); e.update(cx, |c, _| c.set_placeholder(hint)); e };
     let ed = cx.new(|cx| { let mut c = Composer::with_context(cx, "CodeInput"); c.max_lines = 400.; c.gutter = 46.; c });
     let find = field(cx, "FindInput", &trs("Find")); // i18n-ok: a key context
@@ -95,9 +127,13 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     // the colours follow each change of the text (`sync` is otherwise called only when the hub's data comes)
     cx.observe(&ed, |this, _, cx| { sync(this, cx); cx.notify() }).detach();
     let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
-    this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None, sent: vec![], again: false, cut: false,
+    this.screens.files.doc = Some(Doc { at, load_id: 0, head_id: 0, rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None, sent: vec![], again: false, cut: false,
         lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
-    rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
+    if let Some(d) = this.screens.files.doc.as_mut() { load(&this.tx, d) }
+}
+fn load(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc) {
+    d.load = Load::Loading; d.conflict = None; d.sent.clear(); d.again = false;
+    match ask(tx, d, "files.op", json!({"op": "load"})) { Some(id) => d.load_id = id, None => d.load = Load::Failed(trs("The hub is not reachable. Try again.")) }
 }
 
 pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx).content.as_ref() != d.saved }
@@ -173,29 +209,35 @@ pub fn replace(this: &mut Backplane, all: bool, cx: &mut Context<Backplane>) {
     cx.notify();
 }
 
-/// A save's answer is told from any other's by its number (`answered`).
-const SAVE: u64 = 1 << 51;
 pub fn save(this: &mut Backplane, overwrite: bool, cx: &mut Context<Backplane>) {
-    let thread = thread_id(this);
-    let Some(d) = this.screens.files.doc.as_mut() else { return };
-    if d.load != Load::Ready || d.truncated { return }
-    d.said = trs("Saving…");
-    if !d.sent.is_empty() && !d.cut { d.again = true; return cx.notify() } // its answer names the version the next one is based on
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(SAVE);
-    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let text = d.ed.read(cx).content.to_string();
-    let base = d.conflict.clone().filter(|_| overwrite).unwrap_or_else(|| d.sha.clone());
-    let p = json!({"op": "save", "path": d.rel, "text": text, "base": base, "thread": thread});
-    if this.tx.try_send(Command::Ask("files.op".into(), p, id)).is_ok() { d.sent.push((id, text)); d.cut = false; } else { d.said = trs("The hub is not reachable. Try again."); }
+    if let Some(d) = this.screens.files.doc.as_mut() { send(&this.tx, d, overwrite, cx) }
     cx.notify();
 }
-/// The hub's answer to a save. What it wrote is the text that was sent; what was typed since is still unsaved. True when it was one of ours.
+fn send(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc, overwrite: bool, cx: &App) {
+    if d.load != Load::Ready || d.truncated { return }
+    d.said = trs("Saving…");
+    if !d.sent.is_empty() && !d.cut { d.again = true; return } // its answer names the version the next one is based on
+    let text = d.ed.read(cx).content.to_string();
+    let base = d.conflict.clone().filter(|_| overwrite).unwrap_or_else(|| d.sha.clone());
+    if let Some(id) = ask(tx, d, "files.op", json!({"op": "save", "text": text, "base": base})) { d.sent.push((id, text)); d.cut = false; } else { d.said = trs("The hub is not reachable. Try again."); }
+}
+/// The hub's answer to a document's request, also for one not on show. True when it was one of ours.
 pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
-    if id >> 48 != SAVE >> 48 { return false }
-    // (one of a document no longer on show, or loaded anew since, says nothing of this one)
-    let Some(d) = this.screens.files.doc.as_mut() else { return true };
-    let Some(i) = d.sent.iter().position(|s| s.0 == id) else { return true };
-    let Some((_, text)) = d.sent.drain(..=i).next_back() else { return true };
+    if id >> 48 != ASK >> 48 { return false }
+    let ui = &mut this.screens.files;
+    // (none waits for it: the document was let go, or loaded anew since)
+    let Some(d) = ui.doc.iter_mut().chain(&mut ui.kept).find(|d| d.load_id == id || d.head_id == id || d.sent.iter().any(|s| s.0 == id)) else { return true };
+    if d.load_id == id { loaded(d, reply, cx) }
+    else if d.head_id == id { d.head = Some(reply["result"]["head"].as_str().map(str::to_string)); }
+    else { saved(&this.tx, d, id, reply, cx) }
+    ui.kept.retain(|d| holds(d, cx));
+    cx.notify();
+    true
+}
+/// What a save wrote is the text that was sent; what was typed since is still unsaved.
+fn saved(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc, id: u64, reply: &Value, cx: &App) {
+    let Some(i) = d.sent.iter().position(|s| s.0 == id) else { return };
+    let Some((_, text)) = d.sent.drain(..=i).next_back() else { return };
     let mut again = std::mem::take(&mut d.again);
     let sha = reply["result"]["sha"].as_str().unwrap_or("").to_string();
     if reply["ok"] != true { d.said = trs(&crate::hub::rpc_error(reply)); again = false; }
@@ -203,56 +245,40 @@ pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<B
     else if reply["result"]["conflict"] == true && sha == d.sha { again = true; }
     else if reply["result"]["conflict"] == true { d.conflict = Some(sha); d.said = trs("The file changed on disk since it was opened"); again = false; }
     else { d.sha = sha; d.saved = text; d.conflict = None; d.said = tf("gpui.b.files.saved.file", &[("name", last(&d.rel).into())]); d.head = None; }
-    if again && dirty(d, cx) { save(this, false, cx) }
-    cx.notify();
-    true
+    if again && dirty(d, cx) { send(tx, d, false, cx) }
+}
+fn loaded(d: &mut Doc, reply: &Value, cx: &mut Context<Backplane>) {
+    let v = &reply["result"];
+    if reply["ok"] != true { d.load = Load::Failed(trs(&crate::hub::rpc_error(reply))); return }
+    if v["binary"] == true { d.load = Load::Failed(trs("This file is binary: it has no text to show here.")); return }
+    let text = v["text"].as_str().unwrap_or("").to_string();
+    d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = text.clone(); d.truncated = v["truncated"] == true; d.load = Load::Ready; d.conflict = None; d.head = None;
+    d.ed.update(cx, |c, cx| c.set(text, cx));
+    d.painted = None;
+    d.find_sig = None;
+    *d.csv_cache.borrow_mut() = None;
+    *d.diff_cache.borrow_mut() = None;
 }
 /// The line is gone: a save on its way may get no answer, so the next press does not wait for it.
 pub fn cut(this: &mut Backplane) {
-    if let Some(d) = this.screens.files.doc.as_mut() && !d.sent.is_empty() && !d.cut { d.cut = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); }
+    let ui = &mut this.screens.files;
+    for d in ui.doc.iter_mut().chain(&mut ui.kept) { if !d.sent.is_empty() && !d.cut { d.cut = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); } }
 }
 pub fn reload(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let Some(d) = this.screens.files.doc.as_mut() else { return };
-    d.load = Load::Loading; d.conflict = None; d.sent.clear(); d.again = false;
-    let rel = d.rel.clone();
-    rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
+    if let Some(d) = this.screens.files.doc.as_mut() { load(&this.tx, d) }
     cx.notify();
 }
 pub fn set_view(this: &mut Backplane, v: View, cx: &mut Context<Backplane>) {
     let Some(d) = this.screens.files.doc.as_mut() else { return };
     d.view = v;
-    if v == View::Diff && d.head.is_none() { let rel = d.rel.clone(); rpc(this, "files.git", json!({"path": rel}), "files-head"); }
+    if v == View::Diff && d.head.is_none() { if let Some(id) = ask(&this.tx, d, "files.git", json!({})) { d.head_id = id } }
     cx.notify();
 }
 pub fn reveal(this: &mut Backplane, how: &str, cx: &mut Context<Backplane>) {
     let Some(d) = this.screens.files.doc.as_ref() else { return };
-    let rel = d.rel.clone();
-    rpc(this, "files.reveal", json!({"path": rel, "how": how}), "files-reveal");
+    let p = json!({"thread": d.at.1, "path": d.rel, "how": how});
+    let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), super::settings::Secret(p), "files-reveal"));
     cx.notify();
-}
-
-/// The hub's answers to this module's requests. True when the tag was one of them.
-pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) -> bool {
-    if !matches!(tag, "files-load" | "files-head") { return false }
-    let v: Value = if ok { serde_json::from_str(why).unwrap_or(Value::Null) } else { Value::Null };
-    let Some(d) = this.screens.files.doc.as_mut() else { return true };
-    if ok && v["path"].as_str().map_or(false, |p| p != d.rel) { return true } // an answer about a file no longer on show
-    match tag {
-        "files-load" => {
-            if !ok { d.load = Load::Failed(trs(why)); cx.notify(); return true }
-            if v["binary"] == true { d.load = Load::Failed(trs("This file is binary: it has no text to show here.")); cx.notify(); return true }
-            let text = v["text"].as_str().unwrap_or("").to_string();
-            d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = text.clone(); d.truncated = v["truncated"] == true; d.load = Load::Ready; d.conflict = None; d.head = None;
-            d.ed.update(cx, |c, cx| c.set(text, cx));
-            d.painted = None;
-            d.find_sig = None;
-            *d.csv_cache.borrow_mut() = None;
-            *d.diff_cache.borrow_mut() = None;
-        }
-        _ => { d.head = Some(if ok { v["head"].as_str().map(str::to_string) } else { None }); }
-    }
-    cx.notify();
-    true
 }
 
 /// A script step `files` "doc:...": "type:TEXT" (at the top of the file), "find:Q" (opens the find bar on Q, selects the first match),
@@ -682,6 +708,36 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    /// The window's own requests for a file, as the hub gets them, each with how it is answered: through the window's own way in for events.
+    #[cfg(target_os = "linux")]
+    struct Asked { way: Box<dyn Fn(Value) -> crate::hub::Event>, op: String, p: Value }
+    #[cfg(target_os = "linux")]
+    impl Asked {
+        fn of(&self, k: &str) -> &str { self.p[k].as_str().unwrap_or("") }
+        fn take(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<Asked> {
+            use crate::hub::{self, Event};
+            let mut v: Vec<Asked> = vec![];
+            while let Ok(c) = rx.try_recv() {
+                let (m, p, way): (String, Value, Box<dyn Fn(Value) -> Event>) = match c {
+                    Command::Rpc(m, p, tag) => (m, p.0.clone(), Box::new(move |r: Value| if r["ok"] == true { Event::Rpc(tag, true, r["result"].to_string()) } else { Event::Rpc(tag, false, hub::rpc_error(&r)) })),
+                    Command::Ask(m, p, id) => (m, p, Box::new(move |r| Event::Answer(id, r))),
+                    _ => continue };
+                // a document's own: a request for the whole project names no path
+                let op = match m.as_str() { "files.op" => p["op"].as_str().unwrap_or("").to_string(), "files.git" if p["path"].is_string() => "head".into(), "files.reveal" => "reveal".into(), _ => continue };
+                v.push(Asked { way, op, p });
+            }
+            v
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn text_of(path: &str, text: &str, sha: &str) -> Value { json!({"ok": true, "result": {"path": path, "text": text, "sha": sha}}) }
+    /// The window asked for the file's text and gets it.
+    #[cfg(target_os = "linux")]
+    fn load_as(a: &mut Backplane, rx: &mut tokio::sync::mpsc::Receiver<Command>, text: &str, sha: &str, cx: &mut Context<Backplane>) {
+        let q = Asked::take(rx).into_iter().rfind(|q| q.op == "load").expect("the text was not asked for"); // i18n-ok: test
+        a.receive((q.way)(text_of(q.of("path"), text, sha)), cx);
+    }
+
     #[cfg(target_os = "linux")] // windows that draw nowhere are the Linux client's
     #[test] fn the_colours_follow_the_text() {
         let o = crate::screens::size_matrix::child("screens::codeedit::tests::colours_in_a_window", &crate::tmp::dir("colours-home")).output().unwrap();
@@ -700,6 +756,8 @@ mod tests {
                     launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
                 Backplane::new(w, cx, config, std::time::Instant::now())
             })).unwrap();
+            let (tx, mut asked) = tokio::sync::mpsc::channel(64);
+            window.update(cx, |a, _, _| a.tx = tx).unwrap();
             let mut step = |what: &str, f: &mut dyn FnMut(&mut Backplane, &mut Context<Backplane>)| {
                 window.update(cx, |a, _, cx| f(a, cx)).unwrap();
                 window.update(cx, |a, _, cx| {
@@ -709,7 +767,7 @@ mod tests {
                     assert!(!text.is_empty() && d.painted == Some(sig_mix((sig(&text), text.len(), light))), "{what}: the colours are another text's");
                 }).unwrap();
             };
-            step("opened", &mut |a, cx| { open(a, "x.rs", cx); assert!(rpc_done(a, "files-load", true, &json!({"path": "x.rs", "text": "fn a() {}\nlet b = 1;", "sha": "1"}).to_string(), cx)); });
+            step("opened", &mut |a, cx| { open(a, "x.rs", cx); load_as(a, &mut asked, "fn a() {}\nlet b = 1;", "1", cx); });
             step("typed in", &mut |a, cx| script(a, "type:// new\\n", cx).unwrap());
             step("deleted", &mut |a, cx| { let ed = a.screens.files.doc.as_ref().unwrap().ed.clone(); ed.update(cx, |c, cx| c.editor_mut(cx, |e| { e.set_selection(0..3); e.insert(""); })); });
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
@@ -737,43 +795,100 @@ mod tests {
             window.update(cx, |a, _, cx| {
                 a.tx = tx;
                 // the saves the hub got: how each is answered, its text and its base
-                type Way = Box<dyn Fn(Value) -> Event>;
-                let mut saves = || { let mut v: Vec<(Way, String, String)> = vec![]; while let Ok(c) = asked.try_recv() {
-                    let (p, way): (Value, Way) = match c {
-                        Command::Rpc(m, p, tag) if m == "files.op" => (p.0.clone(), Box::new(move |r: Value| if r["ok"] == true { Event::Rpc(tag, true, r["result"].to_string()) } else { Event::Rpc(tag, false, hub::rpc_error(&r)) })),
-                        Command::Ask(m, p, id) if m == "files.op" => (p, Box::new(move |r| Event::Answer(id, r))),
-                        _ => continue };
-                    if p["op"] == "save" { v.push((way, p["text"].as_str().unwrap().into(), p["base"].as_str().unwrap().into())); }
-                } v };
+                fn saves(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<(Box<dyn Fn(Value) -> Event>, String, String)> { Asked::take(rx).into_iter().filter(|q| q.op == "save").map(|q| { let (t, b) = (q.of("text").to_string(), q.of("base").to_string()); (q.way, t, b) }).collect() }
                 let ok = |sha: &str| json!({"ok": true, "result": {"path": "x.rs", "op": "save", "sha": sha}}); let no = |sha: &str| json!({"ok": true, "result": {"path": "x.rs", "op": "save", "conflict": true, "sha": sha}});
-                let load = |a: &mut Backplane, text: &str, sha: &str, cx: &mut Context<Backplane>| a.receive(Event::Rpc("files-load", true, json!({"path": "x.rs", "text": text, "sha": sha}).to_string()), cx);
                 let typed = |a: &mut Backplane, t: &str, cx: &mut Context<Backplane>| script(a, &format!("type:{t}"), cx).unwrap();
                 let doc = |a: &Backplane, cx: &App| { let d = a.screens.files.doc.as_ref().unwrap(); (d.saved.clone(), d.sha.clone(), dirty(d, cx), d.conflict.clone()) };
                 let s = String::from;
 
-                open(a, "x.rs", cx); load(a, "0", "s0", cx); saves();
+                open(a, "x.rs", cx); load_as(a, &mut asked, "0", "s0", cx);
                 // typed between the save and its answer: unsaved, and the next save carries it on the new version
-                typed(a, "a", cx); save(a, false, cx); typed(a, "b", cx); let mut on = saves(); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "a0", "s0"));
+                typed(a, "a", cx); save(a, false, cx); typed(a, "b", cx); let mut on = saves(&mut asked); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "a0", "s0"));
                 a.receive((on.remove(0).0)(ok("s1")), cx); assert_eq!(doc(a, cx), (s("a0"), s("s1"), true, None), "typed meanwhile, and called saved");
                 // Save pressed twice: the second waits for the first's answer, and goes by itself with what is there then
-                save(a, false, cx); typed(a, "c", cx); save(a, false, cx); let mut on = saves(); assert_eq!(on.len(), 1, "both on one version: the second would be refused");
-                a.receive((on.remove(0).0)(ok("s2")), cx); let mut on = saves(); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "cba0", "s2"));
-                a.receive((on.remove(0).0)(ok("s3")), cx); assert_eq!(doc(a, cx), (s("cba0"), s("s3"), false, None)); assert!(saves().is_empty());
+                save(a, false, cx); typed(a, "c", cx); save(a, false, cx); let mut on = saves(&mut asked); assert_eq!(on.len(), 1, "both on one version: the second would be refused");
+                a.receive((on.remove(0).0)(ok("s2")), cx); let mut on = saves(&mut asked); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "cba0", "s2"));
+                a.receive((on.remove(0).0)(ok("s3")), cx); assert_eq!(doc(a, cx), (s("cba0"), s("s3"), false, None)); assert!(saves(&mut asked).is_empty());
                 // changed on disk, and typed on: nothing counts as saved, and Overwrite takes what is there now
-                typed(a, "d", cx); save(a, false, cx); typed(a, "e", cx); save(a, false, cx); let mut on = saves(); a.receive((on.remove(0).0)(no("else")), cx);
-                assert_eq!(doc(a, cx), (s("cba0"), s("s3"), true, Some(s("else")))); assert!(saves().is_empty(), "the person is asked first");
-                save(a, true, cx); let mut on = saves(); assert_eq!((on[0].1.as_str(), on[0].2.as_str()), ("edcba0", "else")); a.receive((on.remove(0).0)(ok("s4")), cx); assert_eq!(doc(a, cx), (s("edcba0"), s("s4"), false, None));
+                typed(a, "d", cx); save(a, false, cx); typed(a, "e", cx); save(a, false, cx); let mut on = saves(&mut asked); a.receive((on.remove(0).0)(no("else")), cx);
+                assert_eq!(doc(a, cx), (s("cba0"), s("s3"), true, Some(s("else")))); assert!(saves(&mut asked).is_empty(), "the person is asked first");
+                save(a, true, cx); let mut on = saves(&mut asked); assert_eq!((on[0].1.as_str(), on[0].2.as_str()), ("edcba0", "else")); a.receive((on.remove(0).0)(ok("s4")), cx); assert_eq!(doc(a, cx), (s("edcba0"), s("s4"), false, None));
                 // refused: still unsaved
-                typed(a, "f", cx); save(a, false, cx); let mut on = saves(); a.receive((on.remove(0).0)(json!({"ok": false, "error": "disk full"})), cx); assert_eq!(doc(a, cx).0, "edcba0"); assert!(doc(a, cx).2);
+                typed(a, "f", cx); save(a, false, cx); let mut on = saves(&mut asked); a.receive((on.remove(0).0)(json!({"ok": false, "error": "disk full"})), cx); assert_eq!(doc(a, cx).0, "edcba0"); assert!(doc(a, cx).2);
                 // Reload during a save: its answer says nothing of the text loaded since
-                save(a, false, cx); let mut on = saves(); reload(a, cx); load(a, "disk", "s5", cx); a.receive((on.remove(0).0)(ok("s6")), cx); assert_eq!(doc(a, cx), (s("disk"), s("s5"), false, None));
-                // another file and back during a save: the same
-                typed(a, "g", cx); save(a, false, cx); let mut on = saves(); open(a, "y.rs", cx); open(a, "x.rs", cx); load(a, "disk", "s5", cx); typed(a, "h", cx); a.receive((on.remove(0).0)(ok("s7")), cx);
-                assert_eq!(doc(a, cx), (s("disk"), s("s5"), true, None)); saves();
+                save(a, false, cx); let mut on = saves(&mut asked); reload(a, cx); load_as(a, &mut asked, "disk", "s5", cx); a.receive((on.remove(0).0)(ok("s6")), cx); assert_eq!(doc(a, cx), (s("disk"), s("s5"), false, None));
+                // another file and back during a save: it is the same document, and the answer is its own
+                typed(a, "g", cx); save(a, false, cx); let mut on = saves(&mut asked); open(a, "y.rs", cx); open(a, "x.rs", cx); typed(a, "h", cx); a.receive((on.remove(0).0)(ok("s7")), cx);
+                assert_eq!(doc(a, cx), (s("gdisk"), s("s7"), true, None)); saves(&mut asked);
                 // the line breaks with a save on its way: the next press does not wait for its answer; the file holding our own first save is nobody else's change
-                save(a, false, cx); typed(a, "i", cx); a.receive(Event::Error("gone".into()), cx); save(a, false, cx); let mut on = saves(); assert_eq!(on.len(), 2, "never sent again after a lost answer");
-                a.receive((on.remove(0).0)(ok("s8")), cx); assert_eq!(doc(a, cx), (s("hdisk"), s("s8"), true, None)); a.receive((on.remove(0).0)(no("s8")), cx);
-                let mut on = saves(); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "ihdisk", "s8")); a.receive((on.remove(0).0)(ok("s9")), cx); assert_eq!(doc(a, cx), (s("ihdisk"), s("s9"), false, None));
+                save(a, false, cx); typed(a, "i", cx); a.receive(Event::Error("gone".into()), cx); save(a, false, cx); let mut on = saves(&mut asked); assert_eq!(on.len(), 2, "never sent again after a lost answer");
+                a.receive((on.remove(0).0)(ok("s8")), cx); assert_eq!(doc(a, cx), (s("hgdisk"), s("s8"), true, None)); a.receive((on.remove(0).0)(no("s8")), cx);
+                let mut on = saves(&mut asked); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "ihgdisk", "s8")); a.receive((on.remove(0).0)(ok("s9")), cx); assert_eq!(doc(a, cx), (s("ihgdisk"), s("s9"), false, None));
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn a_document_is_one_threads_copy_and_unsaved_ones_are_kept() {
+        let o = crate::screens::size_matrix::child("screens::codeedit::tests::copies_in_a_window", &crate::tmp::dir("copies-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// Two threads of a project that show the same path, and the ways from one file to another. Every fault is told, not only the first.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: a_document_is_one_threads_copy_and_unsaved_ones_are_kept runs it in a home of its own"]
+    fn copies_in_a_window() {
+        use crate::hub;
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("token")).unwrap(), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                Backplane::new(w, cx, config, std::time::Instant::now())
+            })).unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+            window.update(cx, |a, _, cx| {
+                a.tx = tx;
+                let mut bad: Vec<String> = vec![];
+                let mut is = |what: &str, got: String, want: &str| if got != want { bad.push(format!("{what}: {got:?}, not {want:?}")) };
+                // the hub's picture: this thread, with this file on show
+                let show = |a: &mut Backplane, thread: &str, rel: &str, cx: &mut Context<Backplane>| { a.data["thread"] = json!({"id": format!("h|{thread}"), "viewer": {"open": "text", "file": {"name": last(rel), "rel": rel}}}); a.selected = thread.into(); crate::screens::filesui::sync(a, cx); };
+                let on = |a: &Backplane, cx: &App| a.screens.files.doc.as_ref().map_or("none".to_string(), |d| format!("{}{} {}", if dirty(d, cx) { "*" } else { "" }, d.rel, if d.load == Load::Ready { d.ed.read(cx).content.to_string() } else { "loading".into() }));
+                let typed = |a: &mut Backplane, t: &str, cx: &mut Context<Backplane>| script(a, &format!("type:{t}"), cx).unwrap();
+                // the hub answers every request for a text with what that thread's copy holds
+                let texts = |a: &mut Backplane, rx: &mut tokio::sync::mpsc::Receiver<Command>, cx: &mut Context<Backplane>| for q in Asked::take(rx) { if q.op == "load" { let t = format!("{}:{}", q.of("thread"), q.of("path")); a.receive((q.way)(text_of(q.of("path"), &t, "same")), cx); } };
+
+                // typed in A, then thread B with the same path on show: B's copy
+                show(a, "ta", "x.rs", cx); texts(a, &mut rx, cx); typed(a, "A ", cx); is("typed in A", on(a, cx), "*x.rs A ta:x.rs");
+                show(a, "tb", "x.rs", cx); texts(a, &mut rx, cx); is("B shows A's words", on(a, cx), "x.rs tb:x.rs");
+                typed(a, "B ", cx); save(a, false, cx); let q = Asked::take(&mut rx).pop().unwrap(); is("saved in B", format!("{} {}", q.of("thread"), q.of("text")), "tb B tb:x.rs"); let of_b = q;
+                // back to A by a press, the page from the window's own cache: before anything comes from the hub
+                a.select_id("ta".into(), cx); if a.data["thread"]["viewer"].is_null() { show(a, "ta", "x.rs", cx) } a.select_id("tb".into(), cx); show(a, "tb", "x.rs", cx); a.select_id("ta".into(), cx); is("back in A, from the cache", on(a, cx), "*x.rs A ta:x.rs");
+                // B's save is answered while A is on show: it is B's
+                a.receive((of_b.way)(json!({"ok": true, "result": {"path": "x.rs", "sha": "b2"}})), cx); is("B's save answered in A", on(a, cx), "*x.rs A ta:x.rs"); Asked::take(&mut rx);
+                save(a, false, cx); let q = Asked::take(&mut rx).pop().unwrap(); is("saved in A", format!("{} {} {}", q.of("thread"), q.of("text"), q.of("base")), "ta A ta:x.rs same");
+                // typed on, and B is shown before the answer: the words since are there again in A
+                typed(a, "more ", cx); show(a, "tb", "x.rs", cx); a.receive((q.way)(json!({"ok": true, "result": {"path": "x.rs", "sha": "a2"}})), cx); texts(a, &mut rx, cx); is("B again", on(a, cx), "x.rs tb:x.rs");
+                show(a, "ta", "x.rs", cx); texts(a, &mut rx, cx); is("A again", on(a, cx), "*x.rs more A ta:x.rs");
+                save(a, false, cx); let q = Asked::take(&mut rx).pop(); is("on A's new version", q.as_ref().map_or(String::new(), |q| q.of("base").into()), "a2");
+                // the last commit's text and Reveal are this thread's too, and a late answer for A's is not taken for B's
+                if let Some(q) = q { a.receive((q.way)(json!({"ok": true, "result": {"path": "x.rs", "sha": "a3"}})), cx); }
+                set_view(a, View::Diff, cx); reveal(a, "reveal", cx); let qs = Asked::take(&mut rx); is("asked for A", qs.iter().map(|q| format!("{} {} ", q.op, q.of("thread"))).collect(), "head ta reveal ta ");
+                show(a, "tb", "x.rs", cx); for q in qs.iter().filter(|q| q.op == "head") { a.receive((q.way)(json!({"ok": true, "result": {"path": "x.rs", "head": "A's commit"}})), cx); } // i18n-ok: test
+                is("A's commit in B", format!("{:?}", a.screens.files.doc.as_ref().unwrap().head), "None"); texts(a, &mut rx, cx);
+                // a text asked for A comes when B is on show
+                show(a, "ta", "z.rs", cx); let late = Asked::take(&mut rx).pop().unwrap(); show(a, "tb", "z.rs", cx); a.receive((late.way)(text_of("z.rs", "ta:z.rs", "same")), cx); is("A's text in B", on(a, cx), "z.rs loading"); texts(a, &mut rx, cx); is("B's text", on(a, cx), "z.rs tb:z.rs");
+                // another file of the same thread, and back: the words, the undo and a conflict are there
+                show(a, "ta", "y.rs", cx); texts(a, &mut rx, cx); typed(a, "Y ", cx); save(a, false, cx); let q = Asked::take(&mut rx).pop().unwrap(); show(a, "ta", "w.rs", cx); texts(a, &mut rx, cx); is("another file", on(a, cx), "w.rs ta:w.rs");
+                a.receive((q.way)(json!({"ok": true, "result": {"path": "y.rs", "conflict": true, "sha": "agent"}})), cx); show(a, "ta", "y.rs", cx); texts(a, &mut rx, cx); is("back on it", on(a, cx), "*y.rs Y ta:y.rs");
+                is("its conflict", format!("{:?}", a.screens.files.doc.as_ref().unwrap().conflict), "Some(\"agent\")");
+                // a clean one is not kept: it is read anew
+                show(a, "ta", "w.rs", cx); is("a clean one", on(a, cx), "w.rs loading"); texts(a, &mut rx, cx);
+                // the 32 last are kept (y.rs is the first of them); one more, and the oldest goes, with a word
+                for i in 0..31 { show(a, "ta", &format!("n{i}.rs"), cx); texts(a, &mut rx, cx); typed(a, "N ", cx); } show(a, "ta", "w.rs", cx); texts(a, &mut rx, cx); is("32 kept", a.note.clone(), "");
+                typed(a, "W ", cx); show(a, "ta", "v.rs", cx); texts(a, &mut rx, cx); is("the 33rd", a.note.contains("y.rs").to_string(), "true");
+                show(a, "ta", "n0.rs", cx); is("the next oldest", on(a, cx), "*n0.rs N ta:n0.rs"); show(a, "ta", "y.rs", cx); is("the oldest", on(a, cx), "y.rs loading");
+                assert!(bad.is_empty(), "\n{}", bad.join("\n"));
             }).unwrap();
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });

@@ -126,6 +126,8 @@ pub struct FilesUi {
     pub preview_scroll: ScrollHandle,
     /// The text file open in the editor (screens/codeedit.rs).
     pub doc: Option<super::codeedit::Doc>,
+    /// Others with unsaved words, not on show now.
+    pub(super) kept: Vec<super::codeedit::Doc>,
     /// The thread on show is a linked machine's (its id has `~`): no Reveal, no Open with the default app, no drag-out. Set by `sync`,
     /// so drawing never reads the app back while it renders.
     pub far: bool,
@@ -413,6 +415,16 @@ fn reconcile(this: &mut Backplane, cx: &App) {
     }
 }
 
+/// The document on show is the one the thread's page names. Also at once when a thread or a hub comes from the window's own cache: the one of
+/// the thread left was drawn there until the hub's picture came.
+pub fn doc_follows(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let thread = &this.data["thread"]; let file = &thread["viewer"]["file"];
+    if thread["viewer"]["open"] != "text" { return }
+    let name = file["name"].as_str().unwrap_or("");
+    let rel = file["rel"].as_str().filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| join(&cur_dir(super::tile_pages::focused_files(thread)), name));
+    if name.is_empty() { super::codeedit::put_away(this, cx) } else { super::codeedit::open(this, &rel, cx) }
+    super::codeedit::sync(this, cx);
+}
 /// Called each frame (glue.rs): make the fields once, reset on a new folder, start the fetch a preview needs.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.files.filter.is_none() {
@@ -453,14 +465,8 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         if dir != this.screens.files.dir { this.screens.files.dir = dir; this.screens.files.sel = None; this.screens.files.menu = None; this.screens.files.mode = Mode::Browse; this.screens.files.video = None; this.screens.files.inspect.binary = None;
             if let Some(f) = this.screens.files.filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); } }
     }
-    let file = viewer["file"].clone();
-    let url = file["url"].as_str().unwrap_or("").to_string();
-    if open == "text" {
-        let name = file["name"].as_str().unwrap_or("").to_string();
-        let rel = file["rel"].as_str().filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| join(&cur_dir(super::tile_pages::focused_files(&this.data["thread"])), &name));
-        if !name.is_empty() { super::codeedit::open(this, &rel, cx); }
-        super::codeedit::sync(this, cx);
-    }
+    let url = viewer["file"]["url"].as_str().unwrap_or("").to_string();
+    doc_follows(this, cx);
     // the viewer closed: a big file's shaped rows are not kept for it (what was typed in it is)
     if open.is_empty() { if let Some(d) = &this.screens.files.doc { if d.ed.update(cx, |c, _| c.forget_rows()) { crate::trim_allocator(); } } }
     // a picture (or a PDF's drawn page) is asked for here, before the frame's image poll looks (ui.rs): asked only while the tile draws, it
@@ -644,7 +650,6 @@ fn op(this: &mut Backplane, p: Value) {
 
 /// A reply to one of our requests: `files-op` (ok: reload the folder; else say why).
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
-    if super::codeedit::rpc_done(this, tag, ok, why, cx) { return }
     match tag {
         "files-video" => video::reply(this, ok, why, cx),
         "files-tree" => {

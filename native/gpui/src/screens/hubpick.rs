@@ -111,6 +111,8 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
         }
         this.screens.offers.hub_cache.keep_snapshot(prev.to_string(), previous, 2 << 20);
     }
+    // (its line is gone, and a save is never sent to the other hub)
+    super::codeedit::cut(this); super::codeedit::put_away(this, cx);
     this.thread_cache = Default::default();
     // what the box holds right now, also when its last letter is not in the drafts yet
     if this.project_page.is_none() && !this.selected.is_empty() {
@@ -152,6 +154,7 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
         this.data = cached;
         this.selected = super::attach::raw_id(this.data["thread"]["id"].as_str().unwrap_or("")).to_string();
         this.ui_epoch += 1;
+        super::filesui::doc_follows(this, cx);
     } else {
         this.data = serde_json::Value::Null;
         this.selected.clear();

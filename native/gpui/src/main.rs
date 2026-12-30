@@ -834,7 +834,7 @@ impl Backplane {
         // replaces it; one never seen shows its title (from the sidebar row) and "Loading…". Bounded at THREAD_CACHE_CAP threads.
         let cur=string(&self.data["thread"],"id");let cur=cur.rsplit_once('|').map_or(cur.as_str(),|(_,i)|i).to_string();
         if !cur.is_empty()&&self.data["thread"]["loading"]!=true {self.thread_cache.keep(cur,self.data["thread"].take());}
-        if let Some(t)=self.thread_cache.take(&raw) {self.data["thread"]=t;self.thread_source="cache";}
+        if let Some(t)=self.thread_cache.take(&raw) {self.data["thread"]=t;self.thread_source="cache";screens::filesui::doc_follows(self,cx);}
         else {let title=self.thread_title(&raw);self.data["thread"]=serde_json::json!({"id":raw,"title":title,"entries":[],"loading":true});self.thread_source="placeholder";self.files_while_loading(cx);}
         let count = screens::attach::pictures(&self.data["thread"]).len();
         self.input.update(cx, |i,cx| i.set_images(count, cx));
