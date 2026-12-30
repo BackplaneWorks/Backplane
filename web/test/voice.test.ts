@@ -88,6 +88,22 @@ test("all of it arrived, was thrown away by the person, or the hub ended it: not
   speak(); await settle(); v.handleFrame({ ev: "view", thread: "t1", view: { on: false } }); await answer(refused(403));
   expect(errors).toEqual([]);
 });
+test("the connection is lost while somebody speaks: it is said, once, and the piece under way says it no second time", async () => {
+  const v = await dictating();
+  speak(); await settle();
+  v.lineLost(); v.lineLost();
+  expect([recording, errors]).toEqual([false, ["The end of what you said did not reach the hub."]]);
+  await answer(null);
+  expect(errors).toHaveLength(1);
+});
+
+test("the connection is lost and nobody dictates: nothing is said", async () => {
+  const v = await dictating();
+  v.cancel(); await settle();
+  v.lineLost();
+  expect(errors).toEqual([]);
+});
+
 test("dictated text stays in composer when auto-send is disabled and session ends", async () => {
   let draft = "";
   const sent: string[] = [];

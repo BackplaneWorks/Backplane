@@ -3871,7 +3871,7 @@ function mountApp(): void {
         sidebarSaver.stop();
         try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       }
-      voice.cancel();
+      voice.lineLost();
       renderConnStatus(state);
     }
   });
