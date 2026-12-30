@@ -144,11 +144,10 @@ impl Run<'_> {
     }
 }
 
-/// A request-level refusal can omit every item result. Never accept that as
-/// successful creation after a ripup, even if no item-level status failed.
+/// A request-level refusal can omit every item result. Require one answer per item before committing.
 pub(super) fn check_items(response: &Value, key: &str, count: usize) -> Result<(), String> {
     if let Some(status) = response["status"].as_str().filter(|s| *s != "IRS_OK") {
-        return Err(format!("route {key}: {status}"));
+        return Err(format!("KiCad {key}: {status}"));
     }
     if let Some(bad) = status_bad(response, key) {
         return Err(bad);
@@ -156,7 +155,7 @@ pub(super) fn check_items(response: &Value, key: &str, count: usize) -> Result<(
     let n = response[key].as_array().map_or(0, Vec::len);
     if n != count {
         return Err(format!(
-            "route {key}: expected {count} results, received {n}"
+            "KiCad {key}: expected {count} results, received {n}"
         ));
     }
     Ok(())
