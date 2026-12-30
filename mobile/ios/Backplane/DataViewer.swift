@@ -2515,6 +2515,7 @@ struct DataQuickEdit: View {
     let thread: DThread
     let path: String
     let initial: String
+    let previewHTML: Bool
     @State private var loaded: DFileLoaded?
     @State private var text = ""
     @State private var editing = false
@@ -2523,7 +2524,7 @@ struct DataQuickEdit: View {
     @State private var conflict: String?
     @State private var busy = false
     private var dirty: Bool { loaded?.hasEdits(text) == true }
-    var body: some View {
+    private var source: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Picker("", selection: $editing) { Text(Tr.t("Read")).tag(false); Text(Tr.t("Edit")).tag(true) }.pickerStyle(.segmented).frame(maxWidth: 160).disabled(loaded?.editable != true).accessibilityIdentifier("data.edit.mode")
@@ -2556,6 +2557,13 @@ struct DataQuickEdit: View {
                     else { Text(text).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
                 }.accessibilityIdentifier("data.preview.text")
             }
+        }
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            if previewHTML {
+                DataHTMLReportView(html: DHTMLReportPreview.isolatedHTML(from: Data(text.utf8))).accessibilityIdentifier("data.preview.html")
+            } else { source }
         }
         .task(id: path) {
             guard !dirty else { return }
@@ -2636,13 +2644,13 @@ struct DataFilePreview: View {
                     DPictureView(image: dec.image, animated: dec.animated, contentMode: .fit).padding(8).accessibilityIdentifier("data.preview.image")
                 }
                 else if ext(path) == "pdf" { DataPDFView(data: d).id(d).accessibilityIdentifier("data.preview.pdf") }
-                else if previewHTML, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
+                else if DHTMLReportPreview.separatePreview(path: path, data: d, line: line, requested: previewHTML) {
                     DataHTMLReportView(html: DHTMLReportPreview.isolatedHTML(from: d)).accessibilityIdentifier("data.preview.html")
                 }
                 else if d.count < 200_000, !d.contains(0) {
                     let t = String(decoding: d, as: UTF8.self)
                     if line > 0 { DataLinedText(text: t, line: line).accessibilityIdentifier("data.preview.text") }
-                    else { DataQuickEdit(client: client, thread: thread, path: path, initial: t).id(path).onAppear { editorPreview = d } }
+                    else { DataQuickEdit(client: client, thread: thread, path: path, initial: t, previewHTML: previewHTML).id(path).onAppear { editorPreview = d } }
                 } else if line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
                     VStack(spacing: 12) {
                         Text(Tr.ios_preview_none(size: sizeText(d.count))).foregroundStyle(.secondary)
