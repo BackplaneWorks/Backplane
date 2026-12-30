@@ -27,14 +27,10 @@ extension DataClient {
 
 /// A comment being written: on picked lines, as a reply, or an edit of one that waits in the review.
 struct DReviewDraft: Identifiable {
-    enum Kind { case lines, reply, edit }
+    enum Kind: Equatable { case lines(file: String, anchor: ReviewModel.Anchor), reply, edit }
     let id = UUID()
     var kind: Kind
-    /// lines: the file and the rows picked; reply and edit: the comment's id
-    var file = ""
-    var a = 0
-    var b = 0
-    var rows: [ReviewModel.Row] = []
+    /// Replies and edits name the comment. Line comments keep the anchor shown when the sheet opened.
     var comment = ""
     /// where it goes, as the person reads it ("src/a.rs:12-14")
     var place: String
@@ -213,15 +209,13 @@ struct DataReviewDiff: View {
         switch d.kind {
         case .edit: try await client.reviewCode(thread.id, "edit", ["id": d.comment, "text": t])
         case .reply: try await client.reviewCode(thread.id, "add", ["parent": d.comment, "text": t])
-        case .lines:
-            guard let f = page?.files.first(where: { $0.name == d.file }), f.lines == d.rows,
-                  let at = ReviewModel.commentAnchor(f.lines, d.a, d.b) else {
-                throw DError(code: "STALE", message: Tr.k("gpui.keybinds.written"))
-            }
-            try await client.reviewCode(thread.id, "add", ["file": d.file, "side": at.side, "l0": at.l0, "l1": at.l1, "text": t, "scope": scope, "context": context, "send": send])
-            pick = nil
+        case let .lines(file, at):
+            try await client.reviewCode(thread.id, "add", ["file": file, "side": at.side, "l0": at.l0, "l1": at.l1, "text": t, "scope": scope, "context": context, "send": send])
+            if draft?.id == d.id { pick = nil }
+            say(Tr.k(send ? "gpui.c.dv.comment.sent" : "gpui.c.dv.comment.held"))
+            return
         }
-        say(d.kind == .lines ? Tr.k(send ? "gpui.c.dv.comment.sent" : "gpui.c.dv.comment.held") : "")
+        say("")
     }
 
     // MARK: the bar
@@ -739,8 +733,8 @@ struct DataReviewDiff: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
-                        if at != nil {
-                            Button(Tr.t("Comment")) { draft = DReviewDraft(kind: .lines, file: f.name, a: k.a, b: k.b, rows: f.lines, place: place) }
+                        if let at {
+                            Button(Tr.t("Comment")) { draft = DReviewDraft(kind: .lines(file: f.name, anchor: at), place: place) }
                                 .buttonStyle(DReviewButton(primary: true)).accessibilityIdentifier("data.diff.sel.comment")
                         }
                         if let t = target {
@@ -843,28 +837,26 @@ struct DataReviewComposer: View {
             if let reason = save.refusal { Text(verbatim: reason).dui(13).foregroundStyle(BackplaneDesign.bad).textSelection(.enabled) }
             Text(verbatim: draft.place).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(2).truncationMode(.head).accessibilityIdentifier("data.diff.composer.place")
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $text).dui(15).scrollContentBackground(.hidden).padding(6).focused($typing).accessibilityIdentifier("data.diff.composer.text")
+                TextEditor(text: $text).dui(15).scrollContentBackground(.hidden).padding(6).focused($typing).disabled(save.busy).accessibilityIdentifier("data.diff.composer.text")
                 if text.isEmpty {
                     Text(Tr.k("gpui.c.dv.placeholder")).dui(15).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 11).padding(.vertical, 14).allowsHitTesting(false)
                 }
             }
             .frame(minHeight: 120, maxHeight: .infinity).dbox(BackplaneDesign.accent)
-            if draft.kind == .lines {
+            if case .lines = draft.kind {
                 Text(Tr.k("gpui.c.dv.write.hint")).dui(11).foregroundStyle(BackplaneDesign.faint)
             }
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
-                if draft.kind == .lines {
-                    Button(Tr.k("gpui.c.dv.send.now")) { submit(true) }.buttonStyle(DButton()).disabled(empty).accessibilityIdentifier("data.diff.composer.send")
+                if case .lines = draft.kind {
+                    Button(Tr.k("gpui.c.dv.send.now")) { submit(true) }.buttonStyle(DButton()).disabled(empty || save.busy).accessibilityIdentifier("data.diff.composer.send")
                 }
                 Button(draft.kind == .edit ? Tr.t("Save") : draft.kind == .reply ? Tr.t("Reply") : Tr.k("gpui.c.dv.add")) { submit(false) }
-                    .buttonStyle(DButton(primary: true)).disabled(empty).accessibilityIdentifier("data.diff.composer.add")
+                    .buttonStyle(DButton(primary: true)).disabled(empty || save.busy).accessibilityIdentifier("data.diff.composer.add")
             }
         }
         .padding(16)
         .chatSurface(BackplaneDesign.panel)
-        .disabled(save.busy)
-        .interactiveDismissDisabled(save.busy)
         .onAppear { if text.isEmpty { text = draft.text }; typing = true }
         .presentationDetents([.medium, .large]).dataSheet()
         .accessibilityElement(children: .contain).accessibilityIdentifier("data.diff.composer")
