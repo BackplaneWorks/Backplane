@@ -93,6 +93,10 @@ pub const CONTROL_ID_FLOOR: u64 = 1 << 47;   // Wire.control.id: view request id
 /// that a client offering the body it last drew of this target (not just its newest) still finds it.
 pub const SENT_KEEP: usize = 16;
 const COLD_BODY_BYTES: usize = 1 << 20;
+/// The newest bodies stay whatever they show: requests on their way may still name them.
+const SENT_IN_FLIGHT: usize = 4;
+/// Other places whose last body stays: a window holds four pictures (gpui delta.rs BASES), one of them the open one.
+const SENT_OTHERS: usize = 3;
 
 use crate::hub::{Picture, SentBody, SentPicture};
 
@@ -333,6 +337,28 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
     Some(Picture::Previous(Box::new(Archive { bytes, frozen })))
 }
 
+fn target_key(target: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (target["kind"].as_str().unwrap_or(""), target["id"].as_str().unwrap_or("")).hash(&mut h);
+    h.finish()
+}
+
+/// Which body goes when there are too many: the oldest one a window has no more use for (a newer body shows the same
+/// place, or it is not one of the last places), else the oldest. So a busy thread's small updates do not push out the
+/// one picture that makes the way back to another thread cheap.
+fn spare_sent(sent: &[SentBody]) -> usize {
+    let mut places = vec![sent[0].target];
+    let mut spare = sent.len() - 1;
+    let mut found = false;
+    for (i, s) in sent.iter().enumerate().skip(1) {
+        let last_of_place = !places.contains(&s.target);
+        if last_of_place { places.push(s.target); }
+        if i >= SENT_IN_FLIGHT && !(last_of_place && places.len() <= SENT_OTHERS + 1) { spare = i; found = true; }
+    }
+    if found { spare } else { sent.len() - 1 }
+}
+
 fn keep_sent(sent: &mut Vec<SentBody>, newest: SentBody, offered: &str) {
     use crate::present::screen::drop_off_thread;
     if let Some(i) = sent.iter().position(|s| s.token == newest.token) {
@@ -341,23 +367,26 @@ fn keep_sent(sent: &mut Vec<SentBody>, newest: SentBody, offered: &str) {
     let alternating = sent.iter().skip(1).any(|s| s.token == offered);
     sent.insert(0, newest);
     let warm = if alternating && matches!(sent.get(1).map(|s| &s.picture), Some(Picture::Current(_))) { 2 } else { 1 };
-    let mut bytes = 0;
     let mut i = warm;
-    while i < sent.len().min(SENT_KEEP) {
+    while i < sent.len() {
         if matches!(sent[i].picture, Picture::Current(_)) {
-            let SentBody { token, picture: Picture::Current(old) } = sent.remove(i) else { unreachable!() };
-            let Some(picture) = demote(old) else { break };
-            sent.insert(i, SentBody { token, picture });
+            let SentBody { token, target, picture: Picture::Current(old) } = sent.remove(i) else { unreachable!() };
+            let Some(picture) = demote(old) else { continue };
+            sent.insert(i, SentBody { token, target, picture });
         }
-        bytes += match &sent[i].picture {
-            Picture::Previous(data) => data.bytes,
-            Picture::Shell(_, charge) => *charge,
-            Picture::Current(_) => unreachable!(),
-        };
-        if bytes > COLD_BODY_BYTES { break; }
         i += 1;
     }
-    if i < sent.len() { drop_off_thread(sent.split_off(i)); }
+    let charge = |s: &SentBody| match &s.picture {
+        Picture::Previous(data) => data.bytes,
+        Picture::Shell(_, charge) => *charge,
+        Picture::Current(_) => 0,
+    };
+    let mut bytes: usize = sent.iter().skip(warm).map(charge).sum();
+    while sent.len() > warm && (sent.len() > SENT_KEEP || bytes > COLD_BODY_BYTES) {
+        let gone = sent.remove(spare_sent(sent).max(warm));
+        bytes -= charge(&gone);
+        drop_off_thread(gone);
+    }
     crate::present::screen::trim_when_idle();
 }
 
@@ -369,7 +398,7 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
     for i in 1..=16 {
         let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
             inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None, enrich: None, room_posts: None };
-        keep_sent(&mut sent, SentBody { token: i.to_string(), picture: Picture::Current(Box::new(picture)) }, "");
+        keep_sent(&mut sent, SentBody { token: i.to_string(), target: 0, picture: Picture::Current(Box::new(picture)) }, "");
     }
     assert_eq!(sent.len(), SENT_KEEP);
     for item in sent.iter().skip(1) {
@@ -398,6 +427,50 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     assert_eq!(full["shown"]["text"], "full");
     assert_eq!(full["window"]["older"], "cursor");
     assert_eq!(full["viewDelta"]["token"], "3");
+}
+
+#[test]
+fn the_way_back_to_a_thread_is_small_after_many_updates_elsewhere() {
+    let mut conn = Conn {
+        local_view_socket: false, sent: Vec::new(), client: 0, gen: "1".into(),
+        view_id: String::new(), target: Value::Null, cbor: true, lastrev: 0,
+    };
+    // Each place has 90 KB of its own, so about eleven bodies fit in the 1 MB.
+    let reply = |c: &mut Conn, rev: u64, token: &str, id: &str, note: &str| {
+        c.target = json!({"kind":"thread","id":id});
+        let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
+        let result = json!({"remoteReady":true,"shown":{"text":id.repeat(45_000),"note":note},"window":{"older":"cursor"}});
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None, None, None, None)
+    };
+    reply(&mut conn, 1, "", "ta", "first");
+    let mut rev = 2;
+    reply(&mut conn, rev, "1", "tb", "0");
+    for n in 1..=100 {
+        let r = reply(&mut conn, rev + 1, &rev.to_string(), "tb", &n.to_string());
+        assert_eq!(r["viewDelta"]["base"], rev.to_string());
+        rev += 1;
+        assert!(conn.sent.len() <= SENT_KEEP);
+    }
+    // Requests that were on their way when the last answers went out still find their body.
+    assert!(conn.sent.len() >= 8 && conn.sent.iter().take(8).enumerate().all(|(i, s)| s.token == (rev - i as u64).to_string()));
+    let back = reply(&mut conn, rev + 1, "1", "ta", "second");
+    assert_eq!(back["viewDelta"]["base"], "1", "the hub still holds the picture the window offers");
+    assert_eq!(back["viewDelta"]["ops"], json!([["s", ["shown", "note"], "second"]]));
+    let bytes: usize = conn.sent.iter().map(|s| match &s.picture { Picture::Previous(d) => d.bytes, Picture::Shell(_, c) => *c, Picture::Current(_) => 0 }).sum();
+    assert!(bytes <= COLD_BODY_BYTES);
+}
+
+#[test]
+fn only_the_last_places_keep_their_picture() {
+    let body = |i: u64, target: u64| SentBody { token: i.to_string(), target, picture: Picture::Current(Box::new(SentPicture {
+        body: json!({"shown":{"i":i}}), snap: None, snap_bots_in_body: false, inv_id: 0, picker_agents: None, thread_entries: None,
+        viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None, enrich: None, room_posts: None })) };
+    let mut sent = Vec::new();
+    for i in 1..=6 { keep_sent(&mut sent, body(i, i), ""); }
+    for i in 7..=60 { keep_sent(&mut sent, body(i, 6), ""); }
+    assert_eq!(sent.len(), SENT_KEEP);
+    let others: Vec<u64> = sent.iter().map(|s| s.target).filter(|t| *t != 6).collect();
+    assert_eq!(others, [5, 4, 3]);
 }
 
 #[test]
@@ -2192,7 +2265,7 @@ impl Hub {
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
     /// the ops from it ({"viewDelta":{version, base, token, ops}}) in place of the body's fields, else the whole body
-    /// with a token to name it. Up to sixteen complete bodies are kept.
+    /// with a token to name it. Up to sixteen complete bodies are kept, the last one of the places just left among them.
     fn delta_reply(
         c: &mut Conn,
         p: &Value,
@@ -2396,7 +2469,8 @@ impl Hub {
                 result
             }
         };
-        keep_sent(&mut c.sent, SentBody { token, picture: Picture::Current(Box::new(SentPicture {
+        let target = target_key(&c.target);
+        keep_sent(&mut c.sent, SentBody { token, target, picture: Picture::Current(Box::new(SentPicture {
             body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, usage, window, thread_parts, enrich, room_posts
         })) }, base);
         out
