@@ -421,7 +421,7 @@ impl CefPage {
     }
     fn go(&mut self, cx: &mut Context<Self>) {
         let raw = self.bar_text.trim().to_string(); if raw.is_empty() { return }
-        let url = if raw.contains("://") || raw.starts_with("about:") || raw.starts_with("file:") { raw } else if raw.contains(' ') || !raw.contains('.') && !raw.starts_with("localhost") { format!("https://www.google.com/search?q={}", raw.replace(' ', "+")) } else if raw.starts_with("localhost") || raw.starts_with("127.") { format!("http://{raw}") } else { format!("https://{raw}") };
+        let url = if raw.contains("://") || raw.starts_with("about:") || raw.starts_with("file:") { raw } else if raw.contains(' ') || !raw.contains('.') && !raw.starts_with("localhost") { super::chrome::search_url(&raw) } else if raw.starts_with("localhost") || raw.starts_with("127.") { format!("http://{raw}") } else { format!("https://{raw}") };
         self.take_over(); if let Some(t) = self.tab() { t.navigate(&url); }
         self.bar_edit = false; cx.notify();
     }
