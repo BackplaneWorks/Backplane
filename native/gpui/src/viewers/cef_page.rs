@@ -41,7 +41,7 @@ pub struct CefPage {
     /// windowed: the client window (None until the first render decides; Some(None): off screen), the pane's marker hitbox in the last frame,
     /// where each tab's child was put (by tab), whether something drawn later covers the pane, gpui keys from the page waiting for a window
     host: Option<Option<native::Host>>, marker: Arc<Mutex<Option<HitboxId>>>, placed: std::collections::HashMap<usize, (Option<native::R>, u64)>, covered: bool,
-    from_page: Vec<(String, cef::KeyEvent)>, lat_native: Arc<Mutex<f64>>, focus_handoff: super::cef_focus::FocusHandoff, pending_self_blur_seq: Option<u64>, dispatching: Arc<std::sync::atomic::AtomicBool>, subs: Vec<Subscription>,
+    from_page: Vec<(std::sync::Weak<Tab>, String, cef::KeyEvent)>, lat_native: Arc<Mutex<f64>>, focus_handoff: super::cef_focus::FocusHandoff, pending_self_blur_seq: Option<u64>, dispatching: Arc<std::sync::atomic::AtomicBool>, subs: Vec<Subscription>,
     /// windowed: the client windows whose frames place the page (the main window, the viewer's own window: screens/detach.rs), and whether
     /// a move between them failed on this platform (the page then says to dock the viewer back instead of drawing over the wrong window)
     watched: Vec<native::Host>, stranded: bool,
@@ -304,7 +304,7 @@ impl CefPage {
             dialogs.append(&mut st.dialogs);
             transfers.append(&mut st.transfers);
             requests.extend(st.requests.drain(..).map(|r|(t.clone(),r)));
-            self.from_page.append(&mut st.keys);
+            self.from_page.extend(st.keys.drain(..).map(|(ks, e)| (Arc::downgrade(t), ks, e)));
         }
         for item in transfers { self.tools.update(cx,|tools,cx|tools.put(item.into_transfer(),cx)); }
         for (tab,request) in requests {
@@ -506,6 +506,28 @@ fn cursor_of(c: Cur) -> CursorStyle {
         Cur::ResizeNwse => CursorStyle::ResizeUpLeftDownRight, Cur::ResizeNesw => CursorStyle::ResizeUpRightDownLeft, Cur::NotAllowed => CursorStyle::OperationNotAllowed, _ => CursorStyle::Arrow }
 }
 
+// A popup can become active between Chromium handing us a chord and GPUI declining it.
+fn key_origin(origin: &std::sync::Weak<Tab>) -> Option<Arc<Tab>> {
+    origin.upgrade().filter(|t| !t.st.lock().unwrap().closed)
+}
+
+#[cfg(test)]
+mod key_tests {
+    use std::sync::Arc;
+    #[test]
+    fn unclaimed_chord_returns_to_its_live_page_only() {
+        let (wake, _) = async_channel::bounded(1);
+        let page = super::Tab::detached("", 1, 1, 1., wake.clone(), None);
+        let origin = Arc::downgrade(&page);
+        let popup = super::Tab::detached("", 1, 1, 1., wake, None);
+        assert!(!Arc::ptr_eq(&super::key_origin(&origin).unwrap(), &popup));
+        page.st.lock().unwrap().closed = true;
+        assert!(super::key_origin(&origin).is_none());
+        drop(page);
+        assert!(super::key_origin(&origin).is_none());
+    }
+}
+
 impl Render for CefPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for old in self.retired.drain(..) { let _ = window.drop_image(old); }
@@ -574,13 +596,13 @@ impl Render for CefPage {
             self.take_over();
         }
         if !self.from_page.is_empty() {
-            let keys = std::mem::take(&mut self.from_page); let flag = self.dispatching.clone(); let tab = self.tab().cloned();
-            window.defer(cx, move |window, cx| for (ks, e) in keys {
+            let keys = std::mem::take(&mut self.from_page); let flag = self.dispatching.clone();
+            window.defer(cx, move |window, cx| for (origin, ks, e) in keys {
                 flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 let done = Keystroke::parse(&ks).map_or(false, |k| window.dispatch_keystroke(k, cx));
                 flag.store(false, std::sync::atomic::Ordering::Relaxed);
                 eprintln!("GPUI_LOG {{\"cef_key\":{},\"client_took\":{done}}}", serde_json::Value::String(ks));
-                if !done { if let Some(t) = &tab { t.reinject(&e); } }
+                if !done { if let Some(t) = key_origin(&origin) { t.reinject(&e); } }
             });
         }
         let windowed = self.windowed(); let covered = self.covered; let marker = self.marker.clone();
