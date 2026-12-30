@@ -29,6 +29,7 @@ enum ReplyImages {
     static func layout(_ text: String, images: [String]) -> Layout {
         if images.isEmpty { return Layout(text: text, slots: [], loose: []) }
         let known = Set(images)
+        let pathsNeedSlash = images.allSatisfy { $0.utf8.contains(47) }
         var out: [String] = [], slots: [[String]] = [], placed = Set<String>()
         var fence: String? = nil, folder: String? = nil, inRun = false
         for raw in text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
@@ -40,6 +41,8 @@ enum ReplyImages {
             }
             if t.hasPrefix("```") || t.hasPrefix("~~~") { fence = String(t.prefix(3)); inRun = false; out.append(line); continue }
             if t.isEmpty { if !inRun { out.append(line) }; continue }
+            // Without a folder, a slashless line can name neither a path with a slash nor a folder. It still ends a picture run.
+            if pathsNeedSlash, folder == nil, !line.utf8.contains(47) { inRun = false; out.append(line); continue }
             if let pics = pictures(line, known: known, folder: folder) {
                 let fresh = pics.filter { !placed.contains($0) }
                 for p in fresh { placed.insert(p) }
