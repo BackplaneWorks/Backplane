@@ -1324,10 +1324,12 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
     // skip `global_world_settings` and preference hydration completely (0 `store.get_many` reads).
     if live_intent_keys.is_empty() {
         if let Some(fp) = pref_fingerprint {
-            let skip = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .is_some_and(|memo| memo.clean_matches(fp, now_s));
-            if skip { return }
+            let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(memo) = g.as_mut().filter(|m| m.clean_matches(fp, now_s)) {
+                // An unrelated append needs one check. Keep the original hold deadline.
+                if let Some(clean) = &mut memo.clean { clean.model_lines = clean_lines; }
+                return;
+            }
         }
     }
 
@@ -2092,7 +2094,13 @@ mod tests {
 
         // Advancing `Model::lines` invalidates `model_lines` short-circuit and falls through cleanly.
         hub.commit_many(&[set("unrelated.ping", "1", now + 200)]).await.unwrap();
+        let lines = hub.model().await.lines;
+        let can_skip = |at| hub.returns_memo.lock().unwrap().as_ref().unwrap().clean_matches_lines(lines, at);
+        assert!(!can_skip(now + 200));
         returns(&hub, None, now + 200).await;
+        assert!(can_skip(now + 230), "the next tick must skip both 2,500-thread loops");
+        returns(&hub, None, now + 230).await;
+        assert!(can_skip(now + 260));
 
         eprintln!(
             "BENCH Target #4 settings::driver::returns (2,500 prefs): cold={cold_us:.1}us warm_memo={warm_us:.1}us speedup={:.1}x",
