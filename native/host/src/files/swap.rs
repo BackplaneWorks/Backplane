@@ -172,11 +172,34 @@ pub fn git_folder(at: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 /// The steps a killed hub did in `top` and did not take back, and the files that are no longer as it left them. A step was done when its file
 /// is no longer where it came from.
-fn left_over(top: &Path, side: &Path) -> (Vec<Step>, Vec<PathBuf>) {
-    let text = fs::read(side.join("o.steps")).unwrap_or_default();
+fn left_over(top: &Path, side: &Path) -> io::Result<(Vec<Step>, Vec<PathBuf>)> {
+    let originals = match fs::read_dir(side.join("o")) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+        Err(e) => return Err(e),
+    };
+    let mut originals = originals.peekable();
+    let saved = originals.peek().is_some();
+    let text = match fs::read(side.join("o.steps")) {
+        Ok(text) => text,
+        Err(_) if !saved => return Ok((vec![], vec![])),
+        Err(e) => return Err(e),
+    };
     // the last line may be cut short: its step was not begun
-    let lines: Vec<(What, PathBuf, usize, Option<Is>)> = text.split_inclusive(|b| *b == b'\n').filter(|l| l.ends_with(b"\n")).filter_map(|l| serde_json::from_slice::<Line>(l).ok())
+    let parsed = text.split_inclusive(|b| *b == b'\n').filter(|l| l.ends_with(b"\n")).map(serde_json::from_slice::<Line>).collect::<Result<Vec<_>, _>>();
+    let lines: Vec<(What, PathBuf, usize, Option<Is>)> = match parsed {
+        Ok(lines) => lines,
+        Err(_) if !saved => return Ok((vec![], vec![])),
+        Err(e) => return Err(e.into()),
+    }.into_iter()
         .map(|l| (l.what, match l.at { Name::Text(s) => s.into(), Name::Other(s) => s.into() }, l.k, l.is)).collect();
+    // A truncated log may have lost even a complete line for a saved original.
+    let logged: std::collections::HashSet<_> = lines.iter().filter(|l| l.0 == What::Aside).map(|l| std::ffi::OsString::from(l.2.to_string())).collect();
+    for entry in originals {
+        if !logged.contains(&entry?.file_name()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "missing restore step"))
+        }
+    }
     let is_there = |p: &Path| fs::symlink_metadata(p).is_ok(); let (mut done, mut changed) = (vec![], vec![]); let mut ours = std::collections::HashSet::new(); let mut made = std::collections::HashSet::new();
     for (what, p, _, is) in &lines { let at = top.join(p); match what {
         What::In => if !is_there(&side.join("n").join(p)) { if is.is_some() && Is::of(&at) == *is { ours.insert(*is); } else { changed.push(p.clone()) } },
@@ -203,22 +226,31 @@ fn left_over(top: &Path, side: &Path) -> (Vec<Step>, Vec<PathBuf>) {
             done.push(Step::Aside(at, from))
         }
     } }
-    changed.sort(); changed.dedup(); (done, changed)
+    changed.sort(); changed.dedup(); Ok((done, changed))
 }
 fn files_in(done: &[Step]) -> std::collections::HashSet<PathBuf> { done.iter().filter_map(|s| match s { Step::Aside(p, _) | Step::In(p, _) => Some(p.clone()), Step::Folder(_) => None }).collect() }
 fn files_of(done: &[Step]) -> usize { files_in(done).len() }
 /// A restore in `top` a killed hub did not end: its thread, and how many files are half way. None while a hub is at work there.
 pub fn cut(top: &Path, side: &Path) -> Option<(String, usize)> {
     if !side.join("o.steps").is_file() { return None } let _l = hold(side).ok()?;
-    let (done, changed) = left_over(top, side);
-    // a file changed since then may have its step in `done` as well, and counts once
-    let mut all = files_in(&done); all.extend(changed.iter().map(|p| top.join(p))); let n = all.len(); (n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n))
+    // a file changed since then may have its step in `done` as well, and counts once; steps that cannot be read count as one
+    let n = left_over(top, side).map_or(1, |(done, changed)| { let mut all = files_in(&done); all.extend(changed.iter().map(|p| top.join(p))); all.len() });
+    (n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n))
 }
 /// The files of such a restore put back as they were before it: how many. When one was changed since, nothing is touched: the old files go to a
 /// folder of their own, under their names, and Err says so; the next call then finds nothing to put back.
 pub fn put_back(top: &Path, side: &Path) -> Result<usize, String> {
     if !side.is_dir() { return Ok(0) } let lock = hold(side).map_err(|e| e.to_string())?; if !side.join("o.steps").is_file() { return Ok(0) }
-    let (done, changed) = left_over(top, side); let n = files_of(&done); let some = |v: &[PathBuf]| format!("{}{}", v.iter().take(5).map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(", "), if v.len() > 5 { format!(" and {} more", v.len() - 5) } else { String::new() });
+    let (done, changed) = match left_over(top, side) {
+        Ok(pair) => pair,
+        Err(e) => {
+            drop(lock);
+            let to = side.with_extension(crate::agents::now_s().to_string());
+            fs::rename(side, &to).map_err(|err| err.to_string())?;
+            return Err(format!("cannot read restore steps ({e}). The original files are in {}", to.join("o").display()))
+        }
+    };
+    let n = files_of(&done); let some = |v: &[PathBuf]| format!("{}{}", v.iter().take(5).map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(", "), if v.len() > 5 { format!(" and {} more", v.len() - 5) } else { String::new() });
     if !changed.is_empty() {
         // Retire the entire recovery folder first. Even if naming one file fails,
         // another attempt must never clean up a half-organized set of originals.
@@ -259,6 +291,28 @@ mod tests {
     use super::*;
     fn tree(d: &Path) -> Vec<(PathBuf, Vec<u8>)> { let mut v: Vec<_> = written(d).unwrap().into_iter().map(|p| { let b = fs::read(d.join(&p)).unwrap_or_default(); (p, b) }).collect(); v.sort(); v }
     fn put(d: &Path, files: &[(&str, &str)]) { for (p, t) in files { let p = d.join(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, t).unwrap() } }
+    #[test] fn broken_restore_log_keeps_the_originals() {
+        let d = crate::plat::tmp::dir("swap-log");
+        let side = d.join("side");
+        for (i, log) in ["broken\n", "cut short"].iter().enumerate() {
+            let side = side.join(i.to_string());
+            put(&side, &[("o/0", "original"), ("o.steps", log)]);
+            let err = put_back(&d, &side).unwrap_err();
+            let folder = Path::new(err.split_once("files are in ").unwrap().1);
+            assert_eq!(fs::read_to_string(folder.join("0")).unwrap(), "original");
+            assert_eq!(put_back(&d, &side), Ok(0));
+        }
+    }
+    #[test] fn broken_restore_log_without_originals_can_be_cleaned_up() {
+        let d = crate::plat::tmp::dir("swap-empty");
+        let side = d.join("side");
+        for empty in [false, true] {
+            put(&side, &[("o.steps", "broken\n")]);
+            if empty { fs::create_dir(side.join("o")).unwrap() }
+            assert_eq!(put_back(&d, &side), Ok(0));
+            assert!(!side.exists());
+        }
+    }
     #[test] fn files_and_folders_change_places_and_a_step_that_fails_takes_all_back() {
         let d = crate::plat::tmp::dir("swap"); let (top, new) = (d.join("top"), d.join("new"));
         put(&top, &[("a", "old"), ("was-file", "f"), ("was-dir/x", "x"), ("gone/deep", "g"), ("other", "o")]); put(&new, &[("a", "new"), ("was-file/in", "i"), ("was-dir", "d"), ("fresh/one", "1")]);
