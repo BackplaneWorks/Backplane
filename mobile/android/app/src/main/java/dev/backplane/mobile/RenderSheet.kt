@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 
 internal fun renderBoard(tab: String, target: String?, selected: String?, fallback: String?): String? {
@@ -139,11 +140,13 @@ private fun JSONObject.choices(key: String): List<String> {
         val expected = revision ?: return@LaunchedEffect
         while (isActive) {
             delay(900)
+            snapshotFlow { DataClient.foreground && DataClient.conn == DataClient.Conn.ONLINE }.first { it }
             val reply = runCatching {
                 DataClient.call("sexcrandr.pane", JSONObject().put("thread", thread)
                     .put("pcb", pcb).put("action", "revision").put("revision", expected))
             }.getOrNull() ?: continue
             ensureActive()
+            if (!DataClient.foreground) continue
             when (reply.optString("phase")) {
                 "board" -> { result = null; standinsNote = null; phase = "board"; revision = "" }
                 "changed" -> { changedRevision = reply.optString("revision").takeIf { it.isNotBlank() }; request++; break }
