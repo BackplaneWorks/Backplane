@@ -738,7 +738,7 @@ struct DataReviewDiff: View {
                     HStack(spacing: 12) {
                         if at != nil {
                             Button(Tr.t("Comment")) { draft = DReviewDraft(kind: .lines, file: f.name, a: k.a, b: k.b, place: place) }
-                                .buttonStyle(DReviewButton(primary: true)).disabled(busy).accessibilityIdentifier("data.diff.sel.comment")
+                                .buttonStyle(DReviewButton(primary: true)).accessibilityIdentifier("data.diff.sel.comment")
                         }
                         if let t = target {
                             ForEach(t.acts, id: \.self) { a in
