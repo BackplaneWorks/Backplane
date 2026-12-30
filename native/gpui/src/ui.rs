@@ -553,11 +553,11 @@ pub(crate) fn delete_tool(cx: &mut Context<Backplane>, light: bool, ask: &str, t
                 /* i18n-ok: drawn through trs */ .tooltip(crate::keys::tip_raw(&trs("Delete message"), "", light))
                 .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); msgdel::press(&mut this.screens.delete_ask, &t); cx.notify(); })).into_any_element() }
         Slot::Confirm => {
-            let p = target.params(); let sent = target.clone();
+            let p = target.params();
             let btn = |tag: &str, label: &'static str, bad: bool| div().id(SharedString::from(format!("{tag}-{key}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.))
                 .text_color(c(if bad { "bad" } else { "faint" })).hover(|s| s.text_color(c("text"))).child(trs(label));
             div().flex().items_center().gap_1().relative().child(crate::art::probe_rect(format!("msgdel-ask:{key}")))
-                /* i18n-ok: drawn through trs in btn */ .child(btn("del-go", "Delete", true).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); msgdel::clear(&mut this.screens.delete_ask); this.screens.delete_sent = Some(sent.clone());
+                /* i18n-ok: drawn through trs in btn */ .child(btn("del-go", "Delete", true).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); msgdel::clear(&mut this.screens.delete_ask);
                     let _ = this.tx.try_send(Command::Rpc("message.delete".into(), crate::screens::settings::Secret(p.clone()), "msg-delete")); cx.notify(); })))
                 /* i18n-ok: drawn through trs in btn */ .child(btn("del-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| { cx.stop_propagation(); msgdel::clear(&mut this.screens.delete_ask); cx.notify(); })))
                 .into_any_element() }
