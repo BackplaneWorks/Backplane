@@ -1374,30 +1374,46 @@ impl SolidCraftPane {
         let Some(c) = self.container else {
             return;
         };
-        if let Some(pid) = self.info["pid"].as_u64().filter(|p| *p > 0) {
-            #[cfg(target_os = "linux")]
-            let discover = self.desktop.scan(pid as u32, c, self.toplevel, !self.frames.is_empty());
-            #[cfg(not(target_os = "linux"))]
-            let discover = true;
-            if discover && !nc::adopt_window(pid as u32, c, self.toplevel).is_empty() {
+        let pid = self.info["pid"].as_u64().unwrap_or(0) as u32;
+        // Query once. A drag in another pane also keeps this pane's periodic
+        // desktop sweep off the X server while the pointer is moving.
+        #[cfg(target_os = "linux")]
+        let previous = self.child_window();
+        #[cfg(target_os = "linux")]
+        let button = previous.and_then(|w| nc::button_over(self.toplevel, c, w));
+        #[cfg(target_os = "linux")]
+        let (discover, refresh) = if pid == 0 {
+            (false, true)
+        } else {
+            self.desktop.poll(pid, c, self.toplevel, previous.is_some(), button.is_some())
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (discover, refresh) = (pid != 0, true);
+        if discover {
+            if !nc::adopt_window(pid, c, self.toplevel).is_empty() {
                 self.placed = None;
                 cx.notify();
             }
             // X11 adoption already handles transient dialogs in the same pass.
             #[cfg(not(target_os = "linux"))]
-            nc::dialogs(pid as u32, c, self.toplevel);
+            nc::dialogs(pid, c, self.toplevel);
         }
-        let f = nc::frames(c);
-        if f != self.frames {
-            self.frames = f;
-            self.placed = None;
-            cx.notify();
+        if refresh {
+            let f = nc::frames(c);
+            if f != self.frames {
+                self.frames = f;
+                self.placed = None;
+                cx.notify();
+            }
         }
         if let Some((Some(at), Some(show), _)) = &self.placed {
             nc::sync_root(c, *at, *show, &mut self.last_root);
         }
         let child = self.child_window();
         let has_child = child.is_some();
+        #[cfg(target_os = "linux")]
+        let (has_focus, in_dialog) = child.map_or((false, false), |w| nc::pane_focus(c, w, pid));
+        #[cfg(not(target_os = "linux"))]
         let has_focus = has_child && nc::has_focus(c);
         if !self.in_page {
             nc::discard_events_for(c);
@@ -1408,7 +1424,7 @@ impl SolidCraftPane {
             }
             return;
         }
-        let pid = self.info["pid"].as_u64().unwrap_or(0) as u32;
+        #[cfg(not(target_os = "linux"))]
         let in_dialog = has_child && !has_focus && pid != 0 && nc::focus_in_pid(pid);
         if cfg!(windows) && self.in_page && !self.keys && !has_focus && !in_dialog && self.toplevel != 0 {
             nc::keep_focus(self.toplevel);
@@ -1440,7 +1456,14 @@ impl SolidCraftPane {
                 }
             }
         }
+        #[cfg(not(target_os = "linux"))]
         let button_over = child.and_then(|w| nc::button_over(self.toplevel, c, w));
+        #[cfg(target_os = "linux")]
+        let button_over = if child == previous {
+            button
+        } else {
+            child.and_then(|w| nc::button_over(self.toplevel, c, w))
+        };
         let pointer_elsewhere =
             child.is_some_and(|w| button_over.is_some() && nc::pointer_on_other_window(w));
         let d = decide_tick_focus(

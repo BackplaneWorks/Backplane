@@ -224,7 +224,30 @@ def gesture(display, child, mode):
     return {"fps": round(changes / (now() - start), 1), "first_ms": first and round((first - start) * 1000)}
 
 
-def discovery(display, disp, panes):
+def orbit_trials(display, pane, groups, rounds, row):
+    """Check rotation through the live camera, independently of pixel sampling."""
+    port = pane["control_port"]
+    token = helpers["read_proc_env_var"](pane["pid"], "SOLIDCRAFT_CONTROL_TOKEN")
+
+    def camera():
+        return helpers["sc_control"](port, token, "ui.camera", {})
+
+    start = camera()
+    reset = {k: start[k] for k in ("target", "pitch", "yaw", "distance")}
+    for trial in range(rounds):
+        if trial:
+            helpers["sc_exec"](port, token, "view.apply", {"camera": reset})
+            time.sleep(0.5)
+        before = camera()
+        active = sample(groups, lambda: gesture(display, pane["child"]["xid"], "orbit"))
+        time.sleep(0.2)
+        after = camera()
+        angle = math.hypot(after["yaw"] - before["yaw"], after["pitch"] - before["pitch"])
+        assert angle > 0.01 and active["first_ms"] is not None, (before, after, active)
+        report(**row, orbit_trial=trial, angle_rad=round(angle, 4), active=active)
+
+
+def discovery(display, disp, panes, during=None):
     # Count only QueryTree and GetProperty on GPUI's pane connections via X RECORD.
     # Do this separately so tracing doesn't perturb the CPU and latency samples.
     from Xlib.display import Display
@@ -264,10 +287,15 @@ def discovery(display, disp, panes):
 
     thread = threading.Thread(target=observer.record_enable_context, args=(ctx, count))
     thread.start()
-    time.sleep(3)
-    display.record_disable_context(ctx)
-    display.sync()
-    thread.join(5)
+    try:
+        if during:
+            during()
+        else:
+            time.sleep(3)
+    finally:
+        display.record_disable_context(ctx)
+        display.sync()
+        thread.join(5)
     assert not thread.is_alive() and sum(counts.values())
     display.record_free_context(ctx)
     observer.close()
@@ -404,6 +432,8 @@ def native(args, out, env, spawn, url, rpc):
             return round((now() - begin) * 1000, 1)
 
         command(i - 1, "inspect_design", {})
+        if args.orbit_rounds and i < args.count:
+            continue
         for visible in [i, 1] if i > 1 else [1]:
             for p in panes[1:]:
                 w = display.create_resource_object("window", p["container"]["xid"])
@@ -420,6 +450,14 @@ def native(args, out, env, spawn, url, rpc):
             row = {"instances": i, "visible": visible}
             report(**row, rects=rects)
             report(**row, discovery_3s=discovery(display, disp, panes))
+            if args.orbit_rounds:
+                orbit_trials(display, panes[0], groups, args.orbit_rounds, row)
+                # A separate traced gesture keeps X RECORD overhead out of FPS.
+                trace = discovery(
+                    display, disp, panes, lambda: gesture(display, panes[0]["child"]["xid"], "orbit")
+                )
+                report(**row, orbit_queries=trace)
+                break
             report(**row, idle=sample(groups, lambda: time.sleep(3) or {}), gpu=gpu_sample(apps))
             for mode in ("orbit", "pan", "zoom"):
                 report(
@@ -475,7 +513,13 @@ def main():
     parser.add_argument("--port", type=int, default=3978)
     parser.add_argument("--display", type=int, default=187)
     parser.add_argument("--web", action="store_true")
+    parser.add_argument(
+        "--orbit-rounds", type=int, default=0,
+        help="Focus on repeated camera-verified orbits with all native panes visible",
+    )
     args = parser.parse_args()
+    if args.orbit_rounds < 0 or (args.web and args.orbit_rounds):
+        parser.error("--orbit-rounds needs a nonnegative count and native mode")
     out = args.out
     out.mkdir(mode=0o700)
     for d in ["home", "fake", "bin"]:

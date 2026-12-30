@@ -677,44 +677,65 @@ mod imp {
     #[derive(Default)]
     pub struct DesktopWatch {
         observer: Option<RustConnection>,
-        last: Option<(u32, u64, u64, Instant)>,
+        pane: (u32, u64, u64),
+        last_scan: Option<Instant>,
     }
+
+    fn scan_due(age: std::time::Duration, dragging: bool) -> bool {
+        // Don't walk the desktop on a timer in the middle of a short drag.
+        // Root events still win immediately. Bound the delay on a stuck button.
+        age.as_secs() >= if dragging { 4 } else { 1 }
+    }
+
     impl DesktopWatch {
-        fn subscribe() -> Option<RustConnection> {
+        fn subscribe(container: Window) -> Option<RustConnection> {
             let (c, n) = RustConnection::connect(None).ok()?;
             let root = c.setup().roots.get(n)?.root;
-            c.change_window_attributes(root, &ChangeWindowAttributesAux::new()
-                .event_mask(EventMask::SUBSTRUCTURE_NOTIFY)).ok()?.check().ok()?;
+            for w in [root, container] {
+                c.change_window_attributes(w, &ChangeWindowAttributesAux::new()
+                    .event_mask(EventMask::SUBSTRUCTURE_NOTIFY)).ok()?.check().ok()?;
+            }
             Some(c)
         }
 
-        pub fn scan(&mut self, pid: u32, container: u64, top: u64, attached: bool) -> bool {
+        /// First flag requests desktop discovery, second refreshes the pane's
+        /// frame list. Child changes never need a desktop search by themselves.
+        pub fn poll(&mut self, pid: u32, container: u64, top: u64, attached: bool, dragging: bool) -> (bool, bool) {
             use x11rb::protocol::Event;
             let now = Instant::now();
-            let mut changed = false;
-            if self.observer.is_none() {
-                self.observer = Self::subscribe();
-                changed = true;
+            if self.observer.is_none() || self.pane != (pid, container, top) {
+                self.observer = Self::subscribe(container as Window);
+                self.pane = (pid, container, top);
+                self.last_scan = None;
             }
-            let Some(observer) = &self.observer else { return true };
+            let Some(observer) = &self.observer else { return (true, true) };
+            let mut scan = !attached || self.last_scan.is_none_or(|at| scan_due(now.duration_since(at), dragging));
+            let mut refresh = false;
             loop {
-                match observer.poll_for_event() {
-                    Ok(Some(Event::CreateNotify(_) | Event::MapNotify(_) | Event::ReparentNotify(_)
-                        | Event::UnmapNotify(_) | Event::DestroyNotify(_))) => changed = true,
-                    Ok(Some(_)) => continue, // including moves and resizes
+                let parent = match observer.poll_for_event() {
+                    Ok(Some(Event::CreateNotify(e))) => e.parent,
+                    Ok(Some(Event::MapNotify(e))) => e.event,
+                    Ok(Some(Event::ReparentNotify(e))) => e.event,
+                    Ok(Some(Event::UnmapNotify(e))) => e.event,
+                    Ok(Some(Event::DestroyNotify(e))) => e.event,
+                    Ok(Some(_)) => continue, // geometry is checked separately
                     Ok(None) => break,
-                    Err(_) => { self.observer = None; return true }
-                }
+                    Err(_) => { self.observer = None; return (true, true) }
+                };
+                if parent == container as Window { refresh = true } else { scan = true }
             }
-            // Some WMs change only their frame's children, or set transient
-            // properties after mapping. Reconcile those even without a root event.
-            if attached && !changed && self.last.is_some_and(|(p, c, t, at)|
-                (p, c, t) == (pid, container, top) && now.duration_since(at).as_secs() < 1) {
-                return false
-            }
-            self.last = Some((pid, container, top, now));
-            true
+            if scan { self.last_scan = Some(now); }
+            (scan, refresh || scan)
         }
+    }
+
+    #[test]
+    fn desktop_reconciliation_yields_to_drag_but_has_a_deadline() {
+        use std::time::Duration;
+        assert!(!scan_due(Duration::from_millis(999), false));
+        assert!(scan_due(Duration::from_secs(1), false));
+        assert!(!scan_due(Duration::from_secs(2), true));
+        assert!(scan_due(Duration::from_secs(4), true));
     }
 
     /// Ask for the PID of the whole level together. Only the matching
@@ -1254,6 +1275,29 @@ mod imp {
         let keys = c.query_keymap().ok()?.reply().ok()?.keys;
         Some(keys[kc as usize / 8] & (1 << (kc % 8)) != 0)
     }
+    /// Resolve the editor and dialog from the same focus sample. The usual
+    /// focused winit frame needs no tree walk. On a foreign focus, pipeline
+    /// the ownership and parent queries instead of walking the ancestors twice.
+    pub fn pane_focus(container: u64, frame: u64, pid: u32) -> (bool, bool) {
+        let Some(g) = conn() else { return (false, false) };
+        let c = g.as_ref().unwrap();
+        let Some(mut w) = c.get_input_focus().ok().and_then(|r| r.reply().ok()).map(|f| f.focus)
+            else { return (false, false) };
+        let root = root(c).unwrap_or(0);
+        let mut ours = false;
+        for _ in 0..32 {
+            if w == root || w <= 1 { break }
+            if w as u64 == container || w as u64 == frame { return (true, false) }
+            let tree = c.query_tree(w).ok();
+            if !ours && pid != 0 {
+                ours = prop32(c, w, atom(c, "_NET_WM_PID"), AtomEnum::CARDINAL).first() == Some(&pid);
+            }
+            let Some(parent) = tree.and_then(|r| r.reply().ok()) else { break };
+            w = parent.parent;
+        }
+        (false, ours)
+    }
+
     /// Whether the X keyboard focus is in a top-level window of the program `pid` (a KiCad dialog: its own top-level, outside the pane):
     /// the keyboard is KiCad's there, never taken back to the frame or to Backplane while it is.
     pub fn focus_in_pid(pid: u32) -> bool { focused_pid_window(pid).is_some() }
