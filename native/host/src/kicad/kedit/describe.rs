@@ -539,7 +539,15 @@ pub fn only_describes(ops: &Value) -> bool { ops.as_array().is_some_and(|a| !a.i
 /// The whole answer of such a call.
 pub fn run_offline(ops: &[Value], board: Option<bool>, caps: Option<&[String]>, extra: &'static [&'static [OpDoc]]) -> (bool, Value) {
     let mut ok = true;
-    let results: Vec<Value> = ops.iter().map(|o| describe(o.get("describe").or(o.get("help")).unwrap_or(&Value::Null), board, caps, extra).unwrap_or_else(|e| { ok = false; json!({"error": e}) })).collect();
+    let results: Vec<Value> = ops.iter().map(|o| {
+        // The offline shortcut runs before validate_ops. Never swallow an edit as a help request.
+        if let Some(other) = all(extra).find(|d| d.name != "describe" && o.get(d.name).is_some()) {
+            ok = false;
+            return json!({"error": format!("Use separate ops for describe and {}. Nothing was changed.", other.name)});
+        }
+        describe(o.get("describe").or(o.get("help")).unwrap_or(&Value::Null), board, caps, extra)
+            .unwrap_or_else(|e| { ok = false; json!({"error": e}) })
+    }).collect();
     (ok, json!({"results": results, "saved": false, "served_by": null}))
 }
 
@@ -547,6 +555,14 @@ pub fn run_offline(ops: &[Value], board: Option<bool>, caps: Option<&[String]>, 
 mod tests {
     use super::*;
     const NONE: &[&[OpDoc]] = &[];
+
+    #[test] fn offline_help_cannot_hide_an_edit() {
+        for op in [json!({"describe": "move", "move": "R1", "by": [1,0]}), json!({"help": true, "delete": "item"})] {
+            let (ok, answer) = run_offline(&[op], None, None, NONE);
+            assert!(!ok && answer["results"][0]["error"].as_str().unwrap().contains("separate ops"));
+        }
+        assert!(run_offline(&[json!({"help":"move"}), json!({"describe":"delete"})], None, None, NONE).0);
+    }
 
     #[test] fn every_example_is_json_named_by_its_op_and_uses_only_documented_keys() {
         for d in all(NONE) {
