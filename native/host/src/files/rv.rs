@@ -522,7 +522,8 @@ impl RpcHandler for Rv {
             let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
             let Some(cwd) = super::root_of(hub, thread).await.filter(|_| method != "review.comment") else { return Rv::answer(hub, who, id, method, p).await };
             let (h, w, i, m, q) = (hub.clone(), Caller { gen: who.gen.clone(), client: who.client }, id.clone(), method.to_string(), p.clone());
-            super::reach::apart(&cwd.to_string_lossy(), move || async move { Rv::answer(&h, &w, &i, &m, &q).await }).await.unwrap_or_else(|s| vec![s.reply(id, thread)])
+            let work = crate::wire::beside::same(async move { Rv::answer(&h, &w, &i, &m, &q).await }); // a review that is sent stands in its thread's queue from there
+            super::reach::apart(&cwd.to_string_lossy(), move || work).await.unwrap_or_else(|s| vec![s.reply(id, thread)])
         })
     }
 }
@@ -541,7 +542,7 @@ impl Rv {
                 // on a task of its own (as files/mod.rs `code_page_apart` is, and for its reason: this is reached many futures deep from a browser or
                 // a phone, and reading the lines' diff and starting the agent's turn go deeper than an unoptimised hub's worker stack)
                 let (hub, who, of, p) = (hub.clone(), Caller { gen: _who.gen.clone(), client: _who.client }, id.clone(), p.clone());
-                return tokio::spawn(async move { code_comment(&hub, &who, &of, &p).await }).await
+                return tokio::spawn(crate::wire::beside::same(async move { code_comment(&hub, &who, &of, &p).await })).await
                     .unwrap_or_else(|e| vec![json!({"t":"reply","id":id,"ok":false,"error":e.to_string()})]);
             }
             if method == "review.comment" { // Rv.comment.k: the request is judged before anything is looked up

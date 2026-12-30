@@ -3,7 +3,7 @@
 //! the loop as well (`late`): a slow line slows it down, as ever, and fills no outbox. Every other request runs in the loop to its end, in the order asked. Only for a window that can take answers in another order (`late=1`).
 //! A request comes on the list when it can take long and what it writes was read; `waits` says what it then waits for.
 use super::*;
-use std::{future::Future, panic::AssertUnwindSafe, sync::Arc};
+use std::{future::Future, panic::AssertUnwindSafe, sync::{Arc, Mutex}};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 
 /// The most requests of a connection that may be unfinished; past it the loop waits for one to end.
@@ -35,6 +35,7 @@ enum Kind {
     /// (`in_line`). Until it stands there everything about that thread waits, so a message sent after a Stop is never the one it stops.
     /// So is a message: behind another one it waits until the agent of that one has been started. What the loop runs for its thread waits for its answer, as ever
     /// (`request`): a model, an effort or a mode chosen after it is not for it, and a thread put away after it has it.
+    /// So is a comment on the diff: sent, it is a message; kept, edited or taken back, it comes before the message or the review that follows it.
     Line,
     /// Shows something in the open KiCad, which may be busy for half a minute. The last one asked is the one on the screen (`of_shows`), whichever threads they name: a window
     /// has one KiCad before it.
@@ -46,13 +47,14 @@ const LIST: &[(&str, Kind)] = &[
     ("files.op", Files), ("files.tree", Read), // but see `kind_of`
     ("review.checks", Check), // runs the project's own checks in its folder, and may ask the person
     ("review.tick", Check), ("review.release", Check),
+    ("review.released", Read), // the releases already made, from the thread's folder
     ("onboard.connect", Side), // the account it makes and signs in
     ("git.status", Repo), ("git.diff", Repo), ("git.review", Repo), ("history.refs", Repo), ("history.resolve", Repo), ("history.steps", Repo), ("files.git", Repo), ("files.list", Repo),
     ("files.video", Read), ("pdf.page", Read), ("fab.look", Read), ("mgmt.bom.alts", Read), ("mgmt.bom.recheck", Read),
     ("project.home", Read), // the window only reads with it; its `op: "intent"` writes the goal and notes, and no window sends that
     ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
     ("bots.post", Post),
-    ("turn.interrupt", Line), ("turn.start", Line),
+    ("turn.interrupt", Line), ("turn.start", Line), ("review.code", Line),
     ("editor.kicad.select", Show), ("kicad.checks.focus", Show),
 ];
 /// The kind of a listed request: the editor's `load` only reads, and the search of a project's files is git's list of them.
@@ -108,16 +110,19 @@ impl Open {
 
 /// What a running request holds back, and the pushes it goes behind.
 struct Hold { kind: Kind, end: Option<watch::Sender<()>>, pushes: Vec<End> }
-tokio::task_local! { static HOLD: std::cell::RefCell<Hold>; }
+tokio::task_local! { static HOLD: Arc<Mutex<Hold>>; }
+fn hold<R>(f: impl FnOnce(&mut Hold) -> R) -> Option<R> { HOLD.try_with(|h| f(&mut h.lock().unwrap_or_else(|e| e.into_inner()))).ok() }
+/// `f`, to be run in a task or on a thread of its own: there too it is this request, and `in_line` and `network` find what it holds back.
+pub fn same<F: Future>(f: F) -> impl Future<Output = F::Output> { let h = HOLD.try_with(Arc::clone).ok(); async move { match h { Some(h) => HOLD.scope(h, f).await, None => f.await } } }
 /// The running request is done with the files and goes to the network (a push, a pull request): what waits for it goes on, and it waits for the pushes before it.
 pub async fn network() {
-    let Ok(before) = HOLD.try_with(|h| { let mut h = h.borrow_mut(); h.end = None; std::mem::take(&mut h.pushes) }) else { return };
+    let Some(before) = hold(|h| { h.end = None; std::mem::take(&mut h.pushes) }) else { return };
     ended(before).await
 }
 
 /// The running request stands in its thread's queue: what comes after it there may go on, its own answer comes later.
 /// (Only a request that is there for that: a post to a room puts messages in queues too, and holds until every member has it.)
-pub fn in_line() { let _ = HOLD.try_with(|h| { let mut h = h.borrow_mut(); if h.kind == Line { h.end = None } }); }
+pub fn in_line() { hold(|h| if h.kind == Line { h.end = None }); }
 
 /// `f`'s answer to request `id`, also when it panics: nobody else would tell the window, and a pane would wait for ever.
 pub async fn answered(id: Value, f: impl Future<Output = Vec<Value>>) -> Vec<Value> {
@@ -160,7 +165,7 @@ impl Beside {
         let whole = kind.is_none() || m == "thread.restore";
         for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => of_accounts(m), Show => of_shows(m), _ => o.m == m }, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) }
-            else if whole && o.m == "turn.start" && o.thread == thread { before.push(o.net.clone()) }
+            else if whole && matches!(o.m, "turn.start" | "review.code") && o.thread == thread { before.push(o.net.clone()) }
             else { before.push(o.end.clone()) }
         }
         let Some((m, kind)) = listed else {
@@ -194,7 +199,7 @@ impl Beside {
 }
 async fn run(hub: Arc<Hub>, mut c: Conn, v: Value, (before, reads, most): (Vec<End>, Vec<(&'static str, End)>, Duration), hold: Hold, (_net, permit): (watch::Sender<()>, OwnedSemaphorePermit), (answer, tell): (oneshot::Sender<Vec<Value>>, mpsc::UnboundedSender<Late>)) {
     // what waits for this one goes on when its answer is on its way, not before
-    HOLD.scope(std::cell::RefCell::new(hold), async {
+    HOLD.scope(Arc::new(Mutex::new(hold)), async {
         read(v["m"].as_str().unwrap_or(""), reads, most).await;
         ended(before).await;
         let out = answered(v["id"].clone(), hub.run(&mut c, &v)).await;
