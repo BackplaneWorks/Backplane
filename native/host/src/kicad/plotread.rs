@@ -228,18 +228,19 @@ pub fn kids(file: &str, b: &[u8]) -> Kids {
         }
         return Kids { file: file.to_string(), sheets }
     }
-    let fs = forms(b);
-    let sheets = sheet_forms(&fs).map(|f| { let x = parse(f); (sheet_prop(&x, "Sheetname", "Sheet name").to_string(), resolve(file, sheet_prop(&x, "Sheetfile", "Sheet file"))) }).collect();
+    sheet_kids(file, &forms(b))
+}
+fn sheet_kids(file: &str, fs: &Option<Vec<&[u8]>>) -> Kids {
+    let sheets = sheet_forms(fs).map(|f| { let x = parse(f); (sheet_prop(&x, "Sheetname", "Sheet name").to_string(), resolve(file, sheet_prop(&x, "Sheetfile", "Sheet file"))) }).collect();
     Kids { file: file.to_string(), sheets }
 }
-fn boxes_line(key: &str, b: &[u8]) -> String {
+fn boxes_line(key: &str, b: &[u8], fs: &Option<Vec<&[u8]>>) -> String {
     let mut v = vec![key.to_string()];
     if super::altium_hook::is_cfb(b) {
         for (x0, y0, x1, y1) in super::altium_hook::sheet_boxes(b) { v.push(format!("{} {} {} {}", fl::show(x0), fl::show(y0), fl::show(x1), fl::show(y1))) }
         return v.join("\t")
     }
-    let fs = forms(b);
-    for f in sheet_forms(&fs) {
+    for f in sheet_forms(fs) {
         let x = parse(f);
         let (a, s) = (x.get("at"), x.get("size"));
         v.push(format!("{} {} {} {}", fl::show(a.f(0)), fl::show(a.f(1)), fl::show(a.f(0) + s.f(0)), fl::show(a.f(1) + s.f(1))));
@@ -247,10 +248,9 @@ fn boxes_line(key: &str, b: &[u8]) -> String {
     v.join("\t")
 }
 fn page_of(p: &Sx) -> String { format!("{}={}", p.arg(0), p.attr("page")) }
-fn uids_line(key: &str, b: &[u8]) -> String {
-    let fs = forms(b);
+fn uids_line(key: &str, fs: &Option<Vec<&[u8]>>) -> String {
     let mut v = vec![key.to_string()];
-    for f in sheet_forms(&fs) {
+    for f in sheet_forms(fs) {
         let x = parse(f);
         let mut e = vec![x.attr("uuid").to_string()];
         for pr in x.get("instances").all("project") { e.extend(pr.all("path").map(page_of)) }
@@ -259,8 +259,8 @@ fn uids_line(key: &str, b: &[u8]) -> String {
     v.join("\t")
 }
 /// Hier.top: the root file's own uuid and its sheet_instances pages
-fn top(b: &[u8]) -> String {
-    let Some(fs) = forms(b) else { return String::new() };
+fn top(fs: &Option<Vec<&[u8]>>) -> String {
+    let Some(fs) = fs else { return String::new() };
     let first = |n: &[u8]| fs.iter().copied().find(|f| head(f) == n);
     let mut v = vec![first(b"uuid").map(|f| parse(f).arg(0).to_string()).unwrap_or_default()];
     if let Some(f) = first(b"sheet_instances") { let x = parse(f); v.extend(x.all("path").map(page_of)) }
@@ -330,27 +330,33 @@ pub fn tree_in(root: &str, project_root: &str) -> Tree {
     };
     let mut tab: Vec<Kids> = vec![]; // newest last
     let mut todo: Vec<String> = vec![root_norm.clone()];
-    let mut bytes: Vec<Vec<u8>> = vec![];
+    let mut meta = Vec::new();
+    let mut root_page = String::new();
     for _ in 0..64 {
         if todo.is_empty() { break }
         let p = todo.remove(0);
         if !allowed(&p) { continue }
         let b = version(&p);
-        let k = kids(&p, &b);
+        // Cut each file once, then retain just the tree fields, not every sheet's bytes.
+        let fs = forms(&b);
+        if tab.is_empty() { root_page = top(&fs) }
+        let k = if super::altium_hook::is_cfb(&b) { kids(&p, &b) } else { sheet_kids(&p, &fs) };
+        let key = family(&p);
+        meta.push([boxes_line(&key, &b, &fs), uids_line(&key, &fs), refs_line(&key, &b)]);
         let ss: Vec<String> = k.sheets.iter().map(|s| s.1.clone()).collect();
-        tab.push(k); bytes.push(b);
+        tab.push(k);
         for f in ss {
             if !allowed(&f) { continue }
             if !tab.iter().any(|k| k.file == f) && !todo.contains(&f) { todo.push(f) }
         }
     }
-    let lines = |g: &dyn Fn(&str, &[u8]) -> String| -> String {
+    let lines = |column: usize| -> String {
         let mut o = String::new();
-        for (k, b) in tab.iter().zip(&bytes).rev() { o.push_str(&g(&family(&k.file), b)); o.push('\n') } // Tree.boxes walks the table newest first
+        for fields in meta.iter().rev() { o.push_str(&fields[column]); o.push('\n') } // Tree.boxes walks the table newest first
         trim_end(&o).to_string()
     };
     let rows: Vec<String> = rows(&tab, &root_norm).iter().map(|r| format!("{}\t{}\t{}\t{}", r.depth, if r.lp { "1" } else { "0" }, r.name, family(&r.file))).collect();
-    Tree { rows: rows.join("\n"), boxes: lines(&boxes_line), ids: lines(&uids_line), top: top(bytes.first().map(|b| &b[..]).unwrap_or(&[])), refs: lines(&refs_line) }
+    Tree { rows: rows.join("\n"), boxes: lines(0), ids: lines(1), top: root_page, refs: lines(2) }
 }
 #[allow(dead_code)] // used by bp-plot via tree_json
 fn quote(s: &str, o: &mut String) {
@@ -389,6 +395,16 @@ mod tests {
         let b = Item { sig: 2, ink: 0xff654321, ..a.clone() };
         let diff = mark(vec![a], vec![b]);
         assert_eq!(diff.iter().map(|i| (i.layer, i.ink)).collect::<Vec<_>>(), [(REMOVED, 0), (CHANGED, 0)]);
+    }
+    #[test] fn shared_sheet_cut_keeps_page_and_instance_ids_separate() {
+        let b = br#"(kicad_sch (uuid root) (sheet_instances (path "/" (page "1")))
+            (sheet (uuid child) (instances (project "P" (path "/root" (page "2"))))))"#;
+        let fs = forms(b);
+        assert_eq!(top(&fs), "root|/=1");
+        assert_eq!(uids_line("s", &fs), "s\tchild|/root=2");
+        let cut = forms(&b[..b.len()-1]);
+        assert_eq!(top(&cut), "");
+        assert_eq!(uids_line("s", &cut), "s");
     }
     // law hier_loop_listed_once: a sheet that includes an ancestor is listed once, marked, and never expanded
     #[test] fn hier_loop_listed_once() {
