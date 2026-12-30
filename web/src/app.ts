@@ -1,6 +1,6 @@
 import type { Params, Plain, Sent } from "./methods";
 import { pathIcon } from "./dom";
-import { openEditor } from "./editor";
+import { openEditor, opensProgram } from "./editor";
 import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
 import {connectKeys,matchesKey,refreshKeys,shortcut} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
@@ -107,7 +107,7 @@ import { outsideLink } from "./ref-links";
 // What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
 export { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "./i18n";
 export { renderMarkdown } from "./md";
-export { editorButton, openEditor } from "./editor";
+export { editorButton, openEditor, opensProgram } from "./editor";
 export { mediaCopyButton } from "./media-copy";
 export { GLYPH_PATHS } from "./sidebar";
 export { mountMediaPlayer } from "./viewers/media-player";
@@ -2763,6 +2763,12 @@ function mountApp(): void {
   }, () => threads.length + projects.length);
   window.addEventListener("pagehide", () => sidebarSaver.flush());
   document.addEventListener("visibilitychange", () => { if (document.hidden) sidebarSaver.flush(); });
+  // Files on their way are in this page only: closed or loaded again, it takes them along. The file viewer asks for its own unsaved edits; the browser puts one question for all.
+  window.addEventListener("beforeunload", (e) => {
+    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going())) return;
+    e.preventDefault();
+    e.returnValue = "";
+  });
 
   function syncProjectsFromSections(list: SidebarSection[]): void {
     const out: ProjectItem[] = [];

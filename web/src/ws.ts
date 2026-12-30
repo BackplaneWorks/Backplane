@@ -187,6 +187,9 @@ export class HubClient {
     window.setTimeout(() => window.setTimeout(drop, 250), more - 250);
   }
 
+  /** Signed out: nothing goes to the hub from this page any more. */
+  get over(): boolean { return this.closed; }
+
   public disconnect(): void {
     this.closed = true;
     if (this.reconnectTimer !== null) {

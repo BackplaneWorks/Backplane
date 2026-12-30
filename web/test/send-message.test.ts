@@ -804,3 +804,37 @@ test("a refusal follows newer words and files in the source thread, even after a
     if (!here) expect(composer.getDraft()).toBe("elsewhere");
   }
 });
+
+test("a message with files is carried by the page until it is sent, has failed or is taken back; words alone are not", async () => {
+  const pdf = () => [new File(["x"], "a.pdf", { type: "application/pdf" })], settle = () => new Promise((r) => setTimeout(r, 0));
+  const send = (h: ReturnType<typeof createHarness>, files: File[]) => {
+    (h.composer as unknown as { addFiles: (f: File[]) => void }).addFiles(files);
+    h.composer.setDraft("Words");
+    h.submit();
+  };
+  const words = createHarness();
+  send(words, []);
+  expect(words.outgoing.carries()).toBe(false);
+
+  const h = createHarness();
+  send(h, pdf());
+  expect(h.outgoing.carries()).toBe(true);
+  h.uploadCalls[0].defer.resolve({ name: "a.pdf", path: "/a/a.pdf" });
+  await settle();
+  expect([h.outgoing.get("cid-1")!.entry.localState, h.outgoing.carries()]).toEqual(["sending", true]);
+  h.rpcCalls[0].defer.resolve({});
+  await Promise.all(h.pendingSends);
+  expect(h.outgoing.carries()).toBe(false);
+
+  const back = createHarness();
+  send(back, pdf());
+  takeBack(back.ctx, back.outgoing.get("cid-1")!);
+  expect(back.outgoing.carries()).toBe(false);
+
+  const failed = createHarness();
+  send(failed, pdf());
+  failed.composer.setDraft("newer");
+  failed.uploadCalls[0].defer.reject(new Error("too large"));
+  await Promise.all(failed.pendingSends);
+  expect([failed.outgoing.get("cid-1")!.entry.localState, failed.outgoing.carries()]).toEqual(["failed", false]);
+});

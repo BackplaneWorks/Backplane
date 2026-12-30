@@ -72,6 +72,9 @@ export class PictureUploads {
     void this.line.post(`${u.query}&drop=1`, null, new AbortController().signal, () => {}).catch(() => { /* its own sweep takes it */ });
   }
 
+  /** Whether a picture is still going up. */
+  going(): boolean { return this.queue.some((u) => u.state === "up"); }
+
   /** The page has a new connection: a piece still on the old line may hang there for long. It is asked for anew. */
   lineIsNew(): void { this.piece?.abort(); }
 

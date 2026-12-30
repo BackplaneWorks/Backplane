@@ -1,5 +1,5 @@
 import { mediaCopyButton } from "../media-copy";
-import { editorButton, openEditor } from "../editor";
+import { editorButton, openEditor, opensProgram } from "../editor";
 // The Files page: a side explorer (tree, git badges, fuzzy filter, keys, context menu, drag-out) beside the file it opened, in the
 // viewer that suits it: code and text in CodeMirror (lazy /assets/editor.js) with Save, Find/Replace and a git Diff; Markdown rendered;
 // CSV/TSV as a sortable virtualized table; pictures with zoom and pan; PDFs and videos in place; boards, schematics and CAD handed to
@@ -1098,7 +1098,7 @@ export function mountFilesExplorer(
     if (mod && e.key.toLowerCase() === "w" && docs[active]) { e.preventDefault(); closeDoc(active); }
   };
   root.addEventListener("keydown", onKey);
-  const beforeUnload = (e: BeforeUnloadEvent) => { if (docs.some((d) => d.dirty)) { e.preventDefault(); e.returnValue = ""; } };
+  const beforeUnload = (e: BeforeUnloadEvent) => { if (docs.some((d) => d.dirty) && !opensProgram()) { e.preventDefault(); e.returnValue = ""; } };
   window.addEventListener("beforeunload", beforeUnload);
 
   // a watch by polling: the expanded folders, git's badges, and the open file (reloaded when unedited, a conflict bar when edited)
