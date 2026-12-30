@@ -484,7 +484,7 @@ struct DataSwarmAddSheet: View {
         }
         .padding(14).background(BackplaneDesign.panel)
         .presentationDetents([.medium]).dataSheet()
-        .task { models = await client.modelsList(); if member.provider.isEmpty { member = Swarm.draft(models) } }
+        .task { models = await client.modelsList(); member = Swarm.draft(models, keeping: member) }
     }
     private func add() async {
         busy = true; defer { busy = false }; error = ""

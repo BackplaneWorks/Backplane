@@ -295,7 +295,11 @@ enum Swarm {
         rows.filter { matchesModelQuery(query, fields: [$0.value, $0.label]) }
     }
     /// A new member row: the first provider, its default model.
-    static func draft(_ models: [String: [DModelRow]]) -> DSwarmMemberDraft { DSwarmMemberDraft(provider: providers(models).first ?? "") }
+    static func draft(_ models: [String: [DModelRow]], keeping member: DSwarmMemberDraft = DSwarmMemberDraft()) -> DSwarmMemberDraft {
+        var row = member
+        if row.provider.isEmpty { row.provider = providers(models).first ?? "" }
+        return row
+    }
     /// The sheet can send: a topic and from 2 to 128 members, each with a provider.
     static func canCreate(topic: String, members: [DSwarmMemberDraft]) -> Bool {
         !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (minMembers...maxMembers).contains(members.count) && members.allSatisfy { !$0.provider.isEmpty }

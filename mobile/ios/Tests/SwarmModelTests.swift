@@ -83,6 +83,12 @@ check(Swarm.canEditMembers("active", count: 3) == (true, true) && Swarm.canEditM
 let models = try! JSONDecoder().decode(DModelsList.self, from: Data(#"{"models":{"codex":[],"claude":[{"value":"opus","label":"Opus 5.5","ok":true,"why":""}],"grok":[{"value":"g4","label":"g4","ok":false,"why":"no CLI"}],"antigravity":[{"value":"gemini","ok":true}]}}"#.utf8)).models
 check(Swarm.providers(models) == ["antigravity", "claude"], "providers: only runnable ones, by name", Swarm.providers(models))
 check(models["antigravity"]?[0].label == "gemini", "a model with no label shows its id")
+var pendingMember = DSwarmMemberDraft(role: "check routing", machine: "desk")
+let filledMember = Swarm.draft(models, keeping: pendingMember)
+pendingMember.provider = "antigravity"
+check(filledMember == pendingMember, "late models preserve the role, machine and row identity")
+pendingMember.provider = "claude"
+check(Swarm.draft(models, keeping: pendingMember) == pendingMember, "chosen provider survives a refresh")
 check(Swarm.draft(models).provider == "antigravity" && Swarm.draft([:]).provider == "", "a new row takes the first provider")
 let two = [DSwarmMemberDraft(provider: "claude", model: "opus", role: " critic "), DSwarmMemberDraft(provider: "antigravity")]
 check(Swarm.canCreate(topic: "debounce", members: two), "a topic and two members")
