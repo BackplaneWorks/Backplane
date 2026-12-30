@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "review.bom", "review.code", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "google", "enterprise", "enterprise.act", "mcp.page.act", "settings.backup", "onboard.connect", "onboard.check"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "review.bom", "review.code", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "google", "machines.page.act", "alwayson.act", "push.test", "enterprise", "enterprise.act", "mcp.page.act", "settings.backup", "onboard.connect", "onboard.check"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -617,4 +617,22 @@ async fn aside_in_its_part(name: &str, slow: &[(&str, Value, Value, Value)]) {
         // it takes something away or gives the use of it: what the window asks next finds that done
         let mut p = takes.clone(); p["gate"] = json!(true); let f = t.f.clone(); { let ask = t.ask(10, m, p); tokio::pin!(ask); assert!(tokio::time::timeout(Duration::from_millis(100), &mut ask).await.is_err(), "{m} {takes} does not run in the loop"); f.open(10); ask.await }
     }
+}
+/// Pairing asks the other machine, 10 s a call; the always-on machine is deleted or restarted in a minute or two. The window goes on, also when the Machines page is opened again meanwhile.
+#[tokio::test] async fn only_the_machines_pages_wait_for_a_machine() {
+    let act = |a: &str| json!({"action":a}); let mut slow = vec![];
+    for a in ["machine-pair", "machine-introduce", "machine-code"] { slow.push(("machines.page.act", act(a), act("machine-steps-refresh"), act("machine-remove"))) }
+    for a in ["alwayson-delete", "alwayson-restart", "alwayson-account", "alwayson-login", "alwayson-check", "alwayson-other-pair", "alwayson-other-pick"] { slow.push(("alwayson.act", act(a), act("alwayson-cancel"), act("alwayson-forget"))) }
+    aside_in_its_part("beside-machines", &slow).await;
+    let mut t = t("beside-machines-parts").await; t.ask(1, "alwayson.act", json!({"action":"alwayson-delete","gate":true})).await; t.b.left = Duration::ZERO;
+    t.ask(2, "machines.page.act", act("machine-pair")).await; t.ask(3, "enterprise", json!({"op":"status"})).await; tokio::time::sleep(Duration::from_millis(60)).await; assert_eq!(t.f.log(), "1+");
+    t.held_by(1, 4, "machines.page.act", act("machine-rename")).await; t.answers(4).await; assert!(t.f.at("2-") < t.f.at("3+") && t.f.at("3-") < t.f.at("4+"), "{}", t.f.log());
+}
+/// The test notification asks the push servers, 10 to 20 s a call. Only the next one waits for it.
+#[tokio::test] async fn behind_a_test_notification_the_window_goes_on() {
+    let mut t = t("beside-push-test").await; t.ask(1, "push.test", json!({"force":true,"gate":true})).await;
+    for (id, m, p) in [(2, "turn.start", json!({"thread":"a"})), (3, "setting.set", json!({})), (4, "files.save", json!({})), (5, "git.act", json!({"thread":"a"})), (6, "enterprise", json!({"op":"status"}))] {
+        tokio::time::timeout(Duration::from_secs(10), t.ask(id, m, p)).await.unwrap_or_else(|_| panic!("{m} waits for the test notification"));
+    }
+    let mut got = t.answers(5).await; got.sort(); assert_eq!(got, [2, 3, 4, 5, 6]); t.held_by(1, 7, "push.test", json!({"force":false})).await; t.answers(7).await;
 }

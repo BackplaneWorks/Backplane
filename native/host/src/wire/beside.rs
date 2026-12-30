@@ -66,6 +66,11 @@ const ASIDE: &[(&str, &[&str])] = &[
     ("enterprise", &["", "status", "policy", "begin", "finish", "set_token", "refresh", "sync_now", "cancel"]),
     ("enterprise.act", &["enterprise-login", "enterprise-login-cancel", "enterprise-token", "enterprise-refresh"]),
     ("mcp.page.act", &["mcp-oauth-start", "mcp-oauth-reauth", "mcp-oauth-cancel"]),
+    ("machines.page.act", &["machine-pair", "machine-introduce", "machine-code", "machine-steps-refresh", "machine-steps-check"]), // (the page asks for the last two when it opens)
+    // the always-on machine: its delete, a minute or two, ends a machine that no request to this hub counts on; not the move of a bot there
+    ("alwayson.act", &["alwayson-login", "alwayson-login-cancel", "alwayson-account", "alwayson-size", "alwayson-dictation", "alwayson-network", "alwayson-make", "alwayson-retry",
+        "alwayson-delete", "alwayson-cancel", "alwayson-restart", "alwayson-resize", "alwayson-check", "alwayson-other-pair", "alwayson-other-pick"]),
+    ("push.test", &[""]),
 ];
 fn aside(m: &str, p: &Value) -> Option<(&'static str, Kind)> {
     let op = p["op"].as_str().or(p["action"].as_str()).unwrap_or("");
@@ -84,7 +89,7 @@ fn of_shows(m: &str) -> bool { matches!(m, "editor.kicad.select" | "kicad.checks
 /// long after the answer, and until then it is no thread's, no default, and no reason to choose its agent (`models::connected`); a sign-in or a sync also ends without this
 /// connection, by the browser's way back or on its own every few hours, beside whatever the window asks.
 fn part(m: &str) -> &'static str {
-    match m.split('.').next().unwrap_or("") { "accounts" | "onboard" => "accounts", "google" => "google", "mcp" => "mcp", "enterprise" => "machines", _ if m == "settings.backup" => "machines", _ => "" }
+    match m.split('.').next().unwrap_or("") { "accounts" | "onboard" => "accounts", "google" => "google", "mcp" => "mcp", "enterprise" | "machines" | "alwayson" => "machines", "push" if m == "push.test" => "push", _ if m == "settings.backup" => "machines", _ => "" }
 }
 /// What sends words to the thread it names. A stop does not: it need not wait for a bot that hangs.
 fn words(m: &str) -> bool { matches!(m, "turn.start" | "queue.steer" | "queue.resume") }
