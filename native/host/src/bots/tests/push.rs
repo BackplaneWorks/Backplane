@@ -334,6 +334,87 @@ async fn duplicate_alerts_and_same_ask_never_double_fire_or_double_count() {
     assert!(book.seen_ids.iter().any(|d| d.id == "alert-tw-done-same-key-1"), "persisted dedup window recorded id");
 }
 
+/// Mark all as read (`push.mark_all_read`): one commit takes the badge to 0 on every client, whatever is waiting, and answers nothing.
+#[tokio::test(flavor = "multi_thread")] async fn mark_all_as_read_takes_everything_to_zero_in_one_commit_and_answers_nothing() {
+    let s = setup("read-all").await; let _desks = s.desks();
+    let book_of = || async { s.hub.setting(push::BOOK).await.and_then(|v| serde_json::from_str::<Book>(&v).ok()).unwrap_or_default() };
+    let state = || async { call(&s.hub, "push.state", json!({"pending":true})).await["result"].clone() };
+    set(&s.hub, push::DESK_TIMEOUT, "0").await; set(&s.hub, push::CAT_TURNS, "on").await;
+    for t in ["tw1", "tw2", "tw3"] { worker(&s.hub, t).await; push::alert(&s.hub, t, "done", &format!("k-{t}"), "Finished", "", now_s()).await; }
+    s.hub.commit(&json!({"$":"AskOpened","id":"a1","thread":"tw1","tool":"Bash","detail":"run","at":now_s()})).await.unwrap();
+    push::alert(&s.hub, "tw1", "ask", "ask-k", "Needs you: run", "a1", now_s()).await;
+    // an ask that nobody told the phones about still counts, and so does a secret an agent waits for
+    s.hub.commit(&json!({"$":"AskOpened","id":"a2","thread":"tw2","tool":"Bash","detail":"quiet","at":now_s()})).await.unwrap();
+    let secret = crate::settings::secret::ask_key("vpn-key");
+    set(&s.hub, &secret, &crate::settings::secret::ask_body("join", "tw3", "tw3", now_s())).await;
+    s.fake.wait(5).await; settle(&s).await;
+    let v = state().await; assert_eq!((v["badge"].as_u64(), v["keys"].as_array().unwrap().len()), (Some(6), 5), "{v}");
+    // a desk and a phone's socket are listening
+    let mut desk = s.hub.attach(7);
+    let lines = s.hub.store.len();
+    let r = call(&s.hub, "push.mark_all_read", json!({})).await; assert_eq!(r["ok"], true, "{r}");
+    assert_eq!((r["result"]["badge"].as_u64(), r["result"]["before"].as_u64(), r["result"]["notifications"].as_u64()), (Some(0), Some(6), Some(5)), "{r}");
+    // answered once it is on the disk, the clear last in the same batch
+    let new: Vec<Value> = log(&s.hub).split_off(lines);
+    let at = new.iter().position(|e| e["$"] == "PushCleared").expect("the clear is recorded when the answer comes");
+    assert_eq!((new[at]["badge"].as_u64(), new[at]["all"].as_bool(), new[at]["keys"].as_array().unwrap().len()), (Some(0), Some(true), 5), "{:?}", new[at]);
+    assert!(new[..at].iter().any(|e| e["key"] == push::BOOK), "{new:?}");
+    let v = state().await; assert_eq!((v["badge"].as_u64(), v["keys"].as_array().unwrap().len(), v["pending"].as_array().unwrap().len()), (Some(0), 0, 0), "{v}");
+    let mut heard = false; for _ in 0..200 { match desk.try_recv() { Ok(crate::hub::Out::Value(v)) if v["t"] == "notify.clear" => { assert_eq!(v["all"], true); heard = true; break } Ok(_) => {} Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await } }
+    assert!(heard, "every desk is told");
+    settle(&s).await;
+    let c = s.fake.clears(); let c = c.last().unwrap(); assert_eq!((c["aps"]["badge"].as_u64(), c["all"].as_bool()), (Some(0), Some(true)), "{c}");
+    // nothing was answered: both approvals and the secret still wait
+    assert_eq!(crate::data::open_ask_total(&s.hub), 2); assert!(!s.hub.setting(&secret).await.unwrap_or_default().is_empty());
+    let b = book_of().await; assert_eq!((b.open.len(), b.held.len(), b.read.len()), (2, 1, 3), "the ask, the secret and its reminder stay: {b:?}");
+    // again: nothing to do, nothing written, nothing sent
+    let (lines, sent) = (s.hub.store.len(), s.fake.clears().len());
+    let r = call(&s.hub, "push.mark_all_read", json!({})).await; assert_eq!((r["result"]["badge"].as_u64(), r["result"]["before"].as_u64(), r["result"]["notifications"].as_u64()), (Some(0), Some(0), Some(0)), "{r}");
+    settle(&s).await; assert_eq!((s.hub.store.len(), s.fake.clears().len()), (lines, sent));
+    // what comes after counts from 0, and an answered one leaves without a trace
+    s.hub.commit(&json!({"$":"AskOpened","id":"a3","thread":"tw3","tool":"Bash","detail":"new","at":now_s()})).await.unwrap();
+    assert_eq!(state().await["badge"], 1, "a new approval is unread");
+    s.hub.commit(&json!({"$":"AskClosed","id":"a1","answer":"accept","at":now_s()})).await.unwrap(); settle(&s).await;
+    assert_eq!(state().await["badge"], 1); assert!(book_of().await.open.iter().all(|i| i.ask != "a1"));
+}
+/// The sidebar's unread results are read in the same commit, and a reply that comes later is unread again.
+#[tokio::test(flavor = "multi_thread")] async fn mark_all_as_read_reads_the_finished_threads_too() {
+    let s = setup("read-all-threads").await;
+    let pol = crate::statehost::start_unshared(s.hub.hub.clone()); // what marks a thread's reply unread, and what the sidebar is drawn from
+    for _ in 0..1000 { if pol.booted() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await } assert!(pol.booted());
+    let root = s.hub.cfg.home.join("w"); std::fs::create_dir_all(&root).unwrap();
+    s.hub.commit(&json!({"$":"ProjectCreated","id":"pr","title":"Radio","root":root.to_str().unwrap(),"at":now_s()})).await.unwrap();
+    let said = |t: &'static str, m: &'static str| [json!({"$":"TurnChanged","thread":t,"state":"running","at":now_s()}), json!({"$":"MessagePosted","thread":t,"msg":m,"role":"assistant","text":"Done.","at":now_s()}), json!({"$":"TurnChanged","thread":t,"state":"completed","at":now_s()})];
+    for (t, m) in [("t1", "m1"), ("t2", "m2")] {
+        s.hub.commit(&json!({"$":"ThreadCreated","id":t,"project":"pr","title":t,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now_s()})).await.unwrap();
+        s.hub.commit_many(&said(t, m)).await.unwrap();
+    }
+    let unread = |t: &'static str| { let hub = s.hub.hub.clone(); async move { for _ in 0..200 { if crate::statehost::with_state_of(&hub, |st| st.pebble.is_autosettle_unread(t)) == Some(true) { return true } tokio::time::sleep(std::time::Duration::from_millis(20)).await } false } };
+    assert!(unread("t1").await && unread("t2").await);
+    let r = call(&s.hub, "push.mark_all_read", json!({})).await; assert_eq!((r["ok"].as_bool(), r["result"]["threads"].as_u64()), (Some(true), Some(2)), "{r}");
+    assert_eq!((s.hub.setting("autosettle.read.t1").await.as_deref(), s.hub.setting("autosettle.read.t2").await.as_deref()), (Some("m1"), Some("m2")));
+    assert!(crate::statehost::with_state_of(&s.hub, |st| !st.pebble.is_autosettle_unread("t1") && !st.pebble.is_autosettle_unread("t2")).unwrap());
+    let r = call(&s.hub, "push.mark_all_read", json!({})).await; assert_eq!(r["result"]["threads"], 0, "{r}");
+    s.hub.commit_many(&said("t1", "m3")).await.unwrap(); assert!(unread("t1").await, "a new reply is unread");
+}
+/// 2026-12-30: a clear that named 157 notifications was over what a carrier takes (4 KB), so no phone heard it and the icon kept its 160.
+#[test] fn a_clear_of_many_keys_fits_a_push_and_keeps_its_badge() {
+    let keys: Vec<String> = (0..200).map(|i| format!("alert-t1794347576-{i}-done-turn-1798665856")).collect();
+    let f = Frame::clear(&keys, 0).all(); let named = f.payload["clear"].as_array().unwrap().len();
+    assert!(named > 30 && named < 200, "{named}"); assert!(f.payload.to_string().len() < 3500, "{}", f.payload.to_string().len());
+    assert_eq!((f.payload["aps"]["badge"].as_u64(), f.payload["all"].as_bool()), (Some(0), Some(true)));
+    let few = Frame::clear(&keys[..3], 2); assert_eq!(few.payload["clear"].as_array().unwrap().len(), 3); assert!(few.payload["all"].is_null());
+}
+/// A book from before Mark all as read reads as it is, and one never marked is written as it was.
+#[test] fn a_held_alert_about_an_open_ask_is_still_to_come() {
+    let mut b: Book = serde_json::from_str(r#"{"open":[],"held":[],"last":0}"#).unwrap(); assert!(!serde_json::to_string(&b).unwrap().contains("read"));
+    let i = |id: &str, ask: &str| push::Item { id: id.into(), ask: ask.into(), key: id.into(), at: 10, ..Default::default() };
+    b.open = vec![i("n1", ""), i("n2", "a-closed"), i("n3", "a-open")]; b.held = vec![i("h1", ""), i("h2", "a-open2"), i("h3", "a-closed2")];
+    let (keys, n) = b.read_all(&["a-open".into(), "a-open2".into()], 20);
+    assert_eq!((keys, n), (vec!["n1".to_string(), "n2".into(), "n3".into()], 6));
+    assert_eq!((b.open.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), b.held.iter().map(|i| i.id.as_str()).collect::<Vec<_>>()), (vec!["n3"], vec!["h2"]));
+    assert_eq!(b.badge(0), 0); assert!(b.is_duplicate(&i("h1", ""), 21), "one that was held is not sent later");
+}
 
 // ---- the surfaces outside the app: what a glance says, and how an alert is treated ----
 async fn glance(hub: &Arc<Hub>) -> Value { call(hub, "glance.get", json!({})).await["result"].clone() }

@@ -1278,7 +1278,7 @@ final class DataClient {
     private func why(_ e: Error) -> String { conn == .online ? e.localizedDescription : Tr.t("Not connected to the hub.") }
     /// `sidebarAct` for a press in a row's menu, on its buttons or by a swipe: a refusal is shown.
     func rowAct(_ action: String, _ value: String) async {
-        do { let _: DEmpty = try await call("sidebar.act", ["action": action, "value": value]) }
+        do { let _: DEmpty = try await call("sidebar.act", ["action": action, "value": value]); if action == "mark-all-read" { await syncPush() } }
         catch { refused(error) }
         await loadSections()
     }
@@ -1836,9 +1836,12 @@ final class DataClient {
             if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
             else if let v = o["notifySoundVolume"] as? Double { notifySoundVolume = max(0, min(100, Int(v.rounded()))) }
         case "notify":
-            notified(o)
+            notified(o); sectionsMoved()
         case "clear":
-            Task { await self.cleared(o["keys"] as? [String] ?? [], badge: o["badge"] as? Int) }
+            let all = o["all"] as? Bool ?? false
+            // Mark all as read: what the hub still counts is asked for, so everything else leaves this phone, named or not
+            Task { await self.cleared(o["keys"] as? [String] ?? [], badge: o["badge"] as? Int); if all { await self.syncPush() } }
+            sectionsMoved()
         case "turn":
             flushText()
             if let tid = o["thread"] as? String, let s = o["state"] as? String, let i = threads.firstIndex(where: { $0.id == tid }) {
@@ -2915,16 +2918,22 @@ final class DataClient {
         return s("kind") == "needs_you" ? "THREAD_REPLY" : "THREAD_DONE"
     }
     /// A clear from the hub: what was dealt with leaves this phone, by its key, by its request, or by its thread.
-    func cleared(_ keys: [String], badge: Int?, ask: String = "", thread: String = "") async {
+    /// `all` (Mark all as read, over APNs): everything `hub` put here, the keys the push had no room for too.
+    func cleared(_ keys: [String], badge: Int?, ask: String = "", thread: String = "", all: Bool = false, hub: String = "") async {
         SurfaceCenter.shared.toastGone(thread: thread)
         await SurfaceCenter.shared.load()
         let c = UNUserNotificationCenter.current()
         if let badge { try? await c.setBadgeCount(badge) }
         let gone = await c.deliveredNotifications().filter { n in
             let i = n.request.content.userInfo
-            return keys.contains(i["key"] as? String ?? "") || (!ask.isEmpty && i["ask"] as? String == ask) || (!thread.isEmpty && i["thread"] as? String == thread && (i["ask"] as? String ?? "").isEmpty)
+            return (all && Self.fromHub(i, hub)) || keys.contains(i["key"] as? String ?? "") || (!ask.isEmpty && i["ask"] as? String == ask) || (!thread.isEmpty && i["thread"] as? String == thread && (i["ask"] as? String ?? "").isEmpty)
         }.map(\.request.identifier)
         if !gone.isEmpty { c.removeDeliveredNotifications(withIdentifiers: gone) }
+    }
+    /// Whether a delivered notification is one of `hub`'s (each carries the hub it came from): a phone linked to two hubs keeps the other's.
+    nonisolated static func fromHub(_ info: [AnyHashable: Any], _ hub: String) -> Bool {
+        let key = info["key"] as? String ?? "", from = info["hub"] as? String ?? ""
+        return !key.isEmpty && (hub.isEmpty || from.isEmpty || from == hub)
     }
     private struct PushState: Decodable { var keys: [String]; var badge: Int; var quiet: String; var urgent: Bool }
     /// What is waiting, on connect and on coming to the front: the badge, and whatever was dealt with while this phone slept leaves it.

@@ -1272,6 +1272,10 @@ fn unread_fast(f: &Th, uber: Option<&str>, _kbuf: &mut String) -> bool {
     by.is_empty() || by == id || Some(by) == uber
         || !(st.pebble.is_bot_thread(by) || (!st.runs.is_empty() && st.runs.contains_key(by)) || st.run_hidden(by) || by.starts_with("run") || by.starts_with("mailcoord-"))
 }
+/// Unread's press, on every client: finished results, notifications and the app's badge at once (`push.mark_all_read`, push/mod.rs).
+fn mark_all_read() -> Value { json!({"label":"Mark all as read","action":MARK_ALL_READ,"value":"*","hint":"Mark all results and notifications as read"}) }
+/// The press is one method of the hub, not a list of settings: `act` does not know it, its callers send `push.mark_all_read`.
+pub const MARK_ALL_READ: &str = "mark-all-read";
 /// How long an unread result stays in Recently finished (a read one leaves after home::RECENT), and how many rows the section lists.
 pub const UNREAD_KEEP: u64 = 14 * 86400;
 /// The unread results a folded Recently finished still lists (its head says how many there are)
@@ -5844,10 +5848,12 @@ fn build_with_deferred<'a>(
           let mut sec = json!({"id":"recent","kind":"threads","title":if news { "Unread" } else { "Recently finished" },"count":if news { un } else { n },"fold":true,"open":open,"toggle":"sec:recent",
               "summary":if open && un > 0 && un < n { format!("{un} unread") } else if news { recent_peek.iter().map(|r| text_of(r, "title")).collect::<Vec<_>>().join(", ") } else { String::new() },"summaryTone":if open && un > 0 && un < n { "ok" } else { "" },"more":more});
           sec["rows"] = Value::Array(shown);
-          if un > 0 && c.query.is_empty() {
-              sec["headAction"] = json!({"label":"Mark all read","action":"recent-read-all","value":"*","hint":"Mark all finished results as read"});
-          }
-          out.push(std::sync::Arc::new(finalize_section(sec, c))); } }
+          if (un > 0 || st.push_badge > 0) && c.query.is_empty() { sec["headAction"] = mark_all_read(); }
+          out.push(std::sync::Arc::new(finalize_section(sec, c)));
+      } else if st.push_badge > 0 && c.query.is_empty() {
+          // nothing finished lately, but the badge still counts notifications: Unread is one line with its press
+          out.push(std::sync::Arc::new(finalize_section(json!({"id":"recent","kind":"note","title":"Unread","count":st.push_badge,"rows":[],"headAction":mark_all_read()}), c)));
+      } }
     // Reminders & tasks: what is coming up (the reminders set, the open items of the task board), as the bots' ticker last read them
     { let a = super::home::agenda_section(super::home::agenda(), c.query, c.open.contains("sec:agenda"), |t| qid(c.hub, t)); if !a.is_null() { out.push(std::sync::Arc::new(finalize_section(a, c))); } }
     // Snoozed: what the person put off (a stop, or work they do not want to watch), soonest to wake first. They are rows of Waiting (below, with
@@ -8049,7 +8055,8 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             if sets.is_empty() { return None } sets.push((SWEPT.to_string(), String::new()));
             Some(Act { sets, ..none() })
         }
-        // Mark all read (Recently finished / Unread head): mark every unread finished thread's newest reply as read ("*" = all unread, or explicit ids)
+        // Every unread finished thread's newest reply as read ("*" = all unread, or explicit ids): `push.mark_all_read` takes its threads from here, and a
+        // client that still holds the head action of an older hub (Mark all read) sends it itself
         "recent-read-all" => {
             let mut sets = vec![];
             let mut seen = HashSet::new();

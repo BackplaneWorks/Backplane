@@ -363,8 +363,9 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["open"].as_bool(), r["more"].as_u64(), r["summary"].as_str()), (Some("Unread"), Some(1), Some(false), Some(0), Some("")), "shut on a calm Focus: the unread ones counted and listed (five days old: kept because it was not read)");
     assert_eq!(titles(r), ["T t1"], "Focus has room: the unread result shows through the fold");
     assert!(r["rows"][0]["detail"].is_null() && r["rows"][0]["unread"] == true && r["rows"][0]["label"] == "Unread");
-    assert_eq!((r["headAction"]["label"].as_str(), r["headAction"]["action"].as_str()), (Some("Mark all read"), Some("recent-read-all")));
-    // Mark all read clears unread in one action
+    assert_eq!((r["headAction"]["label"].as_str(), r["headAction"]["action"].as_str()), (Some("Mark all as read"), Some(MARK_ALL_READ)));
+    assert!(sets_of(&s, MARK_ALL_READ, "*", NOW).is_none(), "one method of the hub (push.mark_all_read), not a list of settings");
+    // the threads it marks: every unread one, in one action
     { let mut s2 = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1"),
         tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40)]);
       let sets = sets_of(&s2, "recent-read-all", r["headAction"]["value"].as_str().unwrap(), NOW).unwrap(); apply_sets(&mut s2, &sets);
@@ -391,6 +392,19 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
       assert_eq!(sets.len(), 12, "Mark all read clears all 12 in one press");
       apply_sets(&mut s12, &sets);
       assert!(sec(&view_at(&s12, &none, NOW), "recent")["headAction"].is_null()); }
+    // the badge counts notifications no thread here stands for: the press is there while it is not 0, with every thread read, and with nothing finished at all
+    { let mut read = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t2", "p1", NOW - 3600), turn("t2", "completed", NOW - 3600), out("t2", "m2"), set("autosettle.read.t2", "m2", NOW - 40)]);
+      let mut bare = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY)]);
+      for s in [&mut read, &mut bare] {
+          let rev = s.sidebar_rev; assert!(s.apply(&json!({"$":"PushSent","key":"k1","badge":160,"at":NOW}))); assert_ne!(s.sidebar_rev, rev, "drawn again");
+          let rev = s.sidebar_rev; assert!(s.apply(&json!({"$":"PushSent","key":"k1","badge":160,"at":NOW}))); assert_eq!(s.sidebar_rev, rev, "the same badge changes nothing");
+      }
+      let v = view_at(&read, &none, NOW); let r = sec(&v, "recent");
+      assert_eq!((r["title"].as_str(), r["count"].as_u64(), r["headAction"]["action"].as_str()), (Some("Recently finished"), Some(1), Some(MARK_ALL_READ)));
+      let v = view_at(&bare, &none, NOW); let r = sec(&v, "recent");
+      assert_eq!((r["kind"].as_str(), r["title"].as_str(), r["count"].as_u64(), r["tab"].as_str(), r["headAction"]["action"].as_str()), (Some("note"), Some("Unread"), Some(160), Some("focus"), Some(MARK_ALL_READ)));
+      for s in [&mut read, &mut bare] { assert!(s.apply(&json!({"$":"PushCleared","keys":["k1"],"badge":0,"all":true,"at":NOW}))); }
+      assert!(sec(&view_at(&read, &none, NOW), "recent")["headAction"].is_null()); assert!(!ids(&view_at(&bare, &none, NOW)).iter().any(|i| *i == "recent")); }
     // a full Focus (more than FOCUS_ROOM rows that ask): Unread is its head's one line, naming what is unread
     let mut evs = vec![pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1")];
     for i in 0..=FOCUS_ROOM { let id = format!("q{i}"); evs.push(tc(&id, "p1", NOW - 600)); evs.push(json!({"$":"PendingChanged","thread":id,"count":1,"at":NOW - 500})); }

@@ -139,4 +139,15 @@ describe("WebNotifier click-to-focus and dismissal", () => {
     notifier.onClear("ask-t1");
     expect(mock.created[0].closed).toBe(true);
   });
+
+  test("Mark all as read closes every notification, the ones its frame does not name too", () => {
+    const mock = makeMockEnv(false);
+    const notifier = new WebNotifier({ env: mock.env, getViewedThread: () => "", onNavigate: () => {} });
+    for (const id of ["a", "b", "c"]) notifier.onNotify({ title: "T", body: "Done", thread: id, key: `done-${id}` });
+    notifier.onClearFrame({ keys: ["done-a"], badge: 2 });
+    expect(mock.created.map((n) => n.closed)).toEqual([true, false, false]);
+    notifier.onClearFrame({ keys: [], badge: 0, all: true });
+    expect(mock.created.map((n) => n.closed)).toEqual([true, true, true]);
+    notifier.onClearFrame({ keys: [], badge: 0, all: true }); // again: nothing to do
+  });
 });

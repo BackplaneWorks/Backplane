@@ -44,6 +44,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "push.ack"
         | "push.ack_all"
         | "push.clear"
+        | "push.mark_all_read"
         | "push.test"
         | "outbox.remove"
         | "queue.act"

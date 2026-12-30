@@ -356,7 +356,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         }
         "chats.list" => Box::pin(chats(hub, p)).await,
         "device.register" | "device.drop" | "device.prefs" | "push.seen" | "push.clear" | "desk.look" => rpc(hub, c, m, p.clone()).await.map(|_| json!({})),
-        "push.state" | "push.status" | "push.test" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
+        "push.state" | "push.status" | "push.test" | "push.mark_all_read" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
         "push.prefs" => {
             for k in [crate::push::QUIET, crate::push::QUIET_URGENT, crate::push::DESK_TIMEOUT] { if let Some(v) = p[k].as_str() { if let Err(e) = rpc(hub, c, "setting.set", json!({"key":k,"value":v})).await { return Some(Err(e)) } } }
             Ok(json!({}))
@@ -1121,6 +1121,13 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
     Ok(json!({"items":items}))
 }
 
+/// What a `lists` subscription hears when notifications were dealt with: their keys and the badge now. `all`: Mark all as read, so everything this hub
+/// put on the device goes, the keys it no longer knows too.
+pub fn clear_of(e: &Value) -> Value {
+    let mut out = json!({"keys":e["keys"],"badge":e["badge"]});
+    if e["all"] == true { out["all"] = json!(true); }
+    out
+}
 /// Notifications for a `lists` subscription: an ask opened, a turn that ended (done or failed).
 pub fn notify_of(e: &Value) -> Value {
     let thread = e["thread"].as_str().unwrap_or("");

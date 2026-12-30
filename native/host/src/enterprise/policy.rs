@@ -2312,6 +2312,7 @@ impl PolicyState {
                     | "push.test"
                     | "push.seen"
                     | "push.clear"
+                    | "push.mark_all_read"
                     | "desk.look"
                     | "tray.quit"
                     | "star.offer"

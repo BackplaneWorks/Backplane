@@ -53,6 +53,8 @@ object PhonePush {
                 mark(app, hub, k)
                 nm.cancel(tag(hub), k.hashCode())
             }
+            // Mark all as read: everything this hub put here goes, the keys the push had no room for too
+            if (o.optBoolean("all")) nm.activeNotifications.filter { it.tag == tag(hub) }.forEach { nm.cancel(it.tag, it.id) }
             return
         }
         if (!nm.areNotificationsEnabled() || !mark(app, hub, key)) return

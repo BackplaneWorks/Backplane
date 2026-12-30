@@ -409,6 +409,13 @@ const WIN_CLEAR_PS: &str = concat!(
     "[Windows.UI.Notifications.ToastNotificationManager]::History.Remove($env:BP_NOTIFY_TAG,$env:BP_NOTIFY_GROUP,$env:BP_NOTIFY_AUMID)"
 );
 
+/// The same for every toast of ours (Mark all as read): one PowerShell, not one for each.
+const WIN_CLEAR_ALL_PS: &str = concat!(
+    "$ErrorActionPreference='SilentlyContinue';",
+    "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;",
+    "[Windows.UI.Notifications.ToastNotificationManager]::History.RemoveGroup($env:BP_NOTIFY_GROUP,$env:BP_NOTIFY_AUMID)"
+);
+
 const MACOS_SHOW_AS: &str = "on run argv\ndisplay notification (item -1 of argv) with title (item -2 of argv)\nend run"; // i18n-ok: a system name or script, never drawn
 
 fn sanitize_text(s: &str, max_chars: usize) -> String {
@@ -794,9 +801,30 @@ pub fn close_spec_for(key: &str, id: &str, os: &str) -> Option<NotifySpec> {
     let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
     close_spec_for_with(key, id, os, over.as_deref())
 }
-/// `{"t":"notify.clear","key"}`: the need it told about was answered, so its notification goes.
+/// What withdraws every notification at once, where the system has that: Windows, by our group. Elsewhere they are closed one by one.
+fn close_all_spec(os: &str, override_cmd: Option<&str>) -> Option<NotifySpec> {
+    if os != "windows" || override_cmd.is_some_and(|p| !p.is_empty()) { return None }
+    let mut spec = close_spec_for_with("all", "all", os, None)?;
+    *spec.args.last_mut()? = WIN_CLEAR_ALL_PS.into();
+    Some(spec)
+}
+/// `{"t":"notify.clear","key"}`: the need it told about was answered, so its notification goes. With `all` (Mark all as read) every one shown goes.
 pub fn clear(f: &Value) {
-    let key = f["key"].as_str().unwrap_or("");
+    if f["all"] != true { return clear_key(f["key"].as_str().unwrap_or("")) }
+    let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
+    if let Some(spec) = close_all_spec(current_os(), over.as_deref()) {
+        SHOWN.lock().unwrap().clear();
+        eprintln!("GPUI_LOG {}", json!({"notify_clear": "*", "shown": true}));
+        let mut cmd = std::process::Command::new(spec.prog);
+        crate::launch::no_window(&mut cmd);
+        cmd.envs(spec.env).args(spec.args);
+        let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|c| { std::thread::spawn(move || wait_bounded(c, WIN_NOTIFY_TIMEOUT)); });
+        return;
+    }
+    for key in shown_keys() { clear_key(&key); }
+}
+fn shown_keys() -> Vec<String> { SHOWN.lock().unwrap().iter().map(|(k, _)| k.clone()).collect() }
+fn clear_key(key: &str) {
     let id = { let mut v = SHOWN.lock().unwrap(); let i = v.iter().position(|(k, _)| k == key); i.map(|i| v.remove(i).1) };
     eprintln!("GPUI_LOG {}", json!({"notify_clear": key, "shown": id.is_some()}));
     #[cfg(target_os = "macos")]
@@ -894,6 +922,17 @@ mod tests { use super::*;
         assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_TAG").unwrap().1, tag);
         assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_AUMID").unwrap().1, WIN_AUMID);
         assert!(close_spec_for_with("", "", "windows", None).is_none());
+    }
+    #[test] fn mark_all_as_read_withdraws_every_toast_with_one_command() {
+        let c = close_all_spec("windows", None).unwrap();
+        assert!(c.args.last().unwrap().contains("History.RemoveGroup"));
+        assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_GROUP").unwrap().1, WIN_GROUP);
+        // elsewhere, and under the override, each one shown is closed by its key
+        assert!(close_all_spec("linux", None).is_none() && close_all_spec("macos", None).is_none());
+        assert!(close_all_spec("windows", Some("/tmp/fake-notify")).is_none());
+        remember_shown("all-a".into(), "1".into()); remember_shown("all-b".into(), "2".into());
+        let keys = shown_keys();
+        assert!(["all-a", "all-b"].iter().all(|k| keys.iter().any(|s| s == k)), "{keys:?}");
     }
     /* i18n-ok: test assertion */ #[test] fn macos_uses_osascript_argv_and_override_cmd_wins_everywhere() {
         let f = json!({"title":"T \"quoted\"","body":"Needs you: check"});

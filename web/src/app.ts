@@ -4177,7 +4177,7 @@ function mountApp(): void {
       return;
     }
     if (frame.t === "notify.clear") {
-      if (typeof frame.key === "string") webNotifier.onClear(frame.key);
+      webNotifier.onClearFrame(frame as Record<string, unknown>);
       return;
     }
     if (frame.t === "link.open") { // an agent opened a link for the person (the hub's files/openlink.rs)
@@ -4241,16 +4241,12 @@ function mountApp(): void {
     if (p.k === "notify") {
       notifySound.onNotifyFrame(p);
       webNotifier.onNotify(p as unknown as Record<string, unknown>);
+      scheduleSectionsRefresh();
       return;
     }
     if (p.k === "clear" || p.k === "notify.clear") {
-      const keys = Array.isArray((p as Record<string, unknown>).keys) ? ((p as Record<string, unknown>).keys as unknown[]) : [];
-      for (const k of keys) {
-        if (typeof k === "string") webNotifier.onClear(k);
-      }
-      if (typeof (p as Record<string, unknown>).key === "string") {
-        webNotifier.onClear((p as Record<string, unknown>).key as string);
-      }
+      webNotifier.onClearFrame(p as unknown as Record<string, unknown>);
+      scheduleSectionsRefresh(); // the Unread head and its count follow the notifications too
       return;
     }
     if (p.k === "clone" || p.k === "clone.repos" || p.k === "clone.signin") {

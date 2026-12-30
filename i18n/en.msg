@@ -1295,6 +1295,8 @@ native.plane.waiting = Nothing waiting
 native.plane.more = {count} more
 native.plane.card = {name}, {counts}
 native.plane.unread = Unread
+native.plane.readall = Mark all as read
+native.plane.readall.hint = Mark all results and notifications as read
 
 # Native hub-settings loading and notification channels
 native.settings.placeholder.name = Setting name

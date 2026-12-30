@@ -1318,6 +1318,8 @@ native.plane.waiting = 対応待ちなし
 native.plane.more = 他{count}件
 native.plane.card = {name}、{counts}
 native.plane.unread = 未読
+native.plane.readall = すべて既読にする
+native.plane.readall.hint = すべての結果と通知を既読にする
 
 # Native hub-settings loading and notification channels
 native.settings.placeholder.name = 設定名

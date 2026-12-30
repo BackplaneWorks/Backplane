@@ -159,6 +159,8 @@ pub fn frame_target(
     f
 }
 
+/// Mark all as read: whatever the desk still shows goes. A client that does not know `all` finds no notification of no key.
+pub fn clear_all_frame() -> Value { json!({"t":"notify.clear","thread":"","key":"","all":true}) }
 /// The clear frame a desk gets when the need it was told about is answered: it closes that notification.
 pub fn clear_frame(thread: &str, key: &str) -> Value { json!({"t":"notify.clear","thread":thread,"key":key}) }
 
@@ -308,6 +310,8 @@ impl Observer for Alerts {
                 });
                 continue
             }
+            // Mark all as read: every desk takes away what it still shows
+            if e["$"] == "PushCleared" { if e["all"] == true { hub.push_all(&clear_all_frame()) } continue }
             if e["$"] != "SettingSet" { continue }
             // a secret an agent waits on: the desk used last is told, whatever it shows (the box is easy to miss in a thread not open); its end closes the notification
             if let Some(name) = e["key"].as_str().and_then(|k| k.strip_prefix(crate::push::SECRET)) {
