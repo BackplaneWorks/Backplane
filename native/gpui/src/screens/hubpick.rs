@@ -138,7 +138,7 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     this.screens.browser_tabs.clear();
     this.screens.browser_reveal = Default::default();
     crate::screens::place::retarget(token_file);
-    this.screens.drafts.retarget(drafts_path.clone(), saved_drafts.clone());
+    this.screens.drafts.retarget(drafts_path.clone());
     this.drafts = saved_drafts;
     this.screens.imp.retarget(&drafts_path, new_target.clone());
     this.screens.unsent = crate::screens::unsent::Unsent::open(crate::screens::unsent::beside(&drafts_path, crate::screens::unsent::FILES[0]));

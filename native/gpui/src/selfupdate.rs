@@ -298,7 +298,7 @@ pub fn channel<'a>(own: &'a str, hub: &'a str) -> &'a str {
 }
 fn hub_file(prefix: &Path) -> PathBuf { appkeep::dir(prefix).join("hub.json") }
 fn read_hub_json(prefix: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(hub_file(prefix)).unwrap_or_default()).unwrap_or_else(|_| json!({}))
+    crate::keepfile::read(&hub_file(prefix), u64::MAX)
 }
 fn hub_channel_for(v: &Value, key: &str) -> String {
     if !key.is_empty() {
@@ -349,7 +349,7 @@ pub fn hub_said(v: &Value) -> bool {
     let Ok(before) = appkeep::try_with_state_lock(&h.prefix, || {
         let mut root = read_hub_json(&h.prefix);
         let prev = record_hub_entry(&mut root, &key, ch, ver, is_failover);
-        let _ = appkeep::put(&hub_file(&h.prefix), &root.to_string());
+        if crate::keepfile::may_write(&hub_file(&h.prefix)) { let _ = appkeep::put(&hub_file(&h.prefix), &root.to_string()); }
         prev
     }) else {
         return false;

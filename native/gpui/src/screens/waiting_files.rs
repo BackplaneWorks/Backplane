@@ -10,10 +10,9 @@ use std::{fs::File, path::{Path, PathBuf}, sync::{mpsc, Mutex, OnceLock}, time::
 pub const NAME: &str = "gpui-files.json";
 const MAX_FILE: u64 = 1 << 20;
 
-/// Anything unreadable is no list at all.
+/// Anything unreadable is no list at all (and kept: keepfile.rs).
 pub fn read(path: &Path) -> Vec<(String, Vec<String>)> {
-    if std::fs::metadata(path).map_or(true, |m| m.len() > MAX_FILE) { return vec![] }
-    let all: Map<String, Value> = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let all: Map<String, Value> = crate::keepfile::read(path, MAX_FILE);
     all.into_iter().filter(|(thread, _)| !thread.is_empty()).map(|(thread, paths)| {
         let paths = paths.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|p| !p.is_empty() && !p.contains('\n')).map(str::to_string).collect();
         (thread, paths)
@@ -34,6 +33,7 @@ pub fn above(path: &Path) -> Vec<(String, Vec<String>)> {
 
 /// Through a temp file, so a crash never leaves half a list.
 fn save(path: &Path, files: &Value) {
+    if !crate::keepfile::may_write(path) { return }
     if files.as_object().is_none_or(Map::is_empty) { let _ = std::fs::remove_file(path); return }
     let text = files.to_string();
     if text.len() as u64 > MAX_FILE { return }
@@ -123,6 +123,13 @@ mod tests {
         assert_eq!(all, [("room:r1".to_string(), vec!["abc.png".to_string()]), ("t1".to_string(), vec!["/a/1-one two.png".to_string(), "/a/2-b.pdf".to_string()])]);
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600); }
         keep(&f, &json!({}), &[]); flush(); assert!(!f.exists()); release(&f);
+    }
+    #[test] fn a_damaged_list_is_kept_beside_the_new_one() {
+        let d = crate::tmp::dir("waiting-kept"); let f = d.join(NAME); let bad = "{\"t1\":[\"/a/1";
+        for files in [json!({"t2": ["/a/2.png"]}), json!({})] {
+            std::fs::write(&f, bad).unwrap(); assert!(read(&f).is_empty()); save(&f, &files);
+            assert_eq!(f.exists(), files != json!({})); assert_eq!(std::fs::read_to_string(crate::keepfile::kept_as(&f)).unwrap(), bad);
+        }
     }
     /// Another window is another process: here a lock of its own on the same file, which the system holds apart in the same way.
     #[test] fn the_list_is_one_windows_only() {
