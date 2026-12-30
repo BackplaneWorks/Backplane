@@ -651,12 +651,17 @@ pub(crate) async fn fetch_with_cancel(t: &Tools, base: &str, parent: &Path, p: &
     let gp = match &t.get { Getter::Curl(x) | Getter::Wget(x) => x.clone() };
     let url = format!("{base}{}", p.asset);
     let have = |f: &Path| std::fs::metadata(f).map_or(0, |m| m.len());
-    let total = length_with_cancel(&t.get, &url, cancel.as_deref()).await;
+    // A complete archive left before verification needs no range request, even if HEAD is unavailable.
+    let total = if p.size > 0 { p.size } else { length_with_cancel(&t.get, &url, cancel.as_deref()).await };
     if cancelled() { cleanup_partial(&pkg); return Err(CANCELLED_ERR.into()) }
+    // Never resume past the pinned end. Only the download cache is replaceable here.
+    if p.size > 0 && have(&pkg) > p.size {
+        std::fs::remove_file(&pkg).map_err(|e| format!("Could not restart the KiCad download: {e}"))?;
+    }
     let before = have(&pkg);
     // megabytes rounded as Bytes::words rounds them (the stop said 102, the continue said 101 for the same file)
     let mb = |b: u64| (b + (1 << 19)) >> 20;
-    say(step, if total > 0 && before >= total { format!("Downloading {} (already downloaded)", p.asset) } else if before > 0 { format!("Downloading {} (continuing from {} MB)", p.asset, mb(before)) } else { format!("Downloading {}", p.asset) });
+    say(step, if total > 0 && before == total { format!("Downloading {} (already downloaded)", p.asset) } else if before > 0 { format!("Downloading {} (continuing from {} MB)", p.asset, mb(before)) } else { format!("Downloading {}", p.asset) });
     let mut meter = Meter::default();
     bytes(meter.at(std::time::Instant::now(), before, total));
     // a download already whole (an earlier try ended after it) is not asked for again: a server answers a range past the end with an error
@@ -1585,6 +1590,27 @@ mod tests {
             let e6 = super::super::ipc::runtime(&hub3).await;
             assert!(e6.cli.ends_with("10.99.0-bp.17.3/bin/kicad-cli"), "step 6 (restart legacy): {}", e6.cli);
         });
+    }
+    #[cfg(unix)] #[test] fn a_pinned_download_restarts_past_the_end_and_verifies_at_the_end() {
+        for oversized in [false, true] {
+            let r = tmp("rf-pinned"); let (mut p, bin) = fixture(&r, false);
+            let pkg = partial(&r.join("home/kicad"), &p);
+            std::fs::create_dir_all(pkg.parent().unwrap()).unwrap();
+            let mut bytes = std::fs::read(r.join("serve").join(p.asset)).unwrap();
+            p.size = bytes.len() as u64;
+            if oversized { bytes.push(0); }
+            std::fs::write(&pkg, bytes).unwrap();
+            // A server without HEAD or range support. Any attempt to resume a nonempty file fails.
+            exe(&bin.join("curl"), &format!(r#"#!/bin/sh
+case "$*" in *-fsSIL*) exit 22;; esac
+while [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done
+[ ! -s "$out" ] || exit 33
+cp "{}/$(basename "$1")" "$out"
+"#, r.join("serve").display()));
+            let (got, steps) = fetch_run(&r, &p, &sysdirs(&bin));
+            assert!(got.is_ok(), "{got:?}");
+            assert_eq!(steps[0].contains("already downloaded"), !oversized);
+        }
     }
     #[cfg(unix)] #[test] fn the_rust_fetch_installs_a_checked_package_and_says_each_step() {
         let r = tmp("rf-ok"); let (p, bin) = fixture(&r, false);
