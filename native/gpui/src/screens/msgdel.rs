@@ -33,8 +33,13 @@ pub fn slot(ask: &str, t: &Target) -> Slot { if ask == t.key() { Slot::Confirm }
 pub fn press(ask: &mut String, t: &Target) { *ask = t.key(); }
 /// Cancel, or Delete sent: nothing is asked about.
 pub fn clear(ask: &mut String) { ask.clear(); }
-/// The hub answered: a refusal is the error the window shows; either way no confirm is left open.
-pub fn replied(ask: &mut String, error: &mut String, ok: bool, why: &str) { ask.clear(); if !ok { *error = why.to_string(); } }
+/// The hub answered (`hub::answer_text`: which message it was, and its words): a refusal is the error the window shows; a yes names the row that leaves
+/// the rows held (glue.rs `drop_row`), when its thread is the one on show. A confirm open by now is another message's, and stays.
+pub fn replied(error: &mut String, selected: &str, ok: bool, answer: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(answer).unwrap_or(Value::Null); // (one that never reached the hub has plain words)
+    if !ok { *error = v["error"].as_str().unwrap_or(answer).to_string(); return None }
+    v["asked"]["msg"].as_str().filter(|_| v["asked"]["thread"] == selected).map(str::to_string)
+}
 
 #[cfg(test)]
 mod tests {
@@ -48,6 +53,15 @@ mod tests {
         for k in ["fold", "act", "ask", "term", "handoff", "step", "note"] { assert!(!deletable("t1", k, "x1", false, false), "{k}") }
         assert!(!deletable("", "user", "m1", false, false)); assert!(!deletable("t1", "user", "", false, false));
         assert!(post_deletable("r1", "p1", "")); assert!(post_deletable("r1", "p1", "Ada")); assert!(!post_deletable("r1", "p1", "hub")); assert!(!post_deletable("L~r1", "p1", "")); assert!(!post_deletable("r1", "", ""));
+    }
+    #[test] fn two_quick_deletes_each_take_their_own_row() {
+        let answer = |t: &Target, ok: bool, e: &str| { let x = json!({"ok": ok, "error": e, "asked": crate::hub::asked_for("message.delete", &t.params())}); crate::hub::answer_text(&x) };
+        let mut e = String::new(); let (a, b) = (m("m1"), m("m2"));
+        assert_eq!(replied(&mut e, "t1", true, &answer(&a, true, "")).as_deref(), Some("m1")); assert_eq!(replied(&mut e, "t1", true, &answer(&b, true, "")).as_deref(), Some("m2"));
+        assert_eq!(replied(&mut e, "t2", true, &answer(&a, true, "")), None, "another thread is on show"); assert_eq!(e, "");
+        assert_eq!(replied(&mut e, "t1", false, &answer(&b, false, "still being written")), None); assert_eq!(e, "still being written"); // i18n-ok: test
+        assert_eq!(replied(&mut e, "t1", false, "the hub is away"), None); assert_eq!(e, "the hub is away"); // i18n-ok: test
+        let p = Target::Post { room: "r1".into(), id: "p1".into() }; assert_eq!(replied(&mut e, "t1", true, &answer(&p, true, "")), None, "a room's posts come with its page");
     }
     #[test] fn one_press_asks_and_the_second_sends_what_the_hub_takes() {
         let mut ask = String::new(); let (a, b) = (m("m1"), m("m2"));

@@ -457,8 +457,8 @@ impl Backplane {
             Event::GpNotice(v)=>self.gp_notice(&v,cx),
             Event::Rpc("hubchk",_,_)=>{cx.spawn(async move|this,cx|{for secs in [3,17] {cx.background_executor().timer(Duration::from_secs(secs)).await;if this.update(cx,|this,cx|this.ask_hub_update(cx)).is_err(){break}}}).detach();},
             // Delete message (screens/msgdel.rs): the hub's refusal is shown; what it deleted leaves with the view's next picture
-            Event::Rpc("msg-delete",ok,why)=>{screens::msgdel::replied(&mut self.screens.delete_ask,&mut self.error,ok,&why);
-                if let Some(screens::msgdel::Target::Message{thread,id})=self.screens.delete_sent.take() {if ok&&thread==self.selected {self.drop_row(&id,cx);}}
+            Event::Rpc("msg-delete",ok,why)=>{
+                if let Some(id)=screens::msgdel::replied(&mut self.error,&self.selected,ok,&why) {self.drop_row(&id,cx);}
                 cx.notify();},
             Event::Rpc("browser-teach",ok,why)=>if !ok {
                 if let Some((_,page))=&self.screens.browser { page.read(cx).tools.clone().update(cx,|t,cx|t.error(why,cx)); }
