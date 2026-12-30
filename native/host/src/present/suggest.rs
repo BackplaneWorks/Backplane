@@ -54,10 +54,21 @@ impl Guess {
 
 /// What the thread's empty box offers now: nothing while a turn runs, a request waits for an answer (a taken "yes" must not look like one) or messages are queued.
 pub fn shown<'a>(st: &'a State, thread: &str) -> Option<&'a str> {
-    let text = st.settings.get(&key(thread)).map(String::as_str).filter(|v| !v.is_empty())?;
+    let mut kbuf = String::with_capacity(8 + thread.len());
+    let enabled = on(st.settings.get(ON).map(String::as_str).unwrap_or(""));
+    shown_with_buf(st, thread, enabled, &mut kbuf)
+}
+
+/// Zero-allocation variant of `shown` for batch callers that pre-check `suggest::on(...)` and reuse a key buffer.
+pub fn shown_with_buf<'a>(st: &'a State, thread: &str, enabled: bool, kbuf: &mut String) -> Option<&'a str> {
+    if !enabled { return None }
+    kbuf.clear();
+    kbuf.push_str("suggest.");
+    kbuf.push_str(thread);
+    let text = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|v| !v.is_empty())?;
     let t = st.threads.get(thread)?;
     let waits = t.turn != Turn::Completed || t.pending > 0 || t.archived || t.deleted || st.queue.get(thread).is_some_and(|q| !q.is_empty());
-    (!waits && on(st.settings.get(ON).map(String::as_str).unwrap_or(""))).then_some(text)
+    (!waits).then_some(text)
 }
 
 #[cfg(test)]
@@ -110,6 +121,15 @@ mod tests {
         assert_eq!(after(&[res.clone(), said("a"), json!({"type":"system","subtype":"init"}), res.clone()]), None, "the last turn's is not the next one's");
         assert_eq!(after(&[res.clone(), json!({"type":"prompt_suggestion","suggestion":"a","session_id":"other"})]), None, "another session's");
         let mut g = Guess::default(); assert!(g.line(&said("a"), "s") && !g.line(&res, "s"));
+    }
+    #[test] fn shown_with_buf_matches_shown() {
+        let mut kbuf = String::with_capacity(32);
+        let st_on = ended();
+        assert_eq!(shown_with_buf(&st_on, "t1", true, &mut kbuf), shown(&st_on, "t1"));
+        assert_eq!(shown_with_buf(&st_on, "t2", true, &mut kbuf), shown(&st_on, "t2"));
+        let mut st_off = ended();
+        st_off.apply(&json!({"$":"SettingSet","key":ON,"value":"off","at":5}));
+        assert_eq!(shown_with_buf(&st_off, "t1", false, &mut kbuf), shown(&st_off, "t1"));
     }
     #[test] fn only_words_a_person_could_send_are_kept() {
         assert_eq!(clean("  now add\n tests "), Some("now add tests".into())); assert_eq!(clean("はい"), Some("はい".into()));
