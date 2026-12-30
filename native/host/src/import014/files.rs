@@ -93,12 +93,34 @@ pub fn copy(old: &Path, home: &Path, bots: &[(String, String)], hooks: &[String]
     }
     if secrets {
         let sd = home.join("secrets");
-        let key = old.join("secrets/openai.key");
-        if key.is_file() && !sd.join("openai.key").exists() { if private_copy(&key, &sd.join("openai.key")) { r.copied += 1 } }
-        for h in hooks { for f in [h.clone(), format!("{h}.token")] { let s = old.join("secrets/hooks").join(&f); if s.is_file() && !sd.join("hooks").join(&f).exists() && private_copy(&s, &sd.join("hooks").join(&f)) { r.copied += 1 } } }
+        let mut bring = |rel: &Path| {
+            let src = old.join("secrets").join(rel);
+            let dst = sd.join(rel);
+            if !src.is_file() || dst.exists() { return }
+            if private_copy(&src, &dst) { r.copied += 1; }
+            else { r.notes.push(json!({"k":"copy-failed","path":src.to_string_lossy(),"why":"Could not copy the file to the new home"})); }
+        };
+        bring(Path::new("openai.key"));
+        for h in hooks {
+            for f in [h.clone(), format!("{h}.token")] { bring(&Path::new("hooks").join(f)); }
+        }
     }
     r
 }
+#[test]
+fn a_failed_private_copy_is_in_the_import_notes() {
+    let old = crate::plat::tmp::dir("import-private-old");
+    let home = crate::plat::tmp::dir("import-private-new");
+    std::fs::create_dir_all(old.join("secrets/hooks")).unwrap();
+    std::fs::write(old.join("secrets/openai.key"), "fixture").unwrap();
+    std::fs::write(old.join("secrets/hooks/h.token"), "fixture").unwrap();
+    std::fs::write(home.join("secrets"), "blocks the folder").unwrap();
+    let result = copy(&old, &home, &[], &["h".into()], true, &[]);
+    assert_eq!(result.notes.len(), 2);
+    assert!(result.notes.iter().all(|n| n["k"] == "copy-failed"));
+    assert_eq!(result.copied, 0);
+}
+
 /// 0.14's quotes and orders (`orders/q_*.json`, the same records this hub keeps) of the threads that came across, so their Buy now links and
 /// their progress (paid, placed, shipped) go on here; never over a record that is here. Private as the hub keeps them: 0600 in a 0700 folder.
 pub fn copy_orders(old: &Path, home: &Path, threads: &std::collections::HashSet<String>) -> usize {
