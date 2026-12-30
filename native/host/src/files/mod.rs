@@ -56,6 +56,8 @@ use crate::{api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, h
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 
+/// The file and git requests alone, on a test's hub (wire/beside_tests.rs).
+#[cfg(test)] pub fn register_for_test(hub: &Hub) { hub.register_rpc(Arc::new(Files)); hub.register_rpc(Arc::new(GitRpc)); hub.register_rpc(Arc::new(misc::Misc)); }
 pub fn start(hub: Arc<Hub>) {
     watch_dir::start(hub.clone());
     oldindex::start(&hub);
