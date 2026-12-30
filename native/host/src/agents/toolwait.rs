@@ -36,6 +36,8 @@ impl Tools {
     /// Whether an automatic message waits now: a call is open, or its result is being saved.
     pub fn holds(&self, provider: &str) -> bool { waits(provider) && (!self.open.is_empty() || self.over.is_some_and(|t| t.elapsed() < SETTLE)) }
     pub fn hold(&mut self, id: &str, limit: Option<Duration>) { self.held.push((id.into(), limit.map(|d| Instant::now() + d))) }
+    /// It was not stored: it does not wait.
+    pub fn unhold(&mut self, id: &str) { self.held.retain(|h| h.0 != id) }
     pub fn ids(&self) -> String { self.held.iter().map(|h| h.0.as_str()).collect::<Vec<_>>().join(" ") }
     pub fn holding(&self) -> bool { !self.held.is_empty() }
     /// When what waits must go.

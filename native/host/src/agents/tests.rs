@@ -2581,14 +2581,14 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     hub.commit(&json!({"$":"SettingSet","key":"allowance.claude","value":json!({"provider":"claude","state":"ok","at":now_s(),"windows":[{"scope":"five_hour","used_percent":95.0,"resets_at":now_s() + 7200}]}).to_string(),"at":10})).await.unwrap();
     for (on, off, why) in [(set_to(budget::DEFAULT_KEY, "5"), set_to(budget::DEFAULT_KEY, ""), BUDGET_PAUSE), (set_to(quota::FIVE_HOUR_KEY, "50"), set_to(quota::FIVE_HOUR_KEY, ""), QUOTA_PAUSE)] {
         hub.commit(&on).await.unwrap(); let from = len(&hub).await;
-        assert_eq!(ag.start_one(T1, "the queued words").await, Err(why.to_string()));
+        assert_eq!(ag.start_one(T1, "the queued words", vec![]).await, Err(why.to_string()));
         assert_eq!(ag.resume_with(T1, "a task's result").await, Ok(()));
         assert_eq!(ag.start_queued(T1, "all that waited").await, Ok(()));
         let ev = log_from(&hub, from).await; assert!(!ev.iter().any(|e| turn_is(e, "running") || is(e, "QueueTaken")), "{ev:?}");
         hub.commit(&off).await.unwrap();
     }
     // no limit: it runs
-    let from = len(&hub).await; assert_eq!(ag.start_one(T1, "the queued words").await, Ok(()));
+    let from = len(&hub).await; assert_eq!(ag.start_one(T1, "the queued words", vec![]).await, Ok(()));
     let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await; assert!(ev.iter().any(|e| turn_is(e, "running")));
     ag.shutdown();
 }
@@ -2854,6 +2854,7 @@ mod parts;
 mod retry;
 mod hung_start;
 mod agy_held;
+mod not_stored;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD in an isolated folder"]

@@ -125,6 +125,6 @@ impl Actor {
     pub(super) async fn halt_drop(&mut self) {
         let key = halt::wait_key(&self.th); let waits = { let w = self.ag.world().await; !halt::waits_for(&w.setting(&key)).is_empty() };
         self.ag.halt_wait.forget(&self.th);
-        if waits { self.commit(vec![set(key, String::new(), now_s())]).await }
+        if waits { self.commit(vec![set(key, String::new(), now_s())]).await; }
     }
 }

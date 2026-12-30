@@ -168,7 +168,7 @@ pub fn on_event(ev: &Value) -> bool {
         "steer" if !text.trim().is_empty() => {
             if let Some(ag) = crate::agents::handle() {
                 let msg = format!("The person, from KiCad (keep going with this in mind): {text}");
-                tokio::spawn(async move { let _ = ag.steer(&th, &msg).await; });
+                tokio::spawn(async move { let _ = ag.steer(&th, &msg, vec![]).await; });
             }
         }
         _ => {}

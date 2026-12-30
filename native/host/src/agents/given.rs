@@ -78,7 +78,7 @@ pub fn by(role: &str, origin: Option<&(String, String, String)>) -> String {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Given { xs: Vec<Now>, /** the value in the log */ saved: String, loaded: bool }
 impl Given {
     /// What an earlier hub, or an earlier actor of this thread, left (`v`: the log's value; `xs`: `fill`ed). Once.
@@ -121,6 +121,9 @@ impl Given {
         }
         for x in &mut self.xs { *x = Now { one: std::mem::take(&mut x.one), ..Default::default() } }
     }
+    pub fn said(&self) -> String { self.saved.clone() }
+    /// The commit with `save`'s value failed: the log still says `v`, and the next one says it again.
+    pub fn unsaid(&mut self, v: String) { self.saved = v }
     /// What the log must say now, if it does not say it yet. Asked when something is written anyway.
     pub fn save(&mut self) -> Option<String> {
         if !self.loaded { return None }
