@@ -274,7 +274,7 @@ fn tick(cwd: &str, index: u64) -> Option<String> {
     let (dir, path) = (format!("{cwd}/.backplane"), format!("{cwd}/.backplane/checklist.md"));
     let link = |p: &str| std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false);
     if link(&dir) || link(&path) { return None }
-    let old = text_of(&path);
+    let old = crate::kept::read(std::path::Path::new(&path)).ok()?.map(|b| super::kicad::sexpr::decode(&b)).unwrap_or_default(); // not to be read: nothing is written
     let text = checks::toggle(or(&old, checks::DEFAULT), index);
     std::fs::create_dir_all(&dir).ok()?;
     std::fs::write(&path, &text).ok()?;
@@ -596,6 +596,12 @@ mod tests {
         assert!(!checks_answer(&h, "other:1", "Run them")); assert!(checks_answer(&h, &format!("checks:{hash}:9"), "Not now")); assert!(!std::path::Path::new(&format!("{h}/checks.trusted")).exists());
         assert!(checks_answer(&h, &format!("checks:{hash}:9"), " Run them ")); assert_eq!(std::fs::read_to_string(format!("{h}/checks.trusted")).unwrap(), format!("{hash}\n"));
         assert!(checks_answer(&h, "checks:../../x:9", "Run them")); assert_eq!(std::fs::read_to_string(format!("{h}/checks.trusted")).unwrap(), format!("{hash}\n"));
+    }
+    #[cfg(unix)] #[test] fn a_checklist_that_cannot_be_read_is_not_replaced_by_the_default_one() {
+        use std::os::unix::fs::PermissionsExt; let d = tmp("tick"); assert!(tick(&d, 0).unwrap().contains("[x]"), "no checklist yet: the default one");
+        let f = format!("{d}/.backplane/checklist.md"); std::fs::write(&f, "- [ ] our own\n").unwrap(); let mode = |m| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o200); if std::fs::read(&f).is_ok() { return } // root reads everything
+        let r = tick(&d, 0); mode(0o600); assert_eq!(r, None); assert_eq!(std::fs::read_to_string(&f).unwrap(), "- [ ] our own\n"); assert_eq!(tick(&d, 0).unwrap(), "- [x] our own\n");
     }
     #[tokio::test] async fn own_checks_wait_for_their_hash_and_then_run() {
         let d = tmp("own"); let home = tmp("own-home"); std::fs::create_dir_all(format!("{d}/.backplane")).unwrap();
