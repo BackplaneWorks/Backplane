@@ -3954,9 +3954,7 @@ function mountApp(): void {
       sidebar.setHome(homeInfo, presenceInfo);
       fleetInfo = hello.fleet ?? null;
       if (settings.isOpen()) void settings.refresh();
-      void refreshM7Live();
       applyNoProvider(parseNoProvider(hello.noProvider));
-      if (settings.isOpen()) void settings.refresh();
       if (hub.hasFeature("onboard")) void onboard.refresh();
       renderConnStatus(state);
       sendDeskLook(true);
