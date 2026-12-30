@@ -38,6 +38,10 @@ let blocks = McpBlock.of(rows)
 check(blocks.count == 7 && blocks[2].row.cardId == "fetch" && blocks[2].inner.map(\.kind) == [.plain, .tool, .actions], "rows with in are drawn inside the card above", blocks.map { $0.inner.count })
 
 // the page state
+check(McpState.afterVaultSave(sent: "first", current: "second") == "second", "late save keeps newer input")
+check(McpState.afterVaultSave(sent: "first", current: "first") == nil, "acknowledged input clears")
+check(McpState.afterVaultSave(sent: "first", current: nil) == nil, "cleared field stays empty")
+
 var st = McpState()
 st.typed = ["mpaste": "{…}", "mname": "a", "msec": "sk-live-SECRET"]
 check(st.sent(vault: ["msec"]) == ["mpaste": "{…}", "mname": "a"], "a vault box never goes to the hub")

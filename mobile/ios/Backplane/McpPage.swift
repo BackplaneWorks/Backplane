@@ -117,6 +117,10 @@ struct McpState {
     /// The form boxes the hub forgets when the page moves to the list, Add or an Edit (page.rs `step`).
     static let formFields = ["mname", "mcmd", "menv", "mcwd", "murl", "mhdr"]
 
+    static func afterVaultSave(sent: String, current: String?) -> String? {
+        current == sent ? nil : current
+    }
+
     /// The hub's `ui` reply: strings only.
     static func strings(_ v: Any?) -> [String: String] {
         var m: [String: String] = [:]

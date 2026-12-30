@@ -62,10 +62,10 @@ final class McpModel {
         guard let client else { return }
         if p.action == "secret-save" {
             let box = row.fields.first { $0.vault } ?? row.fields.first { $0.secret }
-            guard let box, let q = mcpVaultSave(packed: p.value, value: secrets[box.name] ?? "") else { error = Tr.k("secret.value.ph"); return }
+            guard let box, let submitted = secrets[box.name], let q = mcpVaultSave(packed: p.value, value: submitted) else { error = Tr.k("secret.value.ph"); return }
             do {
                 let _: DEmpty = try await client.call("secret.set", q)
-                secrets[box.name] = nil; error = ""
+                secrets[box.name] = McpState.afterVaultSave(sent: submitted, current: secrets[box.name]); error = ""
                 await load()
             } catch { self.error = error.localizedDescription }
             return
