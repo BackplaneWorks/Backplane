@@ -113,6 +113,8 @@ pub struct Cx {
     pub allowance: String, pub default_account: bool,
     /// Sub.fg: the Agent/Task calls of this process that run in the foreground; their tool result is what the subagent answered
     pub fg_subs: std::collections::HashSet<String>,
+    /// Codex: the commands of this process that run, by their item id, and the row each has
+    pub commands: std::collections::HashMap<String, String>,
     /// Turn.live: this turn's model calls so far (message id, [input, cache read, cache write, output], model) and the `turn.live.<thread>` value last written
     pub live: Vec<(String, [u64; 4], String)>, pub live_v: String,
     /// the speed dial (agents/speed.rs): the mode this process was started at, what its last result said it ran at (`turn.tier.<thread>`), and the last
@@ -129,7 +131,9 @@ pub enum Flow { Legacy, Quiet, Stream }
 pub struct Fx { pub events: Vec<Value>, pub deltas: Vec<String>, pub delta_end: bool,
     /// The program is done with the message it was streaming: text that no finished block has taken by now was thrown away (the connection dropped, the API was
     /// busy). It asks again and the reply comes anew, streamed or whole.
-    pub cut: bool }
+    pub cut: bool,
+    /// Codex: the row of a command that has ended now (its row came as it started)
+    pub ended: Option<String> }
 
 fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 pub fn hub_id(prefix: &str, now: u64, seq: u64) -> String { format!("{prefix}{now}-{seq}") }

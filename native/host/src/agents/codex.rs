@@ -523,6 +523,7 @@ impl Cx {
         let th = self.thread.clone(); let mut fx = Fx::default(); let out = &mut fx.events;
         match s(o, "type") {
             "thread.started" => {
+                self.commands.clear(); // another process: it counts its items from 0 again
                 let sid = s(o, "thread_id"); let same = self.session == sid;
                 if !same { out.push(json!({"$":"SessionSet","id":th,"session":sid,"at":at})); self.session = sid.to_string(); } // Claude.init.k only; Codex adds no c:0 basis or speed reset
                 if !same { let b = format!("x:{sid}:0/0/0/0/0"); self.tok_basis = b.clone(); out.push(setting(format!("tok.basis.{th}"), b, at)) }
@@ -531,7 +532,7 @@ impl Cx {
                 let it = o.get("item").unwrap_or(&Value::Null); self.seq += 1; let seq = self.seq; let id = s(it, "id");
                 match s(it, "type") {
                     "agent_message" => { out.push(json!({"$":"MessagePosted","thread":th,"msg":if id.is_empty() { hub_id("c", at, seq) } else { format!("{id}-{at}-{seq}") },"role":"assistant","text":s(it, "text"),"at":at})); fx.delta_end = true }
-                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":super::providers::acp::extract_command(it, true).unwrap_or_else(|| s(it, "command").to_string()),"at":at})),
+                    "command_execution" => match self.commands.remove(id) { Some(act) => fx.ended = Some(act), None => out.push(command_row(&th, it, at, seq)) },
                     "file_change" => out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("f", at, seq),"tone":"tool","kind":"edit","summary":it.get("changes").map(|c| c.to_string()).unwrap_or_else(|| "null".into()),"at":at})),
                     "mcp_tool_call" => {
                         let kind = mcp_kind(it);
@@ -547,6 +548,11 @@ impl Cx {
                     "reasoning" if self.think && !s(it, "text").trim().is_empty() => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("think:{}", if id.is_empty() { hub_id("r", at, seq) } else { format!("{id}-{at}-{seq}") }),"tone":"thinking","kind":"thinking","summary":s(it, "text"),"at":at})),
                     _ => {}
                 }
+            }
+            // a command has its row from its start, as Claude's and Antigravity's have: it can run for minutes
+            "item.started" if o["item"]["type"] == "command_execution" => {
+                let it = &o["item"]; let id = s(it, "id");
+                if !id.is_empty() && !self.commands.contains_key(id) { self.seq += 1; let row = command_row(&th, it, at, self.seq); if !s(&row, "summary").is_empty() { self.commands.insert(id.into(), s(&row, "act").into()); out.push(row) } }
             }
             "item.started" | "item.updated" => { let it = o.get("item").unwrap_or(&Value::Null); if s(it, "type") == "todo_list" { out.push(json!({"$":"TodosChanged","thread":th,"who":"agent","data":todo_data(it),"at":at})) } }
             "turn.completed" => { out.push(json!({"$":"TurnChanged","thread":th,"state":"completed","at":at})); self.codex_usage(o, provider, model, at, out); fx.delta_end = true }
@@ -566,6 +572,10 @@ impl Cx {
     }
 }
 
+fn command_row(th: &str, it: &Value, at: u64, seq: u64) -> Value {
+    let id = s(it, "id");
+    json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":super::providers::acp::extract_command(it, true).unwrap_or_else(|| s(it, "command").to_string()),"at":at})
+}
 fn lines_nusd(v: Option<&Value>) -> u64 { match v { Some(Value::Number(x)) => super::lines::nusd(&x.to_string()), Some(Value::String(x)) => super::lines::nusd(x), _ => 0 } }
 
 /// Codex.error.text: a bounded public notice, never the raw transport text.
@@ -796,6 +806,18 @@ mod tests {
         assert_eq!(fx1.events[0]["summary"], "cargo test --offline");
         let fx2 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"c2","type":"command_execution","command":["/bin/bash","-lc","git status"]}}), "codex", "gpt", 11);
         assert_eq!(fx2.events[0]["summary"], "git status");
+    }
+    /// The lines of a real Codex 0.179.0 for one command.
+    #[test] fn a_command_has_its_row_from_its_start_and_only_one() {
+        let mut cx = Cx::new("t1"); let line = |ty: &str, id: &str, st: &str| json!({"type":ty,"item":{"id":id,"type":"command_execution","command":"/usr/bin/zsh -lc 'sleep 4; echo hi'","aggregated_output":"","exit_code":null,"status":st}});
+        let mut run = |v: Value, at| cx.codex_line(&v, "codex", "gpt", at); let whole = run(line("item.completed", "item_9", "completed"), 5).events; // one whose start was not said: as before
+        let a = run(line("item.started", "item_1", "in_progress"), 10); assert_eq!((a.events.len(), &a.ended), (1, &None)); assert_eq!(a.events[0]["act"], "item_1-10-2");
+        for k in ["$", "thread", "tone", "kind", "summary"] { assert_eq!(a.events[0][k], whole[0][k], "{k}") }
+        assert!(run(line("item.started", "item_1", "in_progress"), 11).events.is_empty()); let b = run(line("item.started", "item_2", "in_progress"), 11); // two at once
+        let z = run(line("item.completed", "item_1", "failed"), 250); assert!(z.events.is_empty()); assert_eq!(z.ended.as_deref(), Some("item_1-10-2"));
+        // stopped with item_2 open: the next process has an item_2 of its own
+        run(json!({"type":"thread.started","thread_id":"s"}), 260); let c = run(line("item.started", "item_2", "in_progress"), 261); assert_eq!(c.events.len(), 1); assert_ne!(c.events[0]["act"], b.events[0]["act"]);
+        assert!(run(json!({"type":"item.started","item":{"id":"item_3","type":"tool_call","tool":"exec"}}), 262).events.is_empty()); assert!(run(json!({"type":"item.started","item":{"id":"item_4","type":"command_execution","command":""}}), 262).events.is_empty());
     }
     #[test] fn mcp_tool_call_logs_tool_activity_and_failed_calls_as_errors() {
         let mut cx = Cx::new("t1");
