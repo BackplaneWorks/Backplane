@@ -150,6 +150,10 @@ enum ConnectLifecycle {
         }
     }
 
+    static func dismissDeleted(_ id: String, open: String?, accepted: Bool) -> Bool {
+        accepted && shouldCloseActiveThread(closingId: id, currentOpenId: open)
+    }
+
     /// Whether `closeThread(closingId)` should clear `open` and unsubscribe `threadSub`.
     /// Prevents a delayed `onDisappear` from an older thread from killing the newly opened thread's subscription.
     static func shouldCloseActiveThread(closingId: String, currentOpenId: String?) -> Bool {
