@@ -145,9 +145,9 @@ function picture(el: StubEl): unknown {
     Object.entries(el.style).filter(([, v]) => typeof v === "string"), el.children.map(picture)];
 }
 
-function sidebar(): { host: StubEl; sb: InstanceType<typeof SidebarView>; draws: () => number } {
+function sidebar(onToggleProjectFold?: (key: string) => Promise<boolean>): { host: StubEl; sb: InstanceType<typeof SidebarView>; draws: () => number } {
   const host = new StubEl("div");
-  const sb = new SidebarView(host as unknown as HTMLElement, { onSelectThread: () => {}, onNewThread: () => {}, onSelectBot: () => {} });
+  const sb = new SidebarView(host as unknown as HTMLElement, { onToggleProjectFold, onSelectThread: () => {}, onNewThread: () => {}, onSelectBot: () => {} });
   const real = sb.render.bind(sb);
   let n = 0;
   sb.render = () => { n += 1; real(); };
@@ -351,6 +351,46 @@ const thread = (id: string, extra: object = {}) => ({ id, title: id, project: "p
 const all = (el: StubEl): StubEl[] => [el, ...el.children.flatMap(all)];
 
 describe("what the hub sends draws only what it changes", () => {
+  test("a large project folds before the RPC answers and unfolds without rebuilding the list", async () => {
+    const keys: string[] = [];
+    let accept = true;
+    const { sb, host, draws } = sidebar(async (key) => { keys.push(key); return accept; });
+    const page = (prefix: string) => Array.from({ length: 60 }, (_, i) => row(prefix + i, "idle"));
+    const expanded = { ...proj("p1", "Amp", page("active")), nav: "desk/p1", fold: "project-fold",
+      swarms: [{ id: "s1", kind: "swarm", title: "Working", working: 1, members: 2 }],
+      folded: false, under: 1561, done: page("settled"), doneCount: 1500, doneOpen: true, doneToggle: "proj-done:desk/p1" };
+    const closed = { ...proj("p1", "Amp"), nav: "desk/p1", fold: "project-fold", folded: true, under: 1561, swarms: [] };
+    const rest = Array.from({ length: 8 }, (_, i) => proj("other" + i, "Other", page("other" + i)));
+    const push = (p: typeof closed | typeof expanded) => sb.setSections(secs([], [], [p, ...rest]) as unknown as Secs, [], []);
+    push(expanded);
+    const chev = all(host).find((e) => e.attrs["data-testid"] === "project-fold-p1")!;
+    const group = chev.parentElement!.parentElement!;
+    const n = draws();
+    for (let i = 0; i < 3; i++) {
+      chev.click();
+      expect(chev.attrs["aria-expanded"]).toBe("false");
+      expect(group.classList.contains("bp-folded")).toBe(true);
+      push(closed);
+      chev.click();
+      expect(chev.attrs["aria-expanded"]).toBe("true");
+      expect(group.classList.contains("bp-folded")).toBe(false);
+      push(expanded);
+      expect(draws()).toBe(n);
+      expect(host.contains(group)).toBe(true);
+    }
+    expect(keys).toEqual(Array(6).fill("desk/p1"));
+    accept = false;
+    chev.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(chev.attrs["aria-expanded"]).toBe("true");
+    expect(group.classList.contains("bp-folded")).toBe(false);
+    accept = true;
+    chev.click();
+    push(closed);
+    push(expanded); // reopened on a second device
+    expect(all(host).find((e) => e.attrs["data-testid"] === "project-fold-p1")?.attrs["aria-expanded"]).toBe("true");
+  });
+
   test("a message of a running thread draws nothing, and the same list 150 ms later neither", () => {
     const { sb, host, draws } = sidebar();
     const push = (n: number) => {
