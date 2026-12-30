@@ -51,7 +51,7 @@ struct DataSwarmView: View {
     let route: DSwarmRoute
     var onOpenProject: ((DProjectRoute) -> Void)? = nil
     @State private var board = DSwarmBoard()
-    @State private var loaded = false
+    @State private var firstRead = SwarmFirstRead()
     @State private var error = ""
     @State private var busy = false
     @State private var stopping = false
@@ -160,7 +160,12 @@ struct DataSwarmView: View {
     private var feed: some View {
         ChatFeed(items: board.posts, tag: "swarm") {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if !loaded { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) }
+                    if !firstRead.problem.isEmpty {
+                        Text(Tr.t(firstRead.problem)).dmono(12).foregroundStyle(BackplaneDesign.bad)
+                        Button(Tr.t("Retry")) { Task { await read(all: true) } }.buttonStyle(DButton())
+                    } else if !firstRead.loaded {
+                        DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…"))
+                    }
                     ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, authorOff: Swarm.off(p, board.members), hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty, project: board.room.project).id(p.id) }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
         }.id(route.id)
@@ -178,9 +183,9 @@ struct DataSwarmView: View {
         do {
             let r = try await client.swarmGet(route.id, since: all ? "" : Swarm.since(board.posts))
             let posts = all ? r.posts : Swarm.merge(board.posts, r.posts)
-            board = r; board.posts = posts; loaded = true
+            board = r; board.posts = posts; firstRead.received()
             client.roomPosting(route.id).seen(r.posts.map(\.id))
-        } catch { if !loaded { self.error = error.localizedDescription } }
+        } catch { firstRead.failed(error.localizedDescription) }
     }
     private func act(_ a: String, _ extra: [String: Any] = [:]) {
         busy = true; error = ""
