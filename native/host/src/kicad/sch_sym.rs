@@ -293,6 +293,14 @@ fn symbol_text(libs: &Libs, lib: &str, name: &str) -> Option<(String, String, Pa
     None
 }
 
+fn existing_text(path: &Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("localsym: could not read {}: {e}. Nothing written.", path.display())),
+    }
+}
+
 /// The `localsym` op: a symbol (installed, or of another project library) copied into the project's library `<nick>.kicad_sym` (the project folder's name unless `nick`
 /// is given) with the pins' electrical types changed, and the library added to the project's sym-lib-table. For an ERC pin conflict
 /// the circuit itself causes (a strap pin typed bidirectional tied to a rail). Answers what changed and the new lib id.
@@ -337,7 +345,9 @@ pub fn localsym_op(libs: &Libs, project: &Path, v: &Value) -> Result<Value, Stri
     let missing: Vec<&str> = changes.iter().filter(|(n, _)| !done.iter().any(|d| d.0 == *n)).map(|(n, _)| n.as_str()).collect();
     if !missing.is_empty() { return Err(format!("{sym} has no pin {} (see {{pins: \"{sym}\"}})", missing.join(", "))) }
     let path = project.join(format!("{nick}.kicad_sym"));
-    let text = if let Ok(mut text) = std::fs::read_to_string(&path) {
+    let table = project.join("sym-lib-table");
+    let t = existing_text(&table)?;
+    let text = if let Some(mut text) = existing_text(&path)? {
         for b in &blocks {
             let nm = sexpr::parse(b.as_bytes()).arg(0).to_string();
             match text.find(&format!("(symbol \"{nm}\"")) { Some(m) => { let e = form_end(&text, m).ok_or("the project library is malformed")?; text.replace_range(m..e, b) }
@@ -348,9 +358,7 @@ pub fn localsym_op(libs: &Libs, project: &Path, v: &Value) -> Result<Value, Stri
     if sexpr::forms(text.as_bytes()).is_none() { return Err("the project library would not be one well-formed form: nothing written".into()) }
     std::fs::create_dir_all(project).map_err(|e| e.to_string())?;
     std::fs::write(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let table = project.join("sym-lib-table");
     let entry = format!("  (lib (name \"{nick}\")(type \"KiCad\")(uri \"${{KIPRJMOD}}/{nick}.kicad_sym\")(options \"\")(descr \"Project symbols: installed symbols with pin types set for this design\"))");
-    let t = std::fs::read_to_string(&table).ok();
     let new_table = match t { Some(t) if t.contains(&format!("(name \"{nick}\")")) => None,
         Some(t) => { let s = t.trim_end(); Some(format!("{}\n{entry}\n)\n", s.strip_suffix(')').unwrap_or(s).trim_end())) }
         None => Some(format!("(sym_lib_table\n  (version 7)\n{entry}\n)\n")) };
@@ -358,4 +366,24 @@ pub fn localsym_op(libs: &Libs, project: &Path, v: &Value) -> Result<Value, Stri
     Ok(json!({"localsym": format!("{nick}:{name}"), "file": path.to_string_lossy(), "from": src.to_string_lossy(),
         "changed": done.iter().map(|(n, a, b)| json!({"pin": n, "was": a, "now": b})).collect::<Vec<_>>(),
         "next": format!("Use \"{nick}:{name}\" as the part's lib (same drawing and pins). KiCad reads the new library on its next load: send {{reload_library: \"{nick}\"}} first in the call that places it. Say in your report which pin types you changed and why.")}))
+}
+
+#[test]
+fn localsym_refuses_unreadable_inputs_before_writing_either_file() {
+    let d = crate::plat::tmp::dir("localsym-read");
+    let project = d.join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(d.join("Base.kicad_sym"), r#"(kicad_symbol_lib (symbol "X" (pin passive line (number "1"))))"#).unwrap();
+    let libs = Libs::installed_only(&[d.path().to_owned()]);
+    let op = json!({"symbol":"Base:X","nick":"Local","pins":{"1":"input"}});
+    for (bad, other) in [("sym-lib-table", "Local.kicad_sym"), ("Local.kicad_sym", "sym-lib-table")] {
+        let file = project.join(bad);
+        std::fs::write(&file, [0xff]).unwrap();
+        let err = localsym_op(&libs, &project, &op).unwrap_err();
+        assert!(err.contains("could not read") && err.contains(bad), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), [0xff]);
+        assert!(!project.join(other).exists());
+        std::fs::remove_file(file).unwrap();
+    }
+    localsym_op(&libs, &project, &op).unwrap();
 }
