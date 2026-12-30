@@ -1407,3 +1407,31 @@ async fn room_page_retries_missing_lines_even_when_older_posts_fill_the_page() {
         }
     }
 }
+
+#[tokio::test]
+async fn room_page_rechecks_files_but_shares_plain_text() {
+    let (hub, _bots, _r) = start("room-page-links", "").await;
+    let dir = crate::plat::tmp::dir("room-report");
+    let file = dir.join("report.md");
+    hub.commit(&json!({"$":"ProjectCreated","id":"p","title":"Lab","root":dir.to_path_buf(),"at":1})).await.unwrap();
+    for (id, text) in [("relative", "[report](report.md)"), ("absolute", "/work/report.md"), ("plain", "ordinary words")] {
+        hub.commit_many(&[
+            json!({"$":"RoomSet","id":id,"name":id,"project":"p","members":"","kind":"swarm","state":"stopped","at":1}),
+            json!({"$":"RoomPosted","id":format!("{id}-1"),"room":id,"from":"you","text":text,"at":2}),
+        ]).await.unwrap();
+        let page = |now| super::api::room_page_deferred(&hub, id, now);
+        let first = page(10).await.unwrap().1.unwrap();
+        assert_eq!(first.id, page(19).await.unwrap().1.unwrap().id);
+        std::fs::write(&file, "ready").unwrap();
+        let second = page(20).await.unwrap().1.unwrap();
+        assert_eq!(first.id == second.id, id == "plain");
+        std::fs::remove_file(&file).unwrap();
+        let third = page(30).await.unwrap().1.unwrap();
+        if id == "relative" {
+            let linked = |v: &Value| v[0]["blocks"][0]["kids"][0]["href"] == "report.md";
+            assert!(!linked(&first.posts));
+            assert!(linked(&second.posts));
+            assert!(!linked(&third.posts));
+        }
+    }
+}
