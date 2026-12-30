@@ -13,6 +13,7 @@ object Terms {
     private val revs = mutableStateMapOf<String, Int>()
     private val refs = HashMap<String, Int>()
     private val reading = HashSet<String>()
+    private val rewatch = HashSet<String>()
     private val pending = HashMap<String, MutableList<TFrame>>()
     private val outq = HashMap<String, Channel<ByteArray>>()
 
@@ -32,13 +33,16 @@ object Terms {
     /** A view shows this terminal: ask the hub for what this phone lacks (the g and from held) and for pushes from now on. */
     fun watch(key: String) {
         refs[key] = (refs[key] ?: 0) + 1
+        if (refs[key] != 1) return
+        // An unwatch may have gone out behind the read that is still in flight.
+        if (key in reading) { rewatch.add(key); return }
         scope.launch { fetch(key, "term.watch", true) }
     }
     /** The view left the screen (or the app went to the background): no more pushes; the last screen stays. */
     fun unwatch(key: String) {
         val n = (refs[key] ?: 1) - 1
         if (n > 0) { refs[key] = n; return }
-        refs.remove(key); pending.remove(key)
+        refs.remove(key); rewatch.remove(key); pending.remove(key)
         scope.launch { runCatching { DataClient.call("term.unwatch", JSONObject().put("key", key)) } }
     }
 
@@ -61,7 +65,10 @@ object Terms {
         }
         finally { reading.remove(key) }
         if (got != null) { sc.read(got); bump(key) }
-        pending.remove(key)?.forEach { apply(key, sc, it) }
+        if (rewatch.remove(key) && key in refs) {
+            // Resume from the offset just received. Keep pushes queued until subscribed again.
+            fetch(key, "term.watch", true)
+        } else pending.remove(key)?.forEach { apply(key, sc, it) }
     }
 
     /** `{t:"d", k:"term", key, b, g?, o?, reset?, state?}` */
