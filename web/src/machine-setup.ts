@@ -94,16 +94,28 @@ export class MachineSetup {
   private timer = 0;
   private acting = false;
   private fingerprint = "";
+  private onVisibility = (): void => {
+    if (this.stopped) return;
+    if (document.hidden) {
+      clearTimeout(this.timer);
+      this.timer = 0;
+    } else if (!this.acting) {
+      void this.refresh();
+    }
+  };
   constructor(private api: MachineSetupApi) {
     this.root.dataset.testid = "owner-machine-setup";
     this.notice.setAttribute("role","alert");
     this.root.append(this.notice,this.checklist,this.rows);
+    document.addEventListener("visibilitychange", this.onVisibility);
     void this.refresh();
   }
   dispose(): void {
     this.stopped = true;
     ++this.revision;
     clearTimeout(this.timer);
+    this.timer = 0;
+    document.removeEventListener("visibilitychange", this.onVisibility);
     this.rows.replaceChildren();
     this.root.remove();
     this.fingerprint = "";
@@ -139,7 +151,9 @@ export class MachineSetup {
         this.fingerprint = fingerprint;
       }
       this.notice.textContent = "";
-      this.timer = window.setTimeout(() => void this.refresh(),page.busy ? 1200 : 4000);
+      if (!document.hidden) {
+        this.timer = window.setTimeout(() => void this.refresh(), page.busy ? 1200 : 4000);
+      }
     } catch (err) {
       if (this.stopped || revision !== this.revision) return;
       this.rows.replaceChildren();
