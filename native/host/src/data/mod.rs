@@ -3813,6 +3813,27 @@ async fn ordered_calls(hub: Arc<Hub>, mut c: Conn, is_browser: bool, mut rx: tok
         for r in wire::beside::answered(id.clone(), async { vec![rpc_reply(id, call(&hub, &mut c, &m, &p, is_browser).await)] }).await { let _ = late.send(r); }
     }
 }
+/// The new sizes of terminals on other machines, for each terminal one on the way at a time: an older one that came last would stand. One that is not the newest
+/// any more when its turn comes is answered and not sent. A terminal is forgotten when none of its sizes waits.
+#[derive(Default)] struct Sizes(HashMap<String, Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)>>);
+struct Size { of: Arc<(std::sync::atomic::AtomicU64, tokio::sync::Mutex<()>)>, no: u64, full: bool }
+impl Sizes {
+    fn next(&mut self, key: &str) -> Size {
+        self.0.retain(|_, t| Arc::strong_count(t) > 1);
+        let of = self.0.entry(key.to_string()).or_default().clone();
+        // (the map holds one, this another)
+        let full = Arc::strong_count(&of) - 2 >= PRESSES;
+        Size { no: if full { 0 } else { of.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 }, of, full }
+    }
+}
+impl Size {
+    async fn set(&self, send: impl std::future::Future<Output = Result<Value, Value>>) -> Result<Value, Value> {
+        if self.full { return Err(json!("too many requests to that machine are waiting")) }
+        let _turn = self.of.1.lock().await;
+        if self.of.0.load(std::sync::atomic::Ordering::Relaxed) != self.no { return Ok(json!({})) }
+        send.await
+    }
+}
 /// Who owns a `data/1` WebSocket connection.
 /// `Native`: hub token or paired phone/desktop token, verified via `hub.admit_blocking`.
 /// `Browser`: already-verified browser device session from the dedicated web ingress.
@@ -3974,6 +3995,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut checks_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut reviews = Reviews::default();
+    let mut sizes = Sizes::default();
     let mut subs = Subs::default(); subs.live.seen = seen;
     let mut grew = hub.paras.grew.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
@@ -4064,13 +4086,21 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     let is_browser = browser.is_some();
                     let (hub, late, id, m, p) = (hub.clone(), late_tx.clone(), v["id"].clone(), v["m"].as_str().unwrap_or("").to_string(), v.get("p").cloned().unwrap_or(Value::Null));
                     let mut c2 = Conn { local_view_socket: false, sent: vec![], client: conn.client, gen: conn.gen.clone(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
-                    tokio::spawn(async move {
+                    let (typing, size) = (m == "term.write", (m == "term.resize").then(|| sizes.next(s(&p, "key"))));
+                    let mut run = Box::pin(async move {
                         let out = wire::beside::answered(id.clone(), async {
-                            let res = match term::far_wait(&m, &p) { true => term::far_call(&hub, c2.client, &m, &p).await, false => call(&hub, &mut c2, &m, &p, is_browser).await };
+                            let res = match (term::far_wait(&m, &p), &size) {
+                                (true, Some(size)) => size.set(term::far_call(&hub, c2.client, &m, &p)).await,
+                                (true, None) => term::far_call(&hub, c2.client, &m, &p).await,
+                                _ => call(&hub, &mut c2, &m, &p, is_browser).await };
                             vec![rpc_reply(id, res)]
                         }).await;
                         for r in out { let _ = late.send(r); }
                     });
+                    // Keys take their place in the terminal's text when this first runs (net/rpc.rs `type_in`), before it waits for anything. That is done here, in
+                    // the order they came: tasks start in any order, and "echo" arrived as "ecoh".
+                    if typing && std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(run.as_mut(), cx).is_ready())).await { continue }
+                    tokio::spawn(run);
                     continue
                 }
                 if method == "sidebar.sections" {

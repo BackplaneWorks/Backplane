@@ -4154,3 +4154,21 @@ async fn the_lists_read_again_and_again_come_as_what_changed_in_them() {
     }
     assert_eq!(super::patched("projects.list"), None);
 }
+
+/// A size that is on the way to a slow machine holds back only the later sizes of its own terminal, and of these only the newest is sent.
+#[tokio::test] async fn far_sizes_of_a_terminal_go_one_after_the_other_and_the_newest_stands() {
+    let (mut sizes, sent) = (Sizes::default(), Arc::new(Mutex::new(vec![]))); let (answer, late) = tokio::sync::oneshot::channel::<()>();
+    let send = |n: u32| { let sent = sent.clone(); async move { sent.lock().unwrap().push(n); Ok(json!({"n": n})) } };
+    let (first, s2) = (sizes.next("p1~t1"), sent.clone());
+    let first = tokio::spawn(async move { first.set(async move { s2.lock().unwrap().push(1); let _ = late.await; Ok(json!({"n": 1})) }).await });
+    while sent.lock().unwrap().is_empty() { tokio::task::yield_now().await }
+    let (b, c, other) = (sizes.next("p1~t1"), sizes.next("p1~t1"), sizes.next("p2~t1"));
+    assert_eq!(other.set(send(9)).await, Ok(json!({"n": 9})), "another machine's terminal goes on");
+    let rest: Vec<_> = (4..PRESSES).map(|_| sizes.next("p1~t1")).collect(); let last = sizes.next("p1~t1");
+    assert!(sizes.next("p1~t1").set(send(8)).await.is_err(), "too many wait");
+    let both = tokio::spawn({ let (x, y, z) = (send(2), send(3), send(4)); async move { let _hold = rest; tokio::join!(c.set(y), b.set(x), last.set(z)) } });
+    tokio::task::yield_now().await; assert_eq!(*sent.lock().unwrap(), [1, 9]);
+    answer.send(()).unwrap(); assert_eq!(first.await.unwrap(), Ok(json!({"n": 1})));
+    assert_eq!(both.await.unwrap(), (Ok(json!({})), Ok(json!({})), Ok(json!({"n": 4})))); assert_eq!(*sent.lock().unwrap(), [1, 9, 4]);
+    drop(other); sizes.next("p3~t1"); assert_eq!(sizes.0.len(), 1, "a terminal without a waiting size is forgotten");
+}
