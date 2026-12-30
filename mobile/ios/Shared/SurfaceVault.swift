@@ -74,9 +74,11 @@ struct SurfaceNote: Codable, Hashable {
 
 /// Reading and acting on any paired hub, from the app or the extension, on hubs handed over in the vault.
 enum SurfaceHubs {
-    static func widgetThread(_ explicit: String, fallback: () async -> String) async -> String {
+    static func widgetThread(_ explicit: String, fallback: () async -> String) async throws -> String {
         if !explicit.isEmpty { return explicit }
-        return await fallback()
+        let target = await fallback()
+        guard !target.isEmpty else { throw HubWire.Refused(message: Tr.k("surface.talk.nobody")) }
+        return target
     }
 
     static func glance(_ h: SurfaceHub, hidden: Bool = false, seconds: Double = 6) async -> HubGlance {
