@@ -99,6 +99,11 @@ impl Cmd { fn on_way(self, job: Option<crate::commands::worktree::Job>) -> Cmd {
 
 /// The thread's actor ended with a request in its hands: whether the agent got the words is not known.
 pub const UNSURE: &str = "the thread's agent stopped";
+/// A limit the person set holds the thread, and nothing was started. Only `start_one` says so; the other queued starts answer Ok to it (`unpaused`).
+const BUDGET_PAUSE: &str = "This thread is paused: its task budget is reached";
+const QUOTA_PAUSE: &str = "This thread is paused: it reached the usage limit set for unattended turns";
+/// The starts nobody is waiting for take a pause as done: Task.repair would try again at every tick.
+fn unpaused(r: Result<(), String>) -> Result<(), String> { match r { Err(e) if e == BUDGET_PAUSE || e == QUOTA_PAUSE => Ok(()), r => r } }
 /// The hub's one agent manager, for hub-side callers that were not handed it (commands, bots).
 static HANDLE: std::sync::OnceLock<Arc<Agents>> = std::sync::OnceLock::new();
 pub use textgen::summarizer;
@@ -607,20 +612,18 @@ impl Agents {
     /// Wt.start / Hub.resume: an idle thread's queued `text` runs as one turn (QueueTaken, TurnChanged running). An Err but `UNSURE` means the agent did not
     /// get it (each is said before anything is logged or handed over), here and in `resume_with` and `steer`. The CALLER decides that it may (Config.held, Queue.waiting)
     /// and logs the queue events it owns; this does not check them. Not a client method: it logs no message.
-    pub async fn start_queued(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> {
+    pub async fn start_queued(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> { unpaused(self.start_k(thread, text, true).await) }
+    async fn start_k(self: &Arc<Self>, thread: &str, text: &str, taken: bool) -> Result<(), String> {
         self.healthy(thread).await;
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-        tx.try_send(Cmd::StartQueued { text: text.into(), taken: true, reply }.on_way(crate::commands::worktree::making(&self.hub, thread))).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err(UNSURE.into()))
+        tx.try_send(Cmd::StartQueued { text: text.into(), taken, reply }.on_way(crate::commands::worktree::making(&self.hub, thread))).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err(UNSURE.into()))
     }
     /// Task.repair: the idle parent that holds a task's result as its newest message starts its turn with it (TurnChanged running only; the caller logs TaskDelivered).
-    pub async fn resume_with(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> {
-        self.healthy(thread).await;
-        let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-        tx.try_send(Cmd::StartQueued { text: text.into(), taken: false, reply }.on_way(crate::commands::worktree::making(&self.hub, thread))).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err(UNSURE.into()))
-    }
+    pub async fn resume_with(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> { unpaused(self.start_k(thread, text, false).await) }
     /// Queue.steer.k's idle branch: log TurnChanged running (a normal turn start: design baseline, checkpoint) and run `text` as a turn of its own. No stop, no "Steered" act,
-    /// no QueueTaken: the caller logs QueueTakenOne and the rest of its queue stays. For a running turn use `steer`.
-    pub async fn start_one(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> { self.resume_with(thread, text).await }
+    /// no QueueTaken: the caller logs QueueTakenOne and the rest of its queue stays. For a running turn use `steer`. A budget or quota pause is an Err here: the caller puts
+    /// the message back.
+    pub async fn start_one(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> { self.start_k(thread, text, false).await }
     /// Steer.go: a running non-Claude turn stops and starts again with `text`; Claude takes it in place (and starts a process if none lives). Logs TurnChanged running either way.
     pub async fn steer(self: &Arc<Self>, thread: &str, text: &str) -> Result<(), String> {
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
@@ -2154,7 +2157,8 @@ impl Actor {
     /// Wt.start / Hub.resume: an idle thread's queued text runs as one turn (QueueTaken, TurnChanged running).
     async fn start_queued(&mut self, text: String, taken: bool) -> Result<(), String> {
         if crate::copy::turn_gated(false) { return Err(crate::copy::TURN_LINE.into()) } // Copy.turns: nobody pressed this start
-        if self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await { return Ok(()) } // optional per-task budget / unattended quota stop (off by default)
+        if self.budget_pause_if_reached(now_s()).await { return Err(BUDGET_PAUSE.into()) } // optional per-task budget / unattended quota stop (off by default)
+        if self.quota_pause_if_reached(now_s()).await { return Err(QUOTA_PAUSE.into()) }
         let (mut t, mut cwd, cx) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th)) };
         if self.cx.running || t.turn == "running" { return Err("the thread's turn is running".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
