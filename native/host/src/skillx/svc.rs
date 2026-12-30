@@ -380,6 +380,14 @@ pub fn list_files_in_dir(dir: &Path) -> Vec<String> {
     out
 }
 
+/// The preview is never a substitute for the full editable body.
+pub(super) const EDIT_LIMIT: usize = 32 * 1024;
+fn skill_text(file: &Path) -> (String, Option<String>) {
+    let Ok(body) = std::fs::read_to_string(file) else { return (String::new(), None) };
+    let preview = body.chars().take(2500).collect();
+    (preview, (body.len() <= EDIT_LIMIT).then_some(body))
+}
+
 impl Skillx {
     pub(super) fn new(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
         let home = hub.cfg.home.clone();
@@ -534,12 +542,6 @@ impl Skillx {
         Ok(())
     }
 
-    pub fn read_preview(&self, id: &str) -> String {
-        let p = skill_md(&self.home, id);
-        let Ok(t) = std::fs::read_to_string(p) else { return String::new() };
-        t.chars().take(2500).collect()
-    }
-
     pub fn staging_dir(&self, tag: &str) -> PathBuf {
         self.home.join("skills-staging").join(tag)
     }
@@ -571,11 +573,7 @@ impl Skillx {
         let custom: Vec<Value> = reg.skills.iter().map(|s| {
             let dir = skill_dir(&self.home, &s.id);
             let md_path = skill_md(&self.home, &s.id);
-            let preview = self.read_preview(&s.id);
-            let content = std::fs::read_to_string(&md_path)
-                .ok()
-                .filter(|t| t.len() <= 32 * 1024)
-                .unwrap_or_else(|| preview.clone());
+            let (preview, content) = skill_text(&md_path);
             json!({
                 "skill": s,
                 "path": md_path.to_string_lossy(),
@@ -746,4 +744,16 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn skill_edit_limit_counts_bytes_and_preview_counts_characters() {
+    let dir = crate::plat::tmp::dir("skill-preview");
+    let file = dir.join("SKILL.md");
+    assert!(skill_text(&file).1.is_none());
+    let body = "é".repeat(EDIT_LIMIT / 2);
+    std::fs::write(&file, &body).unwrap();
+    assert_eq!(skill_text(&file).1.as_ref(), Some(&body));
+    std::fs::write(&file, body + "x").unwrap();
+    assert_eq!(skill_text(&file), ("é".repeat(2500), None));
 }
