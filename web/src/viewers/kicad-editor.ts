@@ -746,7 +746,9 @@ export class KicadWebEditor {
   private leases: KicadCoeditLease[] = [];
   private reviewSpec: ReviewFocusSpec | null = null;
   private reviewResolved: ResolvedReviewFocus = resolveReviewFocus(null, []);
-  private reviewHydratedPath = "";
+  private reviewHydrated: { root: string; path: string } | null = null;
+  private destroyed = false;
+  private loadSeq = 0;
   private draftPoints: Array<[number, number]> = [];
   private measureStart: [number, number] | null = null;
   private dirty = false;
@@ -825,6 +827,7 @@ export class KicadWebEditor {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("backplane:review-focus", this.onReviewFocusBound);
     this.unsubHubFrame?.();
@@ -875,16 +878,23 @@ export class KicadWebEditor {
     this.renderAll();
   }
 
-  private async hydrateReviewFocus(root: string, path: string): Promise<void> {
+  private current(root: string, path: string, seq = this.loadSeq): boolean {
+    return !this.destroyed && seq === this.loadSeq && root === this.cb.getRoot() && path === this.cb.getPath();
+  }
+
+  private async hydrateReviewFocus(root: string, path: string, seq: number): Promise<void> {
     try {
       const res = await this.cb.hub.rpc<Record<string, unknown> | null>("kicad.blood.review_focus", { root, path });
       if (!res || typeof res !== "object") return;
-      if (this.cb.getPath() !== path || !matchesReviewFocusPath(res.path, path)) return;
+      if (!this.current(root, path, seq) || !matchesReviewFocusPath(res.path, path)) return;
       if (res.active === true) {
         this.setReviewFocus(res as ReviewFocusSpec);
       }
     } catch {
       // Hub without review_focus RPC: ignore quietly.
+    } finally {
+      // A superseded request must leave the next scene free to fetch its focus.
+      if (this.current(root, path, seq)) this.reviewHydrated = { root, path };
     }
   }
 
@@ -1017,23 +1027,25 @@ export class KicadWebEditor {
   }
 
   public async loadScene(): Promise<BloodSceneSnapshot | null> {
+    const seq = ++this.loadSeq;
     const root = this.cb.getRoot();
     const path = this.cb.getPath();
-    if (!root || !path) return null;
+    if (this.destroyed || !root || !path) return null;
     try {
       const res = await this.cb.hub.rpc<unknown>("kicad.blood.scene", { root, path });
+      if (!this.current(root, path, seq)) return null;
       if (res && typeof res === "object") {
         const normalized = normalizeBloodSceneReply(res, this.cb.getDocKind());
         this.setScene(normalized);
         this.cb.onSceneReloaded?.(normalized, res);
-        if (this.reviewHydratedPath !== path) {
-          this.reviewHydratedPath = path;
-          void this.hydrateReviewFocus(root, path);
+        if (this.reviewHydrated?.root !== root || this.reviewHydrated.path !== path) {
+          void this.hydrateReviewFocus(root, path, seq);
         }
         return normalized;
       }
       throw new Error("Missing Blood scene");
     } catch (err) {
+      if (!this.current(root, path, seq)) return null;
       this.sceneFailed = true;
       // Without a live scene there is nothing safe to act on.
       this.scene = null;
@@ -1047,28 +1059,31 @@ export class KicadWebEditor {
   public async dispatchEdit(ops: Array<Record<string, unknown>>, message: string): Promise<unknown> {
     const root = this.cb.getRoot();
     const path = this.cb.getPath();
-    if (!root || !path || ops.length === 0) return null;
+    if (this.destroyed || !root || !path || ops.length === 0) return null;
     this.busy = true;
     this.setStatus(`${message}…`, "normal");
     this.renderTopBar();
     try {
       const res = await this.cb.hub.rpc("kicad.blood.edit", { root, path, ops, message });
+      if (!this.current(root, path)) return null;
       const why = unsavedReason(res);
       const verb = Object.keys(ops[0])[0];
       if (verb !== "check") {
         // An edit is saved with its own call; undo and redo change only the open document.
         this.dirty = Boolean(why) || verb === "undo" || verb === "redo";
         await this.loadScene();
+        if (!this.current(root, path)) return null;
       }
       this.setStatus(why || message, why ? "warn" : "ok");
       return res;
     } catch (err) {
+      if (!this.current(root, path)) return null;
       const msg = err instanceof Error ? err.message : String(err);
       this.setStatus(msg, "bad");
       return null;
     } finally {
       this.busy = false;
-      this.renderTopBar();
+      if (this.current(root, path)) this.renderTopBar();
     }
   }
 
@@ -1206,10 +1221,13 @@ export class KicadWebEditor {
   }
 
   private async runChecks(): Promise<void> {
+    const root = this.cb.getRoot();
+    const path = this.cb.getPath();
     const kind = this.cb.getDocKind();
     const label = kind === "schematic" ? "ERC" : "DRC";
     this.setStatus(`Running ${label}…`, "normal");
     const res = await this.dispatchEdit([{ check: true }], `Run ${label}`);
+    if (!this.current(root, path)) return;
     this.checked = isCheckReport(res);
     if (!this.checked) {
       // dispatchEdit has shown the reason when the call itself failed.
@@ -1239,9 +1257,11 @@ export class KicadWebEditor {
         actor: lease?.actor ?? "",
         token: lease?.id ?? "",
       });
+      if (!this.current(root, path)) return;
       this.setStatus("Human takeover active — agent paused", "ok");
       await this.loadScene();
     } catch (err) {
+      if (!this.current(root, path)) return;
       this.setStatus(`Take over failed: ${err instanceof Error ? err.message : String(err)}`, "bad");
       await this.loadScene();
     }
