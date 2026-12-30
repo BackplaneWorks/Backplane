@@ -1670,6 +1670,31 @@ async fn spawn_takes_pictures_and_files_to_the_new_thread() {
     assert_eq!(e["result"]["entries"][0]["attachments"][0]["id"],format!("{th}~k2-shot.png"),"{r} {e}");
 }
 
+/// A thread that is made, and then its mode, effort or speed cannot be set: the refusal names the thread, as that of its first message does, and no message was sent.
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_new_thread_whose_settings_fail_is_named_in_the_refusal() {
+    struct Peer(std::sync::Mutex<(&'static str, Vec<String>)>);
+    impl crate::api::FarRouter for Peer {
+        fn wants(&self,_:&str,p:&Value)->bool{[s(p,"thread"),s(p,"project")].iter().any(|v|v.starts_with("peer~"))}
+        fn call<'a>(&'a self,_:&'a Arc<Hub>,_:u64,_:&'a Value,_:&'a str,_:&'a Value)->Fut<'a,Vec<Value>>{panic!("use ask")}
+        fn ask<'a>(&'a self,_:&'a Arc<Hub>,_:u64,_:&'a Value,m:&'a str,p:&'a Value)->Fut<'a,Option<Value>>{
+            Box::pin(async move{
+                if !self.wants(m,p) {return None}
+                let mut g=self.0.lock().unwrap(); g.1.push(m.into());
+                Some(if g.0==m {json!({"ok":false,"error":"peer refused"})} else {json!({"ok":true,"thread":"peer~made"})})
+            })
+        }
+    }
+    let (h,port)=up("settings-fail").await; let peer=Arc::new(Peer(Default::default())); h.set_far_router(peer.clone());
+    let mut ws=open(port,"&enc=json").await; next(&mut ws).await;
+    for (i,m) in ["thread.modes","thread.effort","thread.speed","turn.start"].into_iter().enumerate() {
+        *peer.0.lock().unwrap()=(m,vec![]);
+        let r=ask(&mut ws,i as u64+1,"thread.create",json!({"project":"peer~p3","text":"first words","effort":"high","speed":"fast"})).await;
+        assert_eq!((&r["ok"],&r["error"],&r["thread"]),(&json!(false),&json!("peer refused"),&json!("peer~made")),"{m}: {r}");
+        assert_eq!(peer.0.lock().unwrap().1.iter().filter(|x|*x=="turn.start").count(),usize::from(m=="turn.start"),"{m}");
+    }
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn positional_remote_catalog_and_desktop_launch() {
     struct Remote(std::sync::Mutex<Vec<(String,Value)>>);
