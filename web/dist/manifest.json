@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 948355,
+  "totalAssetGzipBytes": 948503,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1403,7 +1403,7 @@
     "web/src/viewers/files.css": "37f026d9f9a78d35c4231e04cadeafb98084e35c14960f58df22a8a1bff949fd",
     "web/src/viewers/inline-terminal.ts": "a020f14be6b84bc33942e1e4131ebc788b62825148cc30d5dcfa34ab8c875ca3",
     "web/src/viewers/kicad-editor.css": "9910435e380e587dfb4bbf2c1fe425a72f432f7fe32409dfd6c7322515a1d075",
-    "web/src/viewers/kicad-editor.ts": "e367b7c3554e87814d0ea988302ed26d32018efda080d677cba125b05c7abcd0",
+    "web/src/viewers/kicad-editor.ts": "2608ff6e8cc7c0be143df47f1ce782cf30b78a8009910fb636baae58fb8ae5cf",
     "web/src/viewers/kicad-icons.ts": "472a313cdf92f1fadb718bdca7ef1206d9cedac2f4f3d7aca1c07ea9ce64ea58",
     "web/src/viewers/kicad-path.ts": "ee7e125561c078dd6d0255ff88c0b0d71f3236a679910db5791dcfb6b8bd043c",
     "web/src/viewers/mech-picker.ts": "6c576aa5c96b398d5e39d417c104fab8e294aaf79d0f25545711819b099db724",
@@ -1425,7 +1425,7 @@
     "web/src/viewers/terminal-state.ts": "bd25974e332dc7fb633e8d3baac46692c95fce411e0acc741b0c4987df3011e4",
     "web/src/viewers/terminal.ts": "2ff71ded013839e90651c18ab555e0b09a0d3bc838af5cfd3fcabeb5d2de5146",
     "web/src/viewers/viewer-lazy.ts": "4db65a5715237c7add5d638e297ae49963f1b913234523c8f4bb1f69db0f5ba3",
-    "web/src/viewers/viewer-pane.ts": "4626ce8d5b21892027c5de1b8096873218361899cb4aa0f48f176058f6cd1947",
+    "web/src/viewers/viewer-pane.ts": "bbcfe1b711f2fb3c50da4e4a2570909f751533d190a78937491350ef099db594",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "8b6601427506158a6cd40f233ed486aed84d1ad15b9bcd9068303643f624145a",
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
@@ -1495,9 +1495,9 @@
       "sha256": "5b0f22a3329f59809216aabe58d8dbbedbd46d29e4a2373a727529daa2441a2c"
     },
     "assets/kicad-editor.js": {
-      "bytes": 86069,
-      "gzipBytes": 28429,
-      "sha256": "7b0b45986308098cbf9152b648b1e392815c27d5226085f9df138647499a9952"
+      "bytes": 86674,
+      "gzipBytes": 28565,
+      "sha256": "35155a8f4b290a94850ef06b8740621b335ffd77834b03cb89cd35d3e7138ccc"
     },
     "assets/mesh-worker.js": {
       "bytes": 8411,
@@ -1560,9 +1560,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 235573,
-      "gzipBytes": 79296,
-      "sha256": "df98756c76dc196c1b5874d0395f7e71ff9be2681c37c050a2999a6425c0a41a"
+      "bytes": 235619,
+      "gzipBytes": 79308,
+      "sha256": "3732be2c59052875508bb13d7dc335fa9152641066a21ef3ea3008e0bc693e1b"
     },
     "assets/wasm.css": {
       "bytes": 15137,

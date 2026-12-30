@@ -1846,7 +1846,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         return out;
       };
       kicadEditor?.destroy();
-      kicadEditor = new Ctor({
+      const editor: KicadWebEditor = new Ctor({
         dockMarkup: bar => targetPlot.dockMarkup(bar),
         hub: api.hub,
         getRoot: () => filesInfo.root || "",
@@ -1878,18 +1878,20 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
           }
         },
         onSceneReloaded: (_scene, rawFfi) => {
-          if (!plot2d || !rawFfi || typeof rawFfi !== "object") return;
+          if (gen !== watchGen || plot2d !== targetPlot || kicadEditor !== editor) return;
+          if (!rawFfi || typeof rawFfi !== "object") return;
           const payload = rawFfi as BloodFfiScenePayload;
           if (Array.isArray(payload.primitives) && payload.primitives.length > 0) {
             const frame = decodeBloodFfiSceneFrame(payload, `blood:${docPath}`);
             liveFrame = frame;
             plot2d.setFrame(frame);
-            if (kicadEditor) kicadEditor.root.dataset.live = "1";
+            editor.root.dataset.live = "1";
             setOverlay("none");
           }
         },
       });
-      stage.appendChild(kicadEditor.root);
+      kicadEditor = editor;
+      stage.appendChild(editor.root);
       plot2d.setToolMode("select");
       void kicadEditor.loadScene();
     }).catch(e => {
