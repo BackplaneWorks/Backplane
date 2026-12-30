@@ -38,3 +38,21 @@ fn out(from: u64, to: u64, xs: &[u64]) -> Out { let mut o = Out::default(); o.ad
     o.done(false, 5000); o.release(); assert_eq!(o.items.len(), 10_000);
     o.add(10_000, 10_001, vec![it(10_001)]); assert!(o.lost && o.items.is_empty());
 }
+
+#[test]
+fn overflow_while_sending_still_tells_the_mirror_to_pull() {
+    for ok in [true, false] {
+        for tail in [false, true] {
+            let mut o = out(0, 1, &[1]);
+            let first = o.next().unwrap();
+            let end = MAX_WAITING as u64 + 2;
+            o.add(1, end, (2..=end).map(it).collect());
+            if tail { o.add(end, end + 1, vec![it(end + 1)]) }
+            o.done(ok, first.to);
+            o.release();
+            let next = o.next().unwrap();
+            let mirror = crate::net::far::take(if ok { 1 } else { 0 }, next.since, next.to, &next.items);
+            assert!(mirror.gap, "ok={ok} tail={tail}");
+        }
+    }
+}
