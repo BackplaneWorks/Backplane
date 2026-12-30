@@ -1106,14 +1106,38 @@ pub fn flush_fields(this: &mut Backplane) {
     }
 }
 
-/// Add (or Enter) on the to-do list's new-step box: sent once, and the box is empty again.
+/// A new to-do on its way: its request, its thread, its words, and when.
+pub struct TodoSent { id: u64, thread: String, text: String, at: std::time::Instant }
+/// These requests' numbers: an answer is told from any other's by them.
+const TODO_ASK: u64 = 1 << 53;
+/// Pressed again before the answer: still one to-do. (An answer the line lost does not stop it for good.)
+fn todo_waits(sent: Option<&TodoSent>, thread: &str, text: &str) -> bool {
+    sent.is_some_and(|s| s.thread == thread && s.text == text && s.at.elapsed() < std::time::Duration::from_secs(10))
+}
+/// Add (or Enter) on the to-do list's new-step box. The words stay in it until the hub has them.
 pub fn send_todo(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(TODO_ASK);
     let Some(input) = this.screens.fields.get("todonew").map(|s| s.input.clone()) else { return };
-    if input.read(cx).content.trim().is_empty() { return; }
-    flush_fields(this);
-    let _ = this.tx.try_send(Command::Action("todo-add".into(), String::new()));
-    input.update(cx, |i, cx| i.set(String::new(), cx));
+    let (thread, text) = (super::attach::raw_id(&this.selected).to_string(), input.read(cx).content.trim().to_string());
+    if thread.is_empty() || text.is_empty() || todo_waits(this.screens.todo_sent.as_ref(), &thread, &text) { return; }
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = serde_json::json!({"thread": thread, "op": "add", "id": "", "text": text});
+    if this.tx.try_send(Command::Ask("todos.edit".into(), p, id)).is_err() { this.note = trs("The hub is not reachable. Try again."); return cx.notify() }
+    this.screens.todo_sent = Some(TodoSent { id, thread, text, at: std::time::Instant::now() });
     cx.notify();
+}
+/// The hub's answer to `send_todo`: added, the box is empty again, unless it holds other words by now; refused, they stay and the hub's words are shown.
+/// True when it was one of ours.
+pub fn todo_answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
+    if id >> 48 != TODO_ASK >> 48 { return false }
+    let Some(sent) = this.screens.todo_sent.take_if(|s| s.id == id) else { return true };
+    if reply["ok"] != true { this.error = trs(&crate::hub::rpc_error(reply)); }
+    // (whatever thread is on show: they share the box)
+    else if let Some(input) = this.screens.fields.get("todonew").map(|s| s.input.clone()) {
+        if input.read(cx).content.trim() == sent.text { input.update(cx, |i, cx| i.set(String::new(), cx)); }
+    }
+    cx.notify();
+    true
 }
 
 /// Enter in a typed field: a room's or a remote bot's post box sends, as on the window.
@@ -2289,6 +2313,11 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {    use super::*;
+    #[test] fn a_to_do_pressed_twice_is_one_and_an_answer_that_never_comes_holds_none_up() {
+        let sent = |ago: u64| TodoSent { id: 1, thread: "t1".into(), text: "order parts".into(), at: std::time::Instant::now().checked_sub(std::time::Duration::from_secs(ago)).unwrap() };
+        assert!(!todo_waits(None, "t1", "order parts")); assert!(todo_waits(Some(&sent(0)), "t1", "order parts"));
+        assert!(!todo_waits(Some(&sent(0)), "t1", "order more parts")); assert!(!todo_waits(Some(&sent(0)), "t2", "order parts")); assert!(!todo_waits(Some(&sent(11)), "t1", "order parts"));
+    }
     #[test] fn enter_in_the_masked_box_is_its_save() {
         assert_eq!(secret_enter(&serde_json::json!({"thread":{"secretBox":{"save":"@secret\u{1f}gh"}}})).as_deref(), Some("@secret\u{1f}gh"));
         assert_eq!(secret_enter(&serde_json::json!({"thread":{}})), None, "no box, nothing to save");
