@@ -770,3 +770,22 @@ describe("two tabs, one storage", () => {
     expect(withoutLeft(`newer\n\n${m.text}`, { ...s, parts: ["key"] })).toBeNull();
   });
 });
+
+test("a refusal follows newer words and files in the source thread, even after a switch", async () => {
+  const { DraftStore } = await import("../src/drafts");
+  for (const here of [true, false]) {
+    const drafts = new DraftStore(null);
+    const { composer } = createHarness();
+    const picture = { name: "new.png" }, held = [{ name: "first.png" }, { name: "a.pdf", file: {} }];
+    composer.setDraft(here ? "next [Image 1]" : "elsewhere");
+    composer.setAttachments(here ? [picture] : []);
+    if (!here) {
+      drafts.set("A", "next [Image 1]");
+      drafts.setAttachments("A", [picture]);
+    }
+    composer.restoreCommand("A", here, drafts, "/spawn missing opus [Image 1]", held);
+    expect(here ? composer.getDraft() : drafts.get("A")).toBe("next [Image 1]\n\n/spawn missing opus [Image 2]");
+    expect(here ? composer.getAttachments() : drafts.getAttachments("A")).toEqual([picture, ...held]);
+    if (!here) expect(composer.getDraft()).toBe("elsewhere");
+  }
+});
