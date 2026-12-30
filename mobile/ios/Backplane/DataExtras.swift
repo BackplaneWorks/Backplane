@@ -43,7 +43,7 @@ struct DataThreadDialogs: ViewModifier {
             .onChange(of: renaming?.id) { _, _ in title = client.streamer ? "" : (renaming?.title ?? "") }
             .onChange(of: client.streamer) { _, on in if on { title = ""; renaming = nil; deleting = nil } }
             .confirmationDialog(Tr.ios_thread_delete_ask(title: streamed(deleting?.title ?? "")), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
-                Button(Tr.t("Delete thread"), role: .destructive) { if let t = deleting { Task { await client.threadAct(t.id, "delete"); deleted() } } }
+                Button(Tr.t("Delete thread"), role: .destructive) { if let t = deleting { Task { await client.threadAct(t.id, "delete", deleted: deleted) } } }
                 Button(Tr.t("Keep it"), role: .cancel) {}
             }
     }

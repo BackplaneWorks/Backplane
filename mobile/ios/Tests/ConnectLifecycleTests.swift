@@ -124,6 +124,9 @@ check(
 )
 
 // 10. Delayed closeThread(old) must not clobber newly opened thread's subscription.
+check(!ConnectLifecycle.dismissDeleted("t1", open: "t1", accepted: false), "refused delete stays")
+check(!ConnectLifecycle.dismissDeleted("t1", open: "t2", accepted: true), "late delete leaves newer thread")
+check(ConnectLifecycle.dismissDeleted("t1", open: "t1", accepted: true), "confirmed deletion closes its thread")
 check(ConnectLifecycle.shouldCloseActiveThread(closingId: "t1", currentOpenId: "t1") == true, "closing active thread allowed")
 check(ConnectLifecycle.shouldCloseActiveThread(closingId: "t1", currentOpenId: "t2") == false, "closing older thread does not kill t2")
 check(ConnectLifecycle.shouldCloseActiveThread(closingId: "t1", currentOpenId: nil) == false, "closing when none open is no-op")

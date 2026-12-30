@@ -2528,14 +2528,16 @@ final class DataClient {
 
     // MARK: data/1 additions (features actions, search, models, mentions, bots, notify; the hub's native/host/src/data/ext.rs)
     func has(_ f: String) -> Bool { features.contains(f) }
-    func threadAct(_ id: String, _ action: String, title: String = "") async {
+    func threadAct(_ id: String, _ action: String, title: String = "", deleted: (() -> Void)? = nil) async {
+        var accepted = false
         var p: [String: Any] = ["thread": id, "action": action]; if !title.isEmpty { p["title"] = title }
         do {
             let r: DThreadOpt = try await call("thread.act", p)
             flushLists()
-            if action == "delete" { forgetThread(id) }
+            if action == "delete" { forgetThread(id); accepted = true }
             else if let t = r.thread { upsert(t) }
         } catch { refused(error) }
+        if ConnectLifecycle.dismissDeleted(id, open: open, accepted: accepted) { deleted?() }
     }
     /// Fork thread (feature `fork`): the hub makes a thread that starts from this one's conversation; its id, to open it.
     func forkThread(_ id: String) async -> String? {
