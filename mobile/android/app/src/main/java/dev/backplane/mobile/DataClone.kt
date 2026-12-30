@@ -104,6 +104,9 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
     var err by remember { mutableStateOf("") }
     var signing by remember { mutableStateOf(false) }
     val repo = cloneRepoArg(picked, typed)
+    val destination = Triple(repo, parent, name)
+    var checked by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+    var destError by remember(destination) { mutableStateOf("") }
     fun displayedJob() = Clones.following.takeIf { it.isNotEmpty() }?.let { Clones.jobs[it] }
     val job = displayedJob()
 
@@ -115,9 +118,16 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
         delay(300); repos = runCatching { Clones.repos(typed) }.getOrNull() ?: repos
     }
     // where it goes: the hub's default, or what was picked and typed; again on each change
-    LaunchedEffect(repo, parent, name, DataClient.conn) {
+    LaunchedEffect(destination, DataClient.conn) {
+        checked = null
         if (repo.isEmpty()) { dest = null; return@LaunchedEffect }
-        delay(250); dest = runCatching { Clones.dest(cloneDestParams(repo, parent, name)) }.getOrNull() ?: dest
+        delay(250)
+        try {
+            dest = Clones.dest(cloneDestParams(repo, destination.second, destination.third))
+            checked = destination
+            destError = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { destError = e.message ?: Msg.android_failed_generic }
     }
     // done with nothing to read: on to its thread, else home
     LaunchedEffect(job?.state) { val j = job ?: return@LaunchedEffect; when (val a = cloneAfter(j)) { is CloneAfter.Thread -> { Clones.following = ""; opened(a.id) }; CloneAfter.Home -> { Clones.following = ""; opened(null) }; CloneAfter.Stay -> {} } }
@@ -169,10 +179,12 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
             }
         }
         // a refusal for this folder (or an address the hub can't read, once nothing is suggested for it)
-        if (d != null && d.error.isNotEmpty() && (d.known || r?.repos.isNullOrEmpty())) Text(streamed(Tr.t(d.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.dest.error"))
+        if (destError.isNotEmpty()) DMono(Tr.t(destError), dcs.error, 13)
+        if (checked == destination && d != null && d.error.isNotEmpty() && (d.known || r?.repos.isNullOrEmpty())) Text(streamed(Tr.t(d.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.dest.error"))
         if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.error"))
-        DBtn(Msg.android_clone_go, true, d != null && d.known && d.ok && d.repo.isNotEmpty() && !busy, Modifier.testTag("clone.go")) {
+        DBtn(Msg.android_clone_go, true, checked == destination && d != null && d.known && d.ok && d.repo.isNotEmpty() && !busy, Modifier.testTag("clone.go")) {
             val go = d ?: return@DBtn
+            if (checked != Triple(cloneRepoArg(picked, typed), parent, name) || go != dest) return@DBtn
             busy = true; err = ""
             scope.launch { try { Clones.start(cloneStartParams(repo, go, thread, first, cloneNewId(System.currentTimeMillis())), CloneSpec(repo, thread, first)) } catch (e: Exception) { err = e.message ?: Msg.android_failed_generic } finally { busy = false } }
         }
