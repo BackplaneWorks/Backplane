@@ -484,6 +484,8 @@ export class SettingsModal {
   private mcpError = "";
   private mcpGen = 0;
   private mcpPollTimer: number | null = null;
+  private mcpVisListener: (() => void) | null = null;
+  private mcpRenderKey = "";
 
   private limitsLoaded = false;
   private limitsLoading = false;
@@ -686,6 +688,7 @@ export class SettingsModal {
     this.closeLounge();
     this.openState = false;
     this.stopBloodRefresh();
+    this.stopMcpPoll();
     this.resetMachineSetup();
     this.cb.onOpenChange?.(false);
     this.accountsPanel?.dispose();
@@ -2876,16 +2879,41 @@ export class SettingsModal {
 
   private syncMcpPoll(): void {
     const needsPoll = this.openState && this.activePage === "agents" && this.mcpRows.some((r) => r.pill?.tone === "busy");
-    if (needsPoll && this.mcpPollTimer === null) {
+    if (!needsPoll) {
+      this.stopMcpPoll();
+      return;
+    }
+    if (!this.mcpVisListener) {
+      this.mcpVisListener = () => {
+        if (!this.openState || this.activePage !== "agents") {
+          this.stopMcpPoll();
+          return;
+        }
+        if (document.hidden) {
+          if (this.mcpPollTimer !== null) {
+            window.clearInterval(this.mcpPollTimer);
+            this.mcpPollTimer = null;
+          }
+        } else {
+          void this.loadMcp();
+          this.syncMcpPoll();
+        }
+      };
+      document.addEventListener("visibilitychange", this.mcpVisListener);
+    }
+    if (!document.hidden && this.mcpPollTimer === null) {
       this.mcpPollTimer = window.setInterval(() => {
         if (!this.openState || this.activePage !== "agents") {
           this.stopMcpPoll();
           return;
         }
+        if (document.hidden) {
+          window.clearInterval(this.mcpPollTimer!);
+          this.mcpPollTimer = null;
+          return;
+        }
         void this.loadMcp();
       }, 1000);
-    } else if (!needsPoll) {
-      this.stopMcpPoll();
     }
   }
 
@@ -2894,13 +2922,20 @@ export class SettingsModal {
       window.clearInterval(this.mcpPollTimer);
       this.mcpPollTimer = null;
     }
+    if (this.mcpVisListener) {
+      document.removeEventListener("visibilitychange", this.mcpVisListener);
+      this.mcpVisListener = null;
+    }
   }
 
   private async loadMcp(): Promise<void> {
     if (!this.cb.onMcpPage || !(this.cb.hasMcp?.() ?? true)) return;
     const gen = ++this.mcpGen;
-    this.mcpLoading = !this.mcpLoaded;
+    const prevKey = this.mcpRenderKey;
+    const wasLoading = !this.mcpLoaded;
+    this.mcpLoading = wasLoading;
     if (this.mcpLoading && this.openState && this.activePage === "agents") this.renderPane();
+    let changed = wasLoading;
     try {
       const reply = await this.cb.onMcpPage(this.mcpUi, this.mcpFields);
       if (gen !== this.mcpGen) return;
@@ -2908,14 +2943,20 @@ export class SettingsModal {
       this.mcpUi = reply.ui ?? {};
       this.mcpError = "";
       this.mcpLoaded = true;
+      const nextKey = JSON.stringify([this.mcpRows, this.mcpUi, this.mcpError, this.mcpLoaded]);
+      changed = wasLoading || nextKey !== prevKey;
+      this.mcpRenderKey = nextKey;
       this.syncMcpPoll();
     } catch (e) {
       if (gen !== this.mcpGen) return;
       this.mcpError = e instanceof Error ? e.message : "Could not load MCP servers";
+      const nextKey = JSON.stringify([this.mcpRows, this.mcpUi, this.mcpError, this.mcpLoaded]);
+      changed = wasLoading || nextKey !== prevKey;
+      this.mcpRenderKey = nextKey;
     } finally {
       if (gen === this.mcpGen) {
         this.mcpLoading = false;
-        if (this.openState && this.activePage === "agents") this.renderPane();
+        if (changed && this.openState && this.activePage === "agents") this.renderPane();
       }
     }
   }
@@ -2938,6 +2979,7 @@ export class SettingsModal {
       this.mcpRows = Array.isArray(reply.rows) ? reply.rows : [];
       this.mcpUi = reply.ui ?? {};
       this.mcpError = "";
+      this.mcpRenderKey = JSON.stringify([this.mcpRows, this.mcpUi, this.mcpError, this.mcpLoaded]);
       if (reply.open_url && /^https?:\/\//i.test(reply.open_url)) {
         window.open(reply.open_url, "_blank", "noopener,noreferrer");
       }
