@@ -5,6 +5,13 @@ import Foundation
 var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 
+var firstRead = SwarmFirstRead()
+firstRead.failed("offline")
+check(firstRead.problem == "offline" && !firstRead.loaded, "first failure offers retry")
+firstRead.received()
+firstRead.failed("late")
+check(firstRead.loaded && firstRead.problem.isEmpty, "reconnect clears first failure and a late failure stays hidden")
+
 check(Swarm.canPost("", images: 1) && Swarm.canPost("caption", images: 1) && !Swarm.canPost(" ", images: 0), "image-only and captioned posts")
 let picture = try JSONDecoder().decode(DSwarmPost.self, from: Data(#"{"id":"p","from":"you","text":"","images":["photo.png"]}"#.utf8))
 check(Swarm.isUserBubble(picture) && picture.images == ["photo.png"], "human image-only bubble")

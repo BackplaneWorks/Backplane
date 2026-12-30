@@ -129,6 +129,17 @@ struct DSwarmBoard: Decodable, Equatable {
         posts = (try? c.decode([DSwarmPost].self, forKey: .posts)) ?? []; claims = (try? c.decode([DSwarmClaim].self, forKey: .claims)) ?? []
     }
 }
+/// Independent of an action refusal, which a later board read must not clear.
+struct SwarmFirstRead {
+    private(set) var loaded = false
+    private(set) var problem = ""
+
+    mutating func received() { loaded = true; problem = "" }
+    mutating func failed(_ reason: String) {
+        if !loaded { problem = reason }
+    }
+}
+
 struct DSwarmCreated: Decodable { var room: String
     enum CodingKeys: String, CodingKey { case room }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); room = c.s(.room) } }
