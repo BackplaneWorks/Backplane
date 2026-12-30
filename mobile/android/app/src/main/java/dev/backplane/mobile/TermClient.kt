@@ -33,9 +33,8 @@ object Terms {
     /** A view shows this terminal: ask the hub for what this phone lacks (the g and from held) and for pushes from now on. */
     fun watch(key: String) {
         refs[key] = (refs[key] ?: 0) + 1
-        if (refs[key] != 1) return
         // An unwatch may have gone out behind the read that is still in flight.
-        if (key in reading) { rewatch.add(key); return }
+        if (key in reading) { if (refs[key] == 1) rewatch.add(key); return }
         scope.launch { fetch(key, "term.watch", true) }
     }
     /** The view left the screen (or the app went to the background): no more pushes; the last screen stays. */
