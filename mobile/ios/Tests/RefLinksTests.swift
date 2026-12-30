@@ -57,6 +57,33 @@ for source in ["50%", "100%Backplane", "%Backplane-x", "%Backplane.txt", "%unkno
     check(message(source) == source, "no project substitution: \(source)")
 }
 
+// The same row can be painted before the sidebar arrives, after a rename and on another hub.
+var parses = 0
+func cachedRow(_ text: String, _ directory: DProjectLinks) -> String? {
+    let result = DLinkedCache.value(text, projects: directory) {
+        parses += 1
+        var out = AttributedString()
+        for run in dNameText(text, links: [], projects: directory, words: words).runs {
+            out.append(dLinkSpan(run.text, url: run.url))
+        }
+        return out
+    }
+    return result.runs.compactMap { $0.link?.absoluteString }.first
+}
+for (directory, target) in [(DProjectLinks(), nil as String?), (projects, "backplane://project/p1"),
+                            (DProjectLinks([("p1", "Renamed")]), nil), (DProjectLinks([("p9", "Backplane")]), "backplane://project/p9")] {
+    let before = parses
+    for _ in 0..<2 { check(cachedRow("%Backplane", directory) == target, "directory change") }
+    check(parses == before + 1, "one parse per directory")
+}
+let spaced = DProjectLinks([("p0", " off"), ("p1", "off")])
+for text in ["100%", "100 %", "50 % off"] {
+    let before = parses
+    for _ in 0..<2 { check(cachedRow(text, spaced) == nil, "plain percentage: \(text)") }
+    check(parses == before + 1, "reuse percentage: \(text)")
+    check(dNameLinks(text, links: [], projects: spaced, words: words) == text, "plain Markdown percentage")
+}
+
 let cases: [(String, String, String, DLinkTarget.Kind)] = [
     ("%Backplane · Thread Title", "thread", "lab~t1", .thread),
     ("%OpenRF Tester · Room Name", "room", "r1", .room),
