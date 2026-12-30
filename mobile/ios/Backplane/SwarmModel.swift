@@ -312,6 +312,12 @@ enum Swarm {
         if row.provider.isEmpty { row.provider = providers(models).first ?? "" }
         return row
     }
+    static func drafts(_ models: [String: [DModelRow]], keeping members: [DSwarmMemberDraft]) -> [DSwarmMemberDraft] {
+        var rows = members.map { draft(models, keeping: $0) }
+        while rows.count < minMembers { rows.append(draft(models)) }
+        return rows
+    }
+
     /// The sheet can send: a topic and from 2 to 128 members, each with a provider.
     static func canCreate(topic: String, members: [DSwarmMemberDraft]) -> Bool {
         !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (minMembers...maxMembers).contains(members.count) && members.allSatisfy { !$0.provider.isEmpty }

@@ -417,6 +417,8 @@ struct DataNewSwarmSheet: View {
     @State private var seed = ""
     @State private var members: [DSwarmMemberDraft] = []
     @State private var models: [String: [DModelRow]] = [:]
+    @State private var modelProblem = ""
+    @State private var modelAttempt = 0
     @State private var busy = false
     @State private var error = ""
     private var owner: DProject? { client.projects.first { $0.id == project } }
@@ -434,6 +436,10 @@ struct DataNewSwarmSheet: View {
                 TextField(Tr.k("ios.swarm.goal"), text: $goal, axis: .vertical).dmono(13).lineLimit(1...3).padding(10).dbox().accessibilityIdentifier("data.swarm.new.goal")
                 TextField(Tr.k("ios.swarm.seed"), text: $seed, axis: .vertical).dmono(13).lineLimit(3...8).padding(10).dbox().accessibilityIdentifier("data.swarm.new.seed")
                 DHeading(text: Tr.t("Members")).padding(.top, 4)
+                if !modelProblem.isEmpty {
+                    Text(Tr.t(modelProblem)).dmono(12).foregroundStyle(BackplaneDesign.bad)
+                    Button(Tr.t("Retry")) { modelAttempt += 1 }.buttonStyle(DButton())
+                }
                 ForEach($members) { $m in
                     let i = members.firstIndex { $0.id == m.id } ?? 0, id = m.id
                     DataSwarmMemberRow(member: $m, models: models, places: client.swarmPlaces, index: i, remove: members.count > Swarm.minMembers ? { members.removeAll { $0.id == id } } : nil)
@@ -452,11 +458,17 @@ struct DataNewSwarmSheet: View {
         }
         .background(BackplaneDesign.panel)
         .presentationDetents([.large]).dataSheet()
-        .task {
-            models = await client.modelsList()
-            await client.loadSwarms()   // where a member may run, as the machines answer now
-            if members.isEmpty { members = (0..<Swarm.minMembers).map { _ in Swarm.draft(models) } }
+        .task(id: modelAttempt) {
+            modelProblem = ""
+            do {
+                let choices = try await client.modelsList()
+                guard !Task.isCancelled else { return }
+                guard !Swarm.providers(choices).isEmpty else { modelProblem = Tr.k("gpui.no.models"); return }
+                models = choices
+                members = Swarm.drafts(models, keeping: members)
+            } catch { if !Task.isCancelled { modelProblem = error.localizedDescription } }
         }
+        .task { await client.loadSwarms() }
     }
     private func start() async {
         busy = true; defer { busy = false }; error = ""
@@ -477,6 +489,8 @@ struct DataSwarmAddSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var member = DSwarmMemberDraft()
     @State private var models: [String: [DModelRow]] = [:]
+    @State private var modelProblem = ""
+    @State private var modelAttempt = 0
     @State private var busy = false
     @State private var error = ""
     var body: some View {
@@ -486,6 +500,10 @@ struct DataSwarmAddSheet: View {
                 Button(Tr.t("Cancel")) { dismiss() }.dmono(13).foregroundStyle(BackplaneDesign.dim)
             }
             DataSwarmMemberRow(member: $member, models: models, places: places, index: 0, remove: nil)
+            if !modelProblem.isEmpty {
+                Text(Tr.t(modelProblem)).dmono(12).foregroundStyle(BackplaneDesign.bad)
+                Button(Tr.t("Retry")) { modelAttempt += 1 }.buttonStyle(DButton())
+            }
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
             HStack {
                 Spacer()
@@ -495,7 +513,16 @@ struct DataSwarmAddSheet: View {
         }
         .padding(14).background(BackplaneDesign.panel)
         .presentationDetents([.medium]).dataSheet()
-        .task { models = await client.modelsList(); member = Swarm.draft(models, keeping: member) }
+        .task(id: modelAttempt) {
+            modelProblem = ""
+            do {
+                let choices = try await client.modelsList()
+                guard !Task.isCancelled else { return }
+                guard !Swarm.providers(choices).isEmpty else { modelProblem = Tr.k("gpui.no.models"); return }
+                models = choices
+                member = Swarm.draft(models, keeping: member)
+            } catch { if !Task.isCancelled { modelProblem = error.localizedDescription } }
+        }
     }
     private func add() async {
         busy = true; defer { busy = false }; error = ""
