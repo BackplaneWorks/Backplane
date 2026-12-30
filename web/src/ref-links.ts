@@ -98,7 +98,11 @@ export function linkPill(uri: string, label: string, links: MessageLink[] | unde
   part(a, "span", "bp-ref-label", words.slice(sigil.length));
   a.addEventListener("click", (ev) => {
     ev.preventDefault();
-    if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+    // a drag over the text around it selects, and opens nothing; the press itself selects the whole pill (`user-select: all`)
+    const sel = typeof window !== "undefined" ? window.getSelection() : null, bare = (x: string) => x.replace(/\s+/g, "");
+    const selected = bare(sel?.toString() ?? "");
+    if (selected && selected !== bare(words)) return;
+    if (selected) sel?.removeAllRanges();
     open?.(to);
   });
   return a;
