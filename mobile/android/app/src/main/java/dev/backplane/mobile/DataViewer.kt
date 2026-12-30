@@ -2376,10 +2376,16 @@ private fun QuickEdit(thread: DThread, path: String, b: ByteArray, saved: (ByteA
     val dirty = text.text != base
     val canSave = dirty && loaded != null && loaded?.truncated != true && !busy
     fun save(over: Boolean) {
-        val l = loaded ?: return; busy = true
+        if (busy) return
+        val l = loaded ?: return
+        val sent = text.text
+        val sha = if (over) conflict ?: return else l.sha
+        busy = true
         scope.launch {
-            when (val r = DataClient.fileSave(thread.id, path, text.text, if (over) conflict ?: "" else l.sha)) {
-                is DataClient.Saved.Ok -> { loaded = l.copy(text = text.text, sha = r.sha); conflict = null; note = Msg.android_files_saved; saved(text.text.toByteArray()) }
+            when (val r = DataClient.fileSave(thread.id, path, sent, sha)) {
+                is DataClient.Saved.Ok -> { loaded = l.copy(text = sent, sha = r.sha); conflict = null
+                    note = if (text.text == sent) Msg.android_files_saved else ""
+                    saved(sent.toByteArray()) }
                 is DataClient.Saved.Conflict -> { conflict = r.sha; note = Msg.android_files_conflict }
                 is DataClient.Saved.Failed -> note = r.why
             }
