@@ -48,12 +48,32 @@ def evaluate(row):
                 status="PASS" if passed else "FAIL")
 
 
+def markdown(results):
+    def fmt(v):
+        return "-" if v is None else str(v)
+    lines = ["| Check | Measured | Min | Max | Result | Source |", "|---|---|---|---|---|---|"]
+    for r in results:
+        m = r.get("measured")
+        meas = "-" if not m else (str(m[0]) if m[0] == m[1] else f"{m[0]}..{m[1]}")
+        unit = r.get("unit", "")
+        src = r.get("source") or r.get("reason", "")
+        lines.append(f"| {r.get('item') or 'row ' + str(r.get('row'))} | {meas} {unit} | {fmt(r.get('minimum'))} | "
+                     f"{fmt(r.get('maximum'))} | {r['status']} | {src} |")
+    counts = {k: sum(1 for r in results if r["status"] == k) for k in ("PASS", "FAIL", "UNVERIFIED")}
+    lines.append("")
+    lines.append(f"{counts['PASS']} pass, {counts['FAIL']} fail, {counts['UNVERIFIED']} unverified")
+    return "\n".join(lines)
+
+
 def main():
-    if len(sys.argv) != 2:
-        print("Usage: python review.py checks.json", file=sys.stderr)
+    args = sys.argv[1:]
+    as_md = "--md" in args
+    args = [a for a in args if a != "--md"]
+    if len(args) != 1:
+        print("Usage: python review.py [--md] checks.json", file=sys.stderr)
         return 2
     try:
-        rows = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"),
+        rows = json.loads(Path(args[0]).read_text(encoding="utf-8-sig"),
                           parse_float=Decimal, parse_int=Decimal)
         if not isinstance(rows, list) or not rows:
             raise ValueError("expected a nonempty check list")
@@ -67,7 +87,7 @@ def main():
         except (ValueError, DecimalException) as exc:
             results.append(dict(row=index, item=row.get("item") if isinstance(row, dict) else None,
                                 status="UNVERIFIED", reason=str(exc)))
-    print(json.dumps(results, default=str, indent=2))
+    print(markdown(results) if as_md else json.dumps(results, default=str, indent=2))
     states = {r["status"] for r in results}
     return 1 if "FAIL" in states else 2 if "UNVERIFIED" in states else 0
 
