@@ -172,6 +172,8 @@ export class FocusView {
   private snap: FocusSnapshot = { enabled: false, soloCalendar: false, rhythm: "adaptive", pendingCount: 0 };
   private briefTab: "morning" | "eod" = "morning";
   private errorText = "";
+  /** What the panel shows, as text: the same again is not drawn again. */
+  private drawn = "";
   private toast: { text: string; undoDecisionId?: string } | null = null;
 
   constructor(hub: HubClient, onStateChange: (snap: FocusSnapshot) => void) {
@@ -261,8 +263,16 @@ export class FocusView {
     if (this.backdrop) this.render();
   }
 
+  /** Draws the panel when what it shows has changed. The place in the list and the focused button stay: the button is found by what it does to
+   * which item, never by its position. */
   private render(): void {
     if (!this.backdrop) return;
+    const now = JSON.stringify([this.snap, this.briefTab, this.errorText, this.toast]);
+    if (now === this.drawn && this.backdrop.firstChild) return;
+    this.drawn = now;
+    const top = this.backdrop.querySelector(".bp-focus-body")?.scrollTop ?? 0;
+    const had = document.activeElement;
+    const focused = had && this.backdrop.contains(had) ? had.getAttribute("data-testid") : null;
     const card = document.createElement("div");
     card.className = "bp-focus-card";
 
@@ -318,11 +328,13 @@ export class FocusView {
     const body = document.createElement("div");
     body.className = "bp-focus-body";
 
+    // Above the list, not in it: seen wherever the list is scrolled to
+    const notes: HTMLElement[] = [];
     if (this.errorText) {
       const errEl = document.createElement("div");
       errEl.className = "bp-focus-error";
       errEl.textContent = this.errorText;
-      body.appendChild(errEl);
+      notes.push(errEl);
     }
 
     if (this.toast) {
@@ -355,10 +367,11 @@ export class FocusView {
       dis.type = "button";
       dis.className = "bp-focus-btn bp-focus-btn-quiet";
       dis.textContent = trs("Close");
+      dis.setAttribute("data-testid", "focus-toast-close");
       dis.addEventListener("click", () => { this.toast = null; this.render(); });
       actRow.appendChild(dis);
       tEl.appendChild(actRow);
-      body.appendChild(tEl);
+      notes.push(tEl);
     }
 
     // Brief & Overnight Handoff Strip
@@ -370,8 +383,10 @@ export class FocusView {
     // Zone 3: Radar
     body.appendChild(this.renderRadarZone());
 
-    card.append(head, body);
+    card.append(head, ...notes, body);
     this.backdrop.replaceChildren(card);
+    body.scrollTop = top;
+    if (focused) [...card.querySelectorAll<HTMLElement>("button")].find((b) => b.getAttribute("data-testid") === focused)?.focus({ preventScroll: true });
   }
 
   private renderBriefStrip(): HTMLElement {
@@ -503,6 +518,7 @@ export class FocusView {
               btn.type = "button";
               btn.className = "bp-focus-btn bp-focus-btn-primary";
               btn.textContent = trs("Run overnight");
+              btn.setAttribute("data-testid", `focus-overnight-${pr.id}`);
               btn.addEventListener("click", () => {
                 void this.runRpc("focus.overnight.launch", { briefId: eod.id, proposalId: pr.id });
               });
@@ -740,6 +756,7 @@ export class FocusView {
         b.type = "button";
         b.className = act === primaryAct ? "bp-focus-btn bp-focus-btn-primary" : "bp-focus-btn bp-focus-btn-quiet";
         b.textContent = lbl;
+        b.setAttribute("data-testid", `focus-radar-${r.source}-${r.id}-${act}`);
         b.addEventListener("click", () => {
           void this.runRpc("focus.radar.act", { id: r.id, source: r.source, action: act });
         });

@@ -5770,6 +5770,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   color: var(--bad);
   font-size: 12px;
 }
+.bp-focus-card > .bp-focus-error, .bp-focus-card > .bp-focus-preview { margin: 12px 20px 0; }
 .bp-focus-brief {
   padding: 16px;
   background: var(--panel);
