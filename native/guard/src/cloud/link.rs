@@ -210,14 +210,21 @@ fn valid_device_id(s: &str) -> bool {
     (16..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// This desktop hub's id: made once, then the same on every run.
+/// This desktop hub's id: made once, then the same on every run. To the server a new id is another machine, so one is made only when there is
+/// none: a file that cannot be read is an error and stays, a damaged one is kept beside the new one.
 fn device_id(dir: &Path) -> anyhow::Result<String> {
     let path = device_id_path(dir);
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let id = text.trim();
-        if valid_device_id(id) {
-            return Ok(id.to_string());
+    match std::fs::read(&path) {
+        Ok(b) => {
+            if let Some(id) = std::str::from_utf8(&b).ok().map(str::trim).filter(|id| valid_device_id(id)) {
+                return Ok(id.to_string());
+            }
+            let kept = dir.join(format!("device-id.unreadable-{}", OffsetDateTime::now_utc().unix_timestamp()));
+            std::fs::rename(&path, &kept).with_context(|| format!("write {}", kept.display()))?;
+            tracing::warn!("cloud link: {} is damaged; it is kept as {}", path.display(), kept.display());
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     }
     let id = super::core::random_token(24);
     let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(32).collect();
@@ -378,7 +385,6 @@ pub async fn run_desktop_link(opts: LinkOpts) -> anyhow::Result<Stop> {
         bail!("--name must not be empty");
     }
     ensure_state_dir(&opts.state_dir)?;
-    let device = device_id(&opts.state_dir)?;
 
     let mut tunnel = TunnelHandle::new();
     if let Some(token_file) = opts.hub_token_file.clone() {
@@ -404,7 +410,12 @@ pub async fn run_desktop_link(opts: LinkOpts) -> anyhow::Result<Stop> {
             Some(link) => link,
             None => {
                 emit(json!({ "event": "linking" }));
-                match link_now(&opts, &api, &token, &device, relink).await {
+                // asked for only here: a link that is current needs no id
+                let linked = match device_id(&opts.state_dir) {
+                    Ok(device) => link_now(&opts, &api, &token, &device, relink).await,
+                    Err(e) => Err(LinkError::Retry(bridge::scrub_err(&format!("{e:#}")))),
+                };
+                match linked {
                     Ok(link) => {
                         force_link = false;
                         relink = false;
@@ -562,6 +573,26 @@ mod tests {
             assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
         }
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_device_id_is_kept_beside_the_new_one_and_a_failed_write_loses_none() {
+        for bad in [&b"half-of-an"[..], b"", b"\xff\xfe not text at all"] {
+            let d = tmp("id-damaged");
+            std::fs::write(device_id_path(&d), bad).unwrap();
+            let id = device_id(&d).unwrap();
+            assert_eq!(device_id(&d).unwrap(), id);
+            let kept: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()).filter(|p| *p != device_id_path(&d)).collect();
+            assert_eq!(kept.len(), 1, "{kept:?}");
+            assert!(kept[0].file_name().unwrap().to_str().unwrap().starts_with("device-id.unreadable-"), "{kept:?}");
+            assert_eq!(std::fs::read(&kept[0]).unwrap(), bad);
+        }
+        // the new one cannot be written (a folder is in the way of its first copy): an error, and what was there is untouched
+        let d = tmp("id-write");
+        write_private(&device_id_path(&d), b"0123456789abcdef\n").unwrap();
+        std::fs::create_dir(d.join(format!(".device-id.{}.tmp", std::process::id()))).unwrap();
+        assert!(write_private(&device_id_path(&d), b"another-id-of-this-hub\n").is_err());
+        assert_eq!(device_id(&d).unwrap(), "0123456789abcdef");
     }
 
     #[test]

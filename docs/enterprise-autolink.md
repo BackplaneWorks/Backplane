@@ -38,9 +38,11 @@ client draws that, and none decides anything:
    enrollment token in this flow.
 3. It opens the mTLS tunnel and reports `linking`, `linked`, `connected`, `disconnected`, `error`, `stopped` on stdout; the hub
    turns those into `autolink.state` for the UI.
-4. Restart: the same device id links onto the same machine row. Certificate near expiry, revoked, or a server CA change: it
-   links again by itself. Sign-out: the hub runs `backplane cloud unlink` (certificates revoked, machine ended), stops the process and
-   the key and certificate are deleted. A sign-in revoked on the server stops the link with `auth_expired`.
+4. Restart: the same device id links onto the same machine row. A device id that cannot be read is never replaced (a new one
+   would be a second machine): the reason is shown and it tries again; a damaged one is kept beside the new one. Certificate
+   near expiry, revoked, or a server CA change: it links again by itself. Sign-out: the hub runs `backplane cloud unlink`
+   (certificates revoked, machine ended), stops the process and the key and certificate are deleted. A sign-in revoked on the
+   server stops the link with `auth_expired`.
 
 ## Security properties (each asserted by the E2E)
 
