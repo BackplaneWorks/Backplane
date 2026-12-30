@@ -534,17 +534,25 @@ impl Voice {
             "status" => { self.refresh(hub).await; Ok(()) }
             "install" => self.op_job(hub, client, "local-install", m).await,
             "remove" => self.op_job(hub, client, "local-remove", m).await,
-            "speaker-reset" => { let _ = std::fs::remove_file(super::speaker::path(&hub.cfg.home)); hub.set_info("voice.print", "0").await; Ok(()) }
+            "speaker-reset" => { remove_setting(super::speaker::path(&hub.cfg.home))?; hub.set_info("voice.print", "0").await; Ok(()) }
             "jev-test" => {
                 let model = super::eot::Cfg::of(&prefs(hub).await).model; hub.set_info("voice.eot.test", "").await;
                 let v = match super::jev::test(&hub.cfg.home, &model).await { Ok(r) => json!({"results": r.iter().map(|(d, p, ms)| json!({"draft": d, "p": p, "ms": ms})).collect::<Vec<_>>()}), Err(e) => json!({"error": e}) };
                 hub.set_info("voice.eot.test", &v.to_string()).await; Ok(())
             }
-            "unkey" => { let _ = std::fs::remove_file(key_path(&hub.cfg.home)); self.refresh(hub).await; Ok(()) }
+            "unkey" => { remove_setting(key_path(&hub.cfg.home))?; self.refresh(hub).await; Ok(()) }
             _ => Err("unknown voice request".into()),
         }
     }
 }
+fn remove_setting(file: std::path::PathBuf) -> Result<(), String> {
+    match std::fs::remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not remove the voice setting: {e}")),
+    }
+}
+
 /// Settings from a chip, in one batch (a blank value removes an entry).
 pub async fn commit(hub: &Hub, kv: &[(String, String)]) -> Result<(), String> {
     if kv.is_empty() { return Ok(()) }

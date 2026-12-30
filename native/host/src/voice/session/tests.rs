@@ -550,3 +550,16 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
     let lit: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).filter_map(|b| b["label"].as_str()).collect();
     assert_eq!(lit, vec!["On"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_voice_removal_is_not_success() {
+    let _guard = ONE.lock().await;
+    let r = rig("remove-failed").await;
+    let print = crate::voice::speaker::path(&r.home);
+    std::fs::create_dir_all(&print).unwrap();
+    std::fs::create_dir_all(key_path(&r.home)).unwrap();
+    assert!(r.v.op(&r.hub, 1, "speaker-reset").await.is_err());
+    assert!(r.v.op(&r.hub, 1, "unkey").await.is_err());
+    std::fs::remove_dir(print).unwrap();
+    assert!(r.v.op(&r.hub, 1, "speaker-reset").await.is_ok());
+}
