@@ -112,6 +112,9 @@ test/kicad_embed/
   embed_agent_resilience_e2e.sh                # Suite 3 (9 checks in stock|fork; 8 in spike): live agent IPC + GAL diff + Ctrl+Z, SIGSTOP grab_escape, close(ask), GPUI SIGKILL save-set hot-swap, KiCad SIGKILL + restart + close
   embed_xprobe_e2e.sh                           # Suite 4 (6 checks on bp.8, 7 on bp.9): chat link -> KiCad selection (GetSelection) + zoom, editor.kicad.select, KiCad selection -> viewer (bp.9), chat link -> viewer zoom
   embed_sim_e2e.sh                              # KiCad's Simulator as the Simulation tab (bp.13.2 sim-frame; skips itself without it): rail entry, child of the pane at its rectangle, keys and Ctrl+K, Schematic and back with the same window, Ctrl+W to View and open again; SIM_OLD=1: an older runtime (bp.12.1) has no entry, no tab
+  embed_two_windows_e2e.sh                      # the schematic and the board in two windows: out, both out, back by button and by window close, a click in one lights (Backplane-eCAD) or selects (KiCad) the part in the other, an agent's edit and undo, Ctrl+Alt+O. ENGINE=blood|fork picks the editor, CLIENT_BIN and HUB_BIN the builds
+  lib/two_windows.py                            # its checks: the client's report, pixels, and KiCad's own selection
+  win_embed_e2e.py parts                        # the same for KiCad on a Windows desktop (Win32 parents, rectangles, focus)
   run_all.sh                                   # sequential RAM-light runner (strictly one KiCad process at a time)
 ```
 

@@ -1510,7 +1510,7 @@ impl Render for Backplane {
         // (not on Linux yet: its e2e scripts and dev-reload.sh find this window by the start's title; they move to WM_CLASS first)
         #[cfg(not(target_os = "linux"))]
         if !self.data.is_null() { let t = crate::screens::detach::main_title(&self.data, self.project_page.as_deref()); if t != self.screens.detach.main_title { window.set_window_title(&t); self.screens.detach.main_title = t; } }
-        crate::screens::detach::note_main(window); if let Ok(mut h) = crate::screens::detach::HINT.lock() { *h = crate::keys::hint(&self.local, "viewer-window"); } self.viewer_restore(window, cx);
+        crate::screens::detach::note_main(window); if let Ok(mut h) = crate::screens::detach::HINT.lock() { *h = crate::keys::hint(&self.local, "viewer-window"); } if let Ok(mut h) = crate::screens::detach::EDITOR_HINT.lock() { *h = crate::keys::hint(&self.local, "editor-window"); } self.viewer_restore(window, cx);
         self.voice_watch(window.is_window_active()); // always on: the open thread and the window's focus, to the hub when they change
         self.screens.plots[0].layers_key = crate::keys::hint(&self.local, "layers");
         let t_render = std::time::Instant::now();
@@ -1685,7 +1685,7 @@ impl Render for Backplane {
         // whether the page holds the embedded editor this frame (popped out: its own window does), from this frame's state: macOS hides
         // KiCad's frame by it when the pane is not drawn (#1199: the viewer closed, the PCB Editor stayed on screen)
         if let Some(p) = self.screens.kicad.clone() {
-            if p.read(cx).needs_theme_sync(light) { p.update(cx, |p, cx| p.set_light(light, cx)); }
+            for p in self.kicad_panes() { if p.read(cx).needs_theme_sync(light) { p.update(cx, |p, cx| p.set_light(light, cx)); } }
             let mine = self.kicad_for(thread, cx).is_some();
             let in_page = self.screens.kicad_window.is_some() || (!docked && mine && crate::screens::viewer::holds_editor(thread));
             // #1345: off screen because the person moved away (another thread or design, or the viewer closed or on another page): the hub
@@ -1832,7 +1832,7 @@ impl Render for Backplane {
         crate::screens::combo::schedule(&mut self.screens.pick.reset_tick, &thread["combo"], chrome, cx);
         // Keep GPUI's text target for hand-back and IME. The native pane has its own
         // keyboard focus even while GPUI considers the top-level active.
-        let native_keys = self.screens.kicad.as_ref().is_some_and(|p| p.read(cx).has_keyboard_in(window));
+        let native_keys = self.kicad_panes().iter().any(|p| p.read(cx).has_keyboard_in(window));
         if self.input.read(cx).native_keys != native_keys { self.input.update(cx, |i, _| i.native_keys = native_keys); }
         let composer_focused = self.input.read(cx).has_keyboard(window);
         let quiet = Value::Null; let box_thread = if chrome { thread } else { &quiet };
@@ -2055,7 +2055,7 @@ impl Render for Backplane {
             /* i18n-ok: registered controls the e2e drivers press */ for (i, p) in crate::screens::viewer::mech_parts(&thread["viewer"]).into_iter().enumerate() { ctl.push(CtlEntry { id: format!("mech-part-{i}"), label: p.label, ctl: Ctl::Node("mech-part".into(), p.value) }); }
             // the viewer bar's Open in KiCad, and the Subagents panel's row buttons (Release, Cancel, Stop: `<act>-<value>`, as the rows name them)
             /* i18n-ok: registered controls the e2e drivers press */ if crate::screens::viewer::is_open(thread) && crate::screens::viewer::has_design(&thread["viewer"]) { let alt = crate::screens::viewer::is_altium(&thread["viewer"]); ctl.push(CtlEntry { id: if alt { "ui:Open in Altium" } else { "ui:Open in KiCad" }.into(), label: if alt { "Open in Altium" } else { "Open in KiCad" }.into(), ctl: Ctl::Node("kicad-open".into(), crate::screens::viewer::shown_key(&thread["viewer"])) });
-                /* i18n-ok: registered controls the e2e drivers press */ if crate::viewers::kicad_pane::local(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), thread) { ctl.push(CtlEntry { id: "ui:Edit".into(), label: "Edit".into(), ctl: Ctl::KicadEdit(true) }); if thread["viewer"]["gerbers"] == true && thread["viewer"]["gerberFiles"].as_array().is_some_and(|a| !a.is_empty()) && crate::viewers::kicad_pane::GERBVIEW.load(std::sync::atomic::Ordering::Relaxed) { ctl.push(CtlEntry { id: "ui:Open in GerbView".into(), label: "Open in GerbView".into(), ctl: Ctl::KicadAct("gerbview".into()) }); } if self.screens.kicad.is_some() { /* i18n-ok: ctl ids the drivers press */ for (k, l) in crate::viewers::kicad_pane::TABS { ctl.push(CtlEntry { id: format!("kicad-tab:{k}"), label: (*l).into(), ctl: Ctl::KicadAct((*k).into()) }); } if self.screens.kicad.as_ref().is_some_and(|p| p.read(cx).failed()) { ctl.push(CtlEntry { id: "kicad:retry".into(), label: "Try again".into(), ctl: Ctl::KicadAct("retry".into()) }); } if self.screens.kicad.as_ref().is_some_and(|p| crate::viewers::kicad_pane::open_again(&p.read(cx).seen_info())) { ctl.push(CtlEntry { id: "kicad:open-again".into(), label: "Open the editor again".into(), ctl: Ctl::KicadAct("retry".into()) }); } for (a, l) in [("full", "Full size"), ("screen", "Full screen"), ("popout", "Pop out"), ("popin", "Pop back in")] { ctl.push(CtlEntry { id: format!("kicad:{a}"), label: l.into(), ctl: Ctl::KicadAct(a.into()) }); } } ctl.push(CtlEntry { id: "ui:View".into(), label: "View".into(), ctl: Ctl::KicadEdit(false) }); } }
+                /* i18n-ok: registered controls the e2e drivers press */ if crate::viewers::kicad_pane::local(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), thread) { ctl.push(CtlEntry { id: "ui:Edit".into(), label: "Edit".into(), ctl: Ctl::KicadEdit(true) }); if thread["viewer"]["gerbers"] == true && thread["viewer"]["gerberFiles"].as_array().is_some_and(|a| !a.is_empty()) && crate::viewers::kicad_pane::GERBVIEW.load(std::sync::atomic::Ordering::Relaxed) { ctl.push(CtlEntry { id: "ui:Open in GerbView".into(), label: "Open in GerbView".into(), ctl: Ctl::KicadAct("gerbview".into()) }); } if self.screens.kicad.is_some() { /* i18n-ok: ctl ids the drivers press */ for (k, l) in crate::viewers::kicad_pane::TABS { ctl.push(CtlEntry { id: format!("kicad-tab:{k}"), label: (*l).into(), ctl: Ctl::KicadAct((*k).into()) }); } if self.screens.kicad.as_ref().is_some_and(|p| p.read(cx).failed()) { ctl.push(CtlEntry { id: "kicad:retry".into(), label: "Try again".into(), ctl: Ctl::KicadAct("retry".into()) }); } if self.screens.kicad.as_ref().is_some_and(|p| crate::viewers::kicad_pane::open_again(&p.read(cx).seen_info())) { ctl.push(CtlEntry { id: "kicad:open-again".into(), label: "Open the editor again".into(), ctl: Ctl::KicadAct("retry".into()) }); } for (a, l) in [("full", "Full size"), ("screen", "Full screen"), ("popout", "Pop out"), ("popin", "Pop back in")] { ctl.push(CtlEntry { id: format!("kicad:{a}"), label: l.into(), ctl: Ctl::KicadAct(a.into()) }); } for a in ["part", "unpart", "part-close"] { for k in crate::viewers::kicad_parts::PARTS { ctl.push(CtlEntry { id: format!("kicad:{a}:{k}"), label: String::new(), ctl: Ctl::KicadAct(format!("{a}:{k}")) }); } } } ctl.push(CtlEntry { id: "ui:View".into(), label: "View".into(), ctl: Ctl::KicadEdit(false) }); } }
             if self.screens.solidcraft.is_some() {
                 /* i18n-ok: ctl ids for e2e drivers */ for (id, label, act) in [("solidcraft:install", "Install SolidCraft", "install"), ("solidcraft:retry", "Try again", "retry"), ("solidcraft:full", "Full screen", "full"), ("solidcraft:detach", "Pop out", "detach"), ("solidcraft:bring_back", "Bring back", "bring_back"), ("solidcraft:close", "Close", "close")] {
                     ctl.push(CtlEntry { id: id.into(), label: label.into(), ctl: Ctl::SolidCraftAct(act.into()) });
@@ -2117,7 +2117,7 @@ impl Render for Backplane {
             cx.intercept_keystrokes(move |ev, _, cx| {
                 let key = ev.keystroke.unparse();
                 if let Ok(mut l) = crate::viewers::kicad_pane::LAST_KEY.lock() { *l = Some((key.clone(), std::time::Instant::now())); }
-                let _ = weak.update(cx, |this, cx| if let Some(p) = this.screens.kicad.clone() { p.update(cx, |p, _| p.typed_in_backplane(&key)); });
+                let _ = weak.update(cx, |this, cx| for p in this.kicad_panes() { p.update(cx, |p, _| p.typed_in_backplane(&key)); });
             }).detach();
         }
         // a key typed in Backplane (and, below, a press on the window's root): noted, so a KiCad install's reopen hands KiCad the keyboard

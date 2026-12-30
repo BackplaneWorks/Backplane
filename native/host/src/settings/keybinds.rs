@@ -696,6 +696,10 @@ fn catalog(overrides: &Map) -> Vec<Value> {
                 "Detach viewer",
                 "Move the design into a separate window or dock it",
             ),
+            "editor-window" => (
+                "Editor window",
+                "Open the schematic or the board in its own window, or dock it",
+            ),
             "perf" => (
                 "Performance overlay",
                 "Inspect render times and recent activity",

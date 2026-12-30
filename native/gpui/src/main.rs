@@ -99,7 +99,8 @@ impl Backplane {
     pub(crate) fn kicad_bring(&mut self,thread:&str,frame:&str,cx:&mut Context<Self>){
         if frame.is_empty()||!(self.selected==thread||self.selected.ends_with(&format!("|{thread}"))) {return}
         let Some(p)=self.screens.kicad.clone() else {return};
-        if !p.read(cx).in_page||p.read(cx).tab()==frame {return}
+        // an editor in a window of its own is on show there
+        if !p.read(cx).in_page||p.read(cx).tab()==frame||p.read(cx).is_apart(frame) {return}
         eprintln!("GPUI_LOG {}",serde_json::json!({"kicad_bring":frame,"from":p.read(cx).tab()}));
         let f=frame.to_string(); p.update(cx,|p,cx|p.show_kind_as(&f,"an agent's viewer_show (issue 1355)",crate::viewers::kicad_pane::ShowBy::Automatic,cx)); cx.notify(); // i18n-ok: a debug log cause
     }
@@ -295,10 +296,10 @@ impl Backplane {
             Event::KicadReply(m,reply)=>self.kicad_reply(m,reply,cx),
             Event::SolidCraftReply(m,reply)=>self.solidcraft_reply(m,reply,cx),
             Event::KicadComment(text)=>self.kicad_comment(&text,cx),
-            Event::KicadProgress(text)=>{if let Some(p)=self.screens.kicad.clone(){let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();p.update(cx,|p,cx|p.set_progress(v,cx));}},
+            Event::KicadProgress(text)=>{let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();for p in self.kicad_panes(){p.update(cx,|p,cx|p.set_progress(v.clone(),cx));}},
             Event::Mgmt(key,text)=>{{let viewer=&self.data["thread"]["viewer"];let open=if viewer["open"]=="review" {viewer["review"]["tabs"].as_array().is_some_and(|tabs|tabs.iter().any(|t|t["page"]=="checks" && t["on"]==true))}else{screens::mgmt::shows(viewer["open"].as_str().unwrap_or("")) && self.screens.mgmt.peek()["open"]=="checks"};if !key.starts_with("review.clicked.") || key.strip_prefix("review.clicked.")==Some(self.screens.mgmt.digest.as_str()){screens::mgmt_checks::seen(&self.screens.mgmt.checks,&key,&text,open);}}if self.screens.mgmt.info(&key,&text){self.ui_epoch+=1;cx.notify();}},
-            Event::KicadReload(text)=>{if let Some(p)=self.screens.kicad.clone(){let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();p.update(cx,|p,cx|p.set_reload(v,cx));}},
-            Event::KicadCoedit(text)=>{if let Some(p)=self.screens.kicad.clone(){let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();p.update(cx,|p,cx|p.set_coedit(v,cx));}},
+            Event::KicadReload(text)=>{let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();for p in self.kicad_panes(){p.update(cx,|p,cx|p.set_reload(v.clone(),cx));}},
+            Event::KicadCoedit(text)=>{let v:serde_json::Value=serde_json::from_str(&text).unwrap_or_default();for p in self.kicad_panes(){p.update(cx,|p,cx|p.set_coedit(v.clone(),cx));}},
             Event::Moved(home,ws,token_file,paired)=>{self.studio_close();
                 self.screens.attacher.batches.clear();self.screens.attacher.removing.clear();
                 eprintln!("GPUI_LOG {}",serde_json::json!({"hub":"using","text":home.clone().unwrap_or_default()}));

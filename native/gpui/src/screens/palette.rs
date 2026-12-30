@@ -26,7 +26,7 @@ pub fn shortcut(it: &Item, current: &str, l: &crate::local::Local) -> String {
 }
 
 #[derive(Default)]
-pub struct Palette { can_embed: bool, pub(crate) viewer_out: bool, pub(crate) editor_active: bool, pub(crate) solidcraft_open: bool, pub(crate) solidcraft_popped: bool, pub(crate) solidcraft_full: bool, pub(crate) solidcraft_installed: Option<bool>, pub focus: bool, pub open: bool, pub input: Option<Entity<Composer>>, pub q: String, pub ix: usize,
+pub struct Palette { can_embed: bool, pub(crate) viewer_out: bool, pub(crate) editors: Vec<(&'static str, bool)>, pub(crate) editor_active: bool, pub(crate) solidcraft_open: bool, pub(crate) solidcraft_popped: bool, pub(crate) solidcraft_full: bool, pub(crate) solidcraft_installed: Option<bool>, pub focus: bool, pub open: bool, pub input: Option<Entity<Composer>>, pub q: String, pub ix: usize,
     /// "Search in thread": the thread (its raw id) the box searches, "" for the whole palette
     pub scope: String,
     /// Find across threads (Ctrl+Shift+F): the box lists only what was said, and the threads named by the words
@@ -282,6 +282,9 @@ pub fn listed(data: &Value, p: &Palette) -> Vec<Item> {
     } else {
         all.push(Item { label: trs("Viewer: Pop out into its own window"), place: trs("viewer"), kind: "action", what: Do::Viewer("popout".into()), row: Value::Null });
     }
+    for (label, act) in crate::viewers::kicad_parts::palette_rows(&p.editors) {
+        all.push(Item { label, place: trs("viewer"), kind: "action", what: Do::Viewer(act), row: Value::Null });
+    }
     if p.solidcraft_installed == Some(false) {
         all.push(Item { label: trs("Install SolidCraft"), place: trs("Settings"), kind: "action", what: Do::SolidCraft("settings".into()), row: Value::Null });
     }
@@ -331,6 +334,10 @@ impl Backplane {
         self.screens.palette.editor_active = self.dock_editor_active(&self.data["thread"], self.screens.palette.can_embed, cx);
         self.screens.palette.solidcraft_open = self.screens.solidcraft.is_some();
         self.screens.palette.viewer_out = self.screens.detach.window.is_some();
+        self.screens.palette.editors = self.screens.kicad.as_ref().map_or_else(Vec::new, |p| {
+            let p = p.read(cx);
+            crate::viewers::kicad_parts::PARTS.into_iter().filter(|k| p.is_apart(k) || p.can_part(k)).map(|k| (k, p.is_apart(k))).collect()
+        });
         self.screens.palette.solidcraft_popped = self.screens.solidcraft.as_ref().is_some_and(|p| p.read(cx).popped);
         self.screens.palette.solidcraft_full = self.screens.solidcraft_full;
         self.screens.palette.solidcraft_installed = self.screens.solidcraft_infos.get("solidcraft.runtime").and_then(|v| v["installed"].as_bool());
@@ -389,6 +396,10 @@ impl Backplane {
             Do::Viewer(act) => match act.as_str() {
                 "dock" => self.viewer_dock(cx),
                 "show" => self.viewer_show_window(cx),
+                a if a.starts_with("in:") || a.starts_with("out:") => {
+                    let (to, kind) = a.split_once(':').unwrap_or_default();
+                    if let Some(kind) = crate::viewers::kicad_parts::part_kind(kind) { if to == "in" { self.kicad_part_in(kind, cx) } else { self.kicad_part_out(kind, cx) } }
+                }
                 _ => self.viewer_popout(None, cx),
             },
             Do::SolidCraft(act) => match act.as_str() {

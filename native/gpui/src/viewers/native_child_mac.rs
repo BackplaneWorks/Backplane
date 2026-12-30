@@ -189,6 +189,10 @@ fn own_pid() -> i64 { std::process::id() as i64 }
 // ---- the native_child API (see its X11 and Win32 versions) ----
 
 pub fn container_for(parent: u64, _key: &str) -> Option<u64> { (parent != 0).then_some(parent) }
+// KiCad here keeps all its frames over one window of ours: none goes to a window of its own (kicad_parts.rs `can_part`).
+pub fn take_frame(_frame: u64, _holder: u64, _container: u64) -> bool { false }
+pub fn give_frame(_frame: u64, _holder: u64) -> bool { false }
+pub fn focus_in_other_part(_container: u64) -> bool { false }
 pub fn move_frames(_old: u64, _new: u64) {}
 pub fn destroy(_container: u64) {}
 /// macOS: KiCad's frames are its own windows (no parenting): nothing to move out (the integrator, Nov 16).

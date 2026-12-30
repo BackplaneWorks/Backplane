@@ -6482,6 +6482,18 @@ gpui.detach.cmd.popout	Viewer: Pop out into its own window	ビューア: 別ウ�
 gpui.detach.key	Pop the viewer out into its own window, or dock it back	ビューアを別ウィンドウで開く／メインに戻す	Sacar el visor a su propia ventana, o volver a acoplarlo
 gpui.detach.cef.stranded	This browser cannot move between windows here. Dock the viewer back to use it.	このブラウザはここではウィンドウ間を移動できません。使うにはビューアをメインに戻してください。	Este navegador no puede moverse entre ventanas aquí. Vuelve a acoplar el visor para usarlo.
 gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
+gpui.editor.sch.away	The schematic is in its own window.	回路図は別ウィンドウで開いています。	El esquema está en su propia ventana.
+gpui.editor.pcb.away	The board is in its own window.	基板は別ウィンドウで開いています。	La placa está en su propia ventana.
+gpui.editor.show	Show window	ウィンドウを表示	Mostrar ventana
+gpui.editor.sch.out	Open the schematic in its own window	回路図を別ウィンドウで開く	Abrir el esquema en su propia ventana
+gpui.editor.pcb.out	Open the board in its own window	基板を別ウィンドウで開く	Abrir la placa en su propia ventana
+gpui.editor.sch.show	Show the schematic window	回路図のウィンドウを表示	Mostrar la ventana del esquema
+gpui.editor.pcb.show	Show the board window	基板のウィンドウを表示	Mostrar la ventana de la placa
+gpui.editor.popout	{editor}: Open in its own window	{editor}：別ウィンドウで開く	{editor}: Abrir en su propia ventana
+gpui.editor.dock	{editor}: Dock back into the main window	{editor}：メインウィンドウに戻す	{editor}: Volver a acoplar en la ventana principal
+gpui.editor.key	Open the schematic or the board in its own window, or dock it back	回路図や基板を別ウィンドウで開く／メインに戻す	Abrir el esquema o la placa en su propia ventana, o volver a acoplarlo
+gpui.editor.key.name	Editor window	エディターのウィンドウ	Ventana del editor
+gpui.editor.key.about	Open the schematic or the board in its own window, or dock it	回路図や基板を別ウィンドウで開く、または戻す	Abrir el esquema o la placa en su propia ventana, o acoplarlo
 gpui.machines.provider.ready	{provider} is signed in for Uberbot. Other agents are optional.	Uberbot 用の {provider} はサインイン済みです。他のエージェントは任意です。	{provider} tiene una sesión iniciada para Uberbot. Los demás agentes son opcionales.
 gpui.machines.provider.required	Sign in {provider} for Uberbot. Other agents are optional.	Uberbot 用に {provider} にサインインしてください。他のエージェントは任意です。	Inicia sesión en {provider} para Uberbot. Los demás agentes son opcionales.
 focus.title	Executive Focus	エグゼクティブフォーカス	Enfoque ejecutivo
@@ -11306,6 +11318,12 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
 
     /// gpui.window.title = {what} — Backplane
     static func gpui_window_title(what: String) -> String { f("gpui.window.title", ["what": what]) }
+
+    /// gpui.editor.popout = {editor}: Open in its own window
+    static func gpui_editor_popout(editor: String) -> String { f("gpui.editor.popout", ["editor": editor]) }
+
+    /// gpui.editor.dock = {editor}: Dock back into the main window
+    static func gpui_editor_dock(editor: String) -> String { f("gpui.editor.dock", ["editor": editor]) }
 
     /// gpui.machines.provider.ready = {provider} is signed in for Uberbot. Other agents are optional.
     static func gpui_machines_provider_ready(provider: String) -> String { f("gpui.machines.provider.ready", ["provider": provider]) }

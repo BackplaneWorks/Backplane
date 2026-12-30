@@ -71,7 +71,7 @@ impl Win {
     /// `on`: the frame it is about, when that is known better than from the pane's tab.
     pub fn kcomment_open_on(&mut self, on: Option<&'static str>, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
         if self.screens.kcomment.is_some() { return true }
-        let Some(p) = self.screens.kicad.clone() else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-pane"})); return false };
+        let Some(p) = on.and_then(|k| self.kicad_pane_of(k)).map(|(p, _)| p).or_else(|| self.screens.kicad.clone()) else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-pane"})); return false };
         let Some((project, frame)) = p.read(cx).comment_target() else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-editor"})); return false };
         let frame = on.unwrap_or(frame);
         let thread = self.data["thread"]["id"].as_str().unwrap_or("").rsplit('|').next().unwrap_or("").to_string();
@@ -130,8 +130,8 @@ impl Win {
     }
     /// Shut (Esc, or after a post): the keyboard back to the editor.
     pub fn kcomment_close(&mut self, cx: &mut Context<Self>) {
-        if self.screens.kcomment.take().is_none() { return }
-        if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.give_keys(cx)); }
+        let Some(k) = self.screens.kcomment.take() else { return };
+        if let Some((p, _)) = self.kicad_pane_of(k.frame) { p.update(cx, |p, cx| p.give_keys(cx)); }
         eprintln!("GPUI_LOG {}", json!({"kcomment": "closed"}));
         cx.notify();
     }
@@ -145,8 +145,9 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) ->
     // Only one window can register the field's input handler. A shortcut in
     // GPUI stays where it was pressed. A chord from KiCad follows its pane,
     // including when the viewer or the editor has a window of its own.
-    let editor = w.screens.kicad_window.or(w.screens.detach.window).unwrap_or(w.script_window);
-    let owner = k.focused_in.get().filter(|h| *h == w.script_window || Some(*h) == w.screens.detach.window || Some(*h) == w.screens.kicad_window).unwrap_or(editor);
+    let at = w.kicad_pane_of(k.frame);
+    let editor = at.as_ref().map_or_else(|| w.kicad_home(), |(_, window)| *window);
+    let owner = k.focused_in.get().filter(|h| *h == w.script_window || Some(*h) == w.screens.detach.window || Some(*h) == w.screens.kicad_window || w.screens.kicad_parts.iter().any(|p| p.window == *h)).unwrap_or(editor);
     if window.window_handle() != owner { return None }
     let focus = k.input.focus_handle(cx);
     if k.focused_in.replace(Some(owner)) != Some(owner) {
@@ -155,7 +156,7 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) ->
     }
     let win = window.viewport_size();
     let c = |n: &str| theme::color(light, n);
-    let pane = w.screens.kicad.as_ref().filter(|_| owner == editor).and_then(|p| p.read(cx).at_px).map(|b| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)));
+    let pane = at.as_ref().map(|(p, _)| p).filter(|_| owner == editor).and_then(|p| p.read(cx).at_px).map(|b| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)));
     let (x, y) = place(pane, (f32::from(win.width), f32::from(win.height)));
     let (line, tone) = match names_line(&k.cap, 8) {
         Some(l) => (l, "text"),

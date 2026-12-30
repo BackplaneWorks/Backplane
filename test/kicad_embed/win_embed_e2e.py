@@ -14,9 +14,11 @@
                 NtSuspendProcess freeze isolation + RegisterHotKey Ctrl+` focus rescue,
                 dirty-close refusal, GPUI client hard-kill behavior & recovery,
                 KiCad hard-kill survival + editor.kicad.restart + zero-orphan teardown.
+  - parts:      the schematic and the board in two windows: parenting, geometry, clicks that
+                select in the other window, the keyboard, agent edits, docking back.
 
 Run inside an interactive Windows desktop session (via test/windows/rig/sess.sh):
-  python win_embed_e2e.py <window|editors|resilience|all> <CLIENT_EXE> <HUB_EXE> <ASSETS_DIR> <KICAD_DIR> <OUT_DIR> [PORT]
+  python win_embed_e2e.py <window|editors|resilience|bp9|parts|all> <CLIENT_EXE> <HUB_EXE> <ASSETS_DIR> <KICAD_DIR> <OUT_DIR> [PORT]
 """
 
 import ctypes
@@ -119,6 +121,7 @@ GWL_STYLE = -16
 GWL_EXSTYLE = -20
 GWLP_HWNDPARENT = -8
 GA_PARENT = 1
+GA_ROOT = 2
 GW_OWNER = 4
 WS_CHILD = 0x40000000
 WS_POPUP = 0x80000000
@@ -2825,10 +2828,102 @@ def run_bp9_suite(h: SuiteHarness) -> int:
         h.cleanup()
 
 
+# ==============================================================================
+# Suite 5: parts (the schematic and the board in two windows: native/gpui/src/viewers/kicad_parts.rs)
+# ==============================================================================
+def run_parts_suite(h: SuiteHarness) -> int:
+    h.init_dirs()
+    pro = h.p("proj", "ecc83-pp.kicad_pro")
+    try:
+        h.start_hub(embed_mode="fork")
+        script = [
+            {"select": 0}, {"wait": 2800}, {"click": "rail:Board"}, {"wait": 2800}, {"click": "ui:Edit", "within": 10000},
+            {"kicad": {"wait_painted": 45000, "kind": "PCB", "tag": "docked"}},
+            {"click": "kicad:part:SCH"}, {"wait": 9000}, {"kicad": {"report": True, "tag": "sch_out"}}, {"mark": "sch_out"}, {"wait": 75000},
+            {"kicad": {"report": True, "tag": "after_clicks"}}, {"mark": "after_clicks"}, {"wait": 3000},
+            {"click": "kicad:part:PCB"}, {"wait": 5000}, {"kicad": {"report": True, "tag": "both_out"}}, {"mark": "both_out"}, {"wait": 3000},
+            {"click": "kicad:unpart:SCH"}, {"wait": 5000}, {"kicad": {"report": True, "tag": "sch_back"}}, {"mark": "sch_back"}, {"wait": 3000},
+            {"click": "kicad:part-close:PCB"}, {"wait": 5000}, {"kicad": {"report": True, "tag": "pcb_back"}}, {"mark": "pcb_back"}, {"wait": 2000},
+        ]
+        cp = h.start_client(script, log_name="client.log", hold=True, exit_after=300)
+        h.wait_client_hwnd(cp)
+
+        def panes(tag: str) -> dict:
+            """Each editor on show: the report of the pane that has it, and the window it is in."""
+            r = h.last_kicad_report(tag)
+            return {(p.get("part") or p.get("want")): p for p in [r, *(r.get("parts") or [])] if p.get("shown")}
+
+        def placed(tag: str, wanted: dict):
+            """wanted: editor -> True when it has a window of its own."""
+            h.shot(tag)
+            r, seen, tops = h.last_kicad_report(tag), panes(tag), {}
+            h.check(f"{tag}: the editors out are {sorted(k for k, v in wanted.items() if v)}", sorted(p["part"] for p in r.get("parts") or []) == sorted(k for k, v in wanted.items() if v), r.get("parts"))
+            for kind, own in wanted.items():
+                p = seen.get(kind) or {}
+                frm, cont, top = int(p.get("shown") or 0), int((p.get("container") or {}).get("xid") or 0), int(p.get("toplevel") or 0)
+                fx, fy, fw, fh = hwnd_rect(frm) if frm else (0, 0, 0, 0)
+                cx, cy, cw, ch = hwnd_rect(cont) if cont else (0, 0, 1, 1)
+                h.check(f"{tag}: {kind} is a child of its window's container, visible, and fills it", is_frame_parented_in(frm, cont) and bool(u32.IsWindowVisible(frm)) and int(u32.GetAncestor(cont, GA_ROOT) or 0) == top and max(abs(fx - cx), abs(fy - cy), abs(fw - cw), abs(fh - ch)) <= 2, [frm, cont, top, [fx, fy, fw, fh], [cx, cy, cw, ch]])
+                h.check(f"{tag}: {kind} is painted", int(shown_frame_of(p).get("painted") or 0) >= 15, shown_frame_of(p))
+                tops[kind] = top
+            h.check(f"{tag}: each editor has a window to itself", len(set(tops.values())) == len(tops), tops)
+            return seen
+
+        def selected(sock: str, kind: str) -> set:
+            # the part itself: KiCad takes a click on its name or value for that text, which it shows in no other editor
+            got = h.ipc_cmd("selection", sock, kind)
+            part = any(t.rsplit(".", 1)[-1].startswith(("FootprintInstance", "SchematicSymbol")) for t in got.get("types") or [])
+            return set(got.get("refs") or []) if part else set()
+
+        if h.check("the schematic left for its own window", h.wait_for_mark("sch_out", timeout_s=120)):
+            seen = placed("sch_out", {"PCB": False, "SCH": True})
+            kpid = int(h.last_kicad_report("sch_out").get("pid") or 0)
+            h.track_pid(kpid)
+            sock = h.last_kicad_report("sch_out").get("sock") or ""
+            # side by side, so that each can be pressed
+            sw, sh = u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)
+            for n, kind in enumerate(("PCB", "SCH")):
+                if kind in seen:
+                    place_client_window(int(seen[kind]["toplevel"]), n * sw // 2 + 8, 32, sw // 2 - 24, sh - 120)
+            time.sleep(1.5)
+            for kind, other in (("PCB", "sch"), ("SCH", "pcb")):
+                # both editors go to R1, then nothing is selected in either: what is found after the click comes from the click
+                h.hub_rpc([{"method": "editor.kicad.select", "params": {"project": pro, "references": ["R1"], "zoom": True}}])
+                time.sleep(1.0)
+                for frame in ("pcb", "sch"):
+                    h.ipc_cmd("select-items", sock, frame, "", "0")
+                time.sleep(0.6)
+                h.check(f"nothing is selected before the click in {kind}", "R1" not in selected(sock, "pcb") | selected(sock, "sch"))
+                x, y, w, ht = hwnd_rect(int(seen[kind]["container"]["xid"]))
+                chosen = ""
+                for dx, dy in sorted(((a, b) for a in range(-3, 4) for b in range(-2, 3)), key=lambda p: abs(p[0]) + abs(p[1])):
+                    screen_click(x + w // 2 + dx * 40, y + ht // 2 + dy * 40, 1)
+                    time.sleep(0.6)
+                    if "R1" in selected(sock, kind.lower()):
+                        chosen = "R1"
+                        break
+                time.sleep(0.8)
+                h.shot(f"click_{kind}")
+                h.check(f"a click on a part in {kind} selects it in the other window", bool(chosen) and chosen in selected(sock, other), [chosen, sorted(selected(sock, other))])
+                f = foreground_focus_hwnd()
+                h.check(f"the keyboard is in {kind}'s window after a click in it", int(u32.GetAncestor(f, GA_ROOT) or 0) == int(seen[kind]["toplevel"]), f)
+            did = h.ipc_cmd("agent-add-track", sock, "130", "100", "140", "100", "0.5")
+            back = h.ipc_cmd("undo-agent-latest", sock)
+            h.check("an agent's track is added and undone with both windows open", bool(did.get("ok") and back.get("ok")), [did, back])
+            h.hub_rpc([{"method": "editor.kicad.show", "params": {"project": pro, "frame": "PCB"}}])
+        for tag, wanted in (("after_clicks", {"PCB": False, "SCH": True}), ("both_out", {"PCB": True, "SCH": True}), ("sch_back", {"PCB": True, "SCH": False}), ("pcb_back", {"PCB": False})):
+            if h.check(f"{tag} was reached", h.wait_for_mark(tag, timeout_s=120)):
+                placed(tag, wanted)
+        h.check("KiCad ran through it all", pid_alive(int(h.last_kicad_report("pcb_back").get("pid") or 0)))
+    finally:
+        h.cleanup()
+    return h.finish()
+
+
 def main():
     if len(sys.argv) < 7:
         sys.exit(
-            "usage: win_embed_e2e.py <window|editors|resilience|bp9|all> <CLIENT_EXE> <HUB_EXE> <ASSETS_DIR> <KICAD_DIR> <OUT_DIR> [PORT]"
+            "usage: win_embed_e2e.py <window|editors|resilience|bp9|parts|all> <CLIENT_EXE> <HUB_EXE> <ASSETS_DIR> <KICAD_DIR> <OUT_DIR> [PORT]"
         )
     suite = sys.argv[1]
     client_exe, hub_exe, assets_dir, kicad_dir, out_dir = sys.argv[2:7]
@@ -2839,10 +2934,11 @@ def main():
         "editors": run_editors_suite,
         "resilience": run_resilience_suite,
         "bp9": run_bp9_suite,
+        "parts": run_parts_suite,
     }
     if suite == "all":
         rc = 0
-        for idx, name in enumerate(("window", "editors", "resilience", "bp9")):
+        for idx, name in enumerate(("window", "editors", "resilience", "bp9", "parts")):
             sub_out = os.path.join(out_dir, name)
             rc |= guarded_run(lambda: runners[name](SuiteHarness(name, client_exe, hub_exe, assets_dir, kicad_dir, sub_out, port + idx * 20)), client_exe, kicad_dir)
         sys.exit(rc)

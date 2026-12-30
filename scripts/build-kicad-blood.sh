@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/build-kicad-blood.sh [OUT] [--target windows-x64] [--stock PACKAGE]: Backplane-eCAD's runtime (blood-kicad-cli, kicad-blood-ipc and the
 # kicad_blood library) in OUT (default dist/kicad-blood), the folder the hub and the client look for beside themselves
-# (native/host/src/kicad/blood.rs, kicad-blood-sys). Built from the commit the client's editor is pinned to
+# (native/host/src/kicad/blood.rs, kicad-blood-sys). Built from the runtime commit of the client's editor
 # (native/gpui/Cargo.toml, scripts/lib-blood.sh), never the checkout's working files, so the three always speak the same ABI.
 #   KICAD_BLOOD_SRC=<checkout>  a kicad-blood checkout that has the commit (default: what cargo fetched, else fetched from its repository)
 #   BLOOD=<compiler>            default ~/.blood/bin/blood
@@ -43,7 +43,7 @@ fi
 blood=${BLOOD:-$HOME/.blood/bin/blood$([ "$host" = windows-x64 ] && echo .exe || true)}
 [ -x "$blood" ] || die "no Blood compiler at $blood (set BLOOD)"
 . "$root/scripts/lib-blood.sh"
-rev=$(blood_rev) || exit 1
+rev=$(blood_runtime_rev) || exit 1
 KICAD_BLOOD_SRC=$(blood_repo "$rev") || exit 1
 
 libs=

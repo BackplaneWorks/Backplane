@@ -22,6 +22,7 @@ pub mod native_child;
 pub mod studio;
 pub mod kicad_lifecycle;
 pub mod kicad_pane;
+pub mod kicad_parts;
 #[cfg(feature = "kicad-blood")]
 pub mod kicad_blood_embed;
 #[cfg(feature = "kicad-blood")]

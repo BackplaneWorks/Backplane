@@ -305,7 +305,7 @@ mark "backplane-ecad"
 # reused only at that same commit: another one may speak a different ABI.
 if bash "$ROOT/scripts/build-kicad-blood.sh" "$D/kicad-blood" > "$DEV/.kicad-blood-build.log" 2>&1; then :
 else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/kicad-blood; rm -rf "$D/kicad-blood"
-  if [ -s "$prev/REVISION" ] && [ "$(cat "$prev/REVISION")" = "$(. "$ROOT/scripts/lib-blood.sh"; blood_rev)" ]; then cp -r "$prev" "$D/kicad-blood"
+  if [ -s "$prev/REVISION" ] && [ "$(cat "$prev/REVISION")" = "$(. "$ROOT/scripts/lib-blood.sh"; blood_runtime_rev)" ]; then cp -r "$prev" "$D/kicad-blood"
   else echo "warning: no Backplane-eCAD runtime built (see $DEV/.kicad-blood-build.log) and none of this commit to reuse: the native KiCad editor will not start" >&2; fi; fi
 mark "assets"
 A=${ASSETS:-$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/assets}
