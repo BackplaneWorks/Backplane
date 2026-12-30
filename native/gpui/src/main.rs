@@ -201,6 +201,7 @@ impl Backplane {
         if s!="Connected" {self.screens.projects.launching=None;}
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
         if s != "Connected" {
+            screens::notify_diag::interrupted();
             self.remote_disconnected();
             screens::accounts::gateway_lost(self);
             // the uploads' ends are told to the next connection (attach_ends.rs), so their batches stay
