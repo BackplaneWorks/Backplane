@@ -100,12 +100,12 @@ fn units(es: &[E], rs: &[Role]) -> Vec<String> {
     out
 }
 /// Context.latest: the newest human prompt and the newest assistant text that shows, newest first in, ids in the order met
-fn latest(newest_first: &[E]) -> Vec<String> {
+fn latest<'a>(newest_first: impl IntoIterator<Item = &'a E>) -> Vec<String> {
     let (mut human, mut agent, mut out) = (false, false, Vec::new());
     for e in newest_first {
-        if human && agent { break }
         if e.msg && e.role == "user" && !e.private && !human { out.push(e.id.clone()); human = true }
         else if e.msg && e.role == "assistant" && !agent && !blank(e) { out.push(e.id.clone()); agent = true }
+        if human && agent { break }
     }
     out
 }
@@ -157,10 +157,16 @@ pub fn window_in(page: &Page, ctx: &[Row], epoch: &str, _before: u64, p: &Value,
     let backend = if bot { let mut rs: Vec<&Row> = page.rows.iter().collect(); rs.sort_by_key(|r| r.seq); super::thread::backend_replies(rs.into_iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.text.as_str())), p["backendBefore"] == true) } else { Default::default() };
     let ents: Vec<(u64, E)> = ids.iter().rev().filter_map(|id| by.get(id).map(|r| (r.ord, entry_hid(r, bot, &backend)))).collect(); // oldest first
     let open = |id: &str| fold_choice(p, id);
-    let es: Vec<E> = ents.iter().map(|(_, e)| e.clone()).filter(|e| !step_base(e)).collect();
+    // Overlap by half a conversation page. Never page backward one tool at a time.
+    let mid = if page.display.is_some() {
+        ents.iter().rev().filter(|(_, e)| !tool(e)).nth(15).map(|(ord, _)| *ord)
+    } else {
+        ids.get(15).copied()
+    }.or_else(|| ids.last().copied()).unwrap_or(0);
+    let context = if ctx.is_empty() { latest(ents.iter().rev().map(|(_, e)| e)) }
+        else { latest(&ctx.iter().map(|r| entry_in(r, bot)).collect::<Vec<_>>()) };
+    let es: Vec<E> = ents.into_iter().map(|(_, e)| e).filter(|e| !step_base(e)).collect();
     let rs = context_roles(&es, spread(&es, roles(&shown(&es), page.fold_boundary(), &open)), &open);
-    let newest_first: Vec<E> = ents.iter().rev().map(|(_, e)| e.clone()).collect();
-    let context: Vec<String> = if ctx.is_empty() { latest(&newest_first) } else { latest(&ctx.iter().map(|r| entry_in(r, bot)).collect::<Vec<_>>()) };
     let messages: Vec<String> = es.iter().filter(|e| e.msg && matches!(e.role.as_str(), "user" | "assistant") && !blank(e)).map(|e| e.id.clone()).collect();
     // the counts: the rows the page holds older / newer than the window's ids, plus what the store omitted
     let (first, last) = (ids.first().copied(), ids.last().copied());
@@ -169,12 +175,6 @@ pub fn window_in(page: &Page, ctx: &[Row], epoch: &str, _before: u64, p: &Value,
     let remaining = last.map_or(0, |l| older_rows(l) + page.below);
     let newer = first.map_or(0, |f| newer_rows(f) + page.above);
     let has_older = last.map_or(false, |l| older_rows(l) > 0);
-    // Overlap by half a conversation page. Never page backward one tool at a time.
-    let mid = if page.display.is_some() {
-        ents.iter().rev().filter(|(_, e)| !tool(e)).nth(15).map(|(ord, _)| *ord)
-    } else {
-        ids.get(15).copied()
-    }.or_else(|| ids.last().copied()).unwrap_or(0);
     let target = &p["target"];
     let older = if has_older { cursor(epoch, target, "", mid) } else { String::new() };
     let a = &p["anchor"];
@@ -218,6 +218,16 @@ mod tests {
         assert!(fold_choice(&p, "行"));
         p["value"] = json!("0行");
         assert!(!fold_choice(&p, "行"));
+    }
+    #[test] fn context_stops_after_the_latest_visible_pair() {
+        let msg = |id: &str, role: &str, private| E { id: id.into(), msg: true, role: role.into(),
+            kind: String::new(), text: "hello".into(), private };
+        let rows = [msg("older", "user", false), msg("ask", "user", false),
+            msg("internal", "user", true), msg("reply", "assistant", false)];
+        let mut visits = 0;
+        let ids = latest(rows.iter().rev().inspect(|_| visits += 1));
+        assert_eq!(ids, ["reply", "ask"]);
+        assert_eq!(visits, 3);
     }
     #[test] fn display_page_keeps_messages_and_fold_identity_across_checkpoint_and_append() {
         let p = crate::plat::tmp::file("model", "folds.jsonl");
