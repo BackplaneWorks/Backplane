@@ -213,7 +213,7 @@ impl Drop for Trip {
 }
 impl Outbox {
     pub fn open(path: Option<PathBuf>) -> Arc<Outbox> {
-        let items = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Vec<Held>>(&b).ok()).unwrap_or_default();
+        let items = path.as_ref().and_then(|p| crate::kept::or_aside(p, |b| serde_json::from_slice::<Vec<Held>>(b).ok())).unwrap_or_default();
         Arc::new(Outbox { path, items: Mutex::new(Kept { v: items, ..Default::default() }), kick: tokio::sync::Notify::new() })
     }
     fn save(&self, items: &[Held]) {
@@ -379,5 +379,10 @@ mod tests {
         drop(o.take_due(n + 1000)); assert_eq!(msgs(&o.take_due(n + 1000)), ["m3"]);
         // taken by its machine while the person asked: gone, and said so
         let trip = o.take_due(n + 1000); assert_eq!(o.remove("L~t", "m3"), Err(ON_ITS_WAY)); o.answered("m3", 200, r#"{"ok":true}"#, n); drop(trip); assert_eq!(o.remove("L~t", "m3"), Err("it reached its machine already"));
+    }
+    #[test] fn a_file_that_cannot_be_read_is_kept_beside_the_new_one() {
+        let dir = crate::plat::tmp::dir("farsend-bad"); let f = dir.join("far-sends.json"); std::fs::write(&f, b"[{\"msg\":\"m1\"").unwrap();
+        let o = Outbox::open(Some(f.clone())); assert!(o.items().is_empty()); o.hold("L~t", "L", json!({"thread": "t", "text": "new", "msg": "m2"}), 1);
+        assert_eq!(Outbox::open(Some(f)).items().len(), 1); assert_eq!(crate::kept::aside(&dir), [("far-sends.json".to_string(), b"[{\"msg\":\"m1\"".to_vec())]);
     }
 }
