@@ -2168,7 +2168,7 @@ struct DataThreadView: View {
     // the masked box: a name ("" for a new one) while open; the value stays in the box until Save
     @State private var box: String?
     // /project's folder that holds something: Add existing adds it as it is
-    @State private var existing: String?
+    @State private var existing: (dir: String, command: String)?
     @State private var renaming: DThread?
     @State private var deleting: DThread?
     @State private var modelSheet = false
@@ -2880,8 +2880,11 @@ struct DataThreadView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if !notice.isEmpty { Text(Tr.t(notice)).dmono(12).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.images.notice") }
-                if let dir = existing {
-                    Button(Tr.t("Add existing")) { Task { do { _ = try await client.addProject(path: dir); existing = nil; notice = ""; text = ""; client.setDraft(id, "") } catch { notice = (error as? DError)?.message ?? "That could not be done." } } }
+                if let offer = existing, text == offer.command {
+                    Button(Tr.t("Add existing")) { Task { do { _ = try await client.addProject(path: offer.dir)
+                        if existing?.command == offer.command { existing = nil; notice = "" }
+                        if ConnectLifecycle.ownsDraft(offer.command, visible: text, saved: client.drafts[id]) { text = ""; client.setDraft(id, "") }
+                     } catch { notice = (error as? DError)?.message ?? "That could not be done." } } }
                         .buttonStyle(DButton()).accessibilityIdentifier("data.project.existing")
                 }
                 DataPendingPics(pending: pendingBinding)
@@ -3120,7 +3123,7 @@ struct DataThreadView: View {
                         if let prompt = r.unsent { client.setDraft(th, prompt); client.restorePendingAttachments(th, images: images, files: files) }
                         client.pendingThread = th
                     }
-                case "exists": notice = r.error ?? ""; existing = r.path
+                case "exists": notice = r.error ?? ""; existing = r.path.map { ($0, t) }
                 default: replace("")
                 }
             } catch { notice = (error as? DError)?.message ?? "That could not be done." }
