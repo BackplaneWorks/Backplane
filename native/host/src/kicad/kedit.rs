@@ -2539,7 +2539,7 @@ impl Run<'_> {
         }
         for (sheet, its, asked) in by {
             let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&sheet), "items": its})).await?;
-            if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) }
+            route::check_items(&r, "updated_items", its.len())?;
             self.deferred += r["updated_items"].as_array().into_iter().flatten().filter(|i| i["status"]["code"] == "ISC_DEFERRED").count();
             // OK is not proof: an engine that skips a value it cannot set answers OK too. What was to change and is as before is said, and the
             // answer shows the item as KiCad has it.
@@ -2788,7 +2788,7 @@ impl Run<'_> {
                         let mut returned_items = vec![];
                         for (sheet, its) in by {
                             let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&sheet), "items": its})).await?;
-                            if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) }
+                            route::check_items(&r, "updated_items", its.len())?;
                             for entry in r["updated_items"].as_array().into_iter().flatten() {
                                 if entry["status"]["code"] == "ISC_DEFERRED" { self.deferred += 1; }
                                 returned_items.push(entry.clone());
@@ -2952,7 +2952,7 @@ impl Run<'_> {
                 for (sheet, raws) in by {
                     if self.board && raws.iter().any(|r| affects_pours(kind_of(r), r)) { self.staged_refill.all = true }
                     let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&sheet), "items": raws})).await?;
-                    if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                    route::check_items(&r, "created_items", raws.len())?;
                     for i in r["created_items"].as_array().into_iter().flatten() { let k = kind_of(&i["item"]); if k.is_empty() { ids.push(json!({"id": i["item"]["id"]["value"]})); continue }
                         let mut rw = row(k, &i["item"], k == "symbol");
                         // a new part answers with where its pins are (what a wire joins); power symbols and the wires between are counted, not listed
@@ -4446,6 +4446,38 @@ mod tests {
         let up = sent(&f, "UpdateItems");
         assert_eq!((up["items"][0]["position"].clone(), up["items"][1]["position"]["y_nm"].clone(), up["items"][0].get("definition"), up["header"]["document"]["board_filename"].clone()), (json!({"x_nm": "1000000", "y_nm": "3000000"}), json!("3000000"), None, json!("b.kicad_pcb")));
         assert_eq!(sent(&f, "EndCommit"), json!({"header": {"document": {"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}}, "id": {"value": "commit-1"}, "action": "CMA_COMMIT", "message": "tidy"}));
+    }
+    #[test] fn create_and_update_count_rows_even_for_repeated_ids() {
+        // Unlike DeleteItems, bp.17.4 returns two results for two entries with the same id.
+        let row = json!({"status":{"code":"ISC_OK"}, "item":{"id":{"value":"same"}}});
+        for key in ["created_items", "updated_items"] {
+            let mut reply = json!({"status":"IRS_OK"});
+            reply[key] = json!([row, row]);
+            route::check_items(&reply, key, 2).unwrap();
+            reply[key][1]["status"]["code"] = json!(if key == "created_items" { "ISC_EXISTING" } else { "ISC_NONEXISTENT" });
+            assert!(route::check_items(&reply, key, 2).is_err());
+        }
+    }
+    #[tokio::test] async fn a_short_or_refused_item_reply_drops_the_edit() {
+        struct Short(Fake);
+        impl Call for Short {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+                let mut reply = self.0.call(ty, msg).await?;
+                if ty.ends_with("CreateItems") { reply["status"] = json!("IRS_DOCUMENT_NOT_FOUND"); }
+                if ty.ends_with("UpdateItems") { reply["updated_items"].as_array_mut().unwrap().pop(); }
+                Ok(reply)
+            }) }
+        }
+        for (op, why) in [
+            (json!({"move":"R1","by":[1,0]}), "expected 1 results"),
+            (json!({"add":{"via":{"at":[1,1],"size":0.6,"drill":0.3,"net":"GND"}}}), "IRS_DOCUMENT_NOT_FOUND")
+        ] {
+            let f = Short(fake(None));
+            let e = run(&f, "/p/b.kicad_pcb", &json!({"ops":[op]})).await.unwrap_err();
+            assert!(e.contains(why), "{e}");
+            assert_eq!(sent(&f.0, "EndCommit")["action"], "CMA_DROP");
+            assert!(sent(&f.0, "SaveDocument").is_null());
+        }
     }
     #[test] fn a_failed_op_drops_the_commit_and_saves_nothing() {
         let f = fake(None);
