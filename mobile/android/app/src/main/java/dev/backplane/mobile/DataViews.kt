@@ -1636,7 +1636,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // the masked box: a name ("" for a new one) while open; the value stays in this box until Save
     var box by remember(id) { mutableStateOf<String?>(null) }
     // /project's folder that holds something: Add existing adds it as it is
-    var existing by remember(id) { mutableStateOf<String?>(null) }
+    var existing by remember(id) { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(id) { DataClient.refreshSecretAsks(id) }
     // what the hub said of the draft's reference words goes with this screen (a skill installed, a thread named since is found on the next visit)
     DisposableEffect(id) { onDispose { DataClient.pillForget(id) } }
@@ -1760,19 +1760,20 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
         runningCommand = true
         notice = ""; existing = null
+        fun replaceCommand(next: String) { if (DataClient.field(id).text == draft) put(next) }
         val images = pending.toList(); val files = pendingFiles.toList()
         scope.launch { try {
             val r = DataClient.runCommand(id, draft.trim(), images, files)
             when (r.optString("kind")) {
-                "edit" -> put(r.optString("text"))
-                "secret" -> { box = r.optString("name"); put("") }
-                "intent" -> { notice = Msg.intent_saved; put("") }
+                "edit" -> replaceCommand(r.optString("text"))
+                "secret" -> { box = r.optString("name"); replaceCommand("") }
+                "intent" -> { notice = Msg.intent_saved; replaceCommand("") }
                 // /project: alone, the Add project screen; made, its first thread opens; a folder that holds something, Add existing under the reason
-                "project" -> { put(""); DataClient.openAddProject = true }
+                "project" -> { replaceCommand(""); DataClient.openAddProject = true }
                 // /project <repository address> [message]: Add project's Clone from git on it, the message kept for its first thread
-                "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
+                "clone" -> { replaceCommand(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
                 "made" -> {
-                    if (DataClient.field(id).text == draft) put("")
+                    replaceCommand("")
                     pending.removeAll { p -> images.any { it === p } }; pendingFiles.removeAll(files)
                     notice = r.optString("note")
                     r.optString("thread").takeIf { it.isNotEmpty() }?.let { thread ->
@@ -1782,8 +1783,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, thread)
                     }
                 }
-                "exists" -> { notice = r.optString("error"); existing = r.optString("path") }
-                else -> put("")
+                "exists" -> { notice = r.optString("error"); existing = r.optString("path") to draft }
+                else -> replaceCommand("")
             }
         } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } finally { runningCommand = false } }
     }
@@ -1978,7 +1979,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 if (hasSecondary) {
                     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
-                        existing?.let { dir -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
+                        existing?.let { (dir, original) -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; if (DataClient.field(id).text == original) put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
                         thread?.mark?.let { m -> DMono(SidebarText.machineLine(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
                         DataClient.sendError[id]?.let {
                             DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
