@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -68,6 +68,7 @@ impl T {
     assert_eq!(of(Files), "files.op");
     assert_eq!(of(Post), "bots.post");
     assert_eq!(of(Line), "turn.interrupt");
+    assert_eq!(of(Show), "editor.kicad.select kicad.checks.focus");
     assert!(!LIST.iter().any(|l| always(l.0)));
 }
 #[test] fn only_a_window_that_says_so_and_a_hub_that_may() {
@@ -483,6 +484,25 @@ impl Served {
 }
 #[tokio::test] async fn a_window_that_closes_does_not_end_its_save() {
     let mut t = t("beside-save-closed").await; t.ask(1, "thread.restore", json!({"thread":"a","gate":true})).await; t.ask(2, "git.act", json!({"thread":"a"})).await;
+    t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
+    for _ in 0..3000 { if t.f.log().contains("2-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(t.f.log(), "1+ 1- 2+ 2-");
+}
+
+/// KiCad is busy and does not answer: the window goes on, a list of accounts too, and what was asked to be shown last is shown last, whichever way it was pressed.
+#[tokio::test] async fn behind_a_kicad_that_does_not_answer_the_window_goes_on_and_the_last_show_wins() {
+    let mut t = t("beside-show").await; let a = json!({"thread":"a"});
+    t.ask(1, "editor.kicad.select", json!({"thread":"a","gate":true})).await;
+    t.ask(2, "setting.set", json!({})).await; t.ask(3, "turn.start", a.clone()).await; t.ask(4, "accounts", json!({"op":"list"})).await;
+    let got = t.answers(3).await; assert!([2, 3, 4].iter().all(|i| got.contains(i)) && !got.contains(&1), "{got:?}");
+    t.b.left = Duration::ZERO;
+    t.ask(5, "editor.kicad.select", json!({"thread":"b"})).await; t.ask(6, "kicad.checks.focus", json!({"project":"/x/x.kicad_pro"})).await;
+    tokio::time::sleep(Duration::from_millis(60)).await; assert!(!t.f.log().contains("5+") && !t.f.log().contains("6+"), "{}", t.f.log());
+    t.held_by(1, 7, "editor.kicad.show", a).await; t.answers(7).await;
+    let at = |s| t.f.at(s); assert!(at("1-") < at("5+") && at("5-") < at("6+") && at("6-") < at("7+"), "{}", t.f.log());
+}
+#[tokio::test] async fn a_window_that_closes_does_not_end_its_shows() {
+    let mut t = t("beside-show-closed").await; t.ask(1, "editor.kicad.select", json!({"thread":"a","gate":true})).await; t.ask(2, "kicad.checks.focus", json!({"project":"x"})).await;
     t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
     for _ in 0..3000 { if t.f.log().contains("2-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
     assert_eq!(t.f.log(), "1+ 1- 2+ 2-");

@@ -34,6 +34,9 @@ enum Kind {
     /// A Stop: what it waits for (an agent that is still being started) may take minutes, but what comes after it only has to come after it in its thread's queue
     /// (`in_line`). Until it stands there everything about that thread waits, so a message sent after a Stop is never the one it stops.
     Line,
+    /// Shows something in the open KiCad, which may be busy for half a minute. The last one asked is the one on the screen (`of_shows`), whichever threads they name: a window
+    /// has one KiCad before it.
+    Show,
 }
 use Kind::*;
 const LIST: &[(&str, Kind)] = &[
@@ -48,6 +51,7 @@ const LIST: &[(&str, Kind)] = &[
     ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
     ("bots.post", Post),
     ("turn.interrupt", Line),
+    ("editor.kicad.select", Show), ("kicad.checks.focus", Show),
 ];
 /// The kind of a listed request: the editor's `load` only reads, and the search of a project's files is git's list of them.
 fn kind_of(m: &str, kind: Kind, p: &Value) -> Kind {
@@ -55,6 +59,8 @@ fn kind_of(m: &str, kind: Kind, p: &Value) -> Kind {
 }
 /// What must not overtake the waking after a post: the next post, a pause, a stop, a member or a room that goes. Voice and a bot's browser have nothing to do with it.
 fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
+/// What decides what KiCad has on the screen: one after the other. (The editor's own `show`, a switch to another of its pages, runs in the loop.)
+fn of_shows(m: &str) -> bool { matches!(m, "editor.kicad.select" | "kicad.checks.focus" | "editor.kicad.show") }
 /// What must find the account a sign-in makes, or comes after it. Nothing else can tell the two apart: a new account is "disconnected" until the person has signed in
 /// at the provider, long after the answer, and until then it is no thread's, no default, and no reason to choose its agent (`models::connected`).
 fn of_accounts(m: &str) -> bool { m == "accounts" || m.starts_with("accounts.") || m.starts_with("onboard.") }
@@ -63,12 +69,12 @@ fn words(m: &str) -> bool { matches!(m, "turn.start" | "queue.steer" | "queue.re
 /// Keys and what the window shows wait for nothing.
 fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") || matches!(m, "" | "ping" | "load.ping" | "machine.term.write" | "machine.term.resize") }
 /// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `same`: the same method (behind a post: one
-/// `of_rooms`; `request` adds the posts that `words` go behind; behind a sign-in: one `of_accounts`); `apart`: they name two threads, or two projects.
+/// `of_rooms`; `request` adds the posts that `words` go behind; behind a sign-in: one `of_accounts`; behind a show: one `of_shows`); `apart`: they name two threads, or two projects.
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
-    if matches!(old, Post | Side) { return same }
+    if matches!(old, Post | Side | Show) { return same }
     if old == Line { return !apart }
     match new {
-        None | Some(Line) => !apart && matches!(old, Write | Files), // a Stop as in the loop: it need not wait for a check or a reading
+        None | Some(Line | Show) => !apart && matches!(old, Write | Files), // a Stop as in the loop: it need not wait for a check or a reading
         // git takes the index of a folder, and two threads or projects may share one
         // (not for the checks: the loop waits for a writer, and through it would wait for them)
         Some(Write) => matches!(old, Write | Repo | Files) || !apart && old != Check,
@@ -147,7 +153,7 @@ impl Beside {
         if words(m) && !thread.is_empty() { if let Some(bots) = hub.rpc_for("bots.post") {
             for o in self.open.iter().filter(|o| o.kind == Post) { if bots.hears(&o.room, thread).await { before.push(o.end.clone()) } }
         } }
-        for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => of_accounts(m), _ => o.m == m }, o.apart(thread, project))) {
+        for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => of_accounts(m), Show => of_shows(m), _ => o.m == m }, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
         }
         let Some((m, kind)) = listed else {
