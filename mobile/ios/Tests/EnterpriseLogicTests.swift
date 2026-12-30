@@ -76,5 +76,10 @@ for c in cases("create_conflict") {
 }
 let v = EnterpriseLogic.newVerifier()
 check(v.count == 43 && v != EnterpriseLogic.newVerifier() && EnterpriseLogic.challenge(v).count == 43, "a fresh verifier is 43 characters and its own", v.count)
+let orgChoices = [["provider": "oidc", "id": "primary"], ["provider": "google", "id": "other"]]
+let resumed = EnterpriseLogic.pickProvider(orgChoices, want: EnterpriseLogic.BrowserProvider.organization.rawValue)
+check(resumed == "primary", "reopen keeps organization default ahead of Google", resumed)
+check(EnterpriseLogic.BrowserProvider.github.rawValue == "github", "keep GitHub", "")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

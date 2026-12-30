@@ -76,7 +76,7 @@ struct OnboardingView: View {
     @State private var orgSlug = ""
     @State private var token = ""
     @State private var tokenShown = false
-    @State private var lastProvider = "google"
+    @State private var lastProvider: EnterpriseLogic.BrowserProvider = .google
 
     // Cancellable in-flight auth task + generation guard so Cancel/Back can never be overwritten
     @State private var authTask: Task<Void, Never>? = nil
@@ -519,14 +519,14 @@ struct OnboardingView: View {
 
             if orgTrimmed.isEmpty {
                 Button(Tr.k("onboard.enterprise.google")) {
-                    startBrowserSignIn(provider: "google")
+                    startBrowserSignIn(provider: .google)
                 }
                 .buttonStyle(PairActionStyle())
                 .disabled(urlTrimmed.isEmpty)
                 .accessibilityIdentifier("enterprise.signin.google")
 
                 Button {
-                    startBrowserSignIn(provider: "github")
+                    startBrowserSignIn(provider: .github)
                 } label: {
                     Text(Tr.k("onboard.enterprise.github"))
                         .dui(15, weight: .semibold)
@@ -539,7 +539,7 @@ struct OnboardingView: View {
                 .accessibilityIdentifier("enterprise.signin.github")
             } else {
                 Button(Tr.k("onboard.enterprise.browser")) {
-                    startBrowserSignIn(provider: "")
+                    startBrowserSignIn(provider: .organization)
                 }
                 .buttonStyle(PairActionStyle())
                 .disabled(urlTrimmed.isEmpty)
@@ -618,15 +618,15 @@ struct OnboardingView: View {
         authTask = nil
     }
 
-    private func startBrowserSignIn(provider: String) {
+    private func startBrowserSignIn(provider: EnterpriseLogic.BrowserProvider) {
         cancelInFlightAuth()
         let gen = authGen
-        lastProvider = provider.isEmpty ? "google" : provider
+        lastProvider = provider
         state = OnboardingLogic.reduce(state, .enterpriseWaiting)
         let targetURL = serverURL
         let targetOrg = orgSlug
         authTask = Task {
-            let err = await ep.signInWithBrowser(urlString: targetURL, org: targetOrg, provider: provider)
+            let err = await ep.signInWithBrowser(urlString: targetURL, org: targetOrg, provider: provider.rawValue)
             guard gen == authGen, !Task.isCancelled else { return }
             await finishEnterpriseAuth(err, serverURL: targetURL, gen: gen)
         }
