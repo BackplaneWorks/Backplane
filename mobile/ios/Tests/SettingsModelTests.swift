@@ -241,4 +241,9 @@ check(SandboxDraft.afterAdd("first", current: "second") == "second", "next folde
 check(SandboxDraft.afterAdd("first ", current: "first ") == nil, "unchanged folder clears")
 check(SandboxDraft.afterAdd(nil, current: "second") == "second", "typing into a blank field survives")
 
+check(DeviceOwner.matches("a", rows: "a", current: "a"), "own controls")
+check(!DeviceOwner.matches("a", rows: "a", current: "b"), "old press before new rows arrive")
+check(!DeviceOwner.matches("a", rows: "b", current: "b"), "old press after new rows arrive")
+check(!DeviceOwner.matches("", rows: "", current: ""), "no hub owns no controls")
+
 print("SettingsModelTests: all passed")
