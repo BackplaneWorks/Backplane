@@ -5,6 +5,11 @@ import Foundation
 // The hub decides what a backplane:// link or a path opens (link.resolve); this only says where the link is and what to hand it.
 
 /// A path written in text, as a URL the text can carry: bppath:<percent-encoded path[:line]>
+struct LinkOrigin {
+    let hub: String
+    func accepts(_ current: String) -> Bool { hub == current }
+}
+
 let dPathScheme = "bppath"
 func dPathURL(_ p: String) -> URL? { URL(string: dPathScheme + ":" + (p.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: ":"))) ?? p)) }
 func dPathFrom(_ u: URL) -> String? {

@@ -3,6 +3,10 @@ import Foundation
 // swiftc DataLinkGrammar.swift main.swift (scripts/mobile/ios-unit-tests.sh)
 var failed = 0
 func check(_ ok: Bool, _ what: String) { if !ok { failed += 1; print("FAIL", what) } }
+let origin = LinkOrigin(hub: "A")
+check(origin.accepts("A"), "same hub reconnect resolves the tap")
+check(!origin.accepts("B") && !origin.accepts(""), "switching or removing the hub drops the tap and its answer")
+
 func kinds(_ t: String) -> [String] {
     dLinkRuns(t).compactMap { run in run.url.map { u in (dPathFrom(u) != nil ? "path:" + dPathFrom(u)! : u.absoluteString) + "|" + run.text } }
 }
