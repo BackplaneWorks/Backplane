@@ -291,7 +291,7 @@ impl Backplane {
             self.screens.popup_seq = self.screens.popup_seq.wrapping_add(1);
             let seq = self.screens.popup_seq;
             let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
-            let _ = self.tx.try_send(Command::Rpc(
+            if self.tx.try_send(Command::Rpc(
                 "composer.popup".into(),
                 super::settings::Secret(serde_json::json!({
                     "thread": to,
@@ -300,7 +300,10 @@ impl Backplane {
                     "seq": seq,
                 })),
                 "composer-popup",
-            ));
+            )).is_err() {
+                // No answer will replace the held rows. Let the regular draft view take over.
+                self.screens.popup_fast = None;
+            }
             self.screens.pending_draft = Some((text, caret));
             if !self.screens.draft_timer {
                 self.screens.draft_timer = true;
