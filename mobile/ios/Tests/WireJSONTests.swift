@@ -247,5 +247,21 @@ let brokenConflict = WireJSON.decode(frame(#"{"key":"Stencil","label_key":"memor
 check(brokenConflict?.visible == false, "incomplete conflict is hidden", "")
 check(WireJSON.decode(frame(#"{"uid":"u","conflicts":[]}"#), as: DMemoryConflicts.self)?.conflicts.isEmpty == true, "resolve reply clears card", "")
 
+// Missing optional fields in sparse sidebar rows use the same defaults as null and the wrong type.
+struct SparseRow: Decodable {
+    let title: String, count: Int, open: Bool
+    enum Keys: CodingKey { case title, count, open }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        title = c.str(.title); count = c.int(.count); open = c.bool(.open)
+    }
+}
+for raw in ["{}", #"{"title":null,"count":null,"open":null}"#, #"{"title":[],"count":true,"open":"yes"}"#] {
+    let row = WireJSON.decode(frame(raw), as: SparseRow.self)
+    check(row?.title == "" && row?.count == 0 && row?.open == false, "sparse row defaults", raw)
+}
+let filled = WireJSON.decode(frame(#"{"title":"Board","count":4.5,"open":true}"#), as: SparseRow.self)
+check(filled?.title == "Board" && filled?.count == 4 && filled?.open == true, "filled row and fractional count", "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

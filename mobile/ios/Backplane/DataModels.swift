@@ -4,13 +4,13 @@ import Foundation
 // so a hub that grows a field never breaks an older phone; everything here is also what the disk cache stores.
 
 extension KeyedDecodingContainer {
-    func str(_ k: Key) -> String { (try? decode(String.self, forKey: k)) ?? "" }
+    func str(_ k: Key) -> String { (try? decodeIfPresent(String.self, forKey: k)) ?? "" }
     func int(_ k: Key) -> Int {
-        if let v = try? decode(Int.self, forKey: k) { return v }
-        if let d = try? decode(Double.self, forKey: k), d.isFinite { return Int(d) }
+        if let v = try? decodeIfPresent(Int.self, forKey: k) { return v }
+        if let d = try? decodeIfPresent(Double.self, forKey: k), d.isFinite { return Int(d) }
         return 0
     }
-    func bool(_ k: Key) -> Bool { (try? decode(Bool.self, forKey: k)) ?? false }
+    func bool(_ k: Key) -> Bool { (try? decodeIfPresent(Bool.self, forKey: k)) ?? false }
 }
 
 struct DOption: Codable, Equatable, Identifiable {
