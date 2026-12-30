@@ -1,6 +1,9 @@
 package dev.backplane.mobile
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 
 /** Keep the dock a sibling of the weighted list, above any composer or asks.
@@ -28,9 +32,10 @@ internal fun <T> ChatFooter(
     var unread by remember(id) { mutableIntStateOf(0) }
     var pinned by follow
     val scope = rememberCoroutineScope()
+    var jumping by remember(id, state) { mutableStateOf(false) }
     LaunchedEffect(id, state) {
         snapshotFlow { state.isScrollInProgress to state.canScrollForward }.collect { (moving, more) ->
-            pinned = ThreadScroll.shouldFollow(pinned, moving, more)
+            if (!jumping) pinned = ThreadScroll.shouldFollow(pinned, moving, more)
         }
     }
     LaunchedEffect(id, tail, pinned) {
@@ -39,7 +44,7 @@ internal fun <T> ChatFooter(
     }
     // Re-evaluate on idle, including the final delta delivered during a fling.
     LaunchedEffect(id, pinned, state.isScrollInProgress, state.canScrollForward, tail) {
-        if (ThreadScroll.canFollowTail(pinned, state.isScrollInProgress) && state.canScrollForward) {
+        if (!jumping && ThreadScroll.canFollowTail(pinned, state.isScrollInProgress) && state.canScrollForward) {
             state.chatEnd()
         }
     }
@@ -47,9 +52,14 @@ internal fun <T> ChatFooter(
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val ink = if (unread > 0) dcs.primary else dcs.onSurface
             Row(Modifier.heightIn(min = 48.dp).testTag("$tag.bottom").clickable {
-                scope.launch {
-                    state.chatEnd()
-                    pinned = true
+                if (!jumping) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    jumping = true
+                    try {
+                        state.jumpToLatest { state.chatEnd() }
+                        pinned = true
+                    } finally {
+                        jumping = false
+                    }
                 }
             }.padding(vertical = 6.dp).background(dcs.surfaceContainerHigh)
                 .border(1.dp, if (unread > 0) ink else dcs.outlineVariant).padding(horizontal = 14.dp),
@@ -65,6 +75,13 @@ internal fun <T> chatUnread(unread: Int, previous: String, rows: List<T>, pinned
     if (pinned || rows.isEmpty()) return 0
     val index = rows.indexOfLast { rowId(it) == previous }
     return if (index < 0) unread else unread + rows.lastIndex - index
+}
+
+// scrollToItem uses Default priority and can lose to a UserInput drag.
+// Release the scroll mutex before the jump, which acquires it again.
+internal suspend fun ScrollableState.jumpToLatest(move: suspend () -> Unit) {
+    stopScroll(MutatePriority.PreventUserInput)
+    move()
 }
 
 internal suspend fun LazyListState.chatEnd() {

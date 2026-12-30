@@ -1638,20 +1638,25 @@ struct DataNewThreadSheet: View {
     private(set) var latest = ThreadScrollLogic.LatestJump()
     var latestPending: Bool { latest.pending }
     var isDecelerating: Bool { probe?.scroller?.isDecelerating ?? false }
-    func jumpToLatest(fallback: () -> Void) {
+    func jumpToLatest(fallback: () -> Void) -> Bool {
         probe?.cancelCapture()
+        latest.begin()
+        endWanted = true
+        defer { wants.send() }
         if let s = probe?.scroller {
-            if latest.begin(touching: s.isTracking || s.isDragging) {
+            return ThreadScrollLogic.LatestJump.interrupt(touching: s.isTracking || s.isDragging, cancelPan: {
+                // Stop the current recognizer, including its eventual fling.
+                // Re-enable immediately so the very next drag can take over.
+                let pan = s.panGestureRecognizer
+                if pan.isEnabled { pan.isEnabled = false; pan.isEnabled = true }
+            }, stop: {
                 if #available(iOS 17.4, *) { s.stopScrollingAndZooming() }
                 else { s.setContentOffset(s.contentOffset, animated: false) }
-                _ = moveToLatest(s)
-            }
-        } else {
-            _ = latest.begin(touching: false)
-            var tx = Transaction(); tx.disablesAnimations = true
-            withTransaction(tx) { fallback() }
+            }, move: { moveToLatest(s) })
         }
-        wants.send()
+        var tx = Transaction(); tx.disablesAnimations = true
+        withTransaction(tx) { fallback() }
+        return false
     }
     private func moveToLatest(_ s: UIScrollView) -> Bool? {
         ThreadScrollLogic.jumpToLatest(contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
@@ -2010,6 +2015,9 @@ struct DStick: ViewModifier {
             content
                 .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
                 .onScrollPhaseChange { oldPhase, newPhase in
+                    // SwiftUI can deliver a phase from the cancelled pan after the tap.
+                    if position?.latestPending == true, newPhase == .tracking || newPhase == .interacting,
+                       let s = position?.probe?.scroller, !s.isTracking && !s.isDragging { return }
                     let active = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
                     if userScrolling != active { userScrolling = active }
                     if newPhase == .tracking || newPhase == .interacting {
@@ -2514,7 +2522,7 @@ struct DataThreadView: View {
                     expandingInitialWindow = false
                     anchorEntryId = nil
                     findGo = nil
-                    prependPosition.jumpToLatest { proxy.scrollTo("end", anchor: .bottom) }
+                    if prependPosition.jumpToLatest(fallback: { proxy.scrollTo("end", anchor: .bottom) }) { atEnd = true }
                 })
         }
     }
@@ -5523,7 +5531,7 @@ struct ChatFeed<Row: Identifiable, Rows: View>: View where Row.ID == String {
                 }
             }
             .modifier(ChatDock(atEnd: atEnd, items: items, tag: tag) {
-                position.jumpToLatest { proxy.scrollTo("chat.end", anchor: .bottom) }
+                if position.jumpToLatest(fallback: { proxy.scrollTo("chat.end", anchor: .bottom) }) { atEnd = true }
             })
         }
     }

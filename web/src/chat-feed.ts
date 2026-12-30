@@ -1,5 +1,9 @@
 import { t } from "./i18n";
 
+// Browsers can keep dispatching wheel and compositor scroll events after
+// an instant scroll. Consecutive deltas of a burst have no standard phase.
+const BURST_GAP_MS = 120;
+
 export const WEB_LATEST_FAR_PX = 112;
 export function shouldShowLatestPill(height: number, top: number, viewport: number): boolean {
   return viewport > 0 && height - top - viewport > WEB_LATEST_FAR_PX;
@@ -14,6 +18,10 @@ export class ChatFeed {
   private unread = 0;
   private tail = "";
   private visible = false;
+  private lastMotion = -Infinity;
+  private lastWheel = -Infinity;
+  private direction = 0;
+  private interrupted = false;
   private observer?: ResizeObserver;
 
   constructor(private viewport: HTMLElement, jump?: () => void) {
@@ -23,13 +31,32 @@ export class ChatFeed {
     this.button.setAttribute("data-testid", "to-latest-btn");
     this.localize();
     this.button.addEventListener("click", () => {
+      this.interrupted = performance.now() - this.lastMotion < BURST_GAP_MS;
       this.end();
       jump?.();
     });
     this.bar.appendChild(this.button);
+    viewport.addEventListener("pointerdown", () => this.resume(), { passive: true });
+    viewport.addEventListener("keydown", () => this.resume());
+    viewport.addEventListener("wheel", e => {
+      if (!e.deltaY || e.ctrlKey) return;
+      const now = performance.now();
+      const direction = Math.sign(e.deltaY);
+      if (direction !== this.direction || now - this.lastWheel >= BURST_GAP_MS) this.resume();
+      this.direction = direction;
+      this.lastMotion = this.lastWheel = now;
+    }, { passive: true });
     viewport.addEventListener("scroll", () => {
       if (!viewport.clientHeight) return;
-      this.pinned = this.near();
+      const now = performance.now();
+      if (now - this.lastMotion >= BURST_GAP_MS) this.interrupted = false;
+      const near = this.near();
+      if (!near) this.lastMotion = now;
+      if (this.interrupted && !near) {
+        this.end();
+        return;
+      }
+      this.pinned = near;
       if (this.pinned) this.unread = 0;
       this.paint();
     }, { passive: true });
@@ -64,7 +91,19 @@ export class ChatFeed {
     return v.scrollHeight - v.scrollTop - v.clientHeight <= 2;
   }
 
+  // A resize or a queued compositor delta may precede its scroll event.
+  // Keep rendering new rows at the end throughout the interrupted burst.
+  following(): boolean {
+    return (this.interrupted && performance.now() - this.lastMotion < BURST_GAP_MS) || this.near();
+  }
+
+  resume(): void {
+    this.interrupted = false;
+    this.lastMotion = this.lastWheel = -Infinity;
+  }
+
   reset(): void {
+    this.resume();
     this.tail = "";
     this.pinned = true;
     this.unread = 0;
@@ -75,7 +114,9 @@ export class ChatFeed {
     this.pinned = true;
     this.unread = 0;
     this.paint();
-    this.viewport.scrollTop = this.viewport.scrollHeight;
+    const v = this.viewport;
+    if (v.scrollTo) v.scrollTo({ top: v.scrollHeight, behavior: "instant" });
+    else v.scrollTop = v.scrollHeight;
   }
 
   update(rows: readonly { id: string }[]): void {

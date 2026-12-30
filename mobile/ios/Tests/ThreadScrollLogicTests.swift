@@ -96,7 +96,7 @@ do {
     var offsetY = 1400.0
 
     // Tap during upward fling (finger lifted, decelerating): tries immediate move, blocks passive updates.
-    check(jump.begin(touching: false) == true, "fling tap may attempt immediate move")
+    jump.begin()
     check(jump.pending && jump.blocksPassiveUpdates, "pending jump blocks passive atEnd/anchor writes")
     check(!jump.allowsWantReschedule, "streaming wantEnd does not postpone pending settle")
     check(!jump.allowsPrependCapture, "in-flight prepend does not capture during pending jump")
@@ -137,7 +137,7 @@ do {
     let atEnd = false
     let unread = 2
     var anchorRefreshed = false
-    _ = jump.begin(touching: false)
+    jump.begin()
     let failed = jump.resolve(canSettle: true, contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) { _ in 1300 }
     check(failed == .failed && !jump.pending, "shortfall at rest returns .failed and clears pending")
     if failed == .failed { anchorRefreshed = true }
@@ -147,7 +147,7 @@ do {
 // Detached fallback abandonment clears pending so Latest never gets stuck.
 do {
     var jump = ThreadScrollLogic.LatestJump()
-    _ = jump.begin(touching: false)
+    jump.begin()
     check(jump.pending, "fallback tap starts pending")
     jump.cancel()
     check(!jump.pending && jump.allowsWantReschedule && !jump.blocksPassiveUpdates,
@@ -156,19 +156,44 @@ do {
           "cancelled jump does not resolve later")
 }
 
-// Multi-touch tap while finger is down defers immediate move; a new drag supersedes it.
-do {
-    var jump = ThreadScrollLogic.LatestJump()
-    check(jump.begin(touching: true) == false, "finger on scroll view defers immediate move")
-    check(jump.pending, "deferred tap stays pending until finger lifts or drags")
-    jump.cancel() // .tracking -> .interacting or iOS 17 motion(true)
-    check(!jump.pending, "new drag supersedes deferred tap")
+// One tap takes over a held pan or fling in either direction. No idle tick is needed.
+for touching in [true, false] {
+    for velocity in [-35.0, 35.0] {
+        var jump = ThreadScrollLogic.LatestJump()
+        var held = touching, speed = velocity, y = 900.0
+        jump.begin()
+        let arrived = ThreadScrollLogic.LatestJump.interrupt(touching: touching, cancelPan: {
+            check(held, "cancel only an active pan")
+            held = false
+        }, stop: {
+            check(!held, "pan cannot restart deceleration")
+            speed = 0
+        }, move: {
+            ThreadScrollLogic.jumpToLatest(contentHeight: 3000, viewportHeight: 600, topInset: 0, bottomInset: 0) {
+                check(speed == 0, "stop before moving")
+                y = $0
+                return y
+            }
+        })
+        check(arrived && y == 2400, "first tap reaches the end synchronously")
+        if jump.allowsTakenCancel { jump.cancel() }
+        y += speed
+        check(jump.pending && y == 2400, "old motion cannot pull back")
+        let result = jump.resolve(canSettle: true, contentHeight: 3100, viewportHeight: 644, topInset: 0, bottomInset: 0) {
+            y = $0
+            return y
+        }
+        check(result == .arrived && y == 2456, "follow through dock resize and new content")
+        jump.begin()
+        jump.cancel()
+        check(!jump.pending, "new drag supersedes tap")
+    }
 }
 
 // Newer fingerless/system upward scroll cancels pending jump; residual fling samples and keyboard settles do not.
 do {
     var jump = ThreadScrollLogic.LatestJump()
-    _ = jump.begin(touching: false)
+    jump.begin()
     let p2400 = ThreadScrollLogic.Place(offset: 2400, height: 3000, viewport: 600, visible: 600)
     let p2200 = ThreadScrollLogic.Place(offset: 2200, height: 3000, viewport: 600, visible: 600)
     let p1300 = ThreadScrollLogic.Place(offset: 1300, height: 3000, viewport: 600, visible: 600)

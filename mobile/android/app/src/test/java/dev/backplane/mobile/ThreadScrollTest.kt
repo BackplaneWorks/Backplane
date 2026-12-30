@@ -1,11 +1,40 @@
 package dev.backplane.mobile
 
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.gestures.ScrollableState
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThreadScrollTest {
+
+    @Test fun latestInterruptsDragAndFlingOnFirstTap() = runBlocking {
+        for (priority in listOf(MutatePriority.UserInput, MutatePriority.Default)) {
+            var offset = 500f
+            val state = ScrollableState { delta -> offset += delta; delta }
+            val old = launch(start = CoroutineStart.UNDISPATCHED) {
+                state.scroll(priority) {
+                    scrollBy(-100f)
+                    awaitCancellation()
+                }
+            }
+            assertTrue(state.isScrollInProgress)
+            state.jumpToLatest {
+                assertTrue(old.isCancelled)
+                state.scroll { scrollBy(1000f - offset) }
+            }
+            old.join()
+            assertEquals(1000f, offset, 0f)
+            assertFalse(state.isScrollInProgress)
+            state.scroll(MutatePriority.UserInput) { scrollBy(-10f) }
+            assertEquals(990f, offset, 0f)
+        }
+    }
 
     @Test fun finalDeltaDuringMotionFollowsOnlyAtRestAndWhilePinned() {
         val pinned = ThreadScroll.shouldFollow(true, moving = true, canScrollForward = false)
