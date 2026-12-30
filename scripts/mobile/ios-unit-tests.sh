@@ -85,6 +85,7 @@ run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
 run sent-photos SentPhotosTests.swift "" SentPhotos.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift
+run bom-values BomValuesTests.swift "" MgmtLogic.swift
 run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift
 run vt VtTests.swift "" Vt.swift

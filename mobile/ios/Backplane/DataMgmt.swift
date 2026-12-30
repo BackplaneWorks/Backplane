@@ -245,17 +245,24 @@ private struct DataBomEdit: View {
     @Bindable var client: DataClient
     let line: BomLine
     let close: () -> Void
+    @State private var saved: Mgmt.BomValues?
+    private var baseline: Mgmt.BomValues { saved ?? .init(mpn: line.mpn, dnp: line.dnp) }
     @State private var mpn = ""
     @State private var said = ""
     @State private var last: (field: String, was: String)?
     @State private var busy = false
 
     private func write(_ field: String, _ value: String, undo: Bool = false) {
+        let submitted = mpn
         busy = true; said = Tr.k("gpui.mgmt.bom.writing")
         Task {
             do {
                 let r = try await client.bomEdit(refs: line.refs, field: field, value: value)
                 let changed = mInt(r, "changed")
+                var next = baseline
+                next.accepted(field, value: mStr(r, "value"))
+                if field == "mpn", mpn == submitted, !undo || submitted == baseline.mpn { mpn = next.mpn }
+                saved = next
                 last = undo || changed == 0 ? nil : (mStr(r, "field"), mStr(r, "was"))
                 said = Tr.k(Mgmt.editSaid(undo: undo, changed: changed, via: mStr(r, "via"), undoIn: mStr(r, "undo")))
             } catch { said = Tr.t(error.localizedDescription) }
@@ -275,8 +282,8 @@ private struct DataBomEdit: View {
                 .padding(.horizontal, 10).frame(minHeight: 40).dbox().accessibilityIdentifier("mgmt.bom.edit.mpn")
             HStack(spacing: 8) {
                 Button(Tr.k("common.save")) { write("mpn", mpn.trimmingCharacters(in: .whitespaces)) }.buttonStyle(DButton(primary: true, compact: true))
-                    .disabled(busy || mpn == line.mpn).accessibilityIdentifier("mgmt.bom.edit.save")
-                Button(Tr.k("gpui.mgmt.bom.dnp")) { write("dnp", line.dnp ? "no" : "yes") }.buttonStyle(DButton(primary: line.dnp, compact: true))
+                    .disabled(busy || mpn == baseline.mpn).accessibilityIdentifier("mgmt.bom.edit.save")
+                Button(Tr.k("gpui.mgmt.bom.dnp")) { write("dnp", baseline.dnp ? "no" : "yes") }.buttonStyle(DButton(primary: baseline.dnp, compact: true))
                     .disabled(busy).accessibilityIdentifier("mgmt.bom.edit.dnp")
                 // the panel's own undo: the old value written back the same way
                 if let l = last { Button(Tr.k("gpui.mgmt.bom.undo")) { write(l.field, l.was, undo: true) }.buttonStyle(DButton(compact: true)).disabled(busy).accessibilityIdentifier("mgmt.bom.edit.undo") }
@@ -285,7 +292,7 @@ private struct DataBomEdit: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel)
         .accessibilityElement(children: .contain).accessibilityIdentifier("mgmt.bom.edit")
-        .onAppear { mpn = line.mpn }
+        .onAppear { if saved == nil { saved = baseline; mpn = line.mpn } }
     }
 }
 
