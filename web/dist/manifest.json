@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 948912,
+  "totalAssetGzipBytes": 949041,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -263,6 +263,7 @@
     "gpui.mgmt.bom.nompn",
     "gpui.mgmt.checks.all",
     "gpui.mgmt.checks.fix",
+    "gpui.mgmt.checks.reading",
     "gpui.mgmt.checks.run",
     "gpui.mgmt.close",
     "gpui.mgmt.fab.apply",
@@ -1271,7 +1272,7 @@
     "web.voice.limit",
     "web.voice.tail"
   ],
-  "i18nSubsetSha256": "94f795a721c5e0675d25349d08ace1d90ef3f1226dffdef450eb40ebdbe749e5",
+  "i18nSubsetSha256": "621569cf9045efbad23530e1844c77a3741ba3cf02ac45f358426f348ac79692",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "381dca3102706c5a6a87a7abdf2184a4e2ff7a384fe10d604a3320331bba97f5",
@@ -1410,7 +1411,7 @@
     "web/src/viewers/mech-picker.ts": "6c576aa5c96b398d5e39d417c104fab8e294aaf79d0f25545711819b099db724",
     "web/src/viewers/media-player.ts": "39efcbe37d8f8d658d206da123c92130105232636c1dde7a3a44ec660d7c028c",
     "web/src/viewers/mesh-worker.ts": "e916046c0a369c12c7c18c64cdf014ba19e0e3bbd43ee1fc921db2df6788a8f0",
-    "web/src/viewers/panes.ts": "bd3f7186671fc90cbbd800f5b100ec116ab26e3290facd44de03c401423211bd",
+    "web/src/viewers/panes.ts": "7b19b4efff169e3e3fd41af18e11ff8284955710cfc4548ee9669840135cf275",
     "web/src/viewers/plot2d.ts": "99522023e6b6cce1f9fdb33ded6a56fd2e3f919d4d289959cd769eb872f43b26",
     "web/src/viewers/redline.ts": "954782b7e3e3e24a2a2d3187b17248da947fa9dc80661257bb430a0346ac9dc8",
     "web/src/viewers/responsive.css": "8cd8985768952af77f0d2b7a2c6ad88854e7534b6d337c62b5c54315ed847799",
@@ -1466,9 +1467,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1106970,
-      "gzipBytes": 327874,
-      "sha256": "e371d70fd7c651694671f79ad700af18b6c40cf09e1234632c3fddc978435e4c"
+      "bytes": 1107089,
+      "gzipBytes": 327899,
+      "sha256": "07998d3055cc6b4d6837da75c6330d6223e7c52c5a27e929efb243ed7bf13757"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1561,9 +1562,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 236094,
-      "gzipBytes": 79507,
-      "sha256": "d0e7dd909b74405645dacd8154cfcb7dea0f8fddb9a7afac78a5326d87f8a513"
+      "bytes": 236411,
+      "gzipBytes": 79611,
+      "sha256": "ff93b375a003dcbef660cccd6280112744cfdaf2c116d1b8b62b5b54bd7459a9"
     },
     "assets/wasm.css": {
       "bytes": 15137,
