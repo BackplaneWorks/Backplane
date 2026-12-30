@@ -36,10 +36,11 @@ pub fn forms_of(v: &str) -> Vec<String> {
 /// A line of a value of several lines is masked on its own from this length: shorter ones ("contexts:") are ordinary text.
 const LINE_MIN: usize = 16;
 /// A value and, when it has several lines (a private key, a JSON key file), its longer lines: output is read a line at a time. A `\n` written
-/// out ends a line too (the key inside a JSON key file). A PEM's own BEGIN and END lines are no secret.
+/// out ends a line too (the key inside a JSON key file). Whole also with `\r\n` between its lines, as Windows programs print it. A PEM's own BEGIN and END lines are no secret.
 pub fn pieces(v: &str) -> Vec<String> {
     let mut out = vec![v.to_string()];
     if !v.contains('\n') && !v.contains("\\n") { return out }
+    let crlf = v.replace("\r\n", "\n").replace('\n', "\r\n"); if crlf != v { out.push(crlf) }
     for l in v.split('\n').flat_map(|l| std::iter::once(l).chain(l.split("\\n").filter(move |x| x.len() < l.len()))).map(str::trim) {
         if l.chars().count() >= LINE_MIN && ok(l) && !l.starts_with("-----") && !out.iter().any(|o| o == l) { out.push(l.to_string()) }
     }
