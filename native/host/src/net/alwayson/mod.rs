@@ -203,6 +203,26 @@ impl RpcHandler for Rpc {
     }
 }
 
+fn forgotten(g: &mut St, result: &str) -> Result<Value, String> {
+    if let Some(why) = result.strip_prefix("fail ") {
+        if !why.starts_with("no secret named ") { return Err(format!("Could not forget the hosting key: {why}")) }
+    }
+    g.account = Value::Null;
+    g.account_err.clear();
+    g.login_err = result.strip_prefix("committed ").unwrap_or("").into();
+    Ok(json!({}))
+}
+
+#[test]
+fn forget_keeps_the_account_on_vault_failure() {
+    let mut g = St { account: json!({"plan":"starter"}), ..Default::default() };
+    assert!(forgotten(&mut g, "fail the vault is locked").is_err());
+    assert_eq!(g.account["plan"], "starter");
+    forgotten(&mut g, "committed folder flush failed").unwrap();
+    assert!(g.account.is_null());
+    assert_eq!(g.login_err, "folder flush failed");
+}
+
 /// What a press does (the setup's step 4 and Settings, Machines send the same actions).
 pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fields: &Value) -> Result<Value, String> {
     let home = hub.cfg.home.clone();
@@ -219,7 +239,10 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
         }
         "alwayson-login-cancel" => { let mut g = sh.st.lock().unwrap(); g.login = Value::Null; g.login_err.clear(); Ok(json!({})) }
         "alwayson-account" => { refresh_account(hub, sh).await; let g = sh.st.lock().unwrap(); if g.account_err.is_empty() { Ok(json!({"account": g.account})) } else { Err(g.account_err.clone()) } }
-        "alwayson-forget" => { crate::settings::vault::del(boat::KEY); let mut g = sh.st.lock().unwrap(); g.account = Value::Null; g.account_err.clear(); Ok(json!({})) }
+        "alwayson-forget" => {
+            let result = crate::settings::vault::del(boat::KEY);
+            forgotten(&mut sh.st.lock().unwrap(), &result)
+        }
         "alwayson-size" => { if sizes::of(value).is_none() { return Err("no such size".into()) } sh.st.lock().unwrap().opts.size = value.into(); Ok(json!({})) }
         "alwayson-dictation" => { sh.st.lock().unwrap().opts.dictation = value != "off"; Ok(json!({})) }
         "alwayson-network" => { if !matches!(value, "tailnet" | "public") { return Err("tailnet or public".into()) } sh.st.lock().unwrap().opts.network = value.into(); Ok(json!({})) }
