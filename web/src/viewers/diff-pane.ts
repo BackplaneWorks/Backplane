@@ -120,15 +120,17 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
   }
 
   // ---- requests ----
+  let loadGen = 0;
   async function load(quiet = false): Promise<void> {
+    const gen = ++loadGen;
     if (!quiet) { loading = true; renderBar(); }
     try {
       const res = await api.hub.rpc<{ review?: ReviewPage; nogit?: string }>("viewer.review", { thread: threadId, scope, context });
-      if (!alive) return;
+      if (!alive || gen !== loadGen) return;
       page = res?.review ?? null;
       if (page) { scope = page.scope; context = page.context; }
     } catch (err) {
-      if (!alive) return;
+      if (!alive || gen !== loadGen) return;
       page = null;
       body.replaceChildren(el("div", "bp-pane-empty", err instanceof Error ? err.message : String(err)));
       loading = false; renderBar();
@@ -139,15 +141,25 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     render();
   }
   async function hunk(action: string, file: string, id: string, lines?: number[]): Promise<void> {
+    const reqScope = scope;
+    const reqContext = context;
     confirm = null;
     try {
-      const res = await api.hub.rpc<{ review?: ReviewPage; text?: string }>("viewer.hunk", { thread: threadId, scope, context, action, file, hunk: id, ...(lines && lines.length ? { lines } : {}) });
+      const res = await api.hub.rpc<{ review?: ReviewPage; text?: string }>("viewer.hunk", { thread: threadId, scope: reqScope, context: reqContext, action, file, hunk: id, ...(lines && lines.length ? { lines } : {}) });
       if (!alive) return;
-      if (res?.review) page = res.review;
       sel = null;
-      syncComposerAfterReload();
-      render();
-      say(res?.text ?? "Done", "note", action === "discard" && !!page?.undo);
+      const sameView = scope === reqScope && context === reqContext;
+      if (res?.review && sameView) {
+        loadGen++;
+        loading = false;
+        page = res.review;
+        syncComposerAfterReload();
+        render();
+      } else {
+        render();
+        if (!sameView) void load(true);
+      }
+      say(res?.text ?? "Done", "note", action === "discard" && !!res?.review?.undo);
     } catch (err) {
       if (!alive) return;
       say(err instanceof Error ? err.message : String(err), "error");
