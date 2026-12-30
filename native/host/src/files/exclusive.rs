@@ -22,12 +22,16 @@ fn mine() -> &'static str { static M: std::sync::OnceLock<String> = std::sync::O
 /// Makes the lock file with this hub's name in it; false when there is one already.
 pub fn take(p: &Path) -> bool {
     use std::io::Write;
+    #[cfg(test)] crate::agents::proc::tests::note(p, "write");
     let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(p) else { return false };
     if writeln!(f, "{}", mine()).is_err() { drop(f); let _ = std::fs::remove_file(p); return false }
     true
 }
 /// Lets go of a lock of `take`'s, when it is still this hub's.
-pub fn release(p: &Path) { if std::fs::read_to_string(p).is_ok_and(|s| s.trim_end_matches('\n') == mine()) { let _ = std::fs::remove_file(p); } }
+pub fn release(p: &Path) {
+    #[cfg(test)] crate::agents::proc::tests::note(p, "remove");
+    if std::fs::read_to_string(p).is_ok_and(|s| s.trim_end_matches('\n') == mine()) { let _ = std::fs::remove_file(p); }
+}
 /// Whether the owner of a lock file (or of an older version's folder, its number in `pid`) is gone, or its number is another process's by now.
 /// Never while it runs; `after` counts only where that cannot be told: no name or no start time in it, or one this system cannot look up.
 pub fn dead(p: &Path, after: Duration) -> bool {
