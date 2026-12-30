@@ -653,6 +653,12 @@ private struct PlanBadgeEnvelope: Decodable {
 }
 
 enum PlanFloorplannerLogic {
+    @MainActor
+    static func actionFailure(_ send: @MainActor () async throws -> Void) async -> String? {
+        do { try await send(); return nil }
+        catch { return error.localizedDescription }
+    }
+
     private static let railAmber: UInt32 = 0xF59E0B
     private static let railViolet: UInt32 = 0xC084FC
     private static let railCoral: UInt32 = 0xFB7185
