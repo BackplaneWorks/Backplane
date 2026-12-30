@@ -120,7 +120,8 @@ fn tell(this: &Backplane, cx: &App) {
     let ui = &this.screens.files;
     crate::closing::texts(ui.doc.iter().chain(&ui.kept).filter(|d| holds(d, cx)).map(|d| d.told.clone()).collect());
 }
-fn holds(d: &Doc, cx: &App) -> bool { dirty(d, cx) || !d.sent.is_empty() }
+// Reload is still waiting for a replacement. Keep the old words in the close question.
+fn holds(d: &Doc, cx: &App) -> bool { !d.sent.is_empty() || d.ed.read(cx).content.as_ref() != d.saved }
 
 /// The page opened `rel`: the document kept for this thread's copy, else a new one (loaded from the hub), unless it is the one on show.
 pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
@@ -144,8 +145,8 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     if let Some(d) = this.screens.files.doc.as_mut() { load(&this.tx, d) }
 }
 fn load(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc) {
-    d.load = Load::Loading; d.conflict = None; d.sent.clear(); d.again = false; d.failed = false;
-    match ask(tx, d, "files.op", json!({"op": "load"})) { Some(id) => d.load_id = id, None => d.load = Load::Failed(trs("The hub is not reachable. Try again.")) }
+    d.load = Load::Loading; d.sent.clear(); d.again = false; d.failed = false;
+    match ask(tx, d, "files.op", json!({"op": "load"})) { Some(id) => d.load_id = id, None => load_failed(d, trs("The hub is not reachable. Try again.")) }
 }
 
 pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx).content.as_ref() != d.saved }
@@ -287,11 +288,19 @@ fn saved(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc, id: u64, reply: &
     else { d.sha = sha; d.saved = text; d.conflict = None; d.said = tf("gpui.b.files.saved.file", &[("name", last(&d.rel).into())]); d.head = None; }
     if again && dirty(d, cx) { send(tx, d, false, cx) }
 }
+fn load_failed(d: &mut Doc, why: String) {
+    // A first read may still be queued for reconnect. Only a reload could replace edits.
+    if d.sha.is_empty() { d.load = Load::Failed(why); }
+    else { d.load_id = 0; d.load = Load::Ready; d.said = why; }
+}
 fn loaded(d: &mut Doc, reply: &Value, cx: &mut Context<Backplane>) {
     let v = &reply["result"];
-    if reply["ok"] != true { d.load = Load::Failed(trs(&crate::hub::rpc_error(reply))); return }
-    if v["binary"] == true { d.load = Load::Failed(trs("This file is binary: it has no text to show here.")); return }
-    let text = v["text"].as_str().unwrap_or("").to_string();
+    if reply["ok"] != true { return load_failed(d, trs(&crate::hub::rpc_error(reply))) }
+    if v["binary"] == true { return load_failed(d, trs("This file is binary: it has no text to show here.")) }
+    let Some(text) = v["text"].as_str() else { return load_failed(d, trs("The hub is not reachable. Try again.")) };
+    d.load_id = 0;
+    d.said.clear();
+    let text = text.to_string();
     d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = text.clone(); d.truncated = v["truncated"] == true; d.load = Load::Ready; d.conflict = None; d.head = None;
     d.ed.update(cx, |c, cx| c.set(text, cx));
     d.painted = None;
@@ -302,7 +311,9 @@ fn loaded(d: &mut Doc, reply: &Value, cx: &mut Context<Backplane>) {
 /// The line is gone: a save on its way may get no answer, so the next press does not wait for it.
 pub fn cut(this: &mut Backplane) {
     let ui = &mut this.screens.files;
-    for d in ui.doc.iter_mut().chain(&mut ui.kept) { if !d.sent.is_empty() && !d.cut { d.cut = true; d.failed = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); } }
+    for d in ui.doc.iter_mut().chain(&mut ui.kept) {
+        if d.load == Load::Loading { load_failed(d, trs("The hub is not reachable. Try again.")); }
+        if !d.sent.is_empty() && !d.cut { d.cut = true; d.failed = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); } }
 }
 pub fn reload(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if let Some(d) = this.screens.files.doc.as_mut() { load(&this.tx, d) }
@@ -439,8 +450,7 @@ pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<
         }
         cx.stop_propagation();
     }));
-    if let Some(sha) = &d.conflict {
-        let _ = sha;
+    if d.conflict.is_some() && d.load == Load::Ready {
         col = col.child(div().flex().items_center().gap_2().px_3().py_1().bg(gpui::Hsla::from(c("warn")).opacity(0.16)).border_b_1().border_color(gpui::Hsla::from(c("warn")).opacity(0.4)).text_size(crate::scale::tpx(12.))
             .child(div().flex_1().child(tf("gpui.b.files.conflict", &[("name", last(&d.rel).into())])))
             .child(btn(cx, light, "doc-compare", trs("Compare"), false, false, true, |this, _, cx| { if let Some(d) = this.screens.files.doc.as_mut() { d.head = None; } set_view(this, View::Diff, cx) }))
@@ -842,7 +852,12 @@ mod tests {
                 let doc = |a: &Backplane, cx: &App| { let d = a.screens.files.doc.as_ref().unwrap(); (d.saved.clone(), d.sha.clone(), dirty(d, cx), d.conflict.clone()) };
                 let s = String::from;
 
-                open(a, "x.rs", cx); load_as(a, &mut asked, "0", "s0", cx);
+                open(a, "x.rs", cx);
+                a.receive(Event::Error("gone".into()), cx);
+                assert!(matches!(a.screens.files.doc.as_ref().unwrap().load, Load::Failed(_)));
+                load_as(a, &mut asked, "0", "s0", cx);
+                assert_eq!(a.screens.files.doc.as_ref().unwrap().load, Load::Ready);
+                assert_eq!(doc(a, cx), (s("0"), s("s0"), false, None));
                 // typed between the save and its answer: unsaved, and the next save carries it on the new version
                 typed(a, "a", cx); save(a, false, cx); typed(a, "b", cx); let mut on = saves(&mut asked); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "a0", "s0"));
                 a.receive((on.remove(0).0)(ok("s1")), cx); assert_eq!(doc(a, cx), (s("a0"), s("s1"), true, None), "typed meanwhile, and called saved");
@@ -853,6 +868,19 @@ mod tests {
                 // changed on disk, and typed on: nothing counts as saved, and Overwrite takes what is there now
                 typed(a, "d", cx); save(a, false, cx); typed(a, "e", cx); save(a, false, cx); let mut on = saves(&mut asked); a.receive((on.remove(0).0)(no("else")), cx);
                 assert_eq!(doc(a, cx), (s("cba0"), s("s3"), true, Some(s("else")))); assert!(saves(&mut asked).is_empty(), "the person is asked first");
+                // A failed Reload, and a cut with an answer still in flight, leave Overwrite available.
+                for cut in [false, true] {
+                    reload(a, cx);
+                    let q = Asked::take(&mut asked).into_iter().find(|q| q.op == "load").unwrap();
+                    assert!(holds(a.screens.files.doc.as_ref().unwrap(), cx));
+                    if cut {
+                        a.receive(Event::Error("gone".into()), cx);
+                        a.receive((q.way)(text_of("x.rs", "late", "old")), cx);
+                    } else {
+                        a.receive((q.way)(json!({"ok": false, "error": "read failed"})), cx);
+                    }
+                    assert_eq!(doc(a, cx), (s("cba0"), s("s3"), true, Some(s("else"))));
+                }
                 save(a, true, cx); let mut on = saves(&mut asked); assert_eq!((on[0].1.as_str(), on[0].2.as_str()), ("edcba0", "else")); a.receive((on.remove(0).0)(ok("s4")), cx); assert_eq!(doc(a, cx), (s("edcba0"), s("s4"), false, None));
                 // refused: still unsaved
                 typed(a, "f", cx); save(a, false, cx); let mut on = saves(&mut asked); a.receive((on.remove(0).0)(json!({"ok": false, "error": "disk full"})), cx); assert_eq!(doc(a, cx).0, "edcba0"); assert!(doc(a, cx).2);
