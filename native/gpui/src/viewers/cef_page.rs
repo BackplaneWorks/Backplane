@@ -492,8 +492,8 @@ impl CefPage {
             Back => { if let Some(t) = self.tab() { t.back(); } } Forward => { if let Some(t) = self.tab() { t.forward(); } }
             Reload => { if let Some(t) = self.tab() { if t.st.lock().unwrap().loading { t.stop() } else { t.reload() } } }
             NewTab => { self.new_tab(&self.start.clone(), cx); window.focus(&self.bar_focus); self.bar_edit = true; self.bar_text.clear(); }
-            Select(i) => { if let Ok(i) = i.parse::<usize>() { if i < self.tabs.len() { self.active = i; self.image = None; if let Some(t) = self.tab() { t.hidden(false); t.resize(1, 1, 1.0); } } } cx.notify(); }
-            Close(i) => { if let Some(t) = i.parse::<usize>().ok().and_then(|i| self.tabs.get(i)) { t.close(); } }
+            Select(i) => { if let Some(i) = tab_index(&self.tabs, &i) { self.active = i; self.image = None; if let Some(t) = self.tab() { t.hidden(false); t.resize(1, 1, 1.0); } } cx.notify(); }
+            Close(i) => { if let Some(t) = tab_index(&self.tabs, &i).and_then(|i| self.tabs.get(i)) { t.close(); } }
             FocusBar => { window.focus(&self.bar_focus); self.bar_edit = true; self.bar_text = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default(); self.fresh = true; cx.notify(); }
         }
     }
@@ -590,7 +590,7 @@ impl Render for CefPage {
         let bar_focused = self.bar_focus.is_focused(window); let status = self.status.clone();
         let bounds = self.bounds.clone(); let tab_for_size = self.tab().cloned();
         let focus = self.focus.clone();
-        let tabs: Vec<super::chrome::TabView> = self.tabs.iter().enumerate().map(|(i, t)| { let st = t.st.lock().unwrap(); super::chrome::TabView { id: i.to_string(), title: st.title.clone(), url: st.url.clone(), active: i == self.active } }).collect();
+        let tabs: Vec<super::chrome::TabView> = self.tabs.iter().enumerate().map(|(i, t)| { let st = t.st.lock().unwrap(); super::chrome::TabView { id: t.focus_id.to_string(), title: st.title.clone(), url: st.url.clone(), active: i == self.active } }).collect();
         let cur_url = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default();
         let value = if bar_focused && self.bar_edit { self.bar_text.clone() } else if cur_url == "about:blank" { String::new() } else { cur_url };
         let (header, strip) = super::chrome::render(&self.tools, self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.claim.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, window, cx,
@@ -721,6 +721,25 @@ impl CefPage {
         if let Some(t) = self.tab() { t.mouse_click(x, y, Self::mods(&e.modifiers, self.buttons), b, true, e.click_count as i32); }
     }
 }
+fn tab_index(tabs: &[Arc<Tab>], id: &str) -> Option<usize> {
+    let id = id.parse::<u64>().ok()?;
+    tabs.iter().position(|t| t.focus_id == id)
+}
+
+#[cfg(test)]
+mod tab_tests {
+    #[test]
+    fn a_press_follows_its_tab_when_an_earlier_one_closes() {
+        let (wake, _) = async_channel::bounded(1);
+        let mut tabs: Vec<_> = (0..3).map(|_| super::Tab::detached("", 1, 1, 1., wake.clone(), None)).collect();
+        let id = tabs[1].focus_id.to_string();
+        tabs.remove(0);
+        assert_eq!(super::tab_index(&tabs, &id), Some(0));
+        tabs.remove(0);
+        assert_eq!(super::tab_index(&tabs, &id), None);
+    }
+}
+
 /// The page going away (its thread left, the window closing) closes its browsers: CEF's client holds each `Tab`, and the `Tab` holds its browser, so
 /// nothing else would, and every renderer the page ran would stay alive until the process quits.
 impl Drop for CefPage { fn drop(&mut self) { for t in self.tabs.drain(..) { t.close(); } } }
