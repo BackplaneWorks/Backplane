@@ -236,6 +236,7 @@ private fun AccountRow(a: JSONObject, onClick: () -> Unit) {
 internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: (String) -> Unit = {}) {
     var a by remember(id) { mutableStateOf<JSONObject?>(null) }
     var failure by remember(id) { mutableStateOf("") }
+    var actionError by remember(id) { mutableStateOf("") }
     var code by remember(id) { mutableStateOf("") }
     var confirm by remember(id) { mutableStateOf(false) }
     var started by remember(id) { mutableStateOf(false) }
@@ -247,10 +248,11 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
         if (port != null) p.put("redirect", GoogleLoop.redirect(port))
         try {
             val r = DataClient.call("account.act", p)
+            actionError = ""
             if (action == "remove") { GoogleLoop.stop(); back(); return }
             a = r.optJSONObject("account"); failure = ""; if (action == "code") code = ""
             if (port != null) GoogleLoop.profile = a?.optString("id")?.ifEmpty { id } ?: id
-        } catch (e: Exception) { if (port != null) GoogleLoop.stop(); failure = e.message ?: ""; load() }
+        } catch (e: Exception) { if (port != null) GoogleLoop.stop(); actionError = e.message ?: Msg.android_failed_generic; load() }
     }
     LaunchedEffect(id, DataClient.conn) {
         load()
@@ -307,7 +309,8 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
                         if (action == "remove") confirm = true else scope.launch { act(action) }
                     }
                 }
-                if (failure.isNotEmpty()) DMono(Tr.t(failure), dcs.error, 12, Modifier.testTag("account.error"), lines = 4)
+                val problem = actionError.ifEmpty { failure }
+                if (problem.isNotEmpty()) DMono(Tr.t(problem), dcs.error, 12, Modifier.testTag("account.error"), lines = 4)
             }
         }
     }
