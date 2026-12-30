@@ -188,9 +188,12 @@ struct DataSandboxSection: View {
 
     private func button(_ b: SandboxButton, _ r: SandboxPage.Row) -> some View {
         Button(Tr.t(b.label)) {
-            let field = r.fields?.first.map { ($0.name, (typed[$0.name] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
+            let field = r.fields?.first.map { ($0.name, typed[$0.name]) }
+            let params = field.map { ($0.0, ($0.1 ?? "").trimmingCharacters(in: .whitespacesAndNewlines)) }
             Task {
-                await run({ try await sandboxAct(client, b, project: r.project ?? "", field: field) }, done: { if let field { typed[field.0] = nil } })
+                await run({ try await sandboxAct(client, b, project: r.project ?? "", field: params) }, done: {
+                    if let (name, sent) = field { typed[name] = SandboxDraft.afterAdd(sent, current: typed[name]) }
+                })
             }
         }
         .buttonStyle(DButton(primary: b.on == true, compact: true))
