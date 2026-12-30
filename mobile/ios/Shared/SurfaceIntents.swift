@@ -13,18 +13,6 @@ enum SurfaceRouter {
     static func go(_ r: SurfaceRoute) { if let take { take(r) } else { waiting = r } }
 }
 
-/// What the last press on a widget came to, shown on it for a minute.
-struct SurfaceNote: Codable, Hashable {
-    var text: String; var bad: Bool; var at: Date
-    /// `stop`: the thread a second press ends.
-    static func put(_ widget: String, _ text: String, bad: Bool, stop: String = "") {
-        let n = SurfaceNote(text: text, bad: bad, at: .now)
-        SurfaceVault.write("note", stop.isEmpty ? ["": n, widget: n] : ["": n, widget: n, "stop": SurfaceNote(text: stop, bad: true, at: .now)])
-    }
-    static func of(_ widget: String) -> SurfaceNote? { SurfaceVault.read("note", [String: SurfaceNote].self)?[widget].flatMap { $0.at.timeIntervalSinceNow > -60 ? $0 : nil } }
-    static func clear() { SurfaceVault.write("note", [String: SurfaceNote]?.none) }
-}
-
 /// A press that changes the widget itself: a tick, a switch, a value. Fine on a locked phone.
 struct WidgetTap: AppIntent {
     static var title: LocalizedStringResource = "Widget button"
@@ -74,16 +62,16 @@ private enum WidgetPress {
                 let to = await SurfaceHubs.widgetThread(t("thread")) { await SurfaceHubs.glance(h).glance.bub?.thread ?? "" }
                 guard !to.isEmpty else { throw HubWire.Refused(message: Tr.k("surface.talk.nobody")) }
                 try await SurfaceHubs.send(hub, thread: to, t("text"))
-                SurfaceNote.put(widget, Tr.k("surface.sent"), bad: false); return
+                SurfaceNote.put(widget, Tr.k("surface.sent"), bad: false, hub: hub); return
             case "refresh": // the numbers are read again below; when the widget says how, its maker is asked for new ones too
                 if let w = SurfaceVault.widgets(hub).first(where: { $0.id == widget }), !w.how.isEmpty {
                     let to = await SurfaceHubs.widgetThread(w.by) { await SurfaceHubs.glance(h).glance.bub?.thread ?? "" }
-                    if !to.isEmpty { try await SurfaceHubs.send(hub, thread: to, WidgetAsk.refresh(w)); SurfaceNote.put(widget, Tr.k("surface.widget.asked"), bad: false); return }
+                    if !to.isEmpty { try await SurfaceHubs.send(hub, thread: to, WidgetAsk.refresh(w)); SurfaceNote.put(widget, Tr.k("surface.widget.asked"), bad: false, hub: hub); return }
                 }
             default: return
             }
             SurfaceNote.clear()
-        } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true) }
+        } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true, hub: hub) }
     }
 }
 /// What a widget's maker is told, in words any agent acts on.
@@ -113,8 +101,8 @@ struct WidgetAnswer: AppIntent {
         defer { WidgetCenter.shared.reloadAllTimelines() }
         do {
             try await SurfaceHubs.answer(hub, thread: thread, ask: ask, allow ? "accept" : "decline", quick: allow || !quick.isEmpty ? quick : nil)
-            SurfaceNote.put(widget, Tr.k(allow ? "surface.allowed" : "surface.denied"), bad: false)
-        } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true) }
+            SurfaceNote.put(widget == "@needs" ? "needs" : widget, Tr.k(allow ? "surface.allowed" : "surface.denied"), bad: false, hub: widget == "@needs" ? "" : hub)
+        } catch { SurfaceNote.put(widget == "@needs" ? "needs" : widget, SurfaceError.text(error), bad: true, hub: widget == "@needs" ? "" : hub) }
         return .result()
     }
 }

@@ -35,7 +35,7 @@ private struct GlanceProvider: TimelineProvider {
         Task { completion(entry(await SurfaceHubs.focused())) }
     }
     func getTimeline(in: Context, completion: @escaping (Timeline<SurfaceEntry>) -> Void) {
-        Task { var e = entry(await SurfaceHubs.focused()); e.note = SurfaceNote.of(kind); completion(Timeline(entries: aging(e), policy: .after(next(e)))) }
+        Task { var e = entry(await SurfaceHubs.focused()); e.note = SurfaceNote.of(kind, hub: ""); completion(Timeline(entries: aging(e), policy: .after(next(e)))) }
     }
 }
 
@@ -56,7 +56,7 @@ private struct PersonalProvider: AppIntentTimelineProvider {
         let p = WidgetEntity.parts(chosen.id)
         guard let h = s.hubs.first(where: { $0.key == p.hub }) else { return SurfaceEntry(date: .now, overview: Overview(hubs: []), missing: true) }
         func made(_ w: HubWidget, _ g: Glance?, live: Bool) -> SurfaceEntry {
-            SurfaceEntry(date: .now, overview: Overview(hubs: [HubGlance(key: h.key, name: h.name, glance: g ?? Glance(), live: live)]), widget: w, hub: h.key, note: SurfaceNote.of(w.id), old: live ? nil : Date(timeIntervalSince1970: Double(max(g?.at ?? 0, w.updated))))
+            SurfaceEntry(date: .now, overview: Overview(hubs: [HubGlance(key: h.key, name: h.name, glance: g ?? Glance(), live: live)]), widget: w, hub: h.key, note: SurfaceNote.of(w.id, hub: h.key), old: live ? nil : Date(timeIntervalSince1970: Double(max(g?.at ?? 0, w.updated))))
         }
         switch await WidgetStore.one(h, p.widget, hidden: s.hidden.contains(h.key)) {
         case .live(let w, let g): return made(w, g, live: true)
@@ -255,7 +255,7 @@ private struct NeedsView: View {
                 if family == .systemSmall, let a = asks.first { // no room for the whole request and three buttons: read it, then answer in the app
                     Text(verbatim: a.ask.title).font(.footnote.bold()).lineLimit(2); Text(verbatim: a.ask.quick ?? a.ask.text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
                 } else {
-                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 2 : 1, hub: "", widget: "needs", hubOf: { hubs[$0.id] ?? "" }, old: entry.old != nil)
+                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 2 : 1, hub: "", widget: "@needs", hubOf: { hubs[$0.id] ?? "" }, old: entry.old != nil)
                     if family == .systemLarge, asks.count < 3, !o.working.isEmpty {
                         let of = Dictionary(o.working.map { ($0.row.thread, $0.hub) }) { a, _ in a }
                         Part(text: Tr.k("surface.agents"))

@@ -56,6 +56,22 @@ enum SurfaceVault {
     static func remember(_ hub: String, widgets: [HubWidget]) { write("widgets." + hub, widgets) }
 }
 
+/// The last widget press, visible for a minute. Stop confirmation belongs to this exact destination.
+struct SurfaceNote: Codable, Hashable {
+    var hub: String; var widget: String; var text: String; var bad: Bool; var at: Date; var stop: String
+    func matches(_ id: String, hub key: String) -> Bool {
+        widget == id && hub == key && at.timeIntervalSinceNow > -60
+    }
+    static func put(_ widget: String, _ text: String, bad: Bool, stop: String = "", hub: String) {
+        SurfaceVault.write("note", SurfaceNote(hub: hub, widget: widget, text: text, bad: bad, at: .now, stop: stop))
+    }
+    static func of(_ widget: String, hub: String) -> SurfaceNote? {
+        guard let note = SurfaceVault.read("note", SurfaceNote.self), note.matches(widget, hub: hub) else { return nil }
+        return note
+    }
+    static func clear() { SurfaceVault.write("note", SurfaceNote?.none) }
+}
+
 /// Reading and acting on any paired hub, from the app or the extension, on hubs handed over in the vault.
 enum SurfaceHubs {
     static func widgetThread(_ explicit: String, fallback: () async -> String) async -> String {

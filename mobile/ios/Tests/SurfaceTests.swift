@@ -7,6 +7,10 @@ func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } 
 func json<T: Decodable>(_ s: String, _: T.Type = T.self) -> T { try! JSONDecoder().decode(T.self, from: Data(s.utf8)) }
 Tr.lang = "en"
 
+let stopNote = SurfaceNote(hub: "A", widget: "stop", text: "again", bad: true, at: .now, stop: "t1")
+check(stopNote.matches("stop", hub: "A") && stopNote.stop == "t1", "a widget named stop can confirm")
+check(!stopNote.matches("stop", hub: "B") && !stopNote.matches("other", hub: "A"), "confirmation belongs to one widget on one hub")
+
 // MARK: the hub's picture
 let g: Glance = json(#"""
 {"at":1000,"running":2,"pending":2,"streamer":false,"bub":{"bot":"b1","thread":"tb","name":"Bub"},"later":{"new":1},

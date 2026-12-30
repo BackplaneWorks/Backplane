@@ -238,10 +238,10 @@ struct SurfaceStop: AppIntent {
     func perform() async throws -> some IntentResult {
         // a widget cannot ask, so the first press says what the second does
         let again = Tr.k("surface.stop.again")
-        guard SurfaceNote.of(widget)?.text == again, SurfaceNote.of("stop")?.text == thread else {
-            SurfaceNote.put(widget, again, bad: true, stop: thread); WidgetCenter.shared.reloadAllTimelines(); return .result()
+        guard let note = SurfaceNote.of(widget, hub: hub), note.text == again, note.stop == thread else {
+            SurfaceNote.put(widget, again, bad: true, stop: thread, hub: hub); WidgetCenter.shared.reloadAllTimelines(); return .result()
         }
-        do { try await SurfaceHubs.stop(hub, thread: thread); SurfaceNote.put(widget, Tr.k("surface.stopped"), bad: false) } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true) }
+        do { try await SurfaceHubs.stop(hub, thread: thread); SurfaceNote.put(widget, Tr.k("surface.stopped"), bad: false, hub: hub) } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true, hub: hub) }
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
