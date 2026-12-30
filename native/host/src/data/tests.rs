@@ -3060,6 +3060,42 @@ impl RpcHandler for Checks {
     drop(ws); tokio::time::sleep(Duration::from_millis(300)).await; k.go.add_permits(5); tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(*k.began.lock().unwrap(), ["a", "b"]);
 }
+/// Answers git's reads when the test lets one go, and notes what began.
+struct Diffs { go: tokio::sync::Semaphore, began: Mutex<Vec<String>> }
+impl RpcHandler for Diffs {
+    fn methods(&self) -> &'static [&'static str] { &["git.diff", "git.review", "git.hunk"] }
+    fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            self.began.lock().unwrap().push(format!("{m} {}", s(p, "thread")));
+            if m != "git.hunk" { self.go.acquire().await.unwrap().forget(); }
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"of":m}})]
+        })
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_git_reads_a_diff_and_a_hunk_is_staged_after_it() {
+    let (hub, port) = up("diff-beside").await; let k = Arc::new(Diffs { go: tokio::sync::Semaphore::new(0), began: Mutex::new(vec![]) }); hub.register_rpc(k.clone());
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let began = |n: usize| { let k = k.clone(); async move { for _ in 0..500 { if k.began.lock().unwrap().len() >= n { break } tokio::time::sleep(Duration::from_millis(10)).await } tokio::time::sleep(Duration::from_millis(100)).await; k.began.lock().unwrap().clone() } };
+    say(&mut ws, 1, "viewer.review", json!({"thread":"t1"})).await; say(&mut ws, 2, "viewer.diff", json!({"thread":"t1"})).await;
+    let r = tokio::time::timeout(Duration::from_secs(10), ask(&mut ws, 3, "thread.entries", json!({"thread":"t1"}))).await.expect("nothing waits for git"); assert_eq!((r["id"].as_u64(), r["ok"].as_bool()), (Some(3), Some(true)), "{r}");
+    assert_eq!(began(1).await, ["git.review t1"], "the next one waits for it");
+    // a hunk of another thread (it may share the folder) goes behind both
+    say(&mut ws, 4, "viewer.hunk", json!({"thread":"t2","action":"stage","file":"a","hunk":"h"})).await;
+    k.go.add_permits(1); assert_eq!(began(2).await, ["git.review t1", "git.diff t1"]);
+    k.go.add_permits(1); let r = replies(&mut ws, 3).await; assert!(r.iter().all(|r| r["ok"] == true), "{r:?}");
+    assert_eq!(began(3).await, ["git.review t1", "git.diff t1", "git.hunk t2"]);
+    // the phone leaves: the one that runs ends, the one behind it never starts
+    say(&mut ws, 5, "viewer.review", json!({"thread":"t1"})).await; say(&mut ws, 6, "viewer.diff", json!({"thread":"t1"})).await; assert_eq!(began(4).await.len(), 4);
+    drop(ws); tokio::time::sleep(Duration::from_millis(300)).await; k.go.add_permits(5); assert_eq!(began(5).await.len(), 4);
+}
+#[test] fn what_writes_a_project_waits_for_its_diffs_and_nothing_else_does() {
+    let on = |m: &str, p: Value| behind_diffs(m, &p); let t = || json!({"thread":"t1"});
+    for m in ["viewer.hunk", "viewer.git", "review.code", "review.tick", "files.act", "thread.restore", "viewer.optimize", "kicad.blood.edit", "mgmt.bom.edit", "plan.approve", "plan.update", "plan.seed", "plan.stop"] { assert!(on(m, t()), "{m}") }
+    assert!(on("fab.profile", json!({"thread":"t1","action":"pick"})) && on("composer.run", json!({"thread":"t1","text":"/intent # Goal"})));
+    for m in ["thread.entries", "message.send", "term.write", "files.load", "files.git", "viewer.diff", "viewer.review", "review.comment", "plan.get", "fab.profile"] { assert!(!on(m, t()), "{m}") }
+    assert!(!on("fab.profile", json!({"thread":"t1","action":"get"})) && !on("composer.run", json!({"thread":"t1","text":"/intent"})) && !on("composer.run", json!({"thread":"t1","text":"/btw why"})));
+    assert!(!on("files.act", json!({"thread":"link~t1"})), "its files are on the other machine");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_box_ticked_during_the_checks_goes_behind_them_and_holds_up_nothing() {
     let (hub, port) = up("checks-tick").await; let k = Arc::new(Checks { go: tokio::sync::Semaphore::new(0), began: Mutex::new(vec![]) }); hub.register_rpc(k.clone());
     let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
