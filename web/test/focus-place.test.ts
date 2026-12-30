@@ -36,7 +36,8 @@ const answer = (...ids: string[]) => ({ enabled: true, soloCalendar: false, rhyt
 
 async function panel(...ids: string[]) {
   const h = { answer: answer(...ids) as unknown, asked: [] as Array<[string, unknown]> };
-  const view = new FocusView({ rpc: async (m: string, p: unknown) => { h.asked.push([m, p]); if (h.answer instanceof Error) throw h.answer; return structuredClone(h.answer); } } as never, () => {});
+  const rpc = async (m: string, p: unknown) => { h.asked.push([m, p]); if (h.answer instanceof Error) throw h.answer; return structuredClone(h.answer); };
+  const view = new FocusView({ rpc, rpcHeld: (_: unknown, m: string, p: unknown) => rpc(m, p) } as never, () => {});
   await view.open();
   const root = doc.body.children[0];
   return Object.assign(h, { view, card: () => root.children[0], body: () => root.querySelector(".bp-focus-body")!, button: (id: string) => root.querySelectorAll("button").find((b) => b.getAttribute("data-testid") === id) });

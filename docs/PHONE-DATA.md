@@ -499,7 +499,7 @@ Subscribes to the thread (as `subscribe {topic:"thread"}`) and answers its newes
 - A return to a thread held and unchanged answers `{sub, entries:[], h}` (about 300 bytes before compression). Pushes then follow on `sub` as for `subscribe`.
 
 ### Byte patches (`have`)
-For an answer that is read again and again and hardly changes (`sidebar.sections`, `swarm.list`). JSON sockets (`enc=json`) only.
+For an answer that is read again and again and hardly changes (`sidebar.sections`, `swarm.list`, `focus.get`). JSON sockets (`enc=json`) only.
 - The client keeps the `result` of the last answer as the bytes the hub wrote: the reply's frame between `{"t":"reply","id":<id>,"ok":true,"result":` and the last `}`.
   It asks with `have`: their name, FNV-1a 64 as 16 hex digits (as a 3D model's id), or `""` when it holds none.
 - The hub answers with the whole result, as without `have`, or with `{"from", "hash", "patch"}`: `patch` is a flat list of an offset and a length (two numbers: a copy out

@@ -2069,7 +2069,7 @@ impl CachedSidebarSections {
 /// The lists, beside `sidebar.sections`, that a client reads again and again and may name (`have`), to be sent what changed in them
 /// (docs/PHONE-DATA.md, Byte patches). They are answered in the socket's own loop; each keeps up to two replies for the connection.
 fn patched(method: &str) -> Option<&'static str> {
-    match method { "swarm.list" => Some("swarm.list"), _ => None }
+    match method { "swarm.list" => Some("swarm.list"), "focus.get" => Some("focus.get"), _ => None }
 }
 
 /// A JSON reply around a result that is text already.

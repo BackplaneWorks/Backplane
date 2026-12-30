@@ -378,7 +378,7 @@ describe("Executive Focus asks the hub", () => {
   function focus() {
     let asked = 0;
     const counts: number[] = [];
-    const hub = { rpc: async () => { asked += 1; return { enabled: true, soloCalendar: false, rhythm: "adaptive", pendingCount: asked }; } };
+    const hub = { rpcHeld: async () => { asked += 1; return { enabled: true, soloCalendar: false, rhythm: "adaptive", pendingCount: asked }; } };
     const view = new FocusView(hub as never, (s) => { counts.push(s.pendingCount); });
     return { view, counts, asked: () => asked };
   }
