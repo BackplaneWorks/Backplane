@@ -2059,7 +2059,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         val spoken = if (dictate) DataVoice.dictated(id)?.takeIf { VoiceText.shouldMarkVoice(text, hasAtt, DataClient.has("voiceAttachments")) } else null
                         if (dictate) DataVoice.sent(id)
                         DataClient.suggestAway = DataClient.suggestAway.sent(id, predicted)
-                        DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files)
+                        // Other sends (Compact, Requote, delayed dictation) do not own this field.
+                        if (DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files).isNotEmpty()) {
+                            DataClient.dropReply(id)
+                            if (DataClient.field(id).text == text) put("")
+                        }
                         stick = true
                     }
                     else runCommand()
