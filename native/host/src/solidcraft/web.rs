@@ -1148,7 +1148,36 @@ window.addEventListener("keydown", (ev) => {{
   }}
 }}, true);
 
+// Only the immutable engine belongs here. Never keep a document or an authenticated URL.
 async function fetchWasmWithProgress() {{
+  const size = 8 * 1024 * 1024;
+  const part = i => WASM_ENTRY + "?part=" + i;
+  let cache;
+  try {{
+    if (/\/solidcraft-web-[a-f0-9]+_bg\.wasm$/.test(WASM_ENTRY) && window.caches) {{
+      cache = await caches.open("bp-solidcraft-engine");
+      const hit = await cache.match(WASM_ENTRY);
+      if (hit) {{
+        const length = Number(await hit.text());
+        if (Number.isSafeInteger(length) && length > 0 && length <= 1024 ** 3) {{
+          const chunks = [];
+          for (let i = 0; i * size < length; i++) {{
+            const body = await cache.match(part(i));
+            if (!body) break;
+            const chunk = await body.blob();
+            if (chunk.size !== Math.min(size, length - i * size)) break;
+            chunks.push(chunk);
+          }}
+          const blob = new Blob(chunks, {{ type: "application/wasm" }});
+          if (blob.size === length) {{
+            reportStage("wasm", "", length, length);
+            return new Response(blob);
+          }}
+        }}
+        await cache.delete(WASM_ENTRY);
+      }}
+    }}
+  }} catch {{ cache = null; }}
   const resp = await fetch(WASM_ENTRY, {{ credentials: "same-origin" }});
   if (!resp.ok) {{
     throw new Error(`Could not load SolidCraft WASM (HTTP ${{resp.status}})`);
@@ -1157,13 +1186,43 @@ async function fetchWasmWithProgress() {{
   if (!resp.body || typeof ReadableStream !== "function" || typeof Response !== "function") {{
     return resp;
   }}
+  // Feed the compiler and storage together. A cloned fetch can buffer the
+  // whole decoded module when either consumer falls behind.
+  const length = Number(resp.headers.get("X-Uncompressed-Length"));
+  if (resp.status !== 200 || resp.redirected || !Number.isSafeInteger(length) || length <= 0 || length > 1024 ** 3) cache = null;
+  const pending = [];
+  // Sample the first 8 MiB. On loopback, persisting a decoded engine
+  // costs more than downloading it. Avoid penalizing these opens.
+  let sampling = length >= size;
+  let chunks = [], bytes = 0, index = 0;
+  function flush() {{
+    try {{
+      const key = part(index++);
+      const response = new Response(new Blob(chunks));
+      pending.push(cache.put(key, response).catch(() => {{ cache = null; }}));
+    }} catch {{ cache = null; }}
+    chunks = [];
+    bytes = 0;
+  }}
+  // The length is the commit marker. Every part must exist with the
+  // expected size before a later open can use any of them.
+  async function publish() {{
+    if (bytes) flush();
+    await Promise.all(pending);
+    if (!cache) return;
+    await cache.put(WASM_ENTRY, new Response(String(length)));
+    const key = new URL(WASM_ENTRY, location.href);
+    for (const req of await cache.keys()) if (new URL(req.url).pathname !== key.pathname) await cache.delete(req);
+  }}
   const reader = resp.body.getReader();
+  const started = performance.now();
   let done = 0;
   let lastReport = 0;
   const stream = new ReadableStream({{
     async pull(controller) {{
       const {{ value, done: eof }} = await reader.read();
       if (eof) {{
+        if (cache && done === length) publish().catch(() => {{}});
         reportStage("wasm", "", done, totalHeader || done);
         controller.close();
         return;
@@ -1173,6 +1232,26 @@ async function fetchWasmWithProgress() {{
       if (now - lastReport >= 150) {{
         lastReport = now;
         reportStage("wasm", "", done, totalHeader);
+      }}
+      if (done > length) cache = null;
+      if (cache && sampling && done >= size) {{
+        sampling = false;
+        if (now - started < 100) {{
+          chunks = [];
+          cache = null;
+        }}
+      }}
+      let rest = value;
+      while (cache && rest.length) {{
+        const n = Math.min(size - bytes, rest.length);
+        chunks.push(rest.subarray(0, n));
+        rest = rest.subarray(n);
+        bytes += n;
+        if (bytes === size) {{
+          flush();
+          // At most four 8 MiB writes in flight.
+          if (pending.length >= 4) await pending.shift();
+        }}
       }}
       controller.enqueue(value);
     }},
@@ -1345,6 +1424,8 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       loadMs: Math.round(performance.now() - t0),
     }});
   }} catch (err) {{
+    // A damaged engine can have the right length. Give the next open a fresh download.
+    try {{ window.caches?.delete("bp-solidcraft-engine").catch(() => {{}}); }} catch {{}}
     notifyHost({{
       type: "bp:solidcraft:error",
       op: "boot",
