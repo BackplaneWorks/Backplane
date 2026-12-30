@@ -54,7 +54,7 @@ import java.util.concurrent.TimeUnit
 // (`/files/get`), over HTTP on the hub the app is connected to, with the device's token. Streamed into `<name>.part` in the app's cache, never held in
 // memory; after a dropped connection it goes on from where it stopped (FileFetch: Range and If-Range, 206 appends, 200 starts over). When it is whole it
 // is saved to Downloads if possible. Even a cache-only row offers Open (ACTION_VIEW on its FileProvider address) and Share.
-data class DownloadRow(val key: String, val name: String, val have: Long, val total: Long, val state: State, val note: String = "", val file: File? = null, val folder: String = "", val storage: Storage = Storage.CACHE) {
+data class DownloadRow(val key: String, val name: String, val have: Long, val total: Long, val state: State, val note: String = "", val file: File? = null, val folder: String = "", val storage: Storage = Storage.CACHE, val hub: String = "") {
     enum class State { RUN, DONE, FAIL }
     enum class Storage { CACHE, APP, PUBLIC }
 
@@ -113,10 +113,11 @@ object Downloads {
     fun start(c: Context, route: String, query: String, given: String, size: Long, folder: String = "") {
         ctx = c.applicationContext
         val name = FileFetch.safeName(given)
-        val key = "$route?$query"
+        val hub = DataClient.hubAddr
+        val key = "$hub $route?$query"
         if (jobs[key]?.isActive == true) return
         asks[key] = route to query
-        val row = DownloadRow(key, name, 0, size, DownloadRow.State.RUN, folder = folder)
+        val row = DownloadRow(key, name, 0, size, DownloadRow.State.RUN, folder = folder, hub = hub)
         put(row)
         // a cancelled run of the same file finishes its last write before this one measures the part
         val before = stopping.remove(key)
@@ -130,13 +131,14 @@ object Downloads {
     }
     fun dismiss(key: String) { if (jobs[key]?.isActive != true) rows.removeAll { it.key == key } }
     fun retry(key: String) { val r = rows.firstOrNull { it.key == key } ?: return; val c = ctx ?: return
+        if (r.hub != DataClient.hubAddr) return
         val (route, query) = asks[key] ?: return; start(c, route, query, r.name, r.total, r.folder) }
 
     private fun put(r: DownloadRow) { val i = rows.indexOfFirst { it.key == r.key }; if (i >= 0) rows[i] = r else rows.add(r) }
     private suspend fun show(r: DownloadRow) = withContext(Dispatchers.Main) { put(r) }
 
     suspend fun clipboardFile(c: Context, file: DAttachedFile, thread: String): File? {
-        val row = DownloadRow(java.util.UUID.randomUUID().toString(), FileFetch.safeName(file.name), 0, -1, DownloadRow.State.RUN)
+        val row = DownloadRow(java.util.UUID.randomUUID().toString(), FileFetch.safeName(file.name), 0, -1, DownloadRow.State.RUN, hub = DataClient.hubAddr)
         return run(c, row, "/file", FileFetch.fileQuery(file.path, thread, Uri::encode), clipboard = true).file
     }
 
@@ -154,7 +156,7 @@ object Downloads {
         val out = withContext(Dispatchers.IO) {
             files.mkdirs(); dir.setLastModified(System.currentTimeMillis()); sweep(c)
             val where = {
-                DataClient.link?.let { l -> Pairing.http(l, route, query, token = false)?.toHttpUrlOrNull()
+                DataClient.link?.takeIf { Pairing.key(it) == row.hub }?.let { l -> Pairing.http(l, route, query, token = false)?.toHttpUrlOrNull()
                     // an address that no longer asks for the route (it climbed out of it) is never asked
                     ?.takeIf { FileFetch.sameRoute(it.encodedPath, route, Pairing.basePath(l)) }
                     ?.let { FileFetchRun.Where(it.toString(), if (FileFetch.isShare(route) && !Pairing.isRelayHub(l)) null else Pairing.token(l)) } }
@@ -264,7 +266,7 @@ private fun mb(n: Long) = when { n < 0 -> "?"; n < 1024 -> "$n B"; n < 1 shl 20 
 /** The downloads under way and just done, over the screen's foot: each with its progress, then Open and Share, or the hub's words and Retry. */
 @Composable
 fun BoxScope.DownloadStrip() {
-    val rows = Downloads.rows
+    val rows = Downloads.rows.filter { it.hub == DataClient.hubAddr }
     if (rows.isEmpty()) return
     val ctx = LocalContext.current
     val shares = LocalShares.current
@@ -281,7 +283,7 @@ fun BoxScope.DownloadStrip() {
                             FileCopyButton(r) { r.file }
                             Spacer(Modifier.width(6.dp))
                             DBtn(Msg.android_download_share, false, modifier = Modifier.testTag("download.share")) {
-                                r.file?.let { f -> shares.send(f.name, { rows.any { it === r } }) { f.inputStream() } }
+                                r.file?.let { f -> shares.send(f.name, { r.hub == DataClient.hubAddr && Downloads.rows.any { it === r } }) { f.inputStream() } }
                             }; Spacer(Modifier.width(6.dp))
                             DBtn("✕", false, modifier = Modifier.testTag("download.close")) { Downloads.dismiss(r.key); shares.cancelIfStale() }
                         }
