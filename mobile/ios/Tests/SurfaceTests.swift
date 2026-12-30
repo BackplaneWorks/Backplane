@@ -154,6 +154,8 @@ check(ToastReply().allowsDismissal(explicit: false, current: "a", original: "a")
 let switchedProject = ShareTarget(kind: .project, hub: "h1", hubName: "Studio", ref: "p2", title: "Second")
 check(switchedProject.acceptsModels(from: "h1") && !switchedProject.acceptsModels(from: "h2"), "same hub can finish listing models across projects")
 check(!ShareTarget(kind: .thread, hub: "h1", hubName: "Studio", ref: "t", title: "Chat").acceptsModels(from: "h1"), "existing threads need no picker")
+let creatingWidget = WidgetRequest(words: "show work")
+check(creatingWidget.remaining("show work") == "" && creatingWidget.remaining("show more") == "show more", "widget creation clears only submitted words")
 let groups = ShareTarget.groups(o)
 check(groups.count == 3 && groups[0].rows.map(\.ref) == ["tb"] && groups.flatMap(\.rows).allSatisfy { $0.hub == "h1" && $0.hubName == "Studio" }, "Bub, threads, projects; only of a hub that answers, each with its computer", groups.map(\.rows.count))
 var hush = g; hush.streamer = true
