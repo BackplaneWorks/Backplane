@@ -7564,3 +7564,8 @@ modes.now = Applies now.
 modes.now.refused = Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.
 gpui.ctx.delete.terms = {n, plural, one {1 terminal in it is closed too.} other {{n, number} terminals in it are closed too.}}
 thread.delete.terms = Terminals open in it are closed too.
+
+# ---- iPhone Duo: the sidebar and the viewer beside an open thread (iOS) ----
+duo.sidebar.hide = Hide sidebar
+duo.sidebar.show = Show sidebar
+duo.viewer.close = Close viewer

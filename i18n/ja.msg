@@ -7587,3 +7587,8 @@ modes.now = 今すぐ適用されます。
 modes.now.refused = 今すぐ適用されます。このターンが終わるまで、承認が必要な操作は拒否されます。次のターンからはエージェントが確認します。
 gpui.ctx.delete.terms = 開いているターミナル{n, number}個も閉じます。
 thread.delete.terms = 開いているターミナルも閉じます。
+
+# ---- iPhone Duo: the sidebar and the viewer beside an open thread (iOS) ----
+duo.sidebar.hide = サイドバーを隠す
+duo.sidebar.show = サイドバーを表示
+duo.viewer.close = ビューアを閉じる

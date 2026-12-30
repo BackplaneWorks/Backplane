@@ -7564,3 +7564,8 @@ modes.now = Se aplica ahora.
 modes.now.refused = Se aplica ahora. Hasta que termine este turno, se rechaza lo que necesite tu aprobación; desde el próximo turno el agente pregunta.
 gpui.ctx.delete.terms = {n, plural, one {También se cierra 1 terminal abierta en él.} other {También se cierran {n, number} terminales abiertas en él.}}
 thread.delete.terms = También se cierran las terminales abiertas en él.
+
+# ---- iPhone Duo: the sidebar and the viewer beside an open thread (iOS) ----
+duo.sidebar.hide = Ocultar barra lateral
+duo.sidebar.show = Mostrar barra lateral
+duo.viewer.close = Cerrar visor

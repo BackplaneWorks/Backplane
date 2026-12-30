@@ -82,13 +82,7 @@ private struct DBar: ViewModifier {
                 }
                 if back {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { dismiss() } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(BackplaneDesign.text)
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
+                        DuoLeading { dismiss() }
                     }.dflat()
                 }
                 ToolbarItem(placement: .principal) {
