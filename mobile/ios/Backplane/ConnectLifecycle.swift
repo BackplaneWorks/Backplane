@@ -23,6 +23,11 @@ enum ConnectLifecycle {
     /// loses nothing. As long as the upload itself goes on with no way through (`VoiceUpload.Patience.deaf`).
     static let pingDictatingSeconds: TimeInterval = 5
 
+    /// A command answer may replace only the draft it ran, including after reopening the thread.
+    static func ownsDraft(_ sent: String, visible: String, saved: String?) -> Bool {
+        visible == sent && saved == sent
+    }
+
     enum ForegroundAction: Equatable {
         /// Keychain returned no links yet (e.g. prewarm before unlock); retry reading `PairingStore`.
         case reloadPairing
