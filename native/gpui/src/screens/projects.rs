@@ -16,6 +16,8 @@ pub struct Projects {
     /// Set when a box wants the keys on the next frame: "search" or "folder".
     pub focus: Option<&'static str>, folder_open: bool, /// What the folder field held before its last change, whoever made it (`back`).
     prev_f: String,
+    /// Enter was pressed before the hub's rows for this text came (the text, and which tab): done once when they do (`early`).
+    pub early: Option<(String, String)>,
     /// The picker's row under the arrow keys (an index into the hub's rows; none: the field, where Enter is Add or Create), and its list's scroll.
     pub folder_ix: Option<usize>, pub folder_scroll: ScrollHandle,
     /// The project page's own reads: `project.home` (the folder's goal and notes, board and files) and `fab.look {project}` (the parts its fab files name).
@@ -414,6 +416,18 @@ pub fn enter(data: &Value, typed: &str, ix: Option<usize>) -> Option<Key> {
     if let Some(i) = marked_now(&f, typed, ix) { return Some(take(i)) }
     match submit_cmd(data, typed) { Some(Command::Action(a, v)) => Some(Key::Run(a, v)), _ => None }
 }
+/// Enter pressed while the rows are still for an older text: what to keep, so the press is done when the rows for this text come.
+/// Nothing where Enter does nothing anyway (`enter_off`).
+fn too_early(data: &Value, typed: &str) -> Option<(String, String)> {
+    let f = folders(data)?; (f.text != typed && !enter_off(typed)).then(|| (typed.to_string(), f.mode))
+}
+/// The kept Enter against the hub's rows of now: (it goes on waiting, what it does). Gone without a word when the field, the tab or the
+/// rows' own answer (a note, no Add row) no longer fit it.
+fn early(data: &Value, typed: &str, kept: &(String, String)) -> (bool, Option<Key>) {
+    let Some(f) = folders(data) else { return (false, None) };
+    if typed != kept.0 || f.mode != kept.1 { return (false, None) }
+    if f.text != typed { (true, None) } else { (false, enter(data, typed, None)) }
+}
 /// Tab: the marked folder (gone into, a project's too), else the first folder that matches the name being typed (none while no name is typed, or while the rows are for an older text).
 pub fn complete(data: &Value, typed: &str, ix: Option<usize>) -> Option<String> {
     let f = folders(data)?;
@@ -441,6 +455,7 @@ fn cd(this: &mut Backplane, path: String, cx: &mut Context<Backplane>) {
     cx.notify();
 }
 fn key(this: &mut Backplane, k: Option<Key>, cx: &mut Context<Backplane>) {
+    this.screens.projects.early = None;
     match k { Some(Key::Cd(p)) => cd(this, p, cx), Some(Key::Open(pid)) => { let _ = this.tx.try_send(close_cmd()); this.open_project(pid, cx); }
         Some(Key::Run(a, v)) if a == "proj-clone-open" => open_clone(this, &v, cx),
         Some(Key::Run(a, v)) => { if a == "proj-clone-go" || a.starts_with("proj-mode") || a == "proj-clone" || a == "proj-clone-back" { this.screens.projects.folder_ix = None; } if a == "proj-add" || a == "proj-new" { this.arm_new(); } let _ = this.tx.try_send(Command::Action(a, v)); cx.notify(); } None => {} }
@@ -583,7 +598,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         }
     }
     if !this.data["folders"].is_object() {
-        this.screens.projects.folder_open = false; this.screens.projects.sent_f.clear(); this.screens.projects.folder_ix = None;
+        this.screens.projects.folder_open = false; this.screens.projects.sent_f.clear(); this.screens.projects.folder_ix = None; this.screens.projects.early = None;
     } else {
         if let Some(v) = auto_open_job(&this.data["folders"]["job"], &mut this.screens.projects.clone_opened) { open_clone(this, &v, cx); return; }
         if this.screens.projects.folder.is_none() {
@@ -594,17 +609,18 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 let text = input.read(cx).content.to_string(); let p = &mut this.screens.projects;
                 // `prev`: what the field held before this change, typed here or put by the hub (a notify with the same text is no change)
                 let prev = std::mem::replace(&mut p.prev_f, text.clone()); if prev == text { return; }
+                p.early = None;
                 if p.echo_f.as_deref() == Some(text.as_str()) { p.echo_f = None; return; }
                 if p.sent_f.last() == Some(&text) { return; }
                 p.folder_ix = None;
                 if let Some(up) = back(&prev, &text) { input.update(cx, |i, cx| i.set(up, cx)); return; }
                 remember(&mut p.sent_f, &text); let _ = this.tx.try_send(type_cmd(&text));
             }).detach();
-            // Enter: the marked folder, else the picker's Add or Create row, as a click on it would (only once the hub's rows are for what the field holds)
+            // Enter: the marked folder, else the picker's Add or Create row, as a click on it would (once the hub's rows are for what the field holds: pressed before, it waits for them)
             cx.subscribe(&input, |this, input, ev: &ComposerEvent, cx| {
                 let typed = input.read(cx).content.to_string(); let ix = this.screens.projects.folder_ix;
                 match ev {
-                    ComposerEvent::Submit => { let k = enter(&this.data, &typed, ix); key(this, k, cx); }
+                    ComposerEvent::Submit => { let k = enter(&this.data, &typed, ix); let wait = too_early(&this.data, &typed); key(this, k, cx); this.screens.projects.early = wait; }
                     ComposerEvent::PopupPick => { let k = complete(&this.data, &typed, ix).map(Key::Cd); key(this, k, cx); }
                     ComposerEvent::PopupMove(d) => if let Some((to, row)) = walk(&this.data, &typed, ix, *d) {
                         let p = &mut this.screens.projects;
@@ -628,6 +644,11 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 let f_text = f_text.to_string();
                 this.screens.projects.echo_f = Some(f_text.clone());
                 input.update(cx, |i, cx| i.set(f_text, cx));
+            }
+            if let Some(kept) = this.screens.projects.early.clone() {
+                let typed = input.read(cx).content.to_string();
+                let (wait, k) = early(&this.data, &typed, &kept);
+                if !wait { key(this, k, cx); }
             }
         }
     }
@@ -1380,6 +1401,21 @@ mod tests {
         assert_eq!(enter(&d, "~/alpha/", Some(3)), None); assert_eq!(complete(&d, "~/alpha/", Some(3)), None);
         assert_eq!(walk(&d, "~/", None, 1), Some((Some(1), 0))); assert_eq!(walk(&d, "~/", Some(2), 1), Some((Some(3), 2)), "the mark and its place in the list (the Add row is above it)"); assert_eq!(walk(&d, "~/alpha/", None, 1), None, "the arrows wait for the hub's rows");
         let f = folders(&d).unwrap(); assert_eq!(hints(&f, "~/", Some(3))[1], ("Enter", "open project")); assert_eq!(hints(&f, "~/", Some(2))[1], ("Enter", "go into"));
+    }
+    #[test] fn an_enter_before_the_hubs_rows_is_done_once_they_come() {
+        let rows = |text: &str, mode: &str, add: &str| serde_json::json!({"folders": {"text": text, "mode": mode, "items": [{"label": "Create", "action": add, "value": "/h/new", "kind": "add"}]}});
+        let old = rows("~/ne", "folder", "proj-new");
+        assert_eq!(enter(&old, "~/new", None), None);
+        let kept = too_early(&old, "~/new").expect("kept");
+        assert_eq!(early(&old, "~/new", &kept), (true, None), "the rows are still the older text's");
+        assert_eq!(early(&rows("~/new", "folder", "proj-new"), "~/new", &kept), (false, Some(Key::Run("proj-new".into(), "/h/new".into()))));
+        // what no longer fits it ends it: more typed, the other tab, no Create row, the page closed
+        assert_eq!(early(&rows("~/new", "folder", "proj-new"), "~/newer", &kept), (false, None));
+        assert_eq!(early(&rows("~/new", "clone", "proj-clone"), "~/new", &kept), (false, None));
+        assert_eq!(early(&rows("~/new", "folder", ""), "~/new", &kept), (false, None));
+        assert_eq!(early(&serde_json::json!({}), "~/new", &kept), (false, None));
+        // not kept: the rows are there already, or Enter does nothing there (the home folder)
+        assert!(too_early(&rows("~/new", "folder", "proj-new"), "~/new").is_none()); assert!(too_early(&old, "~/").is_none());
     }
     #[test] fn names_that_are_not_ascii_are_cut_narrowed_and_gone_up_from_without_a_panic() {
         assert_eq!(fit("Add ~/基板/日本語のとても長いフォルダ名/プロジェクト", 15), "Add …ルダ名/プロジェクト"); assert_eq!(fit("基板基板基板基板基板基板", 8), "…板基板基板基板"); assert_eq!(fit("éééé", 3), "éééé", "too narrow to cut: as it is");

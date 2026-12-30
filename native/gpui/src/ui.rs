@@ -2140,6 +2140,12 @@ impl Render for Backplane {
             let weak = cx.entity().downgrade();
             cx.intercept_keystrokes(move |_, _, cx| { let _ = weak.update(cx, |this, _| crate::screens::kicad_update::person_acted(this)); }).detach();
         }
+        // any key but Enter drops an Enter that New project still holds for the hub's rows (screens/projects.rs `early`). Registered once
+        static EARLY_WATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !EARLY_WATCH.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let weak = cx.entity().downgrade();
+            cx.intercept_keystrokes(move |ev, _, cx| if ev.keystroke.key != "enter" { let _ = weak.update(cx, |this, _| this.screens.projects.early = None); }).detach();
+        }
         // a shortcut waiting for its keys in Settings › Keyboard takes the next key typed, before any binding acts on it (Esc too: it ends the
         // wait and shuts nothing): screens/settings.rs `recorded`. Registered once
         static REC_WATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
