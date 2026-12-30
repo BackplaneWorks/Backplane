@@ -3,6 +3,7 @@
 // All dynamic text uses textContent (never innerHTML).
 
 import type { ViewerHostApi } from "../app";
+import { t } from "../i18n";
 
 export interface PaneHandle {
   destroy(): void;
@@ -39,6 +40,12 @@ interface ReviewTask {
 }
 
 type ReviewTab = "checks" | "bom" | "comments" | "release";
+
+/** How long the Checks page waits for its answer: KiCad's checks take over a minute on a large board. Every other request keeps ws.ts's limit. */
+export const CHECKS_WAIT = 180_000;
+/** The checks under way, by thread, over this page's one connection. The hub runs them one after the other there, so the page opened again asks
+ *  when they have ended: openings nobody looks at any more do not queue up in front of it. */
+const checksUnderWay = new Map<string, Promise<void>>();
 
 /** A release already made, as `review.page {page: "release"}` gives it: its folder from the thread's, and its manifest. */
 export interface ReleaseMade {
@@ -264,7 +271,8 @@ export function mountReviewPane(
   async function load(): Promise<void> {
     const request = ++generation;
     const target = tab === "comments" ? list : body;
-    target.replaceChildren(el("div", "bp-pane-empty", "Loading…"));
+    const checks = tab === "checks";
+    target.replaceChildren(el("div", "bp-pane-empty", checks ? t("gpui.mgmt.checks.reading", "Running the checks…") : "Loading…"));
     try {
       if (tab === "comments") {
         const res = await api.hub.rpc<{ comments?: ReviewComment[] }>("review.list", { thread: threadId });
@@ -284,7 +292,17 @@ export function mountReviewPane(
         return;
       }
 
-      const res = await api.hub.rpc<{ report?: ReviewReport }>("review.page", { thread: threadId, page: tab });
+      const before = checks ? checksUnderWay.get(threadId) : undefined;
+      if (before) {
+        await before;
+        if (!alive || request !== generation) return;
+      }
+      const asked = api.hub.rpc<{ report?: ReviewReport }>("review.page", { thread: threadId, page: tab }, checks ? CHECKS_WAIT : undefined);
+      if (checks) {
+        const over = asked.then(() => {}, () => {}).then(() => { if (checksUnderWay.get(threadId) === over) checksUnderWay.delete(threadId); });
+        checksUnderWay.set(threadId, over);
+      }
+      const res = await asked;
       if (!alive || request !== generation) return;
       const rep = res?.report || {};
       body.replaceChildren();
