@@ -41,7 +41,7 @@ import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueRefreshG
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { BrowserReveal, browserOffered } from "./browser-reveal";
-import { MgmtStrip } from "./mgmt";
+import { LazyMgmtStrip } from "./mgmt-lazy";
 import { NotifySoundPlayer } from "./notify-sound";
 import { WebNotifier, type WebNotifyTarget } from "./web-notify";
 import { OnboardOverlay, renderOnboardTour } from "./onboard";
@@ -112,7 +112,7 @@ export { editorButton, editorTarget, openEditor, opensProgram } from "./editor";
 export { mediaCopyButton } from "./media-copy";
 export { fleetLineText, fleetMachineLines, GLYPH_PATHS } from "./sidebar";
 export { mountMediaPlayer } from "./viewers/media-player";
-export { kicadLabel } from "./viewers/kicad-icons";
+export { kicadIcon, kicadLabel } from "./viewers/kicad-icons";
 export { canPopOut } from "./viewer-popout-model";
 export { keybindPage } from "./keybinds";
 export { machineToolsLine, machineToolsLines } from "./machines-tools";
@@ -1583,7 +1583,7 @@ function mountApp(): void {
     if (viewerWidthPx !== null && !viewerFullscreen) applyViewerWidth();
   });
 
-  const mgmt = new MgmtStrip(rightTopEl, rightAreaEl, {
+  const mgmt = new LazyMgmtStrip(rightTopEl, rightAreaEl, {
     hub,
     getThreadId: () => selectedThreadId,
     getThreadGen: () => threadGen,
@@ -1941,7 +1941,7 @@ function mountApp(): void {
   function scheduleIdlePrefetch(): void {
     if (prefetched) return;
     prefetched = true;
-    const run = () => { settings.prefetch(); };
+    const run = () => { settings.prefetch(); mgmt.prefetch(); };
     requestAnimationFrame(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
       if (ric) ric(run, { timeout: 1500 });
@@ -4455,7 +4455,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
   });
 
   runPopoutWindow(spec, hub, (papi) => {
-    const mgmt = new MgmtStrip(mainRow, footEl, {
+    const mgmt = new LazyMgmtStrip(mainRow, footEl, {
       hub,
       getThreadId: () => curThread,
       getThreadGen: () => threadGen,
@@ -4463,6 +4463,8 @@ function mountPopoutApp(spec: PopoutSpec): void {
       onInsertDraft: papi.insertDraft,
       onOpenChange: (open) => mainRow.classList.toggle("bp-has-mgmt", open),
     });
+    // this window has no thread list to paint first: nothing else would ask for the strip's chunk here
+    mgmt.prefetch();
     const watchStrip = async (): Promise<void> => {
       if (!hub.hasFeature("mgmt")) return mgmt.clear();
       const gen = threadGen;
