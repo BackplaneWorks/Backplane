@@ -268,13 +268,15 @@ fn gs<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).u
 fn n(v: &Value, k: &str) -> u64 { v.get(k).and_then(Value::as_u64).unwrap_or(0) }
 fn ev(ty: &str, kvs: Value) -> Value { let mut m = serde_json::Map::new(); m.insert("type".into(), json!(ty)); if let Value::Object(o) = kvs { m.extend(o) } Value::Object(m) }
 
+/// The parameters a tool step's line can show.
+pub const LINE_KEYS: &[&str] = &["CommandLine", "command", "cmd", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath", "Query", "Url", "Pattern", "ServerName"];
 /// A tool step's one line: the tool and what it was given (its command, path or query), as the activity row shows it.
 pub fn tool_line(info: &Value, name: &str) -> String {
     let p = info.get("parameters").unwrap_or(&Value::Null);
     if super::acp::is_shell_name(name) {
         if let Some(c) = super::acp::extract_command(p, true) { return c }
     }
-    let first = ["CommandLine", "command", "cmd", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath", "Query", "Url", "Pattern", "ServerName"].iter().map(|k| gs(p, k)).find(|s| !s.is_empty());
+    let first = LINE_KEYS.iter().map(|k| gs(p, k)).find(|s| !s.is_empty());
     let mcp = { let (s, t) = (gs(p, "ServerName"), gs(p, "ToolName")); if t.is_empty() { String::new() } else if s.is_empty() { t.to_string() } else { format!("{s}.{t}") } };
     match (name, first) {
         (_, _) if !mcp.is_empty() => format!("{name} {mcp}"),
@@ -308,7 +310,11 @@ pub fn denied_note(xs: &[Value]) -> String {
 
 /// One turn's state: the conversation, the reply text of the step being written, whether the model has answered in this turn, any still-open tool calls, and whether the turn has ended.
 #[derive(Debug, Default)]
-pub struct St { pub session: String, /** the model init says runs the turn, its level taken off ("gemini-3.8-flash") */ pub model: String, pub step: i64, pub buf: String, pub done: bool, pub note: String, pub last_err: String, pub reached_model: bool, pub emitted_text: bool, pub open_tools: Vec<String> }
+pub struct St { pub session: String, /** the model init says runs the turn, its level taken off ("gemini-3.8-flash") */ pub model: String, pub step: i64, pub buf: String, pub done: bool, pub note: String, pub last_err: String, pub reached_model: bool, pub emitted_text: bool, pub open_tools: Vec<String>, /** the steps stdout holds back */ pub live: super::agy_live::Live }
+fn tool_id(s: &St, idx: i64) -> String { format!("agy-{}-{idx}", if s.session.is_empty() { "s" } else { &s.session }) }
+fn tool_row(id: &str, info: &Value, name: &str) -> Value { ev("item.completed", json!({"item":{"type":"command_execution","id":id,"command":tool_line(info, name)}})) }
+/// The rows of the steps agy holds back (agy_live.rs), as `line` makes them.
+pub fn beat(s: &mut St, quiet: std::time::Duration) -> Vec<Value> { s.live.beat(&s.session, !s.open_tools.is_empty(), quiet).iter().map(|x| tool_row(&tool_id(s, x.idx), &x.info, &x.name)).collect() }
 
 /// One stdout line from agy, as Codex shapes.
 pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
@@ -324,6 +330,7 @@ pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
         "step_update" => {
             let u = o.get("step_update").unwrap_or(&Value::Null); let idx = u.get("step_index").and_then(Value::as_i64).unwrap_or(-1);
             let (state, ty) = (gs(u, "state"), gs(u, "step_type"));
+            let own = { let c = gs(u, "conversation_id"); c.is_empty() || c == s.session }; if own { s.live.top = s.live.top.max(idx) }
             match ty {
                 "agent_response" => {
                     s.reached_model = true;
@@ -334,12 +341,13 @@ pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
                 "tool" => {
                     s.reached_model = true;
                     flush(s, &mut out);
-                    let id = format!("agy-{}-{idx}", if s.session.is_empty() { "s" } else { &s.session });
+                    let id = tool_id(s, idx);
                     let info = u.get("tool_info").unwrap_or(&Value::Null); let name = { let x = gs(u, "tool_name"); if x.is_empty() { gs(info, "name") } else { x } };
                     match state {
                         "ACTIVE" if idx < 0 || !s.open_tools.contains(&id) => {
                             if !s.open_tools.contains(&id) { s.open_tools.push(id.clone()) }
-                            out.push(ev("item.completed", json!({"item":{"type":"command_execution","id":id,"command":tool_line(info, name)}})))
+                            // shown from agy's own file already: open from now on (toolwait.rs), and no second row
+                            out.push(if own && s.live.shown.contains(&idx) { ev("item.completed", json!({"item":{"type":"step_shown","id":id}})) } else { tool_row(&id, info, name) })
                         }
                         "DONE" | "ERROR" | "FAILED" | "CANCELED" | "CANCELLED" => { s.open_tools.retain(|x| x != &id); out.push(ev("tool.done", json!({"id": id}))) }
                         _ => {}

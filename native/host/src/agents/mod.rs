@@ -3385,6 +3385,10 @@ impl Actor {
     async fn beat(&mut self) {
         let at = now_s(); let mut ev = vec![];
         if !self.prog.pend.is_empty() { let s = self.prog.beat(at); self.prog = bg::Prog { at: s.at, pend: s.pend }; if !s.flush.is_empty() { ev.extend(self.cx.progress(&s.flush, at)) } }
+        if self.cx.running { // rows its CLI holds back: no line of the process, so `heard` and what decides on it stay as they are
+            let rows = self.driver.as_mut().map(|d| d.beat(self.heard.elapsed())).unwrap_or_default();
+            for v in rows { for e in self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at).events { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } ev.push(e) } }
+        }
         let after = std::env::var("BACKPLANE_STUCK_S").ok().and_then(|s| s.parse().ok()).unwrap_or(120u64);
         let code = self.cmds.stuck(self.cx.running, 0, self.heard.elapsed().as_secs(), self.cx.bg.len(), after);
         if code != 0 && self.asked.is_empty() && !self.ag.world().await.asks.values().any(|a| a.thread == self.th) {
