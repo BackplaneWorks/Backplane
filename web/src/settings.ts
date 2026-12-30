@@ -403,6 +403,9 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 export class SettingsModal {
   private accountsPanel: AccountsPanel | null = null;
   private approvalGrants: PersonalApprovalGrantView[] = [];
+  private approvalGrantsError = "";
+  private approvalGrantsBusyId: string | null = null;
+  private approvalGrantsGen = 0;
   private focusSettings: { enabled: boolean; soloCalendar: boolean; rhythm: string } = {
     enabled: false,
     soloCalendar: false,
@@ -2357,11 +2360,18 @@ export class SettingsModal {
 
   private async loadApprovalGrants(): Promise<void> {
     if (!this.cb.onGetApprovalGrants) return;
+    const gen = ++this.approvalGrantsGen;
     try {
-      this.approvalGrants = await this.cb.onGetApprovalGrants();
+      const grants = await this.cb.onGetApprovalGrants();
+      if (gen !== this.approvalGrantsGen) return;
+      this.approvalGrants = grants;
+      this.approvalGrantsError = "";
       if (this.openState && this.activePage === "agents") this.renderPane();
-    } catch {
-      // keep existing grants on transient error
+    } catch (e) {
+      if (gen !== this.approvalGrantsGen) return;
+      // keep existing grants on transient error, and say why loading failed
+      this.approvalGrantsError = e instanceof Error && e.message ? e.message : "Could not load saved permissions.";
+      if (this.openState && this.activePage === "agents") this.renderPane();
     }
   }
 
@@ -2536,15 +2546,32 @@ export class SettingsModal {
 
   private renderPermissionsPage(frag: DocumentFragment): void {
     const sec = mkEl("div", "bp-settings-section", undefined, "settings-permissions-grants");
-    sec.append(
-      renderPermissionsGrants(this.approvalGrants, {
-        onRevoke: async (id) => {
-          if (!this.cb.onRevokeApprovalGrant) return;
-          this.approvalGrants = await this.cb.onRevokeApprovalGrant(id);
-          if (this.openState && this.activePage === "agents") this.renderPane();
-        },
-      }),
-    );
+    if (this.approvalGrantsError) {
+      sec.append(mkEl("div", "bp-notify-banner bad", this.approvalGrantsError, "settings-permissions-error"));
+    }
+    if (this.approvalGrants.length > 0 || !this.approvalGrantsError) {
+      sec.append(
+        renderPermissionsGrants(this.approvalGrants, {
+          busyId: this.approvalGrantsBusyId,
+          onRevoke: async (id) => {
+            if (!this.cb.onRevokeApprovalGrant || this.approvalGrantsBusyId === id) return;
+            this.approvalGrantsBusyId = id;
+            this.approvalGrantsError = "";
+            if (this.openState && this.activePage === "agents") this.renderPane();
+            try {
+              const grants = await this.cb.onRevokeApprovalGrant(id);
+              this.approvalGrantsGen++;
+              this.approvalGrants = grants;
+            } catch (e) {
+              this.approvalGrantsError = e instanceof Error && e.message ? e.message : "Could not revoke permission.";
+            } finally {
+              if (this.approvalGrantsBusyId === id) this.approvalGrantsBusyId = null;
+              if (this.openState && this.activePage === "agents") this.renderPane();
+            }
+          },
+        }),
+      );
+    }
     frag.append(sec);
   }
 
