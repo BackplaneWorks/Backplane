@@ -14,6 +14,62 @@ enum SolidCraftWebPolicy {
     /// (persists OPFS and the .wasm HTTP cache without touching `.default()`).
     static let dataStoreID = UUID(uuidString: "7B6E3A54-4C92-4E2A-9D8F-2E1A0F6B3C12")!
 
+    /// In the page: `window.__bpSelect.report(cause)` says what is selected, `box(x0, y0, x1, y1)` selects what is seen in a rectangle first. Both answer
+    /// `{type: "bp:solidcraft:selection", cause, total, items, camera, box?, error?}` with SolidCraft's own names and indexes.
+    static let selectionScript = #"""
+    (() => {
+      if (window.__bpSelect) return;
+      const post = (msg) => { try { window.webkit?.messageHandlers?.backplane?.postMessage(msg); } catch {} };
+      const FIELDS = ["type", "body", "index", "name", "name_exact", "id", "sketch", "sketch_name", "path", "entity", "feature", "component", "occurrence_path", "point", "area_mm2", "length_mm", "volume_mm3"];
+      const trim = (it) => { const o = {}; for (const k of FIELDS) if (it[k] !== undefined && it[k] !== null) o[k] = it[k]; return o; };
+      const api = () => {
+        const a = window.solidcraft;
+        if (!a || typeof a.execute !== "function") throw new Error("SolidCraft is still starting");
+        return a;
+      };
+      async function report(cause, box) {
+        try {
+          const got = await api().execute("selection.get", { detail: true });
+          const items = (got && got.items) || [];
+          const msg = { type: "bp:solidcraft:selection", cause, total: (got && got.count) || items.length, items: items.slice(0, 64).map(trim) };
+          if (box) msg.box = box;
+          try { msg.camera = await api().request("ui.camera", {}); } catch {}
+          post(msg);
+          return msg;
+        } catch (err) {
+          const msg = { type: "bp:solidcraft:selection", cause, total: 0, items: [], error: String((err && err.message) || err) };
+          post(msg);
+          return msg;
+        }
+      }
+      // The rectangle is in CSS pixels of the page. SolidCraft answers which face or edge is seen at each point of a grid in it: what is hidden is not taken.
+      async function box(x0, y0, x1, y1) {
+        const rect = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+        try {
+          const a = api(), w = rect[2] - rect[0], h = rect[3] - rect[1];
+          const nx = Math.max(2, Math.min(32, Math.ceil(w / 6))), ny = Math.max(2, Math.min(32, Math.ceil(h / 6)));
+          const pixels = [];
+          for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) pixels.push([rect[0] + (w * (i + 0.5)) / nx, rect[1] + (h * (j + 0.5)) / ny]);
+          const got = await a.request("ui.pick", { pixels });
+          const seen = new Map();
+          for (const hit of (got && got.hits) || []) {
+            if (!hit || !hit.body || typeof hit.face !== "number") continue;
+            const key = `${hit.occurrence ?? ""}|${hit.body}|${hit.face}`;
+            if (!seen.has(key)) seen.set(key, { type: "face", body: hit.body, index: hit.face, ...(hit.occurrence !== undefined && hit.occurrence !== null ? { occurrence: hit.occurrence } : {}) });
+          }
+          if (!seen.size) await a.execute("select.clear", {});
+          else await a.execute("select.set", { items: [...seen.values()] });
+        } catch (err) {
+          const msg = { type: "bp:solidcraft:selection", cause: "box", total: 0, items: [], box: rect, error: String((err && err.message) || err) };
+          post(msg);
+          return msg;
+        }
+        return report("box", rect);
+      }
+      window.__bpSelect = { report, box };
+    })();
+    """#
+
     static func normalizedPort(_ url: URL) -> Int? {
         if let port = url.port { return port }
         switch url.scheme?.lowercased() {

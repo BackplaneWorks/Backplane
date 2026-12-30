@@ -2636,6 +2636,7 @@ struct DataThreadView: View {
         VStack(spacing: 0) {
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
+            liveBanner
             if let thread, client.has("browser") {
                 BrowserEntry(client: client, thread: thread).id(thread.id + client.usingKey)
             }
@@ -2676,6 +2677,12 @@ struct DataThreadView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
         }
+    }
+
+    /// Its agent edits a design and the viewer is not beside it: what it does, and a press that shows it at work
+    private var liveBanner: AnyView {
+        guard deck?.isOpen(id) != true, let step = client.agentLive.steps.first(where: { $0.thread == id && !$0.tab.isEmpty }) else { return AnyView(EmptyView()) }
+        return AnyView(AgentLiveBanner(step: step) { designSession.live = step; viewerPressed() })
     }
 
     private var threadWithDraft: some View {
@@ -3060,6 +3067,7 @@ struct DataThreadView: View {
                      } catch { notice = (error as? DError)?.message ?? "That could not be done." } } }
                         .buttonStyle(DButton()).accessibilityIdentifier("data.project.existing")
                 }
+                SelectionChips(client: client, thread: id)
                 DataPendingPics(pending: pendingBinding)
                 if !pendingFiles.isEmpty || !uploading.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -3182,7 +3190,7 @@ struct DataThreadView: View {
                     Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 44, height: 44).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
                 }
                 .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
-                let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy
+                let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection
                 if running && blank {
                     Button(Tr.t("Stop")) { Task { await client.interrupt(id) } }.buttonStyle(DButton(danger: true)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
                 } else {
@@ -3268,7 +3276,7 @@ struct DataThreadView: View {
     // a command of the composer: the hub runs it; a refusal leaves the draft and says why
     private func run(_ t: String) {
         guard !runningCommand, uploading.isEmpty else { return }
-        guard (pending.isEmpty && pendingFiles.isEmpty) || client.takesFiles(t) else {
+        guard !hasSelection, (pending.isEmpty && pendingFiles.isEmpty) || client.takesFiles(t) else {
             notice = Tr.t("Remove attachments before running a command.")
             return
         }
@@ -3312,6 +3320,8 @@ struct DataThreadView: View {
         guard client.photoBatches[id] != nil, press.ready(photos, hub: client.usingKey, thread: id, text: text) else { return }
         send()
     }
+    /// Something boxed in the viewer waits here (AgentLive.swift)
+    private var hasSelection: Bool { !(client.pendingSelections[id] ?? []).isEmpty }
     private func send() {
         guard photoPress == nil, uploading.isEmpty else { return }
         if photos.busy {
@@ -3319,19 +3329,19 @@ struct DataThreadView: View {
             return
         }
         let t = text
-        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty || !pendingFiles.isEmpty else { return }
+        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty || !pendingFiles.isEmpty || hasSelection else { return }
         client.photoBatches[id] = nil
         if client.commandOf(t) != nil { run(t); return }
-        let (images, files) = client.takePendingAttachments(id)
+        let (images, files) = client.takePendingAttachments(id), selections = client.takeSelections(id)
         text = ""; userScrolling = false; userHasScrolled = false; atEnd = true
         // a dictated draft goes marked as spoken (the agent is told; edited when typed in)
         var refs: [DWordRef] = []
         if client.has("skillrefs") { for w in SkillPills.pillTokens(t) { if let r = refKnown[w.word], !refs.contains(where: { $0.word == r.word }) { refs.append(r) } } }
-        let hasAtt = !images.isEmpty || !files.isEmpty
+        let hasAtt = !images.isEmpty || !files.isEmpty || !selections.isEmpty
         let dictated = client.voice.dictated(id)
         let voiceMark = VoiceEdit.shouldMarkVoice(t, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? dictated : nil
         client.suggestAway.sent(id, thread?.suggest ?? "")
-        client.send(id, t, images: images, voice: voiceMark, reply: client.replying[id], files: files, refs: refs)
+        client.send(id, t, images: images, voice: voiceMark, reply: client.replying[id], files: files, selections: selections, refs: refs)
         client.voice.sent(id, draft: "")
     }
     private func importFile(_ result: Result<URL, Error>) {

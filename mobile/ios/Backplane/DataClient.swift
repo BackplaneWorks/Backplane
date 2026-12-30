@@ -234,6 +234,10 @@ final class DataClient {
     var suggestAway = SuggestAway()
     var pendingImages: [String: [Data]] = [:] { didSet { for t in Set(oldValue.keys).union(pendingImages.keys) where oldValue[t] != pendingImages[t] { picturesOfDraft(t) } } }
     var pendingFiles: [String: [DAttachedFile]] = [:]
+    /// What was boxed in the viewer, waiting with a thread's next message (BoxSelect.swift); its picture waits in `pendingImages`
+    var pendingSelections: [String: [DesignSelection]] = [:]
+    /// What agents do to the designs right now (AgentLive.swift)
+    let agentLive = AgentLive()
     @ObservationIgnored private var uploadTasks: [String: [(UUID, Task<Void, Never>)]] = [:]
     // Project management panels (BOM, Checks, Lifecycle, Plan, Fab) watched via mgmt.watch & info pushes
     private(set) var mgmt: [String: Data] = [:]
@@ -939,7 +943,7 @@ final class DataClient {
             commands = ((o["commands"] as? [[String: Any]]) ?? []).map { Word(word: $0["word"] as? String ?? "", label: $0["label"] as? String ?? "", desc: $0["desc"] as? String ?? "") }
             restarting = nil
             if let b = HubRestart.back(o["hubBack"]), b.at != backShown { backShown = b.at; hubBack = HubRestart.Note(text: b.text, heard: Date()) } else { hubBack = nil }
-            needsRepair = false; conn = .online; pieceTask?.cancel(); uploads.wake(); failure = ""; backoff = 0.25; plots.reset(); voice.connected()
+            needsRepair = false; conn = .online; pieceTask?.cancel(); uploads.wake(); failure = ""; backoff = 0.25; plots.reset(); agentLive.clear(); voice.connected()
             heardStreamer(o["streamer"] as? Bool)
             if !onHome { downSince = nil }
             Task { await self.synchronise(g) }
@@ -1756,6 +1760,7 @@ final class DataClient {
         guard let k = o["k"] as? String else { return }
         if k == "btw", let th = o["thread"] as? String, let q = o["q"] as? String, btw[th]?.q == q { btw[th] = Btw(q: q, a: o["a"] as? String ?? ""); return }
         if k == "term" { terms.push(o); return }
+        if k == "viewer.agent_activity" { agentLive.receive(o); return }
         if k == "clone" { if let j = WireJSON.decode(o["clone"], as: DCloneJob.self), !j.id.isEmpty { cloneJobs[j.id] = j }; return }
         if k == "clone.repos" { cloneReposGen += 1; return }
         if k == "clone.signin" { if let s = WireJSON.decode(o["signin"], as: DCloneSignin.self) { cloneSignin = s }; return }
@@ -1933,9 +1938,10 @@ final class DataClient {
     /// `voice`: dictated (what the hub tells the agent of it, voice/mark.rs). The message's client id.
     /// `reply`: the message this one answers (the composer's strip, feature `reply`); the strip is dropped once it is sent.
     /// `files`: uploaded already (attachFile); each goes as an `[attachment: <path>]` line under the words (DAttachedFile.join).
+    /// `selections`: what was boxed in the viewer; each goes as lines under the words (DesignSelection.join), its picture among `images`.
     /// `refs`: what the composer knows of the text's reference words, so the message shows its pills before the hub's entry (which carries its own) is here.
-    @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = [], refs: [DWordRef] = []) -> String {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    @discardableResult func send(_ tid: String, _ text: String, images: [Data] = [], voice: [String: Any]? = nil, reply: DReplyRef? = nil, files: [DAttachedFile] = [], selections: [DesignSelection] = [], refs: [DWordRef] = []) -> String {
+        let words = DesignSelection.join(text.trimmingCharacters(in: .whitespacesAndNewlines), selections)
         let text = DAttachedFile.join(words, files)
         guard !text.isEmpty || !images.isEmpty else { return "" }
         markLocalAction("send"); SurfaceCenter.shared.voice.cut(usingKey, thread: tid)
@@ -1970,7 +1976,7 @@ final class DataClient {
     func dropReply(_ tid: String) { replying[tid] = nil }
     func hasActiveUploads(_ tid: String) -> Bool { !(uploadTasks[tid] ?? []).isEmpty }
     func hasPendingAttachments(_ tid: String) -> Bool {
-        !(pendingImages[tid] ?? []).isEmpty || !(pendingFiles[tid] ?? []).isEmpty || hasActiveUploads(tid)
+        !(pendingImages[tid] ?? []).isEmpty || !(pendingFiles[tid] ?? []).isEmpty || !(pendingSelections[tid] ?? []).isEmpty || hasActiveUploads(tid)
     }
     var photoBatches: [String: PhotoBatch] = [:]
     func expirePhotos(_ tid: String) {

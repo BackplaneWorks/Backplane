@@ -85,5 +85,10 @@ check(SolidCraftBundleSupport.progressPercent(done: 10, total: 0) == nil, "zero 
 let built = SolidCraftBundleSupport.buildHubURL(hubBase: URL(string: "https://desk.tail.ts.net:8451")!, route: "/files/get", rawQuery: "thread=t1&path=mech%2Fbody.sc")
 check(built?.absoluteString == "https://desk.tail.ts.net:8451/files/get?thread=t1&path=mech%2Fbody.sc", "hub proxy URL built cleanly", built?.absoluteString as Any)
 
+let picks = SolidCraftWebPolicy.selectionScript
+check(picks.contains("window.__bpSelect = { report, box }") && picks.contains("bp:solidcraft:selection") && picks.contains("messageHandlers?.backplane"), "selection script reports over the bridge")
+check(picks.contains("\"selection.get\"") && picks.contains("\"ui.pick\"") && picks.contains("\"select.set\""), "selection script asks SolidCraft itself")
+check(picks.contains("slice(0, 64)") && picks.contains("Math.min(32"), "selection script is bounded")
+
 print("SolidCraftWebPolicyTests: \(passed) passed, \(failed) failed")
 if failed > 0 { exit(1) }
