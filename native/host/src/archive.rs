@@ -39,6 +39,16 @@ pub const DEFAULT_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_FRAME_BYTES: usize = 256 * 1024;
 pub const DEFAULT_MIN_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// `<home>/events-archive.since`: when a hub that knows archives first ran on a home that has none (`first_waits`), or `over` once the wait is.
+pub const SINCE_FILE: &str = "events-archive.since";
+/// How long that home's log stays whole. Hubs up to 0.16.5 read `events.jsonl` alone: gone back to after the first archive, they show no project, thread or bot.
+pub const DEFAULT_FIRST_WAIT_SECS: u64 = 7 * 86400;
+/// And never this early in a hub's life, however long ago the note is: whoever went back and updates again after more than a week can have to go back once more,
+/// and an update that fails does so in its first minutes.
+pub const FIRST_UP: std::time::Duration = std::time::Duration::from_secs(600);
+/// A wait that seems to have lasted this much longer than it has to is a clock that was set, not time that passed.
+const FIRST_WAIT_CLOCK: u64 = 60 * 86400;
+
 #[derive(Clone, Debug)]
 pub struct CompactConfig {
     /// Compact when active `events.jsonl` exceeds this size in bytes.
@@ -51,6 +61,8 @@ pub struct CompactConfig {
     pub frame_bytes: usize,
     /// Minimum prefix bytes required before creating a new archive segment.
     pub min_archive_bytes: u64,
+    /// How long after the first start a home without an archive waits for its first one (`first_waits`); 0: no wait at all, `FIRST_UP` neither.
+    pub first_wait_secs: u64,
 }
 
 impl Default for CompactConfig {
@@ -61,6 +73,7 @@ impl Default for CompactConfig {
             segment_bytes: DEFAULT_SEGMENT_BYTES,
             frame_bytes: DEFAULT_FRAME_BYTES,
             min_archive_bytes: DEFAULT_MIN_ARCHIVE_BYTES,
+            first_wait_secs: DEFAULT_FIRST_WAIT_SECS,
         }
     }
 }
@@ -76,6 +89,9 @@ impl CompactConfig {
         }
         if let Some(mb) = env_u64("BACKPLANE_COMPACT_SEGMENT_MB") {
             cfg.segment_bytes = mb.max(1).saturating_mul(1024 * 1024);
+        }
+        if let Some(secs) = env_u64("BACKPLANE_COMPACT_FIRST_WAIT_SECS") {
+            cfg.first_wait_secs = secs;
         }
         if cfg.hot_target_bytes > cfg.trigger_bytes {
             cfg.hot_target_bytes = cfg.trigger_bytes / 2;
@@ -180,6 +196,28 @@ pub enum CrashPoint {
 
 pub fn archive_dir(log: &Path) -> PathBuf {
     log.parent().unwrap_or(Path::new(".")).join(ARCHIVE_DIR)
+}
+
+/// Whether a home that has no archive yet still waits for its first one, `now` in seconds. The first call writes the time down, in a file beside the log: the
+/// archive's own folder is cleaned at every start, a checkpoint can be thrown away, and a hub from before archives leaves a file it does not know alone.
+/// The wait's end is written down too, so a log that grows past the trigger much later moves at once.
+/// The clock may have been wrong then or be wrong now: a time ahead of now by more than the wait, or one far longer ago than the wait takes, counts as now.
+pub fn first_waits(log: &Path, now: u64, wait: u64) -> std::io::Result<bool> {
+    const OVER: &str = "over";
+    if wait == 0 { return Ok(false) }
+    let path = log.with_file_name(SINCE_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData) => String::new(),
+        Err(e) => return Err(e),
+    };
+    if text.trim() == OVER { return Ok(false) }
+    let since = text.trim().parse::<u64>().ok().filter(|s| *s <= now.saturating_add(wait) && now.saturating_sub(*s) <= wait.saturating_add(FIRST_WAIT_CLOCK));
+    match since {
+        Some(s) if now.saturating_sub(s) < wait => Ok(true),
+        Some(_) => write_synced_atomic(&path, OVER.as_bytes()).map(|()| false),
+        None => write_synced_atomic(&path, now.to_string().as_bytes()).map(|()| true),
+    }
 }
 
 pub fn seg_filename(id: u64) -> String {
@@ -1484,6 +1522,34 @@ mod batch_tests {
         let result = read();
         assert_eq!(READS.take().unwrap(), expected);
         result
+    }
+
+    #[test]
+    fn the_first_wait_and_a_wrong_clock() {
+        const DAY: u64 = 86400;
+        let (now, week) = (1_800_000_000, DEFAULT_FIRST_WAIT_SECS);
+        let d = crate::plat::tmp::dir("first-wait-clock"); let p = d.join("events.jsonl"); let note = d.join(SINCE_FILE);
+        let waits = |at: u64| first_waits(&p, at, week).unwrap();
+        let noted = || std::fs::read_to_string(&note).unwrap();
+        assert!(!first_waits(&p, now, 0).unwrap()); assert!(!note.exists(), "no wait, no note");
+        assert!(waits(now)); assert_eq!(noted(), now.to_string());
+        // set back by less than the wait: the note stays
+        assert!(waits(now - 3 * DAY)); assert_eq!(noted(), now.to_string());
+        // set back a month: counted from there, neither at once nor for a month and a week
+        let back = now - 30 * DAY;
+        assert!(waits(back)); assert_eq!(noted(), back.to_string());
+        assert!(waits(back + week - 1)); assert!(!waits(back + week)); assert_eq!(noted(), "over");
+        // over stays over, whatever the clock says
+        for at in [0, now - 900 * DAY, now, now + 900 * DAY] { assert!(!waits(at)); }
+        // set far ahead after the note: not over at once, and once it is right again not blocked
+        std::fs::write(&note, now.to_string()).unwrap();
+        assert!(waits(now + 900 * DAY)); assert!(waits(now + DAY)); assert_eq!(noted(), (now + DAY).to_string());
+        assert!(!waits(now + DAY + week));
+        // a first start with a clock at zero or years ahead, and a note that is none
+        for bad in [&b"0"[..], b"4000000000", b"", b"18x", &[0xff, 0xfe]] {
+            std::fs::write(&note, bad).unwrap();
+            assert!(waits(now), "{bad:?}"); assert_eq!(noted(), now.to_string()); assert!(!waits(now + week));
+        }
     }
 
     #[test]

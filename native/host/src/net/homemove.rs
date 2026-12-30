@@ -3652,6 +3652,7 @@ mod tests {
             segment_bytes: 16_000,
             frame_bytes: 4_096,
             min_archive_bytes: 8_000,
+            first_wait_secs: 0,
         };
         let rep = s_before.compact(&cfg).unwrap();
         assert!(rep.compacted && rep.segments_written >= 2, "{rep:?}");
