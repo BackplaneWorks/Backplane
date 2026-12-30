@@ -182,10 +182,12 @@ export function mountFilesExplorer(
   async function loadDir(dir: string): Promise<boolean> {
     try {
       const e = await list(dir);
+      if (!alive) return false;
       const before = JSON.stringify(listings.get(dir) ?? null);
       listings.set(dir, e);
       return before !== JSON.stringify(e);
     } catch (err) {
+      if (!alive) return false;
       if (!listings.has(dir)) listings.set(dir, []);
       if (dir === "") note(err instanceof Error ? err.message : String(err), true);
       return false;
@@ -194,7 +196,8 @@ export function mountFilesExplorer(
   async function loadGit(): Promise<boolean> {
     try {
       const r = await rpc<{ badges?: Record<string, string>; branch?: string; root?: string; scope?: { label?: string; literal?: boolean } }>("files.git", {});
-      if (alive && r?.scope) onScope?.(scopeLabel(r.scope, trs));
+      if (!alive) return false;
+      if (r?.scope) onScope?.(scopeLabel(r.scope, trs));
       const before = JSON.stringify(badges);
       badges = r?.badges ?? {};
       branch = r?.branch ?? "";
@@ -461,8 +464,13 @@ export function mountFilesExplorer(
       case "new-folder": return startNew("new-folder", dir ? path : parentOf(path));
       case "rename": return startRename(path, dir);
       case "duplicate": {
-        try { const r = await rpc<{ path?: string }>("files.act", { op: "duplicate", path }); await loadDir(parentOf(path)); drawTree(); if (r?.path) select(r.path); note(`Duplicated as “${baseName(r?.path ?? "")}”`); }
-        catch (e) { note(e instanceof Error ? e.message : String(e), true); }
+        try {
+          const r = await rpc<{ path?: string }>("files.act", { op: "duplicate", path });
+          if (!alive) return;
+          await loadDir(parentOf(path));
+          if (!alive) return;
+          drawTree(); if (r?.path) select(r.path); note(`Duplicated as “${baseName(r?.path ?? "")}”`);
+        } catch (e) { reportActError(path, e); }
         return;
       }
       case "trash": return askTrash(path, dir);
@@ -483,6 +491,11 @@ export function mountFilesExplorer(
     if (dir) expanded.add(dir);
     drawTree();
   }
+  function reportActError(path: string, err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (alive) { note(msg, true); }
+    else { const name = baseName(path) || path; api.onError?.(name ? `${name}: ${msg}` : msg); }
+  }
   function startRename(path: string, dir: boolean): void { editing = { kind: "rename", path, dir: parentOf(path) }; void dir; drawTree(); }
   async function commitNew(name: string): Promise<void> {
     if (!editing) return;
@@ -490,11 +503,13 @@ export function mountFilesExplorer(
     const path = joinPath(e.dir, name);
     try {
       await rpc("files.act", { op: e.kind === "new-folder" ? "mkdir" : "newfile", path });
+      if (!alive) return;
       await loadDir(e.dir); await loadGit();
+      if (!alive) return;
       if (e.kind === "new-folder") { expanded.add(path); listings.set(path, []); }
       drawTree(); select(path);
       if (e.kind === "new-file") void open(path, 0, true);
-    } catch (err) { note(err instanceof Error ? err.message : String(err), true); drawTree(); }
+    } catch (err) { reportActError(path, err); if (alive) drawTree(); }
   }
   async function commitRename(name: string): Promise<void> {
     if (!editing) return;
@@ -504,13 +519,15 @@ export function mountFilesExplorer(
     if (d?.dirty) { note("Save or discard the open edits before renaming", true); drawTree(); return; }
     try {
       const r = await rpc<{ path?: string }>("files.act", { op: "rename", path: from, to: name });
+      if (!alive) return;
       const to = r?.path ?? joinPath(parentOf(from), name);
       if (d) { d.path = to; d.kind = viewerOf(to); }
       if (expanded.delete(from)) expanded.add(to);
       await loadDir(parentOf(from)); await loadGit();
+      if (!alive) return;
       drawTree(); select(to); drawTabs(); if (d && docs[active] === d) drawDoc();
       note(`Renamed to “${name}”`);
-    } catch (err) { note(err instanceof Error ? err.message : String(err), true); drawTree(); }
+    } catch (err) { reportActError(from, err); if (alive) drawTree(); }
   }
   function askTrash(path: string, dir: boolean): void {
     confirmBox.replaceChildren();
@@ -520,11 +537,14 @@ export function mountFilesExplorer(
       confirmBox.hidden = true;
       try {
         await rpc("files.act", { op: "trash", path });
+        if (!alive) return;
         const i = docs.findIndex((d) => d.path === path || d.path.startsWith(path + "/"));
         if (i >= 0) closeDoc(i, true);
-        await loadDir(parentOf(path)); await loadGit(); drawTree(); note(`Moved “${baseName(path)}” to the Trash`);
-      } catch (e) { note(e instanceof Error ? e.message : String(e), true); }
-      tree.focus();
+        await loadDir(parentOf(path)); await loadGit();
+        if (!alive) return;
+        drawTree(); note(`Moved “${baseName(path)}” to the Trash`);
+      } catch (e) { reportActError(path, e); }
+      if (alive) tree.focus();
     });
     const no = btn("bp-v-btn", "Cancel", undefined, () => { confirmBox.hidden = true; tree.focus(); });
     const row = el("div", "bp-fx-cacts"); row.append(no, yes);
