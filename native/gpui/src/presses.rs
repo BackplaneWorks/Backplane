@@ -16,7 +16,7 @@ pub fn counts(c: &Command) -> bool {
     match c {
         Command::Send(_) | Command::For(..) => true,
         Command::Action(a, _) => !shown(a),
-        Command::Rpc(m, ..) | Command::Ask(m, ..) => matches!(m.as_str(), "setting.set" | "files.op" | "thread.restore" | "thread.modes" | "message.delete" | "project.push" | "order.cancel" | "home.move" | "accounts.move_all"
+        Command::Rpc(m, ..) | Command::Ask(m, ..) => matches!(m.as_str(), "setting.set" | "files.op" | "queue.remove" | "outbox.remove" | "thread.restore" | "thread.modes" | "message.delete" | "project.push" | "order.cancel" | "home.move" | "accounts.move_all"
             | "accounts.select" | "accounts.default" | "approval.cards.act" | "bots.edit" | "mgmt.bom.edit" | "kicad.checks.fix" | "kicad.comment.post" | "models.favorite"),
         _ => false,
     }
