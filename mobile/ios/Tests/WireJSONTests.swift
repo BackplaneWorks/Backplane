@@ -8,6 +8,26 @@ func check(_ ok: Bool, _ name: String, _ got: Any) { if ok { passed += 1 } else 
 func frame(_ s: String) -> [String: Any] { (try! JSONSerialization.jsonObject(with: Data(s.utf8))) as! [String: Any] }
 func text(_ d: Data?) -> String { d.map { String(decoding: $0, as: UTF8.self) } ?? "nil" }
 
+var offlineQueue = Outbox()
+offlineQueue.push(thread: "a", text: "first", clientId: "one")
+check(offlineQueue.rows("a", going: ["one"]).isEmpty && offlineQueue.takeUnsent("one", thread: "a", going: ["one"]) == nil, "a stale press cannot edit a replay in flight", "")
+check(offlineQueue.takeUnsent("one", thread: "b", going: []) == nil, "cannot edit another thread", "")
+check(offlineQueue.takeUnsent("one", thread: "a", going: [])?.text == "first", "editable again after disconnect", "")
+
+// sendOlder owns A while the reconnect flush can still send B and C.
+var reconnect = Outbox()
+for id in ["A", "B", "C"] { reconnect.push(thread: id, text: "send " + id, clientId: id) }
+let inFlightTexts: Set<String> = ["A"]
+for id in ["B", "C"] {
+    let next = reconnect.next(behind: [], going: inFlightTexts)
+    check(next?.thread == id, "flush passes A to send " + id, next?.thread ?? "none")
+    if let next { reconnect.sent(next.clientId) }
+}
+check(reconnect.next(behind: [], going: inFlightTexts) == nil, "no duplicate submission of A", "")
+check(reconnect.next(behind: [])?.clientId == "A", "a later flush can retry A if sendOlder lost the line", "")
+reconnect.sent("A")
+check(reconnect.isEmpty, "sendOlder acknowledgement removes A", "")
+
 // the crash itself: a thread's work ended, the hub pushed subs: null
 let ended = frame(#"{"t":"d","k":"work","thread":"t1","subs":null}"#)
 check(WireJSON.decode(ended["subs"], as: DWork.self) == nil, "work ended: subs null is no work", "")

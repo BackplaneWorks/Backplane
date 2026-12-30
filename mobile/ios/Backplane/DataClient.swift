@@ -218,6 +218,9 @@ final class DataClient {
     private(set) var outbox = Outbox()
     /// Texts of the outbox whose first send is on its way: client ids.
     private var going: Set<String> = []
+    // New sends must still queue behind replaying texts. The flush and row buttons skip them.
+    private var replaying: Set<String> = []
+    private var inFlightTexts: Set<String> { going.union(replaying) }
     /// a thread's last refusal or failed press in the strip, in the hub's words
     private(set) var queueError: [String: String] = [:]
     /// text put back into a thread's draft from outside the composer (Edit, a refusal): the open composer reads `drafts` again when `rev` moves
@@ -2112,7 +2115,7 @@ final class DataClient {
             while true {
                 guard at(hub) else { if !wait || !links.contains(where: { Pairing.key($0) == hub }) { return }; try? await Task.sleep(for: .seconds(1)); continue }
                 guard let it = outbox.items.first(where: { $0.clientId == id }) else { break }
-                if going.contains(id) { try? await Task.sleep(for: .milliseconds(50)); continue } // on its way by itself
+                if inFlightTexts.contains(id) { try? await Task.sleep(for: .milliseconds(50)); continue } // on its way by itself
                 if await sendKept(it, hub) { break }
                 if at(hub) { guard let s = again.next() else { break }; try? await Task.sleep(for: .seconds(s)) }
             }
@@ -2195,7 +2198,7 @@ final class DataClient {
 
     // MARK: the strip over the composer (feature queue) and this phone's outbox
     /// What the strip shows: the hub's rows while connected (they are stale otherwise), then this phone's unsent ones.
-    func queueRows(_ tid: String) -> [DQueueRow] { (conn == .online ? queues[tid] ?? [] : []) + outbox.rows(tid, going: going) }
+    func queueRows(_ tid: String) -> [DQueueRow] { (conn == .online ? queues[tid] ?? [] : []) + outbox.rows(tid, going: inFlightTexts) }
     func loadQueue(_ tid: String) async {
         guard has("queue"), let r: DQueueReply = try? await call("thread.queue", ["thread": tid]) else { return }
         queues[tid] = r.rows.isEmpty ? nil : r.rows
@@ -2204,8 +2207,8 @@ final class DataClient {
     func queueAct(_ tid: String, _ b: DQueueButton) async {
         queueError[tid] = nil
         switch b.action {
-        case Outbox.edit: if let it = outbox.remove(b.value) { saveOutbox(); backToDraft(tid, it.text) }
-        case Outbox.remove: outbox.remove(b.value); saveOutbox()
+        case Outbox.edit: if let it = outbox.takeUnsent(b.value, thread: tid, going: inFlightTexts) { saveOutbox(); backToDraft(tid, it.text) }
+        case Outbox.remove: if outbox.takeUnsent(b.value, thread: tid, going: inFlightTexts) != nil { saveOutbox() }
         default:
             do {
                 let r: DQueueActReply = try await call("queue.act", ["thread": tid, "action": b.action, "value": b.value])
@@ -2224,10 +2227,12 @@ final class DataClient {
     private func flushOutbox(_ g: Int) async {
         guard !flushing else { return }
         flushing = true; defer { flushing = false }
-        while g == gen, conn == .online, let it = outbox.next(behind: lanes.busy, going: going) { if await !sendKept(it, hubKey) { return } }
+        while g == gen, conn == .online, let it = outbox.next(behind: lanes.busy, going: inFlightTexts) { if await !sendKept(it, hubKey) { return } }
     }
     /// One of the outbox to the hub. False: no answer, it stays.
     private func sendKept(_ it: Outbox.Item, _ hub: String) async -> Bool {
+        guard replaying.insert(it.clientId).inserted else { return false }
+        defer { replaying.remove(it.clientId) }
         if entries[it.thread]?.contains(where: { $0.id == it.clientId }) == true { outbox.sent(it.clientId); saveOutbox(); return true } // the hub has it
         do {
             let r: DEntryReply = try await call("message.send", it.request)
