@@ -2755,8 +2755,10 @@ struct DataThreadView: View {
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(thread: id), title: thread?.title ?? ""))
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { dismiss() } label: { Image(systemName: "chevron.left").foregroundStyle(BackplaneDesign.dim) }
-                    .accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).foregroundStyle(BackplaneDesign.text)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
             }.dflat()
             ToolbarItem(placement: .principal) {
                 threadTitle
