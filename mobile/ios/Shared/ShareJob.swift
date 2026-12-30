@@ -24,6 +24,9 @@ struct ShareTarget: Identifiable, Hashable {
     var detail = ""
     var id: String { hub + "|" + kind.rawValue + "|" + ref }
 
+    // models.list belongs to a hub. Switching projects on it starts no new request.
+    func acceptsModels(from hub: String) -> Bool { kind == .project && self.hub == hub }
+
     struct Group: Identifiable { var title: String; var rows: [ShareTarget]; var id: String { title } }
     /// Bub of every hub, then threads that run or ran last, then projects. Only of hubs that answer: nothing can be sent to one that does not.
     static func groups(_ o: Overview) -> [Group] {
