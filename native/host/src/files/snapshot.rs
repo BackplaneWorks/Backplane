@@ -208,6 +208,17 @@ async fn head_changed_gitignore(top: &str, old_head: &str, new_head: &str) -> bo
     })
 }
 
+/// A folder's .gitignore with Backplane's lines after its own; None when it has them. Its own bytes stay as they are, whatever their encoding, but for
+/// UTF-16 (what `>` writes in Windows PowerShell): git reads no line of such a file, so it becomes UTF-8 with the same lines.
+fn gitignore_with_ours(have: &[u8]) -> Option<Vec<u8>> {
+    let wide = |of: fn([u8; 2]) -> u16| (have.len() % 2 == 0).then(|| String::from_utf16(&have[2..].chunks_exact(2).map(|c| of([c[0], c[1]])).collect::<Vec<_>>()).ok()).flatten();
+    let utf16 = if have.starts_with(&[0xff, 0xfe]) { wide(u16::from_le_bytes) } else if have.starts_with(&[0xfe, 0xff]) { wide(u16::from_be_bytes) } else { None };
+    let mut out = utf16.map_or_else(|| have.to_vec(), String::into_bytes);
+    let mark = b"# Backplane: KiCad's scratch"; if out.windows(mark.len()).any(|w| w == mark) { return None }
+    if !out.is_empty() { if !out.ends_with(b"\n") { out.push(b'\n') } out.push(b'\n') }
+    out.extend_from_slice(GITIGNORE.as_bytes()); Some(out)
+}
+
 /// The folder `root` is a git repository afterwards, or says why not. A folder already inside a repository is left as it is (its
 /// uncommitted work is the next `snapshot`'s, with `/.backplane/` excluded locally in `.git/info/exclude`). One that is in none: `git init`, the default .gitignore, `/.backplane/` excluded, and a
 /// first commit of everything there (huge files left out, named): on the branch, or with `off_branch` on `FIRST_REF` (the branch unborn).
@@ -230,10 +241,9 @@ pub async fn ensure_repo(root: &str, user_home: Option<&Path>, off_branch: bool)
     let top = top_of(root).await?.ok_or("git init made no repository")?;
     if let Ok(gd) = git_dir_fast(&top).await { ensure_local_exclude(&gd); }
     let gi = Path::new(root).join(".gitignore");
-    let have = std::fs::read_to_string(&gi).unwrap_or_default();
-    if !have.contains("# Backplane: KiCad's scratch") {
-        let text = if have.is_empty() { GITIGNORE.to_string() } else { format!("{have}{}\n{GITIGNORE}", if have.ends_with('\n') { "" } else { "\n" }) };
-        std::fs::write(&gi, text).map_err(|e| format!("could not write .gitignore: {e}"))?;
+    match crate::kept::read(&gi) {
+        Ok(have) => if let Some(text) = gitignore_with_ours(&have.unwrap_or_default()) { std::fs::write(&gi, text).map_err(|e| format!("could not write .gitignore: {e}"))?; },
+        Err(e) => eprintln!("snapshot: {} could not be read, so it is left as it is: {e}", gi.display()),
     }
     if off_branch {
         let (tree, big) = work_tree(&top, "first").await?;
@@ -1248,6 +1258,22 @@ pub(super) mod tests {
         std::fs::write(d.join("a.kicad_sch"), "(kicad_sch ruined)").unwrap();
         restore(&e.top, "t1", &snap_ref("t1", 2), "t1 test", false).await.unwrap();
         assert_eq!(std::fs::read_to_string(d.join("a.kicad_sch")).unwrap(), "(kicad_sch changed)", "restored to the snapshot");
+    }
+    /// The folder's own .gitignore keeps its lines in every encoding, and git heeds them in the first commit.
+    #[tokio::test] async fn a_gitignore_that_is_not_utf8_keeps_its_lines() {
+        let own = "*.log\r\nsecret.key\r\n"; let wide = |be: bool| { let mut v = if be { vec![0xfe, 0xff] } else { vec![0xff, 0xfe] }; for u in own.encode_utf16() { v.extend(if be { u.to_be_bytes() } else { u.to_le_bytes() }) } v };
+        let latin = [b"# gr\xfcn\r\n".as_slice(), own.as_bytes()].concat(); let bom = [b"\xef\xbb\xbf".as_slice(), own.as_bytes()].concat();
+        for (n, bytes, want) in [("le", wide(false), own.as_bytes().to_vec()), ("be", wide(true), own.as_bytes().to_vec()), ("latin", latin.clone(), latin), ("bom", bom.clone(), bom)] {
+            let d = crate::plat::tmp::dir(&format!("snap-gi-{n}")); let root = d.to_string_lossy().into_owned();
+            for f in ["a.log", "secret.key", "b.kicad_pcb", "b.kicad_prl"] { std::fs::write(d.join(f), "x").unwrap() } std::fs::write(d.join(".gitignore"), &bytes).unwrap();
+            let e = ensure_repo(&root, None, true).await.unwrap(); let now = std::fs::read(d.join(".gitignore")).unwrap();
+            assert!(now.starts_with(&want) && now.ends_with(GITIGNORE.as_bytes()), "{n}: {}", String::from_utf8_lossy(&now));
+            assert_eq!(files_of(&e.top, FIRST_REF).await.unwrap().into_iter().collect::<Vec<_>>(), [".gitignore", "b.kicad_pcb"], "{n}");
+        }
+        // none: ours alone; ours there already: as it is; UTF-16 cut short: its bytes stay
+        assert_eq!(gitignore_with_ours(b"").unwrap(), GITIGNORE.as_bytes()); assert_eq!(gitignore_with_ours(GITIGNORE.as_bytes()), None);
+        assert!(gitignore_with_ours(&[0xff, 0xfe, b'a']).unwrap().starts_with(&[0xff, 0xfe, b'a', b'\n', b'\n']));
+        assert_eq!(gitignore_with_ours(b"x").unwrap(), format!("x\n\n{GITIGNORE}").into_bytes());
     }
     #[tokio::test] async fn a_huge_file_is_left_out_and_named() {
         let d = crate::plat::tmp::dir("snap-big"); let root = d.to_string_lossy().into_owned();
