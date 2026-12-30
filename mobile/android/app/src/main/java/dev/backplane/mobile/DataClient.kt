@@ -226,12 +226,15 @@ object DataClient {
         deferredPostFrame?.invoke()
         deferredPostFrame = null
         if (link != null && conn == Conn.OFFLINE) connect()
-        scope.launch(Dispatchers.IO) {
-            try { val f = outboxFile()
-            if (f.exists()) {
-                val decoded = Outbox.decode(runCatching { f.readText() }.getOrNull())
-                if (decoded != Outbox()) withContext(Dispatchers.Main.immediate) { outbox = decoded }
-            } } finally { outboxRead.complete(Unit) }
+        scope.launch {
+            var copied: Boolean? = null
+            val disk = withContext(Dispatchers.IO) { Outbox.readFile(outboxFile()) { copied = it } }
+            outboxWritable = disk != null && copied != false
+            outbox = outbox.restored(disk ?: Outbox(), forgottenBeforeRead)
+            forgottenBeforeRead.clear()
+            if (copied == true || outbox != disk) writeOutbox()
+            outboxRead.complete(Unit)
+            if (conn == Conn.ONLINE) flushOutbox(gen)
         }
         // while threads work the process stays (LiveService): their alerts reach this phone with the app off screen
         scope.launch { androidx.compose.runtime.snapshotFlow { threads.filter { it.state == "working" && !it.archived && !it.history }.map { if (streamer) "•••" else it.title } to foreground }.collect { (w, front) -> LiveService.sync(app, w, front) } }
@@ -311,6 +314,7 @@ object DataClient {
         cacheFile(key).delete(); forgetBoxes(key)
         if (this::snapCache.isInitialized) snapCache.deleteHub(key)
         save(HubList.forget(links, key) { Pairing.key(it) })
+        if (!outboxRead.isCompleted) forgottenBeforeRead.add(key)
         uploads.forget(key); sentPhotos.forget(key); keepOutbox(outbox.forget(key))
         if (key == homeKey) { setHome(""); if (onHome) { leaveHome(); close(); reset(); loadCache(); connect() } }
         if (!current) return
@@ -321,6 +325,7 @@ object DataClient {
     var pairEpoch by mutableStateOf(0); private set
     // forgets the hub and everything a pairing attempt left: a revoked mark, the last message, a pending question
     fun unpair() {
+        if (!outboxRead.isCompleted) links.mapNotNullTo(forgottenBeforeRead) { Pairing.key(it) }
         for (l in links) { Pairing.key(l)?.let { cacheFile(it).delete(); forgetBoxes(it); if (this::snapCache.isInitialized) snapCache.deleteHub(it) } }
         legacyCacheFile().delete()
         if (this::snapCache.isInitialized) snapCache.clearAll()
@@ -1537,7 +1542,7 @@ object DataClient {
         // no socket (or older ones still waiting): into the outbox, in order behind them; a turn running is no reason to wait (the hub takes it at once)
         val hub = hubKey()
         // (behind a message whose pictures still go up too: that may take minutes, and on disk it outlives the app)
-        if (images.isEmpty() && hub != null && (conn != Conn.ONLINE || outbox.next(hub, going = going) != null || tid in lanes.busy)) {
+        if (images.isEmpty() && hub != null && (!outboxRead.isCompleted || conn != Conn.ONLINE || outbox.next(hub, going = going) != null || tid in lanes.busy)) {
             keepOutbox(outbox.push(hub, tid, t, cid, rp, voice?.toString()))
             if (conn == Conn.ONLINE) { val g = gen; scope.launch { flushOutbox(g) } }
             return cid
@@ -1735,9 +1740,16 @@ object DataClient {
     private var flushing = false
     private fun hubKey() = link?.let { Pairing.key(it) }
     private fun outboxFile() = java.io.File(app.filesDir, "outbox-v1.json")
+    private val forgottenBeforeRead = hashSetOf<String>()
+    private var outboxWritable = false
     private fun keepOutbox(o: Outbox) {
         if (o == outbox) return
         outbox = o
+        if (outboxRead.isCompleted) writeOutbox()
+    }
+    private fun writeOutbox() {
+        if (!outboxWritable) return
+        val o = outbox
         runCatching { val f = outboxFile(); val tmp = java.io.File(f.path + ".tmp"); tmp.writeText(o.encode()); tmp.renameTo(f) }
     }
     fun outboxRows(tid: String): List<QRow> = hubKey()?.let { outbox.rows(it, tid, going + replaying) } ?: emptyList()
@@ -1780,7 +1792,7 @@ object DataClient {
         return true
     }
     private suspend fun flushOutbox(g: Int) {
-        if (flushing) return
+        if (!outboxRead.isCompleted || flushing) return
         flushing = true
         try {
             while (g == gen && conn == Conn.ONLINE) {
