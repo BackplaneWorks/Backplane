@@ -214,6 +214,7 @@ internal fun OnboardingScreen(
                         )
                         OnboardingLogic.Step.ENTERPRISE_SIGN_IN -> EnterpriseSignInStep(
                             state = state,
+                            lastProvider = lastProvider,
                             initialTokenShown = previewCfg?.tokenShown == true,
                             initialServerShown = previewCfg?.serverShown == true,
                             onCancelWait = {
@@ -484,6 +485,7 @@ private fun resolveEnterpriseBanner(raw: String): Pair<String, String> = when (r
 
 @Composable
 private fun EnterpriseSignInStep(
+    lastProvider: String,
     state: OnboardingLogic.State,
     initialTokenShown: Boolean,
     initialServerShown: Boolean,
@@ -544,7 +546,7 @@ private fun EnterpriseSignInStep(
             Text(Msg.onboard_enterprise_waiting_desc, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 20.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 DBtn(Msg.onboard_enterprise_waiting_open, false, true, Modifier.testTag("onboard.enterprise.open")) {
-                    onStartBrowser(urlText, orgText, if (orgText.isBlank()) "google" else "")
+                    onStartBrowser(urlText, orgText, if (orgText.isBlank()) lastProvider else "")
                 }
                 DBtn(Msg.onboard_enterprise_waiting_cancel, false, true, Modifier.testTag("onboard.enterprise.cancel"), onClick = onCancelWait)
             }
