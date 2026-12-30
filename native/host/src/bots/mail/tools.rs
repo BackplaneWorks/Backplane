@@ -184,6 +184,13 @@ fn run_call(c: &mut Ctx, thread: &str, name: &str, a: &Value) -> (Res, Step) {
 }
 
 impl Bots {
+    // The answer is planned before the event write. Only a committed decision can say "handled".
+    async fn decide_tool(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> (Res, Step)) -> (Res, Vec<RouteOut>) {
+        match self.decide_recorded(report, extra, &[], true, now_s(), None, f).await {
+            (reply, Some(outs)) => (reply, outs),
+            (_, None) => (fail("Could not commit the mail action. Check the current input and retry if it is still pending."), vec![]),
+        }
+    }
     /// Bots.call.private, Bots.call.scoped for notify_person (tool_call_at asks this first; None: its plain path): a back office publishes with tell_person only, a managed thread's
     /// notice goes through the coordinator
     pub async fn notify_relay(self: &Arc<Self>, thread: &str, a: &Value) -> Option<Res> {
@@ -191,7 +198,7 @@ impl Bots {
         if private { return Some(fail("Private coordinator: use tell_person(text, key, kind, ref) to publish only what is material (landed, release, completed, needs_you, its ref verified by the hub) into the original user conversation. No message was sent and no approval or source input was handled.")) }
         if !managed { return None }
         let (reason, text) = (gs(a, "reason").to_string(), gs(a, "text").to_string());
-        let (res, outs) = self.decide_with(&[], |c| match &run {
+        let (res, outs) = self.decide_tool(&[], &[], |c| match &run {
             Some(r) => { let st = c.run_escalate(&r.bot, &r.conv, "bot", &text); ((true, json!({"ok":true,"note":"escalated privately to the coordinator; no direct person alert"})), st) }
             None => { let (o, tt) = (Origin::new(&c.w.mail_addr(thread), "bot", ""), c.w.triage_thread()); let st = c.operational(o, &tt, &format!("{reason}: {text}"), &c.id("bot-notice"), "act", vec![]); ((true, json!({"ok":true,"note":"queued for coordinator triage; no direct person alert"})), st) }
         }).await;
@@ -211,7 +218,7 @@ impl Bots {
                         }
                     }
                 }
-                let (r, outs) = self.decide_with_extra(&[], &extra, |c| dispose(c, thread, a)).await;
+                let (r, outs) = self.decide_tool(&[], &extra, |c| dispose(c, thread, a)).await;
                 self.perform(outs).await;
                 r
             }
@@ -236,7 +243,7 @@ impl Bots {
                 };
                 let extra = vec![thread.to_string()];
                 let mut due = 0;
-                let (r, outs) = self.decide_with_extra(&report, &extra, |c| {
+                let (r, outs) = self.decide_tool(&report, &extra, |c| {
                     let allowed = c.w.private_is(thread) && c.th(thread).turn == "running" && private_args(a);
                     if !allowed { return ((false, json!({"ok":false,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), Step::none()) }
                     match c.tell_gate(thread, gs(a, "text").trim(), gs(a, "key").trim(), gs(a, "kind"), &proof) {
@@ -245,7 +252,7 @@ impl Bots {
                             ((true, json!({"ok":true,"told":if sent { "now" } else if at == 0 { "already" } else { "batched" },"sends_at":at,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), st) }
                     }
                 }).await; self.perform(outs).await;
-                if due > 0 { self.done_tick().await; self.arm_done_timer().await }
+                if r.0 && due > 0 { self.done_tick().await; self.arm_done_timer().await }
                 r
             }
             "decide" | "escalate" | "charter_set" => {
@@ -254,7 +261,7 @@ impl Bots {
                 let on = mail_on || (uber && run_is);
                 if !on { return fail("mail is off") }
                 if name == "charter_set" { return self.charter_set(thread, a).await }
-                let (r, outs) = self.decide_with(&[], |c| run_call(c, thread, name, a)).await; self.perform(outs).await; r
+                let (r, outs) = self.decide_tool(&[], &[], |c| run_call(c, thread, name, a)).await; self.perform(outs).await; r
             }
             "mail_context" => self.mail_context(thread, a).await,
             _ => self.mail_box(thread, name, a).await,

@@ -566,7 +566,6 @@ impl Bots {
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
     /// the same, for a decision that also answers its caller (a tool)
     pub(crate) async fn decide_with<T>(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc(report, true, f).await }
-    pub(crate) async fn decide_with_extra<T>(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc_at_extra(report, extra, true, now_s(), f).await }
     /// `accounts`: Accounts.created binds what the step creates; a step's own after-work (Run.after) comes past it in , and a back office it makes has only its explicit binding
     async fn decide_acc<T>(self: &Arc<Self>, report: &[String], accounts: bool, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
         self.decide_acc_at_extra(report, &[], accounts, now_s(), f).await
@@ -578,6 +577,11 @@ impl Bots {
         self.decide_acc_at_extra_preload(report, extra, &[], accounts, now, triage_queues, f).await
     }
     pub(super) async fn decide_acc_at_extra_preload<T>(self: &Arc<Self>, report: &[String], extra: &[String], preload_keys: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
+        let (t, outs) = self.decide_recorded(report, extra, preload_keys, accounts, now, triage_queues, f).await;
+        (t, outs.unwrap_or_default())
+    }
+    /// None distinguishes a failed commit from a successful action with no further deliveries.
+    pub(super) async fn decide_recorded<T>(self: &Arc<Self>, report: &[String], extra: &[String], preload_keys: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Option<Vec<RouteOut>>) {
         let _tx = self.tx_lock().await;
         let input = { let w = self.world_read().await; FactsInput::from_world(&w) };
         let mut facts = self.facts_from_extra_preload(input, report, extra, preload_keys, now).await;
@@ -590,7 +594,7 @@ impl Bots {
             (t, st, ctx.take_deferred_briefs())
         };
         let cs = if accounts { self.accounts_created(st.cs).await } else { st.cs }; // Accounts.created: a run's thread starts on the default account
-        if !cs.is_empty() && self.hub.commit_many(&cs).await.is_err() { eprintln!("mail: routing could not be committed"); return (t, vec![]) }
+        if !cs.is_empty() && self.hub.commit_many(&cs).await.is_err() { eprintln!("mail: routing could not be committed"); return (t, None) }
         drop(_tx);
         // Render deferred `run_brief`s (BM25 over memories + preferences + formatting) completely OFF `bots.world` and `tx_lock`.
         if !deferred_briefs.is_empty() {
@@ -609,7 +613,7 @@ impl Bots {
                 }
             }
         }
-        (t, st.outs)
+        (t, Some(st.outs))
     }
     /// The minute tick: an owner's queue with nothing live or held starts its next input (one the run cap kept waiting, Ctx::run_capped).
     /// Pre-checks `triage.queue.*` via a cheap `DiskMap` Arc clone outside `bots.world`, skipping `decide()` / `facts_from()` completely when idle.

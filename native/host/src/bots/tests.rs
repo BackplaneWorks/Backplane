@@ -1189,6 +1189,26 @@ fn startup_bot_preload_handles_shared_batches_gaps_quarantine_and_live_tail() {
 }
 
 #[test]
+fn an_escalation_never_reports_success_if_the_writer_stopped() {
+    let runtime = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = runtime();
+    let (hub, bots, rec) = rt.block_on(start("mail-writer", ""));
+    rt.block_on(hub.commit_many(&[
+        json!({"$":"SettingSet","key":"mail.on","value":"on","at":1}),
+        json!({"$":"BotSet","id":"b","name":"Sam","thread":"front","at":1}),
+        json!({"$":"RunSet","thread":"run","bot":"b","conv":"c","mail":"m","at":2}),
+    ])).unwrap();
+    let args = json!({"to":"bot","text":"review"});
+    assert!(rt.block_on(bots.mail_tool("run", "escalate", &args)).0);
+    let delivered = rec.got.lock().unwrap().len();
+    assert_eq!(delivered, 1);
+    drop(rt); // The writer's receiver is now closed. Reads still see the same live run.
+    let (ok, reply) = runtime().block_on(bots.mail_tool("run", "escalate", &args));
+    assert!(!ok && reply["error"].as_str().unwrap().contains("commit"));
+    assert_eq!(rec.got.lock().unwrap().len(), delivered);
+}
+
+#[test]
 fn run_enqueue_skips_duplicate_queue_write_and_starts_when_ready() {
     use super::mail::{route::{Ctx, Facts, RouteOut}, Body, Conv, Hdr};
     let mut w = super::world::World::default();
