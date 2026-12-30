@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 const { exactCopyText, renderMarkdown } = await import("../src/md");
 const { linkedText } = await import("../src/ref-links");
+const { makeRefPill } = await import("../src/skill-pill-view");
 
 interface FakeEl {
   tagName: string;
@@ -301,6 +302,22 @@ describe("web md in-place copy", () => {
       links[i].click();
       expect([opened, window.getSelection()!.toString()]).toEqual([[], `See ${words}`]);
     }
+  });
+
+  test("a press on a pill leaves its word unselected; a selection of the text around it stays", () => {
+    const dom = makeFakeDom();
+    Object.assign(document, { addEventListener() {}, body: { appendChild() {} } });
+    Object.assign(window, { addEventListener() {}, innerWidth: 800, innerHeight: 600 });
+    const pill = makeRefPill("@Scout", { kind: "bot", id: "b1", label: "Scout" } as any) as any;
+    Object.assign(pill, { getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 0 }), removeAttribute() {} });
+    Object.defineProperty(document, "createElement", { value: ((make) => (tag: string) => Object.assign(make(tag), { style: {}, remove() {} }))(document.createElement.bind(document)) });
+    // as the browser says it: the sigil and the word stand in lines of their own
+    dom.setSelection("@\nScout\n");
+    pill.click();
+    expect(window.getSelection()!.toString()).toBe("");
+    dom.setSelection("Ask @\nScout\n today");
+    pill.click();
+    expect(window.getSelection()!.toString()).toBe("Ask @\nScout\n today");
   });
 
   test("the end of a tag is no file; a path in angle brackets is", () => {

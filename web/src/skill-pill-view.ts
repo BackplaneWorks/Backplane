@@ -175,8 +175,9 @@ export function makeRefPill(word: string, ref: MessageRef, opts: SkillPillOption
   pill.addEventListener("click", (e) => {
     e.stopPropagation();
     // a press on a pill is a press, not a selection of its word (a drag across it still takes the word whole)
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && !sel.isCollapsed && pill.contains(sel.anchorNode) && pill.contains(sel.focusNode)) sel.removeAllRanges();
+    // (`user-select: all` selects it from the text around the pill, so the ends of the selection are not in the pill: its words tell)
+    const sel = window.getSelection(), bare = (x: string) => x.replace(/\s+/g, "");
+    if (sel && bare(sel.toString()) === bare(word)) sel.removeAllRanges();
     if (openCard && openCard.owner === pill && openCard.pinned) closeCard();
     else showCard(pill, ref, word, true, opts);
   });
