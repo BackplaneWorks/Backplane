@@ -219,8 +219,13 @@ struct SwarmRoomPostsKey {
     me: String,
     colors: Vec<(String, String)>,
     x_names: Option<(String, Vec<String>, Vec<String>)>,
-    far_names: Vec<(String, String)>,
     is_far_room: bool,
+}
+
+struct SwarmPostNames {
+    links: crate::present::reflabel::Seen,
+    // A post can outlast its author's membership, even the last remote membership.
+    machines: HashMap<String, String>,
 }
 
 struct SwarmRoomPostsCached {
@@ -231,8 +236,7 @@ struct SwarmRoomPostsCached {
     ats: Vec<u64>,
     eval_now: u64,
     valid_until: u64,
-    /// what the posts' links were called; a rename renders them again
-    names: Arc<crate::present::reflabel::Seen>,
+    names: Arc<SwarmPostNames>,
 }
 
 const SWARM_ROOM_POSTS_CACHE_CAP: usize = 16;
@@ -1675,15 +1679,6 @@ impl Bots {
             BoardMode::RoomPage { now } if since.is_empty() && waiting.is_empty() => {
                 let mut colors_vec: Vec<(String, String)> = color.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
                 colors_vec.sort_unstable();
-                let mut far_names: Vec<(String, String)> = Vec::new();
-                if home.is_some() || members.iter().any(|(m, _, _)| m.strip_prefix(THREAD).is_some_and(farid::is)) {
-                    for m in self.x_machines(now_x) {
-                        if let (Some(l), Some(nm)) = (m["link"].as_str(), m["name"].as_str()) {
-                            far_names.push((l.to_string(), nm.to_string()));
-                        }
-                    }
-                    far_names.sort_unstable();
-                }
                 Some((now, SwarmRoomPostsKey {
                     store_id,
                     room: room.to_string(),
@@ -1696,35 +1691,29 @@ impl Bots {
                     me: me.clone(),
                     colors: colors_vec,
                     x_names: x_names.clone(),
-                    far_names,
                     is_far_room,
                 }))
             }
             _ => None,
         };
 
-        if let Some((_, ref key)) = room_page_key {
-            // looked up without the cache's lock (the names are read under the state's)
-            let names = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|e| e.key == *key).map(|e| Arc::clone(&e.names));
-            if let Some(names) = names.filter(|n| !n.current()) {
-                SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.key != *key || !Arc::ptr_eq(&e.names, &names));
-            }
-        }
         let window = match mode { BoardMode::RoomPage { now } => now, _ => now_x } / LINK_WINDOW_S;
-        let cached_deferred: Option<super::api::DeferredRoomPosts> = if let Some((now, ref key)) = room_page_key {
-            let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = g.iter().position(|e| e.key == *key && e.link_window.is_none_or(|w| w == window)) {
-                let mut entry = g.remove(pos);
-                super::api::refresh_posts_ago(&mut entry.posts, &entry.ats, &mut entry.id, &mut entry.eval_now, &mut entry.valid_until, now);
-                let out = super::api::DeferredRoomPosts { id: entry.id, is_swarm: true, posts: Arc::clone(&entry.posts) };
-                g.push(entry);
-                Some(out)
-            } else {
-                None
+        let cached_deferred = room_page_key.as_ref().and_then(|&(now, ref key)| {
+            let names = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter()
+                .find(|e| e.key == *key && e.link_window.is_none_or(|w| w == window))
+                .map(|e| Arc::clone(&e.names))?;
+            // Resolve names outside the lock, then reuse only the entry we checked.
+            if !names.links.current() || names.machines.iter().any(|(link, name)| self.x_machine(link) != *name) {
+                return None;
             }
-        } else {
-            None
-        };
+            let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let pos = g.iter().position(|e| Arc::ptr_eq(&e.names, &names))?;
+            let mut entry = g.remove(pos);
+            super::api::refresh_posts_ago(&mut entry.posts, &entry.ats, &mut entry.id, &mut entry.eval_now, &mut entry.valid_until, now);
+            let out = super::api::DeferredRoomPosts { id: entry.id, is_swarm: true, posts: Arc::clone(&entry.posts) };
+            g.push(entry);
+            Some(out)
+        });
 
         let (posts_val, deferred_out): (Vec<Value>, Option<super::api::DeferredRoomPosts>) = if let Some(rp) = cached_deferred {
             (Vec::new(), Some(rp))
@@ -1747,6 +1736,7 @@ impl Bots {
                 if !for_agent { p["attachments"] = attachments.clone() }
             };
             let mut names = crate::present::reflabel::Seen::default();
+            let mut machines = HashMap::new();
             let mut ats: Vec<u64> = if room_page_key.is_some() { Vec::with_capacity(n_posts) } else { Vec::new() };
             let mut link_window = None;
             let mut posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
@@ -1762,7 +1752,11 @@ impl Bots {
                     "mentions":e.get("mentions").cloned().unwrap_or(json!([])),"files":e.get("files").cloned().unwrap_or(json!([])),"guard":guard,"held":held_val,"released":released_val,"at":e["at"]});
                 if guard { if let Some((hn, mine, theirs)) = &x_names { p["text"] = json!(xswarm::relabel(gs(e, "text"), &me, hn, mine, theirs)); } }
                 // a post by a member elsewhere says where it came from: `machine`, and `label` (name@machine)
-                if farid::is(th) { let machine = mach_of(th); p["label"] = json!(xswarm::label(gs(e, "from"), &machine)); p["machine"] = json!(machine); }
+                if farid::is(th) {
+                    let machine = machines.entry(farid::link(th)).or_insert_with_key(|link| self.x_machine(link));
+                    p["label"] = json!(xswarm::label(gs(e, "from"), machine));
+                    p["machine"] = json!(machine);
+                }
                 // what a client draws a copy button (and Run in terminal) for: the post's code (md/copy.rs), rendered Markdown blocks, and images for data/1 clients
                 match mode {
                     BoardMode::Agent => {
@@ -1833,7 +1827,7 @@ impl Bots {
                         ats,
                         eval_now: now,
                         valid_until,
-                        names: Arc::new(names),
+                        names: Arc::new(SwarmPostNames { links: names, machines }),
                     });
                 }
                 (Vec::new(), Some(super::api::DeferredRoomPosts { id, is_swarm: true, posts: posts_arc }))
