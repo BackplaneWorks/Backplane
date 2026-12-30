@@ -63,7 +63,7 @@ internal fun McpScreen(back: () -> Unit) {
     LaunchedEffect(DataClient.conn) {
         if (DataClient.conn != DataClient.Conn.ONLINE) return@LaunchedEffect
         DataMcp.load()
-        while (true) { delay(McpPage.REFRESH_MS); DataMcp.tick() }
+        while (true) { delay(McpPage.REFRESH_MS); DataClient.awaitVisibleSettings(); DataMcp.tick() }
     }
     Column(Modifier.fillMaxSize().testTag("settings.mcp")) {
         DBar(Msg.android_mcp, back)

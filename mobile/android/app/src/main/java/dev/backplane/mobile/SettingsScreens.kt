@@ -1,5 +1,6 @@
 package dev.backplane.mobile
 
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1135,6 +1136,11 @@ internal fun ViewerBgSettingsContent() {
     }
 }
 
+// A delayed effect can wake while the activity and its composition are paused.
+internal suspend fun DataClient.awaitVisibleSettings() {
+    androidx.compose.runtime.snapshotFlow { foreground && conn == DataClient.Conn.ONLINE }.first { it }
+}
+
 @Composable
 internal fun UpdateSectionContent() {
     val scope = rememberCoroutineScope()
@@ -1170,6 +1176,7 @@ internal fun UpdateSectionContent() {
     LaunchedEffect(isRunning) {
         while (isRunning) {
             delay(2000)
+            DataClient.awaitVisibleSettings()
             loadFleet()
         }
     }
