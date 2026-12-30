@@ -145,7 +145,7 @@ pub struct List { #[serde(default)] pub servers: Vec<Server> }
 pub fn path(home: &Path) -> PathBuf { home.join("mcp").join("servers.json") }
 impl List {
     pub fn load(home: &Path) -> List {
-        match std::fs::read_to_string(path(home)) { Ok(t) => serde_json::from_str::<Value>(&t).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default(), Err(_) => List::default() }
+        crate::kept::or_aside(&path(home), |b| serde_json::from_slice::<Value>(b).ok().and_then(|v| serde_json::from_value(v).ok())).unwrap_or_default()
     }
     /// Written whole through a temporary file (0600: it may name a URL with a token in its query).
     pub fn save(&self, home: &Path) -> std::io::Result<()> {
@@ -182,5 +182,8 @@ mod tests {
         assert_eq!(s.public()["env"], json!({"GITHUB_TOKEN": {"secret": "mcp-gh-github_token"}, "LOG": "1"}));
         assert_eq!(s.missing(&|n| n == "other"), vec!["mcp-gh-github_token".to_string()]);
         assert_eq!(List::load(&d.join("nope")), List::default());
+        // damaged: kept beside the list that is written next
+        let half = raw[..raw.len() / 2].to_string(); std::fs::write(path(&d), &half).unwrap(); assert_eq!(List::load(&d), List::default());
+        List { servers: vec![stdio("new")] }.save(&d).unwrap(); assert_eq!(List::load(&d).ids(), ["new"]); assert_eq!(crate::kept::aside(&d.join("mcp")), [("servers.json".to_string(), half.into_bytes())]);
     }
 }

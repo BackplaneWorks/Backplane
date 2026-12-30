@@ -29,7 +29,7 @@ pub fn interfaces() -> Vec<(String, String)> { crate::plat::net::v4_interfaces()
 
 impl Lan {
     pub fn new(home: &std::path::Path, host: &str, port: u16, hub: Weak<Hub>) -> Lan {
-        let saved = std::fs::read_to_string(home.join("lan-v1.json")).map(|b| parse_saved(&b)).unwrap_or_default();
+        let saved = crate::kept::or_aside(&home.join("lan-v1.json"), |b| std::str::from_utf8(b).ok().filter(|t| serde_json::from_str::<Value>(t).is_ok()).map(parse_saved)).unwrap_or_default();
         Lan { home: home.to_path_buf(), host: host.to_string(), port, hub, saved: Mutex::new(saved), open: Mutex::new(HashMap::new()) }
     }
     /// Whether the main listener already answers on `ip`.
