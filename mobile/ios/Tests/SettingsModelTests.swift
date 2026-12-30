@@ -21,6 +21,12 @@ check(accountErrors.message.isEmpty, "successful retry clears the refusal")
 check(ImprovementSend.canClear("idea", visible: "idea", stored: "idea"), "acknowledged idea")
 check(!ImprovementSend.canClear("idea", visible: "next", stored: "idea"), "new edit")
 check(!ImprovementSend.canClear("idea", visible: "idea", stored: "next"), "new edit after reopening")
+for enabled in [true, false] {
+    let snapshot = Data(#"{"enabled":\#(enabled),"soloCalendar":true,"rhythm":"manual","pendingCount":3}"#.utf8)
+    let settings = try JSONDecoder().decode(FocusPreferences.self, from: snapshot)
+    check(settings == FocusPreferences(enabled: enabled, soloCalendar: true, rhythm: "manual"), "focus.setting.set answers with the saved preferences")
+}
+
 var botName = BotNameField()
 botName.receive("old")
 botName.text = "next"
