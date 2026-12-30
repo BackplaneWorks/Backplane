@@ -5,6 +5,8 @@ import Foundation
 var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 
+check(PlanNoteDraft.afterSuccess(pageError: "refused", noteError: "refused").isEmpty, "retry clears the note error behind the sheet")
+check(PlanNoteDraft.afterSuccess(pageError: "another error", noteError: "refused") == "another error", "retry preserves unrelated errors")
 var note = PlanNoteDraft(text: "  keep clear ", busy: true)
 check(!note.finish(error: "refused") && note.text == "  keep clear " && !note.busy && note.problem == "refused", "refusal preserves draft for retry")
 check(note.finish(error: nil) && note.text.isEmpty && note.problem.isEmpty, "dismiss on acceptance")

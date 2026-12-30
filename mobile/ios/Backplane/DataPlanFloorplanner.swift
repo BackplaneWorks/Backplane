@@ -171,6 +171,7 @@ struct DataPlanFloorplannerView: View {
     @State private var dragPreview: (id: String, patch: PlanOptimisticPatch)? = nil
     @State private var undoStack: [PlanUndoEntry] = []
     @State private var errMsg = ""
+    @State private var lastNoteError = ""
 
     // Active drag / finger-lift HUD state
     enum DragKind {
@@ -326,7 +327,15 @@ struct DataPlanFloorplannerView: View {
                         },
                         onNote: { text in
                             let sendBase = max(panel.revision, ackedRev)
-                            _ = try await client.planUpdate(pro, ops: [["op": "note", "target": item.item.id, "text": text]], base: sendBase)
+                            do {
+                                _ = try await client.planUpdate(pro, ops: [["op": "note", "target": item.item.id, "text": text]], base: sendBase)
+                                errMsg = PlanNoteDraft.afterSuccess(pageError: errMsg, noteError: lastNoteError)
+                                lastNoteError = ""
+                            } catch {
+                                lastNoteError = error.localizedDescription
+                                errMsg = lastNoteError
+                                throw error
+                            }
                         }
                     )
                     .presentationDetents([.medium, .large])
