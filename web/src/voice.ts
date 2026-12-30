@@ -235,6 +235,13 @@ export class VoiceController {
     }
   }
 
+  /** The page lost its connection: the hub hears nothing any more, and the person may still be speaking. */
+  public lineLost(): void {
+    if (!this.isRecording()) return;
+    this.cancel();
+    this.cb.showError(t("web.voice.tail", "The end of what you said did not reach the hub."));
+  }
+
   public handleFrame(frame: Record<string, unknown>): void {
     const ev = String(frame.ev ?? "");
     const tid = String(frame.thread ?? "");
