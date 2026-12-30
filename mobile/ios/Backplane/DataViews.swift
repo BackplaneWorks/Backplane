@@ -2095,6 +2095,19 @@ private struct DataBtwCard: View {
     }
 }
 
+/// The × in a card's corner that puts it away for good. Its touch area is larger than the space it takes in the head's line.
+private struct DDismissX: View {
+    let label: String
+    let drop: () -> Void
+    var body: some View {
+        Button(action: drop) {
+            Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).padding(.vertical, -14).padding(.trailing, -14).accessibilityLabel(label)
+    }
+}
+
 /// The masked box of a chat: `/secret`, or an agent's request. The value is held here and leaves once, as `secret.set`; it is never a draft.
 private struct DataSecretBox: View {
     @Bindable var client: DataClient
@@ -2107,7 +2120,15 @@ private struct DataSecretBox: View {
     @State private var err = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(name0.isEmpty ? Tr.t("A secret for this chat. Agents use it by name and never see the value.") : Tr.ios_secret_named(name: name0)).font(.footnote)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(name0.isEmpty ? Tr.t("A secret for this chat. Agents use it by name and never see the value.") : Tr.ios_secret_named(name: name0)).font(.footnote)
+                Spacer(minLength: 4)
+                // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
+                if let a = asked {
+                    DDismissX(label: Tr.t("Not needed")) { Task { await client.dismissSecret(thread, name: a.name); value = ""; shut() } }
+                        .accessibilityIdentifier("thread.secret.dismiss")
+                }
+            }
             if let p = asked?.purpose, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary) }
             if name0.isEmpty { TextField(Tr.t("Name"), text: $name).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityIdentifier("thread.secret.name") }
             SecureField(Tr.t("Paste the value"), text: $value).textFieldStyle(.roundedBorder).accessibilityIdentifier("thread.secret.value")
@@ -2118,7 +2139,6 @@ private struct DataSecretBox: View {
                         catch { err = (error as? DError)?.message ?? "The hub refused the secret" } }
                 }.disabled((name0.isEmpty && name.isEmpty) || value.isEmpty).accessibilityIdentifier("thread.secret.save")
                 Button(Tr.t("Cancel")) { value = ""; shut() }.accessibilityIdentifier("thread.secret.cancel")
-                if let a = asked { Button(Tr.t("Not needed")) { Task { await client.dismissSecret(thread, name: a.name); value = ""; shut() } } }
             }
         }
         .padding(12).background(BackplaneDesign.panel).accessibilityElement(children: .contain).accessibilityIdentifier("thread.secret")
@@ -4410,12 +4430,8 @@ struct DataAskCard: View {
             Spacer(minLength: 4)
             // a sign-in card has its own Cancel; an approval's Deny is its way out
             if let ask, ask.isOpen, ask.kind == "input", ask.authServer.isEmpty {
-                Button { Task { await client.answer(thread, ask: ask.id, option: "") } } label: {
-                    Text(Tr.k("approval.dismiss")).dui(13).foregroundStyle(BackplaneDesign.dim)
-                        .padding(.horizontal, 8).frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).padding(.vertical, -14).padding(.trailing, -8)
-                .accessibilityIdentifier("data.ask.dismiss")
+                DDismissX(label: Tr.k("approval.dismiss")) { Task { await client.answer(thread, ask: ask.id, option: "") } }
+                    .accessibilityIdentifier("data.ask.dismiss")
             }
         }
         Text(ask?.question ?? entry.text).dui(15).foregroundStyle(BackplaneDesign.text).textSelection(.enabled)

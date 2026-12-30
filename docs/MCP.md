@@ -102,9 +102,14 @@ to keep a pending provider card alive.
 
 Stop and Delete cancel waiting operations. An agent's `ask_user` card is kept
 whole in the log (`wake` on its `AskOpened`), so it stays open over a hub restart,
-and its answer closes it and wakes the thread in one commit. Dismissing it is the
-empty answer: it closes the same way, and the agent is told to go on by its own
-judgment and not to ask again (never that anything was approved). A hub restart
+and its answer closes it and wakes the thread in one commit. Dismissing it (the ×
+in the card's corner, on every client) is the empty answer: it closes the same way,
+and the agent is told to go on by its own judgment and not to ask again (never that
+anything was approved). Every question says so to its agent: `ask_user` and Claude's
+own question tool in their result, an order's question, a Pi or Oh My Pi dialog
+(whose own answer is only "cancelled") and a dismissed `secret_request` in a note
+that wakes the thread. An approval, a settings proposal and a plan have no ×: they
+are answered by name. A hub restart
 interrupts all other waiting calls and records the unanswered requests. An agent
 that had ended its turn to wait for one is told once that nothing was done. Order cards with a saved file list
 retain their normal recovery behavior.

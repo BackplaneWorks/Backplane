@@ -2297,7 +2297,11 @@ private fun SecretBox(tid: String, name0: String, asked: DataClient.SecretAsk?, 
     val scope = rememberCoroutineScope()
     var name by remember(tid, name0) { mutableStateOf(name0) }; var value by remember(tid, name0) { mutableStateOf("") }; var err by remember(tid, name0) { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.primary), dShapeCard).padding(12.dp).testTag("thread.secret"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(streamed(if (name0.isEmpty()) Msg.android_secret_new else Msg.android_secret_named(name0)), color = dcs.onSurface, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(streamed(if (name0.isEmpty()) Msg.android_secret_new else Msg.android_secret_named(name0)), color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
+            if (asked != null) DismissX(Msg.android_secret_notneeded, "thread.secret.dismiss") { scope.launch { runCatching { DataClient.dismissSecret(tid, asked.name) }; value = ""; shut() } }
+        }
         asked?.purpose?.takeIf { it.isNotEmpty() }?.let { DMono(it) }
         if (name0.isEmpty()) DField(name, { name = it }, Msg.bots_name, Modifier.testTag("thread.secret.name"), mono = true)
         Box(Modifier.fillMaxWidth().clip(dShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(12.dp)) {
@@ -2309,7 +2313,6 @@ private fun SecretBox(tid: String, name0: String, asked: DataClient.SecretAsk?, 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DBtn(Msg.common_save, true, name.isNotBlank() && value.isNotBlank(), Modifier.testTag("thread.secret.save")) { scope.launch { try { DataClient.saveSecret(tid, name.trim(), value, asked?.purpose ?: ""); value = ""; shut() } catch (e: Exception) { err = e.message ?: Msg.android_secret_refused } } }
             DBtn(Msg.common_cancel, false, true, Modifier.testTag("thread.secret.cancel")) { value = ""; shut() }
-            if (asked != null) DBtn(Msg.android_secret_notneeded, false, true) { scope.launch { runCatching { DataClient.dismissSecret(tid, asked.name) }; value = ""; shut() } }
         }
     }
 }
@@ -2871,6 +2874,11 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
 internal fun answeredLine(a: DAsk, answer: String): String =
     if (answer.isEmpty() || a.kind == "plan" && answer == "dismiss") Msg.ask_dismissed else Msg.android_ask_answered(a.options.firstOrNull { it.id == answer }?.label?.let(Tr::t) ?: answer)
 
+/** The × in a card's corner that puts it away for good. */
+@Composable
+private fun DismissX(label: String, tag: String, drop: () -> Unit) =
+    IconButton(onClick = drop, modifier = Modifier.size(36.dp).testTag(tag)) { Icon(Icons.Default.Close, label, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
+
 @Composable
 private fun AskCard(tid: String, e: DEntry) {
     val a = e.ask
@@ -2989,9 +2997,7 @@ private fun AskCard(tid: String, e: DEntry) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DMono(heading, dfaint, 11, Modifier.weight(1f), lines = Int.MAX_VALUE)
             // a sign-in card has its own Cancel; an approval's Deny is its way out
-            if (a != null && a.dismissable) DMono(Msg.approval_dismiss, dcs.onSurfaceVariant, 12,
-                Modifier.clip(dShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { DataClient.answer(tid, a.id, "") }
-                    .padding(horizontal = 8.dp, vertical = 8.dp).testTag("ask.dismiss"))
+            if (a != null && a.dismissable) DismissX(Msg.approval_dismiss, "ask.dismiss") { DataClient.answer(tid, a.id, "") }
         }
         Text(streamed(a?.question ?: e.text), color = dcs.onSurface, fontSize = 13.sp, fontFamily = BpMono, modifier = Modifier.padding(vertical = 6.dp))
         if (a != null && a.open) {

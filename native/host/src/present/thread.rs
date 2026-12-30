@@ -1046,7 +1046,7 @@ pub(crate) fn order_json(st: &State, thread: &str, running: bool) -> Value {
     let card = crate::settings::order::card(name, asked, files, waiting, running, quote, &design_fp);
     crate::settings::order::with_specs(card, st.settings.get(&format!("order.specs.{thread}")).map_or("", String::as_str))
 }
-/// Mob.needs.q: a buy thread's question: its choices as buttons (the earlier answer sent without its mark), a box whose text goes as `pre` and the text, and Skip.
+/// Mob.needs.q: a buy thread's question: its choices as buttons (the earlier answer sent without its mark), a box whose text goes as `pre` and the text, and Dismiss.
 fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off: &str) -> Value {
     // the list of what would be ordered: every item a tick (a tap flips it: the hub draws the card again), Continue orders what is ticked, and the box
     // adds parts of the project (its text goes with the ticked list)
@@ -1061,7 +1061,7 @@ fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off
     let typed = tool == "order_ask.typed";
     let chips: Vec<Value> = options.split('\n').map(str::trim).filter(|l| !l.is_empty()).enumerate().map(|(i, l)| json!({"label": l, "value": format!("{id}|{}", crate::settings::order::ask_value(l)), "primary": i == 0 && !typed})).collect();
     json!({"id": id, "kind": kind, "needs": true, "head": "Backplane needs", "detail": detail, "blocks": [], "typed": typed, "pre": format!("{id}|"), "placeholder": if typed { "Type it here" } else { "Or type an answer" },
-        "go": "Continue", "skip": {"label": "Skip", "value": format!("{id}|"), "primary": false}, "buttons": chips})
+        "go": "Continue", "skip": {"label": "Dismiss", "value": format!("{id}|"), "primary": false}, "buttons": chips})
 }
 /// Mob.asks / Mob.ask.std: the thread's open asks (newest first) as cards with their buttons (English). A buy thread's are "Backplane needs" cards (Mob.needs); a browser task's has its own card: not drawn here.
 fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'static str> {

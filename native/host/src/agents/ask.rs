@@ -14,6 +14,12 @@ pub const TOOL: &str = "ask_user";
 /// What the model is told when the person dismisses its question: carry on alone, and never read the dismissal as a yes.
 pub const DISMISSED: &str = "The person dismissed this question. Do not ask it again, reworded or in plain text. Continue now on your own judgment: take the sensible default, finish the work, and state the assumption in one line. A dismissal is not approval: if the question was about something irreversible, costly or public (a purchase, an external send, a public push, deleting), leave that step undone, finish the rest, and say so.";
 
+/// The note an agent is woken with when its own call has no result to carry `DISMISSED` in (an order's question, a provider dialog whose only answer is "cancelled").
+pub fn dismissed_note(question: &str) -> String {
+    let first: String = question.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(200).collect();
+    format!("{DISMISSED}\nThe question: {first}\nIf you already went on from it, nothing more is needed.")
+}
+
 /// Whether a tool name (MCP or provider-native via `permission_prompt`) is a structured
 /// interactive user question rather than a binary tool-execution approval.
 pub fn is_question_tool(tool: &str) -> bool {
@@ -316,5 +322,11 @@ mod tests {
         let note = r["note"].as_str().unwrap();
         assert!(note.contains("Do not ask it again") && note.contains("Continue now") && note.contains("not approval"), "{note}");
         assert!(tool_result(&spec, "No").get("note").is_none());
+        // several questions in one card are one dismissal: no question of them has an answer
+        let (_, many) = parse_input(&json!({"questions":[{"question":"Which regulator?","options":["Buck","LDO"]},{"question":"Order it now?","options":["Yes","No"]}]})).unwrap();
+        let r = tool_result(&many, "");
+        assert_eq!((&r["dismissed"], &r["answers"], &r["selected"], &r["note"]), (&json!(true), &json!({}), &json!([]), &json!(DISMISSED)));
+        let n = dismissed_note("\nShip where?\nmore");
+        assert!(n.starts_with(DISMISSED) && n.contains("The question: Ship where?\n") && !n.contains("more\n"), "{n}");
     }
 }

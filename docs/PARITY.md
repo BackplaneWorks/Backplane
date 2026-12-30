@@ -142,7 +142,7 @@ Driven in one thread with the stand-in's `stream` mode (`tools:`, `todos:`, `age
 | 29 | Message stamps | unchecked | |
 | 30 | Agent to-do list | partial | The "TO-DO 2/5" chip opens a list with up, down and remove per item. Remove sent `TodosChanged` (`who: person`, op delete). Add and reorder not confirmed. |
 | 31 | Subagents panel, badge | done | With `agents:2 agentsteps:3 subwork:45000` the head read "SUBAGENTS · 2 at work", the panel opened by itself with each row's harness, type, model, steps, tokens, newest step and Stop (`build/gpui/shots/subagent/s-panel-live.png`), then folded to "2 done" when they ended; each row opens the subagent's own view (Subagent drill-down). |
-| 32 | Asks and approvals | done | A question card with its options and Dismiss: answering USB-C gave `AskClosed` with the answer. A Bash approval card with Allow, Allow for session, Deny: Deny gave `AskClosed` "decline" and a "Denied" line. Plans not driven. |
+| 32 | Asks and approvals | done | A question card with its options and × (dismiss): answering USB-C gave `AskClosed` with the answer. A Bash approval card with Allow, Allow for session, Deny: Deny gave `AskClosed` "decline" and a "Denied" line. Plans not driven. |
 | 33 | Stop a turn | done | A Stop button while running; it gave `TurnChanged` interrupted with the text so far kept. |
 | 34 | Send a message, draft kept | partial | Sending works. A draft left in a thread came back when it was reopened (a `/secret` text typed earlier); a crash or restart was not driven. |
 | 35 | Long draft over 64 KB | unchecked | |

@@ -62,6 +62,11 @@ Use one only through the secret_run tool: `env {{VAR: name}}` puts it in that co
 Never ask the person to paste a key, token or password in chat, and never put one in a message, a file or a command line: call secret_request {{name, purpose}} and end your turn; a message tells you when it is set.</secrets>")
 }
 
+/// What the agent that asked for a secret is told when the person dismisses the request.
+pub fn dismissed_note(name: &str) -> String {
+    format!("The person dismissed your request for the secret `{name}`: it is not set. Do not ask for it again, in chat or with secret_request. Continue now on your own judgment: finish what does not need it, and say in one line what is left undone for want of it. A dismissal is not approval of any other way to get the value.")
+}
+
 /// A vault write the vault answered "ok" (durable) or "committed <why>" (saved and in use, the folder flush failed).
 pub fn saved_is(r: &str) -> bool { r == "ok" || r.starts_with("committed ") }
 
@@ -118,8 +123,15 @@ impl RpcHandler for SecretRpc {
                 }
                 "secret.list" => vec![list_reply(id)],
                 "secret.dismiss" => {
-                    if hub.setting(&ask_key(&nm)).await.unwrap_or_default().is_empty() { return vec![json!({"t":"reply","id":id,"ok":true})] }
-                    let _ = hub.commit(&json!({"$":"SettingSet","key":ask_key(&nm),"value":"","at":now_ms() / 1000})).await;
+                    let asked = hub.setting(&ask_key(&nm)).await.unwrap_or_default();
+                    if asked.is_empty() { return vec![json!({"t":"reply","id":id,"ok":true})] }
+                    let at = now_ms() / 1000;
+                    if let Err(e) = hub.commit(&json!({"$":"SettingSet","key":ask_key(&nm),"value":"","at":at})).await { return vec![err(id, &e.to_string())] }
+                    // the agent ended its turn to wait for this: it is told, and goes on without the secret
+                    let asker = serde_json::from_str::<Value>(&asked).ok().map(|v| sv(&v, "thread").to_string()).unwrap_or_default();
+                    if let (Some(a), false) = (&self.agents, asker.is_empty()) {
+                        if let Err(e) = a.ride_defer(&asker, &format!("secret-{nm}-{at}"), &dismissed_note(&nm)).await { eprintln!("secret: {asker} was not told its request for {nm} was dismissed: {e}"); }
+                    }
                     vec![json!({"t":"reply","id":id,"ok":true})]
                 }
                 _ => vec![err(id, "unknown secret request")],
@@ -144,7 +156,7 @@ pub async fn tool_request(hub: &Arc<Hub>, thread: &str, a: &Value) -> (bool, Val
     if vault::names().contains(&nm) { return (true, handle(&nm, true)) }
     let at = now_ms() / 1000;
     let _ = hub.commit(&json!({"$":"SettingSet","key":ask_key(&nm),"value":ask_body(sv(a, "purpose"), thread, thread, at),"at":at})).await;
-    (true, json!({"secret":nm,"set":false,"requested":true,"note":"The person is alerted on their phone and desktop and sees a masked box for it in this chat. End your turn; a message tells you when it is set."}))
+    (true, json!({"secret":nm,"set":false,"requested":true,"note":"The person is alerted on their phone and desktop and sees a masked box for it in this chat. End your turn; a message tells you when it is set or dismissed."}))
 }
 
 /// secret_run {command, env?, files?, cwd?, timeout?}: `{code, timedOut, stdout, stderr}` or `{error}`, masked. Refused on a copy.
