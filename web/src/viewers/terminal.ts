@@ -107,6 +107,15 @@ function ensureXtermCss(): void {
   document.head.appendChild(link);
 }
 
+// Track who last asked to watch each key per hub connection so a closed pane never
+// unwatches a key that a newer pane has already asked to watch.
+const lastWatchOwner = new WeakMap<object, Map<string, symbol>>();
+function watchOwners(hub: object): Map<string, symbol> {
+  let m = lastWatchOwner.get(hub);
+  if (!m) { m = new Map(); lastWatchOwner.set(hub, m); }
+  return m;
+}
+
 export function mountTerminalPane(
   stage: HTMLElement,
   api: ViewerHostApi,
@@ -116,6 +125,21 @@ export function mountTerminalPane(
   ensureXtermCss();
 
   let alive = true;
+  const paneOwner = Symbol("term-pane");
+  const claimWatch = (key: string): void => {
+    if (key) watchOwners(api.hub).set(key, paneOwner);
+  };
+  const releaseWatch = (key: string, allowUnclaimed = false): void => {
+    if (!key) return;
+    const owners = watchOwners(api.hub);
+    const cur = owners.get(key);
+    if (cur === paneOwner) {
+      owners.delete(key);
+    } else if (!(allowUnclaimed && cur === undefined)) {
+      return;
+    }
+    void api.hub.rpc("term.unwatch", { key }).catch(() => {});
+  };
   const sw = new TerminalSwitchState();
   let lastCols = 0;
   let lastRows = 0;
@@ -235,7 +259,33 @@ export function mountTerminalPane(
   };
   for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, noteField, true);
 
+  type TermSnap = { key?: string; b?: string; g?: unknown; o?: unknown; state?: string; watched?: boolean };
+
   const held = new HeldOutput();
+  function applyWatchSnap(key: string, gen: number, prevKey: string, snap: TermSnap): void {
+    if (prevKey && prevKey !== key) {
+      releaseWatch(prevKey);
+    }
+    if (!alive || !sw.resolveWatch(gen, key)) {
+      if (key !== sw.activeKey) {
+        releaseWatch(key);
+      }
+      return;
+    }
+    notice.hide();
+    term.reset();
+    if (typeof snap?.b === "string" && snap.b.length > 0) {
+      term.write(decodeBase64Bytes(snap.b));
+    }
+    held.snapshot(snap ?? {});
+    syncSessionSelect();
+    statusEl.textContent = snap?.state ? `${key} · ${snap.state}` : key;
+    lastCols = 0;
+    lastRows = 0;
+    scheduleFit();
+    if (!elsewhere || document.activeElement !== elsewhere) term.focus();
+  }
+
   async function watchKey(key: string, existingGen?: number, priorKeyOverride?: string): Promise<void> {
     const prevKey = priorKeyOverride !== undefined ? priorKeyOverride : sw.activeKey;
     const gen = existingGen !== undefined ? existingGen : sw.beginSelect(key);
@@ -246,30 +296,15 @@ export function mountTerminalPane(
     }
     term.reset();
     if (prevKey && prevKey !== key) {
-      void api.hub.rpc("term.unwatch", { key: prevKey }).catch(() => {});
+      releaseWatch(prevKey);
     }
+    claimWatch(key);
     syncSessionSelect();
     statusEl.textContent = `${key} · connecting…`;
 
     try {
-      const snap = await api.hub.rpc<{ b?: string; g?: unknown; o?: unknown; state?: string }>("term.watch", { key });
-      if (!alive || !sw.resolveWatch(gen, key)) {
-        if (key !== sw.activeKey) {
-          void api.hub.rpc("term.unwatch", { key }).catch(() => {});
-        }
-        return;
-      }
-      notice.hide();
-      term.reset();
-      if (typeof snap?.b === "string" && snap.b.length > 0) {
-        term.write(decodeBase64Bytes(snap.b));
-      }
-      held.snapshot(snap ?? {});
-      statusEl.textContent = snap?.state ? `${key} · ${snap.state}` : key;
-      lastCols = 0;
-      lastRows = 0;
-      scheduleFit();
-      if (!elsewhere || document.activeElement !== elsewhere) term.focus();
+      const snap = await api.hub.rpc<TermSnap>("term.watch", { key });
+      applyWatchSnap(key, gen, "", snap ?? {});
     } catch (err) {
       if (!alive || !sw.isCurrent(gen)) return;
       sw.inputReady = false;
@@ -287,6 +322,7 @@ export function mountTerminalPane(
       return;
     }
     const gen = sw.beginSelect(key), far = key.includes("~") && !key.includes(":");
+    claimWatch(key);
     let snap: { b?: string; g?: unknown; o?: unknown; state?: string } | Error;
     try {
       snap = await api.hub.rpc<{ b?: string; g?: unknown; o?: unknown; state?: string }>("term.watch", { key });
@@ -349,21 +385,35 @@ export function mountTerminalPane(
     const cols = Math.max(20, term.cols || 80);
     const rows = Math.max(5, term.rows || 24);
     statusEl.textContent = "Starting shell…";
+    claimWatch(threadId);
     try {
-      // Use term.new({ chat: threadId }) so closing & reopening reattaches the exact same primary shell.
-      const res = await api.hub.rpc<{ key?: string }>("term.new", {
+      // Use term.new({ chat: threadId, watch: true }) so one round trip opens and watches the primary shell;
+      // older hubs omit `watched: true` and fall back to term.watch.
+      const res = await api.hub.rpc<TermSnap>("term.new", {
         chat: threadId,
         cols,
         rows,
+        watch: true,
       });
-      if (!alive) return;
       const key = typeof res?.key === "string" && res.key ? res.key : threadId;
+      if (!alive) {
+        if (res?.watched === true) releaseWatch(key, key !== threadId);
+        return;
+      }
       const { applied, prevKey } = sw.resolveNew(gen, key);
       if (!applied) {
+        if (res?.watched === true && key !== sw.activeKey) {
+          releaseWatch(key, key !== threadId);
+        }
         syncSessionSelect();
         return;
       }
-      await watchKey(key, gen, prevKey);
+      if (key !== threadId) claimWatch(key);
+      if (res?.watched === true) {
+        applyWatchSnap(key, gen, prevKey, res);
+      } else {
+        await watchKey(key, gen, prevKey);
+      }
     } catch (err) {
       if (!alive || !sw.isCurrent(gen)) return;
       statusEl.textContent = err instanceof Error ? err.message : String(err);
@@ -382,19 +432,33 @@ export function mountTerminalPane(
     const rows = Math.max(5, term.rows || 24);
     statusEl.textContent = "Starting new shell…";
     try {
-      const res = await api.hub.rpc<{ key?: string }>("term.new", {
+      const res = await api.hub.rpc<TermSnap>("term.new", {
         thread: threadId,
         cols,
         rows,
+        watch: true,
       });
-      if (!alive) return;
+      if (!alive) {
+        if (res?.watched === true && typeof res.key === "string" && res.key) {
+          releaseWatch(res.key, true);
+        }
+        return;
+      }
       if (typeof res?.key === "string" && res.key) {
         const { applied, prevKey } = sw.resolveNew(gen, res.key);
         if (!applied) {
+          if (res.watched === true && res.key !== sw.activeKey) {
+            releaseWatch(res.key, true);
+          }
           syncSessionSelect();
           return;
         }
-        await watchKey(res.key, gen, prevKey);
+        claimWatch(res.key);
+        if (res.watched === true) {
+          applyWatchSnap(res.key, gen, prevKey, res);
+        } else {
+          await watchKey(res.key, gen, prevKey);
+        }
       } else if (sw.isCurrent(gen) && priorKey) {
         await watchKey(priorKey, gen, "");
       }
@@ -520,7 +584,7 @@ export function mountTerminalPane(
       stopCaret();
       term.dispose();
       if (sw.activeKey) {
-        void api.hub.rpc("term.unwatch", { key: sw.activeKey }).catch(() => {});
+        releaseWatch(sw.activeKey);
       }
     },
   };
