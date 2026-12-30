@@ -2772,12 +2772,12 @@ struct DataThreadView: View {
                     DataSandboxBadge(client: client, thread: id, state: thread?.state ?? "")
                     if let b = buy {
                         Button { startBuy() } label: {
-                            Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
+                            Image(systemName: "cart").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
                         }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
                     }
                     if client.has("viewers") && !client.streamer {
                         Button { openViewer = true } label: {
-                            Image(systemName: "square.grid.2x2").foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
+                            Image(systemName: "square.grid.2x2").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
                         }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
                     }
                     if client.streamer { StreamerBadge(compact: true) }
@@ -2930,7 +2930,7 @@ struct DataThreadView: View {
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(BackplaneDesign.panel)
             DLine()
-        }
+        }.dChromeCap()
     }
 
     // the desktop's composer: the box in accent, under it the model chip, attach and Send
@@ -3007,7 +3007,7 @@ struct DataThreadView: View {
                             Spacer(minLength: 0)
                             Text(Tr.t("Usage")).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.dim)
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
-                        }.frame(minHeight: 24).dTapArea(height: 24)
+                        }.frame(minHeight: 24).dTapArea(height: 24).dChromeCap()
                     }.buttonStyle(.plain).accessibilityIdentifier("data.thread.ctx")
                 }
                 alwaysOnRow
@@ -3341,7 +3341,16 @@ struct DataQueueStrip: View {
     @Bindable var client: DataClient
     let thread: String
     let rows: [DQueueRow]
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
+        Group {
+            // at the largest text two waiting messages are taller than a compact phone has: they scroll, and the conversation keeps its place
+            if typeSize.isAccessibilitySize && rows.count > 1 { ScrollView { waiting }.frame(height: 150) } else { waiting }
+        }
+        .background(BackplaneDesign.panel).overlay(alignment: .top) { DLine() }.dChromeCap()
+        .accessibilityElement(children: .contain).accessibilityIdentifier("thread.queue")
+    }
+    private var waiting: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(rows) { r in
                 let bot = client.bots.first { $0.thread == thread }
@@ -3349,7 +3358,7 @@ struct DataQueueStrip: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         if line == nil { Text(Tr.t(r.tag).uppercased()).dmono(10).foregroundStyle(r.tag == "Refused" ? BackplaneDesign.bad : BackplaneDesign.faint).accessibilityIdentifier("queue.tag") }
-                        Text(r.preview).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
+                        Text(r.preview).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
                     }
                     if let line {
                         Text(line).dui(12).foregroundStyle(r.delivery?.failed == true ? BackplaneDesign.bad : BackplaneDesign.dim)
@@ -3381,9 +3390,7 @@ struct DataQueueStrip: View {
                 }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel)
-        .overlay(alignment: .top) { DLine() }
-        .accessibilityElement(children: .contain).accessibilityIdentifier("thread.queue")
+        .padding(.horizontal, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -4502,6 +4509,7 @@ struct DataAskCard: View {
                 Rectangle().fill(BackplaneDesign.accent).frame(width: 3)
             }
         }
+        .clipShape(RoundedRectangle(cornerRadius: DRadius.card)) // the bar too, or its ends stand out past the corners
         .accessibilityIdentifier("data.entry.ask")
         .onAppear {
             guard entry.ask?.isOpen == true, let words = client.drafts[box] else { return }
@@ -4720,25 +4728,24 @@ struct DataAskCard: View {
         .dbox(fill: BackplaneDesign.background)
 
         if ask?.isOpen == true {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(ask!.options) { o in
-                        let isPrimary = o.id == "accept" || o.id == "implement"
-                        Button {
-                            Task { await client.answer(thread, ask: ask!.id, option: o.id) }
-                        } label: {
-                            Text(Tr.t(o.label))
-                        }
-                        .buttonStyle(DButton(primary: isPrimary, compact: false))
-                        .accessibilityIdentifier("data.ask." + o.id)
+            // they wrap: a row that scrolled sideways cut an answer off at larger text, with nothing to say there was more
+            McpFlow(spacing: 8) {
+                ForEach(ask!.options) { o in
+                    let isPrimary = o.id == "accept" || o.id == "implement"
+                    Button {
+                        Task { await client.answer(thread, ask: ask!.id, option: o.id) }
+                    } label: {
+                        Text(Tr.t(o.label))
                     }
-                    if ask?.revise == true {
-                        Button(Tr.k("gpui.ask.plan.revise")) {
-                            revising.toggle()
-                        }
-                        .buttonStyle(DButton(primary: revising, compact: false))
-                        .accessibilityIdentifier("data.ask.revise")
+                    .buttonStyle(DButton(primary: isPrimary, compact: false))
+                    .accessibilityIdentifier("data.ask." + o.id)
+                }
+                if ask?.revise == true {
+                    Button(Tr.k("gpui.ask.plan.revise")) {
+                        revising.toggle()
                     }
+                    .buttonStyle(DButton(primary: revising, compact: false))
+                    .accessibilityIdentifier("data.ask.revise")
                 }
             }
             if ask?.revise == true && revising {
