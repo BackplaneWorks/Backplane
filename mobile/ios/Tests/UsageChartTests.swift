@@ -45,5 +45,9 @@ same([Usage.percent(7.25), Usage.percent(62.4), Usage.percent(100), Usage.human(
 same(Usage.more(five, a, window: { $0 }), "a@example.com", "a line's account")
 same([c.line("b/300")?.1.id, c.line("c/300")?.1.id], ["a/300", nil], "a card finds its line by either login")
 
+check(UsageNotice.banner(hasFigures: true, read: "offline", action: "") == "offline", "failed refresh over saved figures")
+check(UsageNotice.banner(hasFigures: false, read: "offline", action: "") == "", "first failure already has Retry")
+check(UsageNotice.banner(hasFigures: true, read: "", action: "denied") == "denied", "refresh preserves budget refusal")
+
 print("\(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
