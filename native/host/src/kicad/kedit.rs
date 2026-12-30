@@ -2885,7 +2885,16 @@ impl Run<'_> {
                         }
                     }
                 }
-                if self.commit.is_some() && (mine || self.staged || changed) { self.settle(i).await? }
+                if self.commit.is_some() && (mine || self.staged || changed) {
+                    // plan_apply sets each new symbol's field positions separately. After a
+                    // headless update that kept the names, keep only the lookup for named().
+                    // Still end the commit and read the actual symbol again, falling back to all.
+                    let lookup = if mine && !self.board && !self.staged && self.c.served() == Some(super::ipc::HEADLESS) {
+                        self.cache.who.remove("symbol")
+                    } else { None };
+                    self.settle(i).await?;
+                    if let Some(who) = lookup { self.cache.who.insert("symbol".into(), who); }
+                }
                 let picked = self.pick(&sel).await?;
                 if picked.is_empty() { return Err(format!("nothing matches {sel}")) }
                 // every reference asked for by name must be there: a typo is an error, not a smaller edit
@@ -5804,6 +5813,50 @@ mod tests {
             })
         }) }
     }
+    #[test]
+    fn new_symbols_after_a_headless_update_are_read_by_id() {
+        struct Plan { pins: Pins, served: &'static str }
+        impl Call for Plan {
+            fn served(&self) -> Option<&'static str> { Some(self.served) }
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    if ty.ends_with(".PlaceSymbolFromLibrary") {
+                        let items = self.pins.0.items.lock().unwrap();
+                        let part = items.iter().find(|s| s["reference_field"]["text"]["text"] == msg["reference"]).unwrap();
+                        return Ok(json!({"item":part}))
+                    }
+                    // Before the add the sheet is empty. Afterwards Pins has the parts.
+                    if ty.ends_with(".GetItems") && self.pins.0.count("CreateItems") == 0 {
+                        return Ok(json!({"items":[]}))
+                    }
+                    self.pins.call(ty, msg).await
+                })
+            }
+        }
+        let apply = |served: &'static str, by_id| {
+            let mut pins = Pins::new();
+            pins.0.by_id = by_id;
+            let plan = Plan { pins, served };
+            let parts: Vec<_> = (1..=3).map(|n| json!({"symbol":{"lib":"Device:R","ref":format!("R{n}"),"at":[n,0]}})).collect();
+            let mut ops = vec![json!({"add":parts})];
+            ops.extend(one_each(3).as_array().unwrap().iter().cloned());
+            let args = json!({"ops":ops,"check":false,"save":false});
+            tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap()
+                .block_on(run(&plan, "/p/b.kicad_sch", &args)).unwrap();
+            let k = plan.pins.0;
+            ((k.count("GetItems"), k.count("GetItemsById")), k.updates(), k.count("EndCommit"))
+        };
+        let (counts, updates, ends) = apply(super::super::ipc::HEADLESS, true);
+        assert_eq!(counts, (1, 2));
+        assert_eq!(updates.len(), 3);
+        for (served, by_id, expected) in [(super::super::ipc::EMBEDDED, true, (3, 0)), (super::super::ipc::HEADLESS, false, (3, 2))] {
+            let (reads, whole, commits) = apply(served, by_id);
+            assert_eq!(reads, expected);
+            assert_eq!(whole, updates);
+            assert_eq!(commits, ends);
+        }
+    }
+
     fn at_pin(pin: &str) -> Value { json!({"label": {"text": pin, "at": pin, "type": "local"}}) }
     #[test] fn a_pin_by_name_is_where_the_part_stands_after_the_ops_before_it() {
         let k = Pins::new();
