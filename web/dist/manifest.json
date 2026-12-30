@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 959418,
+  "totalAssetGzipBytes": 959649,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1369,7 +1369,7 @@
     "web/src/viewers/mesh-worker.ts": "e916046c0a369c12c7c18c64cdf014ba19e0e3bbd43ee1fc921db2df6788a8f0",
     "web/src/viewers/panes.ts": "7b19b4efff169e3e3fd41af18e11ff8284955710cfc4548ee9669840135cf275",
     "web/src/viewers/plot2d.ts": "99522023e6b6cce1f9fdb33ded6a56fd2e3f919d4d289959cd769eb872f43b26",
-    "web/src/viewers/redline.ts": "954782b7e3e3e24a2a2d3187b17248da947fa9dc80661257bb430a0346ac9dc8",
+    "web/src/viewers/redline.ts": "6a9d0906b0b4b07b9af53e6ddd723fdd3105314b775f22e5010969ce2e028201",
     "web/src/viewers/responsive.css": "8cd8985768952af77f0d2b7a2c6ad88854e7534b6d337c62b5c54315ed847799",
     "web/src/viewers/review-focus.ts": "c616743f5d63c835908458489e62ed9e614cee8afb2f6c66bb75aa1419837e2a",
     "web/src/viewers/rich-views.ts": "31f5a0266bcb7d345c26211866a4229653c2092eb25b22a288472017f145f118",
@@ -1528,9 +1528,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 243593,
-      "gzipBytes": 82222,
-      "sha256": "38a1dbdd0b29d8f306e2412aa00d7aa7272a6cf9ac0cf0a828e65ab19069a3ac"
+      "bytes": 244014,
+      "gzipBytes": 82331,
+      "sha256": "87667155595051e120a8ed2ca5b9d413b0c2cab74872e3ab4467025960b0d341"
     },
     "assets/wasm.css": {
       "bytes": 15137,
@@ -1538,9 +1538,9 @@
       "sha256": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44"
     },
     "assets/wasm.js": {
-      "bytes": 153078,
-      "gzipBytes": 47282,
-      "sha256": "4cdc80a7b92c53883195fc3aefad6a83cba059d5b86cec12152d4da6e0bc2cf3"
+      "bytes": 153499,
+      "gzipBytes": 47404,
+      "sha256": "0523305a454b3b71313d8097b11a815ba08b9ab242ceecaeab43e069144e3b38"
     },
     "assets/xterm.css": {
       "bytes": 5559,
