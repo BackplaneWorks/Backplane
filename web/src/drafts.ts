@@ -21,6 +21,7 @@ function defaultStorage(): DraftStorage | null {
 export class DraftStore<A = unknown> {
   private readonly drafts = new Map<string, string>();
   private readonly attachments = new Map<string, A[]>();
+  /** In this page only: the store refused them, or had no room. Each write tries them again. */
   private readonly unpersisted = new Set<string>();
   private readonly storage: DraftStorage | null;
 
@@ -59,31 +60,32 @@ export class DraftStore<A = unknown> {
     if (!this.storage) return;
     try {
       const read = this.readStored();
-      const stored = read ?? new Map(this.drafts);
+      let stored = read ?? new Map(this.drafts);
       if (read !== null) {
-        for (const id of this.unpersisted) {
-          const v = this.drafts.get(id);
-          if (v !== undefined) stored.set(id, v);
-          else stored.delete(id);
-        }
+        for (const id of this.unpersisted) read.delete(id);
+        stored = new Map([...this.drafts].filter(([id]) => this.unpersisted.has(id)));
+        for (const [id, v] of read) stored.set(id, v);
       }
       mutate(stored);
-      const entries = [...stored.entries()]
-        .filter(([k, v]) => Boolean(k) && Boolean(v.trim()) && v.length <= MAX_ONE)
-        .sort(([a], [b]) => a.localeCompare(b));
-      const out: Record<string, string> = {};
+      // the one typed last is the last here: without room for all, the oldest give way
+      const kept: Array<[string, string]> = [], left: string[] = [];
       let total = 0;
-      for (const [k, v] of entries) {
-        if (total + v.length > MAX_BYTES) continue;
-        out[k] = v;
+      for (const [k, v] of [...stored].reverse()) {
+        if (!k || !v.trim()) continue;
+        if (v.length > MAX_ONE || total + v.length > MAX_BYTES) { left.push(k); continue; }
+        kept.unshift([k, v]);
         total += v.length;
       }
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(out));
+      this.storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
       this.unpersisted.clear();
+      for (const id of left) if (this.drafts.has(id)) this.unpersisted.add(id);
     } catch {
       for (const id of touched) this.unpersisted.add(id);
     }
   }
+
+  /** Whether a text is in this page only, and gone when it is closed or loaded again. */
+  onlyHere(): boolean { return [...this.unpersisted].some((id) => this.drafts.has(id)); }
 
   keys(): IterableIterator<string> { return this.drafts.keys(); }
 
@@ -114,8 +116,9 @@ export class DraftStore<A = unknown> {
       return;
     }
     if (this.drafts.get(threadId) === text) return;
+    this.drafts.delete(threadId); // the last typed is the last in the map
     this.drafts.set(threadId, text);
-    this.persistChange((stored) => { stored.set(threadId, text); }, [threadId]);
+    this.persistChange((stored) => { stored.delete(threadId); stored.set(threadId, text); }, [threadId]);
   }
 
   getAttachments(threadId: string): A[] {

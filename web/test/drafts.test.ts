@@ -61,6 +61,27 @@ describe("DraftStore bot/thread draft isolation", () => {
     expect([store.get("t1"), new DraftStore(storage).get("t1")]).toEqual(["", ""]);
   });
 
+  test("without room for all, the oldest give way, the page knows it, and they are stored once there is room", () => {
+    const storage = memoryStorage(), store = new DraftStore(storage), page = "x".repeat(60 * 1024);
+    for (const id of ["z1", "z2", "z3", "z4"]) store.set(id, page);
+    expect(store.onlyHere()).toBe(false);
+    store.set("z1", page + "!"); // typed again: now z2 is the oldest
+    store.set("z5", page);
+    const kept = () => ["z1", "z2", "z3", "z4", "z5"].filter((id) => new DraftStore(storage).get(id));
+    expect([kept(), store.onlyHere(), store.get("z2")]).toEqual([["z1", "z3", "z4", "z5"], true, page]);
+    store.set("z4", "short"); // another write does not forget it
+    expect([kept(), store.onlyHere()]).toEqual([["z1", "z2", "z3", "z4", "z5"], false]);
+  });
+
+  test("a draft too long for the store is in this page only, until it is sent", () => {
+    const store = new DraftStore(memoryStorage());
+    store.set("t1", "a line\n".repeat(20_000));
+    store.set("t2", "short");
+    expect(store.onlyHere()).toBe(true);
+    store.clear("t1");
+    expect(store.onlyHere()).toBe(false);
+  });
+
   test("clear removes draft and attachments on send or delete", () => {
     const storage = memoryStorage();
     const store = new DraftStore<{ name: string }>(storage);
