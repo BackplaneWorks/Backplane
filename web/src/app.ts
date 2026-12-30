@@ -4343,8 +4343,9 @@ function mountApp(): void {
       e.preventDefault();
       void createThread(CHATS);
     } else if (e.key === "Escape" || matchesKey(e, "close", "escape")) {
-      const moving = document.querySelector('[data-testid="move-project-modal"]');
-      if (moving) { moving.remove(); return; }
+      const box = document.querySelector('[data-testid="move-project-modal"],[data-testid="move-machine-modal"],[data-testid="improvements-modal"]');
+      if (box) { box.remove(); return; }
+      if (!threadMenuPop.classList.contains("bp-hidden")) { threadMenuPop.classList.add("bp-hidden"); threadMenuBtn.focus(); return; }
       if (palette.isOpen()) palette.close();
       else if (composer.isModelPickerOpen()) composer.closeModelPicker();
       else if (addProject.isOpen()) addProject.escape();
