@@ -428,7 +428,7 @@ impl Backplane {
             Do::Export10 => super::export10::open(self, cx),
             Do::Action(a, _) if a=="studio-open" || a=="studio-png" => self.studio_action(if a=="studio-open" {"open"} else {"png"},cx),
             Do::Action(a, v) => {
-                if super::tools::makes_thread(&a) { self.arm_new(); }
+                if super::tools::makes_thread(&a) { self.arm_new(cx); }
                 // a project from the jump list: its page opens here too (the hub fills its lists)
                 let page = (a == "project-page").then(|| self.data["jump"].as_array().into_iter().flatten().find(|j| j["kind"] == "project" && j["value"] == v.as_str()).map(|j| string(j, "pid"))).flatten().filter(|p| !p.is_empty());
                 self.go(&a, v, cx);

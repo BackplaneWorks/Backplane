@@ -95,11 +95,15 @@ impl Backplane {
             cx.notify();
             return
         }
-        let cap = self.data["thread"]["cap"].as_u64().unwrap_or(DEFAULT_CAP);
+        if self.hold_file(event) { return }
         let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
+        self.attach_to(&to, event, cx);
+    }
+    pub(super) fn attach_to(&mut self, to: &str, event: &ComposerEvent, cx: &mut Context<Self>) {
+        let cap = self.data["thread"]["cap"].as_u64().unwrap_or(DEFAULT_CAP);
         // on a page, its own line by the box says why (it goes with the page), not the window's error line, which stayed after it
         let editor = self.input.read(cx).editor();
-        if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, &to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
+        if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
         cx.notify();
     }
     pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {

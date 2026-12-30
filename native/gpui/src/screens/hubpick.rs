@@ -101,6 +101,7 @@ pub fn moved(this: &mut Backplane, home: Option<String>, ws: String, token_file:
 /// addresses of uploads and pictures. One step for the person's own switch and for the failover, so neither can forget a part.
 fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file: &std::path::Path, paired: bool, cx: &mut Context<Backplane>) {
     // before the drafts change files: the refused thread is this hub's, and so are the words left from it
+    this.end_new_words(cx);
     this.leave_refused_list_on_hub_change(cx);
     if !prev.is_empty() && this.data.is_object() {
         let mut previous = this.data.take();

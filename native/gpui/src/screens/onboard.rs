@@ -79,7 +79,7 @@ fn go_on(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     let tour = &this.data["tour"];
     if super::onboard_steps::gate_open(tour) && !string(tour, "next").is_empty() {
         // the project's first thread is made here, and setup ends inside it: its reply opens it under setup
-        if tour["id"] == "project" { this.arm_new(); }
+        if tour["id"] == "project" { this.arm_new(cx); }
         let _ = this.tx.try_send(Command::Action("ob-next".into(), String::new()));
     }
     cx.notify();
