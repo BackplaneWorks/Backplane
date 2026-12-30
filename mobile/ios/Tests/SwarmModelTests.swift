@@ -17,6 +17,11 @@ struct T { var id: String; var swarm: String }
 check(Swarm.members([T(id: "a", swarm: ""), T(id: "b", swarm: "r1"), T(id: "c", swarm: "r3")], swarm: \.swarm, id: \.id) == ["b", "c"], "members: threads with a swarm are left out")
 
 // the hub's swarm.get, decoded forgivingly
+let unchanged = (0..<100).map { DSwarmPost(id: String($0)) }
+let samePosts = Swarm.merge(unchanged, [])
+check(unchanged.withUnsafeBufferPointer { a in samePosts.withUnsafeBufferPointer { b in a.baseAddress == b.baseAddress } }, "status-only update shares post storage")
+check(Swarm.merge(unchanged + [DSwarmPost(id: "waiting", pending: true)], []) == unchanged, "missing pending post still disappears")
+
 let json = #"""
 {"room":{"id":"r1","name":"debounce","kind":"swarm","project":"p","goal":"pick a debounce","state":"paused","reason":"circular","by":"","budget":{"posts":300},"used":{"posts":4}},
  "members":[{"member":"thread:t1","thread":"t1","name":"opus","color":"#3b82f6","role":"","provider":"claude","model":"opus","state":"working","title":"debounce · opus"},
