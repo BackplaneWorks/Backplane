@@ -94,6 +94,28 @@ pub fn read_token_file(path: &Path) -> anyhow::Result<Secret<String>> {
     Ok(Secret::new(token))
 }
 
+fn sign_in_bytes(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
+    }
+}
+
+fn keep_damaged(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let backup = path.with_file_name(format!("enterprise.json.unreadable-{at}"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create_new(true).write(true);
+    #[cfg(unix)]
+    { use std::os::unix::fs::OpenOptionsExt; opts.mode(0o600); }
+    let mut file = opts.open(&backup).with_context(|| format!("keep {}", backup.display()))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    eprintln!("cloud: damaged settings kept as {}", backup.display());
+    Ok(())
+}
+
 /// Store (or with `None`, forget) the sign-in, keeping any other key in the
 /// file. Owner-only, replaced atomically.
 pub fn write_sign_in(home: &Path, sign_in: Option<(&str, &Secret<String>)>) -> anyhow::Result<()> {
@@ -105,7 +127,16 @@ pub fn write_sign_in(home: &Path, sign_in: Option<(&str, &Secret<String>)>) -> a
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
-    let mut doc = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut doc = match sign_in_bytes(&path)? {
+        Some(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v @ Value::Object(_)) => v,
+            _ => {
+                if sign_in.is_some() { keep_damaged(&path, &bytes)?; }
+                json!({})
+            }
+        },
+        None => json!({}),
+    };
     let obj = doc.as_object_mut().context("enterprise.json is not an object")?;
     match sign_in {
         Some((url, token)) => {
@@ -336,6 +367,7 @@ async fn wait_for_code(listener: TcpListener) -> anyhow::Result<Secret<String>> 
 /// Sign in through the browser and store the result. Returns a line for the person.
 pub async fn login(opts: LoginOpts) -> anyhow::Result<String> {
     let base = check_url(&opts.url)?;
+    sign_in_bytes(&secret_file(&opts.home))?; // fail before starting the browser flow, then read afresh at save
     let client = http()?;
     let mut raw = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut raw);
@@ -525,6 +557,33 @@ mod tests {
 
     fn tmp() -> crate::tmp::TempDir {
         crate::tmp::dir("cloud-login")
+    }
+
+    #[test]
+    fn sign_in_preserves_an_unreadable_settings_file() {
+        for original in [r#"{"other":42,"#, "[]"] {
+            let home = tmp();
+            let dir = home.join("secrets");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(secret_file(&home), original).unwrap();
+            write_sign_in(&home, Some(("https://ent.example", &Secret::new("new".into())))).unwrap();
+            assert_eq!(read_sign_in(&home).unwrap().unwrap().1.expose(), "new");
+            let backup = std::fs::read_dir(dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("enterprise.json.unreadable-")).unwrap();
+            assert_eq!(std::fs::read_to_string(backup.path()).unwrap(), original);
+            #[cfg(unix)]
+            { use std::os::unix::fs::PermissionsExt; assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o600); }
+        }
+    }
+
+    #[test]
+    fn signing_out_never_archives_the_damaged_token_file() {
+        let home = tmp();
+        let dir = home.join("secrets");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(secret_file(&home), r#"{"token":"old","#).unwrap();
+        write_sign_in(&home, None).unwrap();
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(secret_file(&home)).unwrap().trim(), "{}");
     }
 
     #[test]
