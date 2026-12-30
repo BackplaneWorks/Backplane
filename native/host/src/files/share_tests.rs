@@ -210,3 +210,22 @@ fn bot_report_shares_require_the_owner_and_an_unlinked_output() {
     crate::plat::fs::symlink(dir.join("token.txt"), dir.join("link.png")).unwrap();
     assert!(open("link.png", Some("b1")).is_err());
 }
+
+/// The bots' folder reached through a link, its real place inside a project: its files are the bots' all the same, whichever way they are named.
+#[cfg(unix)]
+#[test]
+fn the_bots_folder_behind_a_link_is_not_the_projects() {
+    let d = tmp("bots-link"); let (proj, home) = (d.join("proj"), d.join("home")); let real = proj.join("kept/bots");
+    std::fs::create_dir_all(real.join("b1/reports")).unwrap(); std::fs::create_dir_all(&home).unwrap();
+    for f in ["b1/notes.md", "b1/reports/chart.png"] { std::fs::write(real.join(f), b"x").unwrap() } std::fs::write(proj.join("kept/own.md"), b"x").unwrap();
+    let roots = vec![proj.clone()]; let bots = crate::bots::relocate::root(&home); assert!(bots.starts_with(&home));
+    let own = s(&proj.join("kept/own.md")); let taken = |p: &str| check(&roots, &home, p).is_ok();
+    assert!(taken(&own), "no bots' folder yet"); crate::plat::fs::symlink(&real, &bots).unwrap();
+    crate::plat::fs::symlink(real.join("b1/notes.md"), proj.join("link.md")).unwrap();
+    for f in ["b1/notes.md", "b1/reports/chart.png"] { for p in [s(&bots.join(f)), s(&real.join(f)), s(&proj.join("link.md"))] {
+        const NO: Option<&str> = Some("that file is not shared");
+        assert_eq!(check(&roots, &home, &p).err(), NO, "{p}"); assert!(linkable_with_projects(&roots, &[], &home, &format!("see `{p}`")).is_empty(), "{p}");
+        for who in [Who::Native, Who::Browser, Who::Share] { assert_eq!(open_checked(who, &roots, &home, &p).err(), NO, "{p}"); for bot in [None, Some("b1"), Some("b2")] { assert_eq!(open_share(who, &roots, &home, &p, bot).err(), NO, "{p} {bot:?}") } }
+    } }
+    assert!(taken(&own), "a file beside it is the project's"); assert!(open_share(Who::Share, &roots, &home, &own, None).is_ok());
+}
