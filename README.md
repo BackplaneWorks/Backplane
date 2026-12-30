@@ -58,7 +58,7 @@ Then launch Backplane:
 | **Android** | Android device | Install [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) and pair from **Settings → Devices** |
 | **iOS** | Xcode (source build) | Build from source ([iOS guide](docs/ios-build.md)); public TestFlight pending App Store review |
 
-**First run:** Onboarding detects installed agent CLIs (or lets you install/connect one), auto-downloads **Backplane KiCad**, and offers 1-click installs for **SolidCraft** (`v0.77.0`) and **FreeCAD** (also available anytime in **Settings → CAD**). First launch asks about anonymous usage counts in a clear prompt; they are on by default and can be turned off in **Settings** ([telemetry](docs/telemetry.md)).
+**First run:** Onboarding detects installed agent CLIs (or lets you install/connect one), auto-downloads **Backplane KiCad**, and offers 1-click installs for **SolidCraft** (`v0.78.0`) and **FreeCAD** (also available anytime in **Settings → CAD**). First launch asks about anonymous usage counts in a clear prompt; they are on by default and can be turned off in **Settings** ([telemetry](docs/telemetry.md)).
 
 <details>
 <summary>Platform notes: macOS Gatekeeper & permissions, Windows install, headless server, uninstall</summary>
@@ -90,7 +90,7 @@ Viewers update live as your agent edits the design.
 
 - **Board, Schematic & 3D.** Hierarchical schematics, KiCad layer order and names, Split-view cross-probing, and net-color tracing across design history.
 - **Backplane-eCAD.** Regular Backplane KiCad is the default. To try the experimental built-in editor (originated as a port of KiCad's board and schematic engine to Blood, compatible with KiCad files), choose **Settings → Labs → Backplane-eCAD → Install** and confirm. It installs alongside regular KiCad. Choose **Go back to** the regular version there to switch back.
-- **Mech (SolidCraft & FreeCAD).** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.77.0` in onboarding or **Settings → CAD**) plus STEP/GLB viewing on desktop, web, and phones via `backplane-step2glb`. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or FreeCAD scripts for `.FCStd`). Mechanical-only folders need no KiCad project — see the [mechanical quickstart](docs/mechanical.md).
+- **Mech (SolidCraft & FreeCAD).** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.78.0` in onboarding or **Settings → CAD**) plus STEP/GLB viewing on desktop, web, and phones via `backplane-step2glb`. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or FreeCAD scripts for `.FCStd`). Mechanical-only folders need no KiCad project — see the [mechanical quickstart](docs/mechanical.md).
 - **History & review.** Compare revisions by sheet and layer, pin comments to a board or schematic, run BOM/ERC/DRC checks, and verify Gerbers against the netlist from the **Review** tab.
 - **Skills.** Ships with [KiStack](https://github.com/BackplaneWorks/kistack) KiCad skills for schematics, layout, footprints, BOMs, and fabrication exports.
 - **Ordering.** When a design has a fab spec, **Buy it** opens a thread that checks stock and readiness and pulls a quote. See [ordering](docs/order.md).

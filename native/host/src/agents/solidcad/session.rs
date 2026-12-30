@@ -565,6 +565,26 @@ impl Session {
             .await.ok().filter(|r| !client::is_error(r)).and_then(|r| client::first_json(&r))
     }
 
+    // The BOM and naming template determine the files. Ask the same runtime that will write
+    // them, so every STEP goes through the snapshot, review and inactive-tab guards.
+    async fn part_outputs(c: &Client, args: &Value) -> Result<Vec<String>, String> {
+        let mut params = args["params"].clone();
+        if !params.is_object() { return Err("file.export_parts requires params with a folder".into()) }
+        params["dry_run"] = json!(true);
+        let mut request = json!({"command":"file.export_parts","params":params});
+        if let Some(doc) = args.get("document") { request["document"] = doc.clone() }
+        let plan = c.call("execute", &request, PROBE)
+            .await.map_err(|e| client::say(&e))?;
+        if client::is_error(&plan) { return Err(client::first_text(&plan)) }
+        let plan = client::first_json(&plan).filter(|p| p["dry_run"] == true).ok_or("Missing SolidCraft export preview")?;
+        if plan["problems"].as_array().is_some_and(|a| !a.is_empty()) {
+            return Err(format!("Cannot export parts: {}", plan["problems"]));
+        }
+        let files = plan["files"].as_array().filter(|a| !a.is_empty()).ok_or("No parts to export")?;
+        files.iter().map(|f| f["path"].as_str().filter(|p| crate::plat::fs::is_abs(p))
+            .map(str::to_owned).ok_or_else(|| "Missing STEP path in SolidCraft export preview".into())).collect()
+    }
+
     async fn probe_measure(c: &Client) -> Option<Value> {
         c.call("measure", &json!({"summary":true}), PROBE)
             .await.ok().filter(|r| !client::is_error(r)).and_then(|r| client::first_json(&r))
@@ -676,6 +696,11 @@ impl Session {
         if h::active_design_only(tool) && args.get("document").is_some() {
             return fail(json!({"error":"Use design to target a project file instead of document."}));
         }
+        // Earlier batch steps can change the BOM, so the output list cannot be known up front.
+        if tool == "batch" && args["commands"].as_array().is_some_and(|steps| steps.iter().any(|s|
+            (s["command"] == "file.export_parts" || s["id"] == "file.export_parts") && s["params"]["dry_run"] != true)) {
+            return fail(json!({"error":"Send file.export_parts separately after the batch so Backplane can check each STEP path."}));
+        }
         let preview = tool == "run_script" && args["dry_run"] == true;
         let mut args = h::resolve_paths(&self.root, tool, args); let class = h::class(tool, &args);
         if crate::copy::on() && h::writes_files(tool, &args) { return fail(json!({"error": crate::copy::HOME_ONLY})) }
@@ -697,7 +722,7 @@ impl Session {
         // imports) are detected for Edit/Replace/Write/Save.
         let root_str_pre = self.root.to_string_lossy().into_owned();
         // A call that leaves the open design as it is needs nobody's leave: SolidCraft opens every file in a tab of its own. Only
-        // an empty design would replace it, unsaved edits and all, so over those it gets a new tab too.
+        // older runtimes can replace a dirty design with an empty one, so explicitly request a new tab there too.
         let mut keeps = is_bridged && h::switches_tab(tool, &args);
         if is_bridged && h::starts_design(tool, &args) {
             let clean = h::is_in_new_tab(tool, &args) || matches!(Self::probe_dirty_bridged(inner.client.as_ref().unwrap(), None, None).await, Ok((_, false)));
@@ -736,6 +761,22 @@ impl Session {
         }
         // the turn's snapshot of the project files this call writes (the design's own file, saved after an edit; a save's or export's target)
         let mut touched = h::written_paths(tool, &args);
+        let mut export_revision = None;
+        if class == Class::Write && h::command(tool, &args) == "file.export_parts" {
+            let c = inner.client.as_ref().unwrap();
+            if is_bridged {
+                let Some(rev) = Self::bound(c).await else { return fail(json!({"error":"Cannot verify the assembly revision"})) };
+                if args.get("document").is_some_and(|d| d.as_str() != Some(rev.0.as_str())) {
+                    return fail(json!({"error":"Use design to export parts from the active assembly."}));
+                }
+                args["document"] = json!(rev.0);
+                export_revision = Some(rev);
+            }
+            match Self::part_outputs(c, &args).await {
+                Ok(files) => touched.extend(files),
+                Err(why) => return fail(json!({"error":why})),
+            }
+        }
         for p in &touched {
             if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
                 if let Err(why) = crate::files::fm::check_win_under(&self.root, p) {
@@ -743,8 +784,9 @@ impl Session {
                 }
             }
         }
-        if changing && !preview { touched.extend(inner.design.clone()) }
-        let mut tab_targets = if keeps { vec![] } else { touched.clone() };
+        let mut project_files = touched.clone();
+        if changing && !preview { project_files.extend(inner.design.clone()) }
+        let mut tab_targets = if keeps { vec![] } else { project_files.clone() };
         if class == Class::Replace && !keeps {
             if let Some(p) = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 tab_targets.push(p.to_string());
@@ -756,8 +798,8 @@ impl Session {
                 return fail(noted(blocked, notes));
             }
         }
-        touched.retain(|p| Path::new(p).starts_with(&self.root));
-        if !touched.is_empty() { if let Err(why) = guard(touched).await { return fail(json!({"error": why})) } }
+        project_files.retain(|p| Path::new(p).starts_with(&self.root));
+        if !project_files.is_empty() { if let Err(why) = guard(project_files).await { return fail(json!({"error": why})) } }
         let mut ck = None;
         if changing && !preview { if let Some(f) = inner.design.clone() { match self.checkpoint_file(&f, &format!("before {tool}"), false) { Ok(c) => ck = c, Err(e) => notes.push(e) } } }
         let mut coedit_clear = CoeditClear::new(self.hub.clone(), self.root.to_string_lossy().into_owned());
@@ -921,6 +963,10 @@ impl Session {
                 return fail(json!({"error":"The design changed on disk. Reload it before running Code Mode."}));
             }
         }
+        if export_revision.is_some() && Self::bound(inner.client.as_ref().unwrap()).await != export_revision {
+            flight.done();
+            return fail(json!({"error":"The assembly changed during the export preview. Retry on the intended design."}));
+        }
         let got = match reloaded_via_embed {
             Some(Ok(r)) => Ok(r),
             Some(Err(why)) => {
@@ -1058,9 +1104,9 @@ impl Session {
                     if let Some(ref hub) = self.hub {
                         if crate::solidcraft::embed::is_live(&root_str) {
                             let pane_file = crate::solidcraft::embed::open_file_of(&root_str);
-                            for wp in h::written_paths(tool, &args) {
-                                if crate::solidcraft::is_cad(&wp) && crate::solidcraft::embed::same_path(&pane_file, &wp) {
-                                    let _ = crate::solidcraft::embed::refresh_if_changed(hub, &root_str, &wp).await;
+                            for wp in &touched {
+                                if crate::solidcraft::is_cad(wp) && crate::solidcraft::embed::same_path(&pane_file, wp) {
+                                    let _ = crate::solidcraft::embed::refresh_if_changed(hub, &root_str, wp).await;
                                 }
                             }
                         }

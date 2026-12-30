@@ -584,13 +584,33 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
             wait_for(lambda: pane_bounds() == bounds)
             after = sha256_file(design)
             ok, result, texts = mcp_call(mcp_url, "solidcraft_run_script", {
-                "design": "mech/box.sc", "source": 'parameters.change({name:"w",expression:"45 mm"})'
+                "design": "mech/box.sc", "steps": False, "source": 'parameters.change({name:"w",expression:"45 mm"})'
             })
             assert ok and after != sha256_file(design), texts
             assert result["backplane"]["design"]["bbox"]["size"][0] == 45, result
             assert os.path.exists(f"/proc/{sc_pid}")
             shot("code-agent")
             log("code_mode", True, "Enter, Tab, paste, dry run, saved width 65, agent changed width to 45")
+
+            # Exercise the bridged BOM preview and the actual export on the same revision.
+            ok, _, texts = mcp_call(mcp_url, "solidcraft_call_command", {
+                "id": "component.from_bodies", "params": {"bodies": [summary["bodies"][0]["name"]]}
+            })
+            assert ok, texts
+            before_export = sha256_file(design)
+            folder = P("proj/mech/parts")
+            for dry in (True, False):
+                ok, _, texts = mcp_call(mcp_url, "solidcraft_call_command", {
+                    "id": "file.export_parts",
+                    "params": {"folder": "mech/parts", "name": "{component}", "dry_run": dry}
+                })
+                assert ok, texts
+                outputs = glob.glob(os.path.join(folder, "*.step"))
+                assert len(outputs) == (0 if dry else 1), (outputs, texts)
+            with open(outputs[0], "rb") as part:
+                assert part.read(13) == b"ISO-10303-21;"
+            assert before_export == sha256_file(design)
+            log("export_parts", True, "preview, one STEP, unchanged assembly")
             return
 
         # SCENARIO 1: Clean live agent edit + active editing indicator + 0px shift + camera & focus preserved

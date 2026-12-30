@@ -44,8 +44,9 @@ pub fn class(tool: &str, args: &Value) -> Class {
         "run_script" => Class::Edit, // even a dry run temporarily changes the active design
         "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
             if matches!(c, "doc.open" | "doc.new" | "file.new" | "document.activate" | "doc.recover" | "file.revert_saved") { Class::Replace }
-            else if matches!(c, "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
-            else if matches!(c, "frame.profile_file.inspect" | "annotation.zone.check") || READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
+            else if c == "file.export_parts" && args["params"]["dry_run"] == true { Class::Read }
+            else if matches!(c, "file.export_parts" | "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
+            else if matches!(c, "canvas.check_dimensions" | "annotation.check.audit" | "annotation.graphics.read" | "measurement.list" | "frame.profile_file.inspect" | "annotation.zone.check") || READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
         _ => Class::Edit, // batch, set_parameter, undo, redo, plugin tools: assume the design changes
     }
 }
@@ -63,7 +64,7 @@ pub fn moves_window(tool: &str, args: &Value) -> bool {
     let named = |a: &str| ["document.activate", "doc.open", "file.new"].iter().any(|c| a.contains(&format!("\"{c}\"")) || a.contains(&format!("'{c}'")) || a.contains(&format!("\\\"{c}\\\"")));
     command(tool, args) == "document.activate" || (matches!(tool, "batch" | "run_script") && named(&args.to_string()))
 }
-/// Starts an empty design: in the open one's place, dropping its unsaved edits, unless `new_tab` is true.
+/// In 0.78 the desktop keeps dirty tabs automatically. Older runtimes need explicit `new_tab`.
 pub fn starts_design(tool: &str, args: &Value) -> bool { matches!(command(tool, args), "new_design" | "file.new") }
 pub fn in_new_tab(tool: &str, mut args: Value) -> Value {
     if tool != "new_design" && !args["params"].is_object() { args["params"] = json!({}) }
@@ -88,7 +89,7 @@ pub fn about_program(tool: &str) -> bool { matches!(tool, "version" | "find_comm
 /// How long a call may take before it counts as stuck. Opening a large STEP assembly and meshing a fine export are the slow ones.
 pub fn budget(tool: &str, class: Class) -> Duration {
     Duration::from_secs(match (tool, class) {
-        ("open", _) | ("export", _) | ("finalize_part", _) | ("batch", _) => 600,
+        ("open", _) | ("export", _) | ("finalize_part", _) | ("batch", _) | ("execute" | "call_command", Class::Write) => 600,
         ("run_script", _) => 630, // timeout_ms can be 600000, then the server finishes the command and rolls back
         ("call_command", Class::Read) => 330, // render.status accepts wait_s up to 300
         ("pending", _) => 90, // it waits up to 60 s by itself
@@ -128,7 +129,10 @@ pub fn abs_path(root: &Path, p: &str) -> String {
 pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     let mut a = args.clone();
     let fix = |o: &mut Map<String, Value>, k: &str| { if let Some(s) = o.get(k).and_then(Value::as_str) { let n = abs_path(root, s); o.insert(k.into(), Value::String(n)); } };
-    let fix_params = |p: &mut Map<String, Value>| {
+    let fix_params = |step: &mut Map<String, Value>| {
+        let parts = step.get("command").or_else(|| step.get("id")).and_then(Value::as_str) == Some("file.export_parts");
+        let Some(p) = step.get_mut("params").and_then(Value::as_object_mut) else { return };
+        if parts { fix(p, "folder") }
         fix(p, "path");
         if let Some(profile) = p.get_mut("profile_file").and_then(Value::as_object_mut) { fix(profile, "path") }
     };
@@ -136,13 +140,13 @@ pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     match tool {
         "open" | "save" | "export" | "finalize_part" | "screenshot" => fix(o, "path"),
         "compare_picture" => fix(o, "reference"),
-        "execute" | "call_command" => { if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) { fix_params(p) } }
-        "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(p) = s.get_mut("params").and_then(Value::as_object_mut) { fix_params(p) } } } }
+        "execute" | "call_command" => { fix_params(o) }
+        "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(step) = s.as_object_mut() { fix_params(step) } } } }
         _ => {}
     }
     a
 }
-/// The files a call writes inside the project (for the turn's snapshot), as absolute paths.
+/// The statically named outputs. The session also asks file.export_parts for its computed names.
 pub fn written_paths(tool: &str, args: &Value) -> Vec<String> {
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     match tool {
@@ -308,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn parts_export_uses_project_folders_and_preview_is_read_only() {
+        let root = Path::new("/project");
+        for (tool, args) in [
+            ("execute", json!({"command":"file.export_parts","params":{"folder":"parts"}})),
+            ("call_command", json!({"id":"file.export_parts","params":{"folder":"parts"}})),
+        ] {
+            let mut resolved = resolve_paths(root, tool, &args);
+            assert_eq!(resolved["params"]["folder"], abs_path(root, "parts"));
+            assert!(writes_files(tool, &resolved));
+            resolved["params"]["dry_run"] = json!(true);
+            assert_eq!(class(tool, &resolved), Class::Read);
+            assert!(!writes_files(tool, &resolved));
+        }
+        let batch = json!({"commands":[{"command":"file.export_parts","params":{"folder":"parts"}}]});
+        assert!(writes_files("batch", &batch));
+        assert_eq!(resolve_paths(root, "batch", &batch)["commands"][0]["params"]["folder"], abs_path(root, "parts"));
+    }
+
+    #[test]
     fn frame_profiles_resolve_from_the_project_and_inspections_are_reads() {
         let root = Path::new("/project");
         let step = json!({"id":"frame.member","params":{"profile_file":{"path":"rail.dxf"}}});
@@ -315,7 +338,7 @@ mod tests {
         let batch = resolve_paths(root, "batch", &json!({"commands":[step]}));
         assert_eq!(direct["params"]["profile_file"]["path"], abs_path(root, "rail.dxf"));
         assert_eq!(batch["commands"][0], direct);
-        for id in ["frame.profile_file.inspect", "annotation.zone.check"] {
+        for id in ["frame.profile_file.inspect", "annotation.zone.check", "annotation.check.audit", "annotation.graphics.read", "canvas.check_dimensions", "measurement.list", "inspect.undercuts", "inspect.value_at"] {
             assert_eq!(class("call_command", &json!({"id":id})), Class::Read);
         }
         assert_eq!(class("call_command", &json!({"id":"form.revolve"})), Class::Edit);
