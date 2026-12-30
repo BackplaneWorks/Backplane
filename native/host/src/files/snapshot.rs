@@ -1156,8 +1156,14 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
 /// Whether a request is plainly a review (files/reviewask.rs, #1305): such a turn runs with the design files read-only.
 pub use super::reviewask::{asks_change, is_review};
 /// What a review turn's refused write says.
-pub fn review_refusal(what: &str) -> String {
-    format!("Refused: this thread is in review mode, so the project's design files are read-only (Backplane enforces it). {what} was not changed. Tell the person this turn is read-only and say what should change; they can switch review mode off with one press (the Read-only bar over the message box, Allow edits), or say \"go ahead\" in a message, and then you may edit.")
+pub fn review_refusal(what: &str) -> String { review_refusal_for(what, false) }
+/// What a review turn's refused write says; pinned read-only threads omit the "go ahead" hint because only Allow edits clears a pin.
+pub fn review_refusal_for(what: &str, pinned: bool) -> String {
+    if pinned {
+        format!("Refused: this thread was started read-only (pinned review mode), so the project's design files are read-only (Backplane enforces it). {what} was not changed. Tell the person this thread is pinned read-only and say what should change; they can switch review mode off with one press (the Read-only bar over the message box, Allow edits), and then you may edit.")
+    } else {
+        format!("Refused: this thread is in review mode, so the project's design files are read-only (Backplane enforces it). {what} was not changed. Tell the person this turn is read-only and say what should change; they can switch review mode off with one press (the Read-only bar over the message box, Allow edits), or say \"go ahead\" in a message, and then you may edit.")
+    }
 }
 
 /// Items of a KiCad board (footprints, tracks, vias, arcs, zones, drawings, text) or schematic (symbols, wires, labels, junctions, sheets,
