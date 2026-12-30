@@ -2125,7 +2125,7 @@ pub fn poll(window: &mut Window, cx: &mut Context<Backplane>) {
             this.screens.images.looked();
             // the only place their textures go: never in a frame (a part GPUI reuses paints its pictures from the last one, and with a texture
             // gone the renderer panics), and every part is drawn again without them
-            if this.screens.images.release(window, cx) | due | (seen != Some(done)) { seen = Some(done); cx.notify(); }
+            if this.screens.images.release(window, cx) | this.screens.files.pdf.release_textures(window, cx) | due | (seen != Some(done)) { seen = Some(done); cx.notify(); }
             if !more { this.screens.img_poll = false; } (more, loading)
         }) else { return };
         if !more.0 { return; }

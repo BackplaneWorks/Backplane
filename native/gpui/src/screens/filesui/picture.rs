@@ -1,4 +1,4 @@
-//! Files images and rasterized PDF pages. Fit follows the space left by the
+//! Files images. Fit follows the space left by the
 //! wrapping toolbar and the metadata. Manual zoom is independent of that space.
 use super::{image_meta_line, viewer};
 use crate::{Backplane, i18n::trs, screens::images::{self, Geom, Images, Slot, Zoom}, theme};

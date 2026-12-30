@@ -2441,18 +2441,85 @@ private fun QuickEdit(thread: DThread, path: String, b: ByteArray, saved: (ByteA
 @Composable
 private fun PdfPreview(b: ByteArray) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    var page by remember(b) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val file = remember(b) { java.io.File(ctx.cacheDir, "preview.pdf").also { it.writeBytes(b) } }
-    val r = remember(b) { runCatching { android.graphics.pdf.PdfRenderer(android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)) }.getOrNull() }
-    DisposableEffect(b) { onDispose { runCatching { r?.close() } } }
-    if (r == null) { DMono(Msg.android_pdf_bad, dcs.error, 12, Modifier.padding(16.dp)); return }
-    val bmp = remember(b, page) { r.openPage(page).use { p -> val w = 1080; val h = (w * p.height.toFloat() / p.width).toInt()
-        android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also { it.eraseColor(android.graphics.Color.WHITE); p.render(it, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY) } }.asImageBitmap() }
+    val pfd = remember(b) { runCatching { android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY) }.getOrNull() }
+    val renderer = remember(b) { pfd?.let { runCatching { android.graphics.pdf.PdfRenderer(it) }.getOrNull() } }
+    val renderLock = remember(b) { Any() }
+    val cache = remember(b) { android.util.LruCache<Int, androidx.compose.ui.graphics.ImageBitmap>(12) }
+    val aspects = remember(b) { mutableStateMapOf<Int, Float>() }
+    var closed by remember(b) { mutableStateOf(false) }
+    DisposableEffect(b) {
+        onDispose {
+            closed = true
+            synchronized(renderLock) {
+                runCatching { renderer?.close() }
+                runCatching { pfd?.close() }
+            }
+        }
+    }
+    if (renderer == null) { DMono(Msg.android_pdf_bad, dcs.error, 12, Modifier.padding(16.dp)); return }
+    val count = renderer.pageCount
+    val currentPage by remember { derivedStateOf { (listState.firstVisibleItemIndex + 1).coerceIn(1, count.coerceAtLeast(1)) } }
     Column(Modifier.fillMaxSize().testTag("preview.pdf")) {
         Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            DBtn("‹", false, page > 0) { page-- }; DMono(Msg.android_pdf_page(page + 1, r.pageCount), dcs.onSurface, 12); DBtn("›", false, page + 1 < r.pageCount) { page++ }
+            DBtn("‹", false, currentPage > 1) { scope.launch { listState.animateScrollToItem((currentPage - 2).coerceAtLeast(0)) } }
+            DMono(Msg.android_pdf_page(currentPage, count), dcs.onSurface, 12)
+            DBtn("›", false, currentPage < count) { scope.launch { listState.animateScrollToItem(currentPage.coerceAtMost(count - 1)) } }
         }
-        Image(bmp, null, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), contentScale = ContentScale.FillWidth)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(count, key = { it }) { idx ->
+                var bmp by remember(b, idx) { mutableStateOf(cache.get(idx)) }
+                LaunchedEffect(b, idx) {
+                    if (bmp == null) {
+                        val rendered = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            synchronized(renderLock) {
+                                if (closed) return@synchronized null
+                                runCatching {
+                                    renderer.openPage(idx).use { p ->
+                                        val ratio = (p.width.toFloat() / p.height.coerceAtLeast(1)).coerceIn(0.3f, 3.0f)
+                                        aspects[idx] = ratio
+                                        val w = 1080
+                                        val h = (w / ratio).toInt().coerceIn(64, 4096)
+                                        android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888).also {
+                                            it.eraseColor(android.graphics.Color.WHITE)
+                                            p.render(it, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        }.asImageBitmap()
+                                    }
+                                }.getOrNull()
+                            }
+                        }
+                        if (rendered != null) {
+                            cache.put(idx, rendered)
+                            bmp = rendered
+                        }
+                    }
+                }
+                val ratio = aspects[idx] ?: (595f / 842f)
+                val img = bmp
+                if (img != null) {
+                    Image(
+                        img,
+                        null,
+                        Modifier.fillMaxWidth().border(1.dp, dcs.outlineVariant),
+                        contentScale = ContentScale.FillWidth,
+                    )
+                } else {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(ratio).background(Color.White).border(1.dp, dcs.outlineVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        DMono("${idx + 1}", dcs.onSurfaceVariant, 12)
+                    }
+                }
+            }
+        }
     }
 }
 
