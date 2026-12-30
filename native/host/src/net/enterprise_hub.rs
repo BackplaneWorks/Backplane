@@ -538,11 +538,7 @@ fn read_credentials(home: &Path) -> Result<Option<(String, String)>, String> {
 }
 
 pub fn clear_credentials(home: &Path) -> Result<(), String> {
-    match std::fs::remove_file(secret_path(home)) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("remove Enterprise credentials: {e}")),
-    }
+    crate::enterprise::remove_secrets(home)
 }
 
 fn check_header_safe(s: &str, what: &str) -> Result<(), String> {

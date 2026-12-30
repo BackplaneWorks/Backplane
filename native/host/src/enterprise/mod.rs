@@ -187,8 +187,16 @@ pub fn read_secrets(home: &Path) -> Option<Secrets> {
     Some(s)
 }
 
+// Serialize profile comparison and replacement with both sign-in surfaces.
+static CREDENTIAL_WRITE: Mutex<()> = Mutex::new(());
+
 /// Atomically write `<home>/secrets/enterprise.json` with `0600` permissions (parent dir `0700`).
 pub fn write_secrets(home: &Path, s: &Secrets) -> Result<(), String> {
+    let _guard = CREDENTIAL_WRITE.lock().unwrap();
+    write_secrets_locked(home, s)
+}
+
+fn write_secrets_locked(home: &Path, s: &Secrets) -> Result<(), String> {
     let dir = home.join("secrets");
     if !dir.exists() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|e| format!("could not create secrets folder: {e}"))?;
@@ -220,6 +228,7 @@ pub fn write_secrets(home: &Path, s: &Secrets) -> Result<(), String> {
 
 /// Remove `<home>/secrets/enterprise.json` if it exists.
 pub fn remove_secrets(home: &Path) -> Result<(), String> {
+    let _guard = CREDENTIAL_WRITE.lock().unwrap();
     let p = secrets_path(home);
     secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(home);
     match std::fs::remove_file(&p) {
@@ -868,19 +877,28 @@ impl Enterprise {
 
     /// Refresh profile, policy, and token validity against `GET /v1/me` and `GET /v1/policy`.
     pub async fn refresh(&self) -> Result<(), String> {
-        let Some(mut s) = read_secrets(&self.home()) else {
+        let Some(s) = read_secrets(&self.home()) else {
             policy::clear(&self.home());
             *self.health.lock().unwrap() = CachedHealth::default();
             self.publish_info().await;
             return Ok(());
         };
-        match fetch_me(self.home(), s.url.clone(), s.token.clone()).await {
+        let profile = fetch_me(self.home(), s.url.clone(), s.token.clone()).await;
+        {
+            let _guard = CREDENTIAL_WRITE.lock().unwrap();
+            let home = self.home();
+            if read_secrets(&home).as_ref() != Some(&s) { return Ok(()) }
+            if let Ok(p) = &profile {
+                let mut updated = s.clone();
+                if !p.email.is_empty() { updated.email.clone_from(&p.email); }
+                if !p.org_name.is_empty() { updated.org_name.clone_from(&p.org_name); }
+                if !p.org_slug.is_empty() { updated.org_slug.clone_from(&p.org_slug); }
+                if !p.display_name.is_empty() { updated.display_name.clone_from(&p.display_name); }
+                if updated != s { let _ = write_secrets_locked(&home, &updated); }
+            }
+        }
+        match profile {
             Ok(p) => {
-                if !p.email.is_empty() { s.email = p.email; }
-                if !p.org_name.is_empty() { s.org_name = p.org_name; }
-                if !p.org_slug.is_empty() { s.org_slug = p.org_slug; }
-                if !p.display_name.is_empty() { s.display_name = p.display_name; }
-                let _ = write_secrets(&self.home(), &s);
                 let sync_res = self.sync_policy_with(&s.url, &s.token, Some(&p.hints)).await;
                 match sync_res {
                     Ok(()) => {
@@ -1077,6 +1095,30 @@ mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     use std::io::Read;
+
+    #[tokio::test]
+    async fn late_profile_cannot_restore_or_replace_a_login() {
+        let h = test_hub("late-profile").await;
+        let ent = Enterprise::new(&h.hub);
+        let replacement = Secrets { url: "https://example.com".into(), token: "new".into(), ..Default::default() };
+        for expected in [None, Some(replacement)] {
+            let home = ent.home();
+            let next = expected.clone();
+            let (url, server) = mock_server(1, move |_, route, _| {
+                assert_eq!(route, "/v1/me");
+                match &next {
+                    None => crate::net::enterprise_hub::clear_credentials(&home).unwrap(),
+                    Some(s) => write_secrets(&home, s).unwrap(),
+                }
+                (200, json!({"email":"alex@example.com"}).to_string())
+            });
+            write_secrets(&ent.home(), &Secrets { url, token: "old".into(), ..Default::default() }).unwrap();
+            let result = ent.refresh().await;
+            server.join().unwrap();
+            assert_eq!(read_secrets(&ent.home()), expected);
+            result.unwrap();
+        }
+    }
 
     async fn test_hub(tag: &str) -> crate::hub::TestHub {
         let dir = crate::plat::tmp::dir(&format!("ent-signin-{tag}"));
