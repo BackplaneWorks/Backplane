@@ -756,7 +756,7 @@ impl Agents {
             if !th.is_empty() { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":format!("Requested plan revision: {}", fb.chars().take(160).collect::<String>()),"at":now})) }
         } else if a.kind == "plan" {
             if !th.is_empty() { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":"Proposed plan dismissed","at":now})) }
-        } else if a.tool == "order_quote" && matches!(answer, "accept" | "session") { // settings/order.rs says it once the files went, or why they did not
+        } else if a.tool == "order_quote" && answer == "accept" { // settings/order.rs says it once the files went, or why they did not
         } else if !th.is_empty() && (a.kind == "input" || a.kind == "approval") {
             ev.push(self.answer_ev(&th, &a, answer, now))
         }

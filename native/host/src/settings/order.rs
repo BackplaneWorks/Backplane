@@ -515,7 +515,7 @@ pub fn claim(ag: &Agents, ask: &str, answer: &str) -> Option<Option<Asked>> {
     let mem = match all.insert(ask.to_string(), None) { Some(None) => return None, Some(q) => q, None => None };
     let disk = asked_read(home, ask);
     if let Some(f) = asked_path(home, ask) {
-        let kept = matches!(answer, "accept" | "session") && sending_path(home, ask).is_some_and(|to| crate::plat::fs::rename(&f, &to).is_ok());
+        let kept = answer == "accept" && sending_path(home, ask).is_some_and(|to| crate::plat::fs::rename(&f, &to).is_ok());
         if !kept { let _ = std::fs::remove_file(&f); }
     }
     Some(mem.or(disk))
@@ -583,11 +583,11 @@ async fn placed(ag: &Arc<Agents>, cwd: &Path, order: &Path, m: &Value) -> super:
 pub fn answered(ag: &Arc<Agents>, ask: &str, thread: &str, answer: &str, got: Option<Asked>) {
     let Some(q) = got else {
         // an approval from before a restart whose list was not kept (an older hub's): the person's Send is not lost on the agent
-        if matches!(answer, "accept" | "session") && !thread.is_empty() { let (ag, th) = (ag.clone(), thread.to_string()); tokio::spawn(async move { tell(&ag, &th, NOTE_LOST, LOST).await }); }
+        if answer == "accept" && !thread.is_empty() { let (ag, th) = (ag.clone(), thread.to_string()); tokio::spawn(async move { tell(&ag, &th, NOTE_LOST, LOST).await }); }
         return
     };
     let (ag, ask, answer) = (ag.clone(), ask.to_string(), answer.to_string());
-    tokio::spawn(async move { match answer.as_str() { "accept" | "session" => go(&ag, &ask, q).await, "decline" | "deny" => wake(&ag, &q.thread, DECLINED).await, _ => {} } });
+    tokio::spawn(async move { match answer.as_str() { "accept" => go(&ag, &ask, q).await, "decline" | "deny" | "session" => wake(&ag, &q.thread, DECLINED).await, _ => {} } });
 }
 
 // ---- sending and following ----

@@ -77,9 +77,11 @@ pub fn has_hardware_intent(text: &str) -> bool {
 /// Tools that must NEVER be auto-approved by a session grant, timebox grant, mailroom charter,
 /// or `focus.enabled == off`: every invocation requires an explicit per-message human click.
 pub fn never_auto_approve(tool: &str) -> bool {
-    matches!(tool, "gmail_send")
+    matches!(tool, "gmail_send" | "order_quote" | "order_ask" | "order_ask.typed" | "order_ask.pick")
         || tool.ends_with("__gmail_send")
         || tool.ends_with("gmail_send_email")
+        || tool.ends_with("__order_quote")
+        || tool.ends_with("__order_ask")
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -930,6 +932,24 @@ mod tests {
             d_opt.as_secs_f64() * 1e6 / iters as f64,
             d_ref.as_secs_f64() / d_opt.as_secs_f64().max(1e-9),
         );
+    }
+
+    #[test]
+    fn never_auto_approve_blocks_order_quote_and_ask_tools() {
+        for t in [
+            "gmail_send",
+            "order_quote",
+            "order_ask",
+            "order_ask.typed",
+            "order_ask.pick",
+            "mcp__backplane__order_quote",
+            "mcp__backplane__order_ask",
+        ] {
+            assert!(never_auto_approve(t), "{t} must never auto-approve");
+        }
+        for ok in ["order_review", "order_status", "order_cancel", "design_review"] {
+            assert!(!never_auto_approve(ok), "{ok} should not be in never_auto_approve");
+        }
     }
 
 }
