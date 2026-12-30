@@ -34,6 +34,11 @@ export class TerminalSwitchState {
     return key === primaryKey ? "Primary" : `Shell ${idx + 1}`;
   }
 
+  /** The page lost its connection: nothing typed goes on, and answers still under way are for nobody. The shell stays chosen. */
+  lineLost(): void { this.beginSelect(); }
+
+  forgetKey(key: string): void { this.knownKeys = this.knownKeys.filter((k) => k !== key); }
+
   isCurrent(gen: number): boolean {
     return gen === this.gen;
   }
@@ -74,6 +79,11 @@ export const INLINE_TERM_EXPANDED_ROWS = 22;
 
 export function isTermLive(state: string): boolean {
   return state === "" || state === "running" || state.startsWith("done ");
+}
+
+/** Whether what the hub says of a shell, its snapshot or its refusal, means that it is over. */
+export function shellOver(said: { state?: string } | Error): boolean {
+  return said instanceof Error ? said.message === "no such terminal" : !isTermLive(said.state ?? "");
 }
 
 export function termStateTone(state: string): "ok" | "bad" | "dim" {

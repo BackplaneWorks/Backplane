@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 960290,
+  "totalAssetGzipBytes": 961353,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1359,7 +1359,7 @@
     "web/src/viewers/files-explorer.ts": "a0e719797c3cc219d9907bb4fcc21bbb7c00f8be17c6b5a2a27703c2574a7645",
     "web/src/viewers/files-model.ts": "7d8f0fe4c6d59f2963873c8bbcc42990cf938163f7ecdbaff488edf6fa2b68e8",
     "web/src/viewers/files.css": "37f026d9f9a78d35c4231e04cadeafb98084e35c14960f58df22a8a1bff949fd",
-    "web/src/viewers/inline-terminal.ts": "a020f14be6b84bc33942e1e4131ebc788b62825148cc30d5dcfa34ab8c875ca3",
+    "web/src/viewers/inline-terminal.ts": "cb8468e047ce76d0de51bf23d24cefe1b1b5754b28beaa8392c7c409e71e71c0",
     "web/src/viewers/kicad-editor.css": "9910435e380e587dfb4bbf2c1fe425a72f432f7fe32409dfd6c7322515a1d075",
     "web/src/viewers/kicad-editor.ts": "2608ff6e8cc7c0be143df47f1ce782cf30b78a8009910fb636baae58fb8ae5cf",
     "web/src/viewers/kicad-icons.ts": "472a313cdf92f1fadb718bdca7ef1206d9cedac2f4f3d7aca1c07ea9ce64ea58",
@@ -1370,7 +1370,7 @@
     "web/src/viewers/panes.ts": "7b19b4efff169e3e3fd41af18e11ff8284955710cfc4548ee9669840135cf275",
     "web/src/viewers/plot2d.ts": "99522023e6b6cce1f9fdb33ded6a56fd2e3f919d4d289959cd769eb872f43b26",
     "web/src/viewers/redline.ts": "6a9d0906b0b4b07b9af53e6ddd723fdd3105314b775f22e5010969ce2e028201",
-    "web/src/viewers/responsive.css": "8cd8985768952af77f0d2b7a2c6ad88854e7534b6d337c62b5c54315ed847799",
+    "web/src/viewers/responsive.css": "d69041e2174617ce339a81b6e5641229a479c1247cb1f1c9d7b8e7e8fdddae78",
     "web/src/viewers/review-focus.ts": "c616743f5d63c835908458489e62ed9e614cee8afb2f6c66bb75aa1419837e2a",
     "web/src/viewers/rich-views.ts": "31f5a0266bcb7d345c26211866a4229653c2092eb25b22a288472017f145f118",
     "web/src/viewers/sexcrandr.ts": "2f7d68728e5d2ee8f846874ff7256841ee7eef38071d11236c618f9f491d2524",
@@ -1380,10 +1380,11 @@
     "web/src/viewers/studio-live.ts": "a4091aed3f9fddcc66fbddeaaf70d28fb9d7842ee24c661cb43116345403560a",
     "web/src/viewers/system-pane.ts": "f2a3520a400a6e311ff239d14f8fa20d3c6d6701c9a25aae4c0ebc155705bed4",
     "web/src/viewers/terminal-caret.ts": "f3fde3aa9a760c35663e25dc2662c46d1c3ad54fdc9f449dae18aa5851edc785",
-    "web/src/viewers/terminal-state.ts": "bd25974e332dc7fb633e8d3baac46692c95fce411e0acc741b0c4987df3011e4",
-    "web/src/viewers/terminal.ts": "2ff71ded013839e90651c18ab555e0b09a0d3bc838af5cfd3fcabeb5d2de5146",
+    "web/src/viewers/terminal-line.ts": "1e75f2b1b46b7eece16ab7960c55fbf5341cb3cb116b09acd7fb737dc4aa5184",
+    "web/src/viewers/terminal-state.ts": "c805ee4716c494c336fc6da191deb81587e9cb919d9de850e83f1fbc26df23e9",
+    "web/src/viewers/terminal.ts": "abb18c1a676783ef914b3e352ccc99d9c0043a772b6aaed04db8332e9e91f470",
     "web/src/viewers/viewer-lazy.ts": "4db65a5715237c7add5d638e297ae49963f1b913234523c8f4bb1f69db0f5ba3",
-    "web/src/viewers/viewer-pane.ts": "311fa5fd9771243988f04a608415d1ad12ce0adeb4704fbe011adfd9d6e4ebf4",
+    "web/src/viewers/viewer-pane.ts": "d052cef018ecaca31d22d7c4dc04a3fa6869db0a41da10280fc9b4eb5556fecf",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "31d87500f041fb58c0ac8548f544dbf26f0cbba6af783e574afb4a33a3928831",
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
@@ -1488,14 +1489,14 @@
       "sha256": "081e167dc2f1738366aebf1876d7fb112ce4d91528954aa6f091d8c30da0dcf5"
     },
     "assets/style.css": {
-      "bytes": 283784,
-      "gzipBytes": 48004,
-      "sha256": "8b88d0e807678264f2967e20775690b44f7ebdf6008f7763b46a93903be58eb3"
+      "bytes": 284108,
+      "gzipBytes": 48063,
+      "sha256": "b77ebe654803e6c86fc265a41c44e5d27f0345aa87873998a1cdf2dba29bbd52"
     },
     "assets/terminal.js": {
-      "bytes": 309709,
-      "gzipBytes": 77756,
-      "sha256": "0b737abd34de58522af01a25f99aa4e6b46840aeb561ec299110f3f220352e93"
+      "bytes": 312567,
+      "gzipBytes": 78736,
+      "sha256": "c33ac88465e0e6149606c39b178c949d9f9e01e6dec9a4ac4599ff07842452f4"
     },
     "assets/tool-freecad.svg": {
       "bytes": 1573,
@@ -1528,9 +1529,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 244192,
-      "gzipBytes": 82451,
-      "sha256": "5b90709b25e78ad7cd8ac8e98f5e06a44ad05106222ce92d0d85edaef23353f2"
+      "bytes": 244235,
+      "gzipBytes": 82475,
+      "sha256": "6d87c5daf6db4b8b8a9a117be9459ff076d6a66c17eee663a2df437fc8622f89"
     },
     "assets/wasm.css": {
       "bytes": 15137,

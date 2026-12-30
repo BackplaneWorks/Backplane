@@ -6,9 +6,11 @@ import { Terminal } from "../../vendor/xterm/xterm.js";
 import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import {
   TerminalSwitchState,
+  shellOver,
   TERM_FOCUS_EVENT,
   type PendingTermFocus,
 } from "./terminal-state";
+import { NO_LINE, SHELL_ENDED, TerminalNotice } from "./terminal-line";
 import type { ViewerHostApi } from "../app";
 import { restCaret } from "./terminal-caret";
 import { prefillText } from "../copy-kind";
@@ -173,6 +175,7 @@ export function mountTerminalPane(
   term.loadAddon(fitAddon);
   term.open(host);
   const stopCaret = restCaret(host);
+  const notice = new TerminalNotice(host, term);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   function syncSessionSelect(): void {
@@ -246,6 +249,7 @@ export function mountTerminalPane(
         }
         return;
       }
+      notice.hide();
       term.reset();
       if (typeof snap?.b === "string" && snap.b.length > 0) {
         term.write(decodeBase64Bytes(snap.b));
@@ -261,6 +265,69 @@ export function mountTerminalPane(
       statusEl.textContent = err instanceof Error ? err.message : String(err);
     }
   }
+
+  /** The page is connected again: the same shell goes on, or it is said that it is over. The focus stays where the person has it. */
+  async function comeBack(): Promise<void> {
+    const key = sw.activeKey;
+    if (!key) {
+      notice.hide();
+      await openPrimary();
+      onPrefill();
+      return;
+    }
+    const gen = sw.beginSelect(key), far = key.includes("~") && !key.includes(":");
+    let snap: { b?: string; state?: string } | Error;
+    try {
+      snap = await api.hub.rpc<{ b?: string; state?: string }>("term.watch", { key });
+      // a far thread's shell sends its screen only when its size changes, and only to a page that watches it: opened a row smaller, then set right
+      if (far && alive && sw.resolveWatch(gen, key)) {
+        term.reset();
+        const cols = Math.max(20, term.cols), rows = Math.max(5, term.rows);
+        await api.hub.rpc("term.new", { chat: key, cols, rows: rows - 1 });
+        await api.hub.rpc("term.resize", { key, cols, rows });
+      }
+    } catch (err) {
+      if (sw.isCurrent(gen)) sw.inputReady = false;
+      snap = err instanceof Error ? err : new Error(String(err));
+    }
+    if (!alive || !sw.isCurrent(gen)) return;
+    if (shellOver(snap)) {
+      statusEl.textContent = `${key} · ended`;
+      sw.forgetKey(key);
+      notice.show(SHELL_ENDED, { label: "Start a new shell", run: () => { notice.hide(); void (key === threadId ? openPrimary() : createExtraShell()); } });
+      return;
+    }
+    if (snap instanceof Error) {
+      // a hub that has just started may not have its terminals yet
+      statusEl.textContent = snap.message;
+      window.setTimeout(() => { if (alive && sw.isCurrent(gen)) void comeBack(); }, 2_000);
+      return;
+    }
+    sw.resolveWatch(gen, key);
+    notice.hide();
+    if (!far) term.reset();
+    if (snap.b) term.write(decodeBase64Bytes(snap.b));
+    statusEl.textContent = snap.state ? `${key} · ${snap.state}` : key;
+    lastCols = 0;
+    lastRows = 0;
+    scheduleFit();
+  }
+  /** Without a connection, also from the start: opened then, the shell waits for the line. */
+  let away = false;
+  function lineLost(): void {
+    away = true;
+    sw.lineLost();
+    statusEl.textContent = `${sw.activeKey || "Shell"} · no connection`;
+    notice.show(NO_LINE);
+  }
+  const stateOff = api.hub.onState((state) => {
+    if (!alive) return;
+    if (state === "connected") {
+      if (away) { away = false; void comeBack(); }
+      return;
+    }
+    if (!away) lineLost();
+  });
 
   async function openPrimary(): Promise<void> {
     const gen = sw.beginSelect();
@@ -292,6 +359,7 @@ export function mountTerminalPane(
   }
 
   async function createExtraShell(): Promise<void> {
+    if (away) return; // the notice says why
     const priorKey = sw.activeKey;
     const gen = sw.beginSelect();
     term.reset();
@@ -406,7 +474,10 @@ export function mountTerminalPane(
       term.focus();
       return true;
     }
-    void watchKey(req.key);
+    if (away) {
+      sw.activeKey = req.key; // asked for once there is a connection
+      syncSessionSelect();
+    } else void watchKey(req.key);
     return true;
   };
   const onFocusKey = (): void => {
@@ -414,7 +485,8 @@ export function mountTerminalPane(
   };
   window.addEventListener(TERM_FOCUS_EVENT, onFocusKey);
 
-  if (!consumeFocusKey()) {
+  if (api.hub.getState() !== "connected") lineLost();
+  if (!consumeFocusKey() && !away) {
     void openPrimary().then(onPrefill);
   }
 
@@ -431,6 +503,7 @@ export function mountTerminalPane(
       resizeObs.disconnect();
       dataDisp.dispose();
       unsub();
+      stateOff();
       stopCaret();
       term.dispose();
       if (sw.activeKey) {

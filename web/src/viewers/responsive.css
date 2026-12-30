@@ -492,6 +492,24 @@ html.light .bp-v-overlay {
   overflow: hidden;
 }
 
+.bp-term-pane, .bp-inline-term { position: relative; }
+.bp-term-line {
+  position: absolute;
+  z-index: 5;
+  left: 6px;
+  max-width: calc(100% - 12px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 2px 8px;
+  background: var(--panel);
+  color: var(--warn);
+  border: 1px solid var(--warn);
+  font-size: 12px;
+}
+.bp-term-line[hidden] { display: none; }
+
 .bp-term-host .xterm {
   height: 100%;
 }
