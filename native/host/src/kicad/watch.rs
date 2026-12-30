@@ -1,9 +1,8 @@
 //! server/plot's actor in Rust: the board, schematic and 3D sources the clients watch (`kicad.watch`), polled every
 //! 150 ms while any is watched, each changed file read, the plot sent to each client as the delta against what that client
 //! holds. Every source (boards, schematics, sheet trees, info lookups: kicad/plotread.rs; 3D models:
-//! kicad/solidread.rs) is read in this process, the same bytes as child, on blocking threads, at most `READERS` at once and one
-//! 3D model at a time. `BACKPLANE_PLOT_NATIVE=0` sends them all to the child again (`backplane --plot KIND FILE INFOS`, `BACKPLANE_PLOT_BIN`,
-//! default `backplane-serve` beside the hub).
+//! kicad/solidread.rs) is read in this process, on blocking threads, at most `READERS` at once and one
+//! 3D model at a time.
 //! Not ported yet: web stamps. A split view (`kicad.watch` kind "split") watches the schematic, board and 3D model at once (`watch_split`).
 use super::{pcb3d, plot::{self, Plot}, plotgen, plotread, project, solid, solidread, stepglb};
 use crate::{api::{Caller, Fut, RpcHandler}, hub::{Hub, Pushed}};
@@ -195,7 +194,7 @@ fn take_left(left: &mut Vec<(String, Vec<u8>, usize)>, ky: &str, holds: bool, no
 
 /// The most distinct sources one client's `kicad.watch.set` holds.
 pub const MAX_WATCH_SOURCES: usize = 12;
-pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, bin: PathBuf, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid_readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, wake: Arc<tokio::sync::Notify> }
+pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid_readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, wake: Arc<tokio::sync::Notify> }
 
 fn plots_registry() -> &'static Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>> {
     static R: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>>> = std::sync::OnceLock::new();
@@ -227,9 +226,8 @@ fn norm_cmp_path(p: &str) -> String {
 
 impl Plots {
     pub fn new(home: &std::path::Path) -> Arc<Plots> {
-        let bin = std::env::var_os("BACKPLANE_PLOT_BIN").map(PathBuf::from).unwrap_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(format!("backplane-serve{}", std::env::consts::EXE_SUFFIX)))).unwrap_or_else(|| "backplane-serve".into()));
         let dir = home.join("plot"); let _ = std::fs::create_dir_all(&dir);
-        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State { still: STILL, ..Default::default() }), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
+        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State { still: STILL, ..Default::default() }), dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
         {
             let mut reg = plots_registry().lock().unwrap();
             if reg.len() > 64 { reg.retain(|_, w| w.strong_count() > 0); }
@@ -993,7 +991,7 @@ impl Plots {
             }
             let mut parts = None;
             // a live board's plot on show and the content it was made from; not when its info file is gone (a full read writes that again)
-            let board = kind == 0 && native() && plotread::is_live_board(&file);
+            let board = kind == 0 && plotread::is_live_board(&file);
             let had = if board { let st = me.st.lock().unwrap(); st.srcs.get(&ky).filter(|s| s.index.is_some() || me.infos(&ky).is_file()).and_then(|s| Some((s.made_of?, s.plot.clone()?))) } else { None };
             let (mut sum, mut kept) = (None, None);
             let out = if super::tscircuit::is_source(&file) {
@@ -1017,12 +1015,12 @@ impl Plots {
             } else if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(p)) } Err(e) => (3, e, None) }) }
                 else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) }
                 else if board { me.run_board(&file, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } r }) }
-                else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
+                else { me.run_native(&hub, kind, &root, &file, &ky, asked).await };
             let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
             // a 2D reader in this process gives its info text with the plot: shown first, written after (write_index)
             let (index, text) = if code == 0 && made.is_some() && !solid3 { (Some(Arc::new(text)), String::new()) } else { (None, text) };
-            let mut plot = if code == 0 { Some(kept.unwrap_or_else(|| Arc::new(made.unwrap_or_else(|| plot::parse_child(&text))))) } else { None };
+            let mut plot = if code == 0 { kept.or_else(|| made.map(Arc::new)) } else { None };
             // Keep `s.busy = true` across publication (`send_to_gen` + `revision_gen`) so no concurrent reader can
             // race into publication and reorder frames; also verify `s.read_gen == my_gen` under `self.st`.
             let stale = { let mut st = me.st.lock().unwrap();
@@ -1110,7 +1108,7 @@ impl Plots {
     }
     /// Whether that watch is still the client's newest.
     fn still_away(&self, client: u64, n: u64) -> bool { self.st.lock().unwrap().away.get(&client) == Some(&n) }
-    /// `Pv.child` in this process (kicad/plotread.rs, kicad/solidread.rs): the plot, its info file written, and the child's exit code and
+    /// Read a plot in process and return its status, info text or error
     /// message. A panic in a reader is an unread file, never the hub's end; a big file's memory goes back when it is done.
     async fn run_native(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String, Option<Plot>)> {
         let f = file.to_string();
@@ -1180,33 +1178,6 @@ impl Plots {
             o
         }).await.ok()
     }
-    async fn run_child(&self, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String)> {
-        #[cfg(unix)]
-        let mut c = if solid_kind(kind) {
-            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "nice");
-            c.args(["-n", "10"]).arg(&self.bin);
-            c
-        } else {
-            crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin)
-        };
-        #[cfg(windows)]
-        let mut c = {
-            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin);
-            if solid_kind(kind) {
-                const BELOW_NORMAL: u32 = 0x0000_4000;
-                c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL);
-            }
-            c
-        };
-        if !root.is_empty() { c.env("BACKPLANE_PLOT_ROOT", root); }
-        if asked { c.env("BACKPLANE_PLOT_ASKED", "1"); }
-        c.arg("--plot").arg(kind.to_string()).arg(file).arg(self.infos(ky)).stdin(std::process::Stdio::null()).kill_on_drop(false);
-        let o = c.output().await.ok()?;
-        let code = o.status.code().unwrap_or(1);
-        let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
-        if code != 0 && text.trim().is_empty() { text = String::from_utf8_lossy(&o.stderr).into_owned() }
-        Some((code, text))
-    }
 
     async fn poll(self: Arc<Self>, hub: Arc<Hub>) {
         let mut backend_gen = project::backend_gen();
@@ -1272,7 +1243,7 @@ impl Plots {
         }
     }
 
-    /// Pv.tree: a schematic's sheets (and the boxes a tap on a sheet symbol opens), read by `--plot-tree FILE` and sent as
+    /// Pv.tree: a schematic's sheets (and the boxes a tap on a sheet symbol opens), sent as
     /// `{"t":"sheets", root, slot, gen, rows, boxes, ids, top, refs}`; `gen` only grows (the client takes a reply only if newer).
     fn sheets(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, root: &str, path: &str, tree: &str) { self.sheets_slot(hub, client, root, path, tree, tree_slot(path), None) }
     /// The sheet list of a schematic, pushed as a `sheets` frame whose `slot` the client keys the list by: the single `kicad.watch` keys it by the sheet's path
@@ -1291,18 +1262,9 @@ impl Plots {
                 tree_root(&own_sch, &path, &tree)
             };
             if file.is_empty() { return }
-            if native() {
-                let (f, r) = (file.clone(), root.clone());
-                let Ok(Ok(t)) = tokio::task::spawn_blocking(move || std::panic::catch_unwind(|| plotread::tree_in(&f, &r))).await else { return };
-                if hub.push(client, json!({"t":"sheets","root":root,"slot":slot,"gen":gen.to_string(),"rows":t.rows,"boxes":t.boxes,"ids":t.ids,"top":t.top,"refs":t.refs})) { if let Some((k, v)) = mark { me.st.lock().unwrap().sheet_sent.insert(k, v); } }
-                return
-            }
-            let Some(o) = crate::proc::tokio_cmd(crate::proc::Kind::Local, &me.bin).arg("--plot-tree").arg(&file).stdin(std::process::Stdio::null()).output().await.ok() else { return };
-            if !o.status.success() { return }
-            let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            let j: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let g = |k: &str, d: &str| j.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
-            if hub.push(client, json!({"t":"sheets","root":root,"slot":slot,"gen":gen.to_string(),"rows":g("rows", text.trim_end()),"boxes":g("boxes",""),"ids":g("ids",""),"top":g("top",""),"refs":g("refs","")})) { if let Some((k, v)) = mark { me.st.lock().unwrap().sheet_sent.insert(k, v); } }
+            let (f, r) = (file.clone(), root.clone());
+            let Ok(Ok(t)) = tokio::task::spawn_blocking(move || std::panic::catch_unwind(|| plotread::tree_in(&f, &r))).await else { return };
+            if hub.push(client, json!({"t":"sheets","root":root,"slot":slot,"gen":gen.to_string(),"rows":t.rows,"boxes":t.boxes,"ids":t.ids,"top":t.top,"refs":t.refs})) { if let Some((k, v)) = mark { me.st.lock().unwrap().sheet_sent.insert(k, v); } }
         });
     }
     /// kicad.probe: the pieces of the chunks this client holds for `key` whose info has `name=value` (a net, a part with all its units, a schematic group),
@@ -1332,21 +1294,15 @@ impl Plots {
         for (at, sig) in sigs.iter().enumerate() { if let Some(ix) = set.get(sig) { for i in ix { out.push((at, *i)); if out.len() >= 20000 { return out } } } }
         out
     }
-    /// kicad.info: what a tapped piece is, of the chunk the phone holds at `at` for `key`, by the child that reads the info file.
+    /// kicad.info: what a tapped piece is, of the chunk the phone holds at `at` for `key`.
     pub async fn info(&self, client: u64, key_: &str, at: usize, idx: usize) -> String {
         let (sig, f) = { let st = self.st.lock().unwrap(); (st.subs.get(&client).and_then(|v| v.iter().find(|s| s.key == key_)).and_then(|s| s.held.get(at)).map(|c| c.sig), self.index(&st, key_)) };
         let Some(sig) = sig else { return String::new() };
-        if native() {
-            return tokio::task::spawn_blocking(move || { plotgen::info_find(&f.text(), sig, idx).trim_end().to_string() }).await.unwrap_or_default();
-        }
-        let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin).arg("--plot-info").arg(self.infos(key_)).arg(sig.to_string()).arg(idx.to_string()).stdin(std::process::Stdio::null()).output().await;
-        match o { Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim_end().to_string(), _ => String::new() }
+        tokio::task::spawn_blocking(move || { plotgen::info_find(&f.text(), sig, idx).trim_end().to_string() }).await.unwrap_or_default()
     }
 }
-/// Every source is read in this process unless BACKPLANE_PLOT_NATIVE=0 sends it to child.
 /// `kept` of a watch: "<key>\t<model id in hex>", or an older phone's id alone (any of the view's models). A model is skipped only for that key.
 pub fn kept_of(k: &str) -> (&str, u64) { let (key, id) = k.rsplit_once('\t').unwrap_or(("", k)); (key, u64::from_str_radix(id, 16).unwrap_or(0)) }
-pub fn native() -> bool { std::env::var("BACKPLANE_PLOT_NATIVE").map_or(true, |v| v != "0") }
 /// Hist.rebase: another live file (abs) in the same commit as version p; abs itself when p is live.
 pub fn rebase(p: &str, abs: &str) -> String { if plotread::kind_of(p) == 1 { let f: Vec<&str> = p.split('\t').collect(); format!("git\t{}\t{}\t{}\t{abs}", f.get(1).unwrap_or(&""), f.get(2).unwrap_or(&""), f.get(3).unwrap_or(&"")) } else { abs.to_string() } }
 /// Tree.root with Pv.tree.path: the file whose sheets are read (the project's root sheet, or `tree`, in the version shown; the file shown when there is none).

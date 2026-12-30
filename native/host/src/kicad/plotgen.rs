@@ -1,5 +1,4 @@
-//! core/plot's making of a plot, and server/plot's `Pv.child`, in Rust: a board or schematic file to the same `Plot`
-//! child prints, and the same info file. Items become pieces (integer micrometres), sorted by (layer, mode, width, bucket, ink, key hash),
+//! A board or schematic file becomes a plot and its info file. Items become pieces (integer micrometres), sorted by (layer, mode, width, bucket, ink, key hash),
 //! runs of one rank and ink become chunks of delta-coded varints. Pieces of one rank and key hash keep the order sort leaves them in:
 //! the forms are dealt into hands as Pcb2.par deals them and the items as Piece.psort does, and the sorts and merges are stable alike.
 use super::board::{self, Info, Item, Prim, Pt};
@@ -517,10 +516,10 @@ pub fn thick(b: &[u8]) -> u32 {
     um(sexpr::parse(f.as_bytes()).f(0))
 }
 
-/// What reading a file came to: `Pv.child`'s exits.
+/// Result of reading a plot source.
 pub enum Read { Plot(Box<Plot>, String), Half, Fail(String) }
 pub const UNREAD: &str = "@bp.file-unread";
-/// Pv.child.empty: an empty or unreadable live file: being saved if it is there, else gone.
+/// An empty or unreadable live file: being saved if it is there, else gone.
 pub fn empty(path: &str) -> Read {
     if std::fs::metadata(path).is_ok() { Read::Half } else { Read::Fail(format!("@bp.file-missing:{}", path.rsplit('/').next().unwrap_or(path))) }
 }
@@ -552,7 +551,7 @@ pub fn put_infos(path: &str, text: &str) -> bool {
     let new = format!("{path}.new");
     std::fs::write(&new, text).is_ok() && crate::plat::fs::rename(&new, path).is_ok()
 }
-/// Line.plot: the lines child prints (a byte goes as the char of that number), for comparing with it
+/// bp-plot output encodes each byte as the character with that code point.
 #[allow(dead_code)] // used by bp-plot
 pub fn lines(p: &Plot) -> Vec<u8> {
     let mut o = format!("b{} {} {} {} {} {} {} {} {}\n", p.b.x0, p.b.y0, p.b.x1, p.b.y1, p.thick, p.edge.x0, p.edge.y0, p.edge.x1, p.edge.y1).into_bytes();
@@ -568,7 +567,7 @@ pub fn lines(p: &Plot) -> Vec<u8> {
     }
     o
 }
-/// Infos.find (`--plot-info`): piece idx's info of the chunk with this sig, from an info file's text; the last line of a sig wins, as the scan does
+/// Infos.find: piece idx's info of the chunk with this sig, from an info file's text; the last line of a sig wins, as the scan does
 pub fn info_find(t: &str, sig: u32, idx: usize) -> String {
     let (mut rest, mut hit): (&str, Option<&str>) = (t, None);
     while !rest.is_empty() {
@@ -807,8 +806,7 @@ mod tests {
             (wire (pts (xy 2 2) (xy 4 4)) (stroke (width 0.2) (color 0 0 0 1)))
         )"#;
         let Read::Plot(plot, _) = of_bytes_at(1, input, true, "") else { panic!("expected schematic") };
-        let parsed = super::super::plot::parse_child(std::str::from_utf8(&lines(&plot)).unwrap());
-        let strokes = |layer, width| parsed.cs.iter()
+        let strokes = |layer, width| plot.cs.iter()
             .filter(|c| c.layer == layer && c.mode == 1 && c.width == width)
             .map(|c| (c.authored(), c.rgb(), c.alpha)).collect::<HashSet<_>>();
         let automatic = |layer| { let (rgb, a) = schematic::look(layer); (false, rgb, a) };

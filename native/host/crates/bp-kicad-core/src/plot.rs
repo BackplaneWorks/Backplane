@@ -1,9 +1,8 @@
-//! core/plot's hub side in Rust: the child's output parsed (Scan.plot), a phone's delta against what it holds
+//! core/plot's hub side in Rust: a phone's delta against what it holds
 //! (Plot.delta, Plot.quiet) and the frames it receives (Plot.msg.fam, Plot.msg.solid), byte for byte.
-//! Decision (M6): the parser stays the existing child, `backplane --plot KIND FILE`; Rust only reads its lines.
 //! Laws plot_delta_exact, plot_unchanged_sends_nothing are stated as Rust tests below.
 
-/// The child plot format has one u32 for RGB. Reserve bit 24 for file-authored
+/// The plot format has one u32 for RGB. Reserve bit 24 for file-authored
 /// colors so width remains a physical width. Only the optional marker goes on the wire.
 pub const AUTHORED: u32 = 1 << 24;
 #[derive(Clone, Debug, PartialEq)]
@@ -27,50 +26,6 @@ pub use super::unfold::{mesh_box, unfold, Short};
 pub struct Plot { pub cs: Vec<Chunk>, pub b: Rect, pub thick: u32, pub solid: Option<Solid>, pub edge: Rect, pub note: String, pub warn: bool }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ref { Keep(usize), KeepHash(u64), Fresh(usize) } // Fresh: index into the plot's chunks
-
-/// Scan.plot: the lines `Line.plot` prints. Chars, not bytes: a chunk's bytes are chars 0..255 (UTF-8 on the wire),
-/// counted in chars. A plot with a malformed tail yields what was read, as scan does.
-pub fn parse_child(out: &str) -> Plot {
-    let cs: Vec<char> = out.chars().collect();
-    let (mut p, mut at) = (Plot { cs: vec![], b: Rect::default(), thick: 1600, solid: None, edge: Rect::default(), note: String::new(), warn: false }, 0usize);
-    while at < cs.len() {
-        let tag = cs[at]; at += 1;
-        let mut nums: Vec<u32> = vec![]; let mut cur: u32 = 0;
-        let want = 8usize;
-        // numbers: digits, separated by spaces (a space ends a number); 'b' ends at the newline, 'c' after 8 numbers, 'm' after its length
-        loop {
-            if at >= cs.len() { return p }
-            let c = cs[at]; at += 1;
-            if c == ' ' { nums.push(cur); cur = 0;
-                if tag == 'c' && nums.len() == want { break }
-                if tag == 'm' && nums.len() == 8 { break } }
-            else if c == '\n' { if tag == 'b' { nums.push(cur) } break }
-            else if c.is_ascii_digit() { cur = cur.wrapping_mul(10).wrapping_add(c as u32 - 48) }
-        }
-        match tag {
-            'b' if nums.len() >= 9 => { p.b = Rect { x0: nums[0], y0: nums[1], x1: nums[2], y1: nums[3] }; p.thick = nums[4]; p.edge = Rect { x0: nums[5], y0: nums[6], x1: nums[7], y1: nums[8] } }
-            'c' if nums.len() == 8 => {
-                // Line.chunks: the 7th number counts the bytes, the 8th the info's chars (Sc.lens: all = both)
-                let (dl, il) = (nums[6] as usize, nums[7] as usize); let all = dl + il;
-                if at + all > cs.len() { return p }
-                let d: Vec<u8> = cs[at..at + dl].iter().map(|c| *c as u32 as u8).collect();
-                let info: String = cs[at + dl..at + dl + il].iter().collect();
-                at += all;
-                if cs.get(at) == Some(&'\n') { at += 1 }
-                p.cs.push(Chunk { sig: nums[0], layer: nums[1], color: nums[2], alpha: nums[3], mode: nums[4], width: nums[5], d, info });
-            }
-            'm' if nums.len() == 8 => {
-                let dl = nums[7] as usize;
-                if at + dl > cs.len() { return p }
-                let d: Vec<u8> = cs[at..at + dl].iter().map(|c| *c as u32 as u8).collect(); at += dl;
-                if cs.get(at) == Some(&'\n') { at += 1 }
-                p.solid = Some(Solid { n: nums[0], b: [nums[1], nums[2], nums[3], nums[4], nums[5], nums[6]], d, faces: vec![], without: "", short: None });
-            }
-            _ => {}
-        }
-    }
-    p
-}
 
 fn same(a: &Chunk, b: &Chunk) -> bool { a.sig == b.sig && a.layer == b.layer && a.color == b.color && a.alpha == b.alpha && a.mode == b.mode && a.width == b.width && a.d == b.d && a.info == b.info }
 
@@ -274,11 +229,6 @@ mod tests {
         assert!(cold.len() > 18_000, "cold={}", cold.len());
         assert!(warm.len() < 350, "re-opening unchanged board should be header+hashes only, got {}B", warm.len());
     }
-    fn line(c: &Chunk) -> String { format!("c{} {} {} {} {} {} {} {} {}{}\n", c.sig, c.layer, c.color, c.alpha, c.mode, c.width, c.d.len(), c.info.chars().count(), c.d.iter().map(|b| *b as char).collect::<String>(), c.info) }
-    fn child(p: &Plot) -> String {
-        let mut s = format!("b{} {} {} {} {} {} {} {} {}\n", p.b.x0, p.b.y0, p.b.x1, p.b.y1, p.thick, p.edge.x0, p.edge.y0, p.edge.x1, p.edge.y1);
-        for c in &p.cs { s += &line(c) } s
-    }
     #[test]
     fn authored_strokes_have_an_optional_marker_and_plain_rgb() {
         let mut stroke = ch(3, &[], "");
@@ -288,7 +238,6 @@ mod tests {
         assert_ne!(chunk_id(&stroke), chunk_id(&automatic));
         assert_eq!(delta(&[stroke.clone()], &[automatic]), [Ref::Fresh(0)]);
         let plot = Plot { cs: vec![stroke], b: Rect::default(), thick: 0, solid: None, edge: Rect::default(), note: String::new(), warn: false };
-        assert_eq!(parse_child(&child(&plot)), plot);
         for kept in [false, true] {
             let msg = frame_kept("1|", "1|", "", &plot, &[Ref::Fresh(0)], kept);
             assert!(msg.windows(5).any(|w| w == b"\x63own\x01"));

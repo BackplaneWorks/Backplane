@@ -14,7 +14,7 @@ its existing contract. The 150 ms interval and seven-tick fallback remain;
 board and 3D sources keep their existing whole-second observation.
 
 No hierarchy or rendering algorithm changes are involved. Root and child
-schematics continue through the existing read/parse/scene and plot-child
+schematics continue through the existing read/parse/scene and plot
 paths. Canonical files and metadata companions are never rewritten.
 
 ## Measured native component
@@ -78,7 +78,7 @@ actual C effect checks for POSIX plus the Darwin field-name branch.
 The latter compiles against Linux field aliases, not a Darwin/Windows
 runtime or package acceptance claim.
 
-The real hub plot actor and its own native `--plot` children also pass
+The hub plot actor and its then-current plot children also passed
 same-second, atomic, partial/final revision and metadata-companion tests
 for both a root schematic and a watched child of a canonical root. These
 exercise the shared payload path consumed by web and phone viewers,

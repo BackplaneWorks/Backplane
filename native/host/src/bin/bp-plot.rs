@@ -1,6 +1,5 @@
-//! bp-plot KIND FILE [INFOS]: the Rust plot reader as a command, printing what `backplane --plot KIND FILE INFOS` prints, for comparing
-//! it with child and for timing it; exits 2 while the file is half written, 3 with a message when it cannot be read.
-//! bp-plot --tree FILE and bp-plot --info FILE SIG IDX answer as `--plot-tree` and `--plot-info` do. Kinds 2, 3 and 4 read 3D models (kicad-cli from
+//! bp-plot KIND FILE [INFOS] prints a plot. It exits 2 while the file is half written and 3 when it cannot be read.
+//! bp-plot --tree FILE prints the sheet tree and --info FILE SIG IDX looks up a piece. Kinds 2, 3 and 4 read 3D models (kicad-cli from
 //! BACKPLANE_KICAD_CLI, the mesher as the hub picks it, BACKPLANE_HOME for its managed FreeCAD); bp-plot --render MODEL... is `backplane --render`.
 //! bp-plot --frame MODEL.glb OUT writes the model as the client's solid frame ({key, n, mesh}), past the hub's size limit: what `backplane-gpui --solid-demo FILE` measures.
 #![allow(dead_code)]

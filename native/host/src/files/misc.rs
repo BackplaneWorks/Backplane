@@ -1,9 +1,8 @@
 //! The smaller Files-tab and Mechanical-tab requests: `file.open` (a file link opened or shown on the hub's own machine),
 //! `pdf.page` (a PDF page drawn by poppler for the window), `mech.list` and `mech.render` (server's FileJob, PdfJob,
 //! Mech.list, Mech.render). The shell text is hub's (scripts/*.sh, extracted by test/files/extract_scripts.py);
-//! `mech.render` draws in this process (kicad/render.rs), one render at a time; `BACKPLANE_PLOT_NATIVE=0` runs renderer
-//! child again (`backplane --render`, BACKPLANE_PLOT_BIN is the same binary).
-use super::{fm, git::{proc, proc_ro}};
+//! `mech.render` draws in this process (kicad/render.rs), one render at a time.
+use super::{fm, git::proc_ro};
 use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -17,7 +16,7 @@ const RESOLVE: &str = include_str!("scripts/resolve.sh");
 /// a render takes seconds of every core and memory for the whole model: one at a time, the next waits
 static RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-/// Mech.error: "" when the render worked, else the child's own `backplane --render:` line, else its first 300 chars.
+/// Mech.error: "" when the render worked, else the renderer’s `backplane --render:` line, else its first 300 chars.
 pub fn mech_error(code: i32, out: &str) -> String {
     if code == 0 { return String::new() }
     let text = out.trim();
@@ -531,7 +530,7 @@ impl RpcHandler for Misc {
                         #[cfg(not(test))]
                         {
                             let script = if reveal { FILE_REVEAL } else { FILE_OPEN };
-                            let r = proc("sh", &["-c", script, "sh", &path], "/", &[]).await;
+                            let r = super::git::proc("sh", &["-c", script, "sh", &path], "/", &[]).await;
                             if r.code == 0 { reply(true, json!({"text":""})) } else { reply(false, json!({"text":r.out.trim()})) }
                         }
                     }
@@ -623,7 +622,7 @@ impl RpcHandler for Misc {
                         if !super::threadpath::path_in(&cwd, &path) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that path is not in this project"})] }
                         let rel = path.strip_prefix(&format!("{cwd}/")).unwrap_or(&path);
                         if fm::contained(std::path::Path::new(&cwd), rel).is_none() { return reply(false, json!({"text":"that model is unavailable or outside this project"})) }
-                        let (code, out) = if crate::files::kicad::watch::native() {
+                        let (code, out) = {
                             let _one = RENDER.acquire().await.ok();
                             let (m, c, home) = (path.clone(), cwd.clone(), hub.cfg.home.clone());
                             let r = tokio::task::spawn_blocking(move || { use crate::files::kicad::{render, stepglb};
@@ -631,9 +630,6 @@ impl RpcHandler for Misc {
                                 #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
                                 r }).await;
                             match r { Ok(Ok(r)) => (r.code, r.out), _ => (1, "backplane --render: the renderer stopped".to_string()) }
-                        } else {
-                            let bin = std::env::var_os("BACKPLANE_PLOT_BIN").map(std::path::PathBuf::from).unwrap_or_else(|| "backplane-serve".into());
-                            let r = proc(&bin.to_string_lossy(), &["--render", &path], &cwd, &[]).await; (r.code, r.out)
                         };
                         err = mech_error(code, &out); rendered = path;
                     }
