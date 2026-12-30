@@ -217,7 +217,7 @@ export interface ChatCallbacks {
   /** feature `delete`: the confirmed Delete of a message (the hub's `message.delete`); absent or false from `canDeleteEntries`: no trash is drawn */
   onDeleteEntry?: (entry: EntryItem) => void;
   /** Time-boxed / project-scoped approval decision (`approval.cards.act`). */
-  onDecideApproval?: (params: ApprovalDecideParams) => void | Promise<void>;
+  onDecideApproval?: (params: ApprovalDecideParams) => void | boolean | Promise<void | boolean>;
   /** Open Settings › Permissions from a resolved approval grant banner (`Change`). */
   onOpenPermissions?: () => void;
   /** Resolve a project's display name from its id so raw project ids never appear in UI controls. */
@@ -2392,13 +2392,29 @@ export class ChatView {
             menu.style.background = "var(--view, #0d1016)";
             menu.style.marginTop = "6px";
 
-            const applyChoice = (
+            let deciding = false;
+            const menuButtons: HTMLButtonElement[] = [];
+            const applyChoice = async (
               params: ApprovalDecideParams,
               noticeText: string,
             ) => {
-              this.grantNotice = { threadId: this.thread?.id || "", text: noticeText };
-              this.renderGrantNotice();
-              void this.cb.onDecideApproval?.(params);
+              if (deciding) return;
+              deciding = true;
+              const threadId = this.thread?.id || "";
+              for (const b of menuButtons) b.disabled = true;
+              try {
+                const ok = await this.cb.onDecideApproval?.(params);
+                if (ok !== false && this.thread?.id === threadId) {
+                  this.grantNotice = { threadId, text: noticeText };
+                  this.renderGrantNotice();
+                } else if (ok === false) {
+                  deciding = false;
+                  for (const b of menuButtons) b.disabled = false;
+                }
+              } catch {
+                deciding = false;
+                for (const b of menuButtons) b.disabled = false;
+              }
             };
 
             const nowMs = Date.now();
@@ -2412,12 +2428,13 @@ export class ChatView {
               item.style.border = "0";
               item.style.borderBottom = "1px solid var(--line, #2a2f3a)";
               item.textContent = longerPresetLabel(tool, hours, untilMs);
-              item.addEventListener("click", () =>
-                applyChoice(
+              item.addEventListener("click", () => {
+                void applyChoice(
                   { id: ask.id, scope: "until_time", until_ms: untilMs, deny: false },
                   resolvedGrantNotice(tool, "until_time", hours, untilMs),
-                ),
-              );
+                );
+              });
+              menuButtons.push(item);
               menu.appendChild(item);
             }
             if (projectName) {
@@ -2428,12 +2445,13 @@ export class ChatView {
               projItem.style.textAlign = "left";
               projItem.style.border = "0";
               projItem.textContent = longerProjectLabel(tool, projectName);
-              projItem.addEventListener("click", () =>
-                applyChoice(
+              projItem.addEventListener("click", () => {
+                void applyChoice(
                   { id: ask.id, scope: "this_project", deny: false },
                   resolvedGrantNotice(tool, "this_project", undefined, undefined, projectName),
-                ),
-              );
+                );
+              });
+              menuButtons.push(projItem);
               menu.appendChild(projItem);
             }
 
