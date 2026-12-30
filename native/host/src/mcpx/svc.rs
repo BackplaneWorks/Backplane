@@ -450,8 +450,26 @@ impl Mcpx {
 
     /// The live check; its report is kept for the card. On 401, discovers RFC 9728/8414 OAuth metadata automatically.
     pub async fn test(self: &Arc<Self>, id: &str) -> Result<Report, String> {
-        let s = self.list().get(id).cloned().ok_or_else(|| format!("no server {id}"))?;
+        let server = self.begin_check(id)?;
+        self.run_check(server).await
+    }
+
+    fn begin_check(&self, id: &str) -> Result<Server, String> {
+        let server = self.list().get(id).cloned().ok_or_else(|| format!("no server {id}"))?;
         if !self.checking.lock().unwrap().insert(id.to_string()) { return Err("a check is already running".into()) }
+        Ok(server)
+    }
+
+    /// The button gets a refusal immediately. Only the actual probe runs in the background.
+    pub(super) fn request_check(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let server = self.begin_check(id)?;
+        let m = self.clone();
+        tokio::spawn(async move { let _ = m.run_check(server).await; });
+        Ok(())
+    }
+
+    async fn run_check(self: &Arc<Self>, s: Server) -> Result<Report, String> {
+        let id = s.id.as_str();
         self.publish().await;
         let mut r = match self.resolve_with_oauth(&s).await {
             Ok(res) => health::check(&res, now_s()).await,
@@ -615,6 +633,19 @@ pub async fn fingerprint(thread: &str, provider: &str, cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_press_reports_a_missing_server_and_a_busy_check() {
+        let home = crate::plat::tmp::dir("mcpx-test-press");
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "test".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m = service(&hub, Default::default(), home.to_path_buf());
+        let ui = crate::mcpx::page::Ui { get: &|_| None };
+        assert!(crate::mcpx::act::act(&m, "mcp-test", "gone", &ui).await.is_err());
+        m.list.lock().unwrap().servers.push(Server { id: "busy".into(), ..Default::default() });
+        m.checking.lock().unwrap().insert("busy".into());
+        assert!(crate::mcpx::act::act(&m, "mcp-test", "busy", &ui).await.is_err());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn rapid_tool_calls_write_state_once_and_keep_the_last() {
         use std::sync::atomic::Ordering;
