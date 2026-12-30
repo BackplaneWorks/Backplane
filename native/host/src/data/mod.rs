@@ -85,7 +85,9 @@ pub(crate) fn no_provider_err(why: &str) -> Value {
     json!({"message": why, "errorCode": crate::settings::provider_notice::SEND_GUARD_CODE})
 }
 pub(crate) fn err_from_rpc(r: &Value) -> Value {
-    let msg = r["error"].as_str().map(str::to_string).unwrap_or_else(|| r["error"].to_string());
+    // (the apps show it as it is: never "null", an object's JSON or an empty banner)
+    let e = &r["error"];
+    let msg = e.as_str().or_else(|| e["message"].as_str()).map(str::trim).filter(|m| !m.is_empty()).unwrap_or("That did not work, and no reason was given.");
     if r.get("errorCode").is_some() || r.get("machine").is_some() || r.get("thread").is_some() {
         let mut obj = json!({"message": msg});
         if let Some(c) = r.get("errorCode") { obj["errorCode"] = c.clone(); }
