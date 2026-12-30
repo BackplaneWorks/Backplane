@@ -208,4 +208,8 @@ check(
     "active buttonless row should not poll"
 )
 
+check(SandboxDraft.afterAdd("first", current: "second") == "second", "next folder survives Add")
+check(SandboxDraft.afterAdd("first ", current: "first ") == nil, "unchanged folder clears")
+check(SandboxDraft.afterAdd(nil, current: "second") == "second", "typing into a blank field survives")
+
 print("SettingsModelTests: all passed")

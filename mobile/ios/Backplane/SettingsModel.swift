@@ -619,6 +619,12 @@ struct StreamerMask {
     }
 }
 
+enum SandboxDraft {
+    static func afterAdd(_ submitted: String?, current: String?) -> String? {
+        submitted == current ? nil : current
+    }
+}
+
 /// The hub's Notifications rows the phone's page has no control of its own for: sounds, quiet hours (on or off, the two times) and urgent asks.
 enum NotifyRows {
     static func refusal(_ error: String, from hub: String, current: String) -> String? {
