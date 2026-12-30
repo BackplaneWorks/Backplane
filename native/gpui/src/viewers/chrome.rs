@@ -11,6 +11,11 @@ pub enum Act { Back, Forward, Reload, NewTab, Select(String), Close(String), Foc
 pub struct NavIn<'a> { pub light: bool, /** what the field shows: the address being typed while it has the focus, else the page's */ pub value: String,
     pub focused: bool, /** the person drives the page, not the agent */ pub taken: bool, pub have: bool, pub loading: bool, pub can_back: bool, pub can_forward: bool, pub bar_focus: &'a FocusHandle }
 
+/// Keep the whole search in one query parameter, including plus signs and fragments.
+pub fn search_url(query: &str) -> String {
+    format!("https://www.google.com/search?q={}", super::downloads::pct(query))
+}
+
 /// The label of a tab: its title, else the address without its scheme, else "New tab".
 pub fn tab_label(title: &str, url: &str) -> String {
     let t = title.trim(); if !t.is_empty() { return crate::streamer::shown(t).chars().take(24).collect() }
@@ -224,6 +229,9 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
 
 #[cfg(test)]
 mod tests {
+    #[test] fn address_search_keeps_every_word() {
+        assert_eq!(super::search_url("C++ & C#"), "https://www.google.com/search?q=C%2B%2B%20%26%20C%23");
+    }
     
     #[test] fn address_keeps_http_and_separates_authority_from_path() {
         use super::display_address;
