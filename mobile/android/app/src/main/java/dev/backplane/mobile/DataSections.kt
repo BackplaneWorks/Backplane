@@ -1387,6 +1387,8 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
             val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
             val hasGerbers = DataClient.has("gerbers")
             var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
+            var hostError by remember(pr.id) { mutableStateOf("") }
+            if (hostError.isNotEmpty()) DMono(Tr.t(hostError), dcs.error, 12, Modifier.padding(12.dp), lines = 3)
             var ensuringTab by remember(pr.id) { mutableStateOf("") }
             LaunchedEffect(pr.id, DataClient.conn, hasProjectRail, DataClient.sections) {
                 val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasProjectRail)
@@ -1421,6 +1423,7 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
                             .clickable(enabled = enabled) {
                                 val target = projectRail.targetForTap(item) ?: return@clickable
                                 if (target.needsEnsure) {
+                                    hostError = ""
                                     ensuringTab = target.tab
                                     scope.launch {
                                         try {
@@ -1432,11 +1435,17 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
                                                     prefer = projectRail.host,
                                                     ensure = true,
                                                 )
-                                            }.getOrNull()
-                                            val resolvedHost = if (!ensured?.host.isNullOrEmpty()) {
-                                                projectRail = projectRail.applyEnsuredHost(ensured!!.host)
-                                                ensured.host
-                                            } else target.threadId
+                                            }.getOrElse { e ->
+                                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                                hostError = e.message.orEmpty().ifBlank { Msg.android_failed_generic }
+                                                return@launch
+                                            }
+                                            val resolvedHost = ensured.host
+                                            if (resolvedHost.isBlank() || ViewerRail.isProjectHome(resolvedHost)) {
+                                                hostError = Msg.android_failed_generic
+                                                return@launch
+                                            }
+                                            projectRail = projectRail.applyEnsuredHost(resolvedHost)
                                             DataClient.openViewerTab = target.tab
                                             openViewer(resolvedHost, "")
                                         } finally {
