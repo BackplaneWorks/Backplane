@@ -687,6 +687,8 @@ final class PlotCanvas: MTKView {
     var tap: Float = 14
     var fadeMs: Double = 220
     var chunks: [PlotChunk] = []
+    /// The frame `chunks` is of: an index into it means nothing in another
+    private(set) var shownAt: Date?
     var onPick: ((Int, Int)?) -> Void = { _ in }
     // a schematic's sheet symbols (micrometres) and what a tap on one opens
     var sheetHits: [(value: String, box: [Float])] = []
@@ -769,6 +771,7 @@ final class PlotCanvas: MTKView {
         boxedBodies = Set(bodies)
         renderer.highlight(boxed: pieces.compactMap { p in
             guard p.count == 2, chunks.indices.contains(p[0]), chunks[p[0]].pieces.indices.contains(p[1]) else { return nil }
+            if pour(chunks[p[0]].pieces[p[1]]) { return nil }
             return (chunks[p[0]], chunks[p[0]].pieces[p[1]])
         })
         setNeedsDisplay()
@@ -814,7 +817,7 @@ final class PlotCanvas: MTKView {
                         boxes.append(own.reduce(first) { a, p in SIMD4(min(a.x, p.1.box.x), min(a.y, p.1.box.y), max(a.z, p.1.box.z), max(a.w, p.1.box.w)) })
                     }
                 }
-                pieces += found(m.nets)
+                pieces += found(m.nets).filter { !pour($0.1) }
             }
             if boxes.isEmpty, let b = m.box { boxes = [b] }
             markBoxes += boxes
@@ -823,6 +826,7 @@ final class PlotCanvas: MTKView {
         setNeedsDisplay()
     }
     private var marksAt: Date?
+    private func pour(_ p: PlotChunk.Piece) -> Bool { FollowCamera.swamps(p.box, filled: !p.tris.isEmpty, of: box) }
     private func found(_ ids: [[Int]]) -> [(PlotChunk, PlotChunk.Piece)] {
         var wanted: [Int: Set<Int>] = [:]
         for p in ids where p.count == 2 { wanted[p[0], default: []].insert(p[1]) }
@@ -964,7 +968,7 @@ final class PlotCanvas: MTKView {
         guard key != stateKey else { return }
         stopMoving2D()
         savePose(); stateKey = key; pendingPose = Self.poses[key]
-        fitted = false; box = []; edge = []; solid = []; chunks = []
+        fitted = false; box = []; edge = []; solid = []; chunks = []; shownAt = nil
         renderer.load([], fresh: []); renderer.load(mesh: nil); renderer.load(parts: nil); renderer.slab([], color: 0)
         renderer.highlight([]); renderer.hiddenBodies = []; fling = .zero; orbitVel = .zero; orbitTransition = nil; gestureEngine.reset()
         tween = nil; clearBox(); showBoxed(); marks = []; marksAt = nil; markBoxes = []; renderer.highlight(worked: []); changedBodies = []; model = nil; modelBounds = [:]
@@ -1269,7 +1273,7 @@ final class PlotCanvas: MTKView {
         renderer.thick = f.thick > 0 ? f.thick : 1600
         renderer.load(f.chunks, fresh: f.fresh)
         renderer.highlight(boxed: []) // its pieces were the last revision's
-        chunks = f.chunks
+        chunks = f.chunks; shownAt = f.at
         // a new source (board to schematic, another sheet) fits anew; another
         // version of the same file keeps the view where the user left it
         let first = box.isEmpty || !fitted || f.fam != shownFam

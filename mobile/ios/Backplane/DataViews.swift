@@ -2932,6 +2932,9 @@ struct DataThreadView: View {
     }
 
     private func threadAppeared() {
+        #if DEBUG
+        client.agentLive.act(thread: id)
+        #endif
         let had = !(client.entries[id] ?? []).isEmpty
         client.markFirstPaint("thread")
         text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)

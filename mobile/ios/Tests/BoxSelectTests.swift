@@ -68,6 +68,10 @@ check(ms.block.contains("mesh bodies: Body 1\nmesh faces: 7\ncamera_pose") && !m
 let raw: [String: Any] = ["thread_id": "t1", "label": "KiCad", "phase": "move", "summary": "U3", "target_refs": ["U3"], "target_nets": [String](),
     "target_faces_or_bodies": [String](), "focus_bbox_mm": [30.0, 20.0, 10.0, 5.0], "updated_at": 100, "ttl_ms": 4000, "path": "boards/a/a.kicad_pcb", "kind": "board"]
 let step = AgentActivity(raw)!
+check(DesignSelection.staged("bp-active-1798669757884-p7z2sx0i-bracket") == "bracket" && DesignSelection.staged("bracket-2") == "bracket-2", "a staged copy's name is the file's")
+check(FollowCamera.swamps(SIMD4(0, 0, 90, 90), filled: true, of: [0, 0, 100, 100]) && !FollowCamera.swamps(SIMD4(0, 0, 90, 90), filled: false, of: [0, 0, 100, 100]) && !FollowCamera.swamps(SIMD4(0, 0, 9, 9), filled: true, of: [0, 0, 100, 100]), "a pour is not lit; a long track and a pad are")
+var powered = BoxSelectReply(); powered.refs = ["#PWR01", "R2", "U1"]
+check(DesignSelection.plot(kind: .schematic, file: "a.kicad_sch", reply: powered, box: [0, 0, 1, 1], layers: []).names == ["R2", "U1", "#PWR01"], "power symbols come last")
 check(step.focus == [10, 5, 30, 20] && step.ttl == 4 && step.tab == "Board" && step.phaseKey == "viewer.live.move", "step", step)
 check(AgentActivity([:]) == nil && AgentActivity([:], thread: "t2")?.thread == "t2", "a step needs its thread")
 var bare = raw; bare["kind"] = nil; bare["path"] = "x/s.kicad_sch"; bare["focus_bbox_mm"] = [1]
