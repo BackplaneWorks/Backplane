@@ -1204,7 +1204,7 @@ impl View {
                 let mut got = None;
                 while got.is_none() { match tokio::time::timeout(Duration::from_secs(5), ev_rx.recv()).await.expect(tag) { Ok(Event::Data(t, v)) if t == "created" || t == "make-refused" => got = Some((t, v)), Ok(_) => {}, Err(_) => break } }
                 drop(cmd_tx); let end = sess.await.unwrap(); server.abort();
-                assert_eq!(got, Some((tag, want)), "the session ended: {:?}", end.err());
+                assert_eq!(got, Some((tag, want)), "{:?}", end.err());
             });
         }
     }
