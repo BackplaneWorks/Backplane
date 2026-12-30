@@ -430,8 +430,9 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
   // Hierarchical schematic sheet state (matching GPUI/Android/iOS)
   const sheetHierarchy = new SheetHierarchyState();
-  let sheetInstance = "";
-  let sheetNameHint = "";
+  // undefined for a plain file, null when a refresh made the choice ambiguous.
+  let sheetInstance: SheetRow | null | undefined;
+  let sheetNames: string[] = [];
   let sheetTreeRoot = "";
   let sheetsOpen = false;
   let sheetsQuery = "";
@@ -454,8 +455,19 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     return sheetHierarchy.sheetsFor(root, selectedPath, top);
   }
 
+  function rememberSheet(sheets: SheetRow[], row: SheetRow | null): void {
+    sheetInstance = row;
+    sheetNames = row ? ancestorIndices(sheets, row.ordinal).map(i => sheets[i].name) : [];
+  }
+
   function currentSheetIndex(sheets: SheetRow[]): number {
-    return activeSheetIndex(sheets, selectedPath, sheetInstance, filesInfo.root || "", sheetNameHint);
+    if (!sheets.length) return -1;
+    if (!selectedPath) return 0;
+    if (sheetInstance === null) return -1;
+    if (sheetInstance && sheets[sheetInstance.ordinal] === sheetInstance) return sheetInstance.ordinal;
+    const idx = activeSheetIndex(sheets, selectedPath, sheetInstance?.id, filesInfo.root || "", sheetNames.at(-1), sheetNames);
+    if (sheetInstance) rememberSheet(sheets, sheets[idx] ?? null);
+    return idx;
   }
 
   function syncPlotSheetHits(): void {
@@ -480,8 +492,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     const root = filesInfo.root || "";
     if (!idOrPath) {
       selectedPath = sheetTreeRoot && (!filesInfo.sch || !sheetFileMatches(sheetTreeRoot, filesInfo.sch, root)) ? sheetTreeRoot : "";
-      sheetInstance = sheets[0]?.id || "";
-      sheetNameHint = "";
+      sheetInstance = undefined;
+      sheetNames = [];
       sheetsOpen = false;
       sheetsPop.hidden = true;
       clearProbe();
@@ -495,12 +507,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     if (matched) {
       if (sheets[0] && !sheetTreeRoot) sheetTreeRoot = sheets[0].file;
       selectedPath = matched.ordinal === 0 && (!filesInfo.sch || sheetFileMatches(matched.file, filesInfo.sch, root)) ? "" : matched.file;
-      sheetInstance = matched.id;
-      sheetNameHint = matched.name;
+      rememberSheet(sheets, matched);
     } else {
       selectedPath = idOrPath;
-      sheetInstance = "";
-      sheetNameHint = nameHint;
+      sheetInstance = undefined;
+      sheetNames = [nameHint];
     }
     sheetsOpen = false;
     sheetsPop.hidden = true;
@@ -2462,8 +2473,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         }
         filesInfo = {};
         sheetHierarchy.resetGenerations();
-        sheetInstance = "";
-        sheetNameHint = "";
+        sheetInstance = undefined;
+        sheetNames = [];
         sheetTreeRoot = "";
         sheetsOpen = false;
         sheetsPop.hidden = true;
@@ -2499,8 +2510,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         layerFocus = "";
         layerPresent = 0;
         lastLayers = null;
-        sheetInstance = "";
-        sheetNameHint = "";
+        sheetInstance = undefined;
+        sheetNames = [];
         sheetTreeRoot = "";
         sheetsOpen = false;
         sheetsPop.hidden = true;
@@ -2509,8 +2520,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       // Rule (3): switching pages sends the destination page's viewer.watch directly (no separate stop first).
       const nextPath = target?.path ?? "";
       if (kind === "schematic" && nextPath !== selectedPath) {
-        sheetInstance = "";
-        sheetNameHint = "";
+        sheetInstance = undefined;
+        sheetNames = [];
         sheetTreeRoot = "";
         sheetsOpen = false;
         sheetsPop.hidden = true;
@@ -2546,8 +2557,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       sheetStripEl.hidden = true;
       sheetsOpen = false;
       sheetsPop.hidden = true;
-      sheetInstance = "";
-      sheetNameHint = "";
+      sheetInstance = undefined;
+      sheetNames = [];
       sheetTreeRoot = "";
       sheetHierarchy.resetGenerations();
       clearPending();
