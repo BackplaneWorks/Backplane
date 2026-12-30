@@ -740,11 +740,11 @@ struct DataProjectPageView: View {
                                         ensuringTab = target.tab
                                         Task {
                                             defer { ensuringTab = "" }
-                                            if let ensured = await client.viewerRailProject(p.id, page: ViewerRail.idForTab(target.tab), diff: target.tab == "Diff", prefer: projectRail.host, ensure: true), !ensured.host.isEmpty {
+                                            if let ensured = await client.viewerRailProject(p.id, page: ViewerRail.idForTab(target.tab), diff: target.tab == "Diff", prefer: projectRail.host, ensure: true), projectRail.acceptsHost(ensured.host, for: p.id) {
                                                 projectRail = projectRail.applyEnsuredHost(ensured.host)
                                                 path.append(DViewerRoute(id: ensured.host, tab: target.tab))
                                             } else {
-                                                path.append(DViewerRoute(id: target.threadId, tab: target.tab))
+                                                client.say(Tr.k("android.hub.err.nothread"))
                                             }
                                         }
                                     } else {
