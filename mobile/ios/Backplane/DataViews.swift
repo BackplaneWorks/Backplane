@@ -2321,6 +2321,7 @@ struct DataThreadView: View {
     @FocusState private var findFocus: Bool
     @State private var openViewer = false
     @State private var ownSession = DesignSession()
+    @State private var viewerMoves = false
     @Environment(DuoDeck.self) private var deck: DuoDeck?
     private var designSession: DesignSession { deck?.session(id) ?? ownSession }
     /// The viewer: beside the conversation where there is room for both, else over it.
@@ -2864,8 +2865,12 @@ struct DataThreadView: View {
     private var threadDestinations: some View {
         threadNavigation
         .navigationDestination(isPresented: $openViewer) {
-            if let t = thread { DataViewerView(client: client, thread: t, session: designSession) }
-            else { DLoading(text: Tr.t("Loading…")) }
+            Group {
+                if let t = thread { DataViewerView(client: client, thread: t, session: designSession) }
+                else { DLoading(text: Tr.t("Loading…")) }
+            }
+            // moving beside the thread: only once this one is gone, with its tab and notes saved and its file watch let go, may the next one start
+            .onDisappear { if viewerMoves { viewerMoves = false; DispatchQueue.main.async { deck?.show(DViewerRoute(id: id)) } } }
         }
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting, deleted: { dismiss() }))
@@ -2886,7 +2891,7 @@ struct DataThreadView: View {
             threadAppeared()
         }
         // unfolded with the viewer over the conversation: it moves beside it
-        .onChange(of: deck?.wide == true, initial: true) { _, wide in if wide, openViewer { openViewer = false; deck?.show(DViewerRoute(id: id)) } }
+        .onChange(of: deck?.wide == true, initial: true) { _, wide in if wide, openViewer { viewerMoves = true; openViewer = false } }
         .onDisappear { photoPress = nil; restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.close(id) }
         .task(id: at) { if let at { try? await Task.sleep(for: .milliseconds(300)); findGo = at } }
         // the find bar: the hub's `find` a moment after typing stops, the newest match first

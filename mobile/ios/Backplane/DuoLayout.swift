@@ -23,6 +23,8 @@ struct DuoLayout: Equatable {
     /// From here all three stand side by side.
     static let threeWidth: CGFloat = 1100
     static let paneMin: CGFloat = 160, mainMin: CGFloat = 300
+    /// The least a half can be and still hold a title bar and the composer.
+    static let halfMin: CGFloat = 160
 
     var wide: Bool { size.width >= Self.wideWidth && size.height >= Self.wideHeight }
     var fold: DuoFold {
@@ -58,7 +60,13 @@ struct DuoLayout: Equatable {
         if fold == .horizontal, left == 0 {
             // the viewer above the fold, the thread and its composer below it, under the thumbs
             var from = c.from, to = c.to
-            // the keyboard takes the lower half: flat, the viewer gives the thread its height back; half folded, it stays on its own half
+            // half folded with the keyboard on the lower half: nothing fits under the fold, so the thread has the upper half until the keyboard goes
+            if halfFolded, shown.height - to < Self.halfMin {
+                out[.pane] = CGRect(x: 0, y: 0, width: shown.width, height: 0)
+                out[.main] = CGRect(x: 0, y: 0, width: shown.width, height: min(from, shown.height))
+                return out
+            }
+            // flat, the viewer gives the thread its height back
             if !halfFolded, shown.height - to < Self.mainMin { from = shown.height - Self.mainMin; to = from }
             if from < Self.paneMin { from = 0; to = 0 }
             out[.pane] = CGRect(x: 0, y: 0, width: shown.width, height: from)

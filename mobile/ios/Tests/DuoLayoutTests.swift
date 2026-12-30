@@ -50,7 +50,11 @@ table.halfFolded = true
 f = table.frames(shown: table.size, sidebar: false, pane: true)
 check(f[.pane]?.maxY == 411 && f[.main]?.minY == 431, "tabletop clears the fold", f)
 f = table.frames(shown: size(626, 530), sidebar: false, pane: true)
-check(f[.pane]?.maxY == 411 && f[.main]?.height == 99, "tabletop keyboard", f)
+check(f[.pane]?.height == 0 && f[.main] == CGRect(x: 0, y: 0, width: 626, height: 411), "tabletop keyboard: the thread takes the upper half", f)
+f = table.frames(shown: size(626, 400), sidebar: false, pane: true)
+check(f[.main]?.height == 400, "tabletop, a tall keyboard: never past what is shown", f)
+f = table.frames(shown: size(626, 600), sidebar: false, pane: true)
+check(f[.pane]?.maxY == 411 && f[.main]?.height == 169, "tabletop, a low keyboard: both halves stay", f)
 
 // a big tablet: three side by side
 let pad = DuoLayout(size: size(1194, 790))

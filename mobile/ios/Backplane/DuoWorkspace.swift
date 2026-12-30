@@ -30,8 +30,8 @@ import SwiftUI
         #endif
     }
 
-    /// The viewer stands beside a thread, not beside Settings or the welcome page (it comes back with the thread).
-    var paneShown: Bool { wide && depth > 0 && pane != nil && !selected.hasPrefix("@") }
+    /// The viewer stands beside its own thread, not beside a room, Settings or the welcome page (it comes back with the thread).
+    var paneShown: Bool { wide && depth > 0 && pane != nil && pane?.id == selected }
     var drawerShown: Bool { drawer && layout.overlays(pane: paneShown) }
     var sidebarShown: Bool { wide && (layout.overlays(pane: paneShown) ? drawer : sidebar) }
 
@@ -65,7 +65,8 @@ import SwiftUI
     }
     func resetSession(_ thread: String) { sessions[thread] = nil }
 
-    fileprivate func measured(_ geo: GeometryProxy) {
+    /// The container as it is now. The view compares this whole value, so a hinge that moves without a new size is heard too.
+    fileprivate func read(_ geo: GeometryProxy) -> DuoLayout {
         let i = geo.safeAreaInsets
         var l = DuoLayout(size: geo.size, leading: i.leading, trailing: i.trailing, top: i.top, bottom: i.bottom)
         // the fold as the system gives it; its strip is active while the phone is half folded
@@ -83,6 +84,9 @@ import SwiftUI
             l.halfFolded = true
         }
         #endif
+        return l
+    }
+    fileprivate func measured(_ l: DuoLayout) {
         guard l != layout else { return }
         layout = l
         if wide != l.wide { wide = l.wide; drawer = false }
@@ -122,24 +126,13 @@ struct DuoWorkspace<Side: View, Main: View>: View {
         .background {
             GeometryReader { geo in
                 Color.clear
-                    .onChange(of: DuoShape(geo), initial: true) { _, _ in deck.measured(geo) }
+                    .onChange(of: deck.read(geo), initial: true) { _, l in deck.measured(l) }
             }.ignoresSafeArea(.keyboard)
         }
         .environment(deck)
     }
     private func edge(vertical: Bool) -> some View {
         Rectangle().fill(BackplaneDesign.line).frame(width: vertical ? 1 : nil, height: vertical ? nil : 1).ignoresSafeArea().allowsHitTesting(false)
-    }
-}
-
-/// Everything about a container that can move the parts, to hear when it changes: a hinge half closed changes no size.
-private struct DuoShape: Equatable {
-    var size: CGSize, insets: EdgeInsets, division = CGRect.zero, active = false
-    init(_ geo: GeometryProxy) {
-        size = geo.size; insets = geo.safeAreaInsets
-        #if compiler(>=6.4)
-        if #available(iOS 27.1, *), let r = geo.reservedRegions(kind: .division, options: [.includeInactive]).first { division = r.frame; active = r.isActive }
-        #endif
     }
 }
 
