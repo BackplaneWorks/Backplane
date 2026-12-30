@@ -6,6 +6,16 @@ enum ImprovementSend {
     }
 }
 
+struct BotNameField {
+    var text = ""
+    private var previous: String?
+
+    mutating func receive(_ name: String) {
+        if previous == nil || text == previous { text = name }
+        previous = name
+    }
+}
+
 /// Canonical Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
 /// Order, slugs, nav labels, and page headers are locked across all four clients.
 enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {

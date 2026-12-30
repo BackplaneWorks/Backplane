@@ -903,7 +903,7 @@ struct DataSettingsPageView: View {
         if hasAssistant {
             DSettingsCard(Tr.t("Agents")) {
                 DSettingsBlockRow(title: nil, highlighted: isLit("assistant")) {
-                    DataUberSection(client: client)
+                    DataUberSection(client: client).id(client.usingKey)
                 }
                 .id("assistant")
             }

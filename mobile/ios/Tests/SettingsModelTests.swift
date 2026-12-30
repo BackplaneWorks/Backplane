@@ -10,6 +10,18 @@ private func check(_ cond: Bool, _ msg: String) {
 check(ImprovementSend.canClear("idea", visible: "idea", stored: "idea"), "acknowledged idea")
 check(!ImprovementSend.canClear("idea", visible: "next", stored: "idea"), "new edit")
 check(!ImprovementSend.canClear("idea", visible: "idea", stored: "next"), "new edit after reopening")
+var botName = BotNameField()
+botName.receive("old")
+botName.text = "next"
+botName.receive("saved")
+check(botName.text == "next", "late rename preserves newer typing")
+botName.text = ""
+botName.receive("changed")
+check(botName.text.isEmpty, "intentional deletion survives refresh")
+botName.text = "changed"
+botName.receive("new")
+check(botName.text == "new", "clean field follows external rename")
+
 // 1. Missing or running offer yields no action (older hubs & in-progress downloads).
 check(bloodAction(nil) == nil, "nil offer should yield nil")
 let running = BloodOffer(
