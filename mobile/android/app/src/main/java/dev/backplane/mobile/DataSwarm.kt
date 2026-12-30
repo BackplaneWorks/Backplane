@@ -552,7 +552,21 @@ private fun SwarmModelSheet(choices: List<DModel>, selected: String, onPick: (St
     }
 }
 
-private fun loadModels(scope: kotlinx.coroutines.CoroutineScope, into: (List<Pair<String, List<DModel>>>) -> Unit) { scope.launch { runCatching { Swarms.models() }.onSuccess(into) } }
+@Composable
+private fun SwarmModels(into: (List<Pair<String, List<DModel>>>) -> Unit) {
+    var error by remember { mutableStateOf("") }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(retry) {
+        error = ""
+        try { into(Swarms.models()) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { error = e.message.orEmpty().ifBlank { Msg.android_failed_generic } }
+    }
+    if (error.isNotEmpty()) {
+        DMono(Tr.t(error), dcs.error, 12, lines = 3)
+        DBtn(Msg.tools_retry, false) { retry++ }
+    }
+}
 
 /** New swarm, from a project: topic, goal, seed and 2 to 128 members; Start sends `swarm.create` and opens the swarm. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -566,7 +580,6 @@ fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit)
     var members by remember { mutableStateOf<List<DSwarmPick>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { loadModels(scope) { models = it; if (members.isEmpty()) members = List(SwarmUi.MIN) { _ -> SwarmUi.firstPick(it) } } }
     LaunchedEffect(Unit) { Swarms.load() }   // where a member may run, as the machines answer now
     val title = DataClient.projects.firstOrNull { it.id == project }?.title ?: ""
     ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -581,6 +594,7 @@ fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit)
             DLine()
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 12, Modifier.testTag("swarm.new.error"), lines = 4)
+                SwarmModels { models = it; if (members.isEmpty()) members = List(SwarmUi.MIN) { _ -> SwarmUi.firstPick(it) } }
                 DField(topic, { topic = it }, Msg.android_swarm_topic, Modifier.testTag("swarm.new.topic"))
                 DField(goal, { goal = it }, Msg.android_swarm_goal, Modifier.testTag("swarm.new.goal"), 3)
                 DField(seed, { seed = it }, Msg.android_swarm_seed, Modifier.heightIn(min = 90.dp).testTag("swarm.new.seed"), 8)
@@ -596,13 +610,12 @@ fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit)
 /** Add member, on the swarm screen: one member row and Add. */
 @Composable
 private fun AddMemberDialog(places: List<DSwarmPlace>, close: () -> Unit, add: (DSwarmPick) -> Unit) {
-    val scope = rememberCoroutineScope()
     var models by remember { mutableStateOf<List<Pair<String, List<DModel>>>>(emptyList()) }
     var pick by remember { mutableStateOf<DSwarmPick?>(null) }
-    LaunchedEffect(Unit) { loadModels(scope) { models = it; if (pick == null) pick = SwarmUi.firstPick(it) } }
     Dialog(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).padding(12.dp).testTag("swarm.addsheet"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             DMono(Msg.android_swarm_member_add, dcs.onSurfaceVariant, 11)
+            SwarmModels { models = it; if (pick == null) pick = SwarmUi.firstPick(it) }
             pick?.let { p -> MemberPickRow(1, p, models, { pick = it }, null, places) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DBtn(Msg.android_swarm_member_add, true, pick != null, Modifier.testTag("swarm.add.ok")) { pick?.let(add) }
