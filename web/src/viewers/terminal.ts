@@ -227,6 +227,14 @@ export function mountTerminalPane(
     void api.hub.rpc("term.write", { key: sw.activeKey, b: encodeBase64Utf8(data) }).catch(() => {});
   });
 
+  // A shell's answer may come late: who types in another field by then keeps it, or the rest of a message would go to the shell.
+  let elsewhere: EventTarget | null = null;
+  const noteField = (e: Event): void => {
+    const el = e.target as HTMLElement | null;
+    elsewhere = el && !root.contains(el) && (el.isContentEditable || /^(TEXTAREA|INPUT)$/.test(el.tagName)) ? el : null;
+  };
+  for (const kind of ["pointerdown", "keydown"]) document.addEventListener(kind, noteField, true);
+
   const held = new HeldOutput();
   async function watchKey(key: string, existingGen?: number, priorKeyOverride?: string): Promise<void> {
     const prevKey = priorKeyOverride !== undefined ? priorKeyOverride : sw.activeKey;
@@ -261,7 +269,7 @@ export function mountTerminalPane(
       lastCols = 0;
       lastRows = 0;
       scheduleFit();
-      term.focus();
+      if (!elsewhere || document.activeElement !== elsewhere) term.focus();
     } catch (err) {
       if (!alive || !sw.isCurrent(gen)) return;
       sw.inputReady = false;
@@ -500,6 +508,7 @@ export function mountTerminalPane(
     },
     destroy() {
       alive = false;
+      for (const kind of ["pointerdown", "keydown"]) document.removeEventListener(kind, noteField, true);
       window.removeEventListener(TERM_PREFILL_EVENT, onPrefill);
       window.removeEventListener(TERM_FOCUS_EVENT, onFocusKey);
       if (prefillTimer) window.clearTimeout(prefillTimer);

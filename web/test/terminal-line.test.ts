@@ -15,6 +15,8 @@ class El {
   append(...cs: El[]) { for (const c of cs) this.appendChild(c); }
   after(c: El) { this.parent!.appendChild(c); }
   replaceChildren(...cs: El[]) { this.children = []; this.append(...cs); }
+  contains(c: El) { return this.all().includes(c); }
+  get tagName() { return this.tag.toUpperCase(); }
   querySelector(): El { return this; }
   all(): El[] { return [this, ...this.children.flatMap((c) => c.all())]; }
   click() { for (const f of this.on.get("click") ?? []) f(); }
@@ -42,7 +44,8 @@ let later: Array<() => void> = [];
 beforeEach(() => {
   terms = []; later = [];
   for (const n of NAMES) had[n] = g[n];
-  g.document = { createElement: (t: string) => new El(t), createElementNS: (_: string, t: string) => new El(t), getElementById: () => new El("link"), head: new El("head") };
+  const on: Array<[string, (e: object) => void]> = [];
+  g.document = { activeElement: null, addEventListener: (k: string, f: (e: object) => void) => on.push([k, f]), removeEventListener: (_: string, f: unknown) => { for (let i = on.length; i--;) if (on[i][1] === f) on.splice(i, 1); }, dispatch: (k: string, target: object) => { for (const [kind, f] of on) if (kind === k) f({ target }); }, listeners: () => on.length, createElement: (t: string) => new El(t), createElementNS: (_: string, t: string) => new El(t), getElementById: () => new El("link"), head: new El("head") };
   g.window = Object.assign(new EventTarget(), { setTimeout: (f: () => void) => later.push(f), clearTimeout() {} });
   g.ResizeObserver = class { observe() {} disconnect() {} };
   g.requestAnimationFrame = () => 1; g.cancelAnimationFrame = () => {};
@@ -232,5 +235,28 @@ test("output that is in the snapshot and comes once more as a push is shown once
     push(20, "goes on ");
     push(0, "another run", 8);
     expect(p.term.screen).toBe("new screen goes on another run");
+  }
+});
+
+test("the pane whose shell answers late leaves the focus with the field the person types in, and takes it otherwise", async () => {
+  const doc = g.document as { activeElement: unknown; dispatch(kind: string, target: object): void; listeners(): number };
+  const box = new El("textarea"), row = new El("button");
+  // [what the person did while the shell was on its way, whether the terminal has the focus then]
+  for (const [did, takes] of [[() => {}, true], [() => { doc.activeElement = box; doc.dispatch("pointerdown", box); doc.dispatch("keydown", box); }, false],
+    [() => { doc.activeElement = box; doc.dispatch("pointerdown", box); doc.activeElement = row; doc.dispatch("pointerdown", row); }, true]] as Array<[() => void, boolean]>) {
+    doc.activeElement = box; // the box had it before, as after a press of the shortcut
+    const h = hub(), rpc = h.rpc;
+    let answer = (): void => {};
+    const late = new Promise<void>((ok) => { answer = ok; });
+    h.rpc = async (m, p) => { if (m === "term.watch") await late; return rpc(m, p); };
+    let shut = (): void => {};
+    const p = await look((s) => { shut = mountTerminalPane(s as never, { hub: h } as never, "t1", false).destroy; });
+    did();
+    answer();
+    await settle();
+    expect([p.term.screen, p.term.focused > 0]).toEqual(["$ ", takes]);
+    const n = doc.listeners();
+    shut();
+    expect(n - doc.listeners()).toBe(2);
   }
 });
