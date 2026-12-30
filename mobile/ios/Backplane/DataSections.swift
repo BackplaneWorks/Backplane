@@ -547,7 +547,7 @@ struct DataSwarmNeedRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DataSectionThread(r: r) { _ in openRoom() }
-            Text(Tr.t(need.line)).dmono(11).foregroundStyle(BackplaneDesign.bad).lineLimit(1).truncationMode(.tail)
+            Text(Tr.t(need.line)).dui(13).foregroundStyle(BackplaneDesign.bad).lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, inset).padding(.trailing, 12).accessibilityIdentifier("data.section.need." + r.id)
             FlowRow(spacing: 8) {
                 ForEach(Swarm.buttons(need, rowRoom: room)) { a in
