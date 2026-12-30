@@ -50,6 +50,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -104,6 +105,7 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
     var ackedRev by remember(fallbackProject) { mutableIntStateOf(0) }
     var dragPreview by remember(fallbackProject) { mutableStateOf<Pair<String, PlanOptimisticPatch>?>(null) }
     var undoStack by remember(fallbackProject) { mutableStateOf<List<PlanUndoEntry>>(emptyList()) }
+    var lastNoteError by remember(fallbackProject) { mutableStateOf("") }
     var errMsg by remember(fallbackProject) { mutableStateOf("") }
     var lastCanonicalPro by remember(fallbackProject) { mutableStateOf("") }
     val revRef = remember(fallbackProject) { intArrayOf(0) }
@@ -1305,7 +1307,18 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                 onNote = { txt ->
                     val op = JSONObject().put("op", "note").put("target", found.second.id).put("text", txt)
                     val sendBase = max(panel.revision, ackedRev)
-                    DataClient.planUpdate(pro, listOf(op), sendBase)
+                    // The panel owns the request even if the sheet stops awaiting it.
+                    scope.async {
+                        runCatching { DataClient.planUpdate(pro, listOf(op), sendBase) }
+                            .onSuccess {
+                                if (errMsg == lastNoteError) errMsg = ""
+                                lastNoteError = ""
+                            }.onFailure {
+                                if (it is kotlinx.coroutines.CancellationException) throw it
+                                lastNoteError = it.message ?: Msg.android_failed_generic
+                                errMsg = lastNoteError
+                            }
+                    }.await().getOrThrow()
                 },
                 onDismiss = { inspectorOpen = false },
             )
