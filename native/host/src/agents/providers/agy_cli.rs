@@ -337,7 +337,10 @@ pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
                     let id = format!("agy-{}-{idx}", if s.session.is_empty() { "s" } else { &s.session });
                     let info = u.get("tool_info").unwrap_or(&Value::Null); let name = { let x = gs(u, "tool_name"); if x.is_empty() { gs(info, "name") } else { x } };
                     match state {
-                        "ACTIVE" => { if !s.open_tools.contains(&id) { s.open_tools.push(id.clone()) } out.push(ev("item.completed", json!({"item":{"type":"command_execution","id":id,"command":tool_line(info, name)}}))) }
+                        "ACTIVE" if idx < 0 || !s.open_tools.contains(&id) => {
+                            if !s.open_tools.contains(&id) { s.open_tools.push(id.clone()) }
+                            out.push(ev("item.completed", json!({"item":{"type":"command_execution","id":id,"command":tool_line(info, name)}})))
+                        }
                         "DONE" | "ERROR" | "FAILED" | "CANCELED" | "CANCELLED" => { s.open_tools.retain(|x| x != &id); out.push(ev("tool.done", json!({"id": id}))) }
                         _ => {}
                     }
@@ -389,6 +392,15 @@ mod tests {
         let v = args(&TurnIn { session: "C1".into(), runtime: "approval-required".into(), model: "default".into(), effort: "auto".into(), ..Default::default() }, &[]);
         assert_eq!(v[5..], ["--conversation", "C1"], "supervised adds no flag, the default model and an effort agy does not take are left out");
         assert_eq!(mode_args("auto-accept-edits"), ["--mode", "accept-edits"]); assert_eq!(mode_args("auto"), ["--mode", "auto"]); assert_eq!(mode_args(""), ["--dangerously-skip-permissions"]);
+    }
+    #[test] fn repeated_active_steps_log_one_tool() {
+        let mut s = St::default();
+        let mut v = json!({"event":"step_update","step_update":{"step_index":2,"step_type":"tool","state":"ACTIVE","tool_name":"read"}});
+        assert_eq!(line(&mut s, &v)[0]["item"]["type"], "command_execution");
+        assert!(line(&mut s, &v).is_empty());
+        v["step_update"]["state"] = json!("DONE");
+        assert_eq!(line(&mut s, &v)[0]["type"], "tool.done");
+        assert!(s.open_tools.is_empty());
     }
     // test/fixtures/antigravity/cli-turn.jsonl: a real agy 1.4.2 turn (a command, then the reply)
     #[test] fn a_real_turn() {
