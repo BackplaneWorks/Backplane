@@ -276,6 +276,11 @@ pub fn heal_installed_guard_and_shortcut() {
 mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("inst-{n}")) }
+    /// Tries until it works, 10 s at most: a program another test starts just then has a copy of every open file until it runs, and with it a lock dropped here.
+    fn soon<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..1000 { if let Some(x) = f() { return x } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        panic!("not within 10 s: {what}")
+    }
 
     #[test] fn the_install_is_install_sh_s_layout_and_keeps_what_is_there() {
         let (src, pre) = (tmp("src"), tmp("pre"));
@@ -315,8 +320,7 @@ mod tests {
         drop(lock);
 
         // Without a guard, manual install writes manual next; while another window holds clients.lock, prepare_upgrade_trial defers
-        install(&src, &pre, "v0.16.0").unwrap();
-        assert_eq!(crate::appkeep::next(&pre), "v0.16.0");
+        soon("the install without a guard names the next version", || { install(&src, &pre, "v0.16.0").unwrap(); (crate::appkeep::next(&pre) == "v0.16.0").then_some(()) });
         assert!(crate::appkeep::is_manual_next(&pre, "v0.16.0"));
         let shared = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(pre.join("clients.lock")).unwrap();
         shared.lock_shared().unwrap();
@@ -324,7 +328,7 @@ mod tests {
         drop(shared);
 
         // With no competing window or guard, prepares a tracked trial and promotes cleanly
-        let (nonce, held_lock) = prepare_upgrade_trial(&pre, "v0.16.0").unwrap();
+        let (nonce, held_lock) = soon("a trial once no window holds the lock", || prepare_upgrade_trial(&pre, "v0.16.0"));
         drop(held_lock);
         assert_eq!(crate::appkeep::opened(&pre, "v0.16.0", Some(&nonce)), Some("v0.16.0".into()));
         assert_eq!(crate::appkeep::current(&pre), "v0.16.0");
