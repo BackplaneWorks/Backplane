@@ -242,19 +242,19 @@ fun SwarmScreen(room: String, back: () -> Unit, openProject: (DSecRow) -> Unit =
 private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> Unit, openThread: (String) -> Unit, chatTerm: ChatTerm?) {
     val scope = rememberCoroutineScope()
     var board by remember(room) { mutableStateOf<DSwarmBoard?>(null) }
-    var err by remember { mutableStateOf("") }
-    var gone by remember { mutableStateOf(false) }
+    var err by remember(room) { mutableStateOf("") }
+    var retry by remember(room) { mutableIntStateOf(0) }
     var stopping by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<DSwarmMember?>(null) }
     suspend fun read(full: Boolean) {
         val since = if (full) "" else SwarmUi.since(board)
         try { board = SwarmUi.merge(board, Swarms.get(room, since), since); err = "" }
-        catch (e: DataClient.Refused) { if (board == null) gone = true else err = e.message ?: "" }
-        catch (e: Exception) { err = e.message ?: "" }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { err = e.message.orEmpty().ifBlank { Msg.android_failed_generic } }
     }
     // the first read whole, again whole on each reconnect; a `swarm` push for this room reads what is newer than the newest post shown
-    LaunchedEffect(room, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) read(true) }
+    LaunchedEffect(room, DataClient.conn, retry) { if (DataClient.conn == DataClient.Conn.ONLINE) { err = ""; read(true) } }
     val tick = Swarms.ticks[room] ?: 0
     LaunchedEffect(room, tick) { if (tick > 0 && board != null) read(false) }
     val b = board
@@ -279,7 +279,11 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
             if (b != null && !SwarmUi.ended(b.room.state) && b.members.count { it.state != "removed" } < SwarmUi.MAX)
                 IconButton(onClick = { adding = true }, modifier = Modifier.testTag("swarm.add")) { Icon(Icons.Default.PersonAdd, Msg.android_swarm_member_add, tint = dcs.onSurfaceVariant) }
         }
-        if (gone) { DMono(Msg.android_swarm_gone, dfaint, 12, Modifier.padding(14.dp)); return@Column }
+        if (b == null && err.isNotEmpty()) {
+            DMono(Tr.t(err), dcs.error, 12, Modifier.padding(14.dp), lines = 4)
+            DBtn(Msg.tools_retry, false, DataClient.conn == DataClient.Conn.ONLINE) { retry++ }
+            return@Column
+        }
         if (b == null) { DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(14.dp)); return@Column }
         // the members: colour, name, state; a tap opens the member's thread, a long press offers Remove
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp).testTag("swarm.members"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
