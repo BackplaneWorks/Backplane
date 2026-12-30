@@ -148,8 +148,9 @@ internal fun TermCard(e: DEntry) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).clickable { open(t.key) }.padding(start = 10.dp, end = 4.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
             DMono(sc.title.ifEmpty { t.title }, dcs.onSurface, 12, Modifier.weight(1f), bold = true)
             if (state.isNotEmpty()) { Spacer(Modifier.width(8.dp)); DMono(termStateLabel(state), termStateColor(state), 11, Modifier.testTag("term.card.state")) }
-            if (sc.running) { Spacer(Modifier.width(8.dp)); DBtn(Msg.composer_stop, false, modifier = Modifier.testTag("term.card.stop"), danger = true) { Terms.stop(t.key) } }
+            if (sc.running) { Spacer(Modifier.width(8.dp)); DBtn(Msg.composer_stop, false, !sc.stopping, modifier = Modifier.testTag("term.card.stop"), danger = true) { Terms.stop(t.key) } }
         }
+        if (sc.stopError.isNotEmpty()) DMono(Tr.t(sc.stopError), dcs.error, 12)
         val rows = remember(rev) { cardRows(sc.vt.lines(0), sc.vt.cursor().y, 8) }
         val n = maxOf(rows.size, 3)
         val cursor = remember(rev) { sc.vt.cursor().let { c -> val first = maxOf(sc.vt.lines(0).indexOfLast { it.runs.isNotEmpty() }, c.y).coerceAtLeast(0) - rows.size + 1; VCur(c.x, c.y - maxOf(first, 0), c.visible && sc.running) } }
@@ -226,13 +227,14 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
                     finally { reconnecting = false }
                 }
             }
-            if (sc.running) DBtn(Msg.composer_stop, false, modifier = Modifier.testTag("term.stop"), danger = true) { Terms.stop(key) }
+            if (sc.running) DBtn(Msg.composer_stop, false, !sc.stopping, modifier = Modifier.testTag("term.stop"), danger = true) { Terms.stop(key) }
             Spacer(Modifier.width(4.dp))
             }
             if (machine == null) DBar(sc.vt.title().ifEmpty { sc.title.ifEmpty { title0 } }, back) { controls() }
             else Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) { controls() }
         }
+        if (sc.stopError.isNotEmpty()) DMono(Tr.t(sc.stopError), dcs.error, 12)
         // the thread's 8 dp side inset: the grid sits inside it (its columns lose only the inset), the touch area and the dark field stay full width
         Box(Modifier.weight(1f).fillMaxWidth().background(Color(argb(VT_DEFAULT_BG)))) {
             StreamerCover { Canvas(Modifier.fillMaxSize().testTag("term.screen")
