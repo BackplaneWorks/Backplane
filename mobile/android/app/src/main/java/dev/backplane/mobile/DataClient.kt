@@ -1564,6 +1564,7 @@ object DataClient {
     fun restorePendingAttachments(tid: String, images: List<ByteArray>, files: List<DAttachedFile>) = pendingStore.restorePendingAttachments(tid, images, files)
     fun retry(tid: String, e: DEntry) {
         val cid = e.clientId ?: return
+        sendError = sendError - tid
         entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.id == e.id) it.copy(sending = true, failed = false) else it })
         val hub = hubKey()
         if (e.localImages.isEmpty()) scope.launch { deliver(tid, e.text, cid, e.localImages, reply = e.replyParam) }
@@ -1703,13 +1704,14 @@ object DataClient {
         if (ofText && (e !is Refused || restarting != null)) {
             // no answer (a hub on its way out refuses too, with whatever reason): it stays in the outbox, now as a row, and is sent again with the same clientId, so it posts once
             entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
-        } else if (e is Refused) {
-            if (images.isNotEmpty()) sentPhotos.drop(cid)
+        } else if (e is Refused && images.isEmpty()) {
             val taken = ofText && outbox.item(cid) == null; keepOutbox(outbox.remove(cid))
             // the hub said no: the words come back to the draft, with why
             entries = entries + (tid to (entries[tid] ?: emptyList()).filter { it.clientId != cid || !it.sending })
             if (!taken) refused(tid, text, e.message ?: Msg.android_hub_refused, reply) // (taken back meanwhile: its words are in the draft already)
         } else {
+            // Keep the complete picture message together for Retry or Remove, including after restart.
+            if (e is Refused) sendError = sendError + (tid to (e.message ?: Msg.android_hub_refused))
             notSent[cid] = tid; sentPhotos.notSent(cid, true)
             entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.clientId == cid && it.sending) it.copy(sending = false, failed = true) else it })
         }
