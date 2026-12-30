@@ -3809,7 +3809,8 @@ async fn far_pushes_and_projects_list_cache_parity_and_bench() {
     let now = crate::hub::now_ms() / 1000;
 
     // Seed 40 local projects + 3 linked machines with 150 threads each
-    let mut local_evs = Vec::new();
+    // The log's own two projects have no folder. Whether one is `gone` is the process's to know, and a test beside this one may clear that: their rows would be pushed again.
+    let mut local_evs = vec![json!({"$":"ProjectRemoved","id":"p1","at":now - 1000}), json!({"$":"ProjectRemoved","id":"p2","at":now - 1000})];
     let proj_dirs: Vec<_> = (0..40).map(|i| crate::plat::tmp::dir(&format!("fpc-p{i}"))).collect();
     for (i, d) in proj_dirs.iter().enumerate() {
         local_evs.push(json!({"$":"ProjectCreated","id":format!("lp{i}"),"title":format!("Local {i}"),"root":d.to_string_lossy(),"at":now - 1000 + i as u64}));
