@@ -1381,3 +1381,29 @@ impl Inbox for Arc<SlowInbox> {
     let again = tokio::time::timeout(LONG, run()).await.expect("the second Run is answered").unwrap(); assert_eq!(again["ok"], true, "{again}"); assert!(!first.is_finished());
     slow.go.notify_one(); assert_eq!(first.await.unwrap()["ok"], true); assert_eq!(slow.got.lock().unwrap().len(), 3, "run once");
 }
+
+#[tokio::test]
+async fn room_page_retries_missing_lines_even_when_older_posts_fill_the_page() {
+    let (hub, bots, _r) = start("room-page-retry", "").await;
+    for kind in ["room", "swarm"] {
+        let mut events = vec![json!({"$":"RoomSet","id":kind,"name":kind,"kind":kind,"state":"stopped","members":"","at":1})];
+        for i in 0..201 {
+            events.push(json!({"$":"RoomPosted","id":format!("{kind}-{i}"),"room":kind,"from":"you","text":"hi","at":2}));
+        }
+        hub.commit_many(&events).await.unwrap();
+        let lines = bots.world_read().await.room_lines[kind].clone();
+        for count in [2, 201] {
+            let mut broken = lines[..count].to_vec();
+            broken[1] = 1_000_000; // indexed, but unreadable
+            bots.world().await.room_lines.insert(kind.into(), broken);
+            let page = || async { super::api::room_page_deferred(&hub, kind, 10).await.unwrap().1.unwrap() };
+            let first = page().await;
+            assert_eq!(first.posts.as_array().unwrap().len(), count - 1);
+            assert_ne!(first.id, page().await.id, "retry a partial or backfilled page");
+            bots.world().await.room_lines.insert(kind.into(), lines[..count].to_vec());
+            let good = page().await;
+            assert_eq!(good.posts.as_array().unwrap().len(), count.min(200));
+            assert_eq!(good.id, page().await.id, "complete page should be shared");
+        }
+    }
+}

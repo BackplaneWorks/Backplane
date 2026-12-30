@@ -19,14 +19,13 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 type SwarmEventCache = crate::retained::Cache<(u64, usize), Arc<Value>, 2048, { 4 << 20 }>;
 static SWARM_EVENT_CACHE: OnceLock<Mutex<SwarmEventCache>> = OnceLock::new();
 
-pub(super) fn read_room_events_cached(store: &crate::store::Store, lines: &[usize], limit: usize) -> Vec<Arc<Value>> {
-    read_room_events_from_store(store, lines, limit, "")
-        .into_iter()
-        .map(|(_, e)| e)
-        .collect()
+/// A read can skip a bad line and backfill from older posts. Only cache the exact requested tail.
+/// World lines are one-based, store indices zero-based.
+pub(super) fn complete_tail(lines: &[usize], limit: usize, posts: &[(usize, Arc<Value>)]) -> bool {
+    lines[lines.len().saturating_sub(limit)..].iter().copied().eq(posts.iter().map(|(i, _)| i + 1))
 }
 
-fn read_room_events_from_store(store: &crate::store::Store, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
+pub(super) fn read_room_events_from_store(store: &crate::store::Store, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
     if lines.is_empty() || limit == 0 { return vec![] }
     let store_id = store.instance_id();
     let cache = SWARM_EVENT_CACHE.get_or_init(Default::default);
@@ -1676,6 +1675,7 @@ impl Bots {
             (Vec::new(), Some(rp))
         } else {
             let raw_posts = self.read_room_events_async(&lines, limit, since).await;
+            let complete = room_page_key.is_some() && complete_tail(&lines, limit, &raw_posts);
             // a post held while the swarm was paused and released by a resume after it is no longer held (it was delivered)
             let resumed = raw_posts.iter().rposition(|(_, e)| resumes(e));
             let n_posts = raw_posts.len();
@@ -1764,7 +1764,7 @@ impl Bots {
                 let valid_until = ats.iter().fold(u64::MAX, |acc, &at| acc.min(super::api::ago_next_change(now, at)));
                 let posts_arc = Arc::new(Value::Array(posts));
                 let id = super::api::next_room_posts_id();
-                {
+                if complete {
                     let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
                     g.retain(|e| e.key != key);
                     if g.len() >= SWARM_ROOM_POSTS_CACHE_CAP { g.remove(0); }
