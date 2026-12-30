@@ -436,6 +436,9 @@ impl Backplane {
     }
     /// The rows on screen are another thread's: the list starts over, at the end or at the place this thread was left.
     pub(crate) fn timeline_show(&mut self, raw: &str) {
+        self.timeline_start(raw, self.screens.offsets.get(raw).cloned());
+    }
+    fn timeline_start(&mut self, raw: &str, place: Option<place::RowPlace>) {
         let tid = crate::string(&self.data["thread"], "id");
         let thread_key = if tid.is_empty() { raw } else { tid.as_str() };
         if self.data["thread"]["loading"] != true {
@@ -448,7 +451,7 @@ impl Backplane {
         self.screens.paging_cursor = None;
         self.screens.paging_error = None;
         self.screens.paging_slow_armed = false;
-        self.screens.seeking = history::begin_return(&mut self.screens.pages_read, self.screens.offsets.get(raw));
+        self.screens.seeking = history::begin_return(&mut self.screens.pages_read, place.as_ref());
         // another thread on show: the find bar of the last one shuts with its mark (a find opening this one keeps its own)
         if raw != self.screens.find.thread { let f = &mut self.screens.find; f.open = false; f.mark.clear(); f.going = None; }
         self.find_landed();
@@ -617,7 +620,9 @@ impl Backplane {
         if raw.is_empty() { self.timeline.reset(0); return; }
         // The hub's display count excludes drawer children even when expanded.
         self.data["thread"]["historyTotal"] = window["total"].clone();
-        let older = history::next_older("", window["older"].as_str().unwrap_or(""), window["hasMore"] == true, 0, &self.screens.pages_read);
+        // Used only when restarting the list. A page read before the reset
+        // is no longer held and must remain available to the new seek.
+        let older = history::next_older("", window["older"].as_str().unwrap_or(""), window["hasMore"] == true, 0, &Default::default());
         let mut fresh = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
         fresh.retain(history::visible_row);
         // Reconcile outbox items whose `msg` id has already landed in the hub's picture (e.g. committed just before a restart).
@@ -659,7 +664,24 @@ impl Backplane {
                     let top = history::older_after_picture(i, &crate::string(&prev, "historyOlder"), window["older"].as_str().unwrap_or(""), window["hasMore"] == true, &self.screens.pages_read);
                     (rows, top)
                 }
-                Err(fresh) => { self.data["thread"]["entries"] = Value::Array(fresh); self.data["thread"]["historyOlder"] = Value::String(older); self.timeline_show(&raw); return; }
+                Err(fresh) => {
+                    // A new window of this thread can have no overlap after a reconnect.
+                    // The saved place belongs to the previous visit. Keep the live row
+                    // (or a return already in progress), including None for Latest.
+                    let place = if anchor.was_following {
+                        self.screens.seeking.clone()
+                    } else {
+                        // A cut fold changes ID on another page. Prefer a stable
+                        // neighbour, without carrying the vanished row's offset.
+                        anchor.anchors.iter().find(|(id, _)| !id.starts_with("fold:") && !id.starts_with('@'))
+                            .or_else(|| anchor.anchors.first())
+                            .map(|(id, delta)| (id.clone(), if *delta == 0 { anchor.offset_in_item } else { 0. }))
+                    };
+                    self.data["thread"]["entries"] = Value::Array(fresh);
+                    self.data["thread"]["historyOlder"] = Value::String(older);
+                    self.timeline_start(&raw, place);
+                    return;
+                }
             }
         } else {
             self.data["thread"]["entries"] = Value::Array(fresh); self.data["thread"]["historyOlder"] = Value::String(older); self.timeline_show(&raw); return;

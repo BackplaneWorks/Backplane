@@ -68,6 +68,125 @@ mod tests {
         });
     }
 
+    #[test]
+    fn scroll_events_and_row_measurements_preserve_the_live_position() {
+        let tmp = crate::tmp::dir("list-live");
+        let o = crate::screens::size_matrix::child("list_wheel::tests::live_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by scroll_events_and_row_measurements_preserve_the_live_position in a home of its own"]
+    fn live_in_a_window() {
+        enable_headless_windows();
+        Application::headless().run(|cx| {
+            let state = ListState::new(30, ListAlignment::Bottom, px(2000.));
+            let rows = state.clone();
+            let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| Rows(rows))).unwrap();
+            let positions = cx.update_window(window.into(), |_, window, cx| {
+                let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(); };
+                let at = || -f32::from(state.scroll_px_offset_for_scrollbar().y);
+                state.scroll_to(ListOffset { item_ix: 10, offset_in_item: px(0.) });
+                draw(window, cx);
+                // Reach the end and keep turning, then reverse before the next paint.
+                window.dispatch_event(wheel(pixels(-600.)), cx);
+                window.dispatch_event(wheel(pixels(-10.)), cx);
+                let end = at();
+                window.dispatch_event(wheel(pixels(10.)), cx);
+                let reversed = at();
+                state.scroll_to(ListOffset { item_ix: 30, offset_in_item: px(0.) });
+                draw(window, cx);
+                state.splice(0..0, 40);
+                window.dispatch_event(wheel(pixels(10.)), cx);
+                draw(window, cx);
+                let after_page = at();
+                state.scroll_to(ListOffset { item_ix: 70, offset_in_item: px(0.) });
+                state.scroll_by(px(-10.));
+                (end, reversed, after_page, at())
+            }).unwrap();
+
+            let state = ListState::new(100, ListAlignment::Bottom, px(0.));
+            let heights = Rc::new(RefCell::new(vec![40.; 100]));
+            let view = Few(state.clone(), heights.clone(), Default::default());
+            let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap();
+            let measurements = cx.update_window(window.into(), |_, window, cx| {
+                let draw = |window: &mut Window, cx: &mut App| {
+                    window.refresh(); window.draw(cx).clear();
+                    (-f32::from(state.scroll_px_offset_for_scrollbar().y), f32::from(state.max_offset_for_scrollbar().height))
+                };
+                draw(window, cx);
+                state.scroll_to(ListOffset { item_ix: 50, offset_in_item: px(5.) });
+                let before = draw(window, cx);
+                // An attachment below the anchor decodes. Only its height changed.
+                heights.borrow_mut()[51] += 800.;
+                state.splice(51..52, 1);
+                let after = draw(window, cx);
+                (after.0 - before.0, after.1 - before.1)
+            }).unwrap();
+            let project = ListState::new(2, ListAlignment::Top, px(0.));
+            let heights = Rc::new(RefCell::new(vec![400.; 2]));
+            let view = Few(project.clone(), heights.clone(), Default::default());
+            let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap();
+            let block_estimate = cx.update_window(window.into(), |_, window, cx| {
+                window.refresh(); window.draw(cx).clear();
+                let was = project.max_offset_for_scrollbar().height;
+                // The project header was all that fit before the README arrived.
+                heights.borrow_mut().splice(1..1, vec![40.; 80]);
+                project.splice(1..1, 80);
+                window.refresh(); window.draw(cx).clear();
+                f32::from(project.max_offset_for_scrollbar().height - was) / 80.
+            }).unwrap();
+            assert_eq!(positions, (1000., 990., 2590., 2590.), "measurements {measurements:?}, project estimate {block_estimate}");
+            assert!(measurements.0.abs() < 0.01 && (measurements.1 - 800.).abs() < 0.01, "{measurements:?}");
+            assert_eq!(block_estimate, 84.);
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
+    #[test]
+    fn scroll_refresh_uses_the_current_place_instead_of_the_last_visit() {
+        let tmp = crate::tmp::dir("list-refresh");
+        let o = crate::screens::size_matrix::child("list_wheel::tests::refresh_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by scroll_refresh_uses_the_current_place_instead_of_the_last_visit in a home of its own"]
+    fn refresh_in_a_window() {
+        use serde_json::json;
+        enable_headless_windows();
+        let token = crate::tmp::dir("refresh").join("unused");
+        Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            cx.open_window(WindowOptions::default(), move |w, cx| cx.new(|cx| {
+                let mut app = crate::screens::text_bounds::test_app(w, cx, token);
+                app.screens.offsets.insert("thread".into(), ("stale".into(), 43.));
+                let prev = json!({"id":"thread","entries":[{"id":"reading"}]});
+                let fresh = json!({"id":"thread","entries":[{"id":"new"}]});
+                let page = json!({"older":"page","hasMore":true});
+                app.timeline.reset(1);
+                app.data = json!({"thread":fresh});
+                app.timeline_picture(prev.clone(), &page);
+                assert_eq!(app.screens.seeking, None, "Latest must not restore a stale place");
+                app.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(17.) });
+                app.data = json!({"thread":fresh});
+                app.screens.pages_read.insert("page".into());
+                app.timeline_picture(prev, &page);
+                assert_eq!(app.data["thread"]["historyOlder"], "page");
+                assert_eq!(app.screens.seeking, Some(("reading".into(), 17.)));
+                app.timeline.reset(2);
+                app.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(9.) });
+                app.data = json!({"thread":fresh});
+                app.timeline_picture(json!({"id":"thread","entries":[{"id":"fold:7"},{"id":"stable"}]}), &page);
+                assert_eq!(app.screens.seeking, Some(("stable".into(), 0.)));
+                app
+            })).unwrap();
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
     /// Rows of these heights in a pane of 100 px with 4 above and below, and where each was drawn last
     struct Few(ListState, Rc<RefCell<Vec<f32>>>, Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>);
     impl Render for Few {

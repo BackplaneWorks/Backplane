@@ -6,6 +6,9 @@ type Listener = (ev: { preventDefault?: () => void; stopPropagation?: () => void
 
 class StubEl {
   tagName: string;
+  scrollTop = 0;
+  static height = 200;
+  get clientHeight(): number { return StubEl.height; }
   className = "";
   textContent = "";
   type = "";
@@ -177,6 +180,54 @@ const PUSHES: Array<[string, ReturnType<typeof state>]> = [
 ];
 
 describe("the sidebar draws once for a push", () => {
+  test("successive refreshes in one task retain the pane scroll offset", async () => {
+    const { host, sb } = sidebar();
+    const body = () => host.querySelector(".bp-pane-body")!;
+    sb.setSections(PUSHES[0][1].secs, [], []);
+    body().scrollTop = 925;
+    sb.render();
+    sb.render();
+    await Promise.resolve();
+    expect(body().scrollTop).toBe(925);
+  });
+
+  test("a hidden sidebar refresh does not overwrite a saved offset with zero", () => {
+    const { host, sb } = sidebar();
+    const body = () => host.querySelector(".bp-pane-body")!;
+    sb.setSections(PUSHES[0][1].secs, [], []);
+    body().scrollTop = 925;
+    body().dispatch("scroll");
+    const previous = globalThis.ResizeObserver;
+    let reveal: (() => void) | undefined;
+    try {
+      (globalThis as any).ResizeObserver = class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(target: StubEl) {
+          reveal = () => this.cb([{ target } as any], this as any);
+        }
+        unobserve() {}
+        disconnect() {}
+      };
+      StubEl.height = 0;
+      body().scrollTop = 0;
+      sb.render();
+      expect(body().scrollTop).toBe(0);
+      StubEl.height = 200;
+      reveal?.();
+      expect(body().scrollTop).toBe(925);
+
+      // Opening a tab can redraw all the panes before the observer fires.
+      StubEl.height = 0;
+      sb.render();
+      StubEl.height = 200;
+      sb.render();
+      expect(body().scrollTop).toBe(925);
+    } finally {
+      StubEl.height = 200;
+      globalThis.ResizeObserver = previous;
+    }
+  });
+
   test("the same sidebar after each push as with the two draws, in half of them", () => {
     const before = sidebar();
     const after = sidebar();

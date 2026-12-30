@@ -762,19 +762,14 @@ impl Backplane {
                 if !self.screens.home_list_key.is_empty() { let l = &self.screens.home_list; let top = l.logical_scroll_top(); self.m("home_scroll", json!({"item": top.item_ix, "px": f32::from(top.offset_in_item), "items": l.item_count()})); l.scroll_by(px(n)); self.ui_epoch += 1; cx.notify(); return; }
                 if self.project_page.is_some() || self.data["projectHome"].is_object() { let h = &self.screens.home_scroll; self.m("home_scroll", json!({"y": f32::from(h.offset().y), "max": f32::from(h.max_offset().height)})); let o = h.offset(); h.set_offset(point(o.x, (o.y - px(n)).min(px(0.)).max(-h.max_offset().height))); self.ui_epoch += 1; cx.notify(); return; }
                 if crate::screens::swarm::over_thread(&self.data) && self.data["bot"]["swarm"].is_object() {
-                    let at_end = self.screens.swarm_list.logical_scroll_top().item_ix >= self.screens.swarm_list.item_count();
-                    self.screens.swarm_list.scroll_by(px(n) - if at_end { self.screens.swarm_list.viewport_bounds().size.height } else { px(0.) });
+                    self.screens.swarm_list.scroll_by(px(n));
                     self.ui_epoch += 1; self.screens.parts.notify(Backplane::swarm_part, cx); cx.notify(); return;
                 }
                 if matches!(self.data["bot"]["kind"].as_str(), Some("room" | "remote")) {
-                    let list = &self.screens.room_list;
-                    let at_end = list.logical_scroll_top().item_ix >= list.item_count();
-                    list.scroll_by(px(n) - if at_end { list.viewport_bounds().size.height } else { px(0.) });
+                    self.screens.room_list.scroll_by(px(n));
                     self.ui_epoch += 1; cx.notify(); return;
                 }
-                // at the end the list's own top is past its last row, a screen below where the wheel starts from
-                let at_end = self.timeline.logical_scroll_top().item_ix >= self.timeline.item_count();
-                self.timeline.scroll_by(px(n) - if at_end { self.timeline.viewport_bounds().size.height } else { px(0.) }); self.ui_epoch += 1; cx.notify();
+                self.timeline.scroll_by(px(n)); self.ui_epoch += 1; cx.notify();
             }
             Step::NetSleep(secs) => {
                 let wait_s = if secs.is_finite() { secs.clamp(0.0, 3600.0) as u64 } else { 0 };

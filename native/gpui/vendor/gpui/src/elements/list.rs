@@ -70,6 +70,8 @@ struct StateInner {
     #[allow(clippy::type_complexity)]
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
     scrollbar_drag_start_height: Option<Pixels>,
+    // A new measurement changes that row alone, even with thousands still unseen.
+    initial_row_height: Option<Pixels>,
     measuring_behavior: ListMeasuringBehavior,
     short_at_top: bool,
 }
@@ -236,6 +238,7 @@ impl ListState {
             scroll_handler: None,
             reset: false,
             scrollbar_drag_start_height: None,
+            initial_row_height: None,
             measuring_behavior: ListMeasuringBehavior::default(),
             short_at_top: false,
         })));
@@ -268,6 +271,7 @@ impl ListState {
             state.measuring_behavior.reset();
             state.logical_scroll_top = None;
             state.scrollbar_drag_start_height = None;
+            state.initial_row_height = None;
             state.items.summary().count
         };
 
@@ -357,20 +361,7 @@ impl ListState {
         }
 
         let state = &mut *self.0.borrow_mut();
-        let start_pixel_offset = if state.alignment == ListAlignment::Bottom && state.logical_scroll_top.is_none() {
-            let padding = state.last_padding.unwrap_or_default();
-            let viewport_h = state.last_layout_bounds.map_or(px(0.), |b| b.size.height);
-            (state.estimated_total_height() + padding.top + padding.bottom - viewport_h).max(px(0.))
-        } else {
-            state.scroll_top(&state.logical_scroll_top())
-        };
-        let y = (start_pixel_offset + distance).max(px(0.));
-        let top = if state.logical_scroll_top.is_some() {
-            state.relative_position(state.logical_scroll_top(), distance, y)
-        } else {
-            state.position_at(y)
-        };
-        state.logical_scroll_top = Some(top);
+        state.move_by(distance);
     }
 
     /// Scroll the list to the given offset
@@ -378,6 +369,10 @@ impl ListState {
         let state = &mut *self.0.borrow_mut();
         let item_count = state.items.summary().count;
         if scroll_top.item_ix >= item_count {
+            if state.alignment == ListAlignment::Bottom {
+                state.logical_scroll_top = None;
+                return;
+            }
             scroll_top.item_ix = item_count;
             scroll_top.offset_in_item = px(0.);
         }
@@ -525,12 +520,7 @@ fn dragging_through_new_measurements_preserves_both_ends() {
 
 impl StateInner {
     fn estimated_row_height(&self) -> Pixels {
-        let s = self.items.summary();
-        if s.rendered_count > 0 {
-            (s.measured_height / s.rendered_count as f32).clamp(px(36.), px(240.))
-        } else {
-            px(84.)
-        }
+        self.initial_row_height.unwrap_or(px(84.))
     }
 
     fn estimated_total_height(&self) -> Pixels {
@@ -544,12 +534,39 @@ impl StateInner {
         let avg = self.estimated_row_height();
         let start_y = cursor.start().estimated_height(avg) + scroll_top.offset_in_item;
         cursor.seek_forward(&EstimatedY(start_y + height, avg), Bias::Left);
-        scroll_top.item_ix..cursor.start().count + 1
+        scroll_top.item_ix..(cursor.start().count + 1).min(self.items.summary().count)
+    }
+
+    fn scroll_max(&self) -> Pixels {
+        let padding = self.last_padding.unwrap_or_default();
+        let height = self.last_layout_bounds.map_or(px(0.), |b| b.size.height);
+        (self.estimated_total_height() + padding.top + padding.bottom - height).max(px(0.))
+    }
+
+    // The end can move between paint and input, and a previous event in
+    // this frame may already have reached it. Never reuse a painted index.
+    fn viewport_top(&self) -> ListOffset {
+        self.logical_scroll_top.unwrap_or_else(|| match self.alignment {
+            ListAlignment::Bottom => self.position_at(self.scroll_max()),
+            ListAlignment::Top => ListOffset::default(),
+        })
+    }
+
+    fn move_by(&mut self, distance: Pixels) {
+        let max = self.scroll_max();
+        let bottom = self.alignment == ListAlignment::Bottom;
+        let following = bottom && self.logical_scroll_top.is_none();
+        let start = if following { max } else { self.scroll_top(&self.logical_scroll_top()) };
+        let y = (start + distance).clamp(px(0.), max);
+        self.logical_scroll_top = if bottom && y == max && (following || distance > px(0.)) {
+            None
+        } else {
+            Some(self.relative_position(self.viewport_top(), distance, y))
+        };
     }
 
     fn scroll(
         &mut self,
-        scroll_top: &ListOffset,
         height: Pixels,
         delta: Point<Pixels>,
         current_view: EntityId,
@@ -558,35 +575,13 @@ impl StateInner {
     ) {
         // Drop scroll events after a reset, since we can't calculate
         // the new logical scroll top without the item heights
-        if self.reset {
+        if self.reset || delta.y == px(0.) {
             return;
         }
 
-        let padding = self.last_padding.unwrap_or_default();
-        let scroll_max =
-            (self.estimated_total_height() + padding.top + padding.bottom - height).max(px(0.));
-        // Use the live logical_scroll_top if a splice happened since paint, preventing stale-offset jumps.
-        let count = self.items.summary().count;
-        let effective_top = self.logical_scroll_top.map(|mut o| {
-            if o.item_ix > count {
-                o.item_ix = count;
-                o.offset_in_item = px(0.);
-            }
-            o
-        }).unwrap_or(*scroll_top);
-        let new_scroll_top = (self.scroll_top(&effective_top) - delta.y)
-            .max(px(0.))
-            .min(scroll_max);
-
-        // Only re-pin to bottom when scrolling downward (delta.y <= 0) into the bottom edge.
-        if self.alignment == ListAlignment::Bottom && delta.y <= px(0.) && new_scroll_top == scroll_max && scroll_max > px(0.) {
-            self.logical_scroll_top = None;
-        } else {
-            self.logical_scroll_top = Some(self.relative_position(effective_top, -delta.y, new_scroll_top));
-        }
-
+        self.move_by(-delta.y);
         if self.scroll_handler.is_some() {
-            let visible_range = self.visible_range(height, scroll_top);
+            let visible_range = self.visible_range(height, &self.viewport_top());
             self.scroll_handler.as_mut().unwrap()(
                 &ListScrollEvent {
                     visible_range,
@@ -1031,7 +1026,7 @@ impl StateInner {
         let frozen = (self.scrollbar_drag_start_height.unwrap_or(content_height) + padding.top + padding.bottom - height).max(px(0.));
         let new_scroll_top = project_scroll(-point.y, frozen, scroll_max);
 
-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max && scroll_max > px(0.) {
+        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
             self.logical_scroll_top = None;
         } else {
             self.logical_scroll_top = Some(self.position_at(new_scroll_top));
@@ -1191,6 +1186,16 @@ impl Element for List {
                 }
             };
 
+        // Seed unseen rows once from the first real viewport. Recomputing the
+        // average on every edit made a single picture resize every unseen row.
+        // A top-aligned document can start with only a project header and
+        // footer. Keep the default for its unseen blocks.
+        if state.alignment == ListAlignment::Bottom && state.initial_row_height.is_none() && bounds.size.height > px(0.) {
+            let s = state.items.summary();
+            if s.rendered_count > 0 {
+                state.initial_row_height = Some((s.measured_height / s.rendered_count as f32).clamp(px(36.), px(240.)));
+            }
+        }
         state.last_layout_bounds = Some(bounds);
         state.last_padding = Some(padding);
         ListPrepaintState { hitbox, layout }
@@ -1215,14 +1220,12 @@ impl Element for List {
 
         let list_state = self.state.clone();
         let height = bounds.size.height;
-        let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
         window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
                 // Backplane: this event's own movement. `scroll` starts from the live place, which already has the frame's earlier events in it.
                 let pixel_delta = event.delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(
-                    &scroll_top,
                     height,
                     pixel_delta,
                     current_view,
