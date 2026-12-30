@@ -71,5 +71,16 @@ do { // an older hub knows no `have`: the whole each time
 check(BytePatch.result(utf("{\"id\":1,\"t\":\"reply\",\"ok\":true,\"result\":{}}"), id: 1) == nil, "a frame of another form")
 check(BytePatch.result(utf("{\"t\":\"reply\",\"id\":2,\"ok\":true,\"result\":{}}"), id: 1) == nil, "another call's frame")
 
+func sliced(_ json: String) -> Data? {
+    let bytes = utf(json)
+    let reply = try! JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+    return BytePatch.objectResult(bytes, id: 7, reply: reply)
+}
+let body = #"{"entries":[{"text":"🐈 } \"/"}],"next":null}"#
+check(sliced("{\"t\":\"reply\",\"id\":7,\"ok\":true,\"result\":\(body)}") == utf(body), "exact nested object")
+check(sliced(#"{"t":"reply","id":7,"ok":true,"result":{},"more":1}"#) == nil, "metadata after the result falls back")
+check(sliced(#"{"t":"reply","id":7,"ok":true,"result":null}"#) == nil, "keep null handling")
+check(sliced(#"{"id":7,"t":"reply","ok":true,"result":{}}"#) == nil, "other field order falls back")
+
 print("byte patch: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
