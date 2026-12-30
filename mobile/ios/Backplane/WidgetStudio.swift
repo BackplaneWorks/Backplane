@@ -49,7 +49,7 @@ struct WidgetStudio: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(Tr.k("surface.studio.make")).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text)
             TextField(Tr.k("surface.studio.hint"), text: $asked, axis: .vertical).dui(15).lineLimit(2...6).padding(10).dbox().accessibilityIdentifier("studio.prompt")
-            Button { Task { await make() } } label: { HStack(spacing: 8) { if sending { ProgressView().controlSize(.small) } else { Image(systemName: "wand.and.stars") }; Text(Tr.k("surface.studio.make.go")) } }
+            Button { let request = WidgetRequest(words: asked), hub = client.usingKey; Task { await make(request, hub: hub) } } label: { HStack(spacing: 8) { if sending { ProgressView().controlSize(.small) } else { Image(systemName: "wand.and.stars") }; Text(Tr.k("surface.studio.make.go")) } }
                 .buttonStyle(DButton(primary: true, lines: 2)).disabled(sending || asked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("studio.make")
             if !note.isEmpty { Label(note, systemImage: "checkmark.circle.fill").dui(13).foregroundStyle(BackplaneDesign.ok) }
             if !problem.isEmpty { Label(problem, systemImage: "exclamationmark.triangle.fill").dui(13).foregroundStyle(BackplaneDesign.bad) }
@@ -81,12 +81,13 @@ struct WidgetStudio: View {
         for h in s.hubs { out += await WidgetStore.list(h, hidden: s.hidden.contains(h.key)).map { Item(hub: h, widget: $0) } }
         items = out.sorted { ($0.widget.title, $0.id) < ($1.widget.title, $1.id) }; loaded = true
     }
-    private func make() async {
+    private func make(_ request: WidgetRequest, hub: String) async {
+        guard !sending else { return }
         sending = true; problem = ""; note = ""
         defer { sending = false }
         if !center.loaded { await center.load() }
-        guard let t = TalkTarget.bub.resolve(center.overview, preferred: client.usingKey) else { problem = Tr.k("surface.talk.nobody"); return }
-        do { try await SurfaceHubs.send(t.hub, thread: t.thread, WidgetAsk.make(asked)); note = Tr.k("surface.studio.asked"); asked = "" } catch { problem = SurfaceError.text(error) }
+        guard let t = TalkTarget.bub.resolve(center.overview, preferred: hub) else { problem = Tr.k("surface.talk.nobody"); return }
+        do { try await SurfaceHubs.send(t.hub, thread: t.thread, WidgetAsk.make(request.words)); note = Tr.k("surface.studio.asked"); asked = request.remaining(asked) } catch { problem = SurfaceError.text(error) }
     }
     /// Its maker changes it, or Bub when it has none.
     @discardableResult private func tell(_ i: Item, _ text: String) async -> String? {

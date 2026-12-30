@@ -41,6 +41,11 @@ enum JSONValue: Codable, Hashable {
     static func parse<T: Encodable>(_ v: T) -> JSONValue { (try? JSONEncoder().encode(v)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) } ?? .null }
 }
 
+struct WidgetRequest {
+    let words: String
+    func remaining(_ current: String) -> String { words == current ? "" : current }
+}
+
 /// One stored widget.
 struct HubWidget: Codable, Hashable, Identifiable {
     var id = "", title = "", how = "", by = ""
