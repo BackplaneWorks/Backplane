@@ -16,6 +16,12 @@ enum ImprovementSend {
     }
 }
 
+struct FocusPreferences: Decodable, Equatable {
+    var enabled: Bool
+    var soloCalendar: Bool
+    var rhythm: String
+}
+
 struct BotNameField {
     var text = ""
     private var previous: String?

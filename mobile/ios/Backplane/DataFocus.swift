@@ -553,19 +553,16 @@ struct DataFocusView: View {
 /// Settings › Agents card for opting into Executive Focus (Chief of Staff). Off by default.
 struct DataFocusSettingsCard: View {
     let client: DataClient
-    @State private var enabled = false
-    @State private var soloCalendar = false
-    @State private var rhythm = "adaptive"
+    @State private var settings = FocusPreferences(enabled: false, soloCalendar: false, rhythm: "adaptive")
+    @State private var busy = false
+    @State private var failure = ""
 
     var body: some View {
         DSettingsCard(Tr.t("Executive Focus")) {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: Binding(
-                    get: { enabled },
-                    set: { v in
-                        enabled = v
-                        Task { await setFocusEnabled(v) }
-                    }
+                    get: { settings.enabled },
+                    set: setFocusEnabled
                 )) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(Tr.t("Executive Focus (Chief of Staff)"))
@@ -578,7 +575,7 @@ struct DataFocusSettingsCard: View {
                 }
                 .accessibilityIdentifier("settings.focus.enabled")
 
-                if enabled {
+                if settings.enabled {
                     Divider()
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -591,11 +588,8 @@ struct DataFocusSettingsCard: View {
                         }
                         Spacer()
                         Picker("", selection: Binding(
-                            get: { rhythm },
-                            set: { v in
-                                rhythm = v
-                                Task { await setKey("focus.rhythm", v) }
-                            }
+                            get: { settings.rhythm },
+                            set: { v in change("focus.rhythm", v) }
                         )) {
                             Text(Tr.t("Adaptive")).tag("adaptive")
                             Text(Tr.t("Manual")).tag("manual")
@@ -605,11 +599,8 @@ struct DataFocusSettingsCard: View {
                     }
                     Divider()
                     Toggle(isOn: Binding(
-                        get: { soloCalendar },
-                        set: { v in
-                            soloCalendar = v
-                            Task { await setSoloCalendar(v) }
-                        }
+                        get: { settings.soloCalendar },
+                        set: setSoloCalendar
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(Tr.t("Solo personal calendar blocks"))
@@ -622,33 +613,40 @@ struct DataFocusSettingsCard: View {
                     }
                     .accessibilityIdentifier("settings.focus.solo_calendar")
                 }
+                if !failure.isEmpty { Text(verbatim: failure).dui(12).foregroundStyle(BackplaneDesign.bad) }
             }
             .padding(14)
+            .disabled(busy)
         }
-        .task { await load() }
-    }
-
-    private func load() async {
-        if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
-            let reply = raw.dict
-            let obj = (reply["result"] as? [String: Any]) ?? reply
-            enabled = obj["enabled"] as? Bool ?? false
-            soloCalendar = obj["soloCalendar"] as? Bool ?? false
-            rhythm = obj["rhythm"] as? String ?? "adaptive"
+        .task {
+            guard !busy else { return }
+            busy = true
+            await request("focus.get", [:], hub: client.usingKey)
         }
     }
 
-    private func setFocusEnabled(_ v: Bool) async {
-        await setKey("focus.enabled", v ? "on" : "off")
+    private func setFocusEnabled(_ value: Bool) { change("focus.enabled", value ? "on" : "off") }
+    private func setSoloCalendar(_ value: Bool) { change("focus.solo_calendar", value ? "on" : "off") }
+
+    private func change(_ key: String, _ value: String) {
+        guard !busy else { return }
+        busy = true
+        let hub = client.usingKey
+        Task { await request("focus.setting.set", ["key": key, "value": value], hub: hub) }
     }
 
-    private func setSoloCalendar(_ v: Bool) async {
-        await setKey("focus.solo_calendar", v ? "on" : "off")
-    }
-
-    private func setKey(_ key: String, _ value: String) async {
-        _ = try? await client.call("focus.setting.set", ["key": key, "value": value], as: FocusJSONValue.self)
-        await load()
+    private func request(_ method: String, _ params: [String: Any], hub: String) async {
+        defer { busy = false }
+        guard hub == client.usingKey else { return }
+        do {
+            let reply: FocusPreferences = try await client.call(method, params)
+            guard !Task.isCancelled, hub == client.usingKey else { return }
+            settings = reply
+            failure = ""
+        } catch {
+            guard !Task.isCancelled, hub == client.usingKey else { return }
+            failure = error.localizedDescription
+        }
     }
 }
 

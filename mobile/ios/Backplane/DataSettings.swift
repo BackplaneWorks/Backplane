@@ -943,7 +943,7 @@ struct DataSettingsPageView: View {
             }
         }
 
-        DataFocusSettingsCard(client: client)
+        DataFocusSettingsCard(client: client).id(client.usingKey)
 
         if client.has("sandbox") {
             DSettingsCard(Tr.t("Sandbox")) {
