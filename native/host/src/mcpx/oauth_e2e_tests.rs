@@ -8,6 +8,7 @@ use super::{
     oauth::{self, CallbackMode, OAuthConfig, OAuthManager, TokenError},
 };
 use crate::{google::oauth as goauth, hub::Hub, settings::vault};
+use futures_util::FutureExt;
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -430,14 +431,16 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
 
     // 5. Blocked request waits on wait_for_auth, then wakes up with fresh token as soon as OAuth finishes!
     let (_aid3, auth_url3) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
-    let mgr_wait = mgr.clone();
     let waiter_url = srv.mcp_url();
-    let waiter = tokio::spawn(async move { mgr_wait.wait_for_auth("nordic", &waiter_url).await });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    let mut waiter = Box::pin(mgr.wait_for_auth("nordic", &waiter_url));
+    assert!(waiter.as_mut().now_or_never().is_none(), "wait_for_auth must park while sign-in is pending");
     let (_r3, q3) = srv.approve_auth_url(&auth_url3);
     let ok_reply = mgr.handle_callback_query(&q3).await;
     assert_eq!(ok_reply.status, "200 OK");
-    let resumed_tok = waiter.await.unwrap().expect("wait_for_auth must resume with fresh token");
+    let resumed_tok = tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("wait_for_auth must wake up after callback")
+        .expect("wait_for_auth must resume with fresh token");
     assert!(resumed_tok.starts_with("at_secret_tok_"));
 
     // 6. Dead refresh grant (400 invalid_grant) transitions cleanly to AuthRequired / Session expired
@@ -494,13 +497,14 @@ async fn e2e_security_hardening_cancel_dcr_reuse_and_wrapper_401_retry() {
 
     // 5. Immediate wait_for_auth exit on cancel() (must NOT hang for timeout!)
     mgr.disconnect("esp3").await;
-    let mgr_cancel = mgr.clone();
-    let t0 = std::time::Instant::now();
     let cancel_url = srv.mcp_url();
-    let waiter = tokio::spawn(async move { mgr_cancel.wait_for_auth("esp3", &cancel_url).await });
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    let mut waiter = Box::pin(mgr.wait_for_auth("esp3", &cancel_url));
+    assert!(waiter.as_mut().now_or_never().is_none(), "wait_for_auth must park while signed out");
+    let t0 = std::time::Instant::now();
     mgr.cancel("esp3");
-    let res = waiter.await.unwrap();
+    let res = tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("wait_for_auth must exit immediately on cancel");
     assert!(res.is_err(), "wait_for_auth must return Err on cancel");
     assert!(t0.elapsed() < Duration::from_secs(2), "wait_for_auth must exit immediately on cancel, took {:?}", t0.elapsed());
 
@@ -604,7 +608,6 @@ fn wrapper(url: String, endpoint: String, method: &'static str) -> tokio::task::
 
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() {
-    use futures_util::FutureExt;
     let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let srv = MockOAuthMcpServer::start(true).await;
     let (home, hub, _) = test_hub_and_oauth("mcp-oauth-quiet").await;
