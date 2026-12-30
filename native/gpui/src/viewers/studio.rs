@@ -612,6 +612,9 @@ pub struct Studio {
     still: bool,
     high: bool,
     pub fallback: bool,
+    /// The hub has no renderer at all (it is not part of the release), and whether the person pressed for it (`trouble`).
+    absent: bool,
+    pressed: bool,
     status: String,
     /// The parts drawn as simple shapes, having no 3D model; empty when every part has its own.
     standins: String,
@@ -771,6 +774,10 @@ impl Studio {
         }
         false
     }
+    /// Whether the 3D page says the renderer did not start: not when there is none to start, unless the person asked for it.
+    pub fn trouble(&self) -> bool {
+        self.fallback && (!self.absent || self.pressed)
+    }
     fn fail(&mut self) {
         self.child = None;
         self.request = 0;
@@ -800,6 +807,7 @@ impl Studio {
         }
         self.blob.clear();
         self.fallback = false;
+        self.absent = false;
         self.status = t("sexcrandr.starting");
         self.ask(
             tx,
@@ -863,6 +871,7 @@ impl Backplane {
         }
         self.studio_leave_editor(cx);
         let st = &mut self.screens.studio;
+        st.pressed = true;
         match action {
             "next" => st.shot = (st.shot + 1) % SHOTS.len(),
             "refresh" => {
@@ -914,6 +923,7 @@ impl Backplane {
         }
         st.request = 0;
         let r = &reply["result"];
+        st.absent = r["absent"] == true;
         let phase = r["phase"].as_str().unwrap_or_default();
         if let Some(job) = r["job"].as_str() {
             st.job = job.into();
@@ -1152,6 +1162,7 @@ impl Backplane {
         let st = &mut self.screens.studio;
         if st.parked.is_some() || st.key != key || st.thread != thread || st.local != local {
             let png = st.thread.is_empty() && st.high;
+            let pressed = st.thread.is_empty() && st.pressed;
             let resume = st.parked.is_some() && st.key == key;
             let width = st.width;
             let warm = if local && st.local && st.thread == thread {
@@ -1168,6 +1179,7 @@ impl Backplane {
             st.pcb = key.splitn(3, '|').nth(2)?.into();
             st.still = png;
             st.high = png;
+            st.pressed = pressed;
             st.start(&self.tx);
             if resume && let Some(p) = st.child.as_ref() {
                 let files = p.dependencies.clone();
@@ -1696,6 +1708,21 @@ mod tests {
         assert_eq!(board_key(&v), None);
         assert!(board_key(&json!({"open":"mech","key":"2|root|"})).is_none());
         assert!(board_key(&json!({"open":"3d","key":"2|root|"})).is_some());
+    }
+
+    #[test]
+    fn a_renderer_that_is_not_installed_is_no_failure_until_it_is_asked_for() {
+        let mut st = Studio::default();
+        assert!(!st.trouble());
+        st.fail();
+        assert!(st.trouble(), "one that is there and did not start");
+        st.absent = true;
+        assert!(!st.trouble(), "none to start");
+        st.pressed = true;
+        assert!(st.trouble(), "the person pressed for it");
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        st.start(&tx);
+        assert!(!st.trouble() && !st.absent, "a new start asks again");
     }
 
     #[test]

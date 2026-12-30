@@ -121,8 +121,11 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
         return check_revision(home, &root, p["pcb"].as_str(), expected).await;
     }
     ensure!(matches!(action, "status" | "start"), "Unknown action");
-    let Some(inst) = runtime::probe(home).filter(|i| i.is_wgpu && i.prep_cli.is_some()) else {
-        return Ok(json!({"phase":"unavailable"}));
+    let found = runtime::probe(home);
+    // `absent`: the program is not part of this installation, so there is nothing to start and nothing that failed.
+    let absent = found.is_none();
+    let Some(inst) = found.filter(|i| i.is_wgpu && i.prep_cli.is_some()) else {
+        return Ok(json!({"phase":"unavailable","absent":absent}));
     };
     let root = crate::files::root_of(hub, thread)
         .await
