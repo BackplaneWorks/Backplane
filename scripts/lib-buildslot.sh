@@ -111,7 +111,7 @@ bq_scope() { BQ_SCOPE=()
 # $d/boatline.<ns>.<pid>.<start> for a Boat box. A job takes its tickets when it first has to wait, both under the time it came: the local one unless
 # it is Boat-only (BUILD_SLOTS=0), the Boat one once it may offload. Only the oldest live ticket of a line tries, so each slot or box goes to
 # the job that has waited longest among those that can use it: a job that cannot offload never holds up the Boat line, nor a Boat-only one the local.
-# The tickets go when the command starts (a slot: inside the slot; a box: just before it is tried, and back under the same names if every box was busy).
+# The tickets go when the command starts (a slot: inside the slot; a box: inside the box lease, and back under the same names if the box could not run it).
 # BQ_FAIR=0: no line, take whatever is free (a build a person waits for). The main builder (BQ_MAIN) has its reserved slot and never queues here.
 # a ticket names its waiter by pid and start time (<pre>.<ns>.<pid>.<start>): a pid given out again is not the waiter
 # Every waiter checks the tickets before its own. Parse in this shell so
@@ -229,10 +229,10 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       [ -n "${BQ_OFFLOAD:-}" ] && [ -z "${BQ_MAIN:-}" ] && [ $((tick % 5)) = 0 ] && bq_offload_now "$tick" "$offload_after" && mine=boat
     fi
     if [ "${mine%boat}" != "$mine" ] && bo_ready; then
-      bq_untake; bo_try "$@"; rc=$?
-      case "$rc" in 98) [ -z "$t" ] || bt=$(bq_now); bq_retake;;
-        94) [ -n "$local_ok" ] || return 94; BQ_OFFLOAD=; boat_ok=; bt=; bq_retake;;   # (bo_fault said why) only a slot here is left for this job
-        200) bq_retake;; *) return "$rc";; esac
+      BQ_UNTAKE_DIR=$d BQ_UNTAKE_ME=${t:+$me} bo_try "$@"; rc=$?
+      case "$rc" in 98) bq_untake; [ -z "$t" ] || bt=$(bq_now); bq_retake;;
+        94) bq_untake; [ -n "$local_ok" ] || return 94; BQ_OFFLOAD=; boat_ok=; bt=; bq_retake;;   # (bo_fault said why) only a slot here is left for this job
+        200) bq_retake;; *) bq_untake; return "$rc";; esac
     fi
     if [ "$waited" = 0 ]; then waited=1; [ -z "$cb" ] || "$cb" "$(bq_slots)"
       if [ -n "$fair" ]; then
