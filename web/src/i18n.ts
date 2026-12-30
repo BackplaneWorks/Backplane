@@ -9,11 +9,16 @@ const localeListeners = new Set<(locale: string) => void>();
 
 // Reverse lookup: English string -> catalog key (mirrors GPUI's trs() for hub-supplied labels & whys).
 const EN_TO_KEY = new Map<string, string>();
-for (const [k, v] of Object.entries(CATALOGS.en || {})) {
-  if (typeof v === "string" && !EN_TO_KEY.has(v)) {
-    EN_TO_KEY.set(v, k);
+/** Takes up the words that come with a chunk of the page (the viewer pane's), for `t` and `trs`. */
+export function addWords(more: typeof CATALOGS): void {
+  for (const lang in more) CATALOGS[lang] = { ...CATALOGS[lang], ...more[lang] };
+  for (const [k, v] of Object.entries(more.en || {})) {
+    if (typeof v === "string" && !EN_TO_KEY.has(v)) {
+      EN_TO_KEY.set(v, k);
+    }
   }
 }
+addWords(CATALOGS);
 
 function detectLocale(): string {
   const nav = (typeof navigator !== "undefined" && navigator.language) ? navigator.language.toLowerCase() : "en";

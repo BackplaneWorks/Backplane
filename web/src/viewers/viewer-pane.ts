@@ -3,7 +3,10 @@
 // Panel-C header: `page · file`, Layers, Fit, Follow agent, Close. No KiCad toggle, no Split pane, no compare kinds.
 // Shared empty/loading/error states honor the hub's `retryable` flag and send `force: true` on Retry.
 
-import { folderSilent, onLocaleChange, refusedLine, t, trs } from "../i18n";
+import { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "../i18n";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore virtual module injected by web/build.ts: the words only this chunk says
+import { CATALOGS } from "virtual:i18n";
 import type { ViewerHostApi } from "../app";
 import type { RailEntry } from "../rail";
 import { decodeCbor, decodePlot2DFrame, isPlotFrame, type BloodFfiScenePayload, type CborValue, type Plot2DFrame, type PlotChunk } from "./cbor";
@@ -48,6 +51,8 @@ import {
   SOLID_VIEW_PRESETS,
   type ViewerRef,
 } from "./viewer-tools";
+
+addWords(CATALOGS);
 
 // Lazy chunks: a runtime path keeps them out of app.js. A failed load is forgotten, so the next try fetches again.
 const lazyMods: Record<string, Promise<unknown> | undefined> = {};
