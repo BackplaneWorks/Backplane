@@ -52,6 +52,14 @@ pub struct Filing { pub origin: super::mail::Origin, pub to: String, pub text: S
 /// One delivery a firing makes after its events are logged
 pub struct Wake { pub thread: String, pub msg: String, pub text: String, pub origin: Option<(String, String, String)> }
 
+/// The threads a routine's message is on its way to now (each once for every message).
+pub(super) type WakingUp = std::sync::Mutex<Vec<String>>;
+struct WakeUp<'a> { set: &'a WakingUp, thread: String }
+impl<'a> WakeUp<'a> { fn new(set: &'a WakingUp, thread: &str) -> Self { set.lock().unwrap_or_else(|e| e.into_inner()).push(thread.into()); WakeUp { set, thread: thread.into() } } }
+impl Drop for WakeUp<'_> { fn drop(&mut self) { let mut g = self.set.lock().unwrap_or_else(|e| e.into_inner()); if let Some(i) = g.iter().position(|t| *t == self.thread) { g.remove(i); } } }
+/// A routine that fired: the wake to deliver, if it has one.
+type Fired<'a> = Option<(WakeUp<'a>, Wake)>;
+
 impl Bots {
     /// bots.routine {bot, routine?, name, schedule|cron | at, tz?, prompt, on?, keep?}
     pub(super) async fn routine(&self, id: &Value, p: &Value) -> Vec<Value> {
@@ -118,7 +126,8 @@ impl Bots {
     }
 
     /// The firing of one routine: serialized by `tx_lock()`, with `bots.world` dropped before any IO, `commit_many`, or mail filing.
-    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: Option<u64>) -> Result<bool, String> {
+    /// None: it does not fire. The bot's wake is the caller's to deliver (`wake_bot`), once it has let `tx_lock()` go: a bot that takes its time must hold up nobody's room.
+    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: Option<u64>) -> Result<Option<Fired<'_>>, String> {
         let th = if r.kind == "remind" {
             let w = self.world_read().await;
             w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default()
@@ -129,7 +138,7 @@ impl Bots {
         let nr = self.hub.setting("notify.reminders").await.unwrap_or_default();
         let (ev, wake, filing) = {
             let w = self.world_read().await;
-            let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(false) };
+            let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(None) };
             if let Some(slot) = gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
                 ev.extend(w.ops(now, &[super::uber::b_fired(&super::uber::gid(&w.me(), &r.id), slot)]));
             }
@@ -137,9 +146,9 @@ impl Bots {
         };
         self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
         if let Some(f) = filing { if let Err(e) = self.file_mail_tx(tx, now, &f.origin, &f.to, &f.text, &f.msg).await { eprintln!("bots: could not file a mail: {e}") } }
-        if let Some(k) = wake { let _ = self.inbox_deliver(&k).await; }
-        Ok(true)
+        Ok(Some(wake.map(|k| (WakeUp::new(&self.waking_up, &k.thread), k))))
     }
+    async fn wake_bot(&self, f: Fired<'_>) { if let Some((_up, k)) = f { let _ = self.inbox_deliver(&k).await; } }
 
     /// bots.routine_run {routine}: run now; a done or removed routine is not run again
     pub(super) async fn routine_run(&self, id: &Value, routine: &str) -> Vec<Value> {
@@ -153,8 +162,11 @@ impl Bots {
             (r, is_uber, th)
         };
         // a second Run while its turn still runs: nothing more (the row says it is running); checked outside `bots.world` so `state.read` is never nested.
-        if !is_uber && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
-        match self.fire_commit(&tx, &r, now, 0, None).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
+        // or its message is still on its way to the bot
+        let up = super::api::turn_running(&th) || self.waking_up.lock().unwrap_or_else(|e| e.into_inner()).contains(&th);
+        if !is_uber && super::api::routine_running(up, r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
+        let fired = self.fire_commit(&tx, &r, now, 0, None).await; drop(tx);
+        match fired { Ok(f) => { if let Some(f) = f { self.wake_bot(f).await } vec![ok(id)] } Err(e) => vec![err(id, &e)] }
     }
 
     /// Bots.tick.routines: every routine due at `now` runs once. Each is decided on the world the one before it left (Bots.tick.state): an uberbot's op counter moves within a tick,
@@ -198,7 +210,8 @@ impl Bots {
             };
             if !is_due { continue }
             if uber && !self.world_read().await.fires(&gid, slot) { continue }
-            if let Ok(true) = self.fire_commit(&tx, &r, now, i, uber.then_some(slot)).await { n += 1 }
+            let fired = self.fire_commit(&tx, &r, now, i, uber.then_some(slot)).await; drop(tx);
+            if let Ok(Some(f)) = fired { self.wake_bot(f).await; n += 1 } // one after the other, as before: only the lock is free meanwhile
         }
         n
     }

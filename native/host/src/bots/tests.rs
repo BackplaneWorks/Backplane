@@ -1355,3 +1355,29 @@ async fn owner_legacy_reads_hub_store_emits_zero_commits_when_pending_restores_c
 pub(crate) async fn start_recording(hub: Arc<Hub>) -> Arc<Bots> {
     Bots::start_with(hub, Arc::new(Arc::new(Rec::default()))).await
 }
+
+/// A bot that takes a routine's message only when it is let go.
+#[derive(Default)] struct SlowInbox { asked: tokio::sync::Notify, go: tokio::sync::Notify, got: StdMutex<Vec<String>> }
+impl Inbox for Arc<SlowInbox> {
+    fn deliver<'a>(&'a self, _: &'a str, _: &'a str, text: &'a str, _: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.asked.notify_one(); self.go.notified().await; self.got.lock().unwrap().push(text.into()); Ok(()) }) }
+    fn stop<'a>(&'a self, _: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+    fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+}
+/// While a routine's message waits for its bot, rooms and other bots go on; a second Run meanwhile sends nothing more, and routines due together are still delivered in order.
+#[tokio::test] async fn a_routine_whose_bot_is_slow_holds_up_no_room() {
+    const LONG: std::time::Duration = std::time::Duration::from_secs(20);
+    let home = crate::plat::tmp::dir("bots-slow-routine"); std::fs::write(home.join("events.jsonl"), "").unwrap();
+    let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let slow = Arc::new(SlowInbox::default()); let bots = Bots::start_with(hub.clone(), Arc::new(slow.clone())).await; let ada = bot(&hub, "ada").await; let past = 1_000_000u64;
+    for r in ["r1", "r2"] { for e in [json!({"$":"RoutineSet","id":r,"bot":ada,"name":r,"cron":"","prompt":"go","on":true,"at":past}), json!({"$":"RoutinePlan","id":r,"once":past + 10,"tz":"person","kind":"","at":past})] { hub.commit(&e).await.unwrap(); } }
+    let room = |n: &'static str| { let hub = hub.clone(); async move { tokio::time::timeout(LONG, rpc(&hub, "bots.room", json!({"name":n,"bots":[]}))).await.expect("a room does not wait for the bot") } };
+    let tick = { let b = bots.clone(); tokio::spawn(async move { b.tick_at(past + 20).await }) };
+    for n in ["one", "two"] { slow.asked.notified().await; room(n).await; slow.go.notify_one(); }
+    assert_eq!(tick.await.unwrap(), 2); assert_eq!(*slow.got.lock().unwrap(), ["[routine: r1]\ngo", "[routine: r2]\ngo"]);
+    hub.commit(&json!({"$":"RoutineSet","id":"r3","bot":ada,"name":"r3","cron":"30 9 * * *","prompt":"go","on":true,"at":past})).await.unwrap();
+    let run = || { let hub = hub.clone(); tokio::spawn(async move { rpc(&hub, "bots.routine_run", json!({"routine":"r3"})).await }) };
+    let first = run(); slow.asked.notified().await; room("three").await;
+    let again = tokio::time::timeout(LONG, run()).await.expect("the second Run is answered").unwrap(); assert_eq!(again["ok"], true, "{again}"); assert!(!first.is_finished());
+    slow.go.notify_one(); assert_eq!(first.await.unwrap()["ok"], true); assert_eq!(slow.got.lock().unwrap().len(), 3, "run once");
+}
