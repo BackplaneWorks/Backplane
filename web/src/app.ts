@@ -721,6 +721,7 @@ function mountApp(): void {
     onPost: async (room, text, attachments) => {
       await hub.rpc("swarm.post", { room, text, attachments, clientId: makeClientId() });
     },
+    drafts: draftStore,
     canDeletePosts: () => hub.hasFeature("delete"),
     onDeletePost: async (room, id) => {
       try { await hub.rpc("room.post.delete", postDeleteParams(room, id)); }
