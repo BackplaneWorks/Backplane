@@ -650,7 +650,9 @@ async fn a_kept_terminal_waits_for_its_link_and_then_ends() {
     let (tap, bystander) = (Tap::new(&hub, later), Tap::new(&hub, other));
     let read = json!({"thread":key}); let closed = machine_owner(&hub, other, "machine.term.read", &json!({"thread":"rterm:1"})).await.unwrap_err();
     t.take_over(other, "p2", &key).await; assert_eq!(machine_owner(&hub, other, "machine.term.read", &read).await.unwrap_err(), closed, "another link hears nothing of it");
-    t.take_over(later, "p1", &key).await; let r = machine_owner(&hub, later, "machine.term.read", &read).await.unwrap();
+    t.take_over(later, "p1", &key).await;
+    t.kill_if(&key, true).await; // a pending expiry from before takeover
+    let r = machine_owner(&hub, later, "machine.term.read", &read).await.unwrap();
     assert_eq!((r["state"].as_str(), r["reset"].clone()), (Some("running"), json!([80,20])));
     t.take_over(other, "p1", &key).await; assert!(machine_owner(&hub, other, "machine.term.read", &read).await.is_err(), "it has a window");
     machine_owner(&hub, later, "machine.term.write", &json!({"thread":key,"text":"echo is $((n+1))\n"})).await.unwrap();
