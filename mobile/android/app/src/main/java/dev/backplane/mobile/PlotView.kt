@@ -1044,8 +1044,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
     // in paint order); runs on the GL thread
     fun load(chunks: List<PlotChunk>, fresh: Set<Int>, fam: String? = null) {
         loadedFam = fam
-        val caps = Floats()
-        val tris = Floats()
+        val caps = PlotFloats(chunks.sumOf { it.caps.size })
+        val tris = PlotFloats(chunks.sumOf { it.tris.size })
         val out = ArrayList<Layer>()
         var i = 0
         while (i < chunks.size) {

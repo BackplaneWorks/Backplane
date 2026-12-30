@@ -235,6 +235,23 @@ fun plotPick(
     return best
 }
 
+/** A complete plot knows its size before the GL thread walks the layers in paint order. */
+internal class PlotFloats(count: Int) {
+    private val data = FloatArray(count)
+    var size = 0
+        private set
+
+    fun addAll(xs: FloatArray) {
+        xs.copyInto(data, size)
+        size += xs.size
+    }
+
+    fun array(): FloatArray {
+        check(size == data.size)
+        return data
+    }
+}
+
 class Floats {
     private var a = FloatArray(64)
     var size = 0

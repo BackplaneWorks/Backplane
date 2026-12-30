@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlotUploadTest {
+    @Test fun plotFloatsKeepPaintOrderAndHandOffTheSameStorage() {
+        val pieces = listOf(floatArrayOf(-0f, 1f), floatArrayOf(), FloatArray(4097) { it.toFloat() })
+        val packed = PlotFloats(pieces.sumOf { it.size })
+        val old = Floats()
+        for (i in listOf(2, 1, 0)) {
+            packed.addAll(pieces[i])
+            old.addAll(pieces[i])
+            assertEquals(old.size, packed.size)
+        }
+        assertTrue(old.array().contentEquals(packed.array()))
+        assertSame(packed.array(), packed.array())
+        assertEquals(0, PlotFloats(0).array().size)
+    }
+
     @Test fun emptyAllocatesZeroAndUploadsNothing() {
         var allocBytes = -1
         var calls = 0
