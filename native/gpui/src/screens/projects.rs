@@ -20,8 +20,8 @@ pub struct Projects {
     pub folder_ix: Option<usize>, pub folder_scroll: ScrollHandle,
     /// The project page's own reads: `project.home` (the folder's goal and notes, board and files) and `fab.look {project}` (the parts its fab files name).
     pub home: Home,
-    /// The page's Edit: (the thread it opened, the text for its composer), put there once that thread is on show.
-    pub intent_edit: Option<(String, String)>,
+    /// The page's Edit: (the thread it opened, the text for its composer, the hub was asked), put there once that thread is on show.
+    pub intent_edit: Option<(String, String, bool)>,
     /// A board row of the page: (the thread it opened, the board, when), shown there (`view-board`) once that thread's Board page lists it.
     pub board_edit: Option<(String, String, std::time::Instant)>,
     /// The page's viewer buttons: (the thread it opened, the view kind), sent as `view-kind` once that thread is on show.
@@ -62,6 +62,26 @@ pub struct Projects {
 
 /// What Edit puts in the composer: `/intent` and the goal and notes (the hub's `intent_edit`; its Send saves them), the template for none.
 /* i18n-ok: the intent file's headings, sent to the hub */ pub fn intent_draft(intent: &str) -> String { format!("/intent\n{}", if intent.trim().is_empty() { "# Goal\n\n# Parts\n\n# Notes\n" } else { intent }) }
+
+/// The longest draft the hub keeps while the goal is edited (its session/actor.rs).
+const ASIDE_MAX: usize = 128 << 10;
+#[derive(Debug, PartialEq)]
+pub enum IntentStep { /** its thread is not here yet, or the hub's answer is not */ Wait, /** the person went elsewhere, or is editing the goal in that box already */ Drop, /** the hub keeps no draft this long, so it stays */ TooLong, Ask }
+/// The page's Edit, at each picture: `here`: its thread is the one selected, no page over it; `shown`: the hub's picture of it is there; `held`: what its box holds.
+pub fn intent_step(here: bool, shown: bool, asked: bool, held: &str) -> IntentStep {
+    if asked { return IntentStep::Wait }
+    if !here { return IntentStep::Drop }
+    if !shown { return IntentStep::Wait }
+    if held.trim_start().starts_with("/intent\n") { return IntentStep::Drop }
+    if held.len() > ASIDE_MAX { IntentStep::TooLong } else { IntentStep::Ask }
+}
+/// What the hub puts in the box of `th` for the page's Edit. It has not always read the goal by then, and its empty template saved would wipe the goal: then
+/// the page's own text goes in, and the hub is to be told of it (true).
+pub fn intent_text(edit: &mut Option<(String, String, bool)>, th: &str, text: String) -> (String, bool) {
+    if !text.starts_with("/intent\n") || !edit.as_ref().is_some_and(|e| e.2 && e.0 == super::attach::raw_id(th)) { return (text, false) }
+    let own = edit.take().map(|e| e.1).unwrap_or_default();
+    if text == intent_draft("") && own != text { (own, true) } else { (text, false) }
+}
 
 /// What the hub said of the project on show (asked when its page opens; an answer for another project is dropped).
 #[derive(Default)]
@@ -467,13 +487,19 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
             if let Some(t) = give_back(text, &now, &mut this.screens.projects.restore) { this.input.update(cx, |i, cx| i.set(t, cx)); }
         }
     }
-    // the page's Edit opened its thread: once that thread is on show, the goal and notes go in its composer
-    if let Some((th, text)) = this.screens.projects.intent_edit.clone() {
-        let shown = string(&this.data["thread"], "id"); let shown = shown.rsplit('|').next().unwrap_or("").to_string();
-        if shown == th && this.selected.rsplit('|').next() == Some(th.as_str()) {
-            this.screens.projects.intent_edit = None;
-            this.input.update(cx, |i, cx| i.set(text.clone(), cx));
-            let _ = this.tx.try_send(Command::Draft(text));
+    // the page's Edit opened its thread: once that thread is on show, the hub puts what its box holds aside (the Save gives it back) and the goal and notes in
+    if let Some((th, _, asked)) = this.screens.projects.intent_edit.clone() {
+        let here = this.project_page.is_none() && super::attach::raw_id(&this.selected) == th;
+        let shown = super::attach::raw_id(this.data["thread"]["id"].as_str().unwrap_or("")) == th && this.data["thread"]["loading"] != true;
+        let held = this.input.read(cx).content.to_string();
+        match intent_step(here, shown, asked, &held) {
+            IntentStep::Wait => {}
+            IntentStep::Drop => this.screens.projects.intent_edit = None,
+            IntentStep::TooLong => { this.screens.projects.intent_edit = None; this.error = crate::i18n::t("gpui.hub.text.long"); }
+            // (the draft first: the hub was not told of one that came back with the window)
+            IntentStep::Ask => if this.tx.try_send(Command::Draft(held)).is_ok() && this.tx.try_send(Command::Action("fab-edit".into(), String::new())).is_ok() {
+                if let Some(e) = &mut this.screens.projects.intent_edit { e.2 = true; }
+            }
         }
     }
     if let Some((th, rel, at)) = this.screens.projects.board_edit.clone() {
@@ -1142,7 +1168,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
             let text = intent_draft(intent);
             /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "home-intent-edit".into(), label: "Edit goal & notes".into(), ctl: Ctl::Select(top.clone()) });
             /* i18n-ok: ctl labels and ui: ids are what drivers press */ crate::ui::with_rect(div().id("home-intent-edit"), || "ui:Edit goal & notes".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Edit goal & notes"))
-                .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone())); this.select(top.clone(), window, cx); })).into_any_element()
+                .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone(), false)); this.select(top.clone(), window, cx); })).into_any_element()
         });
         out.push(section(light, crate::i18n::trs("GOAL & NOTES"), edit));
         if intent.trim().is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No goal yet. Edit to say what this project is for.")).into_any_element()); }
@@ -1325,6 +1351,19 @@ mod tests {
         update_readme(&list, &new, &changed);
         let top = list.logical_scroll_top();
         assert_eq!((top.item_ix, top.offset_in_item), (46, px(23.)));
+    }
+    #[test] fn the_pages_edit_puts_the_draft_aside_and_never_an_empty_goal_in_its_place() {
+        use IntentStep::*;
+        assert_eq!(intent_step(true, false, false, ""), Wait); assert_eq!(intent_step(true, true, false, "half a thought"), Ask);
+        assert_eq!(intent_step(false, false, false, ""), Drop, "gone elsewhere before the thread was here"); assert_eq!(intent_step(false, true, true, ""), Wait, "the hub's answer comes, and is taken");
+        assert_eq!(intent_step(true, true, false, "/intent\n# Goal\nhalf written"), Drop, "that edit goes on"); assert_eq!(intent_step(true, true, false, &"x".repeat(ASIDE_MAX + 1)), TooLong);
+        let own = intent_draft("# Goal\na lamp"); let armed = |asked| Some(("t1".to_string(), own.clone(), asked));
+        let mut e = armed(true); assert_eq!(intent_text(&mut e, "t1", intent_draft("")), (own.clone(), true)); assert!(e.is_none());
+        let newer = intent_draft("# Goal\na lamp, dimmed"); assert_eq!(intent_text(&mut armed(true), "h:1|t1", newer.clone()), (newer, false), "the hub read it: its text counts");
+        for (th, asked, text) in [("t2", true, intent_draft("")), ("t1", false, intent_draft("")), ("t1", true, "words given back".into())] {
+            let mut e = armed(asked); assert_eq!(intent_text(&mut e, th, text.clone()), (text, false)); assert!(e.is_some());
+        }
+        assert_eq!(intent_text(&mut Some(("t1".into(), intent_draft(""), true)), "t1", intent_draft("")), (intent_draft(""), false), "a project with no goal gets the template");
     }
     #[test] fn a_click_is_judged_against_the_field_when_it_lands_and_a_project_row_opens_its_page() {
         let d = j(r#"{"folders":{"text":"~/","items":[{"label":"Add ~","action":"proj-add","value":"/h","kind":"add"},{"label":"..","action":"proj-cd","value":"/","field":"/","kind":"up"},
