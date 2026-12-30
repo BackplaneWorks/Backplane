@@ -96,6 +96,15 @@ impl Google {
         let c = self.client();
         if !c.ready() { return Err("Backplane has no Google OAuth client any more (google-client-id and google-client-secret in the vault): the person adds it again".into()) }
         let r = net::send(&self.home(), net::Req::form(self.ends.token(), oauth::refresh_body(&c.id, &c.secret, &a.refresh))).await;
+        // Sign-in commits and Remove take this same lock. A delayed refresh,
+        // even a rejection, belongs only to the account we requested it for.
+        let _pending = self.attempts.lock().unwrap();
+        if store::get(&a.id).as_ref() != Some(a) {
+            if let Some((token, exp)) = self.access.lock().unwrap().get(&a.id) {
+                if oauth::fresh(now_s(), *exp) { return Ok(token.clone()) }
+            }
+            return Err("The Google account changed while refreshing. Try again.".into())
+        }
         match oauth::tokens(&r.text(), now).filter(|_| r.ok()) {
             Some(t) => {
                 self.access.lock().unwrap().insert(a.id.clone(), (t.access.clone(), t.expiry));
@@ -198,7 +207,12 @@ impl Google {
     pub async fn remove(&self, id: &str) -> Result<(), String> {
         let a = store::get(id).ok_or("no such Google account")?;
         let _ = net::send(&self.home(), net::Req::form(self.ends.revoke(), oauth::pair("token", &a.refresh))).await;
-        store::del(id)?; self.access.lock().unwrap().remove(id);
+        {
+            let mut pending = self.attempts.lock().unwrap();
+            store::del(id)?;
+            self.access.lock().unwrap().remove(id);
+            pending.retain(|x| x.account != id);
+        }
         let mut ev = vec![];
         for (b, _) in self.bot_list().await { let t = self.hub.setting(&store::grant_key(&b)).await.unwrap_or_default(); if store::grants_of(&t).contains(&id.to_string()) { ev.push(json!({"$":"SettingSet","key":store::grant_key(&b),"value":store::granted(&t, id, false),"at":now_s()})) } }
         if !ev.is_empty() { let _ = self.hub.commit_many(&ev).await; }
