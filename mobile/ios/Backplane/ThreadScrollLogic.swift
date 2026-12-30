@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Pure scroll-stick, anchor-preservation, and directional swipe-gesture decisions for iOS conversation feeds.
