@@ -692,7 +692,8 @@ struct DataProjectPageView: View {
     @Binding var path: NavigationPath
     var onNew: (String) -> Void = { _ in }   // New thread in this project (the New thread sheet: where it runs, and the machine picker)
     private var project: DProject? { client.projects.first { !$0.key.isEmpty && $0.key == route.key } }
-    @State private var page: DProjectPage?
+    @State private var read = ProjectPageRead<DProjectPage>()
+    private var page: DProjectPage? { read.page }
     @State private var done = false
     // Buy it beside New thread, as a thread's header has it: the hub's button for this project. A buy thread starts an agent's turn at once, so a
     // press asks first (`buyAsk`), and only its answer makes the buy thread and opens it
@@ -794,13 +795,16 @@ struct DataProjectPageView: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.card").dataRow(BackplaneDesign.background)
             }
             if !buyFailed.isEmpty { Text(buyFailed).dui(13).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 14).padding(.vertical, 6).dataRow(BackplaneDesign.background) }
+            if read.failed {
+                Button(Tr.k("tools.retry")) { Task { await load() } }.dataRow(BackplaneDesign.background)
+            }
             if let page {
                 if !page.rooms.isEmpty {
                     DHeading(text: Tr.t("Rooms")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow(BackplaneDesign.background)
                     ForEach(page.rooms) { r in DataRoomRow(room: r) { path.append(r) }.dataRow(BackplaneDesign.background) }
                 }
                 ForEach(page.sections.filter { !$0.rows.isEmpty || ($0.fold && $0.count > 0) }) { s in
-                    DataSectionHead(s: s) { if s.toggle == "page-older" { older.toggle() } else { done.toggle() }; Task { await load() } }.dataRow(BackplaneDesign.background)
+                    DataSectionHead(s: s) { if s.toggle == "page-older" { older = !s.open } else { done = !s.open }; Task { await load() } }.dataRow(BackplaneDesign.background)
                     ForEach(s.rows) { r in
                         if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }) { await load() }.dataRow(BackplaneDesign.background) }
                         else { DataSectionThread(r: r) { nav in if let room = r.swarmRoom { path.append(DSwarmRoute(id: room, name: r.title)) } else { path.append(nav) } }.farHide(r, client) { await load() }.rowSwipes(r, client) { await load() }.dataRow(BackplaneDesign.background) }
@@ -812,7 +816,7 @@ struct DataProjectPageView: View {
                     if let r = readme { DataProjectNote(title: Tr.k("gpui.readme").uppercased(), tag: "readme", empty: "", project: p.id) { r }.dataRow(BackplaneDesign.background) }
                     if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an"), project: p.id) { await client.projectIntent(p.id) }.dataRow(BackplaneDesign.background) }
                 }
-            } else { DLoading(text: Tr.t("Loading…")).dataRow(BackplaneDesign.background) }
+            } else if !read.failed { DLoading(text: Tr.t("Loading…")).dataRow(BackplaneDesign.background) }
         }
         .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
         .background(BackplaneDesign.background)
@@ -853,7 +857,13 @@ struct DataProjectPageView: View {
         guard !buying else { return }; buying = true; buyFailed = ""
         Task { do { let t = try await client.buy(b.thread); if !t.isEmpty { client.linkTarget = DLinkTarget(kind: .thread, id: t) } } catch { buyFailed = error.localizedDescription }; buying = false }
     }
-    private func load() async { page = await client.projectPage(route.key, done: done, older: older) }
+    private func load() async {
+        let request = read.begin()
+        do {
+            let reply = try await client.projectPage(route.key, done: done, older: older)
+            read.finish(request, reply)
+        } catch { read.fail(request) }
+    }
 }
 
 /// A folded note of a project's page (README, Goal & notes): the head as a section's, the text in the app's Markdown when opened; `load` runs then.

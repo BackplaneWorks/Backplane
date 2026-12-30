@@ -41,3 +41,27 @@ struct DMenuItem: Codable, Equatable, Identifiable {
     /// What a phone's long press lists: the hub's menu without Open folder (the folder is on the hub's machine) and New swarm when swarms are off.
     static func phone(_ menu: [DMenuItem], swarms: Bool) -> [DMenuItem] { menu.filter { $0.id != "open" && (swarms || $0.id != "swarm") && !$0.label.isEmpty } }
 }
+
+
+/// A reply belongs to one request, even if Done was opened, closed and opened again.
+struct ProjectPageRead<Page> {
+    private var generation = 0
+    private(set) var page: Page?
+    private(set) var failed = false
+
+    mutating func begin() -> Int {
+        generation += 1
+        failed = false
+        return generation
+    }
+
+    mutating func finish(_ request: Int, _ reply: Page?) {
+        guard request == generation else { return }
+        page = reply
+        failed = reply == nil
+    }
+
+    mutating func fail(_ request: Int) {
+        if request == generation { failed = true }
+    }
+}

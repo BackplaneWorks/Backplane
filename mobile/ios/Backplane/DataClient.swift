@@ -1270,8 +1270,9 @@ final class DataClient {
     func visitProject(_ key: String) async { guard has("sections"), !key.isEmpty else { return }; _ = try? await call("sidebar.act", ["action": "project-page", "value": key]) as DEmpty }
     /// A section row's menu item for a thread of this hub (the hub's `menu`: pin, unpin, settle, unsettle, archive): `thread.act`, then the sections as the hub has them now.
     func sectionThreadAct(_ id: String, _ action: String) async { await threadAct(id, action); await loadSections() }
-    func projectPage(_ key: String, done: Bool, older: Bool = false) async -> DProjectPage? {
-        guard has("sections"), let r: DSections = try? await call("sidebar.sections", ["open": Array(sectionsOpen) + (older ? ["page-older"] : []), "page": key, "pageDone": done]) else { return nil }
+    func projectPage(_ key: String, done: Bool, older: Bool = false) async throws -> DProjectPage? {
+        guard has("sections") else { return nil }
+        let r: DSections = try await call("sidebar.sections", ["open": Array(sectionsOpen) + (older ? ["page-older"] : []), "page": key, "pageDone": done])
         return r.page
     }
     private var sectionsDue = false
