@@ -148,6 +148,11 @@ enum DHTMLReportPreview {
         return e == "html" || e == "htm"
     }
 
+    // Editable HTML owns its preview so toggling modes keeps the source draft alive.
+    static func separatePreview(path: String, data: Data, line: Int, requested: Bool) -> Bool {
+        requested && line == 0 && data.count >= 200_000 && isPreviewable(path: path, data: data)
+    }
+
     static func isPreviewable(path: String, data: Data) -> Bool {
         isHTMLPath(path) && !data.isEmpty && data.count <= maxBytes && !data.contains(0)
     }

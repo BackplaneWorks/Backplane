@@ -102,6 +102,8 @@ let sampleHTML = Data("<!doctype html><html><HEAD><title>R</title></HEAD><body><
 check(DHTMLReportPreview.isPreviewable(path: "report.html", data: sampleHTML), "previewable html")
 check(!DHTMLReportPreview.isPreviewable(path: "report.html", data: Data([0, 1, 2])), "reject NUL bytes")
 check(!DHTMLReportPreview.isPreviewable(path: "report.html", data: Data(repeating: 65, count: DHTMLReportPreview.maxBytes + 1)), "reject >8MB html")
+check(!DHTMLReportPreview.separatePreview(path: "a.html", data: sampleHTML, line: 0, requested: true), "Preview keeps the source editor mounted")
+check(DHTMLReportPreview.separatePreview(path: "a.html", data: Data(repeating: 65, count: 200_000), line: 0, requested: true), "large HTML has a standalone preview")
 let isolated = DHTMLReportPreview.isolatedHTML(from: sampleHTML)
 check(isolated.hasPrefix("<!doctype html>\n\(DHTMLReportPreview.cspMeta)\n<html><HEAD>"), "CSP injected right after the doctype")
 let noHead = DHTMLReportPreview.isolatedHTML(from: Data("<div>hi</div>".utf8))
