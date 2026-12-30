@@ -83,10 +83,11 @@ pub fn wants_poll(snap: &Value) -> bool {
 }
 /// Whether the page asks again now: something waits, and it is on show (`page`: Accounts or Usage in Settings; setup; `menu`: the model menu's
 /// accounts) or its e-mails are being masked (`masked`: an account that signs in now has one more to hide).
-fn polls(snap: &Value, page: bool, tour: &Value, menu: bool, masked: bool) -> bool { (page || tour.is_object() || menu || masked) && wants_poll(snap) }
-fn polls_now(this: &Backplane) -> bool {
+/// `waits`: a sign-in or a check is under way (`wants_poll`, `google::busy`).
+fn polls(waits: bool, page: bool, tour: &Value, menu: bool, masked: bool) -> bool { waits && (page || tour.is_object() || menu || masked) }
+pub(super) fn polls_now(this: &Backplane, waits: bool) -> bool {
     let s = &this.screens;
-    polls(&s.acct.snap, super::usage_chart::showing(this), &this.data["tour"], s.acct.menu || s.picker_open, s.streamer.why.is_some())
+    polls(waits, super::usage_chart::showing(this), &this.data["tour"], s.acct.menu || s.picker_open, s.streamer.why.is_some())
 }
 /// The identity line of a profile: "Claude · a@b.com · max".
 pub fn identity(p: &Value) -> String {
@@ -334,12 +335,12 @@ pub fn moved_text(v: &Value) -> String {
 }
 /// Asks again every 2 s while `polls`. Called with each picture too, so it goes on by itself when the page comes back.
 pub(super) fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    if this.screens.acct.polling || !polls_now(this) { return }
+    if this.screens.acct.polling || !polls_now(this, wants_poll(&this.screens.acct.snap)) { return }
     this.screens.acct.polling = true;
     cx.spawn(async move |me, cx| {
         loop {
             cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-            let go = me.update(cx, |this, cx| { let on = polls_now(this); if on { list(this); cx.notify() } else { this.screens.acct.polling = false } on });
+            let go = me.update(cx, |this, cx| { let on = polls_now(this, wants_poll(&this.screens.acct.snap)); if on { list(this); cx.notify() } else { this.screens.acct.polling = false } on });
             if !matches!(go, Ok(true)) { break }
         }
     }).detach();
@@ -909,13 +910,14 @@ mod tests {
     use super::*;
     use core::prelude::v1::test; // gpui exports its own `test`
     #[test] fn a_waiting_sign_in_is_asked_about_only_while_it_is_on_show() {
-        let (waits, none) = (json!({"profiles": [{"id": "w", "state": "unchecked"}]}), Value::Null);
-        assert!(!polls(&waits, false, &none, false, false), "Settings shut: no request, no repaint");
-        assert!(polls(&waits, true, &none, false, false), "Accounts");
-        assert!(polls(&waits, false, &json!({"id": "setup"}), false, false), "setup");
-        assert!(polls(&waits, false, &none, true, false), "the model menu");
-        assert!(polls(&waits, false, &none, false, true), "a new e-mail to mask");
-        assert!(!polls(&json!({"profiles": [{"id": "w", "state": "connected"}]}), true, &none, true, true), "nothing waits");
+        let (waits, none) = (wants_poll(&json!({"profiles": [{"id": "w", "state": "unchecked"}]})), Value::Null);
+        assert!(waits && super::super::google::busy(&json!({"signin": {"busy": true}})));
+        assert!(!polls(waits, false, &none, false, false), "Settings shut: no request, no repaint");
+        assert!(polls(waits, true, &none, false, false), "Accounts");
+        assert!(polls(waits, false, &json!({"id": "setup"}), false, false), "setup");
+        assert!(polls(waits, false, &none, true, false), "the model menu");
+        assert!(polls(waits, false, &none, false, true), "a new e-mail to mask");
+        assert!(!polls(wants_poll(&json!({"profiles": [{"id": "w", "state": "connected"}]})), true, &none, true, true), "nothing waits");
     }
     fn snap() -> Value {
         json!({"profiles":[{"id":"w","provider":"claude","label":"Work","epoch":3,"state":"connected","identity":{"email":"a@b.com","plan":"max"},"allowance":{"windows":[{"scope":"five_hour","used_percent":62.0},{"scope":"seven_day","used_percent":20.0}]}},

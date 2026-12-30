@@ -169,13 +169,15 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
 /// The hub says an account changed: the View is asked again when the section has been shown.
 pub fn changed(this: &mut Backplane) { if this.screens.acct.google.view.is_object() { view(this) } }
 /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ pub fn done(this: &mut Backplane, ok: bool, why: &str) { if !ok { this.screens.acct.google.notice = if why.is_empty() { "The hub refused that.".into() } else { why.to_string() } } }
-fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    if !busy(&this.screens.acct.google.view) || this.screens.acct.google.polling { return }
+/// Asks again while the sign-in waits and the accounts are on show (`accounts::polls_now`). Called with each picture too, so it goes on when the page
+/// comes back; with it shut the hub's own word (`changed`) brings the end of the sign-in.
+pub(super) fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    if this.screens.acct.google.polling || !super::accounts::polls_now(this, busy(&this.screens.acct.google.view)) { return }
     this.screens.acct.google.polling = true;
     cx.spawn(async move |me, cx| {
         loop {
             cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-            let go = me.update(cx, |this, cx| { let on = busy(&this.screens.acct.google.view); if on { view(this) } else { this.screens.acct.google.polling = false } cx.notify(); on });
+            let go = me.update(cx, |this, cx| { let on = super::accounts::polls_now(this, busy(&this.screens.acct.google.view)); if on { view(this); cx.notify() } else { this.screens.acct.google.polling = false } on });
             if !matches!(go, Ok(true)) { break }
         }
     }).detach();
