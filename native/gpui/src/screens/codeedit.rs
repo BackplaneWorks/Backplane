@@ -45,6 +45,8 @@ pub enum Load { Loading, Ready, Failed(String) }
 pub struct Doc {
     /// The hub and the thread whose copy it is (`owner`); everything asked for it names this thread, whatever is on show.
     at: (String, String),
+    /// How the question on closing names it: its thread and path.
+    told: std::path::PathBuf,
     pub rel: String,
     /// The requests for its text and for the last commit's: only their answers are taken.
     load_id: u64,
@@ -67,6 +69,8 @@ pub struct Doc {
     sent: Vec<(u64, String)>,
     again: bool,
     cut: bool,
+    /// The last save did not go through; `said` is why.
+    failed: bool,
     pub lang: Lang,
     /// What the colours were last computed for (the text's signature).
     painted: Option<u64>,
@@ -105,10 +109,16 @@ const KEPT: usize = 32;
 /// The document on show gives way to another: with unsaved words, or a save on its way, it is kept for the return.
 pub fn put_away(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let Some(d) = this.screens.files.doc.take() else { return };
-    if !holds(&d, cx) { return }
+    if !holds(&d, cx) { return tell(this, cx) }
     d.ed.update(cx, |c, _| c.forget_rows());
     this.screens.files.kept.push(d);
     if this.screens.files.kept.len() > KEPT { let old = this.screens.files.kept.remove(0); this.note = format!("{}: {}", trs("Not everything was saved"), old.rel); }
+    tell(this, cx);
+}
+/// What is unsaved, for whoever closes the window (closing.rs).
+fn tell(this: &Backplane, cx: &App) {
+    let ui = &this.screens.files;
+    crate::closing::texts(ui.doc.iter().chain(&ui.kept).filter(|d| holds(d, cx)).map(|d| d.told.clone()).collect());
 }
 fn holds(d: &Doc, cx: &App) -> bool { dirty(d, cx) || !d.sent.is_empty() }
 
@@ -127,12 +137,14 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     // the colours follow each change of the text (`sync` is otherwise called only when the hub's data comes)
     cx.observe(&ed, |this, _, cx| { sync(this, cx); cx.notify() }).detach();
     let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
-    this.screens.files.doc = Some(Doc { at, load_id: 0, head_id: 0, rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None, sent: vec![], again: false, cut: false,
+    let title = this.thread_title(&at.1); let title = if title.is_empty() { crate::string(&this.data["thread"], "title") } else { title };
+    let told = std::path::Path::new(title.replace(['/', '\\'], " ").trim()).join(rel);
+    this.screens.files.doc = Some(Doc { at, told, load_id: 0, head_id: 0, rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None, sent: vec![], again: false, cut: false, failed: false,
         lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
     if let Some(d) = this.screens.files.doc.as_mut() { load(&this.tx, d) }
 }
 fn load(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc) {
-    d.load = Load::Loading; d.conflict = None; d.sent.clear(); d.again = false;
+    d.load = Load::Loading; d.conflict = None; d.sent.clear(); d.again = false; d.failed = false;
     match ask(tx, d, "files.op", json!({"op": "load"})) { Some(id) => d.load_id = id, None => d.load = Load::Failed(trs("The hub is not reachable. Try again.")) }
 }
 
@@ -140,6 +152,7 @@ pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx)
 
 /// At each change of the text or of the hub's data: the colours and the find bar's matches follow the text (recomputed only when it changed).
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    tell(this, cx);
     let light = this.light();
     let Some(d) = this.screens.files.doc.as_mut() else { return };
     let text = d.ed.read(cx).content.clone();
@@ -213,13 +226,39 @@ pub fn save(this: &mut Backplane, overwrite: bool, cx: &mut Context<Backplane>) 
     if let Some(d) = this.screens.files.doc.as_mut() { send(&this.tx, d, overwrite, cx) }
     cx.notify();
 }
+/// Save all of the question on closing: every document with unsaved words goes out on the `first` call; the others say whether one failed, and with true
+/// whether an answer is still to come. A change on disk is never written over here, and a document of another hub cannot be saved from this one.
+pub fn save_all(this: &mut Backplane, first: bool, cx: &mut Context<Backplane>) -> (Result<(), String>, bool) {
+    let hub = owner(this).0; let up = this.status == "Connected"; // i18n-ok: protocol status
+    let ui = &mut this.screens.files;
+    let (mut why, mut waits) = (Ok(()), false);
+    for d in ui.doc.iter_mut().chain(&mut ui.kept).filter(|d| holds(d, cx)) {
+        if first {
+            let no = if d.at.0 != hub || !up { Some(trs("The hub is not reachable. Try again.")) } else if d.conflict.is_some() { Some(trs("The file changed on disk since it was opened")) } else if d.truncated { Some(trs("Read-only: too large to edit here")) } else { None };
+            if let Some(no) = no { d.failed = true; d.said = no; } else { d.failed = false; if dirty(d, cx) { send(&this.tx, d, false, cx) } }
+        }
+        if d.failed { if why.is_ok() { why = Err(format!("{}: {}", d.told.display(), d.said)) } } else { waits |= !d.sent.is_empty(); }
+    }
+    cx.notify();
+    (why, waits)
+}
+/// A save did not go through while the window was to close: its file is on show behind the question, unless it is another hub's.
+pub fn show_failed(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let at = owner(this); let ui = &this.screens.files;
+    if ui.doc.as_ref().is_some_and(|d| d.failed && d.at == at) && this.data["thread"]["viewer"]["open"] == "text" { return }
+    let Some(d) = ui.doc.iter().chain(&ui.kept).find(|d| d.failed && d.at.0 == at.0) else { return };
+    let (thread, rel) = (d.at.1.clone(), d.rel.clone());
+    if thread != at.1 { if thread.contains('~') { this.go("select", thread, cx) } else { this.select_id(thread, cx) } }
+    this.go("fm-open", rel, cx);
+}
 fn send(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc, overwrite: bool, cx: &App) {
     if d.load != Load::Ready || d.truncated { return }
     d.said = trs("Saving…");
     if !d.sent.is_empty() && !d.cut { d.again = true; return } // its answer names the version the next one is based on
     let text = d.ed.read(cx).content.to_string();
     let base = d.conflict.clone().filter(|_| overwrite).unwrap_or_else(|| d.sha.clone());
-    if let Some(id) = ask(tx, d, "files.op", json!({"op": "save", "text": text, "base": base})) { d.sent.push((id, text)); d.cut = false; } else { d.said = trs("The hub is not reachable. Try again."); }
+    d.failed = false;
+    if let Some(id) = ask(tx, d, "files.op", json!({"op": "save", "text": text, "base": base})) { d.sent.push((id, text)); d.cut = false; } else { d.failed = true; d.said = trs("The hub is not reachable. Try again."); }
 }
 /// The hub's answer to a document's request, also for one not on show. True when it was one of ours.
 pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
@@ -231,6 +270,7 @@ pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<B
     else if d.head_id == id { d.head = Some(reply["result"]["head"].as_str().map(str::to_string)); }
     else { saved(&this.tx, d, id, reply, cx) }
     ui.kept.retain(|d| holds(d, cx));
+    tell(this, cx);
     cx.notify();
     true
 }
@@ -240,10 +280,10 @@ fn saved(tx: &tokio::sync::mpsc::Sender<Command>, d: &mut Doc, id: u64, reply: &
     let Some((_, text)) = d.sent.drain(..=i).next_back() else { return };
     let mut again = std::mem::take(&mut d.again);
     let sha = reply["result"]["sha"].as_str().unwrap_or("").to_string();
-    if reply["ok"] != true { d.said = trs(&crate::hub::rpc_error(reply)); again = false; }
+    if reply["ok"] != true { d.said = trs(&crate::hub::rpc_error(reply)); d.failed = true; again = false; }
     // two went out on one base, the line having broken between them: the file holds the first, nobody else's
     else if reply["result"]["conflict"] == true && sha == d.sha { again = true; }
-    else if reply["result"]["conflict"] == true { d.conflict = Some(sha); d.said = trs("The file changed on disk since it was opened"); again = false; }
+    else if reply["result"]["conflict"] == true { d.conflict = Some(sha); d.said = trs("The file changed on disk since it was opened"); d.failed = true; again = false; }
     else { d.sha = sha; d.saved = text; d.conflict = None; d.said = tf("gpui.b.files.saved.file", &[("name", last(&d.rel).into())]); d.head = None; }
     if again && dirty(d, cx) { send(tx, d, false, cx) }
 }
@@ -262,10 +302,11 @@ fn loaded(d: &mut Doc, reply: &Value, cx: &mut Context<Backplane>) {
 /// The line is gone: a save on its way may get no answer, so the next press does not wait for it.
 pub fn cut(this: &mut Backplane) {
     let ui = &mut this.screens.files;
-    for d in ui.doc.iter_mut().chain(&mut ui.kept) { if !d.sent.is_empty() && !d.cut { d.cut = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); } }
+    for d in ui.doc.iter_mut().chain(&mut ui.kept) { if !d.sent.is_empty() && !d.cut { d.cut = true; d.failed = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); } }
 }
 pub fn reload(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if let Some(d) = this.screens.files.doc.as_mut() { load(&this.tx, d) }
+    tell(this, cx);
     cx.notify();
 }
 pub fn set_view(this: &mut Backplane, v: View, cx: &mut Context<Backplane>) {
@@ -891,6 +932,75 @@ mod tests {
                 assert!(bad.is_empty(), "\n{}", bad.join("\n"));
             }).unwrap();
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn closing_asks_about_unsaved_text_files() {
+        let o = crate::screens::size_matrix::child("screens::codeedit::tests::closes_a_window", &crate::tmp::dir("closes-home")).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        // Discard ends the program, as closing does with nothing to ask about
+        assert!(o.status.success() && said.contains("ALL ASKED") && !said.contains("STILL HERE"), "{said}"); // i18n-ok: test
+    }
+    /// The window is closed as the person closes it, and the question is answered by the test in place of a person; the hub's answers come through the window's own way in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: closing_asks_about_unsaved_text_files runs it in a home of its own"]
+    fn closes_a_window() {
+        use std::{cell::Cell, time::Duration};
+        struct Asks(FocusHandle);
+        impl Focusable for Asks { fn focus_handle(&self, _: &App) -> FocusHandle { self.0.clone() } }
+        impl Render for Asks { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div() } }
+        impl EventEmitter<PromptResponse> for Asks {}
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            // the question on show: its words, and where its answer goes
+            type Up = Rc<RefCell<Option<(String, Entity<Asks>)>>>;
+            let up: Up = Default::default(); let shown = up.clone();
+            cx.set_prompt_builder(move |_, title, detail, _, handle, w, cx| { let v = cx.new(|cx| Asks(cx.focus_handle())); *shown.borrow_mut() = Some((format!("{title}\n{}", detail.unwrap_or("")), v.clone())); handle.with_view(v, w, cx) });
+            let token = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("token");
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| crate::screens::text_bounds::test_app(w, cx, token))).unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+            window.update(cx, |a, _, _| { a.tx = tx; a.status = "Connected".into(); }).unwrap(); // i18n-ok: protocol status
+            // the hub's picture: this thread, with this file on show, and the person's words at its top
+            fn show(a: &mut Backplane, rx: &mut tokio::sync::mpsc::Receiver<Command>, thread: &str, rel: &str, words: &str, cx: &mut Context<Backplane>) {
+                a.data["thread"] = json!({"id": format!("h|{thread}"), "title": format!("Thread {thread}"), "viewer": {"open": "text", "file": {"name": last(rel), "rel": rel}}}); a.selected = thread.into(); crate::screens::filesui::sync(a, cx);
+                for q in Asked::take(rx) { if q.op == "load" { a.receive((q.way)(text_of(q.of("path"), "text", "s0")), cx); } }
+                if !words.is_empty() { script(a, &format!("type:{words}"), cx).unwrap(); }
+            }
+            cx.spawn(async move |cx| {
+                let nap = |cx: &AsyncApp| cx.background_executor().timer(Duration::from_millis(50));
+                // the words of the question that is up
+                async fn asked(up: &Up, cx: &AsyncApp) -> String { for _ in 0..400 { if let Some(q) = up.borrow().as_ref() { return q.0.clone() } cx.background_executor().timer(Duration::from_millis(50)).await; } panic!("nothing was asked") } // i18n-ok: test
+                let answer = |choice: usize, cx: &mut AsyncApp| { let v = up.borrow_mut().take().unwrap().1; cx.update(|cx| v.update(cx, |_, cx| cx.emit(PromptResponse(choice)))).unwrap(); };
+                let left = Rc::new(Cell::new(false));
+                // nothing unsaved: nothing asked
+                window.update(cx, |a, _, cx| { show(a, &mut rx, "ta", "src/x.rs", "", cx); assert!(crate::closing::free(cx, |_| {})); }).unwrap();
+                // one on show and one of another thread, kept: both are named; Cancel stays
+                window.update(cx, |a, _, cx| { show(a, &mut rx, "ta", "src/x.rs", "A ", cx); show(a, &mut rx, "tb", "src/x.rs", "B ", cx); }).unwrap(); window.update(cx, |a, _, cx| a.close_window(cx)).unwrap();
+                let q = asked(&up, cx).await; assert!(q.contains("Thread ta/src/x.rs") && q.contains("Thread tb/src/x.rs"), "{q}"); // i18n-ok: test
+                answer(2, cx); nap(cx).await; nap(cx).await; assert!(up.borrow().is_none() && !crate::closing::asking(), "asked again after Cancel"); // i18n-ok: test
+                // Save all: one is written, the other was changed on disk: the window stays, says so, and shows that file
+                window.update(cx, |a, _, cx| { assert!(!crate::closing::free(cx, |_| {})); let _ = a; }).unwrap(); asked(&up, cx).await; answer(0, cx);
+                let mut saves = vec![]; for _ in 0..100 { nap(cx).await; saves.extend(Asked::take(&mut rx).into_iter().filter(|q| q.op == "save")); if saves.len() == 2 { break } }
+                assert_eq!(saves.iter().map(|q| format!("{} {}", q.of("thread"), q.of("text"))).collect::<Vec<_>>(), ["tb B text", "ta A text"]);
+                for q in saves { let a_changed = q.of("thread") == "ta"; let r = if a_changed { json!({"ok": true, "result": {"conflict": true, "sha": "agent"}}) } else { json!({"ok": true, "result": {"sha": "s1"}}) }; window.update(cx, |a, _, cx| a.receive((q.way)(r), cx)).unwrap(); }
+                let q = asked(&up, cx).await; assert!(q.starts_with("Not everything was saved") && q.contains("The file changed on disk") && q.contains("Thread ta/src/x.rs") && !q.contains("Thread tb/"), "{q}"); // i18n-ok: test
+                window.update(cx, |a, _, _| assert_eq!(a.selected, "ta", "the file that was not saved is not on show")).unwrap(); answer(2, cx); nap(cx).await; nap(cx).await;
+                // (Reload, as the person's answer to that; and typed anew)
+                window.update(cx, |a, _, cx| { show(a, &mut rx, "ta", "src/x.rs", "", cx); reload(a, cx); load_as(a, &mut rx, "disk", "agent", cx); assert!(crate::closing::free(cx, |_| {})); script(a, "type:more ", cx).unwrap(); }).unwrap();
+                // the line is away: said at once, nothing is sent
+                let l = left.clone(); window.update(cx, |a, _, cx| { a.status = "Connecting…".into(); assert!(!crate::closing::free(cx, move |_| l.set(true))); }).unwrap(); asked(&up, cx).await; answer(0, cx); // i18n-ok: protocol status
+                let q = asked(&up, cx).await; assert!(q.contains("The hub is not reachable"), "{q}"); assert!(!Asked::take(&mut rx).iter().any(|q| q.op == "save")); // i18n-ok: test
+                // back: Save all, and the hub writes it: the way out goes on by itself
+                window.update(cx, |a, _, _| a.status = "Connected".into()).unwrap(); answer(0, cx); // i18n-ok: protocol status
+                let mut q = None; for _ in 0..100 { nap(cx).await; q = Asked::take(&mut rx).into_iter().find(|q| q.op == "save"); if q.is_some() { break } } let q = q.unwrap(); assert!(!left.get(), "gone before the hub had it"); // i18n-ok: test
+                window.update(cx, |a, _, cx| a.receive((q.way)(json!({"ok": true, "result": {"sha": "s2"}})), cx)).unwrap(); for _ in 0..40 { nap(cx).await; if left.get() { break } } assert!(left.get() && up.borrow().is_none(), "saved, and still here"); // i18n-ok: test
+                // many: some are named and the rest counted. Discard leaves
+                window.update(cx, |a, _, cx| { for i in 0..11 { show(a, &mut rx, "ta", &format!("n{i}.rs"), "N ", cx); } }).unwrap(); window.update(cx, |a, _, cx| a.close_window(cx)).unwrap();
+                let q = asked(&up, cx).await; assert_eq!(q.matches("Thread ta/").count(), 8, "{q}"); assert!(q.contains("3 more"), "{q}"); // i18n-ok: test
+                eprintln!("ALL ASKED"); answer(1, cx); for _ in 0..40 { nap(cx).await; } // i18n-ok: test
+                eprintln!("STILL HERE"); let _ = cx.update(|cx| cx.quit()); // i18n-ok: test
+            }).detach();
         });
     }
     #[test] fn file_editor_document_keys_are_exact() {
