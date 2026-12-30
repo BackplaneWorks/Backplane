@@ -228,6 +228,11 @@ object ReviewModel {
     data class Sel(val file: String, val a: Int, val b: Int) {
         val lo get() = minOf(a, b)
         val hi get() = maxOf(a, b)
+        fun survives(old: List<File>, new: List<File>): Boolean {
+            val prior = old.firstOrNull { it.name == file } ?: return false
+            val next = new.firstOrNull { it.name == file } ?: return false
+            return lo >= 0 && hi < next.lines.size && prior.lines == next.lines
+        }
         fun has(f: String, row: Int) = f == file && row in lo..hi
     }
 
