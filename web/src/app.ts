@@ -68,6 +68,7 @@ import { needAfter, needPress } from "./swarm-need";
 import type { SettingsRow } from "./settings";
 import { LazySettingsModal } from "./settings-lazy";
 import { assetUrl } from "./asset-url";
+import { beginEarlyOpen, EarlyPushBuffer, pickEarlyOpenThread, settleEarlyOpen, type EarlyThreadOpen } from "./reload-open";
 import {
   parseLocalePref,
   parseThemePref,
@@ -2911,14 +2912,72 @@ function mountApp(): void {
 
   let connection = 0;
 
+  type ThreadOpenReply = {
+    sub?: SubId;
+    thread?: ThreadItem;
+    ids?: string[];
+    entries?: EntryItem[];
+    next?: string | null;
+    unanswered?: UnansweredNotice | null;
+    rail?: { rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas } | RailEntry[];
+    work?: unknown;
+    h?: Record<string, string>;
+    paras?: unknown;
+  };
+
+  function haveForThread(threadId: string): Record<string, string> {
+    const have: Record<string, string> = {};
+    const cached = threadCache.get(threadId);
+    if (cached) {
+      for (const [k, v] of Object.entries(cached.hashes)) have[k] = v;
+      for (const e of cached.entries) {
+        if (e.h) have[e.id] = e.h;
+      }
+    }
+    return have;
+  }
+
+  const earlyPushes = new EarlyPushBuffer();
+
   async function loadLists(): Promise<void> {
     const epoch = connection;
     threadSubId = null;
+    earlyPushes.clear();
+
+    let savedLastThread = "";
+    try { savedLastThread = localStorage.getItem("bp.lastThread") || ""; } catch { /* ignore */ }
+    const earlyId = pickEarlyOpenThread({
+      hasOpen: hub.hasFeature("open"),
+      selectedThreadId,
+      homeProjectId,
+      selectedSwarmId,
+      urlHash: typeof window !== "undefined" ? window.location.hash : "",
+      urlSearch: typeof window !== "undefined" ? window.location.search : "",
+      savedLastThread,
+    });
+    const earlyOpen: EarlyThreadOpen<ThreadOpenReply> | null = earlyId
+      ? beginEarlyOpen(
+          earlyId,
+          hub.rpc<ThreadOpenReply>("thread.open", {
+            thread: earlyId,
+            limit: 40,
+            have: haveForThread(earlyId),
+            ...askParas(),
+          }),
+          earlyPushes,
+        )
+      : null;
+    const discardEarly = () => {
+      settleEarlyOpen(earlyOpen, "", false, (sub) => {
+        void hub.rpc("unsubscribe", { sub }).catch(() => {});
+      }, earlyPushes);
+    };
 
     const botsPromise = hub.hasFeature("bots")
       ? hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).catch(() => null)
       : Promise.resolve(null);
 
+    try {
     if (hub.hasFeature("shell")) {
       const have: Record<string, string> = {};
       for (const [k, v] of Object.entries(shellHashes)) {
@@ -3045,16 +3104,22 @@ function mountApp(): void {
       sidebarSaver.changed();
       await hub.rpc("subscribe", { topic: "lists" }).catch(() => {});
     }
+    } catch (err) {
+      discardEarly();
+      throw err;
+    }
 
-    if (connection !== epoch || hub.getState() !== "connected" || hub.restarting) return;
+    if (connection !== epoch || hub.getState() !== "connected" || hub.restarting) {
+      discardEarly();
+      return;
+    }
     workspaceLoaded = true;
     scheduleIdlePrefetch();
     window.clearTimeout(workspaceTimer);
     renderConnStatus(hub.getState());
     let targetId = selectedThreadId;
     if (!targetId) {
-      let saved = "";
-      try { saved = localStorage.getItem("bp.lastThread") || ""; } catch { /* ignore */ }
+      const saved = savedLastThread;
       if (saved && ((sections && hasSectionThreadId(sections, saved)) || threads.some((x) => x.id === saved))) {
         targetId = saved;
       } else if (sections) {
@@ -3068,9 +3133,18 @@ function mountApp(): void {
       }
     }
 
-    if (targetId && ((sections && hasSectionThreadId(sections, targetId)) || threads.some((x) => x.id === targetId))) {
+    const canOpenTarget = Boolean(targetId && ((sections && hasSectionThreadId(sections, targetId)) || threads.some((x) => x.id === targetId)));
+    const preloadedOpen = settleEarlyOpen(
+      earlyOpen,
+      canOpenTarget ? targetId : "",
+      homeProjectId === "" && selectedSwarmId === "",
+      (sub) => { void hub.rpc("unsubscribe", { sub }).catch(() => {}); },
+      earlyPushes,
+    );
+
+    if (canOpenTarget) {
       // a reconnect while a project's home is on show: the thread under it is opened again, the home stays
-      await openThread(targetId, homeProjectId !== "");
+      await openThread(targetId, homeProjectId !== "", preloadedOpen);
     } else {
       selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
       workStrip.set("", null);
@@ -3108,7 +3182,7 @@ function mountApp(): void {
   /** Finished paragraphs of a reply being written, from a hub that has them (live-paras.ts). */
   const askParas = () => (hub.hasFeature("paras") ? { paras: 1 } : {});
 
-  async function openThread(threadId: string, keepHome = false): Promise<void> {
+  async function openThread(threadId: string, keepHome = false, preloadedOpen: Promise<ThreadOpenReply> | null = null): Promise<void> {
     if (!keepHome) closeProjectHome();
     closeSwarm();
     const matchedBot = bots.find((b) => b.thread === threadId);
@@ -3202,28 +3276,12 @@ function mountApp(): void {
     composer.setState(true, th?.state === "working");
 
     if (hub.hasFeature("open")) {
-      const have: Record<string, string> = {};
-      if (cached) {
-        for (const [k, v] of Object.entries(cached.hashes)) have[k] = v;
-        for (const e of cached.entries) {
-          if (e.h) have[e.id] = e.h;
-        }
-      }
-      let res: {
-        sub?: SubId;
-        thread?: ThreadItem;
-        ids?: string[];
-        entries?: EntryItem[];
-        next?: string | null;
-        unanswered?: UnansweredNotice | null;
-        rail?: { rail?: RailEntry[]; items?: RailEntry[]; has?: RailHas } | RailEntry[];
-        work?: unknown;
-        h?: Record<string, string>;
-        paras?: unknown;
-      };
+      const have = haveForThread(threadId);
+      let res: ThreadOpenReply;
       try {
-        res = await hub.rpc("thread.open", { thread: threadId, limit: 40, have, ...askParas() });
+        res = await (preloadedOpen ?? hub.rpc<ThreadOpenReply>("thread.open", { thread: threadId, limit: 40, have, ...askParas() }));
       } catch (e) {
+        if (preloadedOpen) earlyPushes.clear();
         if (gen === threadGen) {
           const msg = e instanceof Error && e.message ? e.message : "Could not load messages.";
           chat.setError(th, msg, () => { void openThread(threadId); });
@@ -3231,6 +3289,7 @@ function mountApp(): void {
         return;
       }
       if (gen !== threadGen) {
+        if (preloadedOpen) earlyPushes.clear();
         if (res.sub !== undefined && res.sub !== null) {
           void hub.rpc("unsubscribe", { sub: res.sub }).catch(() => {});
         }
@@ -3289,6 +3348,12 @@ function mountApp(): void {
       wordsBack(entries);
       chat.setParas(parseParas(res.paras));
       workStrip.set(threadId, work);
+
+      if (preloadedOpen) {
+        for (const buffered of earlyPushes.take(threadId)) {
+          applyThreadPush(buffered.event, buffered.payload);
+        }
+      }
 
       if (hub.hasFeature("reviewmode")) {
         void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
@@ -3932,6 +3997,66 @@ function mountApp(): void {
     }
   });
 
+  function applyThreadPush(ev: string, p: Record<string, unknown>): boolean {
+    if (earlyPushes.capture(ev, p)) return true;
+    switch (ev) {
+      case "entry": {
+        if (p.entry && typeof p.thread === "string") {
+          const entry = p.entry as EntryItem;
+          seenByHub(p.thread, [entry]);
+          if (p.thread === selectedThreadId) {
+            chat.upsertEntry(entry, parseIds(p.paras));
+            wordsBack([entry]);
+            // a message of the person's (from here or another client) joins or leaves the queue
+            if (entry.kind === "user") void refreshQueue(selectedThreadId);
+          }
+        }
+        return true;
+      }
+      case "paras": {
+        if (p.thread === selectedThreadId && p.sub === threadSubId) chat.applyParas(p);
+        return true;
+      }
+      case "queue": {
+        if (typeof p.thread === "string" && p.thread === selectedThreadId) void refreshQueue(p.thread);
+        return true;
+      }
+      case "work": {
+        // the thread's background work as it is now (null: none left)
+        if (typeof p.thread === "string") {
+          const work = parseWork(p.subs);
+          const held = threadCache.get(p.thread);
+          if (held) { held.work = work; delete held.hashes["@work"]; }
+          if (p.thread === selectedThreadId) { workStrip.set(p.thread, work); subView.moved(p.thread); }
+        }
+        return true;
+      }
+      case "entry.removed": {
+        if (p.thread === selectedThreadId && typeof p.id === "string") chat.removeEntry(p.id);
+        return true;
+      }
+      case "turn": {
+        if (p.thread === selectedThreadId) {
+          const st = String(p.state ?? "idle");
+          composer.setState(true, st === "working");
+          if (st === "working") composer.setSuggestion(selectedThreadId, "", true); // (its row comes a moment later)
+          void refreshRail(selectedThreadId, threadGen);
+          void refreshQueue(selectedThreadId);
+        }
+        scheduleSectionsRefresh();
+        return true;
+      }
+      case "unanswered": {
+        if (p.thread === selectedThreadId) {
+          chat.setUnanswered((p.unanswered as UnansweredNotice | null) ?? null);
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
   hub.onFrame((frame) => {
     if (frame.t === "hub.restarting") {
       waitForWorkspace(300_000);
@@ -4070,65 +4195,23 @@ function mountApp(): void {
         scheduleSectionsRefresh();
         break;
       }
-      case "entry": {
-        if (p.entry && typeof p.thread === "string") {
-          const entry = p.entry as EntryItem;
-          seenByHub(p.thread, [entry]);
-          if (p.thread === selectedThreadId) {
-            chat.upsertEntry(entry, parseIds(p.paras));
-            wordsBack([entry]);
-            // a message of the person's (from here or another client) joins or leaves the queue
-            if (entry.kind === "user") void refreshQueue(selectedThreadId);
-          }
-        }
-        break;
-      }
-      case "paras": {
-        if (p.thread === selectedThreadId && p.sub === threadSubId) chat.applyParas(p);
-        break;
-      }
-      case "queue": {
-        if (typeof p.thread === "string" && p.thread === selectedThreadId) void refreshQueue(p.thread);
-        break;
-      }
-      case "work": {
-        // the thread's background work as it is now (null: none left)
-        if (typeof p.thread === "string") {
-          const work = parseWork(p.subs);
-          const held = threadCache.get(p.thread);
-          if (held) { held.work = work; delete held.hashes["@work"]; }
-          if (p.thread === selectedThreadId) { workStrip.set(p.thread, work); subView.moved(p.thread); }
-        }
-        break;
-      }
-      case "entry.removed": {
-        if (p.thread === selectedThreadId && typeof p.id === "string") chat.removeEntry(p.id);
+      case "entry":
+      case "paras":
+      case "queue":
+      case "work":
+      case "entry.removed":
+      case "turn":
+      case "unanswered": {
+        applyThreadPush(p.k, p);
         break;
       }
       case "room.post.removed": {
         if (typeof p.room === "string" && typeof p.id === "string") swarmView.removePost(p.room, p.id);
         break;
       }
-      case "turn": {
-        if (p.thread === selectedThreadId) {
-          const st = String(p.state ?? "idle");
-          composer.setState(true, st === "working");
-          if (st === "working") composer.setSuggestion(selectedThreadId, "", true); // (its row comes a moment later)
-          void refreshRail(selectedThreadId, threadGen);
-          void refreshQueue(selectedThreadId);
-        }
-        scheduleSectionsRefresh();
-        break;
-      }
       case "btw": {
         if (p.thread === selectedThreadId) {
           chat.showBtw(String(p.q ?? ""), String(p.a ?? ""));
-        }
-        break;
-      }
-      case "unanswered": {
-        if (p.thread === selectedThreadId) {
-          chat.setUnanswered((p.unanswered as UnansweredNotice | null) ?? null);
         }
         break;
       }
