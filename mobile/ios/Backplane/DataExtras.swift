@@ -86,8 +86,8 @@ struct DataSearchResults: View {
     @State private var answeredQuery: String?
     var body: some View {
         List {
-            if answeredQuery == query, let r = result {
-                if r.threads.isEmpty && r.projects.isEmpty && r.messages.isEmpty { Text(Tr.ios_search_none(query: query)).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(12).dataRow() }
+            if let r = result {
+                if answeredQuery == query, r.threads.isEmpty && r.projects.isEmpty && r.messages.isEmpty { Text(Tr.ios_search_none(query: query)).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(12).dataRow() }
                 ForEach(r.projects) { p in Label { Text(p.title).dmono(13) } icon: { Image(systemName: "folder").foregroundStyle(BackplaneDesign.ok) }.padding(.horizontal, 12).frame(minHeight: 40).dataRow().accessibilityIdentifier("data.search.project." + p.id) }
                 ForEach(r.threads.filter { !$0.history }) { t in Button { open(t.id) } label: { DataThreadRow(thread: t) }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.search.thread." + t.id) }
                 // the old Scratch chats the search found, under their group's name (feature history)
@@ -536,8 +536,8 @@ struct DataFindInThread: View {
             VStack(alignment: .leading, spacing: 0) {
                 TextField(Tr.t("Words said in this thread"), text: $q).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .padding(.horizontal, 10).frame(height: 40).dbox().padding(12).accessibilityIdentifier("data.find.field")
-                if answeredQuery == q, let h = hits {
-                    if h.isEmpty { Text(Tr.ios_find_none(query: q.trimmingCharacters(in: .whitespaces))).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(14) }
+                if let h = hits {
+                    if answeredQuery == q, h.isEmpty { Text(Tr.ios_find_none(query: q.trimmingCharacters(in: .whitespaces))).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(14) }
                     List(h) { x in
                         Button { go(x.msg) } label: {
                             VStack(alignment: .leading, spacing: 4) {
