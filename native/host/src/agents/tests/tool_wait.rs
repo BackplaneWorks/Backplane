@@ -45,7 +45,8 @@ impl R {
     fn go(&self) { std::fs::write(self.sd.join("go"), "").unwrap() }
     /// Proves the running tool (and its child) actually ended when cut, and writes nothing more after the cut.
     async fn assert_tool_killed(&self) {
-        #[cfg(unix)] assert_eq!(self.read("tools.log"), ["begin", "killed"]);
+        #[cfg(unix)] { let end = Instant::now() + Duration::from_secs(3); while self.read("tools.log").len() < 2 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(25)).await } // (it writes its last line itself, once it has the signal)
+            assert_eq!(self.read("tools.log"), ["begin", "killed"]); }
         for f in ["tool.pid", "child.pid"] {
             let pid: u32 = std::fs::read_to_string(self.sd.join(f)).unwrap().trim().parse().unwrap();
             let end = Instant::now() + Duration::from_secs(3);
@@ -96,6 +97,15 @@ fn told(p: &str, xs: &[&str]) { let at: Vec<usize> = xs.iter().map(|x| { assert_
 #[tokio::test(flavor = "multi_thread")] async fn with_no_tool_call_open_it_goes_at_once() {
     let r = hub("tw-none", None).await; script(&r.sd, "codex", &TOOL.replace("*first*tool*)", "*first*idle*) : > \"$D/at-work\"; sleep 20 & wait $!;; *first*tool*)")); rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"first idle"})).await; wait_file(&r.sd.join("at-work")).await; tokio::time::sleep(Duration::from_millis(200)).await;
     let said = r.thread("zq-now").await; assert!(said["note"].is_null(), "{said}"); let p = r.prompts(2).await; told(&p[1], &["zq-now"]); r.done(1).await; r.ag.shutdown();
+}
+/// The person sees the command while it runs, once; one that was stopped stays, and the next turn's (its ids begin again) has a row of its own.
+#[tokio::test(flavor = "multi_thread")] async fn a_running_command_has_its_row_from_its_start() {
+    let rows = |ev: &[Value]| ev.iter().filter(|e| e["tone"] == "tool").map(|e| (e["summary"].as_str().unwrap().to_string(), e["act"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+    let r = R::at_work("tw-row", "tool").await; let ev = until(&r.hub, r.from, 5, |ev| !rows(ev).is_empty()).await; let one = rows(&ev);
+    assert_eq!(one.len(), 1, "{ev:?}"); assert_eq!(one[0].0, "build"); assert_eq!(r.read("tools.log"), ["begin"], "it still runs"); assert!(!ev.iter().any(|e| turn_is(e, "completed")));
+    r.go(); assert_eq!(rows(&r.done(1).await), one, "no second row at its end"); r.ag.shutdown();
+    let r = R::at_work("tw-row-stop", "tool").await; r.ag.interrupt(T1).await.unwrap(); r.assert_tool_killed().await; tokio::time::sleep(Duration::from_millis(1100)).await; rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"first again tool"})).await;
+    let two = rows(&r.done(1).await); assert!(two.len() == 2 && two[0].0 == "build" && two[1].0 == "build" && two[0].1 != two[1].1, "{two:?}"); r.ag.shutdown();
 }
 /// The hub is stopped, or killed (its log as it was at that moment), with messages waiting: the turn that carries on has them once, and nothing says "not read yet" after.
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_keeps_what_waits_and_tells_it_once() {

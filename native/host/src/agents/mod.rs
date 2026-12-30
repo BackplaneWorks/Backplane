@@ -2654,7 +2654,7 @@ impl Actor {
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
             if let Some(info) = verdict.failure { self.tag_worker_failure(&mut fx.events, info).await }
             let (drop_end, vevents) = (verdict.drop_turn_end, verdict.events); if verdict.act.is_some() { act = verdict.act } dropped |= drop_end;
-            if let Some(id) = codex::step_for(&v) { self.jobs_step(&id) }
+            if let Some(id) = codex::step_for(&v).or(fx.ended.take()) { self.jobs_step(&id) } // what a command changed is its row's, captured at its end
             if posted > 0 && !fx.deltas.is_empty() {
                 self.live_close().await; posted = 0; clear = false;
             }
@@ -2682,7 +2682,7 @@ impl Actor {
                     }
                 }
                 if e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) }
-                if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
+                if v["type"] != "item.started" && e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
                 if e["$"] == "TurnChanged" && e["state"] != "running" {
                     self.cx.running = false; self.writer_lock_tries = 0; ended = true; clear = true; self.jobs_end();
                     if e["state"] == "failed" && !self.last_user.is_empty() { events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); continue }
