@@ -175,7 +175,8 @@ async fn a_stalled_call_is_answered_and_the_design_comes_back() {
     assert!(v["recovery"]["design"].as_str().unwrap().contains(&f) && v["next"].as_str().unwrap().contains("solidcraft_summary"), "{v}");
     assert_eq!(r.log().matches("start mcp --headless").count(), 2, "a new server: {}", r.log());
     assert!(r.log().trim_end().ends_with(&format!("call open  {f}")), "reopened from the last save: {}", r.log());
-    let (ok, _) = r.call("measure", json!({})).await; assert!(ok, "the session works again");
+    r.s.fixed_budget = None; // it was for the stall: a machine under load takes longer than that over a call that works
+    let (ok, v) = r.call("measure", json!({})).await; assert!(ok, "the session works again: {v}");
     assert_eq!(r.s.status(&r.seam).await["restarts"], 1);
 }
 
