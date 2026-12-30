@@ -6,7 +6,7 @@ import { editorButton } from "./editor";
 // inline images, safe http(s) links, /s/ shares, file:// and project file links.
 import { t } from "./i18n";
 import { blockIsCommand, inlineKind } from "./copy-kind";
-import { appendAddresses, linkPill, pillKind, trimAddress, type MessageLink } from "./ref-links";
+import { appendAddresses, linkPill, outsideLink, pillKind, trimAddress, type MessageLink } from "./ref-links";
 
 export interface MarkdownFileLink {
   path: string;
@@ -672,13 +672,9 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
           const isBp = dest.startsWith("backplane://");
           const local = opts?.document && !isHttp && !shareRoute && !fileUrl && !isBp ? documentPath(opts.document.path, dest) : null;
           const hubPath = !isHttp && !shareRoute && (fileUrl !== null || isBp || (opts?.document ? !!local : isHubPath(dest)));
-          if (httpHref) {
-            const a = document.createElement("a");
-            a.href = httpHref;
-            a.target = "_blank";
-            a.rel = "noopener noreferrer";
-            appendInline(a, m.label, opts, true);
-            parent.appendChild(a);
+          const outside = httpHref ?? (MAILTO_RE.test(dest) ? dest : null);
+          if (outside) {
+            appendInline(outsideLink(parent, outside, ""), m.label, opts, true);
           } else if (shareRoute) {
             const a = document.createElement("a");
             a.className = "bp-md-link bp-md-share";
@@ -696,12 +692,6 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
             parent.appendChild(a);
           } else if (isBp && pillKind(dest)) {
             parent.appendChild(linkPill(dest, m.label, opts?.links, opts?.onOpenLink));
-          } else if (MAILTO_RE.test(dest)) {
-            const a = document.createElement("a");
-            a.className = "bp-md-link";
-            a.href = dest;
-            appendInline(a, m.label, opts, true);
-            parent.appendChild(a);
           } else if (hubPath) {
             const target = local ? withLineAnchor(local, dest) : fileUrl ?? normalizeHubTarget(dest);
             const matched = matchFileLink(target, opts?.files);

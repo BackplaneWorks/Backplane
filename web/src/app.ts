@@ -102,6 +102,7 @@ import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
 import { isSolidCraftCad } from "./viewers/files-model";
 import { mountViewerPane } from "./viewers/viewer-lazy";
+import { outsideLink } from "./ref-links";
 
 // What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
 export { folderSilent, onLocaleChange, refusedLine, t, trs } from "./i18n";
@@ -2434,30 +2435,16 @@ function mountApp(): void {
     }
   }
 
-  /** A web or mail address an agent opened. A browser lets a page open one by itself only when the person allows its pop-ups; else a bar holds the link. */
+  /** A web or mail address an agent opened. A browser lets a page open one by itself only when the person allows its pop-ups; else the link shows at the foot of the page for half a minute. */
   function openAgentLink(url: string): void {
     if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
     document.querySelector(".bp-agent-link")?.remove();
     const opened = window.open(url, "_blank");
     if (opened) { opened.opener = null; return; }
-    const bar = document.createElement("div");
-    bar.className = "bp-agent-link";
-    bar.setAttribute("role", "status");
-    bar.setAttribute("data-testid", "agent-link");
-    const a = document.createElement("a");
-    a.href = url;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.className = "bp-md-link";
-    a.textContent = url;
-    a.addEventListener("click", () => bar.remove());
-    const x = document.createElement("button");
-    x.type = "button";
-    x.className = "bp-btn-ghost";
-    x.textContent = t("common.close", "Close");
-    x.addEventListener("click", () => bar.remove());
-    bar.append(a, x);
-    document.body.appendChild(bar);
+    const a = outsideLink(document.body, url, url);
+    a.classList.add("bp-agent-link");
+    a.addEventListener("click", () => a.remove());
+    setTimeout(() => a.remove(), 30_000);
   }
 
   function triggerRouteOpen(url: string, downloadName?: string): void {

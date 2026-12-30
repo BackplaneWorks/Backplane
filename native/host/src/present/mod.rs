@@ -46,6 +46,7 @@ pub mod bot_tasks;
 pub mod linkopen;
 pub mod reflabel;
 pub mod filelink;
+pub mod spelling;
 mod native_sidebar;
 
 /// One ported part of the presentation. `None`: not mine, ask the next one (finally the helper).

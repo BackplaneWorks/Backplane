@@ -59,6 +59,20 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
 }
 #[path="../present/suggest.rs"] #[allow(dead_code)] mod suggest;
 #[path="../present/thread.rs"] #[allow(dead_code)] pub mod thread;
+#[path="../present/spelling.rs"] #[allow(dead_code)] mod spelling;
+/// Threads, projects and rooms are named from the running hub and its mirrors (present/reflabel.rs): the audit has neither, so a reference stays as written.
+#[allow(dead_code)] mod reflabel {
+    use crate::{md::refs::Ref, state::State};
+    use serde_json::Value;
+    #[derive(Clone, Debug, PartialEq, Eq)] pub struct Label;
+    pub struct Names<'a> { pub local: &'a State, pub far: &'a [(String, &'a State)], pub here: &'a str }
+    impl Names<'_> { pub fn label(&self, _: &Ref, _: &str) -> Option<Label> { None } }
+    pub fn here() -> String { String::new() }
+    pub fn may(_: &str) -> bool { false }
+    pub fn apply(_: &mut [Value], _: &mut dyn FnMut(&Ref) -> Option<Label>) {}
+    pub fn links_with(_: &str, _: &mut dyn FnMut(&Ref) -> Option<Label>) -> Vec<Value> { vec![] }
+    #[cfg(test)] pub fn as_recorded(_: &mut Value) {}
+}
 #[path="../present/badge.rs"] #[allow(dead_code)] mod badge;
 #[path="../present/mailpush.rs"] #[allow(dead_code)] mod mailpush;
 #[path="../present/pushtext.rs"] #[allow(dead_code)] mod pushtext;
@@ -85,7 +99,7 @@ mod identity_context {
     pub fn browser(_: &Value, _: &str) -> (String, String) { Default::default() }
     pub fn far_exists(_: &str, _: &str) -> Option<bool> { None }
 }
-mod present { pub use crate::{keys, ready, swarm_need, tokstats}; #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))] pub use crate::thread; }
+mod present { pub use crate::{keys, ready, swarm_need, tokstats}; pub(crate) use crate::spelling; #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))] pub use crate::thread; }
 // the issue links' repository (present/thread.rs): the audit reads no project's git config, so it links nothing
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.
