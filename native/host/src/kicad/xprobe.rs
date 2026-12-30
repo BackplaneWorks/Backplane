@@ -668,10 +668,9 @@ static FILE_NAMES: OnceLock<Mutex<HashMap<FileCacheKey, Arc<ParsedFile>>>> = Onc
 static NAMES: OnceLock<Mutex<HashMap<String, ProjectNamesEntry>>> = OnceLock::new();
 static FILES_OF: OnceLock<Mutex<HashMap<String, FilesOfEntry>>> = OnceLock::new();
 #[cfg(test)]
-static XPROBE_PARSE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-#[cfg(test)]
 thread_local! {
-    // files_of walks synchronously. Other tests can look up unrelated projects in parallel.
+    // names_answer parses and files_of walks synchronously. Other tests can read unrelated projects in parallel.
+    static XPROBE_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static XPROBE_FILES_WALK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -692,7 +691,7 @@ fn cached_parse_file(path: &Path, is_board: bool) -> (Option<FileStamp>, Option<
     }
     let Ok(b) = std::fs::read(path) else { return (Some(stamp), None) };
     #[cfg(test)]
-    XPROBE_PARSE_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    XPROBE_PARSE_COUNT.set(XPROBE_PARSE_COUNT.get() + 1);
     let (mut refs, mut nets) = (BTreeSet::new(), BTreeSet::new());
     let subs = if is_board {
         board_names(&b, &mut refs, &mut nets);
@@ -1702,23 +1701,23 @@ mod tests {
         };
 
         // 1. Cold call parses all 4 files (pcb + root sch + sub_a + sub_b)
-        let c0 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let c0 = XPROBE_PARSE_COUNT.get();
         let v1 = names_answer(&files);
-        let c1 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let c1 = XPROBE_PARSE_COUNT.get();
         assert_eq!(c1 - c0, 4, "cold call should parse all 4 files");
         assert_eq!(v1["references"], json!(["C1", "L1", "R1", "U1"]));
         assert_eq!(v1["nets"], json!(["GND", "NET_A", "NET_B", "SDA"]));
 
         // 2. Warm call parses 0 files
         let v2 = names_answer(&files);
-        let c2 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let c2 = XPROBE_PARSE_COUNT.get();
         assert_eq!(c2 - c1, 0, "warm call should parse 0 files");
         assert_eq!(v2, v1);
 
         // 3. Edit ONLY sub_a (root sch and pcb unchanged!): must detect edit and re-parse ONLY 1 file
         std::fs::write(&sub_a, r#"(kicad_sch (symbol (property "Reference" "C1")) (symbol (property "Reference" "R99")) (hierarchical_label "NET_A") (hierarchical_label "NET_NEW"))"#).unwrap();
         let v3 = names_answer(&files);
-        let c3 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let c3 = XPROBE_PARSE_COUNT.get();
         assert_eq!(c3 - c2, 1, "sub-sheet edit should re-parse ONLY the 1 changed sub-sheet");
         assert_eq!(v3["references"], json!(["C1", "L1", "R1", "R99", "U1"]));
         assert_eq!(v3["nets"], json!(["GND", "NET_A", "NET_B", "NET_NEW", "SDA"]));
@@ -1726,7 +1725,7 @@ mod tests {
         // 4. Edit ONLY pcb: must re-parse ONLY 1 file
         std::fs::write(&pcb, r#"(kicad_pcb (net 1 "GND") (footprint "R_0603" (property "Reference" "R1")) (footprint "C_0402" (property "Reference" "C77")))"#).unwrap();
         let v4 = names_answer(&files);
-        let c4 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let c4 = XPROBE_PARSE_COUNT.get();
         assert_eq!(c4 - c3, 1, "pcb edit should re-parse ONLY the pcb");
         assert_eq!(v4["references"], json!(["C1", "C77", "L1", "R1", "R99", "U1"]));
 
@@ -1735,7 +1734,7 @@ mod tests {
   (sheet (property "Sheetfile" "sub_a.kicad_sch"))
   (sheet (property "Sheetfile" "sub_b.kicad_sch")))"#).unwrap();
         let v5 = names_answer(&files);
-        let c5 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let c5 = XPROBE_PARSE_COUNT.get();
         assert_eq!(c5 - c4, 1, "root sheet edit should re-parse ONLY the root sheet");
         assert_eq!(v5["references"], json!(["C1", "C77", "L1", "R1", "R99", "U1", "U55"]));
 
