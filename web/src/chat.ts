@@ -10,6 +10,7 @@ import { editorButton } from "./editor";
 import { Pictures } from "./picture-again";
 import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
+import { assetUrl } from "./asset-url";
 import { learnLinks, linkedText, type MessageLink } from "./ref-links";
 import { pictureState } from "./picture-state";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
@@ -2198,7 +2199,7 @@ export class ChatView {
       let disposed = false;
       let handle: { destroy(): void } | null = null;
       const hub = this.cb.hub;
-      const termUrl = "/assets/terminal.js";
+      const termUrl = assetUrl("terminal.js");
       void import(/* @vite-ignore */ termUrl).then(
         (mod: {
           mountInlineTerminalCard?: (

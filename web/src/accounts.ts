@@ -1,6 +1,7 @@
 // Settings → AI providers → Accounts in the browser: sign the connected hub in to Claude, Codex and Google with one press each.
 // The hub runs the sign-in and keeps the credential (accounts-model.ts says what each answer means); this draws it.
 import { t, trs } from "./i18n";
+import { assetUrl } from "./asset-url";
 import {
   POLL_MS,
   actRequest,
@@ -79,7 +80,7 @@ export class AccountsPanel {
   private async charts(): Promise<void> {
     const usage = this.cb.usage; if (!usage || !this.root.isConnected) return;
     if (!this.chart) {
-      const url = ["", "assets", "usage-chart.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
+      const url = assetUrl("usage-chart.js"); // a runtime string: the chunk is fetched, never bundled into app.js
       const mod = await (import(/* @vite-ignore */ url) as Promise<typeof import("./usage-chart")>).catch(() => null);
       if (!mod || !this.up || !this.root.isConnected) return; // (another page of Settings was opened meanwhile: this one loads again when it is back)
       if (!this.chart) { this.chart = mod.make({ t, trs, makeProviderMarkSvg, providerBadge }, usage, () => { if (this.page && !this.openId) this.draw(); }); this.chartPlace.append(this.chart.root); }

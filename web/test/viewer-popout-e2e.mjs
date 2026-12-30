@@ -107,7 +107,7 @@ try {
           // serve the web build under test
           for (const [route, file, type] of [['/assets/app.js', 'assets/app.js', 'application/javascript'], ['/assets/style.css', 'assets/style.css', 'text/css'], ['/assets/viewer-pane.js', 'assets/viewer-pane.js', 'application/javascript'], ['/assets/mesh-worker.js', 'assets/mesh-worker.js', 'application/javascript']]) {
             const body = await fs.readFile(new URL(file, DIST));
-            await context.route(u => new URL(u).pathname === route, r => r.fulfill({ status: 200, contentType: type, body }));
+            await context.route(u => new URL(u).pathname.replace(/\/~[0-9a-f]+(?=\/)/, '') === route, r => r.fulfill({ status: 200, contentType: type, body }));
           }
           await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
           const page = await context.newPage();

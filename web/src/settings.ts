@@ -6,6 +6,7 @@ import {keybindPage} from "./keybinds";
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
 // Connect (Devices & browser, Machines).
 import { getLocale, t, trs } from "./i18n";
+import { assetUrl } from "./asset-url";
 import { hubUpdatePoll, renderHubUpdate, type HubUpdate, type HubUpdateAct } from "./hub-update";
 import { machineToolsLine, machineToolsLines } from "./machines-tools";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
@@ -1222,7 +1223,7 @@ export class SettingsModal {
   private async openLounge(): Promise<void> {
     if (this.lounge || this.loungeLoading) return;
     this.loungeLoading = true;
-    const url = ["", "assets", "cat-lounge.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
+    const url = assetUrl("cat-lounge.js"); // a runtime string: the chunk is fetched, never bundled into app.js
     const mod = await (import(/* @vite-ignore */ url) as Promise<typeof import("./cat-lounge")>).catch(() => null);
     this.loungeLoading = false;
     const cats = this.cb.onGetCats?.(), rig = this.cb.onGetRig;

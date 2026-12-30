@@ -7,6 +7,7 @@
 //   - Smooth vertex normals decoded off-thread by mesh-worker.ts; zero idle repaint loops
 
 import { fnv1a64Hex, type CborValue } from "./cbor";
+import { assetUrl } from "../asset-url";
 import { solidViewAngles, type SolidViewName } from "./viewer-tools";
 
 export type SolidWireMode = "off" | "overlay" | "only";
@@ -403,7 +404,7 @@ export class Solid3DViewer {
     }
 
     try {
-      this.worker = new Worker("/assets/mesh-worker.js", { type: "module" });
+      this.worker = new Worker(assetUrl("mesh-worker.js"), { type: "module" });
       this.worker.onmessage = (ev) => this.onWorkerMessage(ev.data);
     } catch {
       this.cbs.onStatus?.("3D worker unavailable");

@@ -41,18 +41,33 @@ fn build_worker() {
 fn web_assets() {
     use sha2::Digest;
     use std::io::Write;
-    let (dist, out) = (Path::new("../../web/dist/assets"), Path::new(&env::var("OUT_DIR").unwrap()).join("web/assets"));
+    let (dist, out_web) = (Path::new("../../web/dist"), Path::new(&env::var("OUT_DIR").unwrap()).join("web"));
+    let (dist_assets, out) = (dist.join("assets"), out_web.join("assets"));
     fs::create_dir_all(&out).unwrap();
+    let mut bundle = sha2::Sha256::new();
     for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "cat-lounge.js", "viewer-pane.js", "settings.js", "mgmt.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg",
         "tool-kicad.svg", "tool-kicad-blood.svg", "tool-tscircuit.svg", "tool-solidcraft.svg", "tool-freecad.svg", "notify.mp3"] {
         println!("cargo:rerun-if-changed=../../web/dist/assets/{name}");
-        let plain = fs::read(dist.join(name)).unwrap_or_else(|e| panic!("web/dist/assets/{name}: {e}"));
+        let plain = fs::read(dist_assets.join(name)).unwrap_or_else(|e| panic!("web/dist/assets/{name}: {e}"));
         let hash: String = sha2::Sha256::digest(&plain)[..16].iter().map(|b| format!("{b:02x}")).collect();
+        bundle.update(name.as_bytes());
+        bundle.update(b":");
+        bundle.update(hash.as_bytes());
+        bundle.update(b"\n");
         fs::write(out.join(format!("{name}.etag")), format!("W/\"{hash}\"")).unwrap();
         if name.ends_with(".mp3") { continue } // compressed already
         let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::best());
         gz.write_all(&plain).unwrap();
         fs::write(out.join(format!("{name}.gz")), gz.finish().unwrap()).unwrap();
+    }
+    let bundle_hash: String = bundle.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
+    write_if_changed(&out_web.join("bundle.hash"), &bundle_hash);
+    let prefix = format!("\"/assets/~{bundle_hash}/");
+    for page in ["index.html", "pair.html"] {
+        println!("cargo:rerun-if-changed=../../web/dist/{page}");
+        let html = fs::read_to_string(dist.join(page)).unwrap_or_else(|e| panic!("web/dist/{page}: {e}"));
+        let versioned = html.replace("\"/assets/", &prefix);
+        write_if_changed(&out_web.join(page), &versioned);
     }
 }
 
