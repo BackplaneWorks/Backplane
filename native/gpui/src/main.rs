@@ -231,7 +231,7 @@ impl Backplane {
         // told to every window up to 30 times a second while any page moves: it only wakes the fetcher, and the picture that comes draws its own pane
         let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
-        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();self.screens.mgmt.plan_ui.note_pending = None;screens::codeedit::cut(self);self.screens.plots.mounted().for_each(|p|p.markup.cut());} // i18n-ok: protocol status
+        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();self.screens.mgmt.plan_ui.note_pending = None;screens::codeedit::cut(self);self.screens.plots.mounted().for_each(|p|p.markup.cut());self.first_cut();} // i18n-ok: protocol status
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
                 self.lost=Some(Instant::now());
@@ -343,7 +343,7 @@ impl Backplane {
             // the hub made the thread a New thread asked for (its id in the reply). A page's Send: its text goes to that thread at once, by id (on a linked
             // machine the thread shows here once that machine sends it, which the message makes it do); the window opens it as soon as its lists hold it
             Event::Data(tag,v) if tag=="created" => { eprintln!("GPUI_LOG {}",serde_json::json!({"created":v,"armed":self.arm_new.is_some(),"first":self.screens.projects.first_send.is_some()})); if let (Some(_),Some(id))=(self.arm_new.clone(),v.as_str().filter(|s|!s.is_empty())) {
-                if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.screens.projects.sending.push((id.to_string(),text.clone())); let _=self.tx.try_send(screens::projects::first_message(id,&text));
+                if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { let first=screens::projects::first_item(id,&text);let _=self.tx.try_send(screens::projects::first_message(&first)); self.screens.projects.sending.push(first);
                     // made: the text has gone as its first message, so the box empties now (unless the person has typed on since)
                     if self.input.read(cx).content.to_string()==text { self.input.update(cx,|i,cx|i.set(String::new(),cx)); } }
                 self.error.clear();
@@ -532,7 +532,7 @@ impl Backplane {
             Event::Accepted=>{self.empty_box(cx);self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),
             // a hub that said it is restarting: the strip says so, calmly, in place of the red disconnect line, and any in-flight send queues for reconnect
-            Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.screens.unsent.lost();self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
+            Event::Restarting(t)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"restarting":t}));screens::hubbar::restarting(&mut self.screens.hubbar,&t);self.first_cut();self.screens.unsent.lost();self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
             Event::Error(e)=>{if self.workspace() == screens::hubbar::Workspace::Loaded{self.error=e;}self.screens.unsent.lost();self.screens.settings_ui.in_flight.clear();screens::accounts::gateway_lost(self);self.sent_back(cx);self.screens.unsent_rooms.lost();self.room_posts_changed(cx);self.sync_unsent_bubbles();},
             Event::Unpaired=>screens::pair::revoked(self,cx),
             // a refused view leaves no page to wait for: the pressed tab gives way at once, and the window says why
@@ -995,6 +995,8 @@ impl Backplane {
         self.sync_unsent_bubbles();cx.notify();}}
     /// Dismiss an unsent or refused outbox message permanently.
     pub fn dismiss_unsent(&mut self,msg:&str,cx:&mut Context<Self>){if self.screens.unsent.remove(msg).is_some(){self.sync_unsent_bubbles();cx.notify();}else if self.screens.unsent_rooms.take(msg).is_some(){self.room_posts_changed(cx);}}
+    /// The line dropped: first messages with no answer yet go to the outbox.
+    pub(crate) fn first_cut(&mut self){screens::projects::first_cut(&mut self.screens.projects.sending,&mut self.screens.unsent);}
     /// The window's unsent messages go, one at a time, while it is connected (each answer sends the next).
     fn send_unsent(&mut self){if !self.screens.unsent.live{return;}if let Some(i)=self.screens.unsent.next(){let method=screens::unsent::Unsent::method(&i);if self.tx.try_send(hub::Command::Ask(method.into(),screens::unsent::Unsent::request(&i),screens::unsent::TAG)).is_err(){self.screens.unsent.lost();}}}
     /// A message sent via `Command::Send` that the hub did not take (refused, or the connection dropped before its answer): drop its optimistic echo
