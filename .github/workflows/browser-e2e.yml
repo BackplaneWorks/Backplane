@@ -31,9 +31,9 @@ on:
       - 'scripts/strip-cef-linux.sh'
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
-# a new push to a pull request cancels its older run; a run for main is never cancelled (each main commit keeps its own result)
+# a new push to a pull request cancels its older run; on main, an in-progress run finishes while superseded queued pushes collapse to the latest tip
 concurrency:
-  group: browser-e2e-${{ github.event.pull_request.number || github.sha }}
+  group: browser-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0

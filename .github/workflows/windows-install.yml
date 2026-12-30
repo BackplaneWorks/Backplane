@@ -11,7 +11,7 @@ on:
     branches: [main]
     paths: ['native/host/src/kicad/install.rs', 'native/host/src/settings/tools_install.rs', '.github/workflows/windows-install.yml']
 concurrency:
-  group: windows-install-${{ github.event.pull_request.number || github.sha }}
+  group: windows-install-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0
