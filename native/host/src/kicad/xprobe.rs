@@ -1382,27 +1382,53 @@ impl RpcHandler for XprobeRpc {
                     let raw = named_path(hub, p).await;
                     if raw.is_empty() { return reply(Ok(json!({"references": [], "nets": [], "pro": "", "thread": p["thread"]}))) }
                     if !crate::plat::fs::is_abs(&raw) { return reply(Err("project must be an absolute path".into())) }
-                    // Fetch known roots once, then run `files_of` + root check + `names_answer` in ONE
-                    // `spawn_blocking` call (eliminating a second blocking-pool hop on every `kicad.names`).
-                    let roots = super::kicad_roots(hub).await;
+                    // Fetch cached full roots (~100ns) or O(|projects| + |active_worktrees|) active hint
+                    // so `kicad.names` never scans 15k+ `m.threads.values()` on active projects/worktrees,
+                    // while keeping `files_of` + root check + `names_answer` in ONE `spawn_blocking` call.
+                    let hint = super::kicad_roots_hint(hub).await;
                     let home = hub.cfg.home.clone();
                     let raw_fs = raw.clone();
-                    let res = tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+                    enum NamesCheck {
+                        Empty,
+                        Answer(Value),
+                        NeedFull(project::Files, String),
+                    }
+                    let res = tokio::task::spawn_blocking(move || -> Result<NamesCheck, String> {
                         let Some(files) = files_of(&raw_fs) else {
-                            return Ok(None);
+                            return Ok(NamesCheck::Empty);
                         };
                         let root = Path::new(&files.pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
                         let root_ok = super::clean_path_for_under(&root).is_some_and(|rt| {
                             super::far_kicad_mirror_root(&home, &root)
                                 .as_deref()
                                 .is_some_and(|r| super::is_under_clean(rt, r))
-                                || roots.iter().any(|r| super::is_under_clean(rt, r))
+                                || hint.matches_clean(rt)
                         });
-                        if !root_ok {
-                            return Err(format!("{} is not in a project this hub knows", files.pro));
+                        if root_ok {
+                            return Ok(NamesCheck::Answer(names_answer(&files)));
                         }
-                        Ok(Some(names_answer(&files)))
-                    }).await.unwrap_or_else(|_| Ok(Some(json!({}))));
+                        if !hint.is_full() {
+                            return Ok(NamesCheck::NeedFull(files, root));
+                        }
+                        Err(format!("{} is not in a project this hub knows", files.pro))
+                    }).await.unwrap_or_else(|_| Ok(NamesCheck::Answer(json!({}))));
+                    let res = match res {
+                        Ok(NamesCheck::NeedFull(files, root)) => {
+                            let roots = super::kicad_roots(hub).await;
+                            let root_ok = super::clean_path_for_under(&root)
+                                .is_some_and(|rt| roots.iter().any(|r| super::is_under_clean(rt, r)));
+                            if !root_ok {
+                                Err(format!("{} is not in a project this hub knows", files.pro))
+                            } else {
+                                tokio::task::spawn_blocking(move || Ok(Some(names_answer(&files))))
+                                    .await
+                                    .unwrap_or_else(|_| Ok(Some(json!({}))))
+                            }
+                        }
+                        Ok(NamesCheck::Empty) => Ok(None),
+                        Ok(NamesCheck::Answer(v)) => Ok(Some(v)),
+                        Err(e) => Err(e),
+                    };
                     match res {
                         Err(e) => reply(Err(e)),
                         Ok(None) => reply(Ok(json!({"references": [], "nets": [], "pro": ""}))),

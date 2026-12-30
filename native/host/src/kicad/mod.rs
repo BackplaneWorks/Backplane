@@ -196,7 +196,6 @@ fn is_under(p: &str, r: &str) -> bool {
 
 struct KicadRootsSnap {
     rev: u64,
-    threads_len: usize,
     roots: std::sync::Arc<Vec<String>>,
 }
 
@@ -204,8 +203,66 @@ static KICAD_ROOTS_CACHE: std::sync::LazyLock<
     std::sync::RwLock<std::collections::HashMap<std::path::PathBuf, KicadRootsSnap>>,
 > = std::sync::LazyLock::new(Default::default);
 
+/// Fast-path root set for boolean membership checks (`known_root`, `kicad.names`):
+/// - `Full`: cached complete set (non-removed project roots + all thread worktrees, active & deleted).
+/// - `Active`: O(|projects| + |active_worktrees|) snapshot taken on a `share_roots_rev` miss without
+///   scanning 15k+ `m.threads.values()`. A match is guaranteed known; only a non-match falls back to
+///   `kicad_roots(hub)` to check deleted threads' worktrees.
+pub(crate) enum KicadRootsHint {
+    Full(std::sync::Arc<Vec<String>>),
+    Active(Vec<String>),
+}
+
+impl KicadRootsHint {
+    #[inline]
+    pub(crate) fn matches_clean(&self, p_trim: &str) -> bool {
+        let slice: &[String] = match self {
+            Self::Full(v) => v.as_slice(),
+            Self::Active(v) => v.as_slice(),
+        };
+        slice.iter().any(|r| is_under_clean(p_trim, r))
+    }
+
+    #[inline]
+    pub(crate) fn is_full(&self) -> bool {
+        matches!(self, Self::Full(_))
+    }
+}
+
+/// Returns `KicadRootsHint::Full` (~100ns under `model.read`) on a `KICAD_ROOTS_CACHE` hit, or an
+/// O(|projects| + |active_worktrees|) `KicadRootsHint::Active` snapshot on a genuine `share_roots_rev`
+/// miss so hot membership checks (`kicad.names`, `known_root`) avoid scanning 15k+ `m.threads.values()`.
+pub(crate) async fn kicad_roots_hint(hub: &Hub) -> KicadRootsHint {
+    let cached = KICAD_ROOTS_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&hub.cfg.home)
+        .map(|s| (s.rev, std::sync::Arc::clone(&s.roots)));
+    let m = hub.model().await;
+    let rev = m.share_roots_rev;
+    if let Some((c_rev, c_roots)) = cached {
+        if c_rev == rev {
+            return KicadRootsHint::Full(c_roots);
+        }
+    }
+    let mut seen: crate::state::FastSet<&str> =
+        crate::state::FastSet::with_capacity_and_hasher(m.projects.len() + m.active_worktrees.len(), Default::default());
+    let mut out: Vec<String> = Vec::with_capacity(m.projects.len() + m.active_worktrees.len());
+    for p in m.projects.values() {
+        if !p.removed && !p.root.is_empty() && seen.insert(p.root.as_str()) {
+            out.push(p.root.clone());
+        }
+    }
+    for wt in m.active_worktrees.keys() {
+        if !wt.is_empty() && seen.insert(wt.as_str()) {
+            out.push(wt.clone());
+        }
+    }
+    KicadRootsHint::Active(out)
+}
+
 /// Cached, deduplicated list of non-removed project roots and all thread worktree paths (active + deleted)
-/// for `hub`, keyed by `(m.share_roots_rev, m.threads.len())`.
+/// for `hub`, keyed solely by `m.share_roots_rev` (which every project/worktree mutation already bumps).
 /// Never acquires `KICAD_ROOTS_CACHE` while holding `model.read`, and keeps `model.read` to a ~100ns rev check
 /// on cache hits instead of scanning 15k+ `m.threads.values()` on every KiCad boundary/root check.
 pub(crate) async fn kicad_roots(hub: &Hub) -> std::sync::Arc<Vec<String>> {
@@ -213,13 +270,12 @@ pub(crate) async fn kicad_roots(hub: &Hub) -> std::sync::Arc<Vec<String>> {
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .get(&hub.cfg.home)
-        .map(|s| (s.rev, s.threads_len, std::sync::Arc::clone(&s.roots)));
-    let (rev, threads_len, roots) = {
+        .map(|s| (s.rev, std::sync::Arc::clone(&s.roots)));
+    let (rev, roots) = {
         let m = hub.model().await;
         let rev = m.share_roots_rev;
-        let threads_len = m.threads.len();
-        if let Some((c_rev, c_len, c_roots)) = cached {
-            if c_rev == rev && c_len == threads_len {
+        if let Some((c_rev, c_roots)) = cached {
+            if c_rev == rev {
                 return c_roots;
             }
         }
@@ -236,7 +292,7 @@ pub(crate) async fn kicad_roots(hub: &Hub) -> std::sync::Arc<Vec<String>> {
                 out.push(t.worktree.clone());
             }
         }
-        (rev, threads_len, std::sync::Arc::new(out))
+        (rev, std::sync::Arc::new(out))
     };
     let mut cache = KICAD_ROOTS_CACHE.write().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= 64 {
@@ -244,7 +300,7 @@ pub(crate) async fn kicad_roots(hub: &Hub) -> std::sync::Arc<Vec<String>> {
     }
     cache.insert(
         hub.cfg.home.clone(),
-        KicadRootsSnap { rev, threads_len, roots: std::sync::Arc::clone(&roots) },
+        KicadRootsSnap { rev, roots: std::sync::Arc::clone(&roots) },
     );
     roots
 }
@@ -297,22 +353,31 @@ pub async fn known_root(hub: &Arc<Hub>, root: &str, path: &str) -> bool {
     if root.is_empty() { return false }
     let Some(root_trim) = clean_path_for_under(root) else { return false };
     let mirror = far_kicad_mirror_root(&hub.cfg.home, root);
-    let roots = kicad_roots(hub).await;
-    let known = |p: &str| {
-        let Some(pt) = clean_path_for_under(p) else { return false };
-        mirror.as_deref().is_some_and(|r| is_under_clean(pt, r))
-            || roots.iter().any(|r| is_under_clean(pt, r))
+    let mut hint = kicad_roots_hint(hub).await;
+    let check_clean = |h: &KicadRootsHint, pt: &str| {
+        mirror.as_deref().is_some_and(|r| is_under_clean(pt, r)) || h.matches_clean(pt)
     };
-    let root_ok = mirror.as_deref().is_some_and(|r| is_under_clean(root_trim, r))
-        || roots.iter().any(|r| is_under_clean(root_trim, r));
+    let mut root_ok = check_clean(&hint, root_trim);
+    if !root_ok && !hint.is_full() {
+        hint = KicadRootsHint::Full(kicad_roots(hub).await);
+        root_ok = check_clean(&hint, root_trim);
+    }
     if !root_ok { return false }
     if path.is_empty() { return true }
     let parts: Vec<&str> = path.split(|c| c == '\t' || c == '\n').collect();
-    let path_ok = if parts.len() == 1 {
-        known(path)
-    } else {
-        parts.iter().filter(|p| is_any_abs(p)).all(|p| known(p)) && parts.iter().any(|p| is_any_abs(p))
+    let check_path = |h: &KicadRootsHint| {
+        let known = |p: &str| clean_path_for_under(p).is_some_and(|pt| check_clean(h, pt));
+        if parts.len() == 1 {
+            known(path)
+        } else {
+            parts.iter().filter(|p| is_any_abs(p)).all(|p| known(p)) && parts.iter().any(|p| is_any_abs(p))
+        }
     };
+    let mut path_ok = check_path(&hint);
+    if !path_ok && !hint.is_full() {
+        hint = KicadRootsHint::Full(kicad_roots(hub).await);
+        path_ok = check_path(&hint);
+    }
     // (a design file in no project the person opened by a link is drawn from the thread on show: present/filelink.rs `allow`)
     path_ok || crate::present::filelink::allowed(path)
 }
@@ -524,6 +589,163 @@ mod tests {
         eprintln!(
             "BENCH kicad::ipc::sheet_boundary (15,670 threads, 112 projects): before={before_us:.1} us, after={after_us:.1} us ({:.1}x faster)",
             before_us / after_us.max(0.01)
+        );
+    }
+
+    #[tokio::test]
+    async fn kicad_roots_cache_ignores_non_worktree_threads_and_reflects_mutations_and_deleted_worktrees() {
+        let d = crate::plat::tmp::dir("kicad-roots-rev-cache");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            std::sync::Arc::new(crate::presenter::Canned { reply: serde_json::json!({}) }),
+        ).await.unwrap();
+
+        // Create initial project + worktree thread.
+        hub.commit_many(&[
+            serde_json::json!({"$": "ProjectCreated", "id": "p1", "title": "P1", "root": "/home/user/proj1", "at": 1}),
+            serde_json::json!({"$": "ThreadCreated", "id": "t-wt", "project": "p1", "title": "WT", "worktree": "/home/user/wt1", "at": 2}),
+        ]).await.unwrap();
+
+        // Warm full cache.
+        let r0 = kicad_roots(&hub).await;
+        assert!(r0.iter().any(|r| r == "/home/user/proj1"));
+        assert!(r0.iter().any(|r| r == "/home/user/wt1"));
+        let rev_after_warm = KICAD_ROOTS_CACHE.read().unwrap().get(&hub.cfg.home).unwrap().rev;
+
+        // (a) Creating non-worktree threads must NOT invalidate KICAD_ROOTS_CACHE.
+        for i in 0..20 {
+            hub.commit_many(&[
+                serde_json::json!({"$": "ThreadCreated", "id": format!("t-plain-{i}"), "project": "p1", "title": "Chat", "worktree": "", "at": 10 + i}),
+            ]).await.unwrap();
+            let r = kicad_roots(&hub).await;
+            assert!(std::sync::Arc::ptr_eq(&r0, &r), "non-worktree thread must not invalidate KICAD_ROOTS_CACHE");
+        }
+        assert_eq!(
+            KICAD_ROOTS_CACHE.read().unwrap().get(&hub.cfg.home).unwrap().rev,
+            rev_after_warm,
+            "KICAD_ROOTS_CACHE rev unchanged after 20 non-worktree threads"
+        );
+
+        // (b) Project/worktree add/change/remove reflects immediately AND active fast-path avoids full rebuild.
+        hub.commit_many(&[
+            serde_json::json!({"$": "ProjectCreated", "id": "p2", "title": "P2", "root": "/home/user/proj2", "at": 100}),
+        ]).await.unwrap();
+        assert!(known_root(&hub, "/home/user/proj2/boards", "/home/user/proj2/boards/a.kicad_pcb").await);
+        assert_eq!(
+            KICAD_ROOTS_CACHE.read().unwrap().get(&hub.cfg.home).unwrap().rev,
+            rev_after_warm,
+            "active fast path in known_root must not scan all threads or rebuild KICAD_ROOTS_CACHE on share_roots_rev bump"
+        );
+
+        // Change worktree via WorktreeSet.
+        hub.commit_many(&[
+            serde_json::json!({"$": "WorktreeSet", "id": "t-wt", "branch": "b2", "worktree": "/home/user/wt2", "at": 101}),
+        ]).await.unwrap();
+        assert!(known_root(&hub, "/home/user/wt2", "").await);
+        assert!(!known_root(&hub, "/home/user/wt1", "").await);
+
+        // Remove project p2.
+        hub.commit_many(&[
+            serde_json::json!({"$": "ProjectRemoved", "id": "p2", "at": 102}),
+        ]).await.unwrap();
+        assert!(!known_root(&hub, "/home/user/proj2", "").await);
+
+        // (c) Deleted thread's worktree is STILL accepted via full fallback even after a share_roots_rev bump.
+        hub.commit_many(&[
+            serde_json::json!({"$": "ThreadDeleted", "id": "t-wt", "at": 103}),
+        ]).await.unwrap();
+        assert!(known_root(&hub, "/home/user/wt2/boards", "/home/user/wt2/boards/a.kicad_pcb").await);
+    }
+
+    #[tokio::test]
+    async fn kicad_roots_and_hint_bench_15900_threads() {
+        let d = crate::plat::tmp::dir("kicad-roots-bench-15900");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            std::sync::Arc::new(crate::presenter::Canned { reply: serde_json::json!({}) }),
+        ).await.unwrap();
+        {
+            let mut m = hub.model.write().await;
+            for i in 0..115usize {
+                m.projects.insert(
+                    format!("p{i}"),
+                    crate::model::ProjectMeta {
+                        title: format!("Proj {i}"),
+                        root: format!("/home/user/work/proj-{i:03}"),
+                        removed: false,
+                    },
+                );
+            }
+            for i in 0..15_900usize {
+                let wt = if i < 200 {
+                    format!("/home/user/work/proj-000/.backplane/worktrees/wt-{:02}", i % 50)
+                } else {
+                    String::new()
+                };
+                if !wt.is_empty() {
+                    *m.active_worktrees.entry(wt.clone()).or_insert(0) += 1;
+                }
+                m.threads.insert(
+                    format!("t-{i:05}"),
+                    crate::model::ThreadMeta {
+                        project: format!("p{}", i % 115),
+                        title: format!("T {i}"),
+                        worktree: wt,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let target = "/home/user/work/proj-000/.backplane/worktrees/wt-25/boards/amp.kicad_pcb";
+        let target_trim = clean_path_for_under(target).unwrap();
+        let _ = kicad_roots(&hub).await;
+
+        let iters = 50usize;
+        // BEFORE: full m.threads.values() scan (triggered on every non-worktree thread creation previously)
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let m = hub.model().await;
+            let mut seen: crate::state::FastSet<&str> =
+                crate::state::FastSet::with_capacity_and_hasher(m.projects.len() + m.active_worktrees.len(), Default::default());
+            let mut out: Vec<String> = Vec::with_capacity(m.projects.len() + m.active_worktrees.len());
+            for p in m.projects.values() {
+                if !p.removed && !p.root.is_empty() && seen.insert(p.root.as_str()) {
+                    out.push(p.root.clone());
+                }
+            }
+            for t in m.threads.values() {
+                if !t.worktree.is_empty() && seen.insert(t.worktree.as_str()) {
+                    out.push(t.worktree.clone());
+                }
+            }
+            assert!(out.iter().any(|r| is_under_clean(target_trim, r)));
+        }
+        let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // AFTER (steady-state after non-worktree thread creations): cache hit
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let hint = kicad_roots_hint(&hub).await;
+            assert!(hint.matches_clean(target_trim));
+        }
+        let after_hit_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // AFTER (on genuine share_roots_rev bump): active fast path
+        let t2 = std::time::Instant::now();
+        for i in 0..iters {
+            {
+                let mut m = hub.model.write().await;
+                m.share_roots_rev = m.share_roots_rev.wrapping_add(1 + i as u64);
+            }
+            let hint = kicad_roots_hint(&hub).await;
+            assert!(!hint.is_full());
+            assert!(hint.matches_clean(target_trim));
+        }
+        let after_miss_us = t2.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!(
+            "BENCH kicad_roots_hint (15,900 threads, 115 projects): before={before_us:.1} us, after_hit={after_hit_us:.2} us ({:.0}x faster), after_rev_bump={after_miss_us:.1} us ({:.1}x faster)",
+            before_us / after_hit_us.max(0.01),
+            before_us / after_miss_us.max(0.01)
         );
     }
 }

@@ -78,7 +78,7 @@ impl Bots {
     #[allow(clippy::too_many_arguments)]
     pub async fn file_in_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, o: &Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>, conv: &str) -> Result<bool, String> {
         let conv_id = if conv.is_empty() { super::route(o, to) } else { conv.to_string() };
-        let (has_msg, old, bots_map, from_th, to_th, owner_snap) = {
+        let (has_msg, old, bots_map, from_th, to_th, owner_meta) = {
             let w = self.world_read().await;
             if w.mail.has(msg) {
                 (true, Conv::default(), std::collections::HashMap::new(), String::new(), String::new(), None)
@@ -95,11 +95,17 @@ impl Bots {
                 } else {
                     (std::collections::HashMap::new(), String::new(), String::new())
                 };
-                let ub = w.uber_bot();
-                let owner_snap = w.triage_owner(&ub).then(|| (ub, w.uid(), w.me(), w.lease().1));
-                (false, old, bots_map, from_th, to_th, owner_snap)
+                let live_bot_threads: std::collections::HashMap<String, String> = w.bots.values()
+                    .filter(|b| !b.deleted)
+                    .map(|b| (b.id.clone(), b.thread.clone()))
+                    .collect();
+                (false, old, bots_map, from_th, to_th, Some((live_bot_threads, w.settings.clone(), w.uid(), w.me(), w.lease().1)))
             }
         };
+        let owner_snap = owner_meta.and_then(|(live_bot_threads, settings, uid, me, term)| {
+            let (ub, is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+            is_owner.then_some((ub, uid, me, term))
+        });
         if has_msg {
             if !after.is_empty() { self.hub.commit_many(&after).await.map_err(|e| format!("{e:#}"))?; }
             return Ok(false);
@@ -124,19 +130,26 @@ impl Bots {
         let c = Conv { id: conv.clone(), subject: subject.into(), kind: super::conv_mail_kind(&conv, "room"), parts, project: String::new(), tags: vec![], made: now, last: now, n: 0 };
         let mail = Hdr { id: msg.into(), conv: conv.clone(), from: from.into(), to, kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: super::head(text), size: super::bytes(text), at: now };
         let body = Body { conv: c, mail, text: text.into() };
-        let (skip, is_new_conv, owner_snap) = {
+        let (has_mail, is_new_conv, live_bot_threads, settings, uid, me, term) = {
             let w = self.world_read().await;
-            let mail_on = w.setting("mail.on", "off") == "on";
-            if mail_on && w.mail.has(&body.mail.id) {
-                (true, false, None)
-            } else {
-                let is_new_conv = w.mail.conv(&body.conv.id).id.is_empty();
-                let ub = w.uber_bot();
-                let owner_snap = w.triage_owner(&ub).then(|| (ub, w.uid(), w.me(), w.lease().1));
-                (false, is_new_conv, owner_snap)
-            }
+            let live_bot_threads: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            (
+                w.mail.has(&body.mail.id),
+                w.mail.conv(&body.conv.id).id.is_empty(),
+                live_bot_threads,
+                w.settings.clone(),
+                w.uid(),
+                w.me(),
+                w.lease().1,
+            )
         };
-        if skip { return Ok(false); }
+        let mail_on = settings.get("mail.on").as_deref() == Some("on");
+        if mail_on && has_mail { return Ok(false); }
+        let (ub, is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        let owner_snap = is_owner.then_some((ub, uid, me, term));
         self.file_new_unlocked(body, is_new_conv, owner_snap, None, vec![]).await
     }
     /// `file_body` without holding `bots.world` across `store::append` or `commit_many` (caller holds `tx_lock()`).
@@ -145,18 +158,29 @@ impl Bots {
     }
     /// `file_body_with` without holding `bots.world` across `store::append` or `commit_many` (caller holds `tx_lock()`).
     pub async fn file_body_with_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, body: Body, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
-        let (skip, is_new_conv, owner_snap) = {
+        let (skip, is_new_conv, owner_meta) = {
             let w = self.world_read().await;
             if w.mail.has(&body.mail.id) {
                 (true, false, None)
             } else {
                 let is_new_conv = w.mail.conv(&body.conv.id).id.is_empty();
-                let ub = w.uber_bot();
-                let owner_snap = if extra.is_some() { None } else { w.triage_owner(&ub).then(|| (ub, w.uid(), w.me(), w.lease().1)) };
-                (false, is_new_conv, owner_snap)
+                let owner_meta = if extra.is_some() {
+                    None
+                } else {
+                    let live_bot_threads: std::collections::HashMap<String, String> = w.bots.values()
+                        .filter(|b| !b.deleted)
+                        .map(|b| (b.id.clone(), b.thread.clone()))
+                        .collect();
+                    Some((live_bot_threads, w.settings.clone(), w.uid(), w.me(), w.lease().1))
+                };
+                (false, is_new_conv, owner_meta)
             }
         };
         if skip { return Ok(false); }
+        let owner_snap = owner_meta.and_then(|(live_bot_threads, settings, uid, me, term)| {
+            let (ub, is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+            is_owner.then_some((ub, uid, me, term))
+        });
         self.file_new_unlocked(body, is_new_conv, owner_snap, extra, after).await
     }
     async fn file_new_unlocked(&self, body: Body, is_new_conv: bool, owner_snap: Option<(String, String, String, u64)>, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
@@ -301,7 +325,7 @@ impl Bots {
         let _tx = self.tx_lock().await;
         let (mut ev, mut convs): (Vec<Value>, std::collections::HashSet<String>) = (vec![], Default::default());
         let mut to_track: Vec<Body> = vec![];
-        let owner_snap = {
+        let owner_meta = {
             let w = self.world_read().await;
             for (c, m) in missing {
                 if w.mail.has(&m.id) { continue }
@@ -312,10 +336,17 @@ impl Bots {
             if to_track.is_empty() {
                 None
             } else {
-                let ub = w.uber_bot();
-                if w.triage_owner(&ub) { Some((ub, w.uid(), w.me(), w.lease().1)) } else { None }
+                let live_bot_threads: std::collections::HashMap<String, String> = w.bots.values()
+                    .filter(|b| !b.deleted)
+                    .map(|b| (b.id.clone(), b.thread.clone()))
+                    .collect();
+                Some((live_bot_threads, w.settings.clone(), w.uid(), w.me(), w.lease().1))
             }
         };
+        let owner_snap = owner_meta.and_then(|(live_bot_threads, settings, uid, me, term)| {
+            let (ub, is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+            is_owner.then_some((ub, uid, me, term))
+        });
         if let Some((ub, uid, me, term)) = owner_snap {
             for b in &to_track {
                 ev.extend(self.owner_track_snap(&ub, &uid, &me, term, b).await); // Owner.recovered: a body that survived a torn commit is new input

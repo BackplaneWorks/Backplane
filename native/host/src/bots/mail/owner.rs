@@ -160,23 +160,49 @@ impl Bots {
             Drop,
             Check { hdr_to: String, live: bool },
         }
-        let (skip_filter, ub, settings, snaps) = {
+        enum RawSnap {
+            Keep,
+            Drop,
+            Check { hdr_to: String },
+        }
+        let (is_remote, live_bot_threads, live_bot_convs, settings, raw_snaps) = {
             let w = self.world_read().await;
             let is_remote = remote(&w);
-            let ub = w.uber_bot();
-            if is_remote || ub.is_empty() || !w.triage_owner(&ub) {
-                (true, String::new(), w.settings.clone(), Vec::new())
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            if is_remote {
+                (true, bots, std::collections::HashSet::new(), w.settings.clone(), Vec::new())
             } else {
-                let snaps: Vec<RecSnap> = records.iter().map(|r| {
-                    if !gs(r, "to").is_empty() { return RecSnap::Keep }
+                let live_convs: std::collections::HashSet<(String, String)> = w.mail.live_runs()
+                    .map(|r| (r.bot.clone(), r.conv.clone()))
+                    .collect();
+                let snaps: Vec<RawSnap> = records.iter().map(|r| {
+                    if !gs(r, "to").is_empty() { return RawSnap::Keep }
                     let (conv, id) = (gs(r, "conv"), gs(r, "id"));
-                    if conv.is_empty() || id.is_empty() { return RecSnap::Drop }
-                    let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return RecSnap::Keep };
-                    if hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return RecSnap::Keep }
-                    RecSnap::Check { hdr_to: hdr.to.clone(), live: !w.mail.live(&ub, conv).is_empty() }
+                    if conv.is_empty() || id.is_empty() { return RawSnap::Drop }
+                    let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return RawSnap::Keep };
+                    if hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return RawSnap::Keep }
+                    RawSnap::Check { hdr_to: hdr.to.clone() }
                 }).collect();
-                (false, ub, w.settings.clone(), snaps)
+                (false, bots, live_convs, w.settings.clone(), snaps)
             }
+        };
+        let (ub, ub_is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        let (skip_filter, snaps) = if is_remote || ub.is_empty() || !ub_is_owner {
+            (true, Vec::new())
+        } else {
+            let snaps: Vec<RecSnap> = records.iter().zip(raw_snaps).map(|(r, rs)| match rs {
+                RawSnap::Keep => RecSnap::Keep,
+                RawSnap::Drop => RecSnap::Drop,
+                RawSnap::Check { hdr_to } => {
+                    let conv = gs(r, "conv");
+                    let live = live_bot_convs.contains(&(ub.clone(), conv.to_string()));
+                    RecSnap::Check { hdr_to, live }
+                }
+            }).collect();
+            (false, snaps)
         };
         let records: Vec<Value> = if skip_filter {
             records
@@ -227,10 +253,15 @@ impl Bots {
                 }
                 continue
             }
-            let (link, me, uid, ub, lease_term) = {
+            let (link, me, uid, live_bot_threads, settings, lease_term) = {
                 let w = self.world_read().await;
-                (w.link_of(&to), w.me(), w.uid(), w.uber_bot(), w.lease().1)
+                let bots: std::collections::HashMap<String, String> = w.bots.values()
+                    .filter(|b| !b.deleted)
+                    .map(|b| (b.id.clone(), b.thread.clone()))
+                    .collect();
+                (w.link_of(&to), w.me(), w.uid(), bots, w.settings.clone(), w.lease().1)
             };
+            let (ub, _) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
             let req = self.owner_request_snap(&me, &uid, &ub, lease_term, &r, &b).await;
             let Some(l) = self.owner_link.get() else { continue };
             if link.is_empty() { continue }
@@ -238,7 +269,15 @@ impl Bots {
             match ans {
                 Some((200, body)) if response_is(&body, &r, "committed") => {
                     let _tx = self.tx_lock().await;
-                    let bot = { self.world_read().await.uber_bot() };
+                    let (live_bot_threads, settings) = {
+                        let w = self.world_read().await;
+                        let bots: std::collections::HashMap<String, String> = w.bots.values()
+                            .filter(|b| !b.deleted)
+                            .map(|b| (b.id.clone(), b.thread.clone()))
+                            .collect();
+                        (bots, w.settings.clone())
+                    };
+                    let (bot, _) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
                     let evs = self.owner_sent_snap(&bot, &r).await;
                     self.owner_commit(evs).await
                 }
@@ -275,21 +314,31 @@ impl Bots {
                 }
             }
         }
-        let (ub, uid, me, term, candidates) = {
+        let (live_bot_threads, uid, me, term, raw_candidates) = {
             let w = self.world_read().await;
-            let mut candidates: Vec<(String, Body)> = Vec::new();
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            let mut raw_candidates: Vec<(String, Body)> = Vec::new();
             for (bot, conv, ids) in raw_queues {
-                if !w.triage_owner(&bot) { continue }
                 let headers = w.mail.headers(&conv);
                 let conv_rec = w.mail.conv(&conv);
                 for id in ids {
                     let Some(m) = headers.iter().find(|h| h.id == id).cloned() else { continue };
-                    let existing_key = w.settings.get(&map_key(&id)).map(|v| v.into_owned()).unwrap_or_default();
-                    candidates.push((existing_key, Body { conv: conv_rec.clone(), mail: m, text: String::new() }));
+                    raw_candidates.push((bot.clone(), Body { conv: conv_rec.clone(), mail: m, text: String::new() }));
                 }
             }
-            (w.uber_bot(), w.uid(), w.me(), w.lease().1, candidates)
+            (bots, w.uid(), w.me(), w.lease().1, raw_candidates)
         };
+        let (ub, ub_is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        let candidates: Vec<(String, Body)> = raw_candidates.into_iter()
+            .filter(|(bot, _)| ub_is_owner && bot == &ub)
+            .map(|(_, body)| {
+                let existing_key = settings.get(&map_key(&body.mail.id)).map(|v| v.into_owned()).unwrap_or_default();
+                (existing_key, body)
+            })
+            .collect();
 
         let zombie_pending = pending_key(ZOMBIE_OWNER_KEY);
         let zombie_map = map_key("");
@@ -456,13 +505,18 @@ impl Bots {
         if !self.setting_or_empty(&rk).await.is_empty() { return (200, response(&r, "committed")) }
         if !accept_ok { return (409, response(&r, "moved")) }
         let prior: Value = serde_json::from_str(&self.setting_or_empty(&local_key(&k)).await).unwrap_or(Value::Null);
-        let (b, changes, already_has) = {
+        let (b, term, already_has, live_bot_threads, settings) = {
             let w = self.world_read().await;
             let Some(b) = Self::owner_import_with_prior(&w, p, &prior) else { return (400, "invalid owner mail".into()) };
-            let changes = self.owner_import_changes(&w.uber_bot(), w.lease().1, p, &b, now);
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
             let already_has = w.mail.has(&b.mail.id);
-            (b, changes, already_has)
+            (b, w.lease().1, already_has, bots, w.settings.clone())
         };
+        let (ub, _) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        let changes = self.owner_import_changes(&ub, term, p, &b, now);
         if already_has { // already filed here (an input that came back): only the ticket and receipt, and route it again
             if let Err(e) = self.hub.commit_many(&changes).await { eprintln!("owner.mail: {e:#}"); return (503, "mail not committed".into()) }
             drop(tx); if let Some(rt) = self.router.get() { rt.routed(&b) }
