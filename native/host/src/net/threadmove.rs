@@ -291,12 +291,30 @@ pub async fn apply_or_save_patch(
     }
 }
 
+// The sending hub normally supplies the already normalized host/owner/repo.
+// Treating that as a URL again loses the origin and enables a title-only match.
+fn move_origin(origin: &str) -> String {
+    let origin = origin.trim();
+    if origin.contains(':') { crate::mirror::normalize_origin(origin) } else { origin.to_string() }
+}
+
+// Lower ranks win. Keep the established order among equally good candidates.
+fn move_rank(origin: &str, rel: &str, title: &str, candidate: &str, folder: &str, name: &str) -> Option<u8> {
+    if !origin.is_empty() && candidate == origin {
+        if folder.trim_matches('/') == rel.trim_matches('/') { return Some(0) }
+        if rel.trim().is_empty() { return Some(1) }
+    }
+    if title.trim().is_empty() || !name.eq_ignore_ascii_case(title.trim()) { return None }
+    let same_repo = !origin.is_empty() && origin.rsplit('/').next() == candidate.rsplit('/').next();
+    Some(if same_repo { 2 } else { 3 })
+}
+
 /// Resolve a matching local project on the destination machine by:
 /// 1. Quick chat (`is_chat`) -> `chats`
 /// 2. Exact project `key` match (`local_keys`)
 /// 3. Normalized git `origin` + `rel` match
-/// 4. Normalized git `origin` match (when `rel` is empty)
-/// 5. Case-insensitive title match (for non-git projects with empty `origin`)
+/// 4. Same origin when the source is the repository root
+/// 5. Case-insensitive title match, preferring the same repository name
 /// Pure and deterministic.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_target_project(
@@ -332,27 +350,11 @@ pub fn resolve_target_project(
         }
     }
 
-    let norm_origin = crate::mirror::normalize_origin(origin);
-    let want_ident = crate::present::merged::ident(&norm_origin, rel);
-    if !want_ident.is_empty() {
-        if let Some((id, p)) = live.iter().find(|(_, p)| {
-            crate::present::merged::ident(&origin_of(&p.root), &rel_of(&p.root)) == want_ident
-        }) {
-            return Some(((*id).clone(), p.title.clone()));
-        }
-    }
-    if !norm_origin.is_empty() && rel.trim().is_empty() {
-        if let Some((id, p)) = live.iter().find(|(_, p)| origin_of(&p.root) == norm_origin) {
-            return Some(((*id).clone(), p.title.clone()));
-        }
-    }
-    if norm_origin.is_empty() && !title.trim().is_empty() {
-        let want = title.trim();
-        if let Some((id, p)) = live.iter().find(|(_, p)| p.title.eq_ignore_ascii_case(want)) {
-            return Some(((*id).clone(), p.title.clone()));
-        }
-    }
-    None
+    let norm_origin = move_origin(origin);
+    live.into_iter().filter_map(|(id, p)| {
+        let rank = move_rank(&norm_origin, rel, title, &origin_of(&p.root), &rel_of(&p.root), &p.title)?;
+        Some((rank, id, p))
+    }).min_by_key(|x| x.0).map(|(_, id, p)| (id.clone(), p.title.clone()))
 }
 
 /// Build a chronological conversation transcript (oldest first) bounded to `max_chars`.
@@ -507,23 +509,12 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
                         .collect()
                 };
                 live.sort_by(|a, b| a.0.cmp(&b.0));
-                let norm_origin = crate::mirror::normalize_origin(origin);
-                let want_ident = crate::present::merged::ident(&norm_origin, rel);
-                live.into_iter()
-                    .find(|(_, title, root)| {
-                        (!want_ident.is_empty()
-                            && crate::present::merged::ident(
-                                &crate::mirror::origin_of_root(root),
-                                &crate::mirror::repo_rel_of_root(root),
-                            ) == want_ident)
-                            || (!norm_origin.is_empty()
-                                && rel.is_empty()
-                                && crate::mirror::origin_of_root(root) == norm_origin)
-                            || (norm_origin.is_empty()
-                                && !project_title.is_empty()
-                                && title.eq_ignore_ascii_case(project_title))
-                    })
-                    .map(|(id, title, _)| (id, title))
+                let norm_origin = move_origin(origin);
+                live.into_iter().filter_map(|(id, title, root)| {
+                    let rank = move_rank(&norm_origin, rel, project_title,
+                        &crate::mirror::origin_of_root(&root), &crate::mirror::repo_rel_of_root(&root), &title)?;
+                    Some((rank, id, title))
+                }).min_by_key(|x| x.0).map(|(_, id, title)| (id, title))
             }
         }
     };
@@ -1257,6 +1248,24 @@ pub fn install(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_prefers_origin_then_fork_then_title() {
+        let mut state = State::new();
+        for id in ["a", "b", "c"] {
+            state.projects.insert(id.into(), crate::state::Project {
+                title: "Board".into(), root: id.into(), created: 1, removed: false,
+            });
+        }
+        let find = |b: &str, c: &str| resolve_target_project(
+            &state, "here", "example.org/a/board", "parts", "", "Board", false,
+            &|root| match root { "b" => b.into(), "c" => c.into(), _ => String::new() },
+            &|_| "parts".into(),
+        ).unwrap().0;
+        assert_eq!(find("example.org/b/board", "example.org/a/board"), "c");
+        assert_eq!(find("example.org/b/board", "example.org/a/other"), "b");
+        assert_eq!(find("", ""), "a");
+    }
 
     #[tokio::test]
     async fn captures_and_applies_or_saves_git_patch() {
