@@ -9,7 +9,7 @@ fn trim(s: &str) -> &str { trim_start(s).trim_end_matches(|c: char| c == ' ' || 
 /// Md.is_sep: a table's separator row, | --- | :-: |
 fn is_sep(t: &str) -> bool { t.contains('-') && trim(t).chars().all(|c| matches!(c, '|' | '-' | ':' | ' ')) }
 /// Md.is_hr: three or more of - * or _
-fn is_hr(t: &str) -> bool { t.chars().count() >= 3 && ['-', '*', '_'].iter().any(|&u| t.chars().all(|c| c == u)) }
+fn is_hr(t: &str) -> bool { t.len() >= 3 && ['-', '*', '_'].iter().any(|&u| t.chars().all(|c| c == u)) }
 
 /// Md.cells: | a | b | gives a and b
 fn cells(t: &str) -> Vec<String> {
@@ -50,16 +50,26 @@ fn classify(l: &str) -> Line {
     let ind = indent(l);
     if let Some(info) = t.strip_prefix("```") { return Line::Fence(info.split(|c: char| c.is_whitespace() || c == ',' || c == '{').next().unwrap_or("").to_string()) }
     let n = t.chars().take_while(|&c| c == '#').count();
-    let r: String = t.chars().skip(n).collect();
-    if n > 0 && n < 7 && r.starts_with(' ') { return Line::Head(n, trim_start(&r).to_string()) }
+    let r = &t[n..]; // the prefix contains only ASCII hashes
+    if n > 0 && n < 7 && r.starts_with(' ') { return Line::Head(n, trim_start(r).to_string()) }
     if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") { return Line::Item(ind, t.chars().skip(2).collect()) }
     if is_hr(trim(t)) { return Line::Hr }
     if t.starts_with('|') { return if is_sep(t) { Line::Sep(l.to_string()) } else { Line::Row(cells(t)) } }
     if t.starts_with('>') { return Line::Quote(trim_start(&t.chars().skip(1).collect::<String>()).to_string()) }
     let d = t.chars().take_while(|c| c.is_ascii_digit()).count();
-    let r: String = t.chars().skip(d).collect();
-    if d > 0 && d < 10 && (r.starts_with(". ") || r.starts_with(") ")) { return Line::Num(ind, t.chars().take(d).collect(), r.chars().skip(2).collect()) }
+    let r = &t[d..]; // ASCII digits only
+    if d > 0 && d < 10 && (r.starts_with(". ") || r.starts_with(") ")) { return Line::Num(ind, t[..d].to_string(), r[2..].to_string()) }
     if trim(t).is_empty() { Line::Blank } else { Line::Text(l.to_string()) }
+}
+
+#[test]
+fn ascii_markers_keep_the_whole_unicode_suffix() {
+    assert!(matches!(classify("## 🚀"), Line::Head(2, s) if s == "🚀"));
+    assert!(matches!(classify("12) é"), Line::Num(0, n, s) if n == "12" && s == "é"));
+    for s in ["é", "123é", "#é", "###", "１２. x", "1234567890. y", "--"] {
+        assert!(matches!(classify(s), Line::Text(t) if t == s), "{s}");
+    }
+    assert!(matches!(classify("---"), Line::Hr));
 }
 
 enum Blk { None, Para(Vec<String>), Code(String, Vec<String>), Items(Vec<It>), Quote(Vec<String>), Table(Vec<(bool, Vec<String>)>) }
