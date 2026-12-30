@@ -72,10 +72,15 @@ extension DataClient {
         if has("fileLinks"), let f = listed, f.open != "view" {
             DDownloads.shared.file(f, thread: thread); return
         }
+        let origin = LinkOrigin(hub: usingKey)
         Task {
             // a link tapped before the hub has said hello (a cached list, just launched) waits a moment for it: only the hub knows what `desktop~t9` is
             var waited = 0
-            while !(conn == .online && has("links")) && waited < 50 { try? await Task.sleep(nanoseconds: 100_000_000); waited += 1 }
+            while !(conn == .online && has("links")) && waited < 50 {
+                guard origin.accepts(usingKey) else { return }
+                try? await Task.sleep(nanoseconds: 100_000_000); waited += 1
+            }
+            guard origin.accepts(usingKey) else { return }
             // a hub that does not know link.resolve: a thread link as before, the rest says so
             guard has("links") else {
                 if let u = URL(string: text), u.host == "thread", let id = u.pathComponents.dropFirst().first, !id.isEmpty { linkTarget = DLinkTarget(kind: .thread, id: id) }
@@ -96,6 +101,7 @@ extension DataClient {
                 if !proj.isEmpty { params["project"] = proj }
                 if !basePath.isEmpty { params["basePath"] = basePath }
                 let r: DLinkReply = try await call("link.resolve", params)
+                guard origin.accepts(usingKey) else { return }
                 switch r.kind {
                 case "thread": linkTarget = .reference(kind: r.kind, id: r.thread)
                 case "project": linkTarget = .reference(kind: r.kind, id: r.project)
@@ -111,7 +117,10 @@ extension DataClient {
                     if let p = tappedPath, download(p, thread: thread, viewToo: true) { break }
                     say(dLinkFailureNote(target: failTarget, reason: Tr.t(r.note.isEmpty ? "That link does not open here." : r.note)))
                 }
-            } catch { say(dLinkFailureNote(target: failTarget, reason: conn == .online ? error.localizedDescription : Tr.t("Not connected to the hub."))) }
+            } catch {
+                guard origin.accepts(usingKey) else { return }
+                say(dLinkFailureNote(target: failTarget, reason: conn == .online ? error.localizedDescription : Tr.t("Not connected to the hub.")))
+            }
         }
     }
 
