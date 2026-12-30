@@ -8,6 +8,7 @@ import {connectKeys,matchesKey,refreshKeys,shortcut} from "./keybinds";
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
+import { HeldReply } from "./held-reply";
 import type { AccountsPanel } from "./accounts";
 import { AddProjectDialog } from "./addproject";
 import { DEV_PROFILE, devStart } from "./dev-profile";
@@ -2850,13 +2851,14 @@ function mountApp(): void {
   let sidebarFilterQuery = "";
   let sidebarFilterTimer: number | null = null;
 
+  const heldSections = new HeldReply();
   async function refreshSections(foldOnly = false): Promise<boolean> {
     if (!hub.hasFeature("sections")) return false;
     const gen = ++sectionsGen;
     try {
       const reqQuery = sidebarFilterQuery;
       const pick = machinePick;
-      const res = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown }>("sidebar.sections", {
+      const res = await hub.rpcHeld<{ sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown }>(heldSections, "sidebar.sections", {
         open: Array.from(openSectionFolds),
         ...(reqQuery ? { query: reqQuery } : {}),
         ...(pick ? { machine: pick } : {}),
@@ -2979,7 +2981,7 @@ function mountApp(): void {
     } else if (hub.hasFeature("sections")) {
       const [bRes, secRes, tRes] = await Promise.all([
         botsPromise,
-        hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown }>("sidebar.sections", {
+        hub.rpcHeld<{ sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown }>(heldSections, "sidebar.sections", {
           open: Array.from(openSectionFolds),
           ...(machinePick ? { machine: machinePick } : {}),
         }).catch(() => null),
@@ -3001,7 +3003,7 @@ function mountApp(): void {
           const folded = list.find((s) => s.kind === "projects" && s.fold && s.toggle && (s.count ?? 0) > 0);
           if (folded?.toggle && !openSectionFolds.has(folded.toggle)) {
             openSectionFolds.add(folded.toggle);
-            const reopened = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
+            const reopened = await hub.rpcHeld<{ sections?: SidebarSection[]; tabs?: SideTab[] }>(heldSections, "sidebar.sections", {
               open: Array.from(openSectionFolds),
               ...(machinePick ? { machine: machinePick } : {}),
             }).catch(() => null);
