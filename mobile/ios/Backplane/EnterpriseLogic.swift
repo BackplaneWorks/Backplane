@@ -12,6 +12,9 @@ import Foundation
 //   3. the app trades code + verifier at POST /v1/auth/desktop/token for an account token (bpe_u_…)
 // A code alone is worth nothing: the server checks the verifier whose hash it was given in step 1.
 enum EnterpriseLogic {
+    // An empty preference lets the organization choose its first provider.
+    enum BrowserProvider: String { case google, github, organization = "" }
+
     static let defaultServer = "https://enterprise.backplaneworks.com"
     /// Where the browser hands the one-time code back to the app. Always this scheme, whatever scheme the build registers: the sign-in sheet
     /// (ASWebAuthenticationSession) takes it for itself, and the server allows exactly this address.
