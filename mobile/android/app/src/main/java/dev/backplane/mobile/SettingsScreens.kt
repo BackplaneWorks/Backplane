@@ -1147,7 +1147,22 @@ internal fun UpdateSectionContent() {
     var u by remember { mutableStateOf<JSONObject?>(null) }
     var fleet by remember { mutableStateOf<JSONObject?>(null) }
     var optimistic by remember { mutableStateOf(false) }
-    suspend fun load(m: String, p: JSONObject = JSONObject()) { runCatching { DataClient.call(m, p) }.onSuccess { u = it } }
+    var updateError by remember(DataClient.hubAddr) { mutableStateOf("") }
+    var fleetError by remember(DataClient.hubAddr) { mutableStateOf("") }
+    suspend fun load(m: String, p: JSONObject = JSONObject()) {
+        try {
+            u = DataClient.call(m, p)
+            if (m != "update.status") updateError = ""
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { if (m != "update.status") updateError = e.message ?: Msg.android_failed_generic }
+    }
+    suspend fun fleetAction(method: String, params: JSONObject = JSONObject()): Result<JSONObject> =
+        runCatching { DataClient.call(method, params) }
+            .onSuccess { fleetError = "" }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                fleetError = it.message ?: Msg.android_failed_generic
+            }
     suspend fun loadFleet() {
         runCatching { DataClient.call("fleet.update.status") }.onSuccess {
             fleet = it
@@ -1159,14 +1174,14 @@ internal fun UpdateSectionContent() {
         val p = JSONObject()
         if (machineId != null) p.put("machines", org.json.JSONArray().put(machineId))
         if (providerId != null) p.put("providers", org.json.JSONArray().put(providerId))
-        runCatching { DataClient.call("fleet.update.start", p) }.onSuccess {
+        fleetAction("fleet.update.start", p).onSuccess {
             val st = it.optJSONObject("state")
             if (st != null) fleet = st
         }
         if (fleet?.optBoolean("running") != true) optimistic = false
     }
     suspend fun setSilent(key: String, value: Boolean) {
-        runCatching { DataClient.call("fleet.update.settings", JSONObject().put(key, value)) }.onSuccess { fleet = it }
+        fleetAction("fleet.update.settings", JSONObject().put(key, value)).onSuccess { fleet = it }
     }
     LaunchedEffect(DataClient.conn) {
         load("update.status")
@@ -1193,6 +1208,7 @@ internal fun UpdateSectionContent() {
                 }
             }
         }
+        if (updateError.isNotEmpty()) DMono(Tr.t(updateError), dcs.error, 12)
         if (s.optBoolean("canCheck")) {
             DBtn(Msg.settings_update_check, false, small = true, modifier = Modifier.testTag("settings.update.check")) {
                 scope.launch { load("update.check"); delay(3000); load("update.status") }
@@ -1208,7 +1224,7 @@ internal fun UpdateSectionContent() {
                 DBtn("${Msg.fleet_retry_failed} ($failedCount)", true, small = true, modifier = Modifier.testTag("settings.fleet.retryFailed")) {
                     scope.launch {
                         optimistic = true
-                        runCatching { DataClient.call("fleet.update.start", JSONObject().put("retryFailed", true)) }.onSuccess { res ->
+                        fleetAction("fleet.update.start", JSONObject().put("retryFailed", true)).onSuccess { res ->
                             fleet = res.optJSONObject("state") ?: fleet
                         }
                         optimistic = false
@@ -1221,12 +1237,13 @@ internal fun UpdateSectionContent() {
             if (isRunning) {
                 DBtn(Msg.fleet_cancel, false, small = true, modifier = Modifier.testTag("settings.fleet.cancel")) {
                     scope.launch {
-                        runCatching { DataClient.call("fleet.update.cancel") }.onSuccess { fleet = it }
+                        fleetAction("fleet.update.cancel").onSuccess { fleet = it }
                         optimistic = false
                     }
                 }
             }
         }
+        if (fleetError.isNotEmpty()) DMono(Tr.t(fleetError), dcs.error, 12)
         val okColor = if (dcs.background.red > 0.5f) Color(0xFF1F7A3F) else Color(0xFF3FB950)
         val warnColor = if (dcs.background.red > 0.5f) Color(0xFF9A6700) else Color(0xFFE3B341)
         val machines = fleet?.optJSONArray("machines")
