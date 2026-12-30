@@ -9,7 +9,7 @@ import SwiftUI
 final class DevicesModel {
     private(set) var rows: [DVoiceRow] = []
     private(set) var error = ""
-    @ObservationIgnored private var hub = ""
+    private(set) var hub = ""
     @ObservationIgnored private var state = ""
     @ObservationIgnored weak var client: DataClient?
 
@@ -20,7 +20,7 @@ final class DevicesModel {
     }
     /// A reply from `h`: dropped when the phone is on another hub now; a reply without a state keeps the last.
     private func took(_ h: String, _ r: DDevicesPage) {
-        guard h == hub else { return }
+        guard h == hub, h == client?.hubName else { return }
         if let s = r.state { state = s }
         rows = DVoiceRow.parse(r.rows); error = ""
     }
@@ -28,13 +28,12 @@ final class DevicesModel {
         guard let client else { return }
         let h = client.hubName
         do { took(h, try await client.call("devices.page", params(h), as: DDevicesPage.self)) }
-        catch { if h == hub { self.error = error.localizedDescription } }
+        catch { if h == hub && h == client.hubName { self.error = error.localizedDescription } }
     }
-    func act(action: String, value: String) async -> String {
-        guard let client else { return "" }
-        let h = client.hubName
+    func act(owner h: String, action: String, value: String) async -> String {
+        guard let client, DeviceOwner.matches(h, rows: hub, current: client.hubName) else { return "" }
         do { took(h, try await client.call("devices.page.act", params(h, ["action": action, "value": value]), as: DDevicesPage.self)); return "" }
-        catch { return error.localizedDescription }
+        catch { return DeviceOwner.matches(h, rows: hub, current: client.hubName) ? error.localizedDescription : "" }
     }
 }
 
@@ -52,12 +51,15 @@ struct DDevicesPage: Decodable {
 struct DataDevicesSection: View {
     @Bindable var client: DataClient
     var body: some View {
+        let owner = client.hubName
+        let matches = DeviceOwner.matches(owner, rows: client.devices.hub, current: client.hubName)
         VStack(alignment: .leading, spacing: 6) {
-            DPageRows(title: Tr.t("Devices"), idPrefix: "devices", rows: client.devices.rows, empty: Tr.t("Not connected")) { _, b, _ in
-                await client.devices.act(action: b.action, value: b.value)
+            DPageRows(title: Tr.t("Devices"), idPrefix: "devices", rows: matches ? client.devices.rows : [], empty: Tr.t("Not connected")) { _, b, _ in
+                await client.devices.act(owner: owner, action: b.action, value: b.value)
             }
-            if !client.devices.error.isEmpty { Text(Tr.t(client.devices.error)).dmono(11).foregroundStyle(BackplaneDesign.bad) }
+            if matches && !client.devices.error.isEmpty { Text(Tr.t(client.devices.error)).dmono(11).foregroundStyle(BackplaneDesign.bad) }
         }
+        .id(owner)
         .task(id: "\(client.conn)|\(client.hubName)") { if client.conn == .online { await client.devices.load() } }
     }
 }

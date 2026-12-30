@@ -662,3 +662,9 @@ enum NotifyRows {
         action == "notify-quiet" || action == "setting" && ["notify.sound", "notify.quiet.urgent"].contains(String(value.prefix { $0 != "=" }))
     }
 }
+
+enum DeviceOwner {
+    static func matches(_ owner: String, rows: String, current: String) -> Bool {
+        !owner.isEmpty && owner == rows && owner == current
+    }
+}
