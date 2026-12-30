@@ -463,8 +463,9 @@ impl Backplane {
             Event::Rpc("models-fav-migrate",ok,why)=>self.picker_fav_migrate_replied(ok,&why,cx),
             Event::Rpc(tag,ok,why)=>if tag=="term"{if !ok{self.error=format!("Terminal: {why}");}}else if tag=="enterprise"{screens::enterprise::done(self,ok,&why)}else if tag=="google"{screens::google::done(self,ok,&why)}else if tag.starts_with("acct"){screens::accounts::done(self,tag,ok,&why,cx)}else if tag=="fileopen" {if !ok {self.error=why;}} else if tag=="plan" {screens::mgmt_plan::answered(self,ok,&why,cx)} else if tag.starts_with("files") {screens::filesui::rpc_done(self,tag,ok,&why,cx)} else {screens::settings::rpc_done(self,tag,ok,&why,cx)},
             Event::PlotTooBig(n)=>self.screens.plot.too_big(n),
-            Event::Refs(r)=>{ if r.get("resolved").is_some() { screens::histbar::resolved(self,&r,cx); } else { let hist=&mut self.screens.plots[0].hist; hist.refs_why=screens::histbar::refs_why(&r); hist.refs=if hist.refs_why.is_empty() {screens::plot::refs_of(&r)} else {None}; } cx.notify(); }
-            Event::Steps(r)=>{ self.screens.plots[0].hist.steps=screens::histbar::steps_of(&r); screens::histbar::arrived(self); cx.notify(); }
+            Event::Refs(a,_)|Event::Steps(a,_) if !screens::histbar::ours(&self.selected,&self.screens.plots[0].hist.asked,&a)=>{},
+            Event::Refs(_,r)=>{ if r.get("resolved").is_some() { screens::histbar::resolved(self,&r,cx); } else { let hist=&mut self.screens.plots[0].hist; hist.refs_why=screens::histbar::refs_why(&r); hist.refs=if hist.refs_why.is_empty() {screens::plot::refs_of(&r)} else {None}; } cx.notify(); }
+            Event::Steps(_,r)=>{ self.screens.plots[0].hist.steps=screens::histbar::steps_of(&r); screens::histbar::arrived(self); cx.notify(); }
             Event::Sheets(sf)=>{ self.screens.plot.receive_sheets(sf.root, sf.slot, sf.seq, &sf.rows, &sf.boxes, &sf.refs); cx.notify(); }
             Event::BrowserDownload(event)=>{
                 if let Some((_,page))=self.screens.browser.iter().chain(&self.screens.browser_kept).find(|(o,_)| event["bot"]==*o) {
