@@ -138,6 +138,8 @@ impl ViewActor {
             drafts = d; info = i;
         } else {
             let mut d = self.held_drafts.clone();
+            // setup was ended and its save is answered, whatever the answer: what is saved says the rest (present/onboard.rs `leaving`)
+            if d.get("@ob.leaving").and_then(Value::as_str).is_some_and(|id| !id.parse().is_ok_and(|id| self.sent.contains(&id))) { d.remove("@ob.leaving"); }
             let mut i = self.held_info.clone();
             i.retain(|k, _| !k.starts_with("drive.") && k != "local.hub.view");   // Actor.info.current, Actor.refresh's Map.del
             if !same {
@@ -509,6 +511,20 @@ mod tests {
         for bad in [tiles(crate::present::layout::MAX_TILES + 1), "{}".into(), "not json".into(), two.replace("\"focus\":\"t1\"", "\"focus\":\"t9\""), two.replacen("\"source\":\"\"", "\"source\":\"../x\"", 1), format!("{two}{}", " ".repeat(65536))] {
             let d = taken(&bad); assert!(d.get("@view.layout:t1").is_none(), "{bad:.80}"); assert_eq!(d["@view:t1"], "board", "one page is left");
         }
+    }
+
+    /// Setup ended: the mark stays with the view while its save is under way, wherever the person goes meanwhile, and is gone with the answer. A new connection
+    /// (the hub or the window started again) never takes it from the page.
+    #[test] fn setups_mark_of_a_save_under_way_goes_with_its_answer() {
+        let c = 9_000_771; let mut pol = json!({"session": pol("t1", &[("@ob.leaving", "7")]), "cmds": [{"type": "send", "text": "{\"id\":7,\"m\":\"setting.set\"}"}]});
+        apply_in_place(c, "v1", &req("thread", "t1"), &mut pol);
+        assert_eq!(input(c, "v1", &req("thread", "t1"))["drafts"]["@ob.leaving"], "7");
+        assert_eq!(input(c, "v2", &req("bot", "b1"))["drafts"]["@ob.leaving"], "7", "another page meanwhile");
+        replied(c, 6); assert_eq!(input(c, "v1", &req("thread", "t1"))["drafts"]["@ob.leaving"], "7", "another request's answer");
+        replied(c, 7); assert!(!has(&input(c, "v1", &req("thread", "t1")), "@ob.leaving"));
+        let mut page = req("thread", "t1"); page["session"]["drafts"]["@ob.leaving"] = json!("7");
+        assert!(!has(&ViewActor::default().input("v1", &page), "@ob.leaving"));
+        forget(c);
     }
 
     #[test] fn the_policys_local_memory_stays_with_the_view_and_never_reaches_the_client() {

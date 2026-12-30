@@ -7,7 +7,7 @@
 //!
 //! What lasts is in settings, so a step skipped on one client is skipped on all: `onboard.step` (the step reached), `onboard.skipped` and
 //! `onboard.seen` (comma lists of step ids), `onboard.done` ("1": finished or ended). A view keeps `@ob.step` (the step on screen), `@ob.closed`
-//! ("1": Finish later, until the next launch) and `@ob.open` ("1": asked for from Settings) in its drafts.
+//! ("1": Finish later, until the next launch), `@ob.open` ("1": asked for from Settings) and `@ob.leaving` (ended, its save under way) in its drafts.
 //!
 //! Every word a person reads is in this file, and follows the rules of the unslop skill
 //! (docs/onboarding.md says where it comes from).
@@ -788,13 +788,17 @@ fn mark(st: &State, x: &Step) -> Mark {
 pub fn due(st: &State, session: &Value) -> bool {
     if draft(session, "@ob.closed") == "1" { return false }
     if draft(session, "@ob.open") == "1" { return true }
-    if set(st, "onboard.done") == "1" { return false }
+    if set(st, "onboard.done") == "1" || leaving(session) { return false }
     !set(st, "onboard.step").is_empty() || !st.projects.values().any(|p| !p.removed)
 }
 
+/// The press that ends setup closes it at once, while its saves are still under way (each waits for the disk). The draft is the id of the request that
+/// saves `onboard.done`; the view's actor lets go of it when that one is answered (session/actor.rs): saved, setup is done; not saved, setup is back.
+fn leaving(session: &Value) -> bool { !draft(session, "@ob.leaving").is_empty() }
+
 /// The sidebar's Finish setup row, while setup waits: closed for now, begun, not finished.
 pub fn resume(st: &State, session: &Value) -> Value {
-    if due(st, session) || set(st, "onboard.done") == "1" { return Value::Null }
+    if due(st, session) || set(st, "onboard.done") == "1" || leaving(session) { return Value::Null }
     if draft(session, "@ob.closed") != "1" && set(st, "onboard.step").is_empty() { return Value::Null }
     json!({"label": "Finish setup", "action": "ob-open", "value": "resume"})
 }
@@ -907,12 +911,18 @@ fn finish_setup(f: &Facts, session: &Value, ask: &mut Ask) -> Value {
     super::onboard_alwayson::next(f, session, ask);
     leave_setup(ask)
 }
-/// The home is marked set up, and what was typed in setup is let go.
-fn leave_setup(ask: &mut Ask) -> Value {
+/// Asks for the marks of a home that is set up; the id of the request that saves `onboard.done` (`leaving`).
+fn save_done(ask: &mut Ask) -> String {
     ask.send("telemetry.notice.act", json!({"action": "setup"}));
+    let id = ask.rid.to_string();
     ask.put("onboard.done", "1");
     ask.put("onboard.step", "");
-    json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": "", "@ob.project.err": "", "@ob.panel": "", "@f.obprompt": "", "@f.obname": "", "@f.obproject": "", "@ob.made": "",
+    id
+}
+/// The home is marked set up, and what was typed in setup is let go.
+fn leave_setup(ask: &mut Ask) -> Value {
+    let saving = save_done(ask);
+    json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": "", "@ob.leaving": saving, "@ob.project.err": "", "@ob.panel": "", "@f.obprompt": "", "@f.obname": "", "@f.obproject": "", "@ob.made": "",
         "@f.obubername": Value::Null, "@f.obubercustom": "", "@ob.uber.color": Value::Null, "@ob.uber.look": "", "@ob.uber.err": ""}})
 }
 /// The project step's Next: asks for the project and moves on. `walk` holds the page until the project is there. Err: what is wrong with the boxes.
@@ -954,10 +964,8 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
         json!({"drafts": {"@ob.step": id, "@ob.project.err": "", "@invite": Value::Null, "@ob.panel": ""}})
     };
     let end = |ask: &mut Ask| -> Value {
-        ask.send("telemetry.notice.act", json!({"action": "setup"}));
-        ask.put("onboard.done", "1");
-        ask.put("onboard.step", "");
-        json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": ""}})
+        let saving = save_done(ask);
+        json!({"drafts": {"@ob.step": "", "@ob.open": "", "@ob.closed": "", "@ob.leaving": saving}})
     };
     let after = |id: &str| steps.iter().position(|x| x.id == id).and_then(|n| steps.get(n + 1)).map_or("bots", |x| x.id);
     let mut patch = if let Some(p) = super::onboard_alwayson::act(&f, session, c, action, value, &mut ask) { p } else if let Some(p) = super::onboard_cloud::act(&f, session, action, value, &mut ask) { p } else { match action {
@@ -1317,6 +1325,25 @@ mod tests {
         assert_eq!(sent(&r, "onboard.check").len(), 1, "a rerun detects what is done again");
         assert_eq!(press(&fin, json!({"@ob.open": "1"}), "ob-skip", "").unwrap().patch["drafts"]["@ob.closed"], "1", "a home already set up can always close a rerun");
         assert_eq!(land(&cst(blank(), &[])), None, "no thread, nowhere to land");
+    }
+    /// Each press that ends setup closes it in its own answer; the row in the sidebar does not come up while the save is under way; without the mark (the
+    /// save was refused, or the hub started again before it) setup is there again.
+    #[test] fn a_press_that_ends_setup_closes_it_before_the_save_is_through() {
+        let s0 = with_project(cst(claude(), &[("onboard.step", "bots")]));
+        for (a, d) in [("ob-skip-bot", json!({"@ob.step": "bots"})), ("ob-next", json!({"@ob.step": "bots", "@f.obubername": "Cody"})), ("ob-end", json!({"@ob.step": "bots", "@ob.open": "1"}))] {
+            assert!(due(&s0, &sess(d.clone())), "{a}");
+            let o = press(&s0, d.clone(), a, "").unwrap(); assert!(ended(a, &o.patch), "{a}");
+            let mut after = d; for (k, v) in o.patch["drafts"].as_object().unwrap() { after[k] = v.clone(); }
+            assert!(!due(&s0, &sess(after.clone())) && resume(&s0, &sess(after.clone())).is_null(), "{a}: closed, and nothing in the sidebar");
+            let saves = o.cmds.iter().filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).find(|v| v["p"]["key"] == "onboard.done").unwrap();
+            assert_eq!(after["@ob.leaving"], saves["id"].to_string(), "{a}: it names the request that saves");
+            after.as_object_mut().unwrap().remove("@ob.leaving");
+            assert!(due(&s0, &sess(after.clone())), "{a}: not saved, setup is back");
+            let mut s1 = with_project(cst(claude(), &[("onboard.step", "bots")])); s1.settings.insert("onboard.done".into(), "1".into());
+            assert!(!due(&s1, &sess(after.clone())) && resume(&s1, &sess(after)).is_null(), "{a}: saved");
+        }
+        let o = press(&s0, json!({"@ob.leaving": "9"}), "ob-open", "start").unwrap(); let mut d = o.patch["drafts"].clone(); d["@ob.leaving"] = json!("9");
+        assert!(due(&s0, &sess(d)), "opened again from Settings meanwhile");
     }
     #[test] fn the_first_bots_cat_takes_a_colour_and_is_made_with_it() {
         let (s0, i) = (with_project(cst(claude(), &[])), info("linux")); let sep = '\u{1f}';

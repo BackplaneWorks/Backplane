@@ -624,6 +624,7 @@ impl OnboardRpc {
             }
         }
         if !is_web { return json!({"tour": Value::Null}) }
+        if let Some(dm) = drafts.as_object_mut() { dm.remove("@ob.leaving"); } // every request above is answered: what is saved says whether setup is done
         let is_ended = ob::ended(a, &o.patch);
         let info_after = hub.info_now();
         let session_after = json!({"rid": 1, "drafts": drafts.clone(), "open": {}});
