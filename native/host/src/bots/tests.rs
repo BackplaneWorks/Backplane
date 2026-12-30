@@ -1602,3 +1602,38 @@ async fn room_page_rechecks_files_but_shares_plain_text() {
         }
     }
 }
+
+#[tokio::test]
+async fn h47_removed_remote() {
+    struct Machine(StdMutex<String>);
+    impl mail::owner::OwnerLink for Machine {
+        fn post<'a>(&'a self, _: &'a str, _: String) -> Fut<'a, Option<(u16, String)>> { Box::pin(async { None }) }
+        fn machines(&self) -> Vec<(String, String, String)> { vec![("L1".into(), self.0.lock().unwrap().clone(), String::new())] }
+    }
+    let (hub, bots, _) = start("former-member", "").await;
+    let machine = Arc::new(Machine(StdMutex::new("Laptop".into())));
+    bots.set_owner_link(machine.clone());
+    hub.commit_many(&[
+        json!({"$":"RoomSet","id":"r","name":"Lab","members":"thread:a\nthread:b\nthread:L1~c","kind":"swarm","project":"p","state":"","goal":"test","at":7}),
+        json!({"$":"RoomPosted","room":"r","id":"old","thread":"L1~c","from":"Kit","text":"hello","hop":0,"at":8}),
+    ]).await.unwrap();
+    let (ok, reply) = bots.swarm_control("", &json!({"room":"r","action":"remove","thread":"L1~c"})).await;
+    assert!(ok, "{reply}");
+    let (before, old) = room_page_deferred(&hub, "r", 10).await.unwrap();
+    let old = old.unwrap();
+    assert_eq!(old.posts[0]["label"], "Kit@Laptop");
+    *machine.0.lock().unwrap() = "Studio".into();
+    let (after, new) = room_page_deferred(&hub, "r", 10).await.unwrap();
+    let new = new.unwrap();
+    // A different limit gives a cold render of the same two posts.
+    let snap = { let w = bots.world_read().await; Bots::board_snap(&w, "r").unwrap() };
+    let fresh = bots.board_from_mode("r", snap, "", 201, crate::bots::swarm::BoardMode::RoomPage { now: 10 }).await;
+    assert_eq!(fresh["posts"][0]["label"], "Kit@Studio");
+    assert_eq!(*new.posts, fresh["posts"]);
+    assert_ne!(new.id, old.id);
+    let shown = |bot: Value| json!({"shown":{"bot":bot}});
+    let ctx = crate::delta::SnapDiffCtx { old_room_posts: Some(&old), new_room_posts: Some(&new), ..Default::default() };
+    let ops = crate::delta::diff_with_snaps(&shown(before.clone()), &shown(after.clone()), &ctx).unwrap();
+    let client = shown(old.hydrate_bot_clone(before.as_object().unwrap()));
+    assert_eq!(crate::delta::apply(&ops, &client), shown(new.hydrate_bot_clone(after.as_object().unwrap())));
+}
