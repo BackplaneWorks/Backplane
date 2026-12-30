@@ -9,6 +9,7 @@ import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import type { HubClient } from "../ws";
 import { NO_LINE, SHELL_ENDED, TerminalNotice } from "./terminal-line";
 import {
+  HeldOutput,
   formatTermState,
   inlineTermRows,
   isTermLive,
@@ -343,12 +344,13 @@ export function mountInlineTerminalCard(
     void opts.hub.rpc("term.write", { key: opts.key, b: encodeBase64Utf8(data) }).catch(() => {});
   });
 
+  const held = new HeldOutput();
   const unsub = opts.hub.onFrame((f) => {
     if (!alive || !ready || f.t !== "d" || f.k !== "term") return;
     if (f.key !== opts.key) return;
     if (f.reset) term.reset();
     if (typeof f.b === "string" && f.b.length > 0) {
-      term.write(decodeBase64Bytes(f.b));
+      term.write(held.fresh(f, decodeBase64Bytes(f.b)));
     }
     if (typeof f.state === "string" && f.state) {
       applyState(f.state);
@@ -400,7 +402,7 @@ export function mountInlineTerminalCard(
   const watch = (): void => {
     const nth = ++watching, again = nth > 1;
     void opts.hub
-    .rpc<{ b?: string; state?: string }>("term.watch", { key: opts.key })
+    .rpc<{ b?: string; g?: unknown; o?: unknown; state?: string }>("term.watch", { key: opts.key })
     .then((snap) => {
       if (!alive || nth !== watching) return;
       ready = true;
@@ -412,6 +414,7 @@ export function mountInlineTerminalCard(
       if (typeof snap?.b === "string" && snap.b.length > 0) {
         term.write(decodeBase64Bytes(snap.b));
       }
+      held.snapshot(snap ?? {});
       if (typeof snap?.state === "string" && snap.state) {
         applyState(snap.state);
       }

@@ -63,7 +63,7 @@ function hub(state = "connected") {
       h.asked.push(m);
       if (h.fail) throw new Error(h.fail);
       if (m === "term.new") { const key = p.chat ?? "s:p:1"; if (!h.shells.has(key)) h.shells.set(key, "$ "); return { key }; }
-      if (m === "term.watch") { if (!h.shells.has(p.key)) throw new Error("no such terminal"); return { b: b64(h.shells.get(p.key)!), state: "running" }; }
+      if (m === "term.watch") { if (!h.shells.has(p.key)) throw new Error("no such terminal"); const b = h.shells.get(p.key)!; return { b: b64(b), g: 7, o: b.length, state: "running" }; }
       if (m === "term.write") h.written.push(`${p.key}:${atob(p.b)}`);
       return {};
     },
@@ -216,4 +216,21 @@ test("the pane of a thread on another machine: its screen, sent when the size ch
   expect([p.said(), p.term.screen]).toEqual(["", "$ far"]);
   p.term.type("a");
   expect(h.written).toEqual([`${key}:a`]);
+});
+
+test("output that is in the snapshot and comes once more as a push is shown once, in the pane and in the card", async () => {
+  for (const open of [(h: Hub) => pane(h, "x:t1:x1"), (h: Hub) => card(h)]) {
+    const h = hub(), key = "x:t1:x1", push = (o: number, b: string, g = 7, more = {}) => h.frame({ t: "d", k: "term", key, g, o, b: b64(b), ...more });
+    h.shells.set(key, "one two ");
+    const p = await open(h);
+    push(4, "two ");
+    push(4, "two three ");
+    push(18, "four ");
+    expect(p.term.screen).toBe("one two three four ");
+    push(23, "", 7, { state: "running" });
+    push(9, "new screen ", 7, { reset: [80, 24] });
+    push(20, "goes on ");
+    push(0, "another run", 8);
+    expect(p.term.screen).toBe("new screen goes on another run");
+  }
 });

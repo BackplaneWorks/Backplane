@@ -86,6 +86,30 @@ export function shellOver(said: { state?: string } | Error): boolean {
   return said instanceof Error ? said.message === "no such terminal" : !isTermLive(said.state ?? "");
 }
 
+/**
+ * What a terminal's screen here holds: `o` bytes of the run `g` (docs/PHONE-DATA.md, Terminals). Output printed just before the hub answered with a
+ * snapshot is in the snapshot, and can come once more as a push after it: that part is left out.
+ */
+export class HeldOutput {
+  private g: unknown;
+  private o: number | undefined;
+  /** The answer or push `from` draws the screen anew. */
+  snapshot(from: { g?: unknown; o?: unknown }): void {
+    this.g = from.g;
+    this.o = typeof from.o === "number" ? from.o : undefined;
+  }
+  /** What of a push's bytes the screen does not have. */
+  fresh(push: object, bytes: Uint8Array): Uint8Array {
+    const from = push as { g?: unknown; o?: unknown; reset?: unknown };
+    if (from.reset) { this.snapshot(from); return bytes; }
+    if (typeof from.o !== "number") return bytes;
+    const end = from.o + bytes.length;
+    const had = from.g === this.g && this.o !== undefined ? Math.max(0, this.o - from.o) : 0;
+    if (had < bytes.length) { this.g = from.g; this.o = end; }
+    return bytes.subarray(had);
+  }
+}
+
 export function termStateTone(state: string): "ok" | "bad" | "dim" {
   if (isTermLive(state)) return "ok";
   if (state === "stopped" || state === "failed to start") return "bad";
