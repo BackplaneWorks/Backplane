@@ -33,7 +33,7 @@ pub fn keep_refusal(kind: &str, key: &str, v: &Value) -> bool {
 }
 /// Pressed again (or answered): what was said there before goes.
 pub fn clear_refusal(at: &str) { REFUSED.with(|r| r.borrow_mut().remove(at)); }
-fn refusal_at(at: &str) -> Option<String> { REFUSED.with(|r| r.borrow().get(at).cloned()) }
+pub(crate) fn refusal_at(at: &str) -> Option<String> { REFUSED.with(|r| r.borrow().get(at).cloned()) }
 /// The hub's refusal, under what was pressed.
 pub fn refusal_line(light: bool, at: &str) -> Option<Div> {
     refusal_at(at).map(|w| div().text_size(scale::tpx(12.)).text_color(theme::color(light, "bad")).child(w))
