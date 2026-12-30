@@ -2264,8 +2264,7 @@ final class DataClient {
     func replyImage(entry: String, path: String) async -> Data? {
         let key = "mi:" + entry + "\n" + path
         if let d = Self.attachmentCache.object(forKey: key as NSString) { return d as Data }
-        var params: [String: Any] = ["entry": entry, "path": path]
-        if has("blobs") { params["metaOnly"] = true }
+        let params = ReplyImages.request(entry: entry, path: path, blobs: has("blobs"))
         guard let r: DAttachmentData = try? await call("message.image", params) else { return nil }
         let fetched: Data?
         if !r.blob.isEmpty { fetched = await blobBytes(r.blob) } else { fetched = nil }

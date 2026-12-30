@@ -3789,3 +3789,52 @@ async fn far_pushes_and_projects_list_cache_parity_and_bench() {
     let (fhits, _) = machines::far_stats_cache_counts();
     assert!(fhits >= iters as u64, "expected far_stats_cache hits >= {iters}, got {fhits}");
 }
+
+#[tokio::test]
+async fn bot_report_images_keep_their_message_id_and_share_scope() {
+    use crate::files::share;
+    use base64::Engine;
+    let (hub, port) = up_with("bot-report", "{\"$\":\"BotSet\",\"id\":\"b1\",\"name\":\"Reporter\",\"thread\":\"t2\",\"at\":10}\n").await;
+    let _bots = crate::bots::start_recording(hub.hub.clone()).await;
+    let dir = crate::bots::relocate::root(&hub.cfg.home).join("b1/reports");
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    let paths: Vec<_> = (1..=3).map(|i| {
+        let file = dir.join(format!("0{i}_growth.png"));
+        std::fs::write(&file, base64::engine::general_purpose::STANDARD.decode(png).unwrap()).unwrap();
+        file.to_string_lossy().into_owned()
+    }).collect();
+    let text = format!("Report\n{}", paths.join("\n"));
+    let push = json!({"items":[{"text":text,"kind":"update"}]});
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    assert_eq!(ask(&mut ws, 0, "subscribe", json!({"topic":"thread","thread":"t2"})).await["ok"], true);
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"tell:1","role":"assistant","text":text,"push":push,"at":1700000042})).await.unwrap();
+    loop {
+        let update = next(&mut ws).await;
+        if update["k"] == "entry" && update["entry"]["id"] == "tell:1" {
+            assert!(update["entry"]["push"].is_null());
+            assert_eq!(update["entry"]["images"], json!(paths));
+            break;
+        }
+    }
+    let reply = ask(&mut ws, 1, "thread.entries", json!({"thread":"t2"})).await;
+    let row = reply["result"]["entries"].as_array().unwrap().iter().find(|x| x["id"] == "tell:1").unwrap();
+    assert!(row["push"].is_null());
+    assert_eq!(row["images"], json!(paths));
+    for path in &paths {
+        let pic = ask(&mut ws, 2, "message.image", json!({"entry":row["id"],"path":path,"metaOnly":true})).await;
+        assert!(s(&pic["result"], "blob").starts_with("/blob/"), "{pic}");
+        let pic = ask(&mut ws, 3, "message.image", json!({"entry":row["id"],"path":path})).await;
+        assert_eq!(pic["result"]["data"], png);
+    }
+    let args = json!({"path":paths[0]});
+    assert!(share::create(&hub.hub, "t1", &args).await.is_err());
+    let link = share::create(&hub.hub, "t2", &args).await.unwrap();
+    assert_eq!(super::link::resolve(&hub.hub, &json!({"url":link["link"]})).await.unwrap()["kind"], "share");
+    let req = crate::auth::Req::new("GET", s(&link, "link"), vec![]);
+    let mut response = Vec::new();
+    share::serve_share(&hub.hub, &mut response, share::Who::Share, "test", &req).await.unwrap();
+    assert!(response.starts_with(b"HTTP/1.1 200"));
+    assert!(response.ends_with(&std::fs::read(&paths[0]).unwrap()));
+}

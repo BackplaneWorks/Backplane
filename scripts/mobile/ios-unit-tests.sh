@@ -102,6 +102,7 @@ run skill-pills SkillPillsTests.swift "$ROOT/test/fixtures/skill_pills.json" Ski
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
 run viewer-system ViewerSystemTests.swift "" ViewerSystem.swift ViewerRail.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
+run reply-images ReplyImagesTests.swift "" ReplyImages.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run render-board RenderBoardTests.swift "" RenderBoard.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
