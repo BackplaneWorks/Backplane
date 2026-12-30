@@ -676,6 +676,28 @@ pub struct OAuthManager {
     pub here_override: Mutex<Option<String>>,
 }
 
+// TCP can split the target and headers across reads. Limit the whole request head to 16 KiB.
+async fn callback_line(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Option<String> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut reader = BufReader::new(stream.take(16384));
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.ok()?.ok()?;
+    if !line.ends_with('\n') { return None }
+    // Closing with unread headers can reset the browser's socket. A slow header must not lose the answer.
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let mut header = Vec::new();
+        loop {
+            header.clear();
+            match reader.read_until(b'\n', &mut header).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) if header.as_slice() == b"\r\n" || header.as_slice() == b"\n" => break,
+                Ok(_) => {}
+            }
+        }
+    }).await;
+    Some(line)
+}
+
 impl OAuthManager {
     pub fn new(home: std::path::PathBuf, hub: Arc<Hub>) -> Arc<Self> {
         Arc::new(Self {
@@ -1166,7 +1188,7 @@ impl OAuthManager {
         self.attempts.lock().unwrap().insert(server_id.to_string(), attempt);
         self.notify_change(server_id);
 
-        // 5. If loopback listener was bound, spawn single-use HTTP callback server
+        // 5. Serve the loopback listener until this sign-in attempt ends
         if let Some(l) = listener {
             let mgr = self.clone();
             let aid = attempt_id.clone();
@@ -1181,6 +1203,8 @@ impl OAuthManager {
 
     async fn serve_loopback(self: Arc<Self>, listener: TcpListener, server_id: &str, attempt_id: &str) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(ATTEMPT_TTL_S);
+        // A speculative browser connection can sit empty. Read in parallel, consume the attempt serially.
+        let mut readers = tokio::task::JoinSet::<Option<(tokio::net::TcpStream, String)>>::new();
         loop {
             // Stop if attempt was cancelled or replaced
             let still_active = self
@@ -1202,17 +1226,22 @@ impl OAuthManager {
                 }
                 break;
             }
-            let accept_res = tokio::time::timeout(remaining.min(Duration::from_secs(2)), listener.accept()).await;
-            let Ok(Ok((mut stream, _peer))) = accept_res else {
-                continue;
+            let (mut stream, first_line) = tokio::select! {
+                done = readers.join_next(), if !readers.is_empty() => {
+                    let Some(Ok(Some(request))) = done else { continue };
+                    request
+                }
+                incoming = listener.accept(), if readers.len() < 8 => {
+                    if let Ok((mut stream, _)) = incoming {
+                        readers.spawn(async move {
+                            let line = callback_line(&mut stream).await?;
+                            Some((stream, line))
+                        });
+                    }
+                    continue;
+                }
+                _ = tokio::time::sleep(remaining.min(Duration::from_secs(2))) => continue,
             };
-            let mut buf = vec![0u8; 16384];
-            let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await {
-                Ok(Ok(n)) if n > 0 => n,
-                _ => continue,
-            };
-            let req_text = String::from_utf8_lossy(&buf[..n]);
-            let first_line = req_text.lines().next().unwrap_or("");
             let mut parts = first_line.split_whitespace();
             let method = parts.next().unwrap_or("");
             let target = parts.next().unwrap_or("");
@@ -1231,7 +1260,7 @@ impl OAuthManager {
             let _ = stream.write_all(resp.as_bytes()).await;
             let _ = stream.write_all(&reply.body).await;
             let _ = stream.shutdown().await;
-            break;
+            // Only a matching callback consumes the attempt. Recheck it at the top of the loop.
         }
     }
 
@@ -1694,6 +1723,29 @@ impl HttpHandler for CallbackRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_callback_waits_for_the_whole_request_line() {
+        let (mut tx, mut rx) = tokio::io::duplex(4);
+        let line = "GET /callback?example=ok HTTP/1.1\r\n";
+        let (sent, got) = tokio::join!(tx.write_all(line.as_bytes()), callback_line(&mut rx));
+        sent.unwrap();
+        assert_eq!(got.as_deref(), Some(line));
+        drop(tx);
+        assert_eq!(callback_line(&mut rx).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_callback_drains_split_headers_through_the_blank_line() {
+        let (mut tx, mut rx) = tokio::io::duplex(128);
+        let line = "GET /callback HTTP/1.1\r\n";
+        tx.write_all(line.as_bytes()).await.unwrap();
+        let read = callback_line(&mut rx);
+        tokio::pin!(read);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut read).await.is_err());
+        tx.write_all(b"Host: localhost\r\n\r\n").await.unwrap();
+        assert_eq!(tokio::time::timeout(Duration::from_millis(50), read).await.unwrap().as_deref(), Some(line));
+    }
 
     #[test]
     fn url_safety_and_discovery_candidates() {

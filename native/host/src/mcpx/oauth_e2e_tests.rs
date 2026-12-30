@@ -310,16 +310,29 @@ async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
     // 4. Simulate browser returning to the real loopback listener
     let (redirect_uri, cb_query) = srv.approve_auth_url(&auth_url);
     assert!(redirect_uri.starts_with("http://127.0.0.1:") && redirect_uri.ends_with("/callback"));
-    let cb_url = format!("{redirect_uri}?{cb_query}");
-    let cb_resp = crate::google::net::send_in(&mgr.home, "mcp-oauth", crate::google::net::Req {
-        method: "GET",
-        url: cb_url,
-        headers: vec![],
-        body: None,
-        secs: 10,
-    }).await;
-    assert_eq!(cb_resp.code, "200", "loopback callback failed: {}", cb_resp.text());
-    assert!(cb_resp.text().contains("Connected to Espressif Docs"));
+    let addr = redirect_uri.strip_prefix("http://").unwrap().strip_suffix("/callback").unwrap();
+    let _spare = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // The bare address has no answer for this attempt. It should not wait for the idle socket.
+    let bare = tokio::time::timeout(Duration::from_secs(3), async {
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET /callback HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let mut page = String::new();
+        client.read_to_string(&mut page).await.unwrap();
+        page
+    }).await.expect("spare browser connection blocked the listener");
+    assert!(bare.starts_with("HTTP/1.1 400"));
+
+    // The request line arrives first. The browser is still sending the rest of the head.
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all(format!("GET /callback?{cb_query} HTTP/1.1\r\n").as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    client.write_all(b"Host: localhost\r\nConnection: close\r\n\r\n").await.unwrap();
+    let mut page = String::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_string(&mut page)).await.unwrap().unwrap();
+    let (head, body) = page.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"));
+    assert!(head.lines().any(|h| h == format!("Content-Length: {}", body.len())));
+    assert!(body.contains("Connected to Espressif Docs"));
 
     // 5. Verify vault-sealed tokens & zero plaintext token leakage in status_json
     let st_json = mgr.status_json("espressif", &srv.mcp_url(), None, OAuthManager::now_s());
