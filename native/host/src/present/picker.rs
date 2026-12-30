@@ -147,6 +147,22 @@ pub fn repo_typed(text: &str) -> Option<String> {
     (o.split('/').count() >= 3 && !o.contains("..")).then_some(o)
 }
 
+// Preserve the first project for duplicate paths and the original order for
+// Windows file identity checks. An exact match always takes precedence.
+fn root_lookup<'a>(roots: &[(&str, &'a str)], win: bool, normalize: impl Fn(&str, bool) -> String)
+    -> impl Fn(&str) -> Option<&'a str> {
+    let mut exact = std::collections::HashMap::with_capacity(roots.len());
+    let mut ordered = Vec::new();
+    for &(root, id) in roots {
+        let path = normalize(root, win);
+        if win { ordered.push((path.clone(), id)); }
+        exact.entry(path).or_insert(id);
+    }
+    move |p| exact.get(p).copied().or_else(|| ordered.iter().find(|(r, _)|
+        crate::files::fm::same_case(r, p) && crate::files::fm::same_file_id(Path::new(r), Path::new(p))
+    ).map(|(_, id)| *id))
+}
+
 /// `roots`: every project's (folder, id).
 pub fn folders(drafts: &Value, home: &str, roots: &[(&str, &str)]) -> Value {
     if drafts["@proj.open"].as_str() != Some("1") { return Value::Null }
@@ -184,14 +200,7 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
     let mut items: Vec<Value> = vec![];
     let whole = whole_path(&x, cfg!(windows));
     let whole = whole.as_str();
-    let root_id = |p: &str| {
-        let exact = roots.iter().find(|(r, _)| whole_path(r, cfg!(windows)) == p).map(|(_, id)| *id);
-        if exact.is_some() || !cfg!(windows) { return exact }
-        roots.iter().find(|(r, _)| {
-            let r = whole_path(r, true);
-            crate::files::fm::same_case(&r, p) && crate::files::fm::same_file_id(Path::new(&r), Path::new(p))
-        }).map(|(_, id)| *id)
-    };
+    let root_id = root_lookup(roots, cfg!(windows), whole_path);
     let is_root = |p: &str| root_id(p).is_some();
     // Clone it here (the machine picker: `@proj.clone` holds the remote): the folder is confirmed first; a folder that is there is taken only when it
     // is that repository (it is added as it is), never cloned into
@@ -252,6 +261,21 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_roots_are_normalized_once_for_all_rows() {
+        let calls = std::cell::Cell::new(0);
+        let roots = [("/a/", "first"), ("/a", "second"), ("/b", "other")];
+        let lookup = root_lookup(&roots, false, |r, win| {
+            calls.set(calls.get() + 1);
+            whole_path(r, win)
+        });
+        for _ in 0..ROWS { assert_eq!(lookup("/missing"), None); }
+        assert_eq!(lookup("/a"), Some("first"));
+        assert_eq!(lookup("/b"), Some("other"));
+        assert_eq!(calls.get(), roots.len());
+        let win = root_lookup(&[(r"C:\boards\X", "win")], true, whole_path);
+        assert_eq!(win("C:/boards/X"), Some("win"));
+    }
     fn open(t: &str) -> Value { json!({"@proj.open": "1", "@proj.text": t}) }
     fn d(tag: &str) -> crate::plat::tmp::TempDir { let p = crate::plat::tmp::dir(&format!("picker-{tag}")); std::fs::create_dir_all(p.join("alpha/inner")).unwrap(); std::fs::create_dir_all(p.join("beta")).unwrap(); std::fs::create_dir_all(p.join(".hidden")).unwrap(); p }
     #[test] fn clone_it_here_confirms_the_folder_and_refuses_one_that_holds_something_else() {
