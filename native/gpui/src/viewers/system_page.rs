@@ -45,6 +45,7 @@ fn shown<'a>(all: &'a [Value], picked: Option<&(String, Show)>) -> Option<(&'a V
 }
 /// Where a file asked for from a view is on this page (a system's own file), by its path.
 fn place(all: &[Value], file: &str) -> Option<(String, Show)> {
+    if file.is_empty() { return None }
     all.iter().find_map(|s| {
         if st(s, "sch_file") == file { return Some((key(s).to_string(), Show::Schematic)) }
         (st(s, "asm_file") == file).then(|| (key(s).to_string(), Show::Assembly))
@@ -141,7 +142,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, thread: &Value, facts: &Va
         _ if !local => vec![t("gpui.c.system.needs.local")],
         // told above it already when it is missing or cannot be read; the file is outside the folder otherwise
         _ if s["asm_missing"] == true && side == Show::Assembly => vec![],
-        _ if unknown(s) => vec![],
+        _ if unknown(s) || unread(rel) => vec![],
         _ => vec![t("gpui.c.system.outside.file")],
     };
     whole(bar, div().size_full().flex().flex_col().children(notes(why, "dim")).children(notes(wrong, "warn")).child(boards(cx, light, s)).into_any_element())
@@ -284,7 +285,7 @@ mod held {
     }
 
     /// Reconcile held views for `thread_id` against the hub's latest `systems` list: any file the hub no longer
-    /// authorizes (`sch_file`/`asm_file` suppressed to `""`) is evicted if clean or blocked if unsaved.
+    /// authorizes (`sch_file`/`asm_file` omitted) is evicted if clean or blocked if unsaved.
     pub(super) fn sync_suppressed(cx: &mut Context<Backplane>, thread_id: &str, all: &[Value]) {
         let to_check: Vec<PathBuf> = cx.try_global::<OpenViews>().into_iter().flat_map(|o| &o.0)
             .filter(|(_, h)| h.thread == thread_id)
@@ -376,7 +377,7 @@ mod held {
         let is = |h: &Held| matches!(&h.view, View::Schematic(o) if o == v);
         let Some(was) = open.iter().find(|(_, h)| is(h)).map(|(p, _)| p.clone()) else { return };
         let mut held = open.remove(&was).unwrap();
-        if clean { held.known = std::fs::read(&path).ok(); }
+        if clean { held.known = system_parts::fs_read(&path).ok(); }
         open.insert(path, held);
         cx.notify();
     }
@@ -412,7 +413,7 @@ mod held {
             } else {
                 match &h.view {
                     View::Assembly(v) => { let v = v.clone(); v.update(cx, |v, cx| v.save(cx)) }
-                    View::Schematic(_) if written_elsewhere(h.known.as_deref(), std::fs::read(&path)) => Err(tf("gpui.c.system.ondisk", &[("file", path.file_name().unwrap_or_default().to_string_lossy().into_owned().into())])),
+                    View::Schematic(_) if written_elsewhere(h.known.as_deref(), system_parts::fs_read(&path)) => Err(tf("gpui.c.system.ondisk", &[("file", path.file_name().unwrap_or_default().to_string_lossy().into_owned().into())])),
                     View::Schematic(v) => { let v = v.clone(); v.update(cx, |v, cx| v.save(cx)) }
                 }
             };
@@ -428,7 +429,7 @@ mod tests {
     use serde_json::{json, Value};
     fn two() -> Value { json!([
         {"title": "Rover", "sch": "r.kicad_mbsch", "asm": "r.kicad_mbasm", "sch_file": "/p/r.kicad_mbsch", "asm_file": "/p/r.kicad_mbasm", "unread": [], "boards": [{"title": "Main", "path": "m/m.kicad_pcb", "missing": true}, {"title": "Blank", "path": "", "missing": true}, {"title": "Ok", "path": "ok.kicad_pcb", "missing": false}]},
-        {"title": "stack", "sch": "", "asm": "a.kicad_mbasm", "sch_file": "", "asm_file": "/p/a.kicad_mbasm", "unread": [{"file": "a.kicad_mbasm", "why": "cut"}], "boards": []}]) }
+        {"title": "stack", "sch": "", "asm": "a.kicad_mbasm", "unread": [{"file": "a.kicad_mbasm", "why": "cut"}], "boards": []}]) }
 
     #[test] fn the_picked_side_stays_while_it_is_there() {
         let v = two(); let all = list(&v);
@@ -447,7 +448,8 @@ mod tests {
         let v = two();
         assert_eq!(place(list(&v), "/p/r.kicad_mbasm"), Some(("r.kicad_mbsch".into(), Show::Assembly)));
         assert_eq!(place(list(&v), "/p/m/m.kicad_pcb"), None);
-        assert_eq!(place(list(&v), "/p/a.kicad_mbasm"), Some(("a.kicad_mbasm".into(), Show::Assembly)));
+        assert_eq!(place(list(&v), "/p/a.kicad_mbasm"), None);
+        assert_eq!(place(list(&v), ""), None);
     }
     #[test] fn a_file_another_program_wrote_is_not_replaced_at_closing() {
         let gone = |k| Err(std::io::Error::from(k));
