@@ -204,6 +204,7 @@ private struct DShortPane: ViewModifier {
 }
 
 struct DataViewerView: View {
+    @Environment(\.duoClose) private var paneClose
     private let session: DesignSession?
     @Environment(\.verticalSizeClass) private var windowVertical
     /// The viewer's own height is short: a phone on its side, or the upper half of a half-folded one. The window's size class knows only the first.
@@ -609,7 +610,8 @@ struct DataViewerView: View {
         }
         .modifier(DShortPane(short: $short, vertical: verticalSize))
         .background(BackplaneDesign.background)
-        .dataBar(thread.title.isEmpty ? Tr.t("New thread") : thread.title)
+        // (beside its thread the title is already there)
+        .dataBar(paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title)
         .onChange(of: hasRail) { _, now in
             railState = railState.onFeatureChanged(hasRail: now)
         }
