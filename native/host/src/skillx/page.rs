@@ -338,10 +338,14 @@ fn add_rows(v: &mut Vec<Value>, ui: &Ui) {
 fn edit_rows(v: &mut Vec<Value>, x: &Value, ui: &Ui) {
     let sk: CustomSkill = serde_json::from_value(x["skill"].clone()).unwrap_or_default();
     let val = |k: &str, cur: String| if ui.has(k) { ui.s(k) } else { cur };
-    let body = if !s(x, "content").is_empty() { s(x, "content") } else { s(x, "preview") };
+    let body = x["content"].as_str();
     v.push(json!({"kind": "panel", "label": format!("Edit {}", sk.title()), "note": format!("${}", sk.id), "buttons": []}));
     v.push(json!({"label": "Description", "note": "Trigger summary shown to agents.", "fields": [field("skdesc", "Short description", &val("skdesc", sk.description.clone()), 1)], "buttons": []}));
-    v.push(json!({"kind": "paste", "label": "SKILL.md", "note": "Edit markdown instructions.", "fields": [field("skbody", "", &val("skbody", body.to_string()), 10)], "buttons": []}));
+    if let Some(body) = body {
+        v.push(json!({"kind": "paste", "label": "SKILL.md", "note": "Edit markdown instructions.", "fields": [field("skbody", "", &val("skbody", body.to_string()), 10)], "buttons": []}));
+    } else {
+        v.push(row("SKILL.md", "Only the description can be edited here. Check that SKILL.md is readable and at most 32 KiB.", vec![]));
+    }
     v.push(json!({
         "kind": "actions",
         "label": "",
@@ -370,3 +374,15 @@ pub fn step(ui: &Ui, action: &str, value: &str) -> Option<Map<String, Value>> {
     Some(m)
 }
 
+
+#[test]
+fn a_preview_is_never_an_editable_body() {
+    let ui = Ui { get: &|_| None };
+    for content in [Value::Null, json!("full instructions")] {
+        let mut rows = vec![];
+        edit_rows(&mut rows, &json!({"preview":"excerpt", "content":content}), &ui);
+        let body = rows.iter().flat_map(|r| r["fields"].as_array().into_iter().flatten())
+            .find(|f| f["name"] == "skbody").map(|f| &f["value"]);
+        assert_eq!(body, content.as_str().map(|_| &content));
+    }
+}

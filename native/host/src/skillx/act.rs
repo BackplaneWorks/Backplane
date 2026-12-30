@@ -33,7 +33,6 @@ async fn set(hub: &Arc<Hub>, k: &str, v: &str) -> Result<(), String> {
 
 pub async fn act(s: &Arc<Skillx>, action: &str, value: &str, ui: &Ui<'_>) -> Result<Map<String, Value>, String> {
     if let Some(p) = page::step(ui, action, value) { return Ok(p) }
-    let info = s.info().await;
     match action {
         "skill-add" => {
             let mode = ui_s(ui, "mode");
@@ -91,7 +90,9 @@ pub async fn act(s: &Arc<Skillx>, action: &str, value: &str, ui: &Ui<'_>) -> Res
                 let md_path = skill_md(&s.home, id);
                 let dir = skill_dir(&s.home, id);
                 let scripts = tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
-                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    // A stale editor must not write a preview over a larger or unreadable file.
+                    let current = std::fs::read_to_string(&md_path).map_err(|e| format!("Could not read SKILL.md: {e}"))?;
+                    if current.len() > svc::EDIT_LIMIT { return Err("SKILL.md is too large to edit here.".into()) }
                     std::fs::write(&md_path, md.as_bytes()).map_err(|e| e.to_string())?;
                     Ok(detect_scripts(&dir))
                 }).await.unwrap_or_else(|_| Err("Failed to write SKILL.md".into()))?;
@@ -161,6 +162,7 @@ pub async fn act(s: &Arc<Skillx>, action: &str, value: &str, ui: &Ui<'_>) -> Res
         }
         "skill-allow" => {
             let (p, v) = value.split_once('=').ok_or("project=allow|ask")?;
+            let info = s.info().await;
             if !info["projects"].as_array().into_iter().flatten().any(|x| x[0] == p) {
                 return Err("no such project".into());
             }
