@@ -34,6 +34,15 @@ struct RenderState: Decodable {
     var revision: String?
     var standins: RenderStandins?
 
+    /// A failed capture should wait for another edit. A busy GPU has not tried this board yet.
+    func watchAfterFailure(previous: String, attempted: String?) -> String? {
+        switch phase {
+        case "unavailable": return nil
+        case "failed": return attempted ?? previous
+        default: return previous
+        }
+    }
+
     var running: Bool {
         ["prepare", "geometry", "parts", "maps", "solder", "cached", "render", "samples", "denoise", "encode"].contains(phase)
     }

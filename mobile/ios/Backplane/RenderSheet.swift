@@ -71,6 +71,7 @@ private struct RenderSheet: View {
     @State private var saveFailed = false
     @State private var request = 0
     @State private var revision: String?
+    @State private var changedRevision: String?
     @State private var standins: RenderStandins?
 
     private var name: String { URL(fileURLWithPath: pcb).deletingPathExtension().lastPathComponent + "-" + shot + ".png" }
@@ -159,6 +160,7 @@ private struct RenderSheet: View {
                     state = reply
                     self.revision = ""
                 } else if reply.phase == "changed" {
+                    changedRevision = reply.revision
                     request += 1
                     return
                 }
@@ -167,7 +169,8 @@ private struct RenderSheet: View {
     }
 
     private func update() async {
-        let previous = revision
+        let previous = revision, attempted = changedRevision
+        changedRevision = nil
         revision = nil
         var job: String?
         let params = ["thread":thread, "pcb":pcb]
@@ -175,7 +178,7 @@ private struct RenderSheet: View {
             if previous != nil && !Task.isCancelled && state.phase != "done" {
                 result = nil
                 standins = nil
-                if state.phase != "unavailable" { revision = previous }
+                if let previous { revision = state.watchAfterFailure(previous: previous, attempted: attempted) }
             }
             if let job {
                 Task { _ = try? await client.call("sexcrandr.pane", ["thread": thread, "action":"cancel", "job":job], as: RenderState.self) }
