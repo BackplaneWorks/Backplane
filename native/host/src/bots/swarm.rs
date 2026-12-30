@@ -179,7 +179,12 @@ struct PostRenderKey {
     is_far_room: bool,
 }
 
+// Share a ten-second window across both caches. A page must never extend the life
+// of a post it reused. None means that the text has no file checks to repeat.
+const LINK_WINDOW_S: u64 = 10;
+
 struct CachedPostRender {
+    link_window: Option<u64>,
     proj_root: String,
     copy: Option<Value>,
     blocks: Option<Value>,
@@ -189,7 +194,7 @@ struct CachedPostRender {
     link_files: Option<Option<Value>>,
 }
 
-/// Two-generation bounded cache of immutable rendered fields for swarm posts.
+/// Two-generation bounded cache of rendered fields for swarm posts.
 type SwarmPostCache = crate::retained::Cache<PostRenderKey, Arc<CachedPostRender>, 256, { 512 << 10 }>;
 impl CachedPostRender {
     fn cost(&self) -> usize {
@@ -219,6 +224,7 @@ struct SwarmRoomPostsKey {
 }
 
 struct SwarmRoomPostsCached {
+    link_window: Option<u64>,
     key: SwarmRoomPostsKey,
     id: u64,
     posts: Arc<Value>,
@@ -238,11 +244,12 @@ fn hash_str(s: &str) -> u64 {
     h.finish()
 }
 
-fn render_post_fields(e: &Value, proj_root: &str, is_far_room: bool, need_link_files: bool) -> CachedPostRender {
+fn render_post_fields(e: &Value, proj_root: &str, is_far_room: bool, need_link_files: bool, window: u64) -> CachedPostRender {
     let text = e["text"].as_str().unwrap_or("");
     let guard = e["guard"] == true;
     let c = crate::md::copy::spans(text);
     let copy = if c.is_empty() { None } else { Some(json!(c)) };
+    let relative = std::cell::Cell::new(false);
     let (blocks, mimg_paths, thread_images, link_files) = if guard {
         (None, None, None, Some(None))
     } else {
@@ -251,7 +258,10 @@ fn render_post_fields(e: &Value, proj_root: &str, is_far_room: bool, need_link_f
             crate::md::links::filter_file_links(&mut blks, &|_| false);
         } else if !is_far_room {
             let roots = [proj_root];
-            crate::md::links::filter_file_links(&mut blks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
+            crate::md::links::filter_file_links(&mut blks, &|href| {
+                relative.set(true); // even rejected links can become files later
+                crate::present::filelink::rel_exists_in_roots(&roots, href)
+            });
         }
         let (mp, ti) = if crate::files::mimg::may(text) {
             let imgs = crate::files::mimg::paths(text);
@@ -273,13 +283,15 @@ fn render_post_fields(e: &Value, proj_root: &str, is_far_room: bool, need_link_f
         };
         (Some(json!(blks)), mp, ti, lf)
     };
-    CachedPostRender { proj_root: proj_root.to_string(), copy, blocks, mimg_paths, thread_images, link_files }
+    let absolute = !guard && text.contains('/') && !crate::files::share::candidates(text).is_empty();
+    let link_window = (relative.get() || absolute).then_some(window);
+    CachedPostRender { link_window, proj_root: proj_root.to_string(), copy, blocks, mimg_paths, thread_images, link_files }
 }
 
-fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, proj_hash: u64, is_far_room: bool, need_link_files: bool) -> Arc<CachedPostRender> {
+fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, proj_hash: u64, is_far_room: bool, need_link_files: bool, window: u64) -> Arc<CachedPostRender> {
     let key = PostRenderKey { store_id, line, proj_hash, is_far_room };
     let cache = SWARM_POST_CACHE.get_or_init(Default::default);
-    let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).get_if(key, |p| p.proj_root == proj_root);
+    let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).get_if(key, |p| p.proj_root == proj_root && p.link_window.is_none_or(|w| w == window));
     if let Some(hit) = hit {
         if !need_link_files || hit.link_files.is_some() {
             return hit;
@@ -288,6 +300,7 @@ fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, pr
         let text = e["text"].as_str().unwrap_or("");
         let lf = crate::files::share::linkable(text);
         let upgraded = Arc::new(CachedPostRender {
+            link_window: hit.link_window,
             proj_root: hit.proj_root.clone(),
             copy: hit.copy.clone(),
             blocks: hit.blocks.clone(),
@@ -298,7 +311,7 @@ fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, pr
         cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&upgraded), upgraded.cost());
         return upgraded;
     }
-    let rendered = Arc::new(render_post_fields(e, proj_root, is_far_room, need_link_files));
+    let rendered = Arc::new(render_post_fields(e, proj_root, is_far_room, need_link_files, window));
     cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&rendered), rendered.cost());
     rendered
 }
@@ -1656,9 +1669,10 @@ impl Bots {
                 SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|e| e.key != *key || !Arc::ptr_eq(&e.names, &names));
             }
         }
+        let window = match mode { BoardMode::RoomPage { now } => now, _ => now_x } / LINK_WINDOW_S;
         let cached_deferred: Option<super::api::DeferredRoomPosts> = if let Some((now, ref key)) = room_page_key {
             let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pos) = g.iter().position(|e| e.key == *key) {
+            if let Some(pos) = g.iter().position(|e| e.key == *key && e.link_window.is_none_or(|w| w == window)) {
                 let mut entry = g.remove(pos);
                 super::api::refresh_posts_ago(&mut entry.posts, &entry.ats, &mut entry.id, &mut entry.eval_now, &mut entry.valid_until, now);
                 let out = super::api::DeferredRoomPosts { id: entry.id, is_swarm: true, posts: Arc::clone(&entry.posts) };
@@ -1693,6 +1707,7 @@ impl Bots {
             };
             let mut names = crate::present::reflabel::Seen::default();
             let mut ats: Vec<u64> = if room_page_key.is_some() { Vec::with_capacity(n_posts) } else { Vec::new() };
+            let mut link_window = None;
             let mut posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
                 let e = e_arc.as_ref();
                 let guard = e["guard"] == true;
@@ -1714,7 +1729,7 @@ impl Bots {
                         o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false)));
                     }
                     BoardMode::Board => {
-                        let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, false);
+                        let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, false, window);
                         if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
                         if !guard {
                             if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
@@ -1722,7 +1737,8 @@ impl Bots {
                         }
                     }
                     BoardMode::RoomPage { now } => {
-                        let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, true);
+                        let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, true, window);
+                        link_window = link_window.or(cached.link_window);
                         if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
                         if !guard {
                             if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
@@ -1769,6 +1785,7 @@ impl Bots {
                     g.retain(|e| e.key != key);
                     if g.len() >= SWARM_ROOM_POSTS_CACHE_CAP { g.remove(0); }
                     g.push(SwarmRoomPostsCached {
+                        link_window,
                         key,
                         id,
                         posts: Arc::clone(&posts_arc),
