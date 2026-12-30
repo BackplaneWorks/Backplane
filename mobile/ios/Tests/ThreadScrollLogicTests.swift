@@ -405,6 +405,23 @@ do {
 func place(_ offset: Double, _ height: Double = 3000, viewport: Double = 800, visible: Double = 700) -> ThreadScrollLogic.Place {
     .init(offset: offset, height: height, viewport: viewport, visible: visible)
 }
+do {
+    var cover = place(500)
+    cover.width = 360
+    var pane = place(400)
+    pane.width = 560
+    check(!cover.sameRoom(pane), "opening a pane can change only the width")
+    check(!ThreadScrollLogic.movedUp(pane, from: cover), "width reflow is not a reader scroll")
+    let row = CGRect(x: 0, y: 300, width: 360, height: 800)
+    let wrapped = CGRect(x: 0, y: 200, width: 560, height: 400)
+    let mid = ThreadScrollLogic.ReadingAnchor(id: "reply", width: 360, row: row, visibleTop: 500)
+    check(mid.offset(after: wrapped, width: 560, topInset: 50, end: 900) == 250, "same quarter of reply after unfolding")
+    check(mid.offset(after: wrapped, width: 560, topInset: 50, end: 150) == 150, "clamp to new bottom")
+    check(mid.offset(after: wrapped, width: 360.1, topInset: 50, end: 900) == nil, "ignore subpixel changes")
+    check(mid.offset(after: wrapped, width: 0, topInset: 50, end: 900) == nil, "ignore transient zero width")
+    let gap = ThreadScrollLogic.ReadingAnchor(id: "next", width: 360, row: row, visibleTop: 292)
+    check(gap.offset(after: wrapped, width: 560, topInset: 20, end: 900) == 172, "spacing stays in points")
+}
 check(ThreadScrollLogic.movedUp(place(400), from: place(500)), "a keyboard's scroll up")
 check(!ThreadScrollLogic.movedUp(place(600), from: place(500)), "down is no reason to read on")
 check(!ThreadScrollLogic.movedUp(place(1100, 3600), from: place(500)), "a page landing is no scroll")

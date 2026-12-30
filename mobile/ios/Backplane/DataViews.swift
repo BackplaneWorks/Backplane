@@ -1646,6 +1646,11 @@ struct DataNewThreadSheet: View {
     func capture() { guard latest.allowsPrependCapture else { return }; probe?.capture() }
     /// The end is where the list is going (ThreadScrollLogic.settled): set with each scroll of ours to it, dropped when the reader or we go elsewhere.
     var endWanted = true
+    private var reading: ThreadScrollLogic.ReadingAnchor?
+    var reflowing: Bool {
+        guard let reading, let s = probe?.scroller else { return false }
+        return abs(reading.width - s.readableWidth) >= 0.5
+    }
     /// Sent with each scroll of ours to the end. It may move nothing (a word more on the last line), and then only this has the list settle.
     let wants = PassthroughSubject<Void, Never>()
     func wantEnd() {
@@ -1659,6 +1664,7 @@ struct DataNewThreadSheet: View {
     var latestPending: Bool { latest.pending }
     var isDecelerating: Bool { probe?.scroller?.isDecelerating ?? false }
     func jumpToLatest(fallback: () -> Void) -> Bool {
+        reading = nil
         probe?.cancelCapture()
         latest.begin()
         endWanted = true
@@ -1701,7 +1707,7 @@ struct DataNewThreadSheet: View {
     var opening = false { didSet { if opening { openedAt = ProcessInfo.processInfo.systemUptime } } }
     private var openedAt: TimeInterval = 0
     /// The list goes elsewhere than to its end, by its reader's doing or ours.
-    func leaveEnd() { latest.cancel(); endWanted = false; opening = false }
+    func leaveEnd() { reading = nil; latest.cancel(); endWanted = false; opening = false }
     /// In the layout pass that brings the bars, before anything is drawn.
     func holdEnd() {
         guard opening else { return }
@@ -1715,6 +1721,18 @@ struct DataNewThreadSheet: View {
         guard #available(iOS 17.4, *) else { return false }
         return probe?.scroller?.isScrollAnimating ?? false
     }
+    /// Only measure once the reader stops. DRowMark already tracks thread rows for history loads.
+    private func rememberRow(in s: UIScrollView) {
+        let top = s.bounds.minY + s.adjustedContentInset.top
+        let bottom = s.bounds.maxY - s.adjustedContentInset.bottom
+        reading = nil
+        for case let (id as NSString, view as UIView) in marks.dictionaryRepresentation() where view.window != nil {
+            let row = view.convert(view.bounds, to: s)
+            guard row.maxY > top, row.minY < bottom, row.minY < (reading?.row.minY ?? .infinity) else { continue }
+            reading = .init(id: id as String, width: s.readableWidth, row: row, visibleTop: top)
+        }
+    }
+
     /// Puts the list where it belongs, and answers whether its reader is at the end; nil while a finger or a fling has it.
     func settle(atEnd: Bool) -> (atEnd: Bool, latestFailed: Bool)? {
         guard let s = probe?.scroller else { return nil }
@@ -1739,11 +1757,21 @@ struct DataNewThreadSheet: View {
                 return (false, true)
             }
         }
-        guard ready else { return nil }
+        guard ready, s.readableWidth > 0, s.bounds.height > 0 else { return nil }
+        if !atEnd, let reading, let view = marks.object(forKey: reading.id as NSString), view.window != nil {
+            let inset = s.adjustedContentInset
+            let end = ThreadScrollLogic.maxOffset(contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
+                                                   topInset: inset.top, bottomInset: inset.bottom)
+            if let y = reading.offset(after: view.convert(view.bounds, to: s), width: s.readableWidth,
+                                      topInset: inset.top, end: end), abs(y - s.bounds.minY) > 0.5 {
+                s.bounds.origin.y = y
+            }
+        }
         let to = ThreadScrollLogic.settled(offset: s.contentOffset.y, contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
                                            topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: atEnd, wanted: endWanted)
         endWanted = false
         if let y = to.offset { s.bounds.origin.y = y }
+        if to.atEnd { reading = nil } else { rememberRow(in: s) }
         return (to.atEnd, false)
     }
     /// iOS 17 only: SwiftUI reports no scroll geometry there, so the probe reads it from the scroll view.
@@ -1752,11 +1780,15 @@ struct DataNewThreadSheet: View {
     let motion = PassthroughSubject<Bool, Never>()
 }
 
+private extension UIScrollView {
+    var readableWidth: CGFloat { bounds.width - adjustedContentInset.left - adjustedContentInset.right }
+}
+
 struct DScrollSample {
-    let offsetY, topInset, contentHeight, viewportHeight, visibleMaxY: Double
+    let offsetY, topInset, contentHeight, viewportHeight, viewportWidth, visibleMaxY: Double
     @MainActor init(_ s: UIScrollView) {
         offsetY = s.contentOffset.y; topInset = s.adjustedContentInset.top; contentHeight = s.contentSize.height
-        viewportHeight = s.bounds.height; visibleMaxY = s.contentOffset.y + s.bounds.height - s.adjustedContentInset.bottom
+        viewportWidth = s.readableWidth; viewportHeight = s.bounds.height; visibleMaxY = s.contentOffset.y + s.bounds.height - s.adjustedContentInset.bottom
     }
 }
 
@@ -2001,6 +2033,8 @@ struct DStick: ViewModifier {
     private func moved(end: Bool) {
         guard !suppressAtEndUpdates, position?.latest.blocksPassiveUpdates != true, end != atEnd else { return }
         if let position {
+            // A shorter layout can temporarily clamp the old offset to the bottom.
+            if end && position.reflowing { return }
             let now = ProcessInfo.processInfo.systemUptime
             guard end ? now - movedAt > 0.1 : userScrolling || now - position.touchedAt < 0.5 else { return } // (at the end, but on the way up from it)
         }
@@ -2011,7 +2045,7 @@ struct DStick: ViewModifier {
         geom.visibleMinY = s.offsetY + s.topInset; geom.visibleMaxY = s.visibleMaxY
     }
     private func place(_ s: DScrollSample) -> ThreadScrollLogic.Place {
-        .init(offset: s.offsetY, height: s.contentHeight, viewport: s.viewportHeight, visible: s.visibleMaxY - s.offsetY - s.topInset)
+        .init(offset: s.offsetY, height: s.contentHeight, viewport: s.viewportHeight, visible: s.visibleMaxY - s.offsetY - s.topInset, width: s.viewportWidth)
     }
     private var legacyAtEnd: Bool {
         ThreadScrollLogic.isAtEnd(contentHeight: geom.contentHeight, visibleMaxY: geom.visibleMaxY, visibleHeight: geom.visibleHeight,
@@ -2086,7 +2120,8 @@ struct DStick: ViewModifier {
                 .onScrollGeometryChange(for: ThreadScrollLogic.Place?.self) { g in
                     guard !userScrolling, position != nil || DScrollCompat.fingerless else { return nil }
                     return .init(offset: g.contentOffset.y, height: g.contentSize.height, viewport: g.containerSize.height,
-                                 visible: g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom)
+                                 visible: g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom,
+                                 width: g.containerSize.width - g.contentInsets.leading - g.contentInsets.trailing)
                 } action: { _, now in
                     if let now { atRest(now) } else if userScrolling { taken() }
                 }
@@ -2108,7 +2143,7 @@ struct DStick: ViewModifier {
                     }
                 }
                 // the keyboard and the composer change the room and may leave both the offset and the rows as they are
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
                     guard let position else { return }
                     DispatchQueue.main.async { if let s = position.sample() { position.samples.send(s) } }
                 }

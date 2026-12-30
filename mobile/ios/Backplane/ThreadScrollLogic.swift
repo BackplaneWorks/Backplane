@@ -253,10 +253,30 @@ enum ThreadScrollLogic {
         }
     }
 
+    /// A long reply can span several screens. Keep the fraction read within that reply
+    /// when lines wrap again, but preserve the actual gap if its top is below the inset.
+    struct ReadingAnchor {
+        let id: String
+        let width: Double
+        let row: CGRect
+        let visibleTop: Double
+
+        func offset(after newRow: CGRect, width newWidth: Double, topInset: Double, end: Double) -> Double? {
+            guard width > 0, newWidth > 0, abs(newWidth - width) >= 0.5,
+                  row.height > 0, newRow.height > 0 else { return nil }
+            let depth = visibleTop - row.minY
+            let adjusted = depth > 0 ? depth / row.height * newRow.height : depth
+            return min(end, max(-topInset, newRow.minY + adjusted - topInset))
+        }
+    }
+
     /// Where a list is: `visible` is what is left of the screen between its insets.
     struct Place: Equatable {
         var offset, height, viewport, visible: Double
-        func sameRoom(_ o: Place) -> Bool { abs(viewport - o.viewport) < 0.5 && abs(visible - o.visible) < 0.5 }
+        var width: Double = 0
+        func sameRoom(_ o: Place) -> Bool {
+            abs(width - o.width) < 0.5 && abs(viewport - o.viewport) < 0.5 && abs(visible - o.visible) < 0.5
+        }
     }
     /// Whether the list went up by itself, as with a scroll of VoiceOver's or a keyboard's: up, with all else as it was. A page landing changes the
     /// content; the bars and the composer settling as a thread opens change the room; and a list that fits on the screen has nowhere to go.
