@@ -17,6 +17,9 @@ Nothing else is ever put in a request.
   `nightly`), OS (`linux`, `darwin`, `windows`), architecture (`x64`,
   `arm64`), UTC date, and the id's proof of work.
 - **update**: the same, plus the previous version.
+- **heartbeat**: the same identity and platform fields. It records that a
+  hub is running on that UTC day, at most once per id per UTC day (even with
+  zero UI actions). Used to count running hubs separately from UI activity.
 - **active**: the same identity and platform fields. It counts the UTC day of
   a successful authenticated allowlisted UI action, at most once per id per
   day. The allowlist is `turn.start`, `thread.create`, `bots.say`,
@@ -120,16 +123,21 @@ One pass runs at a time. Each pass does this:
 1. Reads the choice. If sending is not allowed, it deletes the telemetry
    files and stops.
 2. Plans: a new id if there is none or the reset marker moved, an update if
-   the version changed, and an active event for a day with a UI action.
+   the version changed, a heartbeat event for the current UTC day while the
+   hub is running, and an active event for a day with a UI action.
 3. Solves the install's 18-bit SHA-256 proof of work (`bp-pow1:<id>:<hex>`)
    off the async runtime.
 4. Saves the outbox.
 5. Asks the hub again right before each HTTP request whether sending is still
    allowed and the id is still current. An Off or a reset made meanwhile wins.
-6. Sends up to 50 ready events in at most 16 KiB.
-7. Sends the usage snapshots, separately and only once the install is
+6. Sends up to 50 ready core events (`install`, `update`, `active`) in at
+   most 16 KiB.
+7. Sends up to 50 ready `heartbeat` events in a separate request, only once
+   the install is registered. An older receiver's rejection of `heartbeat`
+   then never costs `install`, `update`, or `active` events.
+8. Sends the usage snapshots, separately and only once the install is
    registered. An older receiver's rejection of usage then never costs the
-   install, update and activity events.
+   events above.
 
 The worker serializes senders per home and saves a second private copy in
 `state.backup.json` before sending. Missing or corrupt primary state recovers
@@ -145,12 +153,12 @@ reads; anonymous or unanswered entries from earlier versions are dropped,
 never released.
 
 The queue is de-duplicated: one install per id, one update per version, one
-active per day. It expires after seven days and caps at 200 events, dropping
-the oldest activity first. Only HTTP 202 or a permanent 400/401/403/409/413
-consumes a batch. Anything else, including no answer, keeps it and waits at
-least an hour, or longer if a numeric `Retry-After` says so. The receiver also
-de-duplicates installs, updates and actives by id, so a resend after a crash
-counts once.
+heartbeat per day, one active per day. It expires after seven days and caps
+at 200 events, dropping the oldest daily events first. Only HTTP 202 or a
+permanent 400/401/403/409/413 consumes a batch. Anything else, including no
+answer, keeps it and waits at least an hour, or longer if a numeric
+`Retry-After` says so. The receiver also de-duplicates installs, updates,
+heartbeats and actives by id, so a resend after a crash counts once.
 
 **HTTP.** The hub runs `curl --disable` with a private config and body file
 in the telemetry directory, removed after each attempt. Nothing is on its
@@ -268,12 +276,15 @@ before the acknowledgement is saved only causes an idempotent resend.
 - `settings::telemetry` covers the choice, the gate and the notice.
 - `settings::telemetry_send` covers the wire fields and order, the envelope,
   the HMAC, the proof of work, the validators and the planner. The planner
-  tests check at most one active per day, the reset rotating only the id, the
-  backoff and consumed statuses, expiry and the cap, batch limits and reading
-  a 0.14 state file.
+  tests check at most one heartbeat and one active per day, day rollover, the
+  reset rotating only the id, the backoff and consumed statuses, expiry and
+  the cap, batch limits and reading a 0.14 state file.
 - Its end-to-end tests start a hub on a temporary home and a loopback
   receiver that checks the signature as the real one does. They cover each
-  consent path:
+  consent path, daily running-hub heartbeats (including zero UI actions,
+  deduplication, rollover, and backward-compatible rejection by an older
+  receiver without costing install/update/active), and that `active` only
+  fires on the 7 allowlisted UI actions:
   - a new install that keeps it on;
   - a new install that turns it off in setup;
   - an existing install upgraded with no answer (the notice shows, then it

@@ -3,13 +3,14 @@
 //! (`option_env!`: CI secrets, never in the repo). A build with no endpoint, key id or key sends nothing, and so does every kill switch.
 //!
 //! What is sent is an allowlist: `install`/`update`/`active` events (a random UUIDv4, version, channel, OS, architecture, UTC day, the
-//! previous version of an update, the install's proof of work) and, in a separate request, `usage` snapshots of twelve fixed integer
-//! counters (settings/telemetry_usage.rs). Nothing else is ever put in a body: no content, names, paths or keys.
+//! previous version of an update, the install's proof of work), daily running-hub `heartbeat` events in a separate batch after
+//! registration, and, in a separate request, `usage` snapshots of twelve fixed integer counters (settings/telemetry_usage.rs). Nothing
+//! else is ever put in a body: no content, names, paths or keys.
 //!
 //! Durability: `<home>/telemetry/state.json` (0600, in a 0700 folder, written by atomic rename) is the outbox: the id, the queue of events
 //! not yet acknowledged, the retry time. It survives restarts; a queued event leaves it only on HTTP 202 or a permanent 400/401/403/409/413,
 //! anything else keeps it with an hour's backoff (or a longer Retry-After). Events are de-duplicated by kind (one install per id, one update per
-//! version, one active per day), expire after seven days and cap at 200. `usage.json` holds the acknowledged usage snapshots, so an unchanged
+//! version, one heartbeat per day, one active per day), expire after seven days and cap at 200. `usage.json` holds the acknowledged usage snapshots, so an unchanged
 //! day is not sent again. Off, or a disclosure not yet seen (settings/telemetry.rs `may_send`), deletes all of it.
 use crate::{api::Observer, hub::{now_ms, Hub}};
 use serde::{Deserialize, Serialize};
@@ -80,10 +81,10 @@ pub static TEST_CAPABLE: AtomicBool = AtomicBool::new(false);
 #[serde(default)]
 pub struct Ev { pub e: String, pub day: String, pub share: bool, pub id: String, pub ver: String, pub prev: String, pub ch: String, pub os: String, pub arch: String, pub pow: String, pub made: u64, pub held: bool }
 
-/// The outbox: 0.14's TmState. `reset` is the reset marker the id belongs to; `today` the last day an active event was queued.
+/// The outbox: 0.14's TmState. `reset` is the reset marker the id belongs to; `today` the last day an active event was queued; `heartbeat_day` the last day a running-hub heartbeat was queued.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Tm { pub id: String, pub ver: String, pub today: String, pub share: bool, pub reset: String, pub queue: Vec<Ev>, pub next: u64, pub busy: u64, pub seen: bool }
+pub struct Tm { pub id: String, pub ver: String, pub today: String, pub heartbeat_day: String, pub share: bool, pub reset: String, pub queue: Vec<Ev>, pub next: u64, pub busy: u64, pub seen: bool }
 
 /// What the planner is told of this hub now.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,7 +108,7 @@ pub use crate::state::fam::day_of;
 
 /// Tm.clean: only what the receiver's schema accepts is ever put in a body.
 pub fn clean(ev: &Ev) -> bool {
-    let fields = matches!(ev.e.as_str(), "install" | "update" | "active") && day_ok(&ev.day) && version_ok(&ev.ver) && matches!(ev.ch.as_str(), "release" | "nightly" | "dev")
+    let fields = matches!(ev.e.as_str(), "install" | "update" | "active" | "heartbeat") && day_ok(&ev.day) && version_ok(&ev.ver) && matches!(ev.ch.as_str(), "release" | "nightly" | "dev")
         && matches!(ev.os.as_str(), "linux" | "darwin" | "windows") && matches!(ev.arch.as_str(), "x64" | "arm64");
     let prev = ev.prev.is_empty() || (ev.e == "update" && version_ok(&ev.prev));
     let pow = ev.pow.is_empty() || (ev.e == "install" && ev.pow.len() <= 16 && ev.pow.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
@@ -144,19 +145,20 @@ pub fn headers(kid: &str, key: &str, ts: u64, body: &str) -> Vec<String> {
 /// Tm.http.drop: only the acknowledgement and explicit permanent rejections consume a batch.
 pub fn http_drop(status: u16) -> bool { matches!(status, 202 | 400 | 401 | 403 | 409 | 413) }
 
-fn key(ev: &Ev) -> String { match ev.e.as_str() { "active" => format!("active:{}:{}", ev.id, ev.day), "update" => format!("update:{}:{}", ev.id, ev.ver), e => format!("{e}:{}", ev.id) } }
-/// The queue kept: identified, released events of this id within the week, de-duplicated, at most 200 (the oldest activity goes first).
+fn key(ev: &Ev) -> String { match ev.e.as_str() { "active" | "heartbeat" => format!("{}:{}:{}", ev.e, ev.id, ev.day), "update" => format!("update:{}:{}", ev.id, ev.ver), e => format!("{e}:{}", ev.id) } }
+/// The queue kept: identified, released events of this id within the week, de-duplicated, at most 200 (the oldest daily event goes first).
 fn tidy(q: Vec<Ev>, id: &str, now: u64) -> Vec<Ev> {
     let mut seen = std::collections::HashSet::new();
     let mut q: Vec<Ev> = q.into_iter().filter(|e| e.share && !e.held && e.id == id && now.saturating_sub(e.made) <= WEEK).filter(|e| seen.insert(key(e))).collect();
-    while q.len() > MAX_QUEUE { let i = q.iter().position(|e| e.e == "active").unwrap_or(0); q.remove(i); }
+    while q.len() > MAX_QUEUE { let i = q.iter().position(|e| matches!(e.e.as_str(), "active" | "heartbeat")).unwrap_or(0); q.remove(i); }
     q
 }
 fn ev(e: &str, prev: &str, v: &View, id: &str, day: &str) -> Ev {
     Ev { e: e.into(), day: day.into(), share: true, id: id.into(), ver: v.ver.clone(), prev: prev.into(), ch: v.ch.clone(), os: v.os.clone(), arch: v.arch.clone(), pow: String::new(), made: v.now, held: false }
 }
 /// Tm.plan (sending allowed): a new id when there is none or the reset marker moved (Reset id rotates identity only: the old id's queue
-/// goes, a fresh install registers the new one), an update when the version changed, and one active event for a day with a UI action.
+/// goes, a fresh install registers the new one), an update when the version changed, one heartbeat per UTC day while the hub is running,
+/// and one active event for a day with a UI action.
 pub fn plan(st: &Tm, v: &View, fresh_id: &str, action_day: &str) -> Tm {
     let rotate = !uuid_ok(&st.id) || st.reset != v.reset;
     let id = if rotate { fresh_id.to_string() } else { st.id.clone() };
@@ -166,10 +168,17 @@ pub fn plan(st: &Tm, v: &View, fresh_id: &str, action_day: &str) -> Tm {
     let today = if rotate { String::new() } else { st.today.clone() };
     let fresh = day_ok(action_day) && action_day != today && (!rotate || action_day == v.day);
     if fresh { q.push(ev("active", "", v, &id, action_day)) }
-    Tm { queue: tidy(q, &id, v.now), id, ver: v.ver.clone(), today: if fresh { action_day.into() } else { today }, share: true, reset: v.reset.clone(), next: st.next, busy: 0, seen: true }
+    let hb_day = if rotate || !day_ok(&st.heartbeat_day) { String::new() } else { st.heartbeat_day.clone() };
+    let fresh_hb = day_ok(&v.day) && v.day > hb_day;
+    if fresh_hb { q.push(ev("heartbeat", "", v, &id, &v.day)) }
+    Tm { queue: tidy(q, &id, v.now), id, ver: v.ver.clone(), today: if fresh { action_day.into() } else { today }, heartbeat_day: if fresh_hb { v.day.clone() } else { hb_day }, share: true, reset: v.reset.clone(), next: st.next, busy: 0, seen: true }
 }
 /// The events that may go now: within the week, an install only with its proof of work.
 pub fn ready(q: &[Ev], now: u64) -> Vec<Ev> { q.iter().filter(|e| now.saturating_sub(e.made) <= WEEK && !e.held && (e.e != "install" || !e.pow.is_empty())).cloned().collect() }
+/// Ready core events (`install`, `update`, `active`), sent before `heartbeat` and `usage` so an older receiver's rejection of newer kinds never costs them.
+pub fn ready_core(q: &[Ev], now: u64) -> Vec<Ev> { ready(q, now).into_iter().filter(|e| e.e != "heartbeat").collect() }
+/// Ready `heartbeat` events, sent in their own batch after `install` is registered.
+pub fn ready_heartbeat(q: &[Ev], now: u64) -> Vec<Ev> { ready(q, now).into_iter().filter(|e| e.e == "heartbeat").collect() }
 pub fn needs_pow(q: &[Ev]) -> bool { q.iter().any(|e| e.e == "install" && e.pow.is_empty()) }
 /// Tm.sent: a consumed batch leaves the queue; anything else waits an hour, or longer when the receiver says so.
 pub fn sent(st: &Tm, evs: &[Ev], status: u16, retry_after: u64, now: u64) -> Tm {
@@ -359,11 +368,20 @@ pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
     hub.set_info("telemetry.id", &st.id).await; hub.set_info("telemetry.channel", &c.channel).await;
     // a choice made meanwhile (Off, Reset) wins: asked again right before any request
     let still = |hub: Arc<Hub>, reset: String| async move { let (a, r) = snapshot(&hub).await; a && r == reset && *PRIVACY.lock().unwrap() == epoch };
-    let evs = batch(&ready(&st.queue, now));
+    let evs = batch(&ready_core(&st.queue, now));
     if !evs.is_empty() && now >= st.next && still(hub.clone(), reset.clone()).await {
         let wire: Vec<Value> = evs.iter().map(ev_json).collect();
         let (status, ra) = post(&home, c, &body(now, &random_hex(8), &wire), now).await;
         st = sent(&st, &evs, status, ra, now);
+        if !persist(&home, &st, epoch) { return }
+    }
+    // heartbeat: its own request, after registration, so an older receiver's heartbeat rejection never costs install/update/active
+    let now = now_ms() / 1000;
+    let hb_evs = batch(&ready_heartbeat(&st.queue, now));
+    if !hb_evs.is_empty() && uuid_ok(&st.id) && now >= st.next && !st.queue.iter().any(|e| e.e == "install") && still(hub.clone(), reset.clone()).await {
+        let wire: Vec<Value> = hb_evs.iter().map(ev_json).collect();
+        let (status, ra) = post(&home, c, &body(now, &random_hex(8), &wire), now).await;
+        st = sent(&st, &hb_evs, status, ra, now);
         if !persist(&home, &st, epoch) { return }
     }
     // usage: its own request, after registration, so an older receiver's usage rejection never costs the events above
