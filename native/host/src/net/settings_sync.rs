@@ -126,8 +126,8 @@ pub fn merge(
         let take = match local.get(key) {
             None => true,
             Some(cur) => {
-                rem.value != cur.value
-                    && (rem.at > cur.at || (rem.at == cur.at && rem.value > cur.value))
+                // A newer choice of the same value must still beat an offline edit.
+                rem.at > cur.at || (rem.at == cur.at && rem.value > cur.value)
             }
         };
         if take {
@@ -491,6 +491,20 @@ mod tests {
         ] {
             assert!(!is_shared(k), "expected local-only: {k}");
         }
+    }
+
+    #[test]
+    fn newer_matching_choice_beats_an_intermediate_offline_edit() {
+        let theme = |value: &str, at| BTreeMap::from([(
+            "ui.theme".to_string(), Entry { value: value.to_string(), at },
+        )]);
+        let latest = theme("dark", 30);
+        let events = merge(&theme("dark", 10), &latest);
+        assert_eq!(events.len(), 1);
+        let seen = theme("dark", events[0]["at"].as_u64().unwrap());
+        assert_eq!(seen, latest);
+        assert!(merge(&seen, &theme("light", 20)).is_empty());
+        assert!(merge(&seen, &latest).is_empty());
     }
 
     #[test]
