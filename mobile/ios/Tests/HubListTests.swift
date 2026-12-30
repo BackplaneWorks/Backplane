@@ -10,6 +10,13 @@ func cases(_ k: String) -> [[String: Any]] { let a = t[k] as? [[String: Any]] ??
 func strs(_ v: Any?) -> [String] { v as? [String] ?? [] }
 let key: (String) -> String? = { HubList.authority($0) }
 
+var pending = ["message for A"]
+var restored = false
+HubList.restoreAfterPairing(from: "A", to: "B", cache: { restored = true }, outbox: { pending = ["message for B"] })
+check(restored && pending == ["message for B"], "new pairing restores its own outbox before connecting", pending)
+HubList.restoreAfterPairing(from: "B", to: "B", cache: { restored = false }, outbox: { pending = [] })
+check(restored && pending == ["message for B"], "renewing a pairing keeps pending messages", pending)
+
 for c in cases("adopt") { let g = HubList.adopt(strs(c["links"]), c["link"] as! String, key: key); check(g == strs(c["want"]), c["name"] as! String, g) }
 for c in cases("added") { let g = HubList.added(strs(c["links"]), c["link"] as! String, key: key); check(g == strs(c["want"]), c["name"] as! String, g) }
 for c in cases("use") { let g = HubList.use(strs(c["links"]), c["key"] as! String, key: key); check(g == strs(c["want"]), c["name"] as! String, g) }

@@ -502,11 +502,11 @@ final class DataClient {
         guard Pairing.key(link) != nil else { pairingError = "Enter the hub's address or pairing link."; return }
         explicitlyUnpaired = false
         pairingUnavailable = false
-        let changed = Pairing.key(links.first ?? "") != Pairing.key(link)
+        let previous = usingKey
         links = HubList.adopt(links, link, key: Pairing.key)
         PairingStore.save(links)
         needsRepair = false; adding = false; uberAfterPair = true
-        if changed { reset(); loadCache() }
+        HubList.restoreAfterPairing(from: previous, to: usingKey, cache: { reset(); loadCache() }, outbox: loadOutbox)
         connect()
     }
     // MARK: Cloud Hubs (EnterprisePush.swift): a Cloud Hub is a hub like any other, reached at its address on the person's Enterprise server
