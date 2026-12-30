@@ -60,6 +60,9 @@ spelling, at most 32. `open` is `view` when Backplane's viewers draw the file (b
 For a thread of another machine (`<link>~<id>`), the request adds `thread=<that id>`.
 
 ## Shares (MCP tool `file_share {path, expires?, tailnet?}`)
+A bot can also share generated documents and media in its own workspace. The hub checks the originating thread’s bot at creation,
+link resolution and download. This does not add the workspace to the roots for `/file`. Hidden files, credentials, bot state and symlinks are excluded.
+
 A share is for opening a file outside Backplane's clients (another app, a browser on any device of the tailnet). It returns `{id, link, name,
 size, expires}`. `link` is `/s/<token>/<name>`: an agent writes it in a message and every client opens it against its hub. With
 `tailnet: true` the answer also has `url`, the same path on the hub's own tailnet address: its existing `tailscale serve` https address when

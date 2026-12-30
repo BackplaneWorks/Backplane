@@ -576,6 +576,10 @@ fn split_legacy_chunks(text: &str) -> Vec<String> {
 /// The words always come from the tell itself: a stored item's `text`, or (an item an older hub stored with a headline it had cut at 140
 /// characters, in the middle of a `**` or a link) its share of the message's text, so those cards read whole too.
 pub fn card(id: &str, akind: &str, text: &str, at: u64) -> Option<Value> {
+    // Cards render a summary without reply images. Burst folding also replaces the
+    // message id that authorizes message.image. Keep pictured tells as standalone replies.
+    if (super::thread::told_row(id) || akind.starts_with("push")) && crate::files::mimg::may(text)
+        && !crate::files::mimg::paths_for_present(text).is_empty() { return None }
     let stored = akind.strip_prefix("push").and_then(|raw| serde_json::from_str::<Value>(raw).ok()).filter(|v| v["items"].as_array().is_some_and(|a| !a.is_empty()));
     let items: Vec<Value> = if let Some(v) = &stored {
         let its = v["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);

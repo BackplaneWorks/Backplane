@@ -242,11 +242,12 @@ pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
         let home = hub.cfg.home.clone();
         let roots = { let g = hub.model().await; crate::files::share::roots_of(&g, &home, &extra) };
         let share_path = sh.path.clone();
+        let bot = crate::files::share::share_bot(hub, &sh.thread).await;
         let ok = tokio::task::spawn_blocking(move || {
-            crate::files::share::check(&roots, &home, &share_path)
+            crate::files::share::open_share(crate::files::share::Who::Native, &roots, &home, &share_path, bot.as_deref())
                 .ok()
-                .filter(|(real, _)| real == Path::new(&share_path))
-                .map(|(_, md)| md.len())
+                .filter(|o| o.real == Path::new(&share_path))
+                .map(|o| o.md.len())
         }).await.ok().flatten();
         return match ok {
             Some(size) => Ok(json!({"kind": "share", "route": route, "name": sh.name, "size": size})),

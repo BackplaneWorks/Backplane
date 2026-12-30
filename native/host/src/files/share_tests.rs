@@ -193,3 +193,20 @@ async fn refresh_skips_in_o1_when_roots_unchanged_and_invalidates_on_changes() {
     assert!(roots_at(&home).contains(&extra_dir), "files.share.roots setting must invalidate refresh");
 }
 
+
+#[test]
+fn bot_report_shares_require_the_owner_and_an_unlinked_output() {
+    let home = tmp("bot-report");
+    let dir = crate::bots::relocate::root(&home).join("b1/reports");
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = |name: &str, owner| open_share(Who::Share, &[], &home, &s(&dir.join(name)), owner);
+    for name in ["chart.png", "report.pdf", ".env", "token.txt", "credentials.csv", "state.db", "id_rsa", "private.key", "memory.md"] {
+        std::fs::write(dir.join(name), b"report").unwrap();
+        assert_eq!(open(name, Some("b1")).is_ok(), matches!(name, "chart.png" | "report.pdf"), "{name}");
+    }
+    assert!(open("chart.png", Some("b2")).is_err());
+    assert!(open("../reports/chart.png", Some("b1")).is_err());
+    assert!(open_checked(Who::Native, &[], &home, &s(&dir.join("chart.png"))).is_err());
+    crate::plat::fs::symlink(dir.join("token.txt"), dir.join("link.png")).unwrap();
+    assert!(open("link.png", Some("b1")).is_err());
+}

@@ -6,6 +6,13 @@ import Foundation
 // single picture or a carousel, where the run was. A picture named only inside a sentence keeps its sentence and is drawn after it (`loose`).
 // Foundation only.
 enum ReplyImages {
+    // The snapshot key uses the original message id and exact path spelling, even over a relay.
+    static func request(entry: String, path: String, blobs: Bool) -> [String: Any] {
+        var params: [String: Any] = ["entry": entry, "path": path]
+        if blobs { params["metaOnly"] = true }
+        return params
+    }
+
     /// What stands for slot n in the text: a paragraph of its own, "\u{FFFC}n".
     static let mark: Character = "\u{FFFC}"
 
