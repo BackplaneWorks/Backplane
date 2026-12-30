@@ -420,10 +420,10 @@ approval.deny	Deny	拒否	Denegar
 empty.add	Add a project with + to start.	＋でプロジェクトを追加してください。	Añade un proyecto con + para empezar.
 empty.thread	Pick a thread, or start one with + next to a project.	スレッドを選ぶか、プロジェクト横の＋で作成してください。	Elige un hilo o inicia uno con + junto a un proyecto.
 settings.kicad.install	Install Backplane KiCad	Backplane KiCadを導入	Instalar Backplane KiCad
-settings.kicad.blood.try	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
-settings.kicad.blood.try.ask	Install KiCad Blood (Experimental)?	KiCad Blood（実験的）を導入しますか？	¿Instalar KiCad Blood (Experimental)?
-settings.kicad.blood.label	KiCad Blood (Experimental)	KiCad Blood（実験的）	KiCad Blood (Experimental)
-settings.kicad.blood.use	Use KiCad Blood	KiCad Blood を使う	Usar KiCad Blood
+settings.kicad.blood.try	Backplane-eCAD (Experimental)	Backplane-eCAD（実験的）	Backplane-eCAD (Experimental)
+settings.kicad.blood.try.ask	Install Backplane-eCAD (Experimental)?	Backplane-eCAD（実験的）を導入しますか？	¿Instalar Backplane-eCAD (Experimental)?
+settings.kicad.blood.label	Backplane-eCAD (Experimental)	Backplane-eCAD（実験的）	Backplane-eCAD (Experimental)
+settings.kicad.blood.use	Use Backplane-eCAD	Backplane-eCAD を使う	Usar Backplane-eCAD
 settings.kicad.blood.losses	Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.	まだ未対応: デザインブロック、ボードの追加（Append Board）、使用頻度の低い一部のコマンド、独立した KiCad ウィンドウ。シミュレータを使うには、KiCad を実行するコンピュータに ngspice が必要です。	Aún no incluido: los bloques de diseño, añadir otra placa (Append Board), algunos comandos menos usados y las ventanas independientes de KiCad. El simulador necesita ngspice en el ordenador donde se ejecuta KiCad.
 settings.kicad.blood.back	Go back to {version}	{version} に戻す	Volver a {version}
 settings.kicad.blood.hub.note	Downloads and installs on the computer running Backplane, not on this device.	この端末ではなく、Backplane を実行しているコンピュータにダウンロードしてインストールされます。	Se descarga e instala en el ordenador que ejecuta Backplane, no en este dispositivo.
@@ -2455,7 +2455,7 @@ gpui.kicad.update.install	Install KiCad	KiCad をインストール	Instalar KiC
 gpui.kicad.update.set.path	Set a path…	パスを設定…	Indicar una ruta…
 gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a KiCad you have.	ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。	Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
 gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
-gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use KiCad Blood in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「KiCad Blood を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar KiCad Blood en Ajustes > Labs.
+gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use Backplane-eCAD in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「Backplane-eCAD を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar Backplane-eCAD en Ajustes > Labs.
 gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
 gpui.c.gerbers.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
 gpui.c.system.title	System	システム	Sistema
@@ -2473,7 +2473,7 @@ gpui.c.system.closed	it cannot be opened	開けません	no se puede abrir
 gpui.c.system.asm.missing	The 3D assembly is missing: {file}	3Dアセンブリが見つかりません: {file}	Falta el ensamblaje 3D: {file}
 gpui.c.system.board.missing	{board} is missing: {file}	{board} が見つかりません: {file}	Falta {board}: {file}
 gpui.c.system.board.unnamed	{board} names no board file	{board} には基板ファイルが指定されていません	{board} no indica ningún archivo de placa
-gpui.c.system.needs.blood	The system view needs KiCad Blood. Choose it as the KiCad engine in Settings to see and edit the schematic and the 3D assembly.	システム表示にはKiCad Bloodが必要です。回路図と3Dアセンブリを表示・編集するには、設定でKiCadエンジンとして選んでください。	La vista del sistema necesita KiCad Blood. Elígelo como motor de KiCad en Ajustes para ver y editar el esquema y el ensamblaje 3D.
+gpui.c.system.needs.blood	The system view needs Backplane-eCAD. Choose it as the KiCad engine in Settings to see and edit the schematic and the 3D assembly.	システム表示にはBackplane-eCADが必要です。回路図と3Dアセンブリを表示・編集するには、設定でKiCadエンジンとして選んでください。	La vista del sistema necesita Backplane-eCAD. Elígelo como motor de KiCad en Ajustes para ver y editar el esquema y el ensamblaje 3D.
 gpui.c.system.needs.local	The schematic and the 3D assembly open in Backplane on the computer that has this project.	回路図と3Dアセンブリは、このプロジェクトがあるコンピューターのBackplaneで開けます。	El esquema y el ensamblaje 3D se abren en Backplane en el equipo que tiene este proyecto.
 gpui.c.system.far	Open Backplane on the computer that has this project to see its system.	このシステムを見るには、プロジェクトがあるコンピューターでBackplaneを開いてください。	Abre Backplane en el equipo que tiene este proyecto para ver su sistema.
 gpui.c.system.outside.file	This file is outside the project's folder, or cannot be opened, so it is not shown here.	このファイルはプロジェクトのフォルダーの外にあるか、開けないため、ここには表示されません。	Este archivo está fuera de la carpeta del proyecto o no se puede abrir, así que no se muestra aquí.

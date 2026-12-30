@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# scripts/build-kicad-blood.sh [OUT] [--target windows-x64] [--stock PACKAGE]: KiCad Blood's runtime (blood-kicad-cli, kicad-blood-ipc and the
+# scripts/build-kicad-blood.sh [OUT] [--target windows-x64] [--stock PACKAGE]: Backplane-eCAD's runtime (blood-kicad-cli, kicad-blood-ipc and the
 # kicad_blood library) in OUT (default dist/kicad-blood), the folder the hub and the client look for beside themselves
 # (native/host/src/kicad/blood.rs, kicad-blood-sys). Built from the commit the client's editor is pinned to
 # (native/gpui/Cargo.toml, scripts/lib-blood.sh), never the checkout's working files, so the three always speak the same ABI.
 #   KICAD_BLOOD_SRC=<checkout>  a kicad-blood checkout that has the commit (default: what cargo fetched, else fetched from its repository)
 #   BLOOD=<compiler>            default ~/.blood/bin/blood
 # Beside them goes share/backplane/api.desc, the API schema the hub needs to edit, written by this commit's own server (--api-descriptor):
-# no KiCad is read. KiCad Blood is GPL-3.0-or-later: its licence and the commit of its source go in licenses/.
+# no KiCad is read. Backplane-eCAD is GPL-3.0-or-later: its licence and the commit of its source go in licenses/.
 #   --stock <KiCad package>     also put KiCad's stock symbols, footprints and templates in share/kicad (about 460 MB, 15 MB packed; no 3D
 #                               models), from an unpacked package of any system, with their licence and sources. Without them, and on a
 #                               computer with no KiCad, the checks cannot compare parts with their libraries. Default: KICAD_STOCK_PACKAGE.
@@ -150,7 +150,7 @@ for f in LICENSE LICENSE.README; do
     rm -f "$out/.licenses.new/$f"; echo "build-kicad-blood: ${rev:0:10} has no $f: this build is not for release" >&2
   fi
 done
-printf 'KiCad Blood, GPL-3.0-or-later\ncommit=%s\n' "$rev" > "$out/.licenses.new/SOURCE"
+printf 'Backplane-eCAD, GPL-3.0-or-later\ncommit=%s\n' "$rev" > "$out/.licenses.new/SOURCE"
 rm -rf "$out/licenses"; mv "$out/.licenses.new" "$out/licenses"
 # The libraries come whole or not at all, and never stay from an earlier build with another package.
 rm -rf "$out/share/.kicad.new"
@@ -163,4 +163,4 @@ if [ -n "$libs" ]; then
 fi
 rm -rf "$out/share/kicad"
 [ -z "$libs" ] || mv "$out/share/.kicad.new" "$out/share/kicad"
-echo "$out: KiCad Blood ${rev:0:10} for $target$([ -n "$libs" ] && echo ", with KiCad's libraries" || echo ", WITHOUT KiCad's libraries (--stock)")"
+echo "$out: Backplane-eCAD ${rev:0:10} for $target$([ -n "$libs" ] && echo ", with KiCad's libraries" || echo ", WITHOUT KiCad's libraries (--stock)")"

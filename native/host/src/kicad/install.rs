@@ -93,15 +93,15 @@ pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.4", release: "backplane-kicad-v10.99.0-bp.17.4", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.4.tar.gz", sha256: "6981db206b31fe8348c8e20546f8213d2e34e33b141f26366939cf1b0abbb7a4", format: "tar.gz", cli: "bin/kicad-cli", size: 1119674964, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.4", release: "backplane-kicad-v10.99.0-bp.17.4", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.4.zip", sha256: "542ec19a91a8eb035a806da3dfa57723bed6bbbe36568810dd1dfb4f381b98f0", format: "zip", cli: "bin/kicad-cli.exe", size: 877410641, caps: &[], min_os: &[] };
-// KiCad Blood runtimes (10.99.0-bp.18.0+, now 18.2 from source e668ecac7a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
+// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.2 from source e668ecac7a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
 pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.2.tar.gz", sha256: "d540884f3ef8070074270f232b164ae7897461a76fbec823b1bc3c003a0cd657", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 844536781, caps: &[], min_os: &[] };
 pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.2.tar.gz", sha256: "749beb43ea382acc799f4c8272c40fc5ad49a5e3517063f0063455cd3c790efe", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 757042346, caps: &[], min_os: &[15, 0] };
 pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.2.zip", sha256: "4d8aea5f2739ac43d936088e3033111b8bfee31797eef8e56fa2a3787d68af57", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 787740610, caps: &[], min_os: &[] };
-/// Whether Settings > Labs offers to download and install experimental KiCad Blood (18.0+) and `kicad.install` accepts it.
+/// Whether Settings > Labs offers to download and install experimental Backplane-eCAD (18.0+) and `kicad.install` accepts it.
 /// False stops new downloads of it; whoever has it keeps it.
-/// "Use KiCad Blood" and "Go back" depend only on what is on disk.
+/// "Use Backplane-eCAD" and "Go back" depend only on what is on disk.
 pub const OFFER_BLOOD: bool = true;
-/// Whether a new install gets KiCad Blood (18.0+) by default; false keeps regular KiCad (17.x) for new installs while Blood stays opt-in under Settings > Labs.
+/// Whether a new install gets Backplane-eCAD (18.0+) by default; false keeps regular KiCad (17.x) for new installs while Backplane-eCAD stays opt-in under Settings > Labs.
 pub const DEFAULT_BLOOD: bool = false;
 const _: () = assert!(!DEFAULT_BLOOD || OFFER_BLOOD, "DEFAULT_BLOOD requires OFFER_BLOOD");
 /// A package's download in words: "about 1.1 GB", "about 980 MB"; "about 1 GB" while its size is not known (a placeholder pin).
@@ -111,9 +111,9 @@ pub fn size_words(p: &Package) -> String {
 }
 /// Where regular Backplane KiCad releases are (said in the consent note, and the fetch's download base).
 pub const FROM: &str = "github.com/BackplaneWorks/Backplane_KiCad";
-/// Where experimental KiCad Blood releases are (said in the Labs consent note, and the fetch's download base).
-pub const BLOOD_FROM: &str = "github.com/BackplaneWorks/kicad-blood";
-/// The release repository for `p`: `BLOOD_FROM` for KiCad Blood packages, `FROM` for regular Backplane KiCad.
+/// Where experimental Backplane-eCAD releases are (said in the Labs consent note, and the fetch's download base).
+pub const BLOOD_FROM: &str = "github.com/BackplaneWorks/Backplane-eCAD";
+/// The release repository for `p`: `BLOOD_FROM` for Backplane-eCAD packages, `FROM` for regular Backplane KiCad.
 pub fn from_for(p: &Package) -> &'static str { if is_blood_package(p) { BLOOD_FROM } else { FROM } }
 
 /// Install.pick: the package for an OS and architecture (Rust's names or uname's), None where none is published.
@@ -157,7 +157,7 @@ pub fn blood_package() -> Option<&'static Package> {
         .map(|c| super::pins::taken(c).unwrap_or(c))
         .filter(|p| too_old(p, &os_version()).is_none())
 }
-/// What KiCad Blood does not have, or needs, compared with regular Backplane KiCad.
+/// What Backplane-eCAD does not have, or needs, compared with regular Backplane KiCad.
 pub const BLOOD_LOSSES: &str = "Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.";
 /// Upfront file-format note for Backplane KiCad (10.99 dev format vs stock KiCad 10.0).
 pub const KICAD_FORMAT_NOTE: &str = "Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.";
@@ -1029,8 +1029,8 @@ pub fn partial_bytes(home: &Path, p: &Package) -> u64 { std::fs::metadata(partia
 pub fn legacy_on_disk(home: &Path) -> Option<String> {
     installed_on_disk(home, false)
 }
-/// Newest KiCad Blood version installed on disk under `parent(home)`, if any.
-/// Used by Settings > Labs to show `"Use KiCad Blood"` (switching `kicad.engine` back to `auto`) without re-downloading.
+/// Newest Backplane-eCAD version installed on disk under `parent(home)`, if any.
+/// Used by Settings > Labs to show `"Use Backplane-eCAD"` (switching `kicad.engine` back to `auto`) without re-downloading.
 pub fn blood_on_disk(home: &Path) -> Option<String> {
     installed_on_disk(home, true)
 }
@@ -1092,7 +1092,7 @@ pub fn resolve_install_target(
 pub fn is_blood_package(p: &Package) -> bool {
     p.cli.ends_with("blood-kicad-cli") || p.cli.ends_with("blood-kicad-cli.exe")
 }
-/// Whether a package or engine version string belongs to the KiCad Blood line (10.99.0-bp.18.0+ or +blood).
+/// Whether a package or engine version string belongs to the Backplane-eCAD line (10.99.0-bp.18.0+ or +blood).
 pub fn is_blood_version(v: &str) -> bool {
     if v.contains("+blood") { return true }
     let v = v.split('+').next().unwrap_or(v);
@@ -1224,7 +1224,7 @@ async fn start_install(hub: &Arc<Hub>, consent: bool, automatic: bool, requested
             eprintln!("kicad: install of Backplane KiCad {} cancelled", p.version);
             say(&h, "cancelled", p.version, CANCELLED_ERR).await;
         } else {
-            // An explicit install of KiCad Blood that succeeded leaves `legacy` so the newly installed runtime takes effect immediately.
+            // An explicit install of Backplane-eCAD that succeeded leaves `legacy` so the newly installed runtime takes effect immediately.
             // A failed install never changes the setting.
             if r.is_ok() {
                 say_noncancellable(&h, "running", p.version, "Finishing installation").await;
@@ -1270,7 +1270,7 @@ mod tests {
     fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
 
     #[test] fn blood_package_pin_and_version_comparison_work() {
-        // Regular pins stay intact and download from Backplane_KiCad; Blood pins download from kicad-blood
+        // Regular pins stay intact and download from Backplane_KiCad; Backplane-eCAD pins download from Backplane-eCAD
         for p in [&LINUX, &MAC, &WINDOWS, &MAC_15] {
             assert_eq!(check_package(p), Ok(()));
             assert!(!is_blood_package(p));

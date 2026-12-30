@@ -822,7 +822,7 @@ export class Plot2DViewer {
       }
     }
 
-    // Live KiCad Blood EDA overlays (drawn in world mm -> screen px, zero idle loops)
+    // Live Backplane-eCAD EDA overlays (drawn in world mm -> screen px, zero idle loops)
     if (this.ratsnestVisible && this.ratsnest.length > 0) {
       this.drawRatsnest(ctx, cx, cy, scale, halfW, halfH, w, h);
     }

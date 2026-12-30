@@ -34,7 +34,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
-    ("labs", &["KiCad Code Mode", "KiCad Blood", "Blood", "Experimental", "Beta", "Scripts"]),
+    ("labs", &["KiCad Code Mode", "Backplane-eCAD", "eCAD", "Blood", "Experimental", "Beta", "Scripts"]),
     ("about", &["About and updates", "Updates", "Version", "Licences", "Privacy", "Telemetry", "Anonymous usage", "Setup", "Developer", "Import from 0.14", "First run", "Network", "Tailscale", "Proxy", "VPN", "Offline", "Firewall"]),
 ];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
@@ -1202,10 +1202,10 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
     })
 }
 
-/// Settings > Labs' experimental opt-in row for KiCad Blood (18.0+) beside regular Backplane KiCad (17.x):
-/// - When on KiCad Blood and a regular install is on disk: shows `"Go back to <version>"` (`kicad.engine=legacy`).
-/// - When on regular KiCad and KiCad Blood is already on disk: shows `"Use KiCad Blood"` (`kicad.engine=auto`), even when `offer_blood` is false.
-/// - When on regular KiCad and KiCad Blood is not on disk: shown only when `offer_blood` is true, labeled Experimental with caveats (`BLOOD_LOSSES`).
+/// Settings > Labs' experimental opt-in row for Backplane-eCAD (18.0+) beside regular Backplane KiCad (17.x):
+/// - When on Backplane-eCAD and a regular install is on disk: shows `"Go back to <version>"` (`kicad.engine=legacy`).
+/// - When on regular KiCad and Backplane-eCAD is already on disk: shows `"Use Backplane-eCAD"` (`kicad.engine=auto`), even when `offer_blood` is false.
+/// - When on regular KiCad and Backplane-eCAD is not on disk: shown only when `offer_blood` is true, labeled Experimental with caveats (`BLOOD_LOSSES`).
 pub fn blood_try_row(
     st: &State,
     session: &Value,
@@ -1229,20 +1229,20 @@ pub fn blood_try_row(
         if set(st, "kicad.engine", "auto") == "legacy" {
             // just pressed Go back: the regular one is about to be found. Regular KiCad gone from disk since: the way back to this one.
             if let Some(ver) = legacy_ver.filter(|v| !v.is_empty()) {
-                return Some(mark_exp(row("KiCad Blood (Experimental)", &format!("Switching to Backplane KiCad {ver}…"), vec![])));
+                return Some(mark_exp(row("Backplane-eCAD (Experimental)", &format!("Switching to Backplane KiCad {ver}…"), vec![])));
             }
-            return Some(mark_exp(row("KiCad Blood (Experimental)", &format!("Your regular KiCad is no longer on this computer. KiCad Blood {installed_ver} is, and designs open for editing again once you use it."),
-                vec![btn("Use KiCad Blood", "setting", "kicad.engine=auto", false)])));
+            return Some(mark_exp(row("Backplane-eCAD (Experimental)", &format!("Your regular KiCad is no longer on this computer. Backplane-eCAD {installed_ver} is, and designs open for editing again once you use it."),
+                vec![btn("Use Backplane-eCAD", "setting", "kicad.engine=auto", false)])));
         }
         return Some(match legacy_ver.filter(|v| !v.is_empty()) {
-            Some(ver) => mark_exp(row("KiCad Blood (Experimental)", &format!("Using experimental KiCad Blood {installed_ver}. Backplane KiCad {ver} is still on disk."),
+            Some(ver) => mark_exp(row("Backplane-eCAD (Experimental)", &format!("Using experimental Backplane-eCAD {installed_ver}. Backplane KiCad {ver} is still on disk."),
                 vec![btn(&format!("Go back to {ver}"), "setting", "kicad.engine=legacy", false)])),
-            None => mark_exp(row("KiCad Blood (Experimental)", &format!("Using experimental KiCad Blood {installed_ver}."), vec![])),
+            None => mark_exp(row("Backplane-eCAD (Experimental)", &format!("Using experimental Backplane-eCAD {installed_ver}."), vec![])),
         });
     }
     if let Some(bv) = blood_ver.filter(|v| !v.is_empty()) {
-        return Some(mark_exp(row("KiCad Blood (Experimental)", &format!("An experimental version of KiCad ({bv}), installed beside your regular one. You can switch back at any time. {BLOOD_LOSSES}"),
-            vec![btn("Use KiCad Blood", "setting", "kicad.engine=auto", false)])));
+        return Some(mark_exp(row("Backplane-eCAD (Experimental)", &format!("An experimental KiCad-compatible editor ({bv}), installed beside your regular KiCad. You can switch back at any time. {BLOOD_LOSSES}"),
+            vec![btn("Use Backplane-eCAD", "setting", "kicad.engine=auto", false)])));
     }
     if !offer_blood { return None }
     let bp = blood?;
@@ -1251,11 +1251,11 @@ pub fn blood_try_row(
     let size = install::size_words(bp);
     Some(mark_exp(match state {
         // its label says Experimental: no Beta badge beside it
-        "running" if st_ver == bp.version => return Some(running_row(&format!("Installing KiCad Blood (Experimental) {}", bp.version), &ist, bp.version, note)),
-        _ if draft(session, "@kblood") == "ask" => row("Install KiCad Blood (Experimental)?", &format!("Downloads experimental KiCad Blood {} ({size}) from {BLOOD_FROM} and puts it beside {installed_ver}, which stays. You can switch back at any time. {BLOOD_LOSSES}", bp.version),
+        "running" if st_ver == bp.version => return Some(running_row(&format!("Installing Backplane-eCAD (Experimental) {}", bp.version), &ist, bp.version, note)),
+        _ if draft(session, "@kblood") == "ask" => row("Install Backplane-eCAD (Experimental)?", &format!("Downloads experimental Backplane-eCAD {} ({size}) from {BLOOD_FROM} and puts it beside {installed_ver}, which stays. You can switch back at any time. {BLOOD_LOSSES}", bp.version),
             vec![btn("Install", "kicad-blood-install", bp.version, true), btn("Cancel", "kicad-blood-cancel", "", false)]),
-        "failed" if st_ver == bp.version => row("KiCad Blood (Experimental)", &format!("{note}."), vec![btn("Try again", "kicad-blood-ask", "", true)]),
-        _ => row("KiCad Blood (Experimental)", &format!("An experimental version of KiCad ({}, {size}), installed beside your regular one. You can switch back at any time. {BLOOD_LOSSES}", bp.version), vec![btn("Install", "kicad-blood-ask", "", false)]),
+        "failed" if st_ver == bp.version => row("Backplane-eCAD (Experimental)", &format!("{note}."), vec![btn("Try again", "kicad-blood-ask", "", true)]),
+        _ => row("Backplane-eCAD (Experimental)", &format!("An experimental KiCad-compatible editor ({}, {size}), installed beside your regular KiCad. You can switch back at any time. {BLOOD_LOSSES}", bp.version), vec![btn("Install", "kicad-blood-ask", "", false)]),
     }))
 }
 
@@ -1380,7 +1380,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let kicad = match (i("kicad.status"), i("kicad.version"), i("kicad.cli")) {
         ("stock", v, c) if !c.is_empty() => if v.is_empty() { "Stock KiCad".to_string() } else { format!("Stock KiCad {v}") },
         ("broken", _, c) if !c.is_empty() => format!("Found at {c}, but it could not start."),
-        (_, _, c) if !c.is_empty() && on_blood => format!("KiCad Blood {installed_ver} (Experimental){}",
+        (_, _, c) if !c.is_empty() && on_blood => format!("Backplane-eCAD {installed_ver} (Experimental){}",
             if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
         (_, v, c) if !c.is_empty() => format!("{}{}", if v.is_empty() { "Found".to_string() } else { format!("Version {v}") },
             if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
@@ -1404,7 +1404,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let fpath = if session["drafts"]["@f.fpath"].is_string() { draft(session, "@f.fpath") } else { set(st, "freecad.path", "") };
     let mut v = vec![row_f("KiCad", &kicad, vec![field("kpath", "Path to kicad-cli", path)], vec![btn("Set", "kicad-path", "", false)])];
     v.extend(install_row(session, info, pkg));
-    // Install/opt-in for experimental KiCad Blood lives under Settings > Labs; when already running Blood with a regular KiCad on disk, keep the quick rollback escape hatch here too.
+    // Install/opt-in for experimental Backplane-eCAD lives under Settings > Labs; when already running Backplane-eCAD with a regular KiCad on disk, keep the quick rollback escape hatch here too.
     if on_blood {
         let legacy_ver = Some(i("home")).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::legacy_on_disk(std::path::Path::new(h)));
         if legacy_ver.is_some() {
@@ -2735,30 +2735,30 @@ mod tests {
         assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true}}"#); assert_eq!(o.patch["drafts"]["@kinstall"], "");
         let o = act("h", &json!({"rid": 4, "drafts": {"@kinstall": "ask"}}), "kicad-install", "10.99.0-bp.17.3").unwrap();
         assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.17.3"}}"#);
-        // Experimental KiCad Blood row (Settings > Labs): hidden when OFFER_BLOOD=false and not on disk; shown when OFFER_BLOOD=true;
-        // "Go back to <version>" on 18.0; "Use KiCad Blood" when 18.0 is on disk under legacy (even when OFFER_BLOOD=false).
+        // Experimental Backplane-eCAD row (Settings > Labs): hidden when OFFER_BLOOD=false and not on disk; shown when OFFER_BLOOD=true;
+        // "Go back to <version>" on 18.0; "Use Backplane-eCAD" when 18.0 is on disk under legacy (even when OFFER_BLOOD=false).
         let s0 = st(&[]);
         let reg_ver = crate::files::kicad::install::LINUX.version;
         let info17 = json!({"kicad.status": "ok", "kicad.cli": format!("/h/kicad/{reg_ver}/bin/kicad-cli"), "kicad.version": reg_ver, "kicad.package_version": reg_ver});
         assert!(install_row(&json!({}), &info17, Some(&crate::files::kicad::install::LINUX)).is_none());
-        assert!(blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, false).is_none(), "Blood row hidden when OFFER_BLOOD=false");
+        assert!(blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, false).is_none(), "Backplane-eCAD row hidden when OFFER_BLOOD=false");
         let row_blood = blood_try_row(&s0, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).expect("blood row on 17.3");
-        assert_eq!(row_blood["label"], "KiCad Blood (Experimental)");
+        assert_eq!(row_blood["label"], "Backplane-eCAD (Experimental)");
         assert_eq!(row_blood["beta"], true);
         assert!(row_blood["note"].as_str().unwrap().contains("experimental"));
         assert!(row_blood["note"].as_str().unwrap().contains("needs ngspice"));
         let ask_blood = blood_try_row(&s0, &json!({"drafts": {"@kblood": "ask"}}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).unwrap();
-        assert_eq!(ask_blood["label"], "Install KiCad Blood (Experimental)?");
+        assert_eq!(ask_blood["label"], "Install Backplane-eCAD (Experimental)?");
         assert!(ask_blood["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
         assert_eq!(ask_blood["buttons"][0]["value"], "10.99.0-bp.18.2");
         let o = act("h", &json!({"rid": 4, "drafts": {"@kblood": "ask"}}), "kicad-blood-install", "10.99.0-bp.18.2").unwrap();
         assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.18.2"}}"#);
-        // On 17.3: Editors does NOT duplicate the Blood install row; Labs shows it when OFFER_BLOOD=true (or when 18.0 is on disk).
+        // On 17.3: Editors does NOT duplicate the Backplane-eCAD install row; Labs shows it when OFFER_BLOOD=true (or when 18.0 is on disk).
         let labs_rows = view(&s0, &json!({"drafts": {"@settings.page": "labs"}}), &info17)["rows"].as_array().unwrap().clone();
-        assert_eq!(labs_rows.iter().any(|r| r["label"] == "KiCad Blood (Experimental)"), crate::files::kicad::install::OFFER_BLOOD);
+        assert_eq!(labs_rows.iter().any(|r| r["label"] == "Backplane-eCAD (Experimental)"), crate::files::kicad::install::OFFER_BLOOD);
         let editors_rows = view(&s0, &json!({"drafts": {"@settings.page": "editors"}}), &info17)["rows"].as_array().unwrap().clone();
-        assert!(!editors_rows.iter().any(|r| r["label"] == "KiCad Blood (Experimental)"), "Editors must not duplicate Blood install row on 17.x");
-        // Blood-to-Blood update in install_row also cites BLOOD_FROM
+        assert!(!editors_rows.iter().any(|r| r["label"] == "Backplane-eCAD (Experimental)"), "Editors must not duplicate Backplane-eCAD install row on 17.x");
+        // Backplane-eCAD update in install_row also cites BLOOD_FROM
         let b18_2 = crate::files::kicad::install::LINUX_BLOOD;
         let info18 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.18.1/bin/blood-kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.18.1"});
         let upd18 = install_row(&json!({"drafts": {"@kinstall": "ask"}}), &info18, Some(&b18_2)).expect("18.1 -> 18.2 update");
@@ -2768,47 +2768,47 @@ mod tests {
         info18_2["kicad.cli"] = json!("/h/kicad/10.99.0-bp.18.2/bin/blood-kicad-cli");
         info18_2["kicad.package_version"] = json!("10.99.0-bp.18.2");
         assert!(install_row(&json!({}), &info18_2, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none(), "18.2 installed must not say 18.2 is out");
-        // On 18.1: Editors cleanly reports active KiCad Blood version as Experimental.
+        // On 18.1: Editors cleanly reports active Backplane-eCAD version as Experimental.
         let editors18 = view(&s0, &json!({"drafts": {"@settings.page": "editors"}}), &info18)["rows"].as_array().unwrap().clone();
-        assert!(editors18.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains("KiCad Blood 10.99.0-bp.18.1 (Experimental)"));
-        let solo_blood = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.1"), false).expect("Labs still names active KiCad Blood even with no regular KiCad on disk");
-        assert_eq!(solo_blood["label"], "KiCad Blood (Experimental)");
+        assert!(editors18.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains("Backplane-eCAD 10.99.0-bp.18.1 (Experimental)"));
+        let solo_blood = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.1"), false).expect("Labs still names active Backplane-eCAD even with no regular KiCad on disk");
+        assert_eq!(solo_blood["label"], "Backplane-eCAD (Experimental)");
         assert!(solo_blood["buttons"].as_array().unwrap().is_empty());
-        let back_row = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.1"), false).expect("go-back row on Blood even with OFFER_BLOOD=false");
-        assert_eq!(back_row["label"], "KiCad Blood (Experimental)");
+        let back_row = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.1"), false).expect("go-back row on Backplane-eCAD even with OFFER_BLOOD=false");
+        assert_eq!(back_row["label"], "Backplane-eCAD (Experimental)");
         assert_eq!(back_row["buttons"][0]["label"], "Go back to 10.99.0-bp.17.4");
         assert_eq!(back_row["buttons"][0]["action"], "setting");
         assert_eq!(back_row["buttons"][0]["value"], "kicad.engine=legacy");
         let s_leg = st(&[("kicad.engine", "legacy")]);
         let mut info_run = info17.clone(); info_run["kicad.install"] = json!(json!({"state": "running", "version": crate::files::kicad::install::LINUX_BLOOD.version}).to_string());
         let run_row = blood_try_row(&s0, &json!({}), &info_run, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).expect("the download in Labs");
-        assert_eq!(run_row["label"], format!("Installing KiCad Blood (Experimental) {}", crate::files::kicad::install::LINUX_BLOOD.version));
+        assert_eq!(run_row["label"], format!("Installing Backplane-eCAD (Experimental) {}", crate::files::kicad::install::LINUX_BLOOD.version));
         assert!(run_row["beta"].is_null(), "said as Experimental, not Beta");
-        // After Go back: running 17.3 with 18.0 still on disk -> "Use KiCad Blood" switches engine back to auto without re-downloading, even with OFFER_BLOOD=false
+        // After Go back: running 17.3 with 18.0 still on disk -> "Use Backplane-eCAD" switches engine back to auto without re-downloading, even with OFFER_BLOOD=false
         let fwd_row = blood_try_row(&s_leg, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), Some("10.99.0-bp.18.0"), false).expect("use-new row on legacy with 18.0 on disk");
-        assert_eq!(fwd_row["label"], "KiCad Blood (Experimental)");
-        assert_eq!(fwd_row["buttons"][0]["label"], "Use KiCad Blood");
+        assert_eq!(fwd_row["label"], "Backplane-eCAD (Experimental)");
+        assert_eq!(fwd_row["buttons"][0]["label"], "Use Backplane-eCAD");
         assert_eq!(fwd_row["buttons"][0]["action"], "setting");
         assert_eq!(fwd_row["buttons"][0]["value"], "kicad.engine=auto");
-        // Go back, then the regular KiCad is removed: Labs still has the way to KiCad Blood
-        let gone_row = blood_try_row(&s_leg, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.0"), false).expect("a way back to KiCad Blood when no regular KiCad is left");
+        // Go back, then the regular KiCad is removed: Labs still has the way to Backplane-eCAD
+        let gone_row = blood_try_row(&s_leg, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.0"), false).expect("a way back to Backplane-eCAD when no regular KiCad is left");
         assert_eq!(gone_row["buttons"][0]["value"], "kicad.engine=auto");
         let going = blood_try_row(&s_leg, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("the row stays while Go back takes effect");
         assert_eq!(going["note"], "Switching to Backplane KiCad 10.99.0-bp.17.4…");
         assert!(going["buttons"].as_array().unwrap().is_empty(), "nothing to press until the regular KiCad is found");
-        // Verify the settings action itself emits setting.set for both Go back and Use KiCad Blood
+        // Verify the settings action itself emits setting.set for both Go back and Use Backplane-eCAD
         let o_back = act("h", &json!({"rid": 5, "drafts": {}}), "setting", "kicad.engine=legacy").unwrap();
         assert_eq!(o_back.cmds[0]["text"].as_str().unwrap(), r#"{"id":5,"m":"setting.set","p":{"key":"kicad.engine","value":"legacy"}}"#);
         let o_fwd = act("h", &json!({"rid": 6, "drafts": {}}), "setting", "kicad.engine=auto").unwrap();
         assert_eq!(o_fwd.cmds[0]["text"].as_str().unwrap(), r#"{"id":6,"m":"setting.set","p":{"key":"kicad.engine","value":"auto"}}"#);
-        // Legacy with 17.4 active and 18.0 on disk: no update strip in the pane under either default, no install_row, only "Use KiCad Blood"
+        // Legacy with 17.4 active and 18.0 on disk: no update strip in the pane under either default, no install_row, only "Use Backplane-eCAD"
         let info174 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.17.4/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.17.4"});
         assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", "10.99.0-bp.17.4", &[], "linux").is_none());
         assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX_BLOOD), "ok", "10.99.0-bp.17.4", &[], "linux").is_none());
         assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX)).is_none());
         assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none());
-        let leg174_row = blood_try_row(&s_leg, &json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("Use KiCad Blood on legacy 17.4");
-        assert_eq!(leg174_row["buttons"][0]["label"], "Use KiCad Blood");
+        let leg174_row = blood_try_row(&s_leg, &json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("Use Backplane-eCAD on legacy 17.4");
+        assert_eq!(leg174_row["buttons"][0]["label"], "Use Backplane-eCAD");
         // Running install rows expose a Cancel button that sends kicad.install.cancel.
         assert_eq!(run_row["buttons"][0], btn("Cancel", "kicad-install-stop", "", false));
         let o_stop = act("h", &json!({"rid": 7, "drafts": {"@kinstall": "ask"}}), "kicad-install-stop", "").unwrap();

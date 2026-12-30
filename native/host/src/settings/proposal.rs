@@ -88,7 +88,7 @@ pub fn shown(key: &str, v: &str) -> String {
         ("agent.provider", p) => fallback::provider_name(p),
         ("agent.model", "default") => "Provider default".into(),
         ("eda.backend", "auto") => "Either (auto)".into(), ("eda.backend", "kicad") => "KiCad".into(), ("eda.backend", "tscircuit") => "tscircuit".into(),
-        ("kicad.engine", "auto") => "Automatic (KiCad Blood when installed)".into(), ("kicad.engine", "blood") => "KiCad Blood (Experimental)".into(), ("kicad.engine", "legacy") => "Regular KiCad".into(),
+        ("kicad.engine", "auto") => "Automatic (Backplane-eCAD when installed)".into(), ("kicad.engine", "blood") => "Backplane-eCAD (Experimental)".into(), ("kicad.engine", "legacy") => "Regular KiCad".into(),
         ("viewer.mech", "solidcraft") => "SolidCraft".into(), ("viewer.mech", "backplane") => "Backplane's viewer".into(),
         ("files.max.mb", n) => format!("{n} MB"),
         ("notify.sound.volume", n) => format!("{n}%"),

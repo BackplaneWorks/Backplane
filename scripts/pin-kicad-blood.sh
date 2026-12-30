@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Pin the client's KiCad Blood editor, its runtime (scripts/build-kicad-blood.sh) and its notices to a reviewed commit of BackplaneWorks/kicad-blood.
-# Usage: scripts/pin-kicad-blood.sh COMMIT     (KICAD_BLOOD_SRC=<checkout>: read a commit that is not pushed yet)
+# Pin the client's Backplane-eCAD editor, its runtime (scripts/build-kicad-blood.sh) and its notices to a reviewed commit of BackplaneWorks/Backplane-eCAD.
+# Usage: scripts/pin-kicad-blood.sh COMMIT     (BACKPLANE_ECAD_SRC=<checkout>: read a commit that is not pushed yet)
 # Changes native/gpui/Cargo.toml, native/gpui/no-blood/ (the stand-in a build without Blood uses) and deploy/licenses/kicad-blood/. Then update the
 # lock file:  cd native/gpui && cargo metadata --format-version 1 > /dev/null
 set -euo pipefail
@@ -15,9 +15,9 @@ sed -i.bak "s/^rev = .*/rev = \"$rev\"/" "$stand/config.toml"; rm "$stand/config
 for p in kicad-blood-gpui:gpui-app kicad-blood-sys:gpui-app/kicad-blood-sys; do
   d=$stand/${p%%:*}; mkdir -p "$d/src"
   show "${p#*:}/Cargo.toml" | awk '/^# Same patched|^\[patch|^\[profile/ { exit } /^default-run/ { next } /^\[/ { skip = /^\[\[/ } !skip' | sed -e '${/^[[:space:]]*$/d;}' > "$d/Cargo.toml"
-  echo 'compile_error!("this is a build without KiCad Blood (no-blood/config.toml): add --no-default-features");' > "$d/src/lib.rs"
+  echo 'compile_error!("this is a build without Backplane-eCAD (no-blood/config.toml): add --no-default-features");' > "$d/src/lib.rs"
   echo '{"files":{},"package":null}' > "$d/.cargo-checksum.json"
 done
 mkdir -p "$root/deploy/licenses/kicad-blood"
 for f in LICENSE LICENSE.README; do show "$f" > "$root/deploy/licenses/kicad-blood/$f"; done
-echo "pinned KiCad Blood $rev"
+echo "pinned Backplane-eCAD $rev"

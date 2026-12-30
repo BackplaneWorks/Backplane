@@ -514,7 +514,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "kicad.blood.install" => {
             let version = s(p, "version");
             if p["consent"] != true || !crate::files::kicad::install::blood_package().is_some_and(|bp| bp.version == version && crate::files::kicad::install::is_blood_package(bp)) {
-                Err(err("Choose a KiCad Blood version and confirm the installation."))
+                Err(err("Choose a Backplane-eCAD version and confirm the installation."))
             } else {
                 crate::files::kicad::install::install_version(hub, true, Some(version)).await.map(|_| json!({"started":true})).map_err(|e| err(e))
             }
@@ -540,7 +540,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                     let mut view = row(json!({}))?;
                     // Editors shows the active runtime and optional rollback only.
                     let cli = std::path::Path::new(s(&info, "kicad.cli")).file_name().and_then(|n| n.to_str());
-                    // Regular KiCad chosen: Go back is taking effect, or it is gone from disk and the row offers KiCad Blood again.
+                    // Regular KiCad chosen: Go back is taking effect, or it is gone from disk and the row offers Backplane-eCAD again.
                     let active = (matches!(cli, Some("blood-kicad-cli" | "blood-kicad-cli.exe"))
                         || install::is_blood_version(s(&info, "kicad.package_version")))
                         && st.settings.get("kicad.engine").map(String::as_str) != Some("legacy");

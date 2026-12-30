@@ -10,13 +10,13 @@ private func check(_ cond: Bool, _ msg: String) {
 // 1. Missing or running offer yields no action (older hubs & in-progress downloads).
 check(bloodAction(nil) == nil, "nil offer should yield nil")
 let running = BloodOffer(
-    label: "KiCad Blood (Experimental)",
+    label: "Backplane-eCAD (Experimental)",
     note: "Downloading…",
     active: false,
     running: true,
     buttons: [BloodButton(label: "Install", action: "kicad-blood-ask", value: "")],
     confirmation: BloodConfirm(
-        note: "Downloads experimental KiCad Blood 10.99.0-bp.18.0…",
+        note: "Downloads experimental Backplane-eCAD 10.99.0-bp.18.0…",
         buttons: [BloodButton(label: "Install", action: "kicad-blood-install", value: "10.99.0-bp.18.0")]
     )
 )
@@ -24,13 +24,13 @@ check(bloodAction(running) == nil, "running offer should yield nil")
 
 // 2. Ask-install requires an explicit confirmation button with a non-empty version.
 let ask = BloodOffer(
-    label: "KiCad Blood (Experimental)",
+    label: "Backplane-eCAD (Experimental)",
     note: "An experimental version…",
     active: false,
     running: false,
     buttons: [BloodButton(label: "Install", action: "kicad-blood-ask", value: "")],
     confirmation: BloodConfirm(
-        note: "Downloads experimental KiCad Blood 10.99.0-bp.18.0…",
+        note: "Downloads experimental Backplane-eCAD 10.99.0-bp.18.0…",
         buttons: [BloodButton(label: "Install", action: "kicad-blood-install", value: "10.99.0-bp.18.0")]
     )
 )
@@ -38,7 +38,7 @@ check(
     bloodAction(ask) == .install(
         label: "Install",
         version: "10.99.0-bp.18.0",
-        confirmNote: "Downloads experimental KiCad Blood 10.99.0-bp.18.0…",
+        confirmNote: "Downloads experimental Backplane-eCAD 10.99.0-bp.18.0…",
         confirmLabel: "Install"
     ),
     "ask offer should resolve to .install"
@@ -53,8 +53,8 @@ check(bloodAction(askNoVersion) == nil, "empty confirm version should yield nil"
 
 // 3. Switch back and switch forward via setting action.
 let goBack = BloodOffer(
-    label: "KiCad Blood (Experimental)",
-    note: "Using experimental KiCad Blood 10.99.0-bp.18.0.",
+    label: "Backplane-eCAD (Experimental)",
+    note: "Using experimental Backplane-eCAD 10.99.0-bp.18.0.",
     active: true,
     running: false,
     buttons: [BloodButton(label: "Go back to 10.99.0-bp.17.3", action: "setting", value: "kicad.engine=legacy")],
@@ -67,17 +67,17 @@ check(
 
 let useBlood = BloodOffer(
     label: goBack.label, note: goBack.note, active: false, running: false,
-    buttons: [BloodButton(label: "Use KiCad Blood", action: "setting", value: "kicad.engine=auto")],
+    buttons: [BloodButton(label: "Use Backplane-eCAD", action: "setting", value: "kicad.engine=auto")],
     confirmation: nil
 )
 check(
-    bloodAction(useBlood) == .engine(label: "Use KiCad Blood", engine: "auto"),
+    bloodAction(useBlood) == .engine(label: "Use Backplane-eCAD", engine: "auto"),
     "useBlood should resolve to .engine(auto)"
 )
 
-// 4. Settings search finds KiCad Blood under Labs when editors capability is present.
+// 4. Settings search finds Backplane-eCAD under Labs when editors capability is present.
 let entries = SettingsCatalog.searchEntries(for: SettingsCapabilities(editors: true))
-let hits = SettingsCatalog.search("KiCad Blood", in: entries)
+let hits = SettingsCatalog.search("Backplane-eCAD", in: entries)
 check(hits.first?.entry.rowId == "kicad-blood", "search should rank kicad-blood first")
 check(hits.first?.entry.section == .labs, "kicad-blood should live in .labs")
 
@@ -105,7 +105,7 @@ check(
 check(
     reconcileBloodOffer(previous: goBack, incoming: useBlood, pending: .switchToLegacy, elapsedMs: 1_200)
         == BloodRowState(shown: useBlood, keepPolling: false, settled: true, nextDelayMs: 0),
-    "switch settles on Use KiCad Blood"
+    "switch settles on Use Backplane-eCAD"
 )
 check(
     reconcileBloodOffer(previous: goBack, incoming: running, pending: .install, elapsedMs: 90_000)
@@ -195,7 +195,7 @@ check(
 check(
     reconcileBloodOffer(previous: switching, incoming: useBlood, pending: .none, elapsedMs: 800)
         == BloodRowState(shown: useBlood, keepPolling: false, settled: true, nextDelayMs: 0),
-    "mid-switch settles when Use KiCad Blood arrives"
+    "mid-switch settles when Use Backplane-eCAD arrives"
 )
 check(
     reconcileBloodOffer(previous: nil, incoming: activeNoButtons, pending: .none, elapsedMs: 0)

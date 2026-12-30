@@ -183,8 +183,8 @@ impl RpcHandler for CommentRpc {
             let o = embed::gui_call(&gui, "kiapi.backplane.embed.CommentSelection", request(kind, only)).await;
             let seq = seq_of(&o["message"]["seq"]);
             if !only { pending(|q| q.end(&pro, &seq)); }
-            // no schema of KiCad Blood's tells what its editor can do: a Desktop built from 18.0 does not know the request
-            if blood && matches!(o["status"].as_str(), Some("AS_UNHANDLED" | "AS_UNIMPLEMENTED")) { return err("KiCad Blood in this version of Backplane cannot comment yet") }
+            // no schema of Backplane-eCAD's tells what its editor can do: a Desktop built from 18.0 does not know the request
+            if blood && matches!(o["status"].as_str(), Some("AS_UNHANDLED" | "AS_UNIMPLEMENTED")) { return err("Backplane-eCAD in this version of Backplane cannot comment yet") }
             if !o["ok"].as_bool().unwrap_or(false) { return err(&format!("CommentSelection: {}", o["error"].as_str().unwrap_or(""))) }
             let ms = t0.elapsed().as_millis() as u64;
             let ev = json!({"seq": seq, "frame": {"kind": kind}, "comment": o["message"]["comment"]});

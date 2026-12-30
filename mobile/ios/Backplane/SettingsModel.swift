@@ -330,7 +330,7 @@ enum SettingsCatalog {
         }
         if cap.editors {
             list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
-            list.append(SettingsSearchEntry(.labs, "kicad-blood", "KiCad Blood (Experimental)", subtitle: "Experimental native KiCad runtime", keywords: ["labs", "experimental", "kicad blood", "blood", "kicad"]))
+            list.append(SettingsSearchEntry(.labs, "kicad-blood", "Backplane-eCAD (Experimental)", subtitle: "Experimental KiCad-compatible editor", keywords: ["labs", "experimental", "backplane-ecad", "ecad", "blood", "kicad"]))
         }
         // About
         list += [
@@ -413,7 +413,7 @@ enum BloodAction: Equatable {
     case engine(label: String, engine: String)
 }
 
-/// Pure decision for the Settings -> Labs KiCad Blood button; never installs without explicit confirmation.
+/// Pure decision for the Settings -> Labs Backplane-eCAD button; never installs without explicit confirmation.
 func bloodAction(_ offer: BloodOffer?) -> BloodAction? {
     guard let offer, !offer.running, let btn = offer.buttons.first else { return nil }
     switch btn.action {
@@ -457,7 +457,7 @@ func bloodNeedsPoll(_ offer: BloodOffer?) -> Bool {
     return offer.running || (!offer.active && offer.buttons.isEmpty)
 }
 
-/// Pure keep / wait / drop decision for the Settings -> Labs KiCad Blood row.
+/// Pure keep / wait / drop decision for the Settings -> Labs Backplane-eCAD row.
 /// `elapsedMs` is time spent in a non-running gap while waiting for `pending` to settle.
 func reconcileBloodOffer(
     previous: BloodOffer?,
