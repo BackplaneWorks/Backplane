@@ -2472,6 +2472,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
   return {
     open(kind: string, nextThread: string, target?: { path?: string; line?: number }) {
+      // the thread opened again, as after each reconnect: the terminal looks after its own line, and anew it would lose the chosen shell and take the focus
+      if (kind === "terminal" && page === kind && nextThread === threadId && activeTerm) return;
       if (nextThread !== threadId) {
         threadId = nextThread;
         if (remoteOffline) {

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { TerminalSwitchState } from "../src/viewers/terminal-state";
+import { shellOver, TerminalSwitchState } from "../src/viewers/terminal-state";
+import { rowBesideCursor } from "../src/viewers/terminal-line";
 
 describe("TerminalSwitchState", () => {
   test("gates input while switching until selected shell snapshot resolves", () => {
@@ -90,4 +91,33 @@ test("unavailable or refused transport cannot create a local shell or attach a m
     return {on:"desk", key:"other~rterm:2"};
   })).rejects.toThrow("destination mismatch");
   expect(methods).toEqual(["machine.term.new","machine.term.new"]);
+});
+
+describe("a terminal whose page loses the connection", () => {
+  test("takes nothing until the same shell has answered, and an answer from before is for nobody", () => {
+    const st = new TerminalSwitchState();
+    const g1 = st.beginSelect("s:p:1");
+    st.rememberKey("t1");
+    st.resolveWatch(g1, "s:p:1");
+    const under_way = st.beginSelect("s:p:1");
+    st.lineLost();
+    expect([st.canSendInput(), st.activeKey]).toEqual([false, "s:p:1"]);
+    expect(st.resolveWatch(under_way, "s:p:1")).toBe(false);
+    expect(st.canSendInput()).toBe(false);
+    const g2 = st.beginSelect(st.activeKey);
+    expect(st.resolveWatch(g2, "s:p:1")).toBe(true);
+    expect([st.canSendInput(), st.knownKeys]).toEqual([true, ["s:p:1", "t1"]]);
+    st.forgetKey("s:p:1");
+    expect(st.knownKeys).toEqual(["t1"]);
+  });
+
+  test("a shell is over when the hub does not know it or says how it ended, not when the hub is not ready", () => {
+    expect([{}, { state: "running" }, { state: "done 1" }].map(shellOver)).toEqual([false, false, false]);
+    expect([{ state: "exited 0" }, { state: "stopped" }, new Error("no such terminal")].map(shellOver)).toEqual([true, true, true]);
+    expect([new Error("terminals are not available"), new Error("Connection closed")].map(shellOver)).toEqual([false, false]);
+  });
+
+  test("the notice stands beside the cursor's row and on the screen", () => {
+    expect([[24, 0], [24, 10], [24, 23], [24, 90], [24, -3], [1, 0]].map(([rows, at]) => rowBesideCursor(rows, at))).toEqual([1, 11, 22, 22, 1, 0]);
+  });
 });
