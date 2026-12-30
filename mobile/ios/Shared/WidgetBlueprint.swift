@@ -60,6 +60,18 @@ struct HubWidget: Codable, Hashable, Identifiable {
 
 enum WidgetSize: String, CaseIterable { case small, medium, large, rectangular, circular }
 
+struct WidgetEditDraft {
+    var text = ""
+    var error = ""
+    var busy = false
+
+    mutating func finish(_ refusal: String?) -> Bool {
+        busy = false
+        error = refusal ?? ""
+        return refusal == nil
+    }
+}
+
 /// What `{{path}}` reads: the widget's own data, and `glance` for the live picture.
 struct WidgetScope {
     var data: JSONValue

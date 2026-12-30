@@ -164,6 +164,9 @@ check(HubFiles.url(URL(string: "ws://h:3787/ws?token=k&x=1")!, thread: "t 1", ke
 check((try? HubFiles.path(Data(#"{"attached":"/a/b.pdf"}"#.utf8))) == "/a/b.pdf", "the file's path on the hub")
 do { _ = try HubFiles.path(Data(#"{"uiError":"upload.cap","uiDetail":"512"}"#.utf8)); check(false, "over the limit is a failure") } catch { check((error as? HubWire.Refused)?.message.contains("512") == true, "over the limit says the limit", error) }
 check(ShareJob.lost([ShareItem(kind: .text, text: "a"), nil, nil]) == 2 && ShareJob.lost([]) == 0 && Tr.surface_share_lost(n: 1).hasPrefix("1 item could not be read"), "what could not be read is counted and said")
+var widgetEdit = WidgetEditDraft(text: "show both", busy: true)
+check(!widgetEdit.finish("offline") && widgetEdit.text == "show both" && !widgetEdit.busy && widgetEdit.error == "offline", "widget edit stays open after refusal")
+check(widgetEdit.finish(nil) && widgetEdit.error.isEmpty, "accepted retry dismisses widget edit")
 let pdf = ShareItem(id: "f1", kind: .file, name: "a.pdf", bytes: 3 << 20), link = ShareItem(id: "l1", kind: .link, text: "https://x.y")
 check(ShareJob.tooBig([pdf], maxMb: 2)?.id == "f1" && ShareJob.tooBig([pdf], maxMb: 3) == nil && ShareJob.tooBig([pdf], maxMb: 0) == nil, "too large is known before sending")
 

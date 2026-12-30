@@ -39,7 +39,7 @@ struct WidgetStudio: View {
         .background(BackplaneDesign.background).dataBar(Tr.k("surface.studio"))
         .refreshable { await load() }
         .task { while !Task.isCancelled { await load(); try? await Task.sleep(for: .seconds(8)) } }
-        .sheet(item: $editing) { i in EditSheet(item: i) { text in Task { await tell(i, WidgetAsk.edit(i.widget, text)) } } }
+        .sheet(item: $editing) { i in EditSheet(item: i) { text in await tell(i, WidgetAsk.edit(i.widget, text)) } }
         .confirmationDialog(Tr.surface_studio_remove_ask(title: streamed(removing?.widget.title ?? "")), isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Delete"), role: .destructive) { if let r = removing { Task { await remove(r) } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
@@ -89,11 +89,11 @@ struct WidgetStudio: View {
         do { try await SurfaceHubs.send(t.hub, thread: t.thread, WidgetAsk.make(asked)); note = Tr.k("surface.studio.asked"); asked = "" } catch { problem = SurfaceError.text(error) }
     }
     /// Its maker changes it, or Bub when it has none.
-    private func tell(_ i: Item, _ text: String) async {
+    @discardableResult private func tell(_ i: Item, _ text: String) async -> String? {
         problem = ""; note = ""
         let to = i.widget.by.isEmpty ? center.overview.hubs.first { $0.key == i.hub.key }?.glance.bub?.thread ?? "" : i.widget.by
-        guard !to.isEmpty else { problem = Tr.k("surface.talk.nobody"); return }
-        do { try await SurfaceHubs.send(i.hub.key, thread: to, text); note = Tr.k("surface.studio.asked") } catch { problem = SurfaceError.text(error) }
+        guard !to.isEmpty else { problem = Tr.k("surface.talk.nobody"); return problem }
+        do { try await SurfaceHubs.send(i.hub.key, thread: to, text); note = Tr.k("surface.studio.asked"); return nil } catch { problem = SurfaceError.text(error); return problem }
     }
     private func remove(_ i: Item) async {
         do { _ = try await HubWire.call(i.hub.socket, "widgets.delete", ["id": i.widget.id]); await load(); WidgetCenter.shared.reloadAllTimelines() } catch { problem = SurfaceError.text(error) }
@@ -117,19 +117,30 @@ struct WidgetPreview: View {
 }
 private struct EditSheet: View {
     let item: WidgetStudio.Item
-    let send: (String) -> Void
-    @State private var text = ""
+    let send: @MainActor (String) async -> String?
+    @State private var draft = WidgetEditDraft()
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
                 Text(Tr.k("surface.studio.change")).dui(15).foregroundStyle(BackplaneDesign.dim)
-                TextField(Tr.k("surface.studio.change.hint"), text: $text, axis: .vertical).dui(16).lineLimit(3...8).padding(10).dbox()
+                TextField(Tr.k("surface.studio.change.hint"), text: $draft.text, axis: .vertical).disabled(draft.busy).dui(16).lineLimit(3...8).padding(10).dbox()
+                if !draft.error.isEmpty { Text(draft.error).dui(13).foregroundStyle(BackplaneDesign.bad) }
                 Spacer()
             }.padding(16).background(BackplaneDesign.panel).navigationTitle(streamed(item.widget.title)).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button(Tr.t("Cancel")) { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button(Tr.t("Send")) { send(text); dismiss() }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(Tr.t("Send")) {
+                            guard !draft.busy else { return }
+                            draft.busy = true
+                            let words = draft.text
+                            Task {
+                                let refusal = await send(words)
+                                if draft.finish(refusal) { dismiss() }
+                            }
+                        }.disabled(draft.busy || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
                 }
         }.dataSheet().presentationDetents([.medium])
     }
