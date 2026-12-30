@@ -8,6 +8,7 @@
 # and no asset is missing ("icon X not in icons.json"). Update and rollback are test/update/install-e2e.sh's (release.yml's smoke job runs both).
 # Private: HOME (on Windows USERPROFILE, LOCALAPPDATA and APPDATA, where the client keeps hubs.json), the install folder, the home, ports. Exit 0 when every check passes; PASS/FAIL lines on stdout.
 set -u
+export BACKPLANE_TELEMETRY=off
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$HERE/../..
 REL=$(cd "$1" && pwd)
 PASS=0; FAILS=()

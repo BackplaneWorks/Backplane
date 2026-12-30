@@ -140,6 +140,17 @@ fn main() {
         if !cfg().is_some_and(|c| package_config_ok(c, build_version::VERSION)) {
             std::process::exit(1);
         }
+        // Offline only. Match the actual compiled credentials against this run's
+        // release secrets, even if a build cache restored a different valid key.
+        if std::env::args().nth(2).as_deref() == Some("--match-release-env") {
+            let c = cfg().unwrap();
+            if std::env::var("TM_KID").as_deref() != Ok(c.kid.as_str())
+                || std::env::var("TM_KEY").as_deref() != Ok(c.key.as_str()) {
+                std::process::exit(1);
+            }
+            println!("{} matched {}", env!("BP_TELEMETRY_MARKER"), build_version::VERSION);
+            return;
+        }
         println!("{}", env!("BP_TELEMETRY_MARKER"));
         return;
     }

@@ -63,7 +63,9 @@ pub fn scope(home: &Path, reset: &str, id: &str) {
         c.loaded = true;
         let v: Value = std::fs::read_to_string(super::telemetry_send::dir(home).join("counts.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         if v["id"].as_str() == Some(id) && v["reset"].as_str() == Some(reset) {
+            let now = crate::hub::now_ms() / 1000;
             for (d, a) in v["days"].as_object().into_iter().flatten() {
+                if !super::telemetry_send::receiver_day(d, now, true) { continue }
                 let mut row = [0u64; 12]; for (i, x) in a.as_array().into_iter().flatten().take(12).enumerate() { row[i] = x.as_u64().unwrap_or(0).min(MAX) }
                 let cur = c.days.entry(d.clone()).or_insert([0; 12]); for i in 0..12 { cur[i] = cur[i].saturating_add(row[i]).min(MAX) }
             }

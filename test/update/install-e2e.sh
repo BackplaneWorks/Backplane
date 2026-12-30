@@ -5,6 +5,7 @@
 #     each a folder holding one dry run's artifact (release-dry-run: archives, install.sh, manifest.json, .sig, .keyid), all on the beta channel,
 #     FIRST < NEXT < BROKEN; BROKEN's hub must fail its start. Signed with the real key by release.yml; nothing here signs anything.
 set -u
+export BACKPLANE_TELEMETRY=off
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$HERE/../..
 FIRST=$(cd "$1" && pwd); NEXT=$(cd "$2" && pwd); BROKEN=$(cd "$3" && pwd)
 PY=$(command -v python3 || command -v python)   # Windows runners name it python

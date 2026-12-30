@@ -28,7 +28,7 @@ def smoke(root, app, tag, older=None):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if not k.startswith("BACKPLANE_")}
-    env.update(HOME=str(root), BACKPLANE_HOME=str(hub), BACKPLANE_GPUI_CONFIG=str(root / "config"),
+    env.update(BACKPLANE_TELEMETRY="off", HOME=str(root), BACKPLANE_HOME=str(hub), BACKPLANE_GPUI_CONFIG=str(root / "config"),
                BACKPLANE_PORT=str(port), BACKPLANE_NO_TAILSCALE="1", BACKPLANE_NO_UPDATE="1",
                BACKPLANE_AGENTS=str(root / "agents"), BACKPLANE_GUARD_PROBE="1", BACKPLANE_GUARD_STABLE="4")
     guard = prefix / "backplane"

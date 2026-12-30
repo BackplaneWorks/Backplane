@@ -12,6 +12,9 @@ fn packaged_configuration_requires_the_real_endpoint_and_stamped_channel() {
     let mut c = Cfg { url: ENDPOINT.into(), kid: "rel-test".into(), key: KEY.into(), channel: "release".into() };
     let nightly = "1.2.3-nightly.20261228.1";
     assert!(package_config_ok(&c, "1.2.3"));
+    for kid in ["rel-", "rel-TEST", "rel-x y", "rel-x_"] {
+        assert!(!package_config_ok(&Cfg { kid: kid.into(), ..c.clone() }, "1.2.3"));
+    }
     assert!(package_config_ok(&c, "1.2.3-beta.1"));
     assert!(!package_config_ok(&c, nightly));
     c.channel = "nightly".into();
@@ -158,7 +161,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 fn alone(name: &str) -> bool {
     if std::env::var_os("BP_TELEMETRY_TEST_ALONE").is_some() { return false }
     let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", name, "--test-threads=1", "--nocapture"]).env("BP_TELEMETRY_TEST_ALONE", "1").output().unwrap();
-    assert!(out.status.success(), "{name} on its own:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{name} on its own:\n{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     true
 }
 /// A receiver on 127.0.0.1 that checks the signature and answers `status`; keeps each accepted body.
@@ -190,7 +193,10 @@ async fn receiver() -> Recv {
             let code = if !genuine { 401 } else if rh3.load(Relaxed) && has_hb { 400 } else { s3.load(Relaxed) as u16 };
             if genuine { seen3.lock().unwrap().push((code, parsed.clone())); }
             if genuine && code == 202 { b3.lock().unwrap().push(parsed); }
-            let _ = sock.write_all(format!("HTTP/1.1 {code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await;
+            // A stalled server reads the request but neither commits nor replies.
+            if code == 0 { let _ = sock.read(&mut chunk).await; return }
+            let response = if code == 400 && !has_hb { r#"{"error":"timestamp"}"# } else { "{}" };
+            let _ = sock.write_all(format!("HTTP/1.1 {code} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).as_bytes()).await;
         });
     } });
     Recv { port, bodies, seen, status, reject_heartbeat }
@@ -198,7 +204,10 @@ async fn receiver() -> Recv {
 fn tcfg(port: u16) -> Cfg { Cfg { url: format!("http://127.0.0.1:{port}/api/v1/events"), kid: "dev-test".into(), key: KEY.into(), channel: "dev".into() } }
 async fn hub(name: &str) -> crate::hub::TestHub {
     let home = crate::plat::tmp::dir(&format!("tm-{name}"));
-    let h = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    open_version(home, "0.15.3").await
+}
+async fn open_version(home: crate::plat::tmp::TempDir, version: &str) -> crate::hub::TestHub {
+    let h = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: version.into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
     h.register_rpc(Arc::new(tc::TelemetryRpc)); observe(&h); TEST_CAPABLE.store(true, Relaxed); tu::clear(); HUMAN.store(0, Relaxed);
     crate::hub::TestHub::new(h, home)
 }
@@ -474,5 +483,131 @@ async fn older_receiver_rejecting_heartbeat_never_costs_install_update_active_or
         assert_eq!(seen[3].1["events"].as_array().unwrap().iter().map(|e| e["e"].as_str().unwrap()).collect::<Vec<_>>(), ["heartbeat"]);
         assert_eq!(seen[4].0, 202);
         assert_eq!(seen[4].1["events"].as_array().unwrap().iter().map(|e| e["e"].as_str().unwrap()).collect::<Vec<_>>(), ["usage"]);
+    }
+}
+
+#[test]
+fn wire_dates_are_calendar_days_in_the_receivers_window() {
+    let now = 1_709_251_200; // 2024-03-01 UTC
+    assert_eq!(day_of(now), "2024-03-01");
+    let v = view("2024-03-01", now);
+    let id = uuid(&[7; 16]);
+    let days = ["2024-02-22", "2024-02-23", "2024-02-29", "2024-02-30", "2024-03-02", "2024-03-03"];
+    let q: Vec<_> = days.iter().map(|day| ev("active", "", &v, &id, day)).collect();
+    let batch = batch(&ready_core(&q, now));
+    assert_eq!(batch.iter().map(|e| e.day.as_str()).collect::<Vec<_>>(), ["2024-02-23", "2024-02-29", "2024-03-02"]);
+    assert!(!receiver_day("2024-03-02", now, true));
+    assert!(!receiver_day("2024-02-30", now, true));
+}
+
+#[tokio::test]
+async fn outage_retries_all_four_once_across_upgrade_and_restart() {
+    if alone("settings::telemetry_send::tests::outage_retries_all_four_once_across_upgrade_and_restart") { return }
+    let mut now = 1_798_502_400; // Start at UTC midnight so retries stay on the same day.
+    let r = receiver().await;
+    let c = tcfg(r.port);
+    let h = open_version(crate::plat::tmp::dir("tm-outage"), "0.17.2").await;
+    set(&h, &[(tc::NOTICE, "chosen")]).await;
+    // Seed a damaged saved proof. A syntactically valid "0" would receive
+    // 202 from the service but leave the entire installation unverified.
+    let mut v = view(&day_of(now), now);
+    v.ver = h.cfg.version.clone();
+    v.ch = c.channel.clone();
+    let mut queued = plan(&Tm::default(), &v, &uuid(&[0; 16]), "");
+    queued.queue[0].pow = "0".into();
+    assert!(!pow_ok(&queued.id, "0", POW_BITS));
+    write_private(&h.cfg.home, "state.json", &serde_json::to_string(&queued).unwrap()).unwrap();
+    r.status.store(503, Relaxed);
+    job_with_clock(&h, &c, || now).await;
+    let first = load_state(&h.cfg.home).unwrap();
+    assert_eq!(first.id, queued.id);
+    assert!(pow_ok(&first.id, &first.queue[0].pow, POW_BITS));
+    assert_eq!(first.next, now + 3600);
+    assert_eq!(r.seen.lock().unwrap()[0].0, 503);
+    drop(h.hub);
+    let h = open_version(h._tmp, "0.17.3").await;
+    HUMAN.store(now, Relaxed);
+    job_with_clock(&h, &c, || now).await;
+    let home = &h.cfg.home;
+    let pending = load_state(home).unwrap();
+    assert_eq!(pending.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "heartbeat", "update", "active"]);
+    assert_eq!(pending.next, first.next);
+    assert_eq!(r.seen.lock().unwrap().len(), 1, "backoff persisted");
+    // A bound but non-listening socket reserves a refused port.
+    let refused = tokio::net::TcpSocket::new_v4().unwrap();
+    refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    assert_eq!(load_state(home).unwrap().next, now + 3600);
+    now += 3600;
+    job_with_clock(&h, &tcfg(refused.local_addr().unwrap().port()), || now).await;
+    assert_eq!(load_state(home).unwrap().queue, pending.queue);
+    for code in [503, 0, 400] { // server unavailable, curl timeout, clock skew
+        assert_eq!(load_state(home).unwrap().next, now + 3600);
+        now += 3600;
+        r.status.store(code, Relaxed);
+        HUMAN.store(now, Relaxed);
+        job_with_clock(&h, &c, || now).await;
+        assert_eq!(r.seen.lock().unwrap().last().unwrap().0, code as u16);
+        assert_eq!(load_state(home).unwrap().queue, pending.queue);
+        assert!(sent_kinds(&r).is_empty());
+    }
+    assert_eq!(load_state(home).unwrap().next, now + 3600);
+    now += 3600;
+    r.status.store(202, Relaxed);
+    job_with_clock(&h, &c, || now).await;
+    drop(h.hub);
+    let h = open_version(h._tmp, "0.17.3").await;
+    for _ in 0..2 { HUMAN.store(now, Relaxed); job_with_clock(&h, &c, || now).await; }
+    let final_state = load_state(&h.cfg.home).unwrap();
+    assert_eq!(first.id, final_state.id);
+    assert!(final_state.queue.is_empty());
+    assert_eq!(sent_kinds(&r), ["install", "update", "active", "heartbeat"]);
+    let seen = r.seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|s| s.0).collect::<Vec<_>>(), [503, 503, 0, 400, 202, 202]);
+    assert_eq!(seen.iter().map(|s| s.1["nonce"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), seen.len());
+    let accepted: Vec<Value> = seen.iter().filter(|s| s.0 == 202).flat_map(|s| s.1["events"].as_array().unwrap().clone()).collect();
+    assert!(accepted.iter().all(|e| e["id"] == first.id));
+    assert!(pow_ok(&first.id, accepted[0]["pow"].as_str().unwrap(), POW_BITS));
+    assert_eq!(accepted[1]["prev"], "0.17.2");
+    assert_eq!(accepted[1]["ver"], "0.17.3");
+    for e in pending.queue { assert_eq!(accepted.iter().filter(|v| **v == ev_json(&e)).count(), 1); }
+}
+
+#[tokio::test]
+async fn legacy_install_id_survives_every_upgrade_and_backup_recovery() {
+    if alone("settings::telemetry_send::tests::legacy_install_id_survives_every_upgrade_and_backup_recovery") { return }
+    for marker in [None, Some(""), Some("0"), Some("0:")] {
+        let r = receiver().await;
+        let c = tcfg(r.port);
+        let id = uuid(&[41; 16]);
+        let mut home = crate::plat::tmp::dir("tm-versions");
+        let mut legacy = json!({"id":id,"share":true,"ver":"0.17.2","today":"","queue":[],"busy":0,"next":0,"seen":true});
+        if let Some(reset) = marker { legacy["reset"] = json!(reset); }
+        write_private(&home, "state.json", &legacy.to_string()).unwrap();
+        let mut versions = vec!["0.17.2", "0.17.3", "0.17.4", "0.17.5"];
+        if versions.last().copied() != Some(crate::build_version::VERSION) { versions.push(crate::build_version::VERSION); }
+        for (i, version) in versions.iter().enumerate() {
+            if i == 2 { std::fs::remove_file(dir(&home).join("state.json")).unwrap(); }
+            let h = open_version(home, version).await;
+            if i == 0 { set(&h, &[(tc::NOTICE, "chosen")]).await; }
+            job(&h, &c).await;
+            job(&h, &c).await;
+            drop(h.hub);
+            home = h._tmp;
+            for name in ["state.json", "state.backup.json"] {
+                let st: Tm = serde_json::from_slice(&std::fs::read(dir(&home).join(name)).unwrap()).unwrap();
+                assert_eq!(st.id, id);
+                assert_eq!(st.ver, *version);
+                assert!(st.queue.is_empty());
+            }
+        }
+        let bodies = r.bodies.lock().unwrap();
+        let events: Vec<_> = bodies.iter().flat_map(|b| b["events"].as_array().unwrap()).collect();
+        assert!(events.iter().all(|e| e["id"] == id && e["e"] != "install"));
+        let updates: Vec<_> = events.iter().filter(|e| e["e"] == "update").collect();
+        assert_eq!(updates.len(), versions.len() - 1);
+        for (update, pair) in updates.iter().zip(versions.windows(2)) {
+            assert_eq!(update["prev"], pair[0]);
+            assert_eq!(update["ver"], pair[1]);
+        }
     }
 }

@@ -41,6 +41,7 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 env:
+  BACKPLANE_TELEMETRY: "off"  # smoke and installer runs. Only the isolated verifier clears this.
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: always
   TAG: ${{ inputs.tag || github.event.inputs.tag || github.ref_name }}
@@ -679,13 +680,18 @@ jobs:
         run: python3 -I test/update/mac-dmg.py "backplane-$TAG-darwin-arm64.dmg" "$TAG"
       - name: verify packaged telemetry on the target
         if: github.event_name != 'workflow_dispatch' || inputs.nightly
-        run: python3 scripts/check-packaged-telemetry.py "$ARCHIVE"
+        env:
+          TM_KID: ${{ secrets.BACKPLANE_TELEMETRY_KID }}
+          TM_KEY: ${{ secrets.BACKPLANE_TELEMETRY_KEY }}
+          PYTHONUTF8: "1"
+        run: python3 scripts/check-packaged-telemetry.py "$ARCHIVE" "${{ matrix.target }}" "${TAG#v}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: archive-${{ matrix.target }}
           compression-level: 0  # the large inputs are compressed archives already
           path: |
             ${{ env.ARCHIVE }}
+            telemetry-${{ matrix.target }}.json
             ${{ matrix.target == 'darwin-arm64' && format('backplane-{0}-darwin-arm64.dmg', env.TAG) || '' }}
           retention-days: 7
 
@@ -905,7 +911,7 @@ jobs:
           # nested native archives in the compatibility bundles.
           mkdir "$RUNNER_TEMP/verify-release"
           mv backplane-*.* install.sh SHA256SUMS manifest.json* "$RUNNER_TEMP/verify-release/"
-          python3 scripts/backplane-verify-release-assets.py "$RUNNER_TEMP/verify-release" --version "${TAG#v}" --expected-commit "$GITHUB_SHA" --platforms "$PLATFORMS"
+          python3 scripts/backplane-verify-release-assets.py "$RUNNER_TEMP/verify-release" --version "${TAG#v}" --expected-commit "$GITHUB_SHA" --platforms "$PLATFORMS" --telemetry-receipts .
           mv "$RUNNER_TEMP/verify-release/"* .
       - name: publish (tags only, signed only; manifest and signature go last)
         if: github.event_name == 'push' && !inputs.nightly && steps.sign.outputs.signed == 'true' && steps.verify_release.outcome == 'success'

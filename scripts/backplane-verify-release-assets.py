@@ -165,7 +165,20 @@ def tar_entries(path, wanted):
         check(entries[name] == sha, f"unexpected {name} in {path}")
 
 
-def verify(root, version, commit, platforms="all"):
+def verify_receipt(folder, target, version, sha, dmg_sha=None):
+    receipt = folder / f"telemetry-{target}.json"
+    expected = {
+        "target": target, "version": version, "sha256": sha,
+        "credentials": "matched", "events": ["active", "install", "update"],
+    }
+    if target == "darwin-arm64":
+        check(dmg_sha, "missing disk image digest")
+        expected["dmg_sha256"] = dmg_sha
+    check(receipt.is_file() and json.loads(receipt.read_bytes()) == expected,
+          f"missing or mismatched telemetry evidence for {target}")
+
+
+def verify(root, version, commit, platforms="all", receipts=None):
     check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version), "invalid version")
     channel = "nightly" if "-nightly." in version else "beta" if "-" in version else "stable"
     check(platforms == "all" or channel == "nightly", "only nightlies can select fewer targets")
@@ -213,6 +226,8 @@ def verify(root, version, commit, platforms="all"):
     check(tag in installer, "wrong installer version")
     for p, name in native.items():
         telemetry_hub(root / name)
+        if receipts is not None:
+            verify_receipt(receipts, p, version, hashes[name], hashes.get(prefix + p + ".dmg"))
         verify_sexcrandr(root / name, p)
         if p == "windows-x64":
             with zipfile.ZipFile(root / name) as archive:
@@ -237,5 +252,6 @@ if __name__ == "__main__":
     args.add_argument("--version", required=True)
     args.add_argument("--expected-commit", required=True)
     args.add_argument("--platforms", choices=TARGETS, default="all")
+    args.add_argument("--telemetry-receipts", type=Path, help="require CI results for each signed native archive")
     options = args.parse_args()
-    verify(options.directory, options.version, options.expected_commit, options.platforms)
+    verify(options.directory, options.version, options.expected_commit, options.platforms, options.telemetry_receipts)
