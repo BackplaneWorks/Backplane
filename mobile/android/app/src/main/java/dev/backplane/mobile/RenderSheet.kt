@@ -113,6 +113,7 @@ private fun JSONObject.choices(key: String): List<String> {
     var hdri by remember { mutableStateOf("") }
     var high by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<ByteArray?>(null) }
+    var changedRevision by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableStateOf<String?>(null) }
     var standinsNote by remember { mutableStateOf<String?>(null) }
     var request by remember { mutableIntStateOf(0) }
@@ -143,7 +144,7 @@ private fun JSONObject.choices(key: String): List<String> {
             ensureActive()
             when (reply.optString("phase")) {
                 "board" -> { result = null; standinsNote = null; phase = "board"; revision = "" }
-                "changed" -> { request++; break }
+                "changed" -> { changedRevision = reply.optString("revision").takeIf { it.isNotBlank() }; request++; break }
                 "unavailable" -> break
             }
         }
@@ -151,6 +152,8 @@ private fun JSONObject.choices(key: String): List<String> {
 
     LaunchedEffect(request) {
         val previous = revision
+        val attempted = changedRevision
+        changedRevision = null
         revision = null
         var job = ""
         suspend fun call(action: String): JSONObject {
@@ -190,7 +193,7 @@ private fun JSONObject.choices(key: String): List<String> {
             } else if (previous != null && phase in listOf("busy", "failed", "board")) {
                 result = null
                 standinsNote = null
-                revision = previous
+                revision = if (phase == "failed") attempted ?: previous else previous
             }
         } catch (e: CancellationException) {
             throw e
@@ -198,7 +201,7 @@ private fun JSONObject.choices(key: String): List<String> {
             phase = "failed"
             result = null
             standinsNote = null
-            revision = previous
+            revision = attempted ?: previous
         } finally {
             if (job.isNotBlank()) withContext(NonCancellable) { runCatching { call("cancel") } }
         }
