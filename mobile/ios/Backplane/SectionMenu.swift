@@ -65,3 +65,12 @@ struct ProjectPageRead<Page> {
         if request == generation { failed = true }
     }
 }
+
+enum ProjectNoteRead: Equatable {
+    case loading, ready(String), failed(String)
+
+    var needsRead: Bool {
+        if case .ready = self { return false }
+        return true
+    }
+}

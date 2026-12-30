@@ -78,5 +78,8 @@ let gone = request.begin()
 request.finish(gone, nil)
 check(request.page == nil && request.failed, "missing project removes its old rows")
 
+check(ProjectNoteRead.failed("offline").needsRead, "retry failed goal lookup")
+check(!ProjectNoteRead.ready("").needsRead && !ProjectNoteRead.ready("goal").needsRead, "cache even a genuinely empty goal")
+
 print("section-menu: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
