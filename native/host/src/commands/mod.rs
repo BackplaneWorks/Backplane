@@ -61,6 +61,28 @@ struct Commands { fold: Arc<tokio::sync::Mutex<fold::Fold>>, seam: Option<Arc<dy
 impl Commands { fn agents(&self) -> Option<Arc<dyn seam::Seam>> { self.seam.clone().or_else(seam::current) } }
 
 impl Commands {
+    /// The agent did not take what `queue.steer` (`taken`: its place and the row) or `queue.resume` (`unheld`) gave it: the message is in the queue again, with its
+    /// id and at its place, and the hold is set again, in one commit. Returns what the person is told. Nothing starts a queue by itself when a turn ends, so
+    /// what is put back runs only when somebody asks again. When it is not known whether the agent has the words, nothing is put back (they could run twice): the
+    /// answer says so, and the message itself is in the timeline since it was sent.
+    async fn not_taken(&self, hub: &Arc<Hub>, th: &str, why: String, taken: Option<(usize, (String, String))>, unheld: bool) -> String {
+        if why == crate::agents::UNSURE {
+            return if taken.is_some() { "The agent stopped just as it was given this message, so it may or may not have it. It is not in the queue any more: look at the thread before you send it again." }
+                else { "The agent stopped just as it was given the waiting messages, so it may or may not have them. Look at the thread before you press Resume again." }.into()
+        }
+        let msg_out = taken.is_some(); let lost = |why: String| if msg_out { format!("{why}. The message could not be put back in the queue: send it again.") } else { why };
+        let mut f = self.fold.lock().await; let at = now_s(); let hold = format!("thread.config.hold.{th}");
+        if f.sync(&hub.store).is_err() { return lost(why) }
+        if f.threads.get(th).map_or(true, |t| t.deleted) { return why }
+        let mut ev = vec![];
+        if let Some((i, (msg, text))) = taken { if !f.queue(th).iter().any(|x| x.0 == msg) {
+            ev.push(json!({"$":"TurnQueued","thread":th,"msg":msg,"text":text,"at":at}));
+            if i < f.queue(th).len() { ev.push(json!({"$":"QueueMoved","thread":th,"msg":msg,"to":i,"at":at})) }
+        } }
+        if unheld && f.setting(&hold).is_empty() { ev.push(json!({"$":"SettingSet","key":hold,"value":"on","at":at})) }
+        if !ev.is_empty() && hub.commit_many(&ev).await.is_err() { return lost(why) }
+        why
+    }
     /// accounts.move_all {provider, profile, epoch, default?}: every thread of that agent onto one account (the person's bulk action, when an account ran out
     /// under many threads at once). Each thread goes through accounts.select as if the person picked it in its own menu: its session is kept per account, what
     /// the account missed is handed over, and the pick is the person's. A thread with a turn running is left as it is and named (select refuses it too);
@@ -346,6 +368,9 @@ impl RpcHandler for Commands {
             if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})] }
             if tc.elapsed() > std::time::Duration::from_secs(2) { eprintln!("commands: {method}: its commit took {} ms", tc.elapsed().as_millis()); }
             // BotFx gone (thread.delete): the thread's browser page closes (the term lane's `browser.close`; no events)
+            // what `queue.steer` just took out of the queue, with its place, and the hold `queue.resume` cleared: back again when the agent does not take them
+            let taken = (method == "queue.steer" && pl.act.is_some()).then(|| { let m = p["msg"].as_str().unwrap_or(""); let th = p["thread"].as_str().unwrap_or(""); f.queue(th).iter().position(|x| x.0 == m).map(|i| (i, f.queue(th)[i].clone())) }).flatten();
+            let unheld = method == "queue.resume" && !pl.events.is_empty();
             let wtc = pl.wt.clone().map(|(th, root, mode, src, op)| { let (pv, bd) = capture(&f, &th, &pl.events); (th, root, mode, src, pv, bd, op) });
             drop(f); // what follows may wait on an agent or a helper: the next command must not wait with it
             // Settle: the log says settled first, then whatever the thread owns stops (a report that arrives meanwhile finds it settled)
@@ -368,7 +393,8 @@ impl RpcHandler for Commands {
                     return vec![x]
                 }
             } else if let Some((kind, th, text)) = pl.act.clone() {
-                if let Some(s) = self.agents() { match kind { "steer" => s.steer(&th, &text).await, "start_one" => s.start_one(&th, &text).await, _ => s.start_queued(&th, &text).await } }
+                let r = match self.agents() { Some(s) => match kind { "steer" => s.steer(&th, &text).await, "start_one" => s.start_one(&th, &text).await, _ => s.start_queued(&th, &text).await }, None => Err("no agent module is running".into()) };
+                if let Err(why) = r { return vec![json!({"t":"reply","id":id,"ok":false,"error":self.not_taken(hub, &th, why, taken, unheld).await})] }
             }
             vec![pl.reply]
         })

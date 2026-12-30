@@ -125,7 +125,7 @@ async fn ready(hub: &Arc<Hub>, fold: Option<&Arc<tokio::sync::Mutex<super::fold:
     let mut ev = vec![change];
     if answered { ev.push(json!({"$":"SettingSet","key":format!("wt.again.{th}"),"value":"","at":super::now_s()})) }
     let _ = hub.commit_many(&ev).await;
-    if let (true, Some(text), Some(s)) = (same, text, super::seam::current()) { s.start_queued(th, &text).await }
+    if let (true, Some(text), Some(s)) = (same, text, super::seam::current()) { if let Err(e) = s.start_queued(th, &text).await { eprintln!("commands: {th}: what waited for its worktree did not start: {e}") } }
 }
 
 /// WtJob.run for a new thread (`mode` the env the person asked: "auto" or "worktree") or a fork (`mode` "fork", `src` its source).

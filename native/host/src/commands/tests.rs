@@ -199,10 +199,14 @@ impl super::seam::Seam for Rec {
     fn interrupt<'a>(&'a self, th: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move {
         self.0.lock().unwrap().push(("interrupt", th.into(), String::new()));
         let hub = interrupt_hubs().lock().unwrap().get(th).cloned(); if let Some(h) = hub { let _ = h.commit(&json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":10})).await; } }) }
-    fn start_queued<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.0.lock().unwrap().push(("start_queued", th.into(), text.into())) }) }
-    fn steer<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.0.lock().unwrap().push(("steer", th.into(), text.into())) }) }
-    fn start_one<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.0.lock().unwrap().push(("start_one", th.into(), text.into())) }) }
+    fn start_queued<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async move { self.0.lock().unwrap().push(("start_queued", th.into(), text.into())); refusal(th) }) }
+    fn steer<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async move { self.0.lock().unwrap().push(("steer", th.into(), text.into())); refusal(th) }) }
+    fn start_one<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async move { self.0.lock().unwrap().push(("start_one", th.into(), text.into())); refusal(th) }) }
 }
+/// What the agent says to words for this thread, when it does not take them.
+fn refusals() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
+fn refusal(th: &str) -> Result<(), String> { refusals().lock().unwrap().get(th).cloned().map_or(Ok(()), Err) }
+fn refuse(th: &str, why: &str) { refusals().lock().unwrap().insert(th.into(), why.into()); }
 fn interrupt_hubs() -> &'static std::sync::Mutex<std::collections::HashMap<String, Arc<Hub>>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Arc<Hub>>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
 fn rec() -> &'static Arc<Rec> { static R: std::sync::OnceLock<Arc<Rec>> = std::sync::OnceLock::new(); R.get_or_init(|| { let r = Arc::new(Rec(Default::default())); super::seam::inject(Some(r.clone())); r }) }
 fn calls(th: &str) -> Vec<(&'static str, String)> { rec().0.lock().unwrap().iter().filter(|c| c.1 == th).map(|c| (c.0, c.2.clone())).collect() }
@@ -249,6 +253,35 @@ async fn settled(h: &Arc<Hub>, n0: usize, want: usize) -> Vec<Value> {
 
 async fn mk(h: &Arc<Hub>, th: &str) { h.commit(&json!({"$":"ThreadCreated","id":th,"project":"p1","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":9})).await.unwrap(); }
 async fn queue(h: &Arc<Hub>, th: &str, msg: &str, text: &str) { h.commit(&json!({"$":"TurnQueued","thread":th,"msg":msg,"text":text,"at":9})).await.unwrap(); }
+/// A message sent from the queue that the agent does not take: the answer is the agent's reason and the message waits again, same id, same place. When the agent
+/// stopped with it in its hands nobody knows: the answer says so and nothing is put back. Resume the same way, with the hold it cleared.
+#[tokio::test] async fn what_the_agent_does_not_take_from_the_queue_waits_there_again() {
+    let h = hub("refused").await; let rows = |th: &str| { let mut f = super::fold::Fold::default(); f.sync(&h.store).unwrap(); (f.queue(th).to_vec(), f.setting(&format!("thread.config.hold.{th}")).to_string()) };
+    let three = |a: &str, b: &str, c: &str| [a, b, c].map(|m| (m.to_string(), format!("text {m}"))).to_vec();
+    for (th, running, msg, call) in [("rf1", false, "b", "start_one"), ("rf2", true, "a", "steer"), ("rf3", false, "c", "start_one")] {
+        mk(&h, th).await; for m in ["a", "b", "c"] { queue(&h, th, m, &format!("text {m}")).await }
+        if running { h.commit(&json!({"$":"TurnChanged","thread":th,"state":"running","at":9})).await.unwrap(); }
+        refuse(th, "the thread's turn is running");
+        let (e, r) = ask(&h, "queue.steer", json!({"thread":th,"msg":msg})).await;
+        assert_eq!(r, json!({"t":"reply","id":7,"ok":false,"error":"the thread's turn is running"}), "{th}");
+        assert_eq!(rows(th).0, three("a", "b", "c"), "{th}: {e:?}"); assert_eq!(calls(th), vec![(call, format!("text {msg}"))], "asked once");
+        assert_eq!(e[1], json!({"$":"TurnQueued","thread":th,"msg":msg,"text":format!("text {msg}"),"at":0}));
+        // the agent takes it now: gone from the queue, given once more and no more
+        refusals().lock().unwrap().remove(th); let (_, r) = ask(&h, "queue.steer", json!({"thread":th,"msg":msg})).await; assert_eq!(r, ok());
+        assert_eq!(calls(th).len(), 2); assert!(!rows(th).0.iter().any(|x| x.0 == msg));
+    }
+    // nobody knows whether it has it: not put back, and said
+    mk(&h, "rf4").await; queue(&h, "rf4", "a", "text a").await; refuse("rf4", crate::agents::UNSURE);
+    let (e, r) = ask(&h, "queue.steer", json!({"thread":"rf4","msg":"a"})).await; assert_eq!((r["ok"].as_bool(), e.len()), (Some(false), 1), "{e:?}");
+    assert!(r["error"].as_str().unwrap().contains("may or may not have it"), "{r}"); assert!(rows("rf4").0.is_empty());
+    // Resume: the queue was never touched, and the hold is there again; not when nobody knows, and none is made where none was
+    for (th, held, why, after) in [("rf5", true, "too many requests are waiting for this thread", "on"), ("rf6", true, crate::agents::UNSURE, ""), ("rf7", false, "too many requests are waiting for this thread", "")] {
+        mk(&h, th).await; for m in ["a", "b", "c"] { queue(&h, th, m, &format!("text {m}")).await }
+        if held { h.commit(&json!({"$":"SettingSet","key":format!("thread.config.hold.{th}"),"value":"on","at":9})).await.unwrap(); } refuse(th, why);
+        let (e, r) = ask(&h, "queue.resume", json!({"thread":th})).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(rows(th), (three("a", "b", "c"), after.to_string()), "{th}: {e:?}");
+        if why == crate::agents::UNSURE { assert!(r["error"].as_str().unwrap().contains("may or may not have them"), "{r}") } else { assert_eq!(r["error"], why) }
+    }
+}
 // Retire.archive / Switch.go: AgentStop every time (an idle process too), a running turn interrupted first
 #[tokio::test] async fn archive_delete_and_a_provider_switch_stop_the_agent_process() {
     let h = hub("stops").await;
