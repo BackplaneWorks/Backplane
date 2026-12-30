@@ -332,7 +332,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "ref.thread.unknown", "ref.thread.away", "ref.project.unknown", "ref.room.unknown", "ref.bot.unknown",
   ]);
   for (const k of Object.keys(parseMsg(join(I18N_DIR, "en.msg")))) {
-    if (k.startsWith("push.ui.") || k.startsWith("machines.setup.ui.") || k.startsWith("sexcrandr.") || k.startsWith("order.note.")) keys.add(k);
+    if (k.startsWith("push.ui.") || k.startsWith("machines.setup.ui.") || k.startsWith("order.note.")) keys.add(k);
   }
   return [...keys].sort();
 }
@@ -431,7 +431,9 @@ async function buildInto(outDir: string): Promise<void> {
 
   const tsFiles = walkFiles(SRC_DIR).filter((f) => f.endsWith(".ts"));
   // the pairing page is built apart with its own texts (below): the app does not carry them too
-  const i18nKeys = collectI18nKeys(tsFiles.filter((f) => f !== join(SRC_DIR, "pair.ts") && f !== join(SRC_DIR, "cat-lounge.ts")));
+  // and so is the render studio, which only the KiCad editor's chunk holds
+  const apart = new Set(["pair.ts", "cat-lounge.ts", "viewers/sexcrandr.ts", "viewers/studio-live.ts"].map((n) => join(SRC_DIR, n)));
+  const i18nKeys = collectI18nKeys(tsFiles.filter((f) => !apart.has(f)));
   const { source: i18nSource, fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
 
   const i18nPlugin = (source: string): Bun.BunPlugin => ({
@@ -542,7 +544,9 @@ async function buildInto(outDir: string): Promise<void> {
       join(SRC_DIR, "viewers/sexcrandr.ts"),
       join(SRC_DIR, "viewers/studio-live.ts"),
     ].filter(existsSync);
-    builds.push([[kicadEditorEntry], buildI18nBundle(literalI18nKeys(kicadEditorSources)).source]);
+    // the studio asks for a phase's words by its name
+    const studioKeys = Object.keys(parseMsg(join(I18N_DIR, "en.msg"))).filter((k) => k.startsWith("sexcrandr."));
+    builds.push([[kicadEditorEntry], buildI18nBundle([...new Set([...literalI18nKeys(kicadEditorSources), ...studioKeys])].sort()).source]);
   }
   if (existsSync(solid3dEntry)) {
     builds.push([[solid3dEntry], buildI18nBundle(literalI18nKeys([solid3dEntry])).source]);
