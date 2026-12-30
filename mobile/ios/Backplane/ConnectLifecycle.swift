@@ -43,6 +43,10 @@ enum ConnectLifecycle {
         case ping
     }
 
+    static func acceptsSearch(_ requested: String, current: String, cancelled: Bool) -> Bool {
+        !cancelled && requested == current
+    }
+
     enum WatchdogAction: Equatable {
         case stop
         case sleep(seconds: TimeInterval)
