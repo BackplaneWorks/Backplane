@@ -37,6 +37,11 @@ class Outbox(val items: List<OItem> = emptyList()) {
     fun rows(hub: String, thread: String, going: Set<String> = emptySet()): List<QRow> = items.filter { it.hub == hub && it.thread == thread && it.clientId !in going }.map {
         QRow(it.clientId, "Unsent", it.text.lineSequence().firstOrNull { l -> l.isNotBlank() }?.trim() ?: "", listOf(QButton("Edit", EDIT, it.clientId), QButton("Remove", REMOVE, it.clientId)))
     }
+    /** Disk rows precede new sends. The current copy wins a clientId collision. */
+    fun restored(disk: Outbox, forgotten: Set<String>): Outbox {
+        val seen = items.mapTo(HashSet()) { it.clientId }
+        return Outbox(disk.items.filter { it.hub !in forgotten && seen.add(it.clientId) } + items)
+    }
     fun encode(): String = JSONObject().put("v", 1).put("items", JSONArray(items.map { JSONObject().put("hub", it.hub).put("thread", it.thread).put("text", it.text).put("clientId", it.clientId).also { o -> it.replyTo?.let { r -> o.put("replyTo", JSONObject(r)) }; o.put("voice", it.voice) } })).toString()
     override fun equals(other: Any?) = other is Outbox && other.items == items
     override fun hashCode() = items.hashCode()
@@ -47,6 +52,28 @@ class Outbox(val items: List<OItem> = emptyList()) {
         fun isOwn(action: String) = action == EDIT || action == REMOVE
         /** words that come back to a draft: under what it holds */
         fun draft(held: String, adding: String): String = if (held.isBlank()) adding else held.trimEnd() + "\n\n" + adding
+        /** Null means even moving the unreadable original failed. Do not replace it. */
+        fun readFile(file: java.io.File, partial: (Boolean) -> Unit = {}): Outbox? {
+            val source = file.toPath()
+            val backup = source.resolveSibling(file.name + ".unreadable-" + java.util.UUID.randomUUID())
+            return try {
+                val raw = java.nio.file.Files.readAllBytes(source).toString(Charsets.UTF_8)
+                val rows = JSONObject(raw).getJSONArray("items")
+                val good = decode(raw)
+                if (good.items.size != rows.length()) {
+                    require(good.items.isNotEmpty())
+                    // Only replace the mixed file once its original bytes are safe.
+                    partial(runCatching { java.nio.file.Files.copy(source, backup) }.isSuccess)
+                }
+                good
+            } catch (_: java.nio.file.NoSuchFileException) { Outbox() }
+            catch (_: Exception) {
+                runCatching {
+                    java.nio.file.Files.move(source, backup)
+                    Outbox()
+                }.getOrNull()
+            }
+        }
         /** what [encode] wrote; anything unreadable is an empty outbox */
         fun decode(s: String?): Outbox {
             if (s.isNullOrBlank()) return Outbox()
@@ -54,7 +81,7 @@ class Outbox(val items: List<OItem> = emptyList()) {
             return Outbox((0 until a.length()).mapNotNull { a.optJSONObject(it) }.mapNotNull { o ->
                 val cid = o.optString("clientId"); val t = o.optString("thread")
                 val r = o.optJSONObject("replyTo")?.let { j -> mapOf("id" to j.optString("id"), "text" to j.optString("text")).takeIf { m -> m.values.all { v -> v.isNotEmpty() } } }
-                if (cid.isEmpty() || t.isEmpty()) null else OItem(o.optString("hub"), t, o.optString("text"), cid, r, o.opt("voice") as? String)
+                if (cid.isEmpty() || t.isEmpty() || o.opt("text") !is String) null else OItem(o.optString("hub"), t, o.optString("text"), cid, r, o.opt("voice") as? String)
             })
         }
     }
