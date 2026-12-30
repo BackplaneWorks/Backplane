@@ -91,6 +91,11 @@ struct Outbox: Codable, Equatable {
         guard let i = items.firstIndex(where: { $0.clientId == clientId }) else { return nil }
         return items.remove(at: i)
     }
+    /// A button press can reach the main actor after reconnection started sending this row.
+    mutating func takeUnsent(_ id: String, thread: String, going: Set<String>) -> Item? {
+        guard !going.contains(id), items.contains(where: { $0.clientId == id && $0.thread == thread }) else { return nil }
+        return remove(id)
+    }
     /// The hub took it (or refused it): it leaves the outbox.
     mutating func sent(_ clientId: String) { remove(clientId) }
     /// What to send next: the oldest of all threads.
