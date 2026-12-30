@@ -197,7 +197,7 @@ internal fun PageRows(
                 pressed = label
                 if (!pageLocal(ctx, action, value) && inFlight.start(action, value)) {
                     scope.launch {
-                        try { act(action, value, sent)?.split(' ')?.forEach { typed.remove(it) } }
+                        try { act(action, value, sent)?.split(' ')?.forEach { if (typed[it] == sent[it]) typed.remove(it) } }
                         finally { inFlight.finish(action, value) }
                     }
                 }
