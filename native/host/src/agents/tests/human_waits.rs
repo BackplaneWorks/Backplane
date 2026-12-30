@@ -315,7 +315,10 @@ async fn cards_stay_over_a_restart_and_each_answer_wakes_its_thread_once() {
     let ev = ended(&hub, from, T1).await; ag.answer(&a, "Micro").await.unwrap();
     assert_eq!((runs(&ev, T1), closes(&ev, &a), runs(&ev, T2)), (1, 1, 0)); assert_eq!(given(&sd, &format!("(request {a})")), 1);
     assert_eq!(hub.model().await.threads[T1].pending, 1);
-    assert!(hub.setting(&format!("ask.last.{T1}")).await.unwrap_or_default().is_empty(), "the turn that read it is over");
+    // the log has the turn's end a moment before the model does (`Hub` appends, then folds), and `ended` reads the log
+    let key = format!("ask.last.{T1}");
+    let cleared = tokio::time::timeout(Duration::from_secs(10), async { while !hub.setting(&key).await.unwrap_or_default().is_empty() { tokio::time::sleep(Duration::from_millis(20)).await } }).await;
+    assert!(cleared.is_ok(), "the turn that read it is over");
     // dismissed: closed at once, off the waiting count, and its agent goes on without an answer
     let from = len(&hub).await; ag.answer(&b, "").await.unwrap();
     assert!(!ag.world().await.asks.contains_key(&b)); assert_eq!(hub.model().await.threads[T1].pending, 0);
