@@ -342,8 +342,9 @@ struct DUsageSheet: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if !refused.isEmpty {
-                    Text(streamed(refused)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading)
+                let banner = UsageNotice.banner(hasFigures: payload != nil, read: problem, action: refused)
+                if !banner.isEmpty {
+                    Text(streamed(banner)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14).padding(.vertical, 8).background(BackplaneDesign.panel).accessibilityIdentifier("usage.refused")
                 }
             }

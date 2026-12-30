@@ -132,3 +132,10 @@ enum Usage {
         return [s.who, !s.window.isEmpty && !g.tokens && (!s.main || twin) ? window(s.window) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
+
+enum UsageNotice {
+    // Without figures the main view already shows the read failure and Retry.
+    static func banner(hasFigures: Bool, read: String, action: String) -> String {
+        [action, hasFigures ? read : ""].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+}
