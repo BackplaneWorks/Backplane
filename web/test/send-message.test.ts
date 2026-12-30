@@ -10,6 +10,21 @@ mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
 const { Suggestion } = await import("../src/suggest");
 const { ComposerView } = await import("../src/composer");
 
+test("late intent edits leave newer words and attachments alone", () => {
+  const { composer } = createHarness();
+  composer.setDraft("next");
+  composer.applyIntentEdit("/intent old");
+  expect(composer.getDraft()).toBe("next");
+  composer.setDraft("");
+  composer.setAttachments([{ name: "next.png" }]);
+  composer.applyIntentEdit("/intent old");
+  expect(composer.getDraft()).toBe("");
+  expect(composer.getAttachments()).toHaveLength(1);
+  composer.setAttachments([]);
+  composer.applyIntentEdit("/intent old");
+  expect(composer.getDraft()).toBe("/intent old");
+});
+
 interface Deferred<T> {
   promise: Promise<T>;
   resolve: (value: T) => void;

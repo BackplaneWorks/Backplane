@@ -1212,6 +1212,8 @@ export class ComposerView {
     if (focus) this.textarea.focus();
   }
 
+  public applyIntentEdit(text: string): void { this.restoreDraftIfEmpty(text); }
+
   public beginCommand(word: string): void {
     this.setDraft(word + " ");
     this.updatePopups();

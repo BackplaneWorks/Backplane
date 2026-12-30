@@ -3697,7 +3697,7 @@ function mountApp(): void {
     if (res.kind === "btw" && typeof res.a === "string") {
       chat.showBtw(res.q ?? "", res.a);
     } else if (res.kind === "edit" && typeof res.text === "string") {
-      composer.setDraft(res.text);
+      composer.applyIntentEdit(res.text);
     } else if (res.kind === "made" && res.thread) {
       // Navigation failure must never put a successful launch back into the source draft.
       try {
