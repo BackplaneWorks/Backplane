@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "queue.steer", "bots.post", "bots.voice", "swarm.act"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -98,6 +98,25 @@ impl T {
         assert_eq!(t.got.last(), Some(&(id, true)), "{m} {p}");
     }
     assert!(!t.f.log().contains("1-"), "{}", t.f.log()); t.f.open(1); assert_eq!(*t.answers(asks.len() + 1).await.last().unwrap(), 1);
+}
+/// Setup's Connect asks the agent's own program who is signed in, and may look at every tool here: seconds, up to a minute. Whatever is not about accounts or setup is
+/// answered meanwhile, also behind a commit or a post, which must not wait for it either.
+#[tokio::test] async fn only_accounts_and_setup_wait_for_a_sign_in() {
+    let mut t = t("beside-connect").await; let th = || json!({"thread":"t1"});
+    t.ask(1, "onboard.connect", json!({"provider":"claude","gate":true})).await; assert!(t.got.is_empty());
+    let asks = [("turn.start", th()), ("files.save", th()), ("files.save", json!({})), ("setting.set", json!({"key":"k"})), ("thread.new", json!({"project":"p1"})), ("boards.list", th()), ("git.act", th()), ("files.save", th()), ("bots.post", json!({"room":"r1"})), ("swarm.act", json!({"room":"r1"})), ("git.status", th())];
+    for (i, (m, p)) in asks.iter().enumerate() {
+        let id = i as u64 + 2; tokio::time::timeout(Duration::from_secs(10), t.ask(id, m, p.clone())).await.unwrap_or_else(|_| panic!("{m} {p} waits for the sign-in"));
+    }
+    let mut got = t.answers(asks.len()).await; got.sort(); assert_eq!(got, (2..asks.len() as u64 + 2).collect::<Vec<_>>());
+    assert!(!t.f.log().contains(" 1-"), "{}", t.f.log());
+    t.held_by(1, 20, "accounts", json!({"op":"login","thread":"t1"})).await; assert_eq!(t.answers(asks.len() + 2).await[asks.len()..], [1, 20]);
+    for (sign_in, id, m) in [(21, 22, "accounts.default"), (23, 24, "onboard.check")] {
+        t.ask(sign_in, "onboard.connect", json!({"provider":"codex","gate":true})).await; t.held_by(sign_in, id, m, json!({})).await;
+    }
+    // a second Connect comes after the first
+    t.ask(25, "onboard.connect", json!({"gate":true})).await; t.ask(26, "onboard.connect", json!({})).await; t.ask(27, "files.save", json!({})).await;
+    assert!(!t.f.log().contains("26+"), "{}", t.f.log()); t.f.open(25); t.answers(asks.len() + 9).await; assert!(t.f.at("25-") < t.f.at("26+"), "{}", t.f.log());
 }
 /// A tick writes the checklist the running checks have read: it comes after their report, or that would show it gone. So do the next checks and a release. A commit
 /// does not wait for them: the loop waits for a commit, and would stand still behind both.

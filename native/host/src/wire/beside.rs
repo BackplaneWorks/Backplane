@@ -19,7 +19,7 @@ enum Kind {
     Read,
     /// A read by git, which may hold the repository's index for a moment (status and diff refresh it): a commit beside it would fail.
     Repo,
-    /// Writes, but not what the reads show: they need not wait for it.
+    /// An account being made and signed in: seconds, up to a minute. Only what is about accounts and setup waits for it (`of_accounts`).
     Side,
     /// A report on the project as it is, seconds to minutes, and what must come after the one before it (a tick writes the checklist that the running check has
     /// read: its report would show the tick gone). Nothing the loop runs waits for it: a page opened, a message sent, a file saved go on.
@@ -44,21 +44,24 @@ const LIST: &[(&str, Kind)] = &[
 ];
 /// What must not overtake the waking after a post: the next post, a pause, a stop, a member or a room that goes. Voice and a bot's browser have nothing to do with it.
 fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
+/// What must find the account a sign-in makes, or comes after it. Nothing else can tell the two apart: a new account is "disconnected" until the person has signed in
+/// at the provider, long after the answer, and until then it is no thread's, no default, and no reason to choose its agent (`models::connected`).
+fn of_accounts(m: &str) -> bool { m == "accounts" || m.starts_with("accounts.") || m.starts_with("onboard.") }
 /// What sends words to the thread it names. A stop does not: it need not wait for a bot that hangs.
 fn words(m: &str) -> bool { matches!(m, "turn.start" | "queue.steer" | "queue.resume") }
 /// Keys and what the window shows wait for nothing.
 fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") || matches!(m, "" | "ping" | "load.ping" | "machine.term.write" | "machine.term.resize") }
 /// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `same`: the same method (behind a post: one
-/// `of_rooms`; `request` adds the posts that `words` go behind); `apart`: they name two threads, or two projects.
+/// `of_rooms`; `request` adds the posts that `words` go behind; behind a sign-in: one `of_accounts`); `apart`: they name two threads, or two projects.
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
-    if old == Post { return same }
+    if matches!(old, Post | Side) { return same }
     match new {
-        None => !apart && matches!(old, Side | Write),
+        None => !apart && old == Write,
         // git takes the index of a folder, and two threads or projects may share one
         // (not for the checks: the loop waits for a writer, and through it would wait for them)
         Some(Write) => matches!(old, Write | Repo) || !apart && old != Check,
         Some(Repo) => old == Write || !apart && same,
-        Some(Post) => !apart && matches!(old, Side | Write), // as in the loop
+        Some(Post) => !apart && old == Write, // as in the loop
         Some(Check) => !apart && matches!(old, Check | Write),
         Some(_) => !apart && (same || old == Write),
     }
@@ -126,7 +129,7 @@ impl Beside {
         if words(m) && !thread.is_empty() { if let Some(bots) = hub.rpc_for("bots.post") {
             for o in self.open.iter().filter(|o| o.kind == Post) { if bots.hears(&o.room, thread).await { before.push(o.end.clone()) } }
         } }
-        for o in self.open.iter().filter(|o| waits(kind, o.kind, if o.kind == Post { of_rooms(m) } else { o.m == m }, o.apart(thread, project))) {
+        for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => of_accounts(m), _ => o.m == m }, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
         }
         let Some((m, kind)) = listed else {
