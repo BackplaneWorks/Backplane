@@ -122,6 +122,8 @@ object SwarmUi {
     /** a re-read with `since` appended to what is shown: newer posts after, one per id (a post read again replaces its copy) */
     fun merge(old: DSwarmBoard?, fresh: DSwarmBoard, since: String): DSwarmBoard {
         if (old == null || since.isEmpty()) return fresh
+        // A state-only update can reuse the history unless waiting posts need removing.
+        if (fresh.posts.isEmpty() && old.posts.none { it.pending }) return fresh.copy(posts = old.posts)
         val ids = fresh.posts.map { it.id }.toSet()
         // a post that waited for the swarm's home is listed again while it waits, and under its board id once it was sent
         return fresh.copy(posts = old.posts.filter { it.id !in ids && !it.pending } + fresh.posts)
