@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, setSystemTime, test } from "bun:test";
+import { isTransientSendError, WebOutbox } from "../src/outbox";
 import { HubClient, quickestAnswer } from "../src/ws";
 
 class FakeSocket extends EventTarget {
@@ -116,4 +117,45 @@ test("a refusal has the person's words and keeps its code", async () => {
   FakeSocket.all[0].hear({ t: "reply", id: ids[1], ok: false, error: "no such path" });
   await Promise.resolve(); await Promise.resolve();
   expect(said).toEqual(["weg|folder-silent", "no such path|undefined"]);
+});
+
+/** Sends `text` as the app's outbox does; the line lives, and the hub answers with `reply` after `after` ms. */
+async function sentAndAnswered(text: string, after: number, reply: object): Promise<{ outbox: WebOutbox; errors: string[] }> {
+  const outbox = new WebOutbox(), errors: string[] = [], socket = FakeSocket.all[0];
+  outbox.push({ thread: "t1", text, clientId: "c1", at: 1 });
+  outbox.markInFlight("c1");
+  hub.rpc("message.send", { thread: "t1", text, clientId: "c1" }).then(() => outbox.ack("c1"), (e) => {
+    errors.push(String(e.message));
+    if (isTransientSendError(e)) outbox.clearInFlight("c1");
+    else outbox.fail("c1", e.message);
+  });
+  const { id } = JSON.parse(socket.sent[0]) as { id: number };
+  await wait(after, (s) => { if (s % 15 === 0) socket.hear({ t: "hb" }); });
+  expect(outbox.bubbleEntries("t1", true, [])[0]).toMatchObject({ localState: "sending", text });
+  for (let i = 0; i < 2; i++) socket.hear({ t: "reply", id, ...reply });
+  await wait(1000);
+  return { outbox, errors };
+}
+
+test("a message the hub refuses after 45 s says so once, in the hub's words, and keeps its text", async () => {
+  const { outbox, errors } = await sentAndAnswered("look at the regulator", 45_000, { ok: false, error: "The agent could not start: no space left." });
+  expect(errors).toEqual(["The agent could not start: no space left."]);
+  expect(outbox.bubbleEntries("t1", true, [])[0]).toMatchObject({ localState: "failed", localWhy: errors[0], text: "look at the regulator" });
+  expect(outbox.next()).toBeNull(); // it is not sent again unless the person says so
+});
+
+test("a message the hub takes after 45 s is sent", async () => {
+  const { outbox, errors } = await sentAndAnswered("look at the regulator", 45_000, { ok: true, result: {} });
+  expect(errors).toEqual([]);
+  expect(outbox.all()).toHaveLength(0);
+});
+
+test("a message without any answer waits again after five minutes, another request fails after 20 s", async () => {
+  const outcome: Record<string, string> = {};
+  for (const m of ["message.send", "ping"] as const) hub.rpc(m as "message.send", {}).catch((e) => { outcome[m] = e.message; });
+  const hb = (s: number): void => { if (s % 15 === 0) FakeSocket.all[0].hear({ t: "hb" }); };
+  await wait(21_000, hb);
+  expect(outcome).toEqual({ ping: "RPC timeout: ping" });
+  await wait(280_000, hb);
+  expect(outcome["message.send"]).toBe("RPC timeout: message.send");
 });
