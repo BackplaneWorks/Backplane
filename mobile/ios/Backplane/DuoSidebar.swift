@@ -67,11 +67,12 @@ struct DuoSidebarActions<NewMenu: View>: View {
     var bubStatusColor = BackplaneDesign.dim
     var focusTitle: String
     var focusBadge = 0
-    /// the open page: a thread's id, or a page's name with "@" before it (`@focus`, `@settings`)
+    /// the open page: a thread's id, or a page's name with "@" before it (`@settings`)
     var selected = ""
     let openBub: () -> Void
     let search: () -> Void
-    let openFocus: () -> Void
+    /// to the Focus section of the list below; nil on a hub with no sections
+    let openFocus: (() -> Void)?
     @ViewBuilder var newMenu: () -> NewMenu
 
     var body: some View {
@@ -89,8 +90,9 @@ struct DuoSidebarActions<NewMenu: View>: View {
             if client.has("search") {
                 Button(action: search) { DuoSidebarRow(Tr.t("Search"), symbol: "magnifyingglass") }.accessibilityIdentifier("data.home.search")
             }
-            Button(action: openFocus) { DuoSidebarRow(focusTitle, symbol: "scope", badge: focusBadge, selected: selected == "@focus") }
-                .accessibilityIdentifier("duo.sidebar.focus")
+            if let openFocus {
+                Button(action: openFocus) { DuoSidebarRow(focusTitle, symbol: "scope", badge: focusBadge) }.accessibilityIdentifier("duo.sidebar.focus")
+            }
         }
         .buttonStyle(.plain)
         .padding(.horizontal, DuoSidebarMetrics.inset).padding(.vertical, 8)
@@ -108,5 +110,17 @@ struct DuoSidebarFoot: View {
                 .buttonStyle(.plain).accessibilityIdentifier("data.settings")
                 .padding(.horizontal, DuoSidebarMetrics.inset).padding(.vertical, 4)
         }.background(BackplaneDesign.panel)
+    }
+}
+
+/// A list row whose page may be the open one: its ground tinted, an accent bar at its leading edge, and selected for VoiceOver.
+struct DuoOpenRow: ViewModifier {
+    let open: Bool
+    let fill: Color
+    func body(content: Content) -> some View {
+        content.listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+            .listRowBackground(fill.overlay(open ? BackplaneDesign.accent.opacity(0.16) : .clear)
+                .overlay(alignment: .leading) { if open { Rectangle().fill(BackplaneDesign.accent).frame(width: 3) } })
+            .accessibilityAddTraits(open ? .isSelected : [])
     }
 }

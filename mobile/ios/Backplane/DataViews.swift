@@ -341,6 +341,8 @@ struct DataThreadsView: View {
     var role = Role.stack
     @Environment(DuoDeck.self) private var deck: DuoDeck?
     private var selected: String { deck?.selected ?? "" }
+    /// A row's ground: lit in the sidebar while its page is the one open beside it.
+    private func openRow(_ page: String, _ fill: Color) -> DuoOpenRow { DuoOpenRow(open: role == .sidebar && !page.isEmpty && page == selected, fill: fill) }
     @State private var addingProject = false
     @State private var newThread: String?       // a project id
     @State private var pickNew: DProject?       // a project on more than one machine: where the new thread starts
@@ -499,7 +501,7 @@ struct DataThreadsView: View {
         let asks = bub.map(botNeeds) ?? false, info = bub.map(botStatusInfo)
         return DuoSidebarActions(client: client, bub: sectioned ? bub : nil, bubAsks: asks, bubStatus: info.map { Tr.t($0.word) } ?? "", bubStatusColor: info.map { botToneColor($0.tone) } ?? BackplaneDesign.dim,
                                  focusTitle: focusTabTitle, focusBadge: focusBadge, selected: selected,
-                                 openBub: { if let b = bub { path.append(b.thread) } }, search: { searching = true; searchFocus = true }, openFocus: { path.append(DPage(name: "focus")) }) { newMenu }
+                                 openBub: { if let b = bub { path.append(b.thread) } }, search: { searching = true; searchFocus = true }, openFocus: sectioned ? { jumpToPane("focus") } : nil) { newMenu }
     }
 
     /// Bub, New, Search and Settings under the title bar: icon over label, equal widths, two by two at the accessibility text sizes. The title
@@ -912,7 +914,7 @@ struct DataThreadsView: View {
                         }.dataRow(BackplaneDesign.background)
                     } else if s.kind == "waiting" && (r.kind == "project" || !r.key.isEmpty) {
                         Button { path.append(DProjectRoute(key: r.key, title: r.title)) } label: { DataWaitingProjectRow(r: r) }
-                            .buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.waiting." + r.key)
+                            .buttonStyle(.plain).modifier(openRow("@project:" + r.key, BackplaneDesign.background)).accessibilityIdentifier("data.section.waiting." + r.key)
                             .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } }
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 if !r.wake.isEmpty { Button { Task { await client.rowAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(BackplaneDesign.accent) }
@@ -934,14 +936,14 @@ struct DataThreadsView: View {
         let faded = sectionId == "recent" && !r.unread
         let openProj: (() -> Void)? = !r.projectKey.isEmpty ? { path.append(DProjectRoute(key: r.projectKey, title: r.project)) } : nil
         // a swarm that waits on the person opens the swarm's page
-        if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }).dataRow(BackplaneDesign.background) }
-        else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.dataRow(BackplaneDesign.background) }
+        if let room = r.swarmRoom, let n = r.need { DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { path.append(DSwarmRoute(id: room, name: r.title)) }, openThread: { path.append($0) }).modifier(openRow(room, BackplaneDesign.background)) }
+        else if let room = r.swarmRoom { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { _ in path.append(DSwarmRoute(id: room, name: r.title)) }.modifier(openRow(room, BackplaneDesign.background)) }
         else if r.kind == "wait" {
             DataSectionThread(r: r, showProject: true, sectionId: sectionId, onAct: { act, val in Task { await client.rowAct(act, val) } }) { _ in
                 if !r.projectKey.isEmpty { path.append(DProjectRoute(key: r.projectKey, title: r.title)) }
             }.dataRow(BackplaneDesign.background)
         }
-        else { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { path.append($0) }.farHide(r, client).rowSwipes(r, client).dataRow(BackplaneDesign.background) }
+        else { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { path.append($0) }.farHide(r, client).rowSwipes(r, client).modifier(openRow(r.nav, BackplaneDesign.background)) }
     }
     @ViewBuilder private var allClear: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -985,13 +987,13 @@ struct DataThreadsView: View {
             ForEach(s.rows) { r in
                 projectRow(r, faded: s.id == "quiet" || s.id == "archived", tall: s.id == "pinned" || s.id == "active")
                 // its live swarms (the client's own rows, feature swarm), above its threads; their members have no rows
-                if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.dataRow(BackplaneDesign.background) } }
+                if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.modifier(openRow(x.id, BackplaneDesign.background)) } }
                 // its plain rooms, as its swarms: gone while it is folded
                 ForEach(r.shownRooms) { x in
-                    DataRoomRow(room: x, indent: 66) { path.append(x) }.dataRow(BackplaneDesign.background)
+                    DataRoomRow(room: x, indent: 66) { path.append(x) }.modifier(openRow(x.id, BackplaneDesign.background))
                         .contextMenu { if x.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = x } } }
                 }
-                ForEach(r.threads) { t in DataSectionThread(r: t, indent: 66) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+                ForEach(r.threads) { t in DataSectionThread(r: t, indent: 66) { path.append($0) }.farHide(t, client).rowSwipes(t, client).modifier(openRow(t.nav, BackplaneDesign.background)) }
                 folderRows(r)
                 if !r.folded && (r.doneCount > 0 || r.doneOpen) && !r.doneToggle.isEmpty {
                     Button { client.toggleSection(r.doneToggle) } label: {
@@ -1002,7 +1004,7 @@ struct DataThreadsView: View {
                         }.padding(.leading, 66).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.done." + r.key)
                     if r.doneOpen {
-                        ForEach(r.done) { t in DataSectionThread(r: t, indent: 66) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+                        ForEach(r.done) { t in DataSectionThread(r: t, indent: 66) { path.append($0) }.farHide(t, client).rowSwipes(t, client).modifier(openRow(t.nav, BackplaneDesign.background)) }
                     }
                 }
             }
@@ -1021,13 +1023,13 @@ struct DataThreadsView: View {
                     Spacer(minLength: 0)
                 }.padding(.leading, 66).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.folder." + f.id)
-            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 78, faded: t.faded) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 78, faded: t.faded) { path.append($0) }.farHide(t, client).rowSwipes(t, client).modifier(openRow(t.nav, BackplaneDesign.background)) }
         }
     }
     /// A project row of the Bench (and of the Inbox's Jump back in): a press opens its page, a long press its menu.
     private func projectRow(_ r: DSecRow, faded: Bool = false, tall: Bool = false) -> some View {
         Button { path.append(DProjectRoute(key: r.key, title: r.title)) } label: { DataSectionProject(r: r, faded: faded, tall: tall) { Task { await client.rowAct(r.fold, r.key) } } }
-            .buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.project." + r.key)
+            .buttonStyle(.plain).modifier(openRow("@project:" + r.key, BackplaneDesign.background)).accessibilityIdentifier("data.section.project." + r.key)
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 if r.settleReady && !r.settle.isEmpty {
                     Button { Task { await client.rowAct(r.settleAction.isEmpty ? "project-archive" : r.settleAction, r.settle) } } label: { Label(Tr.t("Make quiet"), systemImage: "checkmark") }.tint(BackplaneDesign.ok)
@@ -1111,7 +1113,7 @@ struct DataThreadsView: View {
                 Button { path.append(r) } label: {
                     // a room of a linked machine names its machine, as its threads do
                     crewLine(name: r.name, status: "", machine: r.mark.map { dAway($0.short, $0.away) } ?? "") { Text(verbatim: "#").dmono(17, bold: true).foregroundStyle(BackplaneDesign.accent) }
-                }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.room." + r.id)
+                }.buttonStyle(.plain).modifier(openRow(r.id, BackplaneDesign.panel)).accessibilityIdentifier("data.room." + r.id)
                     // Delete room (a long press on a room the hub offers it for): asked first, then `room.delete`
                     .contextMenu { if r.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = r } } }
             }
@@ -1242,7 +1244,7 @@ struct DataThreadsView: View {
     private func botRow(_ b: DBot) -> some View {
         Button { path.append(b.thread) } label: {
             catRow(b)
-        }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.bot." + b.id)
+        }.buttonStyle(.plain).modifier(openRow(b.thread, BackplaneDesign.panel)).accessibilityIdentifier("data.bot." + b.id)
             // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
             .contextMenu { if b.delete { Button(Tr.t("Delete bot"), systemImage: "trash", role: .destructive) { botDelete = b } } }
     }
@@ -1284,7 +1286,7 @@ struct DataThreadsView: View {
             if on { treeOpen.remove(t.id) } else { treeOpen.insert(t.id) }
             UserDefaults.standard.set(Array(treeOpen), forKey: "data.tree.open")
         } }
-            .buttonStyle(.plain).dataRow()
+            .buttonStyle(.plain).modifier(openRow(t.id, BackplaneDesign.panel))
             .contextMenu { if client.has("actions") { DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting) } }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if client.has("actions") {
