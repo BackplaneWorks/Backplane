@@ -122,8 +122,10 @@ private fun JSONObject.choices(key: String): List<String> {
     val scope = rememberCoroutineScope()
     val shares = LocalShares.current
     var saveFailed by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf<ByteArray?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
-        val bytes = result
+        val bytes = saving
+        saving = null
         if (uri != null && bytes != null) scope.launch {
             saveFailed = withContext(Dispatchers.IO) {
                 runCatching { requireNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(bytes) } }.isFailure
@@ -224,7 +226,7 @@ private fun JSONObject.choices(key: String): List<String> {
                         if (!DataClient.streamer) {
                             @OptIn(ExperimentalLayoutApi::class)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                DBtn(Msg.common_save, true) { save.launch(name) }
+                                DBtn(Msg.common_save, true) { saving = bytes; save.launch(name) }
                                 // Android shares image bytes through a readable content URI.
                                 FileCopyButton(bytes, imageType = "image/png") {
                                     clipboardSnapshot(it, "render.png", bytes)
