@@ -191,18 +191,59 @@ pub fn parse_measures(v: &Value) -> Result<Vec<(String, Meas)>, String> {
 }
 /// The measures of a finished run: {name: number}, a measure that could not be taken as "failed: why".
 pub fn measures_of(resp: &Value, meas: &[(String, Meas)]) -> Value {
-    let mut out = Map::new();
-    for (name, m) in meas {
+    measures_with(resp, meas, |of| sig_of(resp, of))
+}
+
+// Group exact expressions only within this response. Keep one decoded signal at a
+// time, even for interleaved measures, and assemble the answer in request order.
+fn measures_with(resp: &Value, meas: &[(String, Meas)], mut decode: impl FnMut(&str) -> Result<Sig, String>) -> Value {
+    let mut groups = std::collections::HashMap::<&str, Vec<_>>::new();
+    let mut answers = vec![Value::Null; meas.len()];
+    for (i, (name, m)) in meas.iter().enumerate() {
         let v = match m {
-            Meas::Hub { measure, of, params } => sig_of(resp, of).and_then(|sig| kw::measure(measure, params, &sig)).map(|v| round_all(&v)),
+            Meas::Hub { measure, of, params } => {
+                groups.entry(of).or_default().push((i, measure, params));
+                continue
+            }
             Meas::Raw(_) => match resp["measures"].as_array().into_iter().flatten().find(|x| s(x, "name").eq_ignore_ascii_case(name)) {
                 Some(x) if x["failed"] != true => Ok(r6(x["value"].as_f64().unwrap_or(f64::NAN))),
                 Some(x) => Err(if s(x, "error").is_empty() { "ngspice gave no value (the condition never happened in the data)".to_string() } else { s(x, "error").chars().take(160).collect() }),
                 None => Err("ngspice answered no such measure".into()) },
         };
-        out.insert(name.clone(), v.unwrap_or_else(|e| json!(format!("failed: {e}"))));
+        answers[i] = v.unwrap_or_else(|e| json!(format!("failed: {e}")));
     }
-    Value::Object(out)
+    for (of, group) in groups {
+        let sig = decode(of);
+        for (i, measure, params) in group {
+            answers[i] = sig.as_ref().map_err(Clone::clone)
+                .and_then(|s| kw::measure(measure, params, s))
+                .map(|v| round_all(&v))
+                .unwrap_or_else(|e| json!(format!("failed: {e}")));
+        }
+    }
+    Value::Object(meas.iter().map(|(name, _)| name.clone()).zip(answers).collect())
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_measures_decode_once_per_response() {
+    let hub = |of: &str, x: f64| Meas::Hub { of: of.into(), measure: "at".into(), params: json!({"x": x}) };
+    let ms = vec![
+        ("first".into(), hub("a", 0.0)), ("bad".into(), hub("missing", 1.0)),
+        ("raw".into(), Meas::Raw("raw".into())), ("other".into(), hub("b", 0.5)),
+        ("last".into(), hub("a", 1.0)), ("bad2".into(), hub("missing", 0.0)),
+    ];
+    for end in [3.0, 5.0] {
+        let mut calls = vec![];
+        let answer = measures_with(&json!({"measures":[{"name":"raw","value":7.0}]}), &ms, |of| {
+            calls.push(of.to_string());
+            if of == "missing" { return Err("absent".into()) }
+            Ok(Sig::real(vec![0.0, 1.0], if of == "a" { vec![1.0, end] } else { vec![2.0, 4.0] }))
+        });
+        calls.sort();
+        assert_eq!(calls, ["a", "b", "missing"]);
+        assert_eq!(answer.to_string(), json!({"first":1.0,"bad":"failed: absent","raw":7.0,"other":3.0,"last":end,"bad2":"failed: absent"}).to_string());
+    }
 }
 /// A run's problems as lines: the fork's, else what ngspice's console says, else the status in words. Errors first, eight at most.
 pub fn problem_lines(resp: &Value) -> Vec<String> {
