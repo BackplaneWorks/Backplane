@@ -7375,6 +7375,20 @@ thread.delete.terms	Terminals open in it are closed too.	開いているター�
 duo.sidebar.hide	Hide sidebar	サイドバーを隠す	Ocultar barra lateral
 duo.sidebar.show	Show sidebar	サイドバーを表示	Mostrar barra lateral
 duo.viewer.close	Close viewer	ビューアを閉じる	Cerrar visor
+viewer.box	Box select	範囲選択	Selección por recuadro
+viewer.box.attach	Attach selection	選択を添付	Adjuntar selección
+viewer.box.drop	Remove selection	選択を外す	Quitar selección
+viewer.box.ask	What should change here?	ここをどう変更しますか？	¿Qué debe cambiar aquí?
+viewer.box.none	Nothing is selected	何も選択されていません	No hay nada seleccionado
+viewer.box.nopicture	The message has four pictures already, so this one was left out	メッセージにはすでに画像が4枚あるため、この画像は添付されませんでした	El mensaje ya tiene cuatro imágenes, así que esta quedó fuera
+viewer.live.edit	Editing	編集中	Editando
+viewer.live.move	Moving	移動中	Moviendo
+viewer.live.route	Routing	配線中	Trazando
+viewer.live.inspect	Inspecting	確認中	Revisando
+viewer.live.open	Show where the agent works	エージェントの作業場所を表示	Mostrar dónde trabaja el agente
+viewer.live.recenter	Re-center	中央に戻す	Recentrar
+viewer.live.follow	Follow the agent	エージェントを追従	Seguir al agente
+viewer.live.watch	Watch	見る	Ver
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

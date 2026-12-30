@@ -116,7 +116,7 @@ final class VoiceModel {
     @ObservationIgnored private var meta: [String: [String: Any]] = [:]
     @ObservationIgnored private var typedIn: Set<String> = []
     /// The message just sent by voice (its thread, client id, words, when, attachments, reply): its bubble offers Undo for a moment.
-    private(set) var recent: (thread: String, cid: String, text: String, at: Date, images: [Data], files: [DAttachedFile], reply: DReplyRef?)?
+    private(set) var recent: (thread: String, cid: String, text: String, at: Date, images: [Data], files: [DAttachedFile], selections: [DesignSelection], reply: DReplyRef?)?
     /// Always on (the hub's always.rs), while the app is open: this phone runs it; Settings has it on; why it is paused; the thread open now.
     private(set) var always = false
     private(set) var alwaysWanted = false
@@ -402,6 +402,7 @@ final class VoiceModel {
             caret = (r.thread, VoiceEdit.count(u.text), caret.rev + 1)
         }
         client.restorePendingAttachments(r.thread, images: r.images, files: r.files)
+        if !r.selections.isEmpty, (client.pendingSelections[r.thread] ?? []).isEmpty { client.pendingSelections[r.thread] = r.selections }
         if let reply = r.reply, client.replying[r.thread] == nil { client.startReply(r.thread, reply) }
     }
     private func command(_ thread: String, cmd: String, cut: Int, o: [String: Any] = [:]) {
@@ -421,13 +422,13 @@ final class VoiceModel {
             if reply != nil { client.dropReply(thread) }
             let sendNow: @MainActor () -> Void = { [weak self] in
                 guard let self, let client = self.client else { return }
-                let (images, files) = client.takePendingAttachments(thread)
-                guard !trimmed.isEmpty || !images.isEmpty || !files.isEmpty else { return }
-                let hasAtt = !images.isEmpty || !files.isEmpty
+                let (images, files) = client.takePendingAttachments(thread), selections = client.takeSelections(thread)
+                let hasAtt = !images.isEmpty || !files.isEmpty || !selections.isEmpty
+                guard !trimmed.isEmpty || hasAtt else { return }
                 let voiceMark: [String: Any]? = VoiceEdit.shouldMarkVoice(text, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? voiceInfo : nil
-                let cid = client.send(thread, text, images: images, voice: voiceMark, reply: reply, files: files)
+                let cid = client.send(thread, text, images: images, voice: voiceMark, reply: reply, files: files, selections: selections)
                 guard !cid.isEmpty else { return }
-                self.recent = (thread, cid, text, Date(), images, files, reply)
+                self.recent = (thread, cid, text, Date(), images, files, selections, reply)
                 Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 4_000_000_000); if self?.recent?.cid == cid { self?.recent = nil } }
             }
             if client.hasActiveUploads(thread) {

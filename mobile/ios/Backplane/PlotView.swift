@@ -41,7 +41,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private let lib: MTLLibrary
     private var pipes: [String: MTLRenderPipelineState] = [:]
     private let plain, stencilWrite, stencilCover, depthRead, depthWrite, depthStencilWrite, depthStencilCover: MTLDepthStencilState
-    private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, hiCaps, hiTris, slabBuf, colorSlab: MTLBuffer?
+    private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
     private var meshCount = 0
     private var edgeCount = 0
@@ -54,8 +54,10 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private var partCount = 0        // vertices held
     private var partRanges: [(start: Int, count: Int, at: Double)] = []
     private var partEpoch = -1
-    private var hiCount = (0, 0)
-    private var hiLayer = -1
+    /// Pieces drawn once more over the plot, in one colour
+    private struct Lit { var caps: MTLBuffer?; var tris: MTLBuffer?; var count = (0, 0); var layer = -1 }
+    /// what was picked or found, what was boxed, what an agent works on
+    private var picked = Lit(), boxed = Lit(), worked = Lit()
     private var slabCount = 0
     private var cov, stencil, depth, msColor, msDepth, msCov, msStencil: MTLTexture?
     // the model's multisampling (4x where the GPU has it)
@@ -287,18 +289,18 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         slabCount = c.count
     }
 
-    // the picked piece, drawn bright over everything
-    func highlight(_ pieces: [(PlotChunk, PlotChunk.Piece)]) {
+    private func lit(_ pieces: [(PlotChunk, PlotChunk.Piece)]) -> Lit {
         var caps = [Float](), tris = [Float]()
         for (c, p) in pieces {
             caps.append(contentsOf: c.caps[(p.caps.lowerBound * 5)..<(p.caps.upperBound * 5)])
             tris.append(contentsOf: c.tris[(p.tris.lowerBound * 6)..<(p.tris.upperBound * 6)])
         }
-        hiCaps = buffer(caps)
-        hiTris = buffer(tris)
-        hiCount = (caps.count / 5, tris.count / 2)
-        hiLayer = pieces.first?.0.layer ?? -1
+        return Lit(caps: buffer(caps), tris: buffer(tris), count: (caps.count / 5, tris.count / 2), layer: pieces.first?.0.layer ?? -1)
     }
+    // the picked piece, drawn bright over everything
+    func highlight(_ pieces: [(PlotChunk, PlotChunk.Piece)]) { picked = lit(pieces) }
+    func highlight(boxed pieces: [(PlotChunk, PlotChunk.Piece)]) { boxed = lit(pieces) }
+    func highlight(worked pieces: [(PlotChunk, PlotChunk.Piece)]) { worked = lit(pieces) }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         cov = nil
@@ -419,11 +421,12 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         ([(capBuf, l.caps, 1), (capBuf, l.freshCaps, fade)], [(triBuf, l.tris, 1), (triBuf, l.freshTris, fade)])
     }
 
-    private func hi(_ cb: MTLCommandBuffer, _ t: MTLTexture, _ u: inout Uniforms) {
-        guard hiCount.0 + hiCount.1 > 0 else { return }
+    private func hi(_ cb: MTLCommandBuffer, _ t: MTLTexture, _ u: inout Uniforms, _ lit: Lit, agent: Bool = false) {
+        guard lit.count.0 + lit.count.1 > 0 else { return }
         // white on a dark page; on a light page white only fades the lit piece away, so there it is the accent blue
         let light = 0.299 * bg.x + 0.587 * bg.y + 0.114 * bg.z > 0.5
-        layer(cb, t, &u, color: light ? SIMD4(1, 0.55, 0.02, 1) : SIMD4(1, 0.88, 0.2, 1), caps: [(hiCaps, 0..<hiCount.0, 1)], tris: [(hiTris, 0..<hiCount.1, 1)])
+        let color = agent ? (light ? SIMD4<Float>(0.12, 0.44, 0.82, 0.8) : SIMD4<Float>(0.37, 0.70, 1, 0.8)) : (light ? SIMD4<Float>(1, 0.55, 0.02, 1) : SIMD4<Float>(1, 0.88, 0.2, 1))
+        layer(cb, t, &u, color: color, caps: [(lit.caps, 0..<lit.count.0, 1)], tris: [(lit.tris, 0..<lit.count.1, 1)])
     }
 
     func draw(in view: MTKView) {
@@ -444,8 +447,37 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                 }
             }
         }
+        encode(cb, drawable.texture, w, h, Float(view.contentScaleFactor))
+        cb.present(drawable)
+        cb.commit()
+    }
+
+    /// The view as it is now, drawn once more off the screen: what a selection's picture is cut from. Nothing of the system's bars or our own is in it.
+    func still(_ w: Int, _ h: Int, _ k: Float) -> CGImage? {
+        guard w > 0, h > 0, let cb = queue.makeCommandBuffer() else { return nil }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .private
+        let row = (w * 4 + 255) / 256 * 256
+        guard let t = device.makeTexture(descriptor: d), let out = device.makeBuffer(length: row * h, options: .storageModeShared) else { return nil }
+        let moving = moving2D, faded = fade
+        moving2D = false; fade = 1
+        encode(cb, t, w, h, k)
+        moving2D = moving; fade = faded
+        guard let blit = cb.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: t, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: w, height: h, depth: 1),
+                  to: out, destinationOffset: 0, destinationBytesPerRow: row, destinationBytesPerImage: row * h)
+        blit.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        guard cb.status == .completed, let data = CGDataProvider(data: Data(bytes: out.contents(), count: row * h) as CFData) else { return nil }
+        let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: row, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                       bitmapInfo: info, provider: data, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
+    private func encode(_ cb: MTLCommandBuffer, _ t: MTLTexture, _ w: Int, _ h: Int, _ k: Float) {
         targets(w, h)
-        let k = Float(view.contentScaleFactor)
         // Compute 2D camera centre in Double so (p - camCenter) * scale stays float32-exact at 200x zoom
         let sPx = Double(scale) * Double(k)
         let camCenter = sPx > 0
@@ -453,7 +485,6 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                            Float((Double(h) * 0.5 - Double(off.y) * Double(k)) / sPx))
             : SIMD2<Float>(0, 0)
         var u = Uniforms(size: SIMD2(Float(w), Float(h)), off: camCenter, scale: scale * k, fade: 1, color: .zero)
-        let t = drawable.texture
         if three {
             let lightBg: Float = (0.299 * ground.top.x + 0.587 * ground.top.y + 0.114 * ground.top.z) > 0.5 ? 1.0 : 0.0
             u.mvp = orbit.mvp(Float(w) / Float(h))
@@ -566,7 +597,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                         layer(cb, t, &u, color: l.color, caps: c, tris: tr)
                     }
                 }
-                if face.contains(hiLayer) { hi(cb, t, &u) }
+                if face.contains(picked.layer) { hi(cb, t, &u, picked) }
             }
             // the parts still fading: blended over everything drawn, tested against the depth, not written to it
             if solidGroups < partRanges.count, let pb = partBuf, let pc = partColors {
@@ -597,10 +628,10 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                 let (c, tr) = draws(l)
                 layer(cb, t, &u, color: tint(l), caps: c, tris: tr)
             }
-            hi(cb, t, &u)
+            hi(cb, t, &u, worked, agent: true)
+            hi(cb, t, &u, boxed)
+            hi(cb, t, &u, picked)
         }
-        cb.present(drawable)
-        cb.commit()
     }
 }
 
@@ -611,12 +642,16 @@ final class PlotCameraController {
     var onTriadChanged: ((OrbitTriad) -> Void)?
     var onUserOrbit: (() -> Void)?
     var onFitReset: (() -> Void)?
+    /// The person moved the view, with a finger, a key or a button: following an agent stops until they ask for it back.
+    var onUserCamera: (() -> Void)?
 
     func applyPreset(_ preset: CameraPreset, animated: Bool = true) {
+        onUserCamera?()
         canvas?.applyPreset(preset, animated: animated)
     }
 
     func fit(animated: Bool = true) {
+        onUserCamera?()
         canvas?.fitCurrent(animated: animated)
     }
 
@@ -690,6 +725,207 @@ final class PlotCanvas: MTKView {
         }
         if draft != nil { ink.setNeedsDisplay() }
     }
+    // MARK: a box drawn over the plot, and what an agent works on
+    private let over = PlotOverlay()
+    private var drag: MarqueeDrag!
+    /// The rectangle was let go (this view's points).
+    var onBox: (CGRect) -> Void = { _ in }
+    /// One finger draws a box; two still pan and pinch.
+    var boxing = false {
+        didSet {
+            guard boxing != oldValue else { return }
+            panGesture?.minimumNumberOfTouches = boxing ? 2 : 1
+            drag.pan.isEnabled = boxing
+        }
+    }
+    private var dragging: CGRect?
+    /// The box that stays after the drag: on a plot in µm, so it goes along with a pan; over a model it lasts until the camera turns.
+    private(set) var region: SIMD4<Float>?
+    private var modelRegion: CGRect?
+    private var boxedBodies: Set<Int> = []
+    private var marks: [LiveMark] = []
+    private var markBoxes: [SIMD4<Float>] = []
+    private var modelWorked = false
+    private var changedBodies: Set<Int> = []
+    private var model: PlotMesh?
+    private var modelBounds: [Int: [Float]] = [:]
+    private var tween: (from: (scale: Float, off: SIMD2<Float>), to: (scale: Float, off: SIMD2<Float>), start: Double)?
+
+    private func finishBox(_ r: CGRect) {
+        dragging = nil
+        if three { modelRegion = r } else {
+            let a = (SIMD2(Float(r.minX), Float(r.minY)) - renderer.off) / renderer.scale, b = (SIMD2(Float(r.maxX), Float(r.maxY)) - renderer.off) / renderer.scale
+            region = SIMD4(a.x, a.y, b.x, b.y)
+        }
+        Haptics.impact(.light)
+        placeOverlay()
+        onBox(r)
+    }
+    #if DEBUG
+    func drawBox(_ r: CGRect) { touchedCamera(); finishBox(r) }
+    #endif
+    /// What the hub found in the box: `[chunk, piece]` of a plot, or bodies of a model.
+    func showBoxed(pieces: [[Int]] = [], bodies: [Int] = []) {
+        boxedBodies = Set(bodies)
+        renderer.highlight(boxed: pieces.compactMap { p in
+            guard p.count == 2, chunks.indices.contains(p[0]), chunks[p[0]].pieces.indices.contains(p[1]) else { return nil }
+            return (chunks[p[0]], chunks[p[0]].pieces[p[1]])
+        })
+        setNeedsDisplay()
+    }
+    func clearBox() {
+        guard region != nil || modelRegion != nil || dragging != nil || !boxedBodies.isEmpty else { return }
+        region = nil; modelRegion = nil; dragging = nil
+        showBoxed()
+    }
+    /// The view inside `r` with its outlines, as a PNG.
+    func picture(of r: CGRect) -> Data? {
+        let k = contentScaleFactor, size = bounds.size
+        guard size.width > 0, size.height > 0, let still = renderer.still(Int(size.width * k), Int(size.height * k), Float(k)) else { return nil }
+        let part = ModelView.crop(r, in: size)
+        placeOverlay()
+        let f = UIGraphicsImageRendererFormat(); f.scale = min(k, 2); f.opaque = true
+        return UIGraphicsImageRenderer(size: part.size, format: f).image { c in
+            c.cgContext.translateBy(x: -part.minX, y: -part.minY)
+            UIImage(cgImage: still).draw(in: CGRect(origin: .zero, size: size))
+            over.layer.render(in: c.cgContext)
+        }.pngData()
+    }
+    private func touchedCamera() {
+        tween = nil
+        if modelRegion != nil { modelRegion = nil }
+        cameraController?.onUserCamera?()
+    }
+
+    /// The steps on show. On a plot: their parts and nets, when they were read from the plot on show, else their place. On a model: whether one is at work on it.
+    func setMarks(_ next: [LiveMark], frame at: Date?, model working: Bool) {
+        if working != modelWorked { modelWorked = working; if !working { changedBodies = [] }; setNeedsDisplay() }
+        guard next != marks || at != marksAt else { return }
+        marks = next; marksAt = at
+        var pieces: [(PlotChunk, PlotChunk.Piece)] = []
+        markBoxes = []
+        for m in next {
+            var boxes: [SIMD4<Float>] = []
+            if m.at != nil, m.at == at, !three {
+                for part in m.parts {
+                    let own = found(part)
+                    pieces += own
+                    if let first = own.first?.1.box {
+                        boxes.append(own.reduce(first) { a, p in SIMD4(min(a.x, p.1.box.x), min(a.y, p.1.box.y), max(a.z, p.1.box.z), max(a.w, p.1.box.w)) })
+                    }
+                }
+                pieces += found(m.nets)
+            }
+            if boxes.isEmpty, let b = m.box { boxes = [b] }
+            markBoxes += boxes
+        }
+        renderer.highlight(worked: pieces)
+        setNeedsDisplay()
+    }
+    private var marksAt: Date?
+    private func found(_ ids: [[Int]]) -> [(PlotChunk, PlotChunk.Piece)] {
+        var wanted: [Int: Set<Int>] = [:]
+        for p in ids where p.count == 2 { wanted[p[0], default: []].insert(p[1]) }
+        return wanted.flatMap { i, infos -> [(PlotChunk, PlotChunk.Piece)] in
+            guard chunks.indices.contains(i), renderer.shown(chunks[i].layer) else { return [] }
+            return chunks[i].pieces.filter { infos.contains($0.info) }.map { (chunks[i], $0) }
+        }
+    }
+
+    /// Goes along to what the steps touch. `always`: asked for by hand, so also when it is in sight.
+    func follow(always: Bool = false) {
+        guard bounds.width > 0, bounds.height > 0, fitted, dragging == nil else { return }
+        if three { followModel(); return }
+        guard let first = markBoxes.first, renderer.scale > 0 else { return }
+        let all = markBoxes.dropFirst().reduce(first) { a, b in SIMD4(min(a.x, b.x), min(a.y, b.y), max(a.z, b.z), max(a.w, b.w)) }
+        let now: (scale: Float, off: SIMD2<Float>) = tween?.to ?? (scale: renderer.scale, off: renderer.off)
+        let a = -now.off / now.scale, b = (SIMD2(Float(bounds.width), Float(bounds.height)) - now.off) / now.scale
+        guard let to = FollowCamera.target(all, seen: SIMD4(a.x, a.y, b.x, b.y), always: always) else { return }
+        var camera = viewport
+        camera.focus(to, minimum: fit * zmin)
+        fling = .zero
+        if UIAccessibility.isReduceMotionEnabled {
+            tween = nil; renderer.scale = camera.scale; renderer.off = camera.offset; setNeedsDisplay()
+        } else {
+            tween = ((renderer.scale, renderer.off), (camera.scale, camera.offset), CACurrentMediaTime()); run()
+        }
+    }
+    private func followModel() {
+        let boxes = changedBodies.compactMap(bodyBounds)
+        guard let first = boxes.first else { return }
+        let b = boxes.dropFirst().reduce(first) { a, b in (0..<3).map { min(a[$0], b[$0]) } + (3..<6).map { max(a[$0], b[$0]) } }
+        let size = bounds.size, m = renderer.orbit.mvp(Float(size.width / size.height))
+        let c = SIMD3((b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
+        if let p = ModelView.point(c, m, size), CGRect(origin: .zero, size: size).insetBy(dx: size.width * 0.15, dy: size.height * 0.15).contains(p) { return }
+        var o = renderer.orbit
+        let d = SIMD3(c.x, -c.y, c.z) - o.pivot
+        o.pan = SIMD2(simd_dot(d, o.r), simd_dot(d, o.u))
+        animateOrbit(to: o, animated: true)
+    }
+    private func bodyBounds(_ id: Int) -> [Float]? {
+        if let b = modelBounds[id] { return b.isEmpty ? nil : b }
+        guard let model, let body = model.bodies.first(where: { $0.id == id }) else { return nil }
+        let b = ModelView.bounds(model.verts, from: body.vertexStart, count: body.vertexCount)
+        modelBounds[id] = b
+        return b.isEmpty ? nil : b
+    }
+    /// Another revision of the same model: the bodies that are not as they were. The hub does not say which body a step changed; the shapes do.
+    private func compare(_ old: PlotMesh?, _ new: PlotMesh) {
+        guard modelWorked, let old, !old.bodies.isEmpty, new.verts.count <= 12_000_000 else { changedBodies = []; return }
+        func shape(_ m: PlotMesh, _ b: MeshBody) -> [Float] { [Float(b.vertexCount), Float(b.color)] + ModelView.bounds(m.verts, from: b.vertexStart, count: b.vertexCount) }
+        let was = Set(old.bodies.map { shape(old, $0) })
+        let now = new.bodies.filter { !was.contains(shape(new, $0)) }.map(\.id)
+        if !now.isEmpty { changedBodies = Set(now) } else { changedBodies = changedBodies.intersection(new.bodies.map(\.id)) }
+    }
+
+    private func placeOverlay() {
+        guard renderer != nil else { return }
+        if over.superview == nil {
+            guard dragging != nil || region != nil || modelRegion != nil || !boxedBodies.isEmpty || !markBoxes.isEmpty || modelWorked else { return }
+            over.frame = bounds
+            over.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            insertSubview(over, at: 0)
+        }
+        let size = bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        var box = dragging, chosen: UIBezierPath?, parts: UIBezierPath?, whole: UIBezierPath?
+        if three {
+            box = box ?? modelRegion
+            let m = renderer.orbit.mvp(Float(size.width / size.height))
+            func line(_ into: inout UIBezierPath?, _ a: SIMD3<Float>, _ b: SIMD3<Float>) {
+                guard let p = ModelView.point(a, m, size), let q = ModelView.point(b, m, size) else { return }
+                if into == nil { into = UIBezierPath() }
+                into?.move(to: p); into?.addLine(to: q)
+            }
+            for id in boxedBodies { if let b = bodyBounds(id) { for (a, c) in ModelView.edges(b) { line(&chosen, a, c) } } }
+            if modelWorked {
+                let known = changedBodies.compactMap(bodyBounds)
+                for b in known { for (a, c) in ModelView.edges(b) { line(&parts, a, c) } }
+                if known.isEmpty, solid.count == 6 { for (a, c) in ModelView.edges(solid) { line(&whole, a, c) } }
+            }
+            // a board's place, on its top
+            let z = renderer.thick + 60
+            for b in markBoxes {
+                let c = [SIMD3(b.x, b.y, z), SIMD3(b.z, b.y, z), SIMD3(b.z, b.w, z), SIMD3(b.x, b.w, z)]
+                for i in 0..<4 { line(&parts, c[i], c[(i + 1) % 4]) }
+            }
+        } else {
+            func screen(_ b: SIMD4<Float>) -> CGRect {
+                let a = SIMD2(b.x, b.y) * renderer.scale + renderer.off, c = SIMD2(b.z, b.w) * renderer.scale + renderer.off
+                return CGRect(x: CGFloat(a.x), y: CGFloat(a.y), width: CGFloat(c.x - a.x), height: CGFloat(c.y - a.y))
+            }
+            box = box ?? region.map(screen)
+            for b in markBoxes {
+                // never smaller than one can see
+                var r = screen(b).insetBy(dx: -5, dy: -5)
+                r = r.insetBy(dx: min(0, (r.width - 18) / 2), dy: min(0, (r.height - 18) / 2))
+                if parts == nil { parts = UIBezierPath() }
+                parts?.append(UIBezierPath(roundedRect: r, cornerRadius: 4))
+            }
+        }
+        over.show(marquee: box, picked: chosen, parts: parts, whole: whole)
+    }
+
     private var pins: [ReviewPin] = []
     private var pinLanguage = ""
     private var pinViews: [String: UIButton] = [:]
@@ -731,6 +967,8 @@ final class PlotCanvas: MTKView {
         fitted = false; box = []; edge = []; solid = []; chunks = []
         renderer.load([], fresh: []); renderer.load(mesh: nil); renderer.load(parts: nil); renderer.slab([], color: 0)
         renderer.highlight([]); renderer.hiddenBodies = []; fling = .zero; orbitVel = .zero; orbitTransition = nil; gestureEngine.reset()
+        tween = nil; clearBox(); showBoxed(); marks = []; marksAt = nil; markBoxes = []; renderer.highlight(worked: []); changedBodies = []; model = nil; modelBounds = [:]
+        placeOverlay()
     }
     private func restorePose() {
         guard let pose = pendingPose, bounds.width > 0 else { return }
@@ -746,6 +984,9 @@ final class PlotCanvas: MTKView {
         setNeedsDisplay()
     }
     func showMesh(_ frame: MeshFrame, standalone: Bool) {
+        if standalone, let next = frame.mesh { compare(model, next) }
+        model = frame.mesh; modelBounds = [:]
+        if !boxedBodies.isEmpty { boxedBodies = [] } // its numbers were the last model's
         renderer.load(mesh: frame.mesh)
         if standalone, let b = frame.mesh?.box, b.count == 6 {
             solid = b
@@ -774,6 +1015,10 @@ final class PlotCanvas: MTKView {
         hold.minimumPressDuration = 0.6
         panGesture = pan
         pinchGesture = pinch
+        drag = MarqueeDrag(on: self)
+        drag.began = { [weak self] in self?.touchedCamera(); self?.region = nil; self?.modelRegion = nil; self?.showBoxed() }
+        drag.moved = { [weak self] r in self?.dragging = r; self?.placeOverlay() }
+        drag.done = { [weak self] r in self?.finishBox(r) }
         for g in [pinch, pan, twice, once, hold] as [UIGestureRecognizer] {
             g.delegate = self
             addGestureRecognizer(g)
@@ -785,7 +1030,9 @@ final class PlotCanvas: MTKView {
         if (event?.allTouches?.count ?? touches.count) == 1 && CACurrentMediaTime() - lastSheetNavAt >= 0.6 {
             touchDownEpoch = sourceEpoch
         }
+        if (event?.allTouches?.count ?? touches.count) > 1 { drag.cancel() }
         fling = .zero
+        tween = nil
         // Any finger down stops coasting inertia or an in-flight camera preset transition immediately.
         orbitVel = .zero
         orbitTransition = nil
@@ -806,6 +1053,7 @@ final class PlotCanvas: MTKView {
             + ["+", "-", "=", "f"].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(keyPressed(_:))) }
     }
     @objc private func keyPressed(_ key: UIKeyCommand) {
+        touchedCamera()
         let delta: SIMD2<Float>
         switch key.input {
         case UIKeyCommand.inputLeftArrow: delta = SIMD2(-12, 0)
@@ -869,6 +1117,7 @@ final class PlotCanvas: MTKView {
 
     func refit() {
         guard box.count == 4, bounds.width > 0 else { return }
+        tween = nil
         let s = fit
         renderer.scale = s
         renderer.off = SIMD2(Float(bounds.width) / 2 - (box[0] + box[2]) / 2 * s, Float(bounds.height) / 2 - (box[1] + box[3]) / 2 * s)
@@ -1019,6 +1268,7 @@ final class PlotCanvas: MTKView {
         renderer.look = look
         renderer.thick = f.thick > 0 ? f.thick : 1600
         renderer.load(f.chunks, fresh: f.fresh)
+        renderer.highlight(boxed: []) // its pieces were the last revision's
         chunks = f.chunks
         // a new source (board to schematic, another sheet) fits anew; another
         // version of the same file keeps the view where the user left it
@@ -1097,6 +1347,7 @@ final class PlotCanvas: MTKView {
     func focus(_ b: SIMD4<Float>) {
         guard !three, bounds.width > 0, bounds.height > 0 else { return }
         fling = .zero
+        tween = nil
         var camera = viewport
         camera.focus(b, minimum: fit * zmin)
         renderer.scale = camera.scale
@@ -1158,6 +1409,7 @@ final class PlotCanvas: MTKView {
             orbitTransition = nil
             fling = .zero
             g.scale = 1
+            touchedCamera()
             return
         }
         guard g.state == .changed else { g.scale = 1; return }
@@ -1182,6 +1434,7 @@ final class PlotCanvas: MTKView {
         let now = CACurrentMediaTime()
         if g.state == .began {
             becomeFirstResponder()
+            touchedCamera()
             orbitVel = .zero
             orbitTransition = nil
             lastPanTime = now
@@ -1265,6 +1518,7 @@ final class PlotCanvas: MTKView {
             onSheet(hit)
             return
         }
+        touchedCamera()
         if three {
             fitCurrent(animated: true)
             cameraController?.onFitReset?()
@@ -1301,7 +1555,7 @@ final class PlotCanvas: MTKView {
     }
 
     func hold(at p: CGPoint) {
-        guard !three, renderer.scale > 0 else { return }
+        guard !three, !boxing, renderer.scale > 0 else { return }
         let q = (SIMD2(Float(p.x), Float(p.y)) - renderer.off) / renderer.scale
         Haptics.impact()
         onNote(Double(q.x) / 1000, Double(q.y) / 1000)
@@ -1364,6 +1618,7 @@ final class PlotCanvas: MTKView {
         super.setNeedsDisplay()
         guard renderer != nil else { return }
         layoutPins()
+        placeOverlay()
         if ink.draft != nil { ink.setNeedsDisplay() }
         #if DEBUG
         if three {
@@ -1422,6 +1677,13 @@ final class PlotCanvas: MTKView {
             if f >= 1 { fadeFrom = nil } else { busy = true }
         }
         if renderer.fading(now) { busy = true }
+        if let t = tween {
+            let f = Float((now - t.start) / 0.45)
+            let v = FollowCamera.between(t.from, t.to, size: SIMD2(Float(bounds.width), Float(bounds.height)), f)
+            renderer.scale = v.scale; renderer.off = v.off
+            moving2D()
+            if f >= 1 { tween = nil } else { busy = true }
+        }
         if !three && simd_length(fling) > 8 {
             moving2D()
             renderer.off += fling * dt
@@ -1503,6 +1765,14 @@ struct PlotCanvasView: UIViewRepresentable {
     var focusID: UUID?
     var focusPoint: [Float]?
     var childSheets: [DSheet] = []
+    /// One finger draws a box (`onBox`, in the view's points); what the hub found in it, and whether the box stays.
+    var boxing = false
+    var onBox: (CGRect) -> Void = { _ in }
+    var boxKept = false
+    /// The steps of agents at work here, and whether the view goes along with them.
+    var marks: [LiveMark] = []
+    var working = false
+    var follow: FollowState?
 
     func makeUIView(context: Context) -> UIView {
         guard let c = PlotCanvas(canvas: .zero) else {
@@ -1552,6 +1822,10 @@ struct PlotCanvasView: UIViewRepresentable {
         c.onPin = onPin
         c.cameraController = cameraController
         cameraController?.canvas = c
+        c.onBox = onBox
+        c.boxing = boxing
+        if !boxKept && context.coordinator.boxKept { c.clearBox() }
+        context.coordinator.boxKept = boxKept
         c.setPins(draft == nil ? (viewer.comments?.pins ?? pins) : [], lang: lang)
         c.drawReview(draft)
         c.renderer.top = viewer.top
@@ -1592,11 +1866,26 @@ struct PlotCanvasView: UIViewRepresentable {
             context.coordinator.mesh = m.at
             c.showMesh(m, standalone: frame == nil)
         }
+        #if DEBUG
+        // headless checks: BACKPLANE_BOX=x0,y0,x1,y1 (points) draws that box once, as a finger would
+        if let t = ProcessInfo.processInfo.environment["BACKPLANE_BOX"], !context.coordinator.dragged, frame != nil || mesh?.mesh != nil {
+            context.coordinator.dragged = true
+            let r = t.split(separator: ",").compactMap { Double($0) }
+            if r.count == 4 { DispatchQueue.main.asyncAfter(deadline: .now() + 6) { c.drawBox(CGRect(x: min(r[0], r[2]), y: min(r[1], r[3]), width: abs(r[2] - r[0]), height: abs(r[3] - r[1]))) } }
+        }
+        #endif
         if three, parts?.epoch != context.coordinator.partsEpoch || (parts?.groups.count ?? 0) != context.coordinator.partsCount {
             context.coordinator.partsEpoch = parts?.epoch ?? -1
             context.coordinator.partsCount = parts?.groups.count ?? 0
             c.showParts(parts)
         }
+        c.setMarks(marks, frame: frame?.at, model: working)
+        let going = context.coordinator
+        let moves = follow?.moves == true && draft == nil
+        if moves, marks != going.marks || frame?.at != going.markedAt || mesh?.at != going.markedMesh || !going.moves {
+            c.follow(always: going.wasPaused)
+        }
+        going.marks = marks; going.markedAt = frame?.at; going.markedMesh = mesh?.at; going.moves = moves; going.wasPaused = follow?.paused == true
         let state = context.coordinator
         let jump = focusID != nil && focusID != state.focusID
         if changed || focusID != state.focusID || viewer.picked != state.picked || highlights != state.highlights {
@@ -1615,6 +1904,10 @@ struct PlotCanvasView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator {
+        var boxKept = false
+        var marks: [LiveMark] = []
+        var markedAt: Date?, markedMesh: Date?
+        var moves = false, wasPaused = false
         var focusID: UUID?
         var hidden: UInt32?
         var highlights: [[Int]] = []
@@ -1627,6 +1920,7 @@ struct PlotCanvasView: UIViewRepresentable {
         var picked = ""
         var tapped = false
         var held = false
+        var dragged = false
     }
 }
 
