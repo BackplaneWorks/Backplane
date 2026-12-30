@@ -18,7 +18,7 @@ final class DDownloads {
     }
     var rows: [Row] = []
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored private var asks: [String: (route: String, query: [URLQueryItem])] = [:]
+    @ObservationIgnored private var asks: [String: (source: DownloadSource, route: String, query: [URLQueryItem])] = [:]
 
     /// A file a reply names: `/file?path=` (and `thread=` for a thread on another machine).
     func file(_ f: DFileLink, thread: String) {
@@ -32,16 +32,19 @@ final class DDownloads {
     }
 
     func start(route: String, query: [URLQueryItem], name given: String, size: Int64) {
+        start(DownloadSource(hub: DataClient.shared.usingKey), route: route, query: query, name: given, size: size)
+    }
+    private func start(_ source: DownloadSource, route: String, query: [URLQueryItem], name given: String, size: Int64) {
         let name = FileFetch.safeName(given)
-        let key = route + "?" + query.map { "\($0.name)=\($0.value ?? "")" }.joined(separator: "&")
+        let key = source.key(route, query)
         if tasks[key] != nil { return }
-        asks[key] = (route, query)
+        asks[key] = (source, route, query)
         put(Row(id: key, name: name, have: 0, total: size, state: .run))
         let before = stopping.removeValue(forKey: key)
         tasks[key] = Task { [weak self] in
             // a cancelled run of the same file finishes (its last write, its file closed) before this one measures the part
             await before?.value
-            let out = await DDownloads.run(key: key, route: route, query: query, name: name, size: size) { have, total in
+            let out = await DDownloads.run(source, key: key, route: route, query: query, name: name, size: size) { have, total in
                 Task { @MainActor in if let self, self.tasks[key] != nil { self.put(Row(id: key, name: name, have: have, total: total, state: .run)) } }
             }
             guard let self, !Task.isCancelled else { return }
@@ -55,7 +58,7 @@ final class DDownloads {
         rows.removeAll { $0.id == key }
     }
     func dismiss(_ key: String) { if tasks[key] == nil { rows.removeAll { $0.id == key } } }
-    func retry(_ key: String) { guard let r = rows.first(where: { $0.id == key }), let a = asks[key] else { return }; start(route: a.route, query: a.query, name: r.name, size: r.total) }
+    func retry(_ key: String) { guard let r = rows.first(where: { $0.id == key }), let a = asks[key] else { return }; start(a.source, route: a.route, query: a.query, name: r.name, size: r.total) }
     private func put(_ r: Row) { if let i = rows.firstIndex(where: { $0.id == r.id }) { rows[i] = r } else { rows.append(r) } }
 
     private static func dir(_ key: String) -> URL {
@@ -74,13 +77,13 @@ final class DDownloads {
 
     nonisolated private static func bytes(_ u: URL) -> Int64 { ((try? FileManager.default.attributesOfItem(atPath: u.path))?[.size] as? NSNumber)?.int64Value ?? 0 }
 
-    private static func run(key: String, route: String, query: [URLQueryItem], name: String, size: Int64, progress: @escaping @Sendable (Int64, Int64) -> Void) async -> Row {
+    private static func run(_ source: DownloadSource, key: String, route: String, query: [URLQueryItem], name: String, size: Int64, progress: @escaping @Sendable (Int64, Int64) -> Void) async -> Row {
         // the file and its part in a folder of their own, the tag beside it: no name the hub sends can be the tag's
         let fm = FileManager.default; let d = dir(key); let files = d.appendingPathComponent("f"); let part = files.appendingPathComponent(name + ".part"); let tagFile = d.appendingPathComponent("etag")
         try? fm.createDirectory(at: files, withIntermediateDirectories: true)
         sweep(keep: d, live: Set((shared.tasks.keys.map { $0 } + shared.stopping.keys.map { $0 }).map(dir)).union([d]))
         let out = await FileFetchRun.fetch(where: { @MainActor in
-            guard let link = DataClient.shared.link, let base = Pairing.http(link, path: "/", query: query, token: false), let url = FileFetch.url(base: base, route: route) else { return nil }
+            guard source.accepts(DataClient.shared.usingKey), let link = DataClient.shared.link, let base = Pairing.http(link, path: "/", query: query, token: false), let url = FileFetch.url(base: base, route: route) else { return nil }
             return FileFetchRun.Where(url: url, token: FileFetch.isShare(route) ? nil : Pairing.token(link))
         }, part: part, tagFile: tagFile, size: size, offline: "Not connected to the hub.", failed: "That link did not open.", progress: progress)
         switch out {
@@ -98,7 +101,7 @@ final class DDownloads {
     // A new cache directory per pasteboard item keeps a later transfer from
     // replacing bytes still being read by another app. The daily sweep owns it.
     static func clipboardFile(_ file: DAttachedFile, thread: String) async -> URL? {
-        let row = await run(key: UUID().uuidString, route: "/file",
+        let row = await run(DownloadSource(hub: DataClient.shared.usingKey), key: UUID().uuidString, route: "/file",
                             query: FileFetch.fileQuery(path: file.path, thread: thread),
                             name: FileFetch.clipboardName(file.name, path: file.path), size: -1) { _, _ in }
         return row.file

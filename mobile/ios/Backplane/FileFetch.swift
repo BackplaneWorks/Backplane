@@ -25,6 +25,16 @@ struct DFileLink: Codable, Equatable {
     }
 }
 
+struct DownloadSource {
+    let hub: String
+    func accepts(_ key: String) -> Bool { !hub.isEmpty && key == hub }
+    func key(_ route: String, _ query: [URLQueryItem]) -> String {
+        var components = URLComponents()
+        components.queryItems = query
+        return "\(hub.utf8.count):" + hub + route + "?" + (components.percentEncodedQuery ?? "")
+    }
+}
+
 enum FileFetch {
     static func refreshed(_ current: Data?, with reply: Data?) -> Data? { reply ?? current }
 
