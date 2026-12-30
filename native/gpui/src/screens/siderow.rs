@@ -425,8 +425,13 @@ pub fn settle_button(cx: &mut Context<Backplane>, light: bool, t: &Value, group:
         .into_any_element())
 }
 
-pub fn strip_projects(data: &Value) -> Vec<(String, String, &Value)> {
-    data["projects"].as_array().into_iter().flatten().map(|p| { let id = string(p, "id"); (id.rsplit('|').next().unwrap_or("").to_string(), string(p, "title"), p) }).filter(|(id, _, _)| !id.is_empty()).collect()
+fn strip_projects(data: &Value, range: std::ops::Range<usize>) -> impl Iterator<Item = (String, String, &Value)> {
+    let projects = data["projects"].as_array();
+    range.filter_map(move |i| {
+        let p = projects?.get(i)?;
+        let id = p["id"].as_str()?.rsplit('|').next()?;
+        (!id.is_empty()).then(|| (id.to_owned(), string(p, "title"), p))
+    })
 }
 
 impl Backplane {
@@ -460,11 +465,17 @@ impl Backplane {
                 .on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)))).into_any_element(),
             div().border_b_1().border_color(c("line")).child(self.create_button(cx, light, true)).into_any_element(),
         ];
-        for (pid, title, p) in strip_projects(&self.data) {
-            let on = self.project_page.as_deref() == Some(pid.as_str());
-            out.push(div().id(SharedString::from(format!("strip-{pid}"))).w_full().h(crate::scale::tpx(30.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).when(on, |d| d.bg(c("raise")))
-                .tooltip(crate::keys::tip(&crate::streamer::project_shown(&title), "", light)).child(super::badge::mark(light, p))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx))).into_any_element());
+        let count = self.data["projects"].as_array().map_or(0, Vec::len);
+        if count > 0 {
+            out.push(uniform_list("strip-projects", count, cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                strip_projects(&this.data, range).map(|(pid, title, p)| {
+                    let on = this.project_page.as_deref() == Some(pid.as_str());
+                    div().id(SharedString::from(format!("strip-{pid}"))).w_full().h(crate::scale::tpx(30.)).flex().items_center().justify_center().cursor_pointer()
+                        .hover(|s| s.bg(theme::color(light, "raise"))).when(on, |d| d.bg(theme::color(light, "raise")))
+                        .tooltip(crate::keys::tip(&crate::streamer::project_shown(&title), "", light)).child(super::badge::mark(light, p))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_project(pid.clone(), cx)))
+                }).collect::<Vec<_>>()
+            })).flex_1().min_h_0().into_any_element());
         }
         out
     }
@@ -473,6 +484,11 @@ impl Backplane {
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test; use serde_json::json;
+    #[test] fn folded_strip_reads_only_the_requested_projects() {
+        let data = json!({"projects": (0..10000).map(|i| json!({"id":format!("here|p{i}"),"title":i.to_string()})).collect::<Vec<_>>()});
+        let ids = strip_projects(&data, 9998..10001).map(|r| r.0).collect::<Vec<_>>();
+        assert_eq!(ids, ["p9998", "p9999"]);
+    }
     #[test] fn has_project_badge_checks_icon_and_css_without_panicking_on_non_strings() {
         assert!(!has_project_badge(&json!({})));
         assert!(!has_project_badge(&json!({"icon": "", "css": null})));
