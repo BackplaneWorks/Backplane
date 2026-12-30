@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 948503,
+  "totalAssetGzipBytes": 948702,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1416,7 +1416,7 @@
     "web/src/viewers/review-focus.ts": "c616743f5d63c835908458489e62ed9e614cee8afb2f6c66bb75aa1419837e2a",
     "web/src/viewers/rich-views.ts": "31f5a0266bcb7d345c26211866a4229653c2092eb25b22a288472017f145f118",
     "web/src/viewers/sexcrandr.ts": "2f7d68728e5d2ee8f846874ff7256841ee7eef38071d11236c618f9f491d2524",
-    "web/src/viewers/sheets-model.ts": "10cf5e34ca39ab3e6fb713c0d18b3d1a2f9f3b1780d482f4a8a173f73e89c495",
+    "web/src/viewers/sheets-model.ts": "b8d9cf131520d9068a66ab59c32d978565674c5844652bcf9bbb3312c468c812",
     "web/src/viewers/solid3d.ts": "1266f28ea43032053cfcc0f4f402d7bb5cb38c0b79802f39e5511cb574dd41de",
     "web/src/viewers/solidcraft-web.ts": "bbbaedc3b68576bb5f62ea846392985ce4fe3a23320e0dcbc7558fbe7a8f0ce7",
     "web/src/viewers/studio-live.ts": "a4091aed3f9fddcc66fbddeaaf70d28fb9d7842ee24c661cb43116345403560a",
@@ -1425,7 +1425,7 @@
     "web/src/viewers/terminal-state.ts": "bd25974e332dc7fb633e8d3baac46692c95fce411e0acc741b0c4987df3011e4",
     "web/src/viewers/terminal.ts": "2ff71ded013839e90651c18ab555e0b09a0d3bc838af5cfd3fcabeb5d2de5146",
     "web/src/viewers/viewer-lazy.ts": "4db65a5715237c7add5d638e297ae49963f1b913234523c8f4bb1f69db0f5ba3",
-    "web/src/viewers/viewer-pane.ts": "bbcfe1b711f2fb3c50da4e4a2570909f751533d190a78937491350ef099db594",
+    "web/src/viewers/viewer-pane.ts": "c24b160c6e03af98248abf8cf20ac01deca9ceba3a67154a6d6af99d0bb4eb71",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "8b6601427506158a6cd40f233ed486aed84d1ad15b9bcd9068303643f624145a",
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
@@ -1560,9 +1560,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 235619,
-      "gzipBytes": 79308,
-      "sha256": "3732be2c59052875508bb13d7dc335fa9152641066a21ef3ea3008e0bc693e1b"
+      "bytes": 236094,
+      "gzipBytes": 79507,
+      "sha256": "d0e7dd909b74405645dacd8154cfcb7dea0f8fddb9a7afac78a5326d87f8a513"
     },
     "assets/wasm.css": {
       "bytes": 15137,

@@ -10,7 +10,7 @@ export interface SheetRow {
   name: string;
   file: string;
   ordinal: number;
-  /** Pre-order unique instance identifier (`file|ordinal`) distinguishing repeated sheets. */
+  /** Pre-order identifier (`file|ordinal`), unique only within this generation. */
   id: string;
   /** Bounding box of this sheet symbol on its parent sheet, in micrometres `[x0, y0, x1, y1]`. */
   boxUm: [number, number, number, number] | null;
@@ -239,9 +239,27 @@ export function activeSheetIndex(
   instanceId = "",
   root = "",
   nameHint = "",
+  names?: readonly string[],
 ): number {
   if (sheets.length === 0) return -1;
   if (!path) return 0;
+  if (instanceId && names) {
+    // Sibling names are unique within a parent. Follow the full chain because
+    // repeated parents can have identically named children in the same file.
+    const trail: string[] = [];
+    let count = 0, only = -1, sameNameAtId = -1;
+    for (const [i, row] of sheets.entries()) {
+      trail.length = row.depth;
+      trail.push(row.name);
+      if (row.cycle || (row.file !== path && !sheetFileMatches(row.file, path, root))) continue;
+      if (trail.length === names.length && names.every((name, j) => name === trail[j])) return i;
+      count++;
+      only = i;
+      if (row.id === instanceId && row.name === nameHint) sameNameAtId = i;
+    }
+    // Rename. Never fall through to the first of several possibilities.
+    return count === 1 ? only : sameNameAtId;
+  }
   if (instanceId) {
     const exact = sheets.findIndex((s) => s.id === instanceId && sheetFileMatches(s.file, path, root));
     if (exact >= 0) return exact;
