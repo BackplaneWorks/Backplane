@@ -1,5 +1,11 @@
 import Foundation
 
+enum ImprovementSend {
+    static func canClear(_ sent: String, visible: String, stored: String?) -> Bool {
+        sent == visible && sent == stored
+    }
+}
+
 /// Canonical Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
 /// Order, slugs, nav labels, and page headers are locked across all four clients.
 enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {

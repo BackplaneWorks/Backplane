@@ -7,6 +7,9 @@ private func check(_ cond: Bool, _ msg: String) {
     }
 }
 
+check(ImprovementSend.canClear("idea", visible: "idea", stored: "idea"), "acknowledged idea")
+check(!ImprovementSend.canClear("idea", visible: "next", stored: "idea"), "new edit")
+check(!ImprovementSend.canClear("idea", visible: "idea", stored: "next"), "new edit after reopening")
 // 1. Missing or running offer yields no action (older hubs & in-progress downloads).
 check(bloodAction(nil) == nil, "nil offer should yield nil")
 let running = BloodOffer(
