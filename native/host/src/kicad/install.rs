@@ -603,11 +603,22 @@ fn take_lock(parent: &Path, version: &str) -> Result<Held, String> {
             Ok(()) => { let _ = std::fs::write(lock.join("pid"), std::process::id().to_string()); return Ok(Held { lock, stage: None }) }
             Err(_) => {
                 // a holder that is gone (a hub restarted mid-install, or 0.14's script) leaves its lock: take it over with its stage
-                let dead = || match std::fs::read_to_string(lock.join("pid")).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0) {
+                let owner = || std::fs::read_to_string(lock.join("pid")).ok().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(0);
+                let dead = || match owner() {
                     0 => crate::files::exclusive::older(&lock, std::time::Duration::from_secs(3600)),
                     pid => !crate::plat::proc::alive(pid),
                 };
-                let stages = || for e in std::fs::read_dir(parent).into_iter().flatten().flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with(".install-") && !n.ends_with(".lock") && e.path().is_dir() { let _ = std::fs::remove_dir_all(e.path()); } };
+                // Locks are per version. A second hub can be unpacking another version here.
+                let stages = || {
+                    let pid = owner();
+                    if pid == 0 || crate::plat::proc::alive(pid) { return }
+                    let prefix = format!(".install-{pid}-");
+                    for e in std::fs::read_dir(parent).into_iter().flatten().flatten() {
+                        let name = e.file_name();
+                        if name.to_str().and_then(|n| n.strip_prefix(prefix.as_str())).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                            && e.file_type().is_ok_and(|t| t.is_dir()) { let _ = std::fs::remove_dir_all(e.path()); }
+                    }
+                };
                 if !crate::files::exclusive::clear(&lock, dead, stages) { break }
             }
         }
@@ -1665,9 +1676,15 @@ mod tests {
         let r = tmp("rf-lock"); let parent = r.join("k"); let lock = parent.join(".install-1.lock"); std::fs::create_dir_all(&lock).unwrap();
         std::fs::write(lock.join("pid"), std::process::id().to_string()).unwrap();
         assert!(take_lock(&parent, "1").err().unwrap().starts_with("Another KiCad installation is active"));
-        std::fs::write(lock.join("pid"), "999999999").unwrap(); std::fs::create_dir_all(parent.join(".install-old")).unwrap();
+        std::fs::write(lock.join("pid"), "999999999").unwrap(); let old = parent.join(".install-999999999-100");
+        let other = take_lock(&parent, "2").unwrap();
+        let live = parent.join(format!(".install-{}-101", std::process::id()));
+        for d in [&old, &live, &parent.join(".install-old")] { std::fs::create_dir(d).unwrap(); }
         let h = take_lock(&parent, "1").expect("a dead holder's lock is taken over");
-        assert!(!parent.join(".install-old").exists(), "its stage is gone"); drop(h); assert!(!lock.exists());
+        assert!(!old.exists(), "its stage is gone");
+        assert!(live.is_dir() && other.lock.is_dir(), "the other version can finish unpacking");
+        assert!(parent.join(".install-old").exists(), "unrecognized directory");
+        drop(h); assert!(!lock.exists());
     }
 
     /// Several at a dead lock at once: one has it, and its stage stays.
