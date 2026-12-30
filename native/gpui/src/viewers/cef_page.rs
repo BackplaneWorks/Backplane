@@ -52,7 +52,7 @@ pub struct CefPage {
     /// Request and tab identities for the initial, automatic attach only.
     first_pending: Option<(u64, u64)>,
     /// a sign-in open in the person's own browser (signin.rs)
-    signing: Option<signin::Going>,
+    signing: Option<(Arc<signin::Going>, u64)>, // attempt and destination tab id
 }
 
 impl CefPage {
@@ -311,7 +311,7 @@ impl CefPage {
             match request {
                 cef::Request::Popup(menu)=>self.popup=Some(menu),
                 cef::Request::Open(url)=>self.new_tab(&url,cx),
-                cef::Request::SignIn(url)=>self.sign_in(&url,cx),
+                cef::Request::SignIn(url)=>if self.tab().is_some_and(|t| Arc::ptr_eq(t, &tab)) { self.sign_in(&url,cx); },
                 cef::Request::Clipboard(s)=>cx.write_to_clipboard(ClipboardItem::new_string(s)),
                 cef::Request::Image(bytes)=>cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png,bytes))),
                 cef::Request::Error(e)=>self.status=e,
@@ -339,6 +339,9 @@ impl CefPage {
         let before = self.tabs.len();
         let act = self.tabs.get(self.active).cloned();
         self.tabs.retain(|t| !t.st.lock().unwrap().closed);
+        if self.tabs.len() != before && self.signing.as_ref().is_some_and(|(_, id)| !self.tabs.iter().any(|t| t.focus_id == *id)) {
+            self.signing = None;
+        }
         if self.tabs.len() != before { self.active = act.and_then(|a| self.tabs.iter().position(|t| Arc::ptr_eq(t, &a))).unwrap_or(self.tabs.len().saturating_sub(1)); self.image = None; }
         if self.tabs.is_empty() && self.host.is_some() { self.new_tab(&self.start.clone(), cx); }
         if let Some(t) = self.tab().cloned() {
@@ -394,32 +397,55 @@ impl CefPage {
         // Google's page in a window of its own: the page that opened it is the one that gets the session
         let (refused, opener) = { let st = tab.st.lock().unwrap(); (signin::refuses(&st.url), st.opener.upgrade()) };
         let dest = opener.filter(|o| refused && self.tabs.iter().any(|t| Arc::ptr_eq(t, o))).unwrap_or_else(|| tab.clone());
+        let before = dest.st.lock().unwrap().url.clone();
         let (going, done) = signin::start(b, url.to_string(), self.port, dest.target().unwrap_or_default());
-        self.signing = Some(going); self.status.clear(); cx.notify();
+        let going = Arc::new(going);
+        let pending = Arc::downgrade(&going);
+        self.signing = Some((going, dest.focus_id)); self.status.clear(); cx.notify();
         cx.spawn(async move |this, cx| {
-            let Ok(r) = done.recv().await else { return };
+            let r = done.recv().await.unwrap_or(Err(signin::Failed::Engine));
             let _ = this.update(cx, |this, cx| {
-                let name = this.signing.take().map_or("", |g| g.name);
+                // Cancel or closing the destination drops this attempt. Leave any newer one alone.
+                let Some(g) = pending.upgrade() else { return };
+                this.signing = None;
+                cx.notify();
+                if dest.st.lock().unwrap().closed { return }
+                let name = g.name;
                 eprintln!("GPUI_LOG {}", serde_json::json!({"cef_signin": match &r { Ok((n, _)) => format!("{n} cookies"), Err(e) => format!("{e:?}") }}));
                 match r {
                     Ok((n, page)) => {
-                        if !page.is_empty() { dest.navigate(&page); }
-                        if let Some(i) = this.tabs.iter().position(|t| Arc::ptr_eq(t, &dest)) { this.active = i; this.image = None; }
-                        if !Arc::ptr_eq(&dest, &tab) { tab.close(); }
+                        let current = dest.st.lock().unwrap().url.clone();
+                        let selected = this.tab().is_some_and(|t| Arc::ptr_eq(t, &tab));
+                        match signin::on_return(&before, &current, &g.base, selected) {
+                            signin::Return::Open { focus } => {
+                                dest.navigate(&page);
+                                let _ = g.opened.send(());
+                                // Leave a popup alone if the person has put it to another use.
+                                let popup = !Arc::ptr_eq(&dest, &tab) && {
+                                    let st = tab.st.lock().unwrap();
+                                    !st.closed && signin::refuses(&st.url)
+                                };
+                                if focus && (popup || Arc::ptr_eq(&dest, &tab)) {
+                                    if let Some(i) = this.tabs.iter().position(|t| Arc::ptr_eq(t, &dest)) { this.active = i; this.image = None; }
+                                }
+                                if popup { tab.close(); }
+                            }
+                            signin::Return::Stay => this.status = format!("Signed in to {}. You can open the page now.", g.base), // i18n-ok: drawn through trs
+                        }
                         if n == 0 { this.status = format!("No sign-in came back from {name}"); } // i18n-ok: drawn through trs
                     }
                     Err(signin::Failed::Cancelled) => {}
                     Err(signin::Failed::NoWindow) => this.status = format!("{name} did not open. Close any sign-in window still open and try again"), // i18n-ok: drawn through trs
                     Err(signin::Failed::Engine) => this.status = "The sign-in could not be brought here. Try again".into(), // i18n-ok: drawn through trs
                 }
-                cx.notify();
             });
         }).detach();
     }
     /// The line over the page while its sign-in belongs in the person's own browser: what to do, and the one button.
     fn sign_in_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = |n: &str| crate::theme::color(self.light, n);
-        let (text, label) = if let Some(g) = &self.signing {
+        let cancel = self.signing.as_ref().map(|(g, _)| Arc::downgrade(g));
+        let (text, label) = if let Some((g, _)) = &self.signing {
             (format!("Sign in to {} in the {} window, then close it", g.base, g.name), "Cancel".to_string()) // i18n-ok: drawn through trs
         } else {
             let st = self.tab()?.st.lock().unwrap();
@@ -431,8 +457,11 @@ impl CefPage {
         Some(div().id("cef-signin").flex_none().min_w_0().h(crate::scale::tpx(30.)).px_2().gap_2().bg(c("panel")).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("text")).flex().items_center()
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::i18n::trs(&text)))
             .child(div().id("cef-signin-go").flex_none().px_2().py(px(2.)).border_1().border_color(c("line")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("raise"))).child(crate::i18n::trs(&label))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(g) = &this.signing { g.cancel(); return }
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(request) = &cancel {
+                        if request.upgrade().is_some() { this.signing = None; cx.notify(); }
+                        return;
+                    }
                     let site = this.tab().map(|t| t.st.lock().unwrap().site.clone()).unwrap_or_default();
                     this.sign_in(&site, cx);
                 })))

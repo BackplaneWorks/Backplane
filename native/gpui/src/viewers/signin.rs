@@ -21,6 +21,17 @@ pub fn base(host: &str) -> String {
     let two_part = l.len() > 2 && l[l.len() - 1].len() == 2 && matches!(l[l.len() - 2], "co" | "com" | "net" | "org" | "gov" | "edu" | "ac" | "ne" | "or" | "go" | "gob" | "nom");
     l[l.len().saturating_sub(if two_part { 3 } else { 2 })..].join(".")
 }
+#[derive(Debug, PartialEq)]
+pub enum Return { Stay, Open { focus: bool } }
+
+/// Judge only the site showing at completion. Redirects and reloads are normal during sign-in.
+pub fn on_return(before: &str, current: &str, site: &str, source_selected: bool) -> Return {
+    let Some(now) = host(current).map(|h| base(&h)) else { return Return::Stay };
+    if now == site || host(before).is_some_and(|h| base(&h) == now) {
+        Return::Open { focus: source_selected }
+    } else { Return::Stay }
+}
+
 fn within(host: &str, base: &str) -> bool { host == base || host.strip_suffix(base).is_some_and(|h| h.ends_with('.')) }
 /// Google's own sites: their session stays in the browser it was made in.
 pub fn google(host: &str) -> bool {
@@ -148,24 +159,21 @@ async fn read(port: u16, child: &mut Child, base: &str, stop: &AtomicBool) -> Re
     }
     Ok(got)
 }
-/// Puts a session into the embedded engine and opens the site's page in the tab `target` ("" when CEF did not name it: the caller navigates).
-async fn put(port: u16, target: &str, s: &Session, url: &str) -> Option<usize> {
+/// Prepare the engine. Only the window can decide whether to navigate the tab.
+async fn put(port: u16, target: &str, s: &Session) -> Option<(usize, Option<Cdp>)> {
     let mut c = Cdp::open(port).await?;
     let mut n = 0;
     // one at a time: a single cookie the engine refuses would refuse them all
     for k in &s.cookies { if c.call("Storage.setCookies", json!({"cookies": [to_set(k)]}), None).await?.is_object() { n += 1; } } // i18n-ok: DevTools
-    if target.is_empty() { return Some(n) }
+    if target.is_empty() { return Some((n, None)) }
     let session = c.attach(target).await?;
     c.call("Page.enable", json!({}), Some(&session)).await?; // i18n-ok: DevTools
     c.call("Page.addScriptToEvaluateOnNewDocument", json!({"source": storage_script(&s.storage)}), Some(&session)).await?; // i18n-ok: DevTools
-    c.call("Page.navigate", json!({"url": url}), Some(&session)).await?; // i18n-ok: DevTools
-    // the script lives as long as this connection: the site may still go through a page or two of its own
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    Some(n)
+    Some((n, Some(c)))
 }
 
 /// A sign-in under way.
-pub struct Going { pub name: &'static str, pub base: String, stop: Arc<AtomicBool> }
+pub struct Going { pub name: &'static str, pub base: String, stop: Arc<AtomicBool>, pub opened: std::sync::mpsc::Sender<()> }
 impl Going { pub fn cancel(&self) { self.stop.store(true, Ordering::Relaxed); } }
 impl Drop for Going { fn drop(&mut self) { self.cancel(); } }
 
@@ -178,14 +186,15 @@ fn command(b: &Installed, profile: &Path, port: u16, url: &str) -> Command {
     c
 }
 /// Opens `url` in `b` and, once the person closed it, puts the site's session into the engine at `engine`, in the tab `target`.
-/// The answer: how many cookies came over, and the page to show when the tab had no target to be told by.
+/// The window receives the count and page, and acknowledges only a navigation it accepted.
 pub fn start(b: Installed, url: String, engine: u16, target: String) -> (Going, async_channel::Receiver<Result<(usize, String), Failed>>) {
     let (tx, rx) = async_channel::bounded(1);
     let stop = Arc::new(AtomicBool::new(false));
-    let going = Going { name: b.name, base: base(&host(&url).unwrap_or_default()), stop: stop.clone() };
+    let (opened, ack) = std::sync::mpsc::channel();
+    let going = Going { opened, name: b.name, base: base(&host(&url).unwrap_or_default()), stop: stop.clone() };
     let site = going.base.clone();
     std::thread::spawn(move || {
-        let _ = tx.send_blocking((|| {
+        let result = (|| {
             let profile = super::cef::profile_dir().with_file_name("signin-profile"); // i18n-ok: a folder name
             if site.is_empty() || !crate::plat::private_dir(&profile) { return Err(Failed::NoWindow) }
             let port = super::cef::free_port();
@@ -194,10 +203,16 @@ pub fn start(b: Installed, url: String, engine: u16, target: String) -> (Going, 
             let got = rt.block_on(read(port, &mut child, &site, &stop));
             std::thread::spawn(move || { let _ = child.wait(); });
             let got = got?;
+            if stop.load(Ordering::Relaxed) { return Err(Failed::Cancelled) }
             let page = if got.url.is_empty() { url } else { got.url.clone() };
-            let n = rt.block_on(put(engine, &target, &got, &page)).ok_or(Failed::Engine)?;
-            Ok((n, if target.is_empty() { page } else { String::new() }))
-        })());
+            let (n, connection) = rt.block_on(put(engine, &target, &got)).ok_or(Failed::Engine)?;
+            // Keep the script alive through redirects only if the window opened the page.
+            if tx.send_blocking(Ok((n, page))).is_ok() && connection.is_some() && ack.recv().is_ok() {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            Ok(())
+        })();
+        if let Err(e) = result { let _ = tx.send_blocking(Err(e)); }
     });
     (going, rx)
 }
@@ -206,6 +221,18 @@ pub fn start(b: Installed, url: String, engine: u16, target: String) -> (Going, 
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn return_only_to_the_original_or_requested_site_and_respect_the_selected_tab() {
+        use Return::{Open, Stay};
+        let decide = |url, selected| on_return("https://login.example.co.uk/start", url, "store.test", selected);
+        assert_eq!(decide("https://login.example.co.uk/start#next", true), Open { focus: true });
+        assert_eq!(decide("https://checkout.example.co.uk/", false), Open { focus: false });
+        assert_eq!(decide("https://www.store.test/account", true), Open { focus: true });
+        assert_eq!(decide("https://store.test/", false), Open { focus: false });
+        assert_eq!(decide("https://other.co.uk/form", true), Stay);
+        assert_eq!(decide("https://store.test.example.org/", false), Stay);
+        assert_eq!(decide("about:blank", true), Stay);
+    }
     #[test] fn a_site_is_its_registrable_name() {
         assert_eq!(host("https://u:p@Passport.Example.com:8443/#/login?x=https://b.io").as_deref(), Some("passport.example.com"));
         assert_eq!(host("http://[::1]:80/a").as_deref(), Some("[::1]")); assert_eq!(host("about:blank"), None); assert_eq!(host("https:///x"), None);

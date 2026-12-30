@@ -106,7 +106,9 @@ tells sites what it is (`Chromium`, `navigator.webdriver` false) and does not pr
 - The site the sign-in is for opens in that browser, in a profile of Backplane's own beside the engine's (`signin-profile`, mode 0700), never the person's everyday profile.
   It is kept, so the next site finds Google signed in there.
 - The person signs in and closes the window. The site's cookies (its registrable name and subdomains) and the local storage of its open pages go into the embedded
-  engine, and the tab opens the page they ended on. A sign-in that Google opened in a popup goes to the tab that opened it, and the popup closes.
+  engine. The destination is the original tab or, for a Google sign-in popup, the tab that opened it. Reloads and redirects leave sign-in running.
+  If the destination still shows its original site or the site being signed into, it opens the returned page. On another site the page stays put and a message
+  says the sign-in is ready. Switching tabs keeps the new tab in front. Cancel or closing the destination ends the attempt.
 - Google's own session never comes over: for Google's sites the line opens the person's browser and nothing comes back. The agent works in the embedded page, so it
   can use each site session that was brought in.
 - Not carried: IndexedDB and session storage (a site that keeps its session only there stays signed out), and sessions a site binds to one browser or device. With only Firefox
