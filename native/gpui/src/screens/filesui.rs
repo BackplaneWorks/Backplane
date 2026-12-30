@@ -181,6 +181,9 @@ pub fn listing(base: Vec<FileRow>, kids: &HashMap<String, Vec<FileRow>>, open: &
     let mut out = (vec![], vec![]); add(&mut out, &base, 0, kids, open); out
 }
 
+/// Why the list is empty: words in the search field that no file matches, or a folder with nothing in it.
+fn nothing_here(q: &str) -> &'static str { if q.trim().is_empty() { "Empty folder. Drop files here to upload." } else { "Nothing matches" } } // i18n-ok: drawn through trs
+
 /// The selection after a navigation key over `len` rows: up/down move by one (down from nothing takes the first), home/end the ends,
 /// pageup/pagedown ten. Always inside the list; None for an empty one.
 pub fn step(sel: Option<usize>, len: usize, key: &str) -> Option<usize> {
@@ -918,7 +921,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         list = list.child(row_el);
     }
     if rows.len() > MAX_ROWS { list = list.child(div().px_3().py_1().text_color(c("dim")).child(tf("gpui.b.files.more", &[("n", (rows.len() - MAX_ROWS).into())]))); }
-    if vis.is_empty() { list = list.child(div().px_3().py_2().text_color(c("dim")).child(if files["ready"] == false { trs("Loading…") } else if !files["error"].as_str().unwrap_or("").is_empty() { trs(files["error"].as_str().unwrap_or("")) } else if rows.is_empty() { trs("Empty folder. Drop files here to upload.") } else { trs("Nothing matches") })); }
+    if vis.is_empty() { list = list.child(div().px_3().py_2().text_color(c("dim")).child(if files["ready"] == false { trs("Loading…") } else if !files["error"].as_str().unwrap_or("").is_empty() { trs(files["error"].as_str().unwrap_or("")) } else { trs(nothing_here(&q)) })); }
     list = list.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| { this.m("files_drop", json!({"paths": paths.paths().iter().map(|p| p.display().to_string()).collect::<Vec<_>>()})); act(this, Do::Upload(paths.paths().to_vec()), None, cx) }));
     let list = if standalone { super::viewer::main_body(list) } else { list };
     col = col.child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(super::scrollbar::bar("files-list", super::scrollbar::Src::Handle(ui.scroll.clone()), light)));
@@ -1205,6 +1208,13 @@ mod tests {
         let git = json!({"ok": true, "result": {"badges": {"a": "M"}}, "asked": crate::hub::asked_for("files.git", &json!({"thread": "t1"}))});
         let git: Value = serde_json::from_str(&crate::hub::answer_text(&git)).unwrap();
         assert!(elsewhere(&git, "t2") && git["result"]["badges"]["a"] == "M");
+    }
+    #[test]
+    fn a_search_without_a_hit_does_not_call_the_folder_empty() {
+        let rows = viewer::file_rows(&json!({"rows": [{"label": "motor.rs", "value": "a/motor.rs", "kind": "text", "action": "fm-open"}]}));
+        let shown = |q: &str| listing(rows.clone(), &HashMap::new(), &HashSet::new(), None, &[], q).0.len();
+        assert_eq!((shown("zzqq"), nothing_here("zzqq")), (0, "Nothing matches"));
+        assert_eq!((shown(" "), nothing_here(" ")), (1, "Empty folder. Drop files here to upload."), "blanks are no search");
     }
     #[test]
     fn a_file_past_the_projects_list_is_found_through_the_hub() {
