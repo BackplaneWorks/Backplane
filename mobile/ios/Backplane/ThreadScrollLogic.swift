@@ -56,7 +56,14 @@ enum ThreadScrollLogic {
     struct LatestJump: Equatable {
         private(set) var pending = false
 
-        mutating func begin() { pending = true }
+        private var newTouch = false
+
+        mutating func begin() { pending = true; newTouch = false }
+
+        // A quick flick may have ended before SwiftUI reports its phases.
+        // Only touchesBegan counts, never the cancelled drag's touchesEnded.
+        mutating func touchBegan() { if pending { newTouch = true } }
+        func ignoreDragPhase(dragging: Bool) -> Bool { pending && !newTouch && !dragging }
 
         /// An explicit tap takes the list even from a drag still in progress.
         /// Stop first, then measure and move in the same event. Keep pending
