@@ -240,14 +240,13 @@ struct AskSnippet: View {
 struct StatusSnippet: View {
     let overview: Overview
     var body: some View {
-        let hubs = Dictionary(overview.threads.map { ($0.row.thread, $0.hub) }) { a, _ in a }
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 16) {
                 Label(Tr.surface_active(n: overview.runningCount), systemImage: "gearshape.2.fill").foregroundStyle(.teal)
                 Label(Tr.surface_needs_count(n: overview.pendingCount), systemImage: "hand.raised.fill").foregroundStyle(.orange)
             }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
             if overview.streamer { Label(Tr.k("surface.hidden"), systemImage: "eye.slash.fill").foregroundStyle(.secondary) }
-            else { LiveThreads(rows: overview.threads.map(\.row), max: 4, hub: "", hubOf: { hubs[$0.thread] ?? "" }) }
+            else { LiveThreads(rows: overview.threads, max: 4) }
         }.padding().frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -256,10 +255,10 @@ struct NeedsSnippet: View {
     var only: String?
     var buttons = true
     var body: some View {
-        let asks = overview.asks.filter { only == nil || $0.id == only }, hubs = Dictionary(asks.map { ($0.ask.id, $0.hub) }) { a, _ in a }
+        let asks = overview.asks.filter { only == nil || $0.id == only }
         Group {
             if overview.streamer { Label(Tr.k("surface.hidden"), systemImage: "eye.slash.fill").foregroundStyle(.secondary) }
-            else if buttons { LiveAsks(asks: asks.map(\.ask), max: 3, hub: "", widget: "siri", hubOf: { hubs[$0.id] ?? "" }) }
+            else if buttons { LiveAsks(asks: asks, max: 3, widget: "siri") }
             else if let a = asks.first { VStack(alignment: .leading, spacing: 4) { Text(verbatim: a.ask.title).font(.headline); Text(verbatim: a.ask.quick ?? a.ask.text).font(.footnote.monospaced()).foregroundStyle(.secondary) } }
         }.padding().frame(maxWidth: .infinity, alignment: .leading)
     }

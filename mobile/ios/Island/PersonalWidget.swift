@@ -215,14 +215,13 @@ private struct AgentsView: View {
             }.frame(maxWidth: .infinity, alignment: .leading).containerBackground(.clear, for: .widget)
         case .systemSmall:
             Preset(entry: entry, title: Tr.k("surface.car.active"), symbol: "gearshape.2.fill", tint: .teal, count: o.runningCount) {
-                if rows.isEmpty { LiveThreads(rows: [], max: 1, hub: "") } else {
+                if rows.isEmpty { LiveThreads(rows: [], max: 1) } else {
                     ForEach(rows.prefix(2)) { r in VStack(alignment: .leading, spacing: 0) { Text(verbatim: r.row.title).font(.footnote.bold()).lineLimit(1); Text(verbatim: r.row.asks > 0 ? Tr.k("surface.needs.you") : Tr.t(r.row.doing)).font(.caption).foregroundStyle(r.row.asks > 0 ? .orange : .secondary).lineLimit(1) } }
                 }
             }.widgetURL(rows.first.map { SurfaceRoute.thread($0.hub, $0.row.thread) } ?? SurfaceRoute.url("needs"))
         default:
-            let hubs = Dictionary(rows.map { ($0.row.thread, $0.hub) }) { a, _ in a }
             Preset(entry: entry, title: Tr.k("surface.agents"), symbol: "gearshape.2.fill", tint: .teal, count: o.runningCount) {
-                LiveThreads(rows: rows.map(\.row), max: family == .systemLarge ? 5 : 2, hub: "", hubOf: { hubs[$0.thread] ?? "" })
+                LiveThreads(rows: rows, max: family == .systemLarge ? 5 : 2)
                 // the large one has room for what just ended too
                 if family == .systemLarge, rows.count < 5 { Finished(rows: o.recent, max: min(4, 6 - rows.count)) }
             }
@@ -250,16 +249,14 @@ private struct NeedsView: View {
                 if let a = asks.first, !o.streamer { Text(verbatim: a.ask.title).font(.caption).lineLimit(1); Text(verbatim: a.ask.quick ?? a.ask.text).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
             }.frame(maxWidth: .infinity, alignment: .leading).containerBackground(.clear, for: .widget).widgetURL(SurfaceRoute.url("needs"))
         default:
-            let hubs = Dictionary(asks.map { ($0.ask.id, $0.hub) }) { a, _ in a }
             Preset(entry: entry, title: Tr.k("surface.needs"), symbol: "hand.raised.fill", tint: .orange, count: n) {
                 if family == .systemSmall, let a = asks.first { // no room for the whole request and three buttons: read it, then answer in the app
                     Text(verbatim: a.ask.title).font(.footnote.bold()).lineLimit(2); Text(verbatim: a.ask.quick ?? a.ask.text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
                 } else {
-                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 2 : 1, hub: "", widget: "@needs", hubOf: { hubs[$0.id] ?? "" }, old: entry.old != nil)
+                    LiveAsks(asks: asks, max: family == .systemLarge ? 2 : 1, widget: "@needs", old: entry.old != nil)
                     if family == .systemLarge, asks.count < 3, !o.working.isEmpty {
-                        let of = Dictionary(o.working.map { ($0.row.thread, $0.hub) }) { a, _ in a }
                         Part(text: Tr.k("surface.agents"))
-                        LiveThreads(rows: o.working.map(\.row), max: asks.count == 2 ? 2 : 4, hub: "", hubOf: { of[$0.thread] ?? "" })
+                        LiveThreads(rows: o.working, max: asks.count == 2 ? 2 : 4)
                     }
                 }
             }.widgetURL(asks.first.map { SurfaceRoute.thread($0.hub, $0.ask.thread, ask: $0.ask.id) } ?? SurfaceRoute.url("needs"))

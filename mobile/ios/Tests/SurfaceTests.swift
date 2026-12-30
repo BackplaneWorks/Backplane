@@ -27,6 +27,11 @@ let bare: Glance = json(#"{"asks":[{"id":"x","thread":"t","quick":"Bash: x"}]}"#
 check(bare.asks[0].risk == "high" && !bare.asks[0].oneTap, "a request whose risk is not said is risky", bare.asks[0].risk)
 check(bare.threads.isEmpty && bare.pending == 0, "missing lists are empty")
 
+let mirrored = Overview(hubs: ["A", "B"].map { HubGlance(key: $0, name: $0, glance: g, live: true) })
+let mirroredRows = mirrored.threads.filter { $0.row.thread == "t1" }
+check(mirroredRows.map(\.destination) == ["A", "B"].map { SurfaceRoute.thread($0, "t1") }, "same thread id routes to its own hub")
+check(Set(mirrored.asks.filter { $0.ask.id == "a2" }.map(\.hub)) == ["A", "B"], "both request owners survive")
+
 let away = HubGlance(key: "h2", name: "Laptop", glance: g, live: false)
 let o = Overview(hubs: [HubGlance(key: "h1", name: "Studio", glance: g, live: true), away])
 check(o.asks.map(\.ask.id) == ["a1", "a2"], "oldest request first, none from a hub that did not answer", o.asks.map(\.id))
