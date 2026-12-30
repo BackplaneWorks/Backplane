@@ -2833,7 +2833,11 @@ final class DataClient {
         let r: DSwarmCreated = try await call("swarm.create", p)
         await loadSwarms(); return r.room
     }
-    func modelsList() async -> [String: [DModelRow]] { guard has("models"), let r: DModelsList = try? await call("models.list") else { return [:] }; return r.models }
+    func modelsList() async throws -> [String: [DModelRow]] {
+        guard has("models") else { return [:] }
+        let r: DModelsList = try await call("models.list")
+        return r.models
+    }
 
     // MARK: alerts: only what the hub's gate lets through reaches here (native/host/src/push): an APNs push, or the same on the socket for a phone with no token
     private func notified(_ o: [String: Any]) {

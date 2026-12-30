@@ -175,5 +175,11 @@ check(!Swarm.matchesModelQuery("opus 5.6", fields: ["opus", "Opus 15.6 · claude
 check(!Swarm.matchesModelQuery("opus 5.6", fields: ["opus", "Opus 5.60 · claude-opus-5-60", ""]), "matchesModelQuery enforces right digit boundary")
 check(!Swarm.matchesModelQuery("gpt 8.07", fields: ["gpt-5-2025-08-07", "GPT-5", ""]), "matchesModelQuery does not turn ISO date into version")
 
+let waitingMember = DSwarmMemberDraft(role: "review", machine: "far")
+let afterRetry = Swarm.drafts(["p": [DModelRow(value: "model")]], keeping: [waitingMember])
+check(afterRetry.count == Swarm.minMembers && afterRetry.allSatisfy { $0.provider == "p" }, "retry fills blank providers")
+check(afterRetry[0].id == waitingMember.id && afterRetry[0].role == "review" && afterRetry[0].machine == "far", "retry keeps typed roles and machines")
+check(Swarm.providers(["p": [DModelRow(value: "off", ok: false)]]).isEmpty, "disabled models cannot start a swarm")
+
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
