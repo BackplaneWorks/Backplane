@@ -32,4 +32,54 @@ check(n.runs.map(\.text) == ["look at ", "%Backplane · KiCad Parity W3", ", and
 check(n.runs[1].url?.absoluteString == uri, "run link")
 check(!dNameText("x \(t) y", links: [], words: words).text.contains(t), "no id")
 check([0, 1, 5, 90].map(dPictureAgain) == [1, 2, 30, 30], "waits")
+
+let projects = DProjectLinks([("p1", "Backplane"), ("p2", "OpenRF"), ("p3", "OpenRF Tester"),
+                              ("p4", "Fiomet"), ("lab~p5", "Industrial PnP"), ("p 6%#", "Encoded"),
+                              ("p7", "Ambiguous"), ("p8", "Ambiguous")])
+func message(_ text: String) -> String { dNameLinks(text, links: links, projects: projects, words: words) }
+func bubble(_ text: String, pills: Set<String> = []) -> DNamedText {
+    dNameText(text, links: links, projects: projects, pills: pills, words: words)
+}
+for (label, id) in [("%Backplane", "p1"), ("%OpenRF Tester", "p3"), ("%openrf-tester", "p3"),
+                    ("%fiomet", "p4"), ("%industrial-pnp", "lab~p5"), ("%Encoded", "p%206%25%23")] {
+    let dest = "backplane://project/" + id
+    let source = "🙂 (\(label)), next"
+    check(message(source) == "🙂 ([\(label)](\(dest))), next", "project in Markdown: \(message(source))")
+    let sent = bubble(source)
+    check(sent.text == source && sent.runs.compactMap(\.url).map(\.absoluteString) == [dest], "sent project: \(source)")
+    let run = sent.runs.first { $0.url != nil }
+    check(run?.text == label, "whole project name")
+    let tap = dLinkSpan(run?.text ?? "", url: run?.url).runs.first?.link
+    let route = DLinkTarget.reference(kind: tap?.host ?? "", id: tap?.lastPathComponent ?? "")
+    check(route?.kind == .project && route?.id == id.removingPercentEncoding, "bare project tap")
+}
+for source in ["50%", "100%Backplane", "%Backplane-x", "%Backplane.txt", "%unknown", "%Ambiguous", "https://example.com/%Backplane", "\\%Backplane", "`%Backplane`", "```\n%Backplane\n```", "[%Backplane](https://example.com/a%20b)"] {
+    check(message(source) == source, "no project substitution: \(source)")
+}
+
+let cases: [(String, String, String, DLinkTarget.Kind)] = [
+    ("%Backplane · Thread Title", "thread", "lab~t1", .thread),
+    ("%OpenRF Tester · Room Name", "room", "r1", .room),
+    ("%Backplane", "project", "p1", .project),
+    ("%Backplane · main.swift", "thread", "t%202%25", .thread)
+]
+for (label, kind, id, screen) in cases {
+    let dest = "backplane://\(kind)/\(id)", source = "[\(label)](\(dest))"
+    check(message(source) == source, "no nested project: \(source)")
+    let sent = bubble(source, pills: ["%Backplane"])
+    check(sent.runs.count == 1 && sent.text == label, "entire label is one target: \(sent.text)")
+    let span = dLinkSpan(sent.text, url: sent.runs.first?.url)
+    let tap = span.runs.first?.link
+    check(tap?.absoluteString == dest && tap == dLinkURL(dest, allowRelativePaths: false), "tap URL: \(source)")
+    let route = DLinkTarget.reference(kind: tap?.host ?? "", id: tap?.lastPathComponent ?? "")
+    check(route?.kind == screen && route?.id == id.removingPercentEncoding, "tap screen: \(source)")
+}
+check(bubble("`\(t)`").runs.first?.url?.absoluteString == uri, "quoted thread id")
+check(bubble("[%Backplane · Test](backplane://thread/t1798070661-9#m2)").runs.first?.url?.absoluteString
+      == "backplane://thread/L~t1798070661-9#m2", "hub target and message fragment")
+let mixed = bubble("%Backplane and \(t)", pills: ["%Backplane"])
+check(mixed.runs.first?.url == nil && mixed.runs.last?.url?.absoluteString == uri, "only the bare word keeps the hub's pill card")
+check(DLinkTarget.reference(kind: "project", id: "p1")?.kind == .project, "project card Open")
+check(DLinkTarget.reference(kind: "room", id: "r1", swarm: true)?.swarm == true, "swarm board")
+check(DLinkTarget.reference(kind: "project", id: "") == nil, "no empty project route")
 print(failed == 0 ? "ok: ref links" : "\(failed) failed"); exit(failed == 0 ? 0 : 1)

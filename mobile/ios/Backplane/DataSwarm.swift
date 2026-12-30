@@ -58,13 +58,7 @@ struct DataSwarmView: View {
     @State private var adding = false
     @State private var removing: DSwarmMember?
     private var state: String { board.room.state.isEmpty ? "active" : board.room.state }
-    private var projectRoute: DProjectRoute? {
-        guard !board.room.project.isEmpty else { return nil }
-        let projs = client.projects.map { ProjectBreadcrumbRef(id: $0.id, key: $0.key, title: $0.title) }
-        let secs = client.sections.filter { $0.kind == "projects" }.flatMap(\.rows).map { ProjectBreadcrumbRef(id: $0.id, key: $0.key.isEmpty ? $0.nav : $0.key, title: $0.title) }
-        guard let target = Home.projectBreadcrumb(projectId: board.room.project, projects: projs, sectionProjects: secs, hasSections: client.has("sections")) else { return nil }
-        return DProjectRoute(key: target.key, title: target.title)
-    }
+    private var projectRoute: DProjectRoute? { client.projectRoute(board.room.project) }
 
     var body: some View {
         VStack(spacing: 0) {
