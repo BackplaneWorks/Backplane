@@ -198,7 +198,10 @@ fi
 # left unmodified so their signature and stapled notarization ticket stay intact.
 if [ "$os" = darwin ] && [ -z "${BACKPLANE_NO_DESKTOP:-}" ] && [ -z "${BACKPLANE_NO_DESKTOP_APP:-}" ]; then
   apps="$HOME/Applications"; mkdir -p "$apps"
-  cp -R "$prefix/builds/$VER/Backplane.app" "$tmp/Backplane.app" || fail "could not copy Backplane.app"
+  # A DMG seed of this same tag has no nested thin app. Use the verified archive copy on reinstall.
+  thin="$prefix/builds/$VER/Backplane.app"
+  [ ! -d "$tmp/build/Backplane.app" ] || thin="$tmp/build/Backplane.app"
+  cp -R "$thin" "$tmp/Backplane.app" || fail "could not copy Backplane.app"
   if [ "$prefix" != "$HOME/.local/share/backplane" ]; then
     if codesign -dvv "$tmp/Backplane.app" 2>&1 | grep -q 'Authority=Developer ID Application:' || xcrun stapler validate "$tmp/Backplane.app" >/dev/null 2>&1; then
       printf 'backplane: keeping Developer ID signed Backplane.app unmodified to preserve its notarization ticket\n' >&2

@@ -17,11 +17,20 @@ A desktop app set up to use a hub on another machine runs no guard of its own, s
 
 Backplane runs on Macs with Apple silicon (M1 or later) and macOS 13 or later; Intel Macs aren't supported, and the installer says so on one. The Backplane KiCad it installs needs macOS 15 or later; on an older macOS, Settings → CAD says why.
 
-Run the install.sh one-liner above: the same layout, with the default home in `~/Library/Application Support/Backplane/hub`, and **Backplane.app in `~/Applications`** (your own Applications folder: no administrator password), so Backplane is in Launchpad, Spotlight and the Dock. Open it from there (or `open -a Backplane`). The app holds no build of its own: its program (`deploy/mac/launcher.c`) replaces itself with the desktop client of the build the guard runs (`~/.local/share/backplane/CURRENT`), so updates never touch the app, and the client is the app's own process. The hub it starts runs as its child. `BACKPLANE_NO_DESKTOP=1` leaves the app out (`backplane-app` in `~/.local/bin` still runs the client from a terminal); `BACKPLANE_NO_DESKTOP_APP=1` installs only the hub. With a `BACKPLANE_PREFIX` of your own, the installer writes it into the app and signs the app again (ad hoc).
+Download [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest), open it, and drag **Backplane** to **Applications**. Eject the disk image and open **Backplane** from Applications.
+
+If you can’t write to Applications, drag the app to `~/Applications` instead. The first launch installs the bundled build in `~/.local/share/backplane/builds/<tag>` and adds `backplane` and `backplane-app` to `~/.local/bin`. It needs no Terminal command or administrator password. A newer disk image can upgrade this installation. The launcher follows `CURRENT` when it already names an equal or newer build. Automatic updates leave the app bundle in place so the client and its hub keep the same macOS privacy identity. The default hub home is `~/Library/Application Support/Backplane/hub`.
+
+For a CLI or headless installation, use the [Linux installer command](#linux) above. On macOS, `install.sh` installs a small launcher in `~/Applications` unless you set `BACKPLANE_NO_DESKTOP=1`. Set `BACKPLANE_NO_DESKTOP_APP=1` for the hub alone. The installer and the disk image launcher honor `BACKPLANE_PREFIX` and `BACKPLANE_BIN`.
 
 **Documents, Desktop and Downloads.** The first time Backplane opens one of them (a project you add there, or the folder picker going in), macOS asks whether *Backplane* may; the hub, the guard and the agents run under that answer. Allow it and the project opens. If you said Don't Allow, Backplane says so in the picker or the Files tab ("macOS hasn't given Backplane access to Documents: allow it in System Settings → Privacy & Security → Files and Folders"): turn Backplane on there, under Documents Folder, and try again. Started from a terminal (`backplane-app`), macOS asks for the terminal instead.
 
-**macOS builds are not notarized yet** (no Apple Developer ID; the app and its helpers are signed ad hoc). install.sh downloads with curl, which marks nothing as quarantined, so what it installs opens. If you unpack an archive you downloaded with a browser by hand and macOS refuses to open it, once only: right-click (or Control-click) → Open → Open; or on macOS 15+, try to open it, then System Settings → Privacy & Security → "Open Anyway"; or run `xattr -dr com.apple.quarantine ~/Applications/Backplane.app ~/.local/share/backplane`. The installer checks the archive's sha256 before it installs anything.
+<details>
+<summary>Gatekeeper</summary>
+
+While Apple reviews our Developer ID organization enrollment, builds are ad-hoc signed and unnotarized. If Gatekeeper blocks a download you trust, try opening Backplane once, then choose **System Settings → Privacy & Security → Open Anyway**.
+
+</details>
 
 ## Windows (x64, experimental)
 
@@ -54,7 +63,7 @@ The hub preserves the existing `<home>/token` file byte for byte, including a sy
 
 A missing token is created exclusively at mode 0600, without requiring hard links. An interrupted creation keeps `token.backplane-creating` and refuses startup. Preserve both files and recover the original credential before resolving that marker; do not remove an existing token to silence the error. The normal home lock serializes startup. Filesystems must support exclusive creation and file flushing; Unix directory flushing is checked too. Windows power-loss durability, native ACL behavior and network filesystem guarantees require platform qualification.
 
-To uninstall what install.sh put in place, stop the guard (`backplane hub stop`), then:
+To uninstall, quit Backplane and stop the guard with `backplane hub stop`. On macOS, move **Backplane** from Applications to the Trash. Remove the installed files with the commands below.
 
 For a custom installation, substitute your `BACKPLANE_PREFIX`,
 `BACKPLANE_BIN` and `XDG_DATA_HOME` paths in the commands below.

@@ -17,7 +17,7 @@ The installer supports x64 and arm64. It puts Backplane in `~/.local/share/backp
 
 ### macOS
 
-Backplane runs on Apple silicon. Run the same install command, or unpack the release archive and move `Backplane.app` to Applications.
+On Apple silicon, download [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest), open it, and drag **Backplane** to **Applications**. Open Backplane from Applications.
 
 macOS builds are not notarized yet. If macOS refuses to open the app, try to open it, then choose Open Anyway in System Settings, Privacy and Security. This is needed once.
 

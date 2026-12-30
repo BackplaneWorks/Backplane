@@ -511,6 +511,14 @@ jobs:
           name=backplane-$TAG-${{ matrix.target }}-native.tar.gz   # -native: 0.14's updater takes any asset ending in <platform>.tar.gz (rel::archive_name)
           tar -C $d -czf $name .
           echo "ARCHIVE=$name" >> $GITHUB_ENV
+      - name: Build and verify macOS disk image
+        if: matrix.target == 'darwin-arm64'
+        timeout-minutes: 45
+        env:
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: scripts/mac-dmg.sh pkg "$TAG"
       - name: clean up macOS signing keychain
         if: always() && runner.os == 'macOS'
         run: |
@@ -616,6 +624,10 @@ jobs:
           name=backplane-$TAG-${{ matrix.target }}-native.zip
           (cd pkg && 7z a -tzip -r "../$name" . > /dev/null)
           echo "ARCHIVE=$name" >> $GITHUB_ENV
+      - name: Smoke test drag installation
+        if: matrix.target == 'darwin-arm64'
+        timeout-minutes: 6
+        run: python3 -I test/update/mac-dmg.py "backplane-$TAG-darwin-arm64.dmg" "$TAG"
       - name: verify packaged telemetry on the target
         if: github.event_name != 'workflow_dispatch' || inputs.nightly
         run: python3 scripts/check-packaged-telemetry.py "$ARCHIVE"
@@ -623,7 +635,9 @@ jobs:
         with:
           name: archive-${{ matrix.target }}
           compression-level: 0  # the large inputs are compressed archives already
-          path: ${{ env.ARCHIVE }}
+          path: |
+            ${{ env.ARCHIVE }}
+            ${{ matrix.target == 'darwin-arm64' && format('backplane-{0}-darwin-arm64.dmg', env.TAG) || '' }}
           retention-days: 7
 
   # The Android data app (dev.backplane.mobile), signed with the release key 0.14.1 shipped with (repo secrets BACKPLANE_ANDROID_*). A job of its own, so an Android failure
@@ -812,7 +826,7 @@ jobs:
             tar -C compat -czf "$out" backplane-$t
           done
           shopt -s nullglob
-          files=(backplane-$TAG-*.tar.gz backplane-$TAG-*.zip)
+          files=(backplane-$TAG-*.tar.gz backplane-$TAG-*.zip backplane-$TAG-*.dmg)
           for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
           sha256sum "${files[@]}" install.sh | sort -k2 > SHA256SUMS
           cat SHA256SUMS
@@ -823,6 +837,7 @@ jobs:
           path: |
             backplane-*.tar.gz
             backplane-*.zip
+            backplane-*.dmg
             install.sh
             SHA256SUMS
             backplane-*-android.apk
@@ -850,14 +865,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           pre=; case "$TAG" in *-*) pre=--prerelease;; esac
-          files="backplane-*.tar.gz backplane-*.zip backplane-$TAG-android.apk backplane-$TAG-android.aab install.sh SHA256SUMS"
+          files="backplane-*.tar.gz backplane-*.zip backplane-*.dmg backplane-$TAG-android.apk backplane-$TAG-android.aab install.sh SHA256SUMS"
           # a draft made ahead for this tag (its title and notes written by hand, e.g. "Backplane 0.16.0") is filled and published as it is; else a new one
           if [ -n "$(gh api "repos/$GH_REPO/releases" --paginate -q ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -1)" ]; then
             # --clobber replaces same-name files but leaves unrelated draft assets intact.
             gh release view "$TAG" --json assets | python3 -c '
           import json, sys
           extra = {a["name"] for a in json.load(sys.stdin)["assets"]
-                   if a["name"].lower().endswith((".tar.gz", ".zip"))} - set(sys.argv[1:])
+                   if a["name"].lower().endswith((".tar.gz", ".zip", ".dmg"))} - set(sys.argv[1:])
           if extra:
               sys.exit("draft contains unverified archives: " + repr(sorted(extra)))
           ' $files
@@ -882,7 +897,7 @@ jobs:
           for f in manifest.json manifest.json.sig manifest.json.keyid; do cp "$f" "nightly-$f"; done
           git tag "$TAG" "${{ github.sha }}" && git push origin "refs/tags/$TAG"
           shopt -s nullglob
-          files=(backplane-*.tar.gz backplane-*.zip)
+          files=(backplane-*.tar.gz backplane-*.zip backplane-*.dmg)
           for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
           gh release create "$TAG" --verify-tag --prerelease --draft --title "$TAG" --notes "Nightly build of ${{ github.sha }} (main; platforms: ${{ inputs.platforms || 'all' }}). Not a release: Settings, Update channel, nightly takes these." \
             "${files[@]}" install.sh SHA256SUMS

@@ -34,7 +34,11 @@
 
 ## インストール
 
-### macOS（Appleシリコン）および Linux
+### macOS（Appleシリコン）
+
+[`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) をダウンロードして開き、**Backplane** を **アプリケーション** にドラッグします。ディスクイメージを取り出し、アプリケーションから **Backplane** を開きます。
+
+### Linux と macOS の任意の CLI インストール
 
 ```sh
 { curl -fsSL https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh 2>/dev/null || wget -qO- https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh; } | sh
@@ -49,7 +53,7 @@
 | プラットフォーム | 要件 | インストール方法 |
 | --- | --- | --- |
 | **Linux** (`x64`, `arm64`) | glibc Linux | 上のワンライナー、または [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) をそのまま展開 |
-| **macOS** (`arm64`) | Appleシリコン（M1以降）、macOS 13以降（KiCadは15以降） | 上のワンライナー、または [`backplane-v*-darwin-arm64-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
+| **macOS** (`arm64`) | Appleシリコン（M1以降）、macOS 13以降（KiCadは15以降） | [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
 | **Windows** (`x64`、実験段階) | Windows 10/11 + Git for Windows | [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) をすべて展開して `backplane-gpui.exe` を実行 |
 | **Android** | Android端末 | [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) をインストールし、**Settings → Devices** からペアリング |
 | **iOS** | Xcode（ソースビルド） | ソースからビルド（[iOSビルドガイド](docs/ios-build.md)）。公開TestFlightはApp Store審査待ち |
@@ -60,7 +64,7 @@
 <summary>プラットフォーム別の補足：macOS Gatekeeperと権限、Windows導入、ヘッドレスサーバー、アンインストール</summary>
 
 - **macOS（Appleシリコン専用・Intel Mac非対応）：**
-  - ビルドは現在アドホック署名（未公証）です。ワンライナーで導入した場合は隔離属性が付かずそのまま開きます。ブラウザでアーカイブをダウンロードして手動展開しmacOSにブロックされた場合は、右クリック → **開く** → **開く**（macOS 15以降は **システム設定 → プライバシーとセキュリティ → このまま開く**）を選んでください。
+  - Apple の Developer ID 組織登録の承認を待つ間、ビルドはアドホック署名のみで未公証です。信頼できるダウンロードが Gatekeeper にブロックされた場合は、一度 Backplane を開いてから **システム設定 → プライバシーとセキュリティ → このまま開く** を選択してください。
   - Documents・Desktop・Downloadsに初めてアクセスする際、macOSが**Backplane**への許可を求めます。拒否した場合は **システム設定 → プライバシーとセキュリティ → ファイルとフォルダ** から許可できます。
 - **Windows：** `backplane-gpui.exe`（`backplane.exe` はハブのガード）を初回起動すると、`%LOCALAPPDATA%\Backplane` へのインストールとスタートメニュー登録（自動更新対応）が案内されます。Authenticode未署名のため初回はSmartScreenの警告が出る場合があります。
 - **ヘッドレス／サーバー導入（Linux・macOS）：** `BACKPLANE_NO_DESKTOP_APP=1` を付けてインストーラーを実行すると、ハブのみをインストールしてガード配下で起動します。

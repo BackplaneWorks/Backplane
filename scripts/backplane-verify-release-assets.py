@@ -4,7 +4,7 @@
 Usage: scripts/backplane-verify-release-assets.py DIR --version VERSION --expected-commit SHA [--platforms all|linux|linux-x64]
 Run before renaming nightly manifest files. Only nightlies may select a subset of targets.
 The signed manifest covers native archives. SHA256SUMS also covers the installer,
-legacy upgrade bundles and Android packages. Check the Android signers separately.
+the macOS disk image, legacy upgrade bundles and Android packages. Check the Android signers separately.
 """
 import argparse
 import hashlib
@@ -89,6 +89,9 @@ def verify(root, version, commit, platforms="all"):
     compat = {p: prefix + p + ("-cef" if p == "linux-x64" else "") + ".tar.gz"
               for p in targets if p != "windows-x64"}
     payload = set(native.values()) | set(compat.values()) | {"install.sh"}
+    # Finder installs are checksummed separately. The signed update manifest stays native-only.
+    if "darwin-arm64" in targets:
+        payload.add(prefix + "darwin-arm64.dmg")
     # Android is optional for nightlies. When present, verify the pair together.
     android = {prefix + "android.apk", prefix + "android.aab"}
     if channel != "nightly" or any((root / name).exists() for name in android):
