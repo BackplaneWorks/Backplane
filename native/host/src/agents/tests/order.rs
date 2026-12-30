@@ -711,17 +711,21 @@ const UNKNOWN: &str = "It is not known whether the order server took the files: 
     for (name, broken) in [("cut", false), ("504", true)] {
         let (r, f, d) = buy_rig(&format!("or-unclear-{name}"), 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; { let mut g = f.lock().unwrap(); g.mute = !broken; g.broken = broken; }
         let (told, lines) = send(&r, &ask).await; assert_eq!(lines, [UNKNOWN], "{name}"); assert!(told.contains("it is not known whether the order server took them") && told.contains("call order_quote again only when they ask"), "{name}: {told}");
-        tokio::time::sleep(Duration::from_millis(400)).await; assert_eq!(f.lock().unwrap().hits.len(), 1, "{name}: it went out once and is not sent again"); waits_no_more(&r, name).await; no_note(&r, &ask);
+        tokio::time::sleep(Duration::from_millis(400)).await; assert_eq!(f.lock().unwrap().hits.len(), 1, "{name}: it went out once and is not sent again"); waits_no_more(&r, name).await; no_note(&r, &ask).await;
         r.ag.shutdown();
     }
     // nobody there at all, and a plain no: these are known
     let (r, f, d) = buy_rig("or-unclear-none", 0).await; plain_order(&d, true); let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let none = format!("http://{}", l.local_addr().unwrap()); drop(l); let was = r.ag.hub.setting("order.server").await.unwrap();
     set(&r.hub, "order.server", &none).await; let (ask, _) = asked_for(&r).await; let (_, lines) = send(&r, &ask).await; assert_eq!(lines, ["Not sent: the order server could not be reached."]);
-    set(&r.hub, "order.server", &was).await; f.lock().unwrap().refuse = true; let (ask, _) = asked_for(&r).await; let (told, lines) = send(&r, &ask).await; assert_eq!(lines, ["Not sent for a quote: the order server did not take the files: unknown file type."]); assert!(told.contains("The files were not taken: unknown file type"), "{told}"); no_note(&r, &ask);
+    set(&r.hub, "order.server", &was).await; f.lock().unwrap().refuse = true; let (ask, _) = asked_for(&r).await; let (told, lines) = send(&r, &ask).await; assert_eq!(lines, ["Not sent for a quote: the order server did not take the files: unknown file type."]); assert!(told.contains("The files were not taken: unknown file type"), "{told}"); no_note(&r, &ask).await;
     r.ag.shutdown();
 }
 fn note_of(r: &super::lost::Rig, ask: &Value) -> std::path::PathBuf { r.hub.cfg.home.join(format!("orders/send-{}.json", ask["id"].as_str().unwrap())) }
-fn no_note(r: &super::lost::Rig, ask: &Value) { assert!(!note_of(r, ask).exists(), "the person was told: the note is gone") }
+/// The person was told, so the note goes. It goes after the message (a hub stopped between the two says it twice, not never), so a test that saw the message looks again for a while.
+async fn no_note(r: &super::lost::Rig, ask: &Value) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while note_of(r, ask).exists() { assert!(Instant::now() < end, "the person was told: the note is gone"); tokio::time::sleep(Duration::from_millis(20)).await }
+}
 /// What a hub's start says, in a thread, of a Send that the last run left.
 async fn started(r: &super::lost::Rig) -> (String, Vec<String>) {
     r.ag.order_asks.lock().unwrap().clear(); let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
@@ -736,9 +740,9 @@ async fn started(r: &super::lost::Rig) -> (String, Vec<String>) {
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is_note(e) || is(e, "MessagePosted")), "nothing to say: the card is open");
     // pressed, the card closed, and stopped before anything went out
     drop(crate::settings::order::claim(&r.ag, &id, "accept")); r.hub.commit(&json!({"$":"AskClosed","id":id,"answer":"accept","at":1700000090})).await.unwrap(); tokio::time::sleep(Duration::from_millis(200)).await;
-    let (told, lines) = started(&r).await; assert_eq!(lines, ["Not sent: Backplane was stopped after you pressed Send and before the files went out."]); assert!(told.contains("so nothing was sent. Call order_quote again"), "{told}"); no_note(&r, &ask); assert!(f.lock().unwrap().hits.is_empty());
+    let (told, lines) = started(&r).await; assert_eq!(lines, ["Not sent: Backplane was stopped after you pressed Send and before the files went out."]); assert!(told.contains("so nothing was sent. Call order_quote again"), "{told}"); no_note(&r, &ask).await; assert!(f.lock().unwrap().hits.is_empty());
     // stopped while the files went: nobody knows
-    std::fs::write(note_of(&r, &ask), json!({"thread":T1,"uploading":true}).to_string()).unwrap(); let (told, lines) = started(&r).await; assert_eq!(lines, [UNKNOWN]); assert!(told.contains("Backplane did not send them again"), "{told}"); no_note(&r, &ask);
+    std::fs::write(note_of(&r, &ask), json!({"thread":T1,"uploading":true}).to_string()).unwrap(); let (told, lines) = started(&r).await; assert_eq!(lines, [UNKNOWN]); assert!(told.contains("Backplane did not send them again"), "{told}"); no_note(&r, &ask).await;
     // and it is said once
     r.ag.order_asks.lock().unwrap().clear(); let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone()); tokio::time::sleep(Duration::from_millis(400)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is_note(e))); assert!(f.lock().unwrap().hits.is_empty(), "a start sends nothing");
     r.ag.shutdown();
@@ -768,7 +772,7 @@ async fn started(r: &super::lost::Rig) -> (String, Vec<String>) {
 #[tokio::test(flavor = "multi_thread")] async fn the_note_that_the_files_are_going_is_there_while_they_go() {
     let (r, f, d) = buy_rig("or-going", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; let at = note_of(&r, &ask); let seen = Arc::new(StdMutex::new(String::new())); let s2 = seen.clone();
     f.lock().unwrap().during = Some(Box::new(move || *s2.lock().unwrap() = std::fs::read_to_string(at).unwrap_or_default())); send(&r, &ask).await;
-    assert_eq!(serde_json::from_str::<Value>(&seen.lock().unwrap()).unwrap()["uploading"], true); no_note(&r, &ask); r.ag.shutdown();
+    assert_eq!(serde_json::from_str::<Value>(&seen.lock().unwrap()).unwrap()["uploading"], true); no_note(&r, &ask).await; r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_card_after_the_quote_shows_what_the_question_showed() {
     let (r, f, d) = buy_rig("or-specs", 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; assert!(ask["detail"].as_str().unwrap().contains("b ×5 (2 assembled)"), "{ask}");
