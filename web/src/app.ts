@@ -1,4 +1,5 @@
 import { sidebarDesign, designFiles, type DesignFiles, type DesignPaths } from "./sidebar-design";
+import { closeOutside } from "./backdrop";
 import type { Params, Plain, Sent } from "./methods";
 import { pathIcon } from "./dom";
 import { openEditor, opensProgram } from "./editor";
@@ -2209,7 +2210,7 @@ function mountApp(): void {
     bodyEl.textContent = "Loading…";
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.remove(); });
+    closeOutside(backdrop, () => backdrop.remove());
     root?.appendChild(backdrop);
 
     try {
@@ -2300,7 +2301,7 @@ function mountApp(): void {
     bodyEl.appendChild(err);
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.remove(); });
+    closeOutside(backdrop, () => backdrop.remove());
     root?.appendChild(backdrop);
   }
 
@@ -2378,7 +2379,7 @@ function mountApp(): void {
     bodyEl.appendChild(err);
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
-    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.remove(); });
+    closeOutside(backdrop, () => backdrop.remove());
     root?.appendChild(backdrop);
   }
 

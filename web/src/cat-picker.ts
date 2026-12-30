@@ -1,5 +1,6 @@
 // The uberbot's cat with its name and its colours: setup's last step (onboard.ts) and Create Uberbot in the app draw this one control.
 // The row is the hub's (`cat_row`, native/host/src/present/onboard_uber.rs); the cat is the one the sidebar draws.
+import { closeOutside } from "./backdrop";
 import { t, trs } from "./i18n";
 import type { OnboardRow } from "./onboard";
 import { makeCatSprite } from "./sidebar";
@@ -123,7 +124,7 @@ export function openUberbotDialog(root: HTMLElement, presets: OnboardRow["preset
   back.append(box);
   cancel.addEventListener("click", close);
   go.addEventListener("click", send);
-  back.addEventListener("click", (ev) => { if (ev.target === back) close(); });
+  closeOutside(back, close);
   back.addEventListener("keydown", (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); close(); } });
   root.append(back);
   pick.querySelector("input")?.focus();

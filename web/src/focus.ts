@@ -1,5 +1,6 @@
 // Executive Focus & Chief-of-Staff modal/view for the Backplane Web client.
 // Hidden cleanly when `focus.enabled` is OFF (default). Driven 100% by hub `focus.*` RPCs.
+import { closeOutside } from "./backdrop";
 import type { Family } from "./methods";
 import { trs } from "./i18n";
 import { HeldReply } from "./held-reply";
@@ -234,9 +235,7 @@ export class FocusView {
       bd.setAttribute("data-testid", "focus-modal");
       bd.setAttribute("role", "dialog");
       bd.setAttribute("aria-label", trs("Executive Focus"));
-      bd.addEventListener("click", (ev) => {
-        if (ev.target === bd) this.close();
-      });
+      closeOutside(bd, () => this.close());
       document.body.appendChild(bd);
       this.backdrop = bd;
     }
