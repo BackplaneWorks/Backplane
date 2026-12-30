@@ -567,6 +567,8 @@ final class DataClient {
         if link != nil { connect() } else { conn = .offline }
     }
     private func reset() {
+        for tid in Array(photoBatches.keys) { expirePhotos(tid) }
+        photoBatches.removeAll()
         saveTask?.cancel(); shellTask?.cancel(); shellTask = nil
         if let hub = shellOwed { snapshotStore.saveShellAsync(shellSnapshot(hub)) } // another hub is next: what was held of this one goes to disk now
         shellOwed = nil; shellHold = ShellHold(); placeSaved = nil
@@ -1954,8 +1956,14 @@ final class DataClient {
     func hasPendingAttachments(_ tid: String) -> Bool {
         !(pendingImages[tid] ?? []).isEmpty || !(pendingFiles[tid] ?? []).isEmpty || hasActiveUploads(tid)
     }
-    func trackUpload(_ tid: String, _ operation: @escaping @MainActor () async -> Void) {
-        let token = UUID()
+    var photoBatches: [String: PhotoBatch] = [:]
+    func expirePhotos(_ tid: String) {
+        guard let batch = photoBatches[tid], batch.busy else { return }
+        photoBatches[tid]?.expire()
+        for (ticket, task) in uploadTasks[tid] ?? [] where batch.jobs.contains(ticket) { task.cancel() }
+        uploadTasks[tid]?.removeAll { batch.jobs.contains($0.0) }
+    }
+    func trackUpload(_ tid: String, token: UUID = UUID(), _ operation: @escaping @MainActor () async -> Void) {
         let task = Task { @MainActor [weak self] in
             defer {
                 self?.uploadTasks[tid]?.removeAll { $0.0 == token }

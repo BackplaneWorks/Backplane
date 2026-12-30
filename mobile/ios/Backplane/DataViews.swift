@@ -2176,6 +2176,8 @@ struct DataThreadView: View {
     }
     @State private var choosingFile = false
     @State private var uploading = ""
+    @State private var photoPress: PhotoBatch.Press?
+    private var photos: PhotoBatch { client.photoBatches[id] ?? PhotoBatch() }
     @State private var picked: [PhotosPickerItem] = []
     @State private var photoLibrary = false
     @State private var camera = false
@@ -2574,7 +2576,21 @@ struct DataThreadView: View {
             if menu?.items != completion?.1.items { commandIndex = 0 }
             completion = menu.map { (key, $0) }
         }
-        .onChange(of: text) { _, _ in hintsDismissed = false }
+        .onChange(of: text) { _, value in
+            hintsDismissed = false
+            if photoPress?.draft != value { photoPress = nil }
+        }
+        .onChange(of: photos) { finishPhotoPress() }
+        .task(id: photoPress) {
+            guard let press = photoPress else { return }
+            finishPhotoPress()
+            guard photoPress == press else { return }
+            try? await Task.sleep(for: .seconds(30))
+            guard !Task.isCancelled, photoPress == press else { return }
+            if !photos.busy { finishPhotoPress(); return }
+            if press.hub == client.usingKey && press.thread == id { client.expirePhotos(id) }
+            photoPress = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in hintsDismissed = true }
         .onChange(of: mentionSelection) { _, _ in hintsDismissed = false }
         .onChange(of: client.draftBack) { _, b in if b.thread == id { text = client.drafts[id] ?? ""; caret = (text.utf16.count, -b.rev) } }
@@ -2611,6 +2627,7 @@ struct DataThreadView: View {
             if oldId != newId {
                 openViewer = false
                 designSession = DesignSession()
+                photoPress = nil
                 client.closeThread(oldId)
                 text = client.drafts[newId] ?? ""
                 notice = ""
@@ -2763,7 +2780,7 @@ struct DataThreadView: View {
         .onAppear {
             threadAppeared()
         }
-        .onDisappear { restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.open("") }
+        .onDisappear { photoPress = nil; restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.open("") }
         .task(id: at) { if let at { try? await Task.sleep(for: .milliseconds(300)); findGo = at } }
         // the find bar: the hub's `find` a moment after typing stops, the newest match first
         .task(id: findOpen ? findQ : "") {
@@ -2895,6 +2912,12 @@ struct DataThreadView: View {
                 planModeBanner(pm)
             }
             VStack(alignment: .leading, spacing: 8) {
+                if photos.failed {
+                    Text(Tr.k("ios.image.loadfail")).dmono(12).foregroundStyle(BackplaneDesign.warn)
+                }
+                if photoPress != nil {
+                    ProgressView(Tr.k("image.loading")).controlSize(.small)
+                }
                 if !notice.isEmpty { Text(Tr.t(notice)).dmono(12).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.images.notice") }
                 if let offer = existing, text == offer.command {
                     Button(Tr.t("Add existing")) { Task { do { _ = try await client.addProject(path: offer.dir)
@@ -2926,7 +2949,7 @@ struct DataThreadView: View {
                 suggestStrip()
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
-                           onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) }) },
+                           onSend: { send() }, onPasteImages: { imgs in preparePhotos(imgs.count) { imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) } } },
                            font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
                                if currentMenu == nil, !suggestion.isEmpty { client.suggestAway.put(id, thread?.suggest ?? ""); return true }
                                guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
@@ -3021,12 +3044,12 @@ struct DataThreadView: View {
                     Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
                 }
                 .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
-                let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty
+                let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy
                 if running && blank {
                     Button(Tr.t("Stop")) { Task { await client.interrupt(id) } }.buttonStyle(DButton(danger: true)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
                 } else {
                     let sendLbl = client.commandOf(text)?.label ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
-                    Button(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
+                    Button(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty || photoPress != nil).accessibilityIdentifier("thread.send")
                 }
             }.dChromeCap()
                 .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
@@ -3145,9 +3168,21 @@ struct DataThreadView: View {
             } catch { notice = (error as? DError)?.message ?? "That could not be done." }
         }
     }
+    private func finishPhotoPress() {
+        guard let press = photoPress, !photos.busy else { return }
+        photoPress = nil
+        guard client.photoBatches[id] != nil, press.ready(photos, hub: client.usingKey, thread: id, text: text) else { return }
+        send()
+    }
     private func send() {
+        guard photoPress == nil, uploading.isEmpty else { return }
+        if photos.busy {
+            photoPress = .init(hub: client.usingKey, thread: id, draft: text)
+            return
+        }
         let t = text
-        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty || !pendingFiles.isEmpty, uploading.isEmpty else { return }
+        guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty || !pendingFiles.isEmpty else { return }
+        client.photoBatches[id] = nil
         if client.commandOf(t) != nil { run(t); return }
         let (images, files) = client.takePendingAttachments(id)
         text = ""; userScrolling = false; userHasScrolled = false; atEnd = true
@@ -3185,26 +3220,33 @@ struct DataThreadView: View {
 
     private func addPickedMedia(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
+        picked = []
+        let pictures = items.filter { !VideoMedia.isVideoItem($0) }
+        if !pictures.isEmpty {
+            preparePhotos(pictures.count) {
+                var raw: [Data] = []
+                for item in pictures {
+                    if Task.isCancelled { break }
+                    if let data = try? await item.loadTransferable(type: Data.self) { raw.append(data) }
+                }
+                return raw
+            }
+        }
+        let movies = items.filter { VideoMedia.isVideoItem($0) }
+        guard !movies.isEmpty else { return }
         let tid = id
+        uploading = "…"; notice = ""
         client.trackUpload(tid) {
-            var raw: [Data] = []
-            for it in items {
-                if VideoMedia.isVideoItem(it) {
-                    uploading = "…"; notice = ""
-                    if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
-                        uploading = movie.url.lastPathComponent
-                        await appendFile(movie.url, to: tid)
-                        try? FileManager.default.removeItem(at: movie.url)
-                    } else {
-                        notice = Tr.k("upload.failed")
-                    }
-                    uploading = ""
-                } else if let d = try? await it.loadTransferable(type: Data.self) {
-                    raw.append(d)
+            for it in movies {
+                if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
+                    uploading = movie.url.lastPathComponent
+                    await appendFile(movie.url, to: tid)
+                    try? FileManager.default.removeItem(at: movie.url)
+                } else {
+                    notice = Tr.k("upload.failed")
                 }
             }
-            picked = []
-            if !raw.isEmpty { addImages(raw, to: tid) }
+            uploading = ""
         }
     }
 
@@ -3218,13 +3260,20 @@ struct DataThreadView: View {
     }
 
     // pictures chosen or pasted: shrunk off the main thread, at most four to a message
-    private func add(_ raw: [Data]) { addImages(raw, to: id) }
-    private func addImages(_ raw: [Data], to target: String) {
+    private func add(_ raw: [Data]) { preparePhotos(raw.count) { raw } }
+    private func preparePhotos(_ count: Int, read: @escaping @MainActor () async -> [Data]) {
         guard client.canSendImages else { notice = "This hub does not take pictures yet: update it, then attach again."; return }
         notice = ""
-        client.trackUpload(target) {
+        let target = id
+        let ticket = client.photoBatches[target, default: PhotoBatch()].begin()
+        client.trackUpload(target, token: ticket) {
+            let raw = await read()
+            guard !Task.isCancelled else { return }
             let small = await Task.detached { raw.compactMap { DataClient.prepared($0) } }.value
-            client.pendingImages[target] = Array(((client.pendingImages[target] ?? []) + small).prefix(4))
+            let previous = client.pendingImages[target] ?? []
+            let complete = small.count == count && previous.count + count <= 4
+            guard client.photoBatches[target]?.finish(ticket, complete: complete) == true else { return }
+            client.pendingImages[target] = Array((previous + small).prefix(4))
         }
     }
 }
