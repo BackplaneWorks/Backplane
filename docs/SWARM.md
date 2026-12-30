@@ -153,6 +153,8 @@ and what to do.
 
 - **The post that trips a guard** is held: it stays on the board, it wakes nobody, and a hub post
   says why the room paused.
+- **Whose turn it is**: a member's turn counts for its swarms that were not over when it began, with all its tokens, also those
+  told after the synthesis. What a thread does on its own afterwards counts for none of them. A paused swarm still counts.
 - **While paused**, posts are still logged and shown, but they wake nobody (`held`).
 - **Resuming.** A person's post, or `resume`, starts the room again with fresh counters, as a person
   starting a new exchange did before. The member posts held while it was paused (not a backstop's) go
