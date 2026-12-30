@@ -2783,10 +2783,12 @@ private fun ReportPage(thread: DThread, kind: String, ticks: Boolean) {
     }
 }
 @Composable
-private fun CommentsPage(thread: DThread) {
+private fun CommentsPage(thread: DThread) = key(DataClient.usingKey, thread.id) {
     val scope = rememberCoroutineScope()
     var list by remember { mutableStateOf<List<DataClient.Comment>?>(null) }
-    var draft by remember { mutableStateOf("") }
+    val box = remember { DataClient.box("review-comment/${thread.id}") }
+    var draft by remember { mutableStateOf(DataClient.draft(box)) }
+    var adding by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
     suspend fun load() { runCatching { DataClient.comments(thread.id) }.onSuccess { list = it }.onFailure { err = it.message ?: "" } }
     LaunchedEffect(thread.id) { load() }
@@ -2806,9 +2808,22 @@ private fun CommentsPage(thread: DThread) {
         }
         DLine()
         Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(8.dp), verticalAlignment = Alignment.Bottom) {
-            Box(Modifier.weight(1f)) { DField(draft, { draft = it }, Msg.android_comment_hint, Modifier.testTag("review.composer"), 4) }
+            Box(Modifier.weight(1f)) { DField(draft, { draft = it; DataClient.setDraft(box, it) }, Msg.android_comment_hint, Modifier.testTag("review.composer"), 4) }
             Spacer(Modifier.width(8.dp))
-            DBtn(Msg.common_add, true, draft.isNotBlank(), Modifier.testTag("review.add")) { val t = draft; draft = ""; scope.launch { runCatching { DataClient.comment(thread.id, "add") { put("text", t) } }.onFailure { err = it.message ?: "" }; load() } }
+            DBtn(Msg.common_add, true, !adding && draft.isNotBlank(), Modifier.testTag("review.add")) {
+                val sent = draft
+                adding = true
+                err = ""
+                scope.launch {
+                    try {
+                        DataClient.comment(thread.id, "add") { put("text", sent) }
+                        DataClient.boxSent(box, sent)
+                        if (draft == sent) draft = ""
+                        load()
+                    } catch (e: Exception) { err = e.message ?: Msg.android_failed_generic }
+                    finally { adding = false }
+                }
+            }
         }
     }
 }
