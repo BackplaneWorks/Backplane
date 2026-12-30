@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tarfile
 import zipfile
@@ -19,6 +20,58 @@ KEYS = Path(__file__).resolve().parents[1] / "native/host/src/update"
 PLATFORMS = ("linux-x64", "linux-arm64", "darwin-arm64", "windows-x64")
 TARGETS = {"all": PLATFORMS, "linux": ("linux-x64", "linux-arm64"), "linux-x64": ("linux-x64",)}
 SIGNED = {"manifest.json", "manifest.json.sig", "manifest.json.keyid"}
+SEXCRANDR_COMMON = (
+    "sexcrandr-assets/shaders/pathtrace.wgsl",
+    "sexcrandr-assets/ui_schema.json",
+    "sexcrandr-assets/mat_logo.png",
+    "sexcrandr-assets/fonts/Roboto.ttf",
+    "sexcrandr-assets/fonts/RobotoMono.ttf",
+    "sexcrandr-assets/hdris/studio_small_09.hdr",
+    "sexcrandr-py/cli.py",
+    "licenses/sexcrandr/NOTICE.md",
+    "licenses/sexcrandr/SDL2-LICENSE.txt",
+    "licenses/sexcrandr/imgui-LICENSE.txt",
+    "licenses/sexcrandr/nlohmann-json-LICENSE.txt",
+    "licenses/sexcrandr/cgltf-LICENSE.txt",
+    "licenses/sexcrandr/stb-LICENSE.txt",
+    "licenses/sexcrandr/OFL-1.1.txt",
+    "licenses/sexcrandr/LICENSE-APACHE",
+    "licenses/sexcrandr/oidn-third-party-programs.txt",
+    "licenses/sexcrandr/oidn-third-party-programs-oneTBB.txt",
+    "licenses/sexcrandr/oidn-third-party-programs-DPCPP.txt",
+)
+SEXCRANDR_REQUIRED = {
+    "windows-x64": (
+        "backplane-sexcrandr.exe",
+        "wgpu_native.dll",
+        "SDL2.dll",
+        "OpenImageDenoise.dll",
+        "OpenImageDenoise_core.dll",
+        "OpenImageDenoise_device_cpu.dll",
+        "tbb12.dll",
+    ) + SEXCRANDR_COMMON,
+    "linux-x64": (
+        "backplane-sexcrandr",
+        "sexcrandr-lib/libwgpu_native.so",
+        "sexcrandr-lib/libOpenImageDenoise.so.2",
+        "sexcrandr-lib/libOpenImageDenoise_core.so.2.5.1",
+        "sexcrandr-lib/libOpenImageDenoise_device_cpu.so.2.5.1",
+        "sexcrandr-lib/libtbb.so.12",
+    ) + SEXCRANDR_COMMON,
+    "linux-arm64": (
+        "backplane-sexcrandr",
+        "sexcrandr-lib/libwgpu_native.so",
+    ) + SEXCRANDR_COMMON,
+    "darwin-arm64": (
+        "backplane-sexcrandr",
+        "sexcrandr-lib/libwgpu_native.dylib",
+        "sexcrandr-lib/libOpenImageDenoise.2.dylib",
+        "sexcrandr-lib/libOpenImageDenoise_core.2.5.1.dylib",
+        "sexcrandr-lib/libOpenImageDenoise_device_cpu.2.5.1.dylib",
+        "sexcrandr-lib/libOpenImageDenoise_device_metal.2.5.1.dylib",
+        "sexcrandr-lib/libtbb.12.dylib",
+    ) + SEXCRANDR_COMMON,
+}
 
 
 def check(condition, message):
@@ -60,6 +113,42 @@ def telemetry_hub(path):
                     data = archive.extractfile(entry).read()
     check(data and b"bp-telemetry-release-v1" in data, f"missing release telemetry in {path}")
     return data
+
+
+def verify_sexcrandr(path, target):
+    wanted = set(SEXCRANDR_REQUIRED[target])
+    if path.suffix == ".zip":
+        present = set()
+        seen = set()
+        with zipfile.ZipFile(path) as archive:
+            for info in archive.infolist():
+                name = info.filename.replace("\\", "/").removeprefix("./")
+                check(not stat.S_ISLNK(info.external_attr >> 16),
+                      f"archive {path} contains symlink {name} (updater rejects links)")
+                if info.is_dir():
+                    continue
+                check(name not in seen, f"duplicate archive entry {name} in {path}")
+                seen.add(name)
+                if name in wanted:
+                    check(info.file_size > 0, f"empty SexyRendr entry {name} in {path}")
+                    present.add(name)
+    else:
+        present = set()
+        seen = set()
+        with tarfile.open(path, "r|gz") as archive:
+            for entry in archive:
+                name = entry.name.removeprefix("./")
+                check(not entry.issym() and not entry.islnk(),
+                      f"archive {path} contains symlink or hardlink {name} (updater rejects links)")
+                if entry.isdir():
+                    continue
+                check(name not in seen, f"duplicate archive entry {name} in {path}")
+                seen.add(name)
+                if name in wanted:
+                    check(entry.isfile() and entry.size > 0, f"invalid or empty SexyRendr entry {name} in {path}")
+                    present.add(name)
+    missing = sorted(wanted - present)
+    check(not missing, f"missing SexyRendr entries in {path} ({target}): {', '.join(missing)}")
 
 
 def tar_entries(path, wanted):
@@ -124,6 +213,7 @@ def verify(root, version, commit, platforms="all"):
     check(tag in installer, "wrong installer version")
     for p, name in native.items():
         telemetry_hub(root / name)
+        verify_sexcrandr(root / name, p)
         if p == "windows-x64":
             with zipfile.ZipFile(root / name) as archive:
                 check(archive.namelist().count("COMMIT") == 1 and

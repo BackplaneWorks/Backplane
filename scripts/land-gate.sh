@@ -126,6 +126,9 @@ done
 if printf '%s\n' "$changed" | grep -q -x -E 'i18n/.*|scripts/i18n-(android|ios|check)\.py|scripts/i18n-gate\.sh|mobile/android/app/src/main/java/dev/backplane/mobile/.*|mobile/ios/Shared/.*|mobile/ios/Backplane/[a-z]+\.lproj/.*'; then
   run_task "i18n" "i18n catalogs" bash "$ROOT/scripts/i18n-gate.sh"
 fi
+if printf '%s\n' "$changed" | grep -q -x -E '\.github/workflows/release\.yml|native/sexcrandr_wgpu/CMakeLists\.txt|scripts/build-sexcrandr\.sh|scripts/backplane-verify-release-assets\.py|scripts/check-linux-archive\.sh|scripts/mac-sign-payload\.sh|scripts/mac-dmg\.sh|scripts/licenses\.sh|deploy/licenses/sexcrandr/.*|test/ci/release_sexcrandr_test\.py|test/ci/check_linux_archive_test\.sh|test/update/rc-smoke\.sh'; then
+  run_task "release_sexcrandr" "SexyRendr release packaging gate" python3 -I "$ROOT/test/ci/release_sexcrandr_test.py"
+fi
 if [ "${#pids[@]}" -gt 1 ]; then
   say "running ${#pids[@]} checks in parallel (${labels[*]}) ..."
 fi

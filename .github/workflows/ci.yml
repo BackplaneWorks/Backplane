@@ -107,6 +107,8 @@ jobs:
         run: sh scripts/lint-workflows.sh
       - name: Release telemetry gates
         run: python3 test/ci/release_telemetry_test.py
+      - name: Release SexyRendr packaging gates
+        run: python3 test/ci/release_sexcrandr_test.py
       - name: Linux archive check regression tests
         run: sh test/ci/check_linux_archive_test.sh
       - name: Every commit has an approved author and committer

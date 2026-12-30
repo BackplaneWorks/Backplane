@@ -16,6 +16,9 @@ if(APPLE)
 elseif(WIN32)
     set(WGPU_PLATFORM "windows-x86_64-msvc")
     set(OIDN_PLATFORM "windows-x86_64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    set(WGPU_PLATFORM "linux-aarch64")
+    set(OIDN_PLATFORM "linux-aarch64")
 else()
     set(WGPU_PLATFORM "linux-x86_64")
     set(OIDN_PLATFORM "linux-x86_64")
@@ -25,11 +28,13 @@ set(WGPU_ROOT "${SEXCRANDR_SHARED_DIR}/third_party/wgpu/${WGPU_PLATFORM}" CACHE 
 set(OIDN_ROOT "${SEXCRANDR_SHARED_DIR}/third_party/oidn/${OIDN_PLATFORM}" CACHE PATH "Optional path to OIDN SDK")
 
 # Locate SDL2
+option(SEXCRANDR_STATIC_SDL2 "Require static SDL2::SDL2-static target" OFF)
+option(SEXCRANDR_PORTABLE "Avoid baking absolute build-machine paths into release binaries" OFF)
 set(SDL2_ROOT "" CACHE PATH "Optional path to SDL2 development kit")
 if(SDL2_ROOT)
-    list(PREPEND CMAKE_PREFIX_PATH "${SDL2_ROOT}" "${SDL2_ROOT}/cmake")
+    list(PREPEND CMAKE_PREFIX_PATH "${SDL2_ROOT}" "${SDL2_ROOT}/cmake" "${SDL2_ROOT}/lib/cmake/SDL2")
 endif()
-if(APPLE AND EXISTS "/opt/homebrew/opt/sdl2")
+if(APPLE AND NOT SDL2_ROOT AND EXISTS "/opt/homebrew/opt/sdl2")
     list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew/opt/sdl2")
 endif()
 
@@ -37,8 +42,16 @@ set(SDL2_LINK_TARGET "")
 set(SDL2_EXTRA_INCLUDES "")
 set(SDL2_EXTRA_LIBDIRS "")
 find_package(SDL2 CONFIG QUIET)
-if(TARGET SDL2::SDL2)
+if(SEXCRANDR_STATIC_SDL2)
+    if(TARGET SDL2::SDL2-static)
+        set(SDL2_LINK_TARGET SDL2::SDL2-static)
+    else()
+        message(FATAL_ERROR "SEXCRANDR_STATIC_SDL2=ON requires SDL2::SDL2-static (check SDL2_ROOT)")
+    endif()
+elseif(TARGET SDL2::SDL2)
     set(SDL2_LINK_TARGET SDL2::SDL2)
+elseif(TARGET SDL2::SDL2-static)
+    set(SDL2_LINK_TARGET SDL2::SDL2-static)
 else()
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
@@ -144,10 +157,17 @@ target_include_directories(sexcrandr_wgpu PRIVATE
     ${SDL2_EXTRA_INCLUDES}
 )
 
-target_compile_definitions(sexcrandr_wgpu PRIVATE
-    SEXCRANDR_ASSETS_DIR="${ASSETS_DIR}"
-    SEXCRANDR_SHADERS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-)
+if(SEXCRANDR_PORTABLE OR SEXCRANDR_STATIC_SDL2)
+    target_compile_definitions(sexcrandr_wgpu PRIVATE
+        SEXCRANDR_ASSETS_DIR="sexcrandr-assets"
+        SEXCRANDR_SHADERS_DIR="sexcrandr-assets/shaders"
+    )
+else()
+    target_compile_definitions(sexcrandr_wgpu PRIVATE
+        SEXCRANDR_ASSETS_DIR="${ASSETS_DIR}"
+        SEXCRANDR_SHADERS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    )
+endif()
 
 if(EXISTS "${OIDN_ROOT}/include/OpenImageDenoise/oidn.h")
     target_include_directories(sexcrandr_wgpu PRIVATE "${OIDN_ROOT}/include")

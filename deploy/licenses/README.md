@@ -15,6 +15,7 @@ notices for everything else in this archive, one folder per component.
 | `bun/` | The Bun runtime, with JavaScriptCore/WebKit and tinycc, in the program built with `bun build --compile` | backplane-browser | MIT; LGPL-2 and LGPL-2.1 (see `NOTICE.md`) |
 | `playwright-core/` | Playwright's core library, bundled into the Browser tab's helper | backplane-browser | Apache-2.0 |
 | `step2glb/` | Open CASCADE Technology 7.9.2, linked statically into the STEP mesher (`NOTICE.md`: its source and how to relink) | backplane-step2glb | LGPL-2.1 with Open CASCADE's exception |
+| `sexcrandr/` | SexyRendr's runtime and libraries: wgpu-native 29.0.1.1, Intel Open Image Denoise 2.5.1 + oneTBB (x64 & macOS arm64), SDL2 2.32.10, Dear ImGui, nlohmann/json, cgltf, stb, Roboto/Roboto Mono fonts, Poly Haven CC0 HDRIs | backplane-sexcrandr, sexcrandr-lib/ (or adjacent DLLs on Windows), sexcrandr-assets/ | Apache-2.0, MIT, zlib, OFL-1.1, CC0-1.0 |
 | `jemalloc/` | jemalloc 5.3.0, the memory allocator, compiled in through the tikv-jemalloc-sys crate. Linux x64 only | backplane-hub | BSD-2-Clause |
 | `cef/` | Chromium Embedded Framework (`LICENSE.txt`) and Chromium's own credits for every library it carries (`CREDITS.html`). Linux only | libcef.so and its files | BSD-3-Clause; Chromium's are listed in `CREDITS.html` |
 | `silero-vad/` | Silero VAD, the model dictation finds speech with | silero_vad.onnx | MIT |

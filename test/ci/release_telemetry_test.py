@@ -1,4 +1,5 @@
 """Exercise release gates locally with disposable inputs. Never publish or call GitHub."""
+import importlib.util
 import io
 import os
 from pathlib import Path
@@ -10,6 +11,13 @@ import unittest
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+_ver_spec = importlib.util.spec_from_file_location(
+    "backplane_verify_release_assets",
+    ROOT / "scripts/backplane-verify-release-assets.py",
+)
+_verifier = importlib.util.module_from_spec(_ver_spec)
+_ver_spec.loader.exec_module(_verifier)
+SEXCRANDR_REQUIRED = _verifier.SEXCRANDR_REQUIRED
 WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
 SHA = "a" * 40
 NIGHTLY = "1.2.3-nightly.20261228.1"
@@ -122,13 +130,18 @@ esac
             prefix = f"backplane-{tag}-"
             for target in targets:
                 hub = b"unconfigured" if missing == target else b"bp-telemetry-release-v1"
+                sexcrandr_files = SEXCRANDR_REQUIRED[target]
                 if target == "windows-x64":
                     with zipfile.ZipFile(root / (prefix + target + "-native.zip"), "w") as archive:
                         archive.writestr("COMMIT", SHA + "\n")
                         archive.writestr("backplane-hub.exe", hub)
+                        for rel in sexcrandr_files:
+                            archive.writestr(rel, b"fixture")
                 else:
                     with tarfile.open(root / (prefix + target + "-native.tar.gz"), "w:gz") as archive:
-                        for name, data in [("COMMIT", (SHA + "\n").encode()), ("backplane-hub", hub)]:
+                        entries = [("COMMIT", (SHA + "\n").encode()), ("backplane-hub", hub)]
+                        entries += [(rel, b"fixture") for rel in sexcrandr_files]
+                        for name, data in entries:
                             entry = tarfile.TarInfo("./" + name)
                             entry.size = len(data)
                             archive.addfile(entry, io.BytesIO(data))
