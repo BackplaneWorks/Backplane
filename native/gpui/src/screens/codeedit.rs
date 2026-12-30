@@ -56,6 +56,11 @@ pub struct Doc {
     pub head: Option<Option<String>>,
     /// The hub refused a save: the file on disk has this SHA now.
     pub conflict: Option<String>,
+    /// The saves on their way, oldest first: the request's number and the text it carries. One at a time while the line stands; `again`: Save was
+    /// pressed meanwhile; `cut`: the line broke, so an answer may never come.
+    sent: Vec<(u64, String)>,
+    again: bool,
+    cut: bool,
     pub lang: Lang,
     /// What the colours were last computed for (the text's signature).
     painted: Option<u64>,
@@ -90,7 +95,7 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     // the colours follow each change of the text (`sync` is otherwise called only when the hub's data comes)
     cx.observe(&ed, |this, _, cx| { sync(this, cx); cx.notify() }).detach();
     let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
-    this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None,
+    this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None, sent: vec![], again: false, cut: false,
         lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
     rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
 }
@@ -168,18 +173,47 @@ pub fn replace(this: &mut Backplane, all: bool, cx: &mut Context<Backplane>) {
     cx.notify();
 }
 
+/// A save's answer is told from any other's by its number (`answered`).
+const SAVE: u64 = 1 << 51;
 pub fn save(this: &mut Backplane, overwrite: bool, cx: &mut Context<Backplane>) {
-    let Some(d) = this.screens.files.doc.as_ref() else { return };
+    let thread = thread_id(this);
+    let Some(d) = this.screens.files.doc.as_mut() else { return };
     if d.load != Load::Ready || d.truncated { return }
+    d.said = trs("Saving…");
+    if !d.sent.is_empty() && !d.cut { d.again = true; return cx.notify() } // its answer names the version the next one is based on
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(SAVE);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let text = d.ed.read(cx).content.to_string();
-    let base = if overwrite { d.conflict.clone().unwrap_or_default() } else { d.sha.clone() };
-    rpc(this, "files.op", json!({"op": "save", "path": d.rel, "text": text, "base": base}), "files-save");
-    if let Some(d) = this.screens.files.doc.as_mut() { d.said = trs("Saving…"); }
+    let base = d.conflict.clone().filter(|_| overwrite).unwrap_or_else(|| d.sha.clone());
+    let p = json!({"op": "save", "path": d.rel, "text": text, "base": base, "thread": thread});
+    if this.tx.try_send(Command::Ask("files.op".into(), p, id)).is_ok() { d.sent.push((id, text)); d.cut = false; } else { d.said = trs("The hub is not reachable. Try again."); }
     cx.notify();
+}
+/// The hub's answer to a save. What it wrote is the text that was sent; what was typed since is still unsaved. True when it was one of ours.
+pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
+    if id >> 48 != SAVE >> 48 { return false }
+    // (one of a document no longer on show, or loaded anew since, says nothing of this one)
+    let Some(d) = this.screens.files.doc.as_mut() else { return true };
+    let Some(i) = d.sent.iter().position(|s| s.0 == id) else { return true };
+    let Some((_, text)) = d.sent.drain(..=i).next_back() else { return true };
+    let mut again = std::mem::take(&mut d.again);
+    let sha = reply["result"]["sha"].as_str().unwrap_or("").to_string();
+    if reply["ok"] != true { d.said = trs(&crate::hub::rpc_error(reply)); again = false; }
+    // two went out on one base, the line having broken between them: the file holds the first, nobody else's
+    else if reply["result"]["conflict"] == true && sha == d.sha { again = true; }
+    else if reply["result"]["conflict"] == true { d.conflict = Some(sha); d.said = trs("The file changed on disk since it was opened"); again = false; }
+    else { d.sha = sha; d.saved = text; d.conflict = None; d.said = tf("gpui.b.files.saved.file", &[("name", last(&d.rel).into())]); d.head = None; }
+    if again && dirty(d, cx) { save(this, false, cx) }
+    cx.notify();
+    true
+}
+/// The line is gone: a save on its way may get no answer, so the next press does not wait for it.
+pub fn cut(this: &mut Backplane) {
+    if let Some(d) = this.screens.files.doc.as_mut() && !d.sent.is_empty() && !d.cut { d.cut = true; d.again = false; d.said = trs("The hub is not reachable. Try again."); }
 }
 pub fn reload(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let Some(d) = this.screens.files.doc.as_mut() else { return };
-    d.load = Load::Loading; d.conflict = None;
+    d.load = Load::Loading; d.conflict = None; d.sent.clear(); d.again = false;
     let rel = d.rel.clone();
     rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
     cx.notify();
@@ -199,7 +233,7 @@ pub fn reveal(this: &mut Backplane, how: &str, cx: &mut Context<Backplane>) {
 
 /// The hub's answers to this module's requests. True when the tag was one of them.
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) -> bool {
-    if !matches!(tag, "files-load" | "files-save" | "files-head") { return false }
+    if !matches!(tag, "files-load" | "files-head") { return false }
     let v: Value = if ok { serde_json::from_str(why).unwrap_or(Value::Null) } else { Value::Null };
     let Some(d) = this.screens.files.doc.as_mut() else { return true };
     if ok && v["path"].as_str().map_or(false, |p| p != d.rel) { return true } // an answer about a file no longer on show
@@ -214,11 +248,6 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
             d.find_sig = None;
             *d.csv_cache.borrow_mut() = None;
             *d.diff_cache.borrow_mut() = None;
-        }
-        "files-save" => {
-            if !ok { d.said = trs(why); }
-            else if v["conflict"] == true { d.conflict = Some(v["sha"].as_str().unwrap_or("").to_string()); d.said = trs("The file changed on disk since it was opened"); }
-            else { d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = d.ed.read(cx).content.to_string(); d.conflict = None; d.said = tf("gpui.b.files.saved.file", &[("name", last(&d.rel).into())]); d.head = None; }
         }
         _ => { d.head = Some(if ok { v["head"].as_str().map(str::to_string) } else { None }); }
     }
@@ -683,6 +712,69 @@ mod tests {
             step("opened", &mut |a, cx| { open(a, "x.rs", cx); assert!(rpc_done(a, "files-load", true, &json!({"path": "x.rs", "text": "fn a() {}\nlet b = 1;", "sha": "1"}).to_string(), cx)); });
             step("typed in", &mut |a, cx| script(a, "type:// new\\n", cx).unwrap());
             step("deleted", &mut |a, cx| { let ed = a.screens.files.doc.as_ref().unwrap().ed.clone(); ed.update(cx, |c, cx| c.editor_mut(cx, |e| { e.set_selection(0..3); e.insert(""); })); });
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+    #[cfg(target_os = "linux")]
+    #[test] fn what_is_typed_while_a_save_is_on_its_way_stays_unsaved() {
+        let o = crate::screens::size_matrix::child("screens::codeedit::tests::saves_in_a_window", &crate::tmp::dir("saves-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    /// The window's own requests are taken as the hub gets them, and answered through the window's own way in for events.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: what_is_typed_while_a_save_is_on_its_way_stays_unsaved runs it in a home of its own"]
+    fn saves_in_a_window() {
+        use crate::hub::{self, Event};
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("token")).unwrap(), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                Backplane::new(w, cx, config, std::time::Instant::now())
+            })).unwrap();
+            let (tx, mut asked) = tokio::sync::mpsc::channel(64);
+            window.update(cx, |a, _, cx| {
+                a.tx = tx;
+                // the saves the hub got: how each is answered, its text and its base
+                type Way = Box<dyn Fn(Value) -> Event>;
+                let mut saves = || { let mut v: Vec<(Way, String, String)> = vec![]; while let Ok(c) = asked.try_recv() {
+                    let (p, way): (Value, Way) = match c {
+                        Command::Rpc(m, p, tag) if m == "files.op" => (p.0.clone(), Box::new(move |r: Value| if r["ok"] == true { Event::Rpc(tag, true, r["result"].to_string()) } else { Event::Rpc(tag, false, hub::rpc_error(&r)) })),
+                        Command::Ask(m, p, id) if m == "files.op" => (p, Box::new(move |r| Event::Answer(id, r))),
+                        _ => continue };
+                    if p["op"] == "save" { v.push((way, p["text"].as_str().unwrap().into(), p["base"].as_str().unwrap().into())); }
+                } v };
+                let ok = |sha: &str| json!({"ok": true, "result": {"path": "x.rs", "op": "save", "sha": sha}}); let no = |sha: &str| json!({"ok": true, "result": {"path": "x.rs", "op": "save", "conflict": true, "sha": sha}});
+                let load = |a: &mut Backplane, text: &str, sha: &str, cx: &mut Context<Backplane>| a.receive(Event::Rpc("files-load", true, json!({"path": "x.rs", "text": text, "sha": sha}).to_string()), cx);
+                let typed = |a: &mut Backplane, t: &str, cx: &mut Context<Backplane>| script(a, &format!("type:{t}"), cx).unwrap();
+                let doc = |a: &Backplane, cx: &App| { let d = a.screens.files.doc.as_ref().unwrap(); (d.saved.clone(), d.sha.clone(), dirty(d, cx), d.conflict.clone()) };
+                let s = String::from;
+
+                open(a, "x.rs", cx); load(a, "0", "s0", cx); saves();
+                // typed between the save and its answer: unsaved, and the next save carries it on the new version
+                typed(a, "a", cx); save(a, false, cx); typed(a, "b", cx); let mut on = saves(); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "a0", "s0"));
+                a.receive((on.remove(0).0)(ok("s1")), cx); assert_eq!(doc(a, cx), (s("a0"), s("s1"), true, None), "typed meanwhile, and called saved");
+                // Save pressed twice: the second waits for the first's answer, and goes by itself with what is there then
+                save(a, false, cx); typed(a, "c", cx); save(a, false, cx); let mut on = saves(); assert_eq!(on.len(), 1, "both on one version: the second would be refused");
+                a.receive((on.remove(0).0)(ok("s2")), cx); let mut on = saves(); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "cba0", "s2"));
+                a.receive((on.remove(0).0)(ok("s3")), cx); assert_eq!(doc(a, cx), (s("cba0"), s("s3"), false, None)); assert!(saves().is_empty());
+                // changed on disk, and typed on: nothing counts as saved, and Overwrite takes what is there now
+                typed(a, "d", cx); save(a, false, cx); typed(a, "e", cx); save(a, false, cx); let mut on = saves(); a.receive((on.remove(0).0)(no("else")), cx);
+                assert_eq!(doc(a, cx), (s("cba0"), s("s3"), true, Some(s("else")))); assert!(saves().is_empty(), "the person is asked first");
+                save(a, true, cx); let mut on = saves(); assert_eq!((on[0].1.as_str(), on[0].2.as_str()), ("edcba0", "else")); a.receive((on.remove(0).0)(ok("s4")), cx); assert_eq!(doc(a, cx), (s("edcba0"), s("s4"), false, None));
+                // refused: still unsaved
+                typed(a, "f", cx); save(a, false, cx); let mut on = saves(); a.receive((on.remove(0).0)(json!({"ok": false, "error": "disk full"})), cx); assert_eq!(doc(a, cx).0, "edcba0"); assert!(doc(a, cx).2);
+                // Reload during a save: its answer says nothing of the text loaded since
+                save(a, false, cx); let mut on = saves(); reload(a, cx); load(a, "disk", "s5", cx); a.receive((on.remove(0).0)(ok("s6")), cx); assert_eq!(doc(a, cx), (s("disk"), s("s5"), false, None));
+                // another file and back during a save: the same
+                typed(a, "g", cx); save(a, false, cx); let mut on = saves(); open(a, "y.rs", cx); open(a, "x.rs", cx); load(a, "disk", "s5", cx); typed(a, "h", cx); a.receive((on.remove(0).0)(ok("s7")), cx);
+                assert_eq!(doc(a, cx), (s("disk"), s("s5"), true, None)); saves();
+                // the line breaks with a save on its way: the next press does not wait for its answer; the file holding our own first save is nobody else's change
+                save(a, false, cx); typed(a, "i", cx); a.receive(Event::Error("gone".into()), cx); save(a, false, cx); let mut on = saves(); assert_eq!(on.len(), 2, "never sent again after a lost answer");
+                a.receive((on.remove(0).0)(ok("s8")), cx); assert_eq!(doc(a, cx), (s("hdisk"), s("s8"), true, None)); a.receive((on.remove(0).0)(no("s8")), cx);
+                let mut on = saves(); assert_eq!((on.len(), on[0].1.as_str(), on[0].2.as_str()), (1, "ihdisk", "s8")); a.receive((on.remove(0).0)(ok("s9")), cx); assert_eq!(doc(a, cx), (s("ihdisk"), s("s9"), false, None));
+            }).unwrap();
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });
     }

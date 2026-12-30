@@ -229,7 +229,7 @@ impl Backplane {
         // told to every window up to 30 times a second while any page moves: it only wakes the fetcher, and the picture that comes draws its own pane
         let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
-        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();self.screens.mgmt.plan_ui.note_pending = None;} // i18n-ok: protocol status
+        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();self.screens.mgmt.plan_ui.note_pending = None;screens::codeedit::cut(self);} // i18n-ok: protocol status
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
                 self.lost=Some(Instant::now());
@@ -311,6 +311,7 @@ impl Backplane {
                 eprintln!("GPUI_LOG {}",serde_json::json!({"hub":"using","text":home.clone().unwrap_or_default()}));self.hub_upd_ready=false;selfupdate::set_using(home.as_deref());self.screens.offers.on_home=home;cx.notify();},
             Event::Answer(id,reply) if self.studio_answer(id,&reply,cx)=>{},
             Event::Answer(id,reply) if self.remote_answer(id,&reply,cx)=>{},
+            Event::Answer(id,reply) if screens::codeedit::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::order::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::hubpick::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::mgmt::answered(self,id,&reply,cx)=>{},
