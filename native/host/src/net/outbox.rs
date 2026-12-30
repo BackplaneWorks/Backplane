@@ -45,8 +45,11 @@ impl Out {
     }
     /// The push out ended: through (up to `to`), or not (its items go back first).
     pub fn done(&mut self, ok: bool, to: u64) {
-        if ok { self.flight_lost = false; self.acked = to; self.clean = true; self.busy = false; self.flight.clear(); self.ffrom = 0; self.hold = false; self.fails = 0 }
+        if ok { self.flight_lost = false; self.acked = to; self.clean = !self.lost; self.busy = false; self.flight.clear(); self.ffrom = 0; self.hold = false; self.fails = 0 }
         else {
+            // Overflow during the flight already requires a pull. Replaying the older
+            // batch in front of the surviving tail would hide the missing middle.
+            if self.lost { self.flight.clear() }
             let fl = std::mem::take(&mut self.flight);
             if !fl.is_empty() { self.from = self.ffrom }
             let mut back = fl; back.append(&mut self.items); self.items = back;
