@@ -200,12 +200,13 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         let cli = bin.join("blood-kicad-cli");
         let ecad = bin.join("backplane-ecad");
+        let tmp = d.join("launched.tmp");
         let marker = d.join("launched.txt");
         let board = d.join("demo.kicad_pcb");
         std::fs::write(&board, "(kicad_pcb)").unwrap();
         std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(&ecad, format!("#!/bin/sh\nprintf '%s' \"$1\" > {}\n", marker.display())).unwrap();
+        std::fs::write(&ecad, format!("#!/bin/sh\nprintf '%s' \"$1\" > {} && mv {} {}\n", tmp.display(), tmp.display(), marker.display())).unwrap();
         std::fs::set_permissions(&ecad, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let res = super::run(cli.to_str().unwrap(), "pcbnew", board.to_str().unwrap()).unwrap();
