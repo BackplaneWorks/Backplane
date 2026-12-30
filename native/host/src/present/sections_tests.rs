@@ -2635,6 +2635,103 @@ fn lazy_query_and_task_folders_parity_and_bench() {
 
 
 
+// For a slow-filesystem comparison on Linux, run this test with --nocapture
+// under strace -f -e inject=statx:delay_enter=1ms. Gate on work, not wall time.
+#[test]
+fn large_project_fold_round_trip() {
+    use crate::present::{merged::CachedMerged, offdisk};
+    use std::time::Duration;
+    use std::sync::Arc;
+    let _guard = proj_row_cache_test_lock();
+    clear_proj_row_cache();
+    let mut s = st(&[set("sidebar.attention", "off", NOW)]);
+    let dir = crate::plat::tmp::canonical("fold-project");
+    let root = dir.to_string_lossy().into_owned();
+    for i in 0..2000 { std::fs::write(dir.join(format!("part-{i}.txt")), "x").unwrap(); }
+    // A merged name such as desk/p0 differs from the local project id.
+    for i in 0..112 {
+        let pid = format!("p{i}");
+        s.apply(&pc(&pid, &pid, if i == 0 { &root } else { "" }, NOW - 5000));
+        if i < 2 { s.apply(&set(&format!("sidebar.pin.desk/{pid}"), "1", NOW)); }
+        for j in 0..if i == 0 { 3000 } else { 114 } {
+            let id = format!("t{i}_{j}");
+            let mut e = tc(&id, &pid, NOW - 4000 + j);
+            if i == 0 && j % 10 == 0 {
+                let worktree = dir.join(".backplane/worktrees").join(&id);
+                std::fs::create_dir_all(&worktree).unwrap();
+                e["worktree"] = json!(worktree);
+            }
+            s.apply(&e);
+            if j % 2 == 0 {
+                s.apply(&json!({"$":"ThreadSettled","id":id,"manual":true,"at":NOW-500}));
+            } else if i == 0 && j < 8 {
+                s.apply(&turn(&id, "running", NOW-20));
+            }
+        }
+    }
+    let cm = CachedMerged::from_merged(&rows_of(&s), &s, &[]);
+    let open = HashSet::from(["proj-done:desk/p0".to_owned()]);
+    let c = Ctx { hub: "local", now: NOW, query: "", open: &open, selected: "" };
+    let render = |s: &State| {
+        let (mut rows, deferred) = cm.hydrate_lazy_all(s, &[]);
+        build_and_jump_cached_with_page_lazy_far_deferred_arcs(
+            s, &[], &mut rows, LazySource { cm: &cm, deferred: &deferred }, &Value::Null,
+            &c, Some(Value::Null), Some(Value::Null), None, None, false,
+        ).0
+    };
+    assert!(cached_project_fold(&s, &cm, "missing", NOW).is_none());
+    let active = |sections: &[Arc<Value>]| sections.iter().find(|sec| sec["id"] == "active").unwrap().clone();
+    // Same warmed Files view on both paths. The reference re-joins threads,
+    // bumps the global revision and reads the directory like a file press.
+    let listing = |legacy: bool| {
+        let mode = if legacy { offdisk::Mode::Press } else {
+            offdisk::for_action("project-fold", || panic!("fold asked for the folder"))
+        };
+        let d = offdisk::Drawing::start(mode, Arc::new(|| {}));
+        let r = dir.to_path_buf();
+        let files = offdisk::kept("fold-list", &root, Duration::from_secs(60), move || {
+            assert!(legacy, "fold read the directory");
+            crate::files::dir::list(&r, "").unwrap()
+        }).unwrap();
+        assert!(d.missed().is_empty());
+        files.len()
+    };
+    let bytes = listing(true);
+    assert!(bytes > 0);
+    for legacy in [true, false] {
+        let generation = hw_cache_gen();
+        drop(render(&s));
+        let other = active(&render(&s));
+        for folded in [true, false, true, false] {
+            let start = std::time::Instant::now();
+            let action = if legacy {
+                act(&s, &rows_of(&s), "project-fold", "desk/p0", &Value::Null, NOW)
+            } else {
+                cached_project_fold(&s, &cm, "desk/p0", NOW)
+            };
+            let (k, v) = action.unwrap().sets.pop().unwrap();
+            let action_time = start.elapsed();
+            let rev = s.proj_sidebar_global_rev;
+            s.apply(&set(&k, &v, NOW));
+            if legacy { s.proj_sidebar_global_rev += 1; }
+            assert_eq!(listing(legacy), bytes);
+            let sections = render(&s);
+            eprintln!("legacy={legacy} fold={folded} action={action_time:?} total={:?}", start.elapsed());
+            if !legacy {
+                assert_eq!(s.proj_sidebar_global_rev, rev);
+                // A hardware change from another test legitimately invalidates every section.
+                if hw_cache_gen() == generation {
+                    assert!(Arc::ptr_eq(&other, &active(&sections)), "unrelated section was rebuilt");
+                }
+            }
+            let p = sections.iter().flat_map(|sec| sec["rows"].as_array().into_iter().flatten()).find(|p| p["nav"] == "desk/p0").unwrap();
+            assert_eq!(p["folded"], folded);
+            assert_eq!(p["threads"].as_array().unwrap().len(), if folded { 0 } else { PAGE });
+            assert_eq!(p["done"].as_array().map_or(0, Vec::len), if folded { 0 } else { PAGE });
+        }
+    }
+}
+
 #[test]
 fn renaming_a_thread_to_a_tied_title_preserves_jump_order() {
     let _guard = proj_row_cache_test_lock();

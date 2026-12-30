@@ -247,6 +247,7 @@ impl Backplane {
             Event::NetWake=>{self.wake_at=Some(Instant::now());self.m("net",serde_json::json!({"event":"hub_reachable_again"}));},
             Event::Picture(r,timing)=>{
                 self.screens.hubbar.snapshot = r["shown"].is_object();
+                self.screens.parts.project_fold.picture(&mut self.data, &r["shown"]);
                 let t_apply=Instant::now();self.ui_epoch+=1;
                 if let Some(w)=self.wake_at.take(){self.reconnected=true;self.m("net",serde_json::json!({"event":"reconnected","ms":(w.elapsed().as_secs_f64()*1e6).round()/1e3}));}
                 let mut r=r;let prev=self.data["thread"].take();let prev_bot=self.data["bot"].take();self.data=r["shown"].take();self.sync_room_posts();{use screens::attach_ends::keep;let open:Vec<&str>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str()).collect();keep(&prev,&mut self.data["thread"],&open);keep(&prev_bot,&mut self.data["bot"],&open);}screens::sound::on_data(&self.data);if self.screens.streamer.why.is_some(){self.streamer_apply(cx);}mousecfg::apply(&self.data["mouse"]);crate::viewers::kicad_pane::test_hold_key(&mut self.data);screens::picker::reconcile_fav_pending(&self.data["thread"],&mut self.screens.pick.fav_pending);self.screens.settings_ui.in_flight.reconcile(&self.data["settings"]);self.picker_migrate_local_favs();self.picture_applied(cx);self.kicad_warm();screens::histbar::picture(self);
@@ -815,7 +816,9 @@ impl Backplane {
         }
         cx.notify();}
     /// An action for the hub from a click or key; one that goes somewhere (projects::leaves_page) closes the project's page first.
-    pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if action=="room" {self.clear_transient_error();} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(whose::now(action,&value));cx.notify();}
+    pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){
+        if action == "project-fold" { self.press_project_fold(value, cx); return }
+        if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if action=="room" {self.clear_transient_error();} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(whose::now(action,&value));cx.notify();}
     /// Clear a thread- or project-scoped refusal/error banner on navigation, keeping connection loss
     /// and tracked project-push refusal notices visible (the dismiss button can still clear them).
     fn clear_transient_error(&mut self) {

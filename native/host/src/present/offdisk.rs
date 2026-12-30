@@ -43,7 +43,7 @@ pub enum Mode {
 pub(super) fn for_action(action: &str, ask: impl FnOnce() -> Option<Duration>) -> Mode {
     match action {
         "" => Mode::Draw,
-        "draft" | "fold" | "proj-find-q" | "native-sidebar-page" => Mode::Cached,
+        "draft" | "fold" | "project-fold" | "proj-find-q" | "native-sidebar-page" => Mode::Cached,
         _ => ask().map_or(Mode::Press, Mode::Silent),
     }
 }
@@ -238,7 +238,7 @@ mod tests {
         let look = || { let c = calls.clone(); move || { c.fetch_add(1, SeqCst); true } };
         { let _d = Drawing::start(Mode::Press, tell.clone()); assert_eq!(kept("t-edit", "a", LONG, look()), Some(true)); }
         calls.store(0, SeqCst);
-        for action in std::iter::repeat_n("draft", 12).chain(["fold", "proj-find-q", "native-sidebar-page"]) {
+        for action in std::iter::repeat_n("draft", 12).chain(["fold", "project-fold", "proj-find-q", "native-sidebar-page"]) {
             let d = Drawing::start(for_action(action, || panic!("asked the folder for {action}")), tell.clone());
             assert!(!looks());
             assert_eq!(kept("t-edit", "a", LONG, look()), Some(true));
@@ -255,20 +255,26 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_never_replays_on_a_miss_or_a_changed_listing() {
+    fn cached_actions_never_replay_on_a_miss_or_a_changed_listing() {
+        for (action, what) in [("draft", "t-draft"), ("project-fold", "t-project-fold")] {
+            check_cached_action(action, what);
+        }
+    }
+
+    fn check_cached_action(action: &str, what: &'static str) {
         let (n, tell) = told();
         let me = std::thread::current().id();
-        let d = Drawing::start(for_action("draft", || None), tell);
+        let d = Drawing::start(for_action(action, || panic!("folder probe for {action}")), tell);
         let look = |v: u32| move || { assert_ne!(me, std::thread::current().id()); v };
-        assert_eq!(kept("t-draft", "a", LONG, look(1)), None);
+        assert_eq!(kept(what, "a", LONG, look(1)), None);
         assert!(d.missed().is_empty());
         until("first answer", || n.load(SeqCst) == 1);
-        assert_eq!(kept_at("t-draft", "a", LONG, 1, look(2)), Some(1));
+        assert_eq!(kept_at(what, "a", LONG, 1, look(2)), Some(1));
         assert!(d.missed().is_empty());
         until("watcher change", || n.load(SeqCst) == 2);
-        assert_eq!(kept_at("t-draft", "a", Duration::ZERO, 1, look(3)), Some(2));
+        assert_eq!(kept_at(what, "a", Duration::ZERO, 1, look(3)), Some(2));
         until("aged answer", || n.load(SeqCst) == 3);
-        assert_eq!(kept_at("t-draft", "a", LONG, 1, look(4)), Some(3));
+        assert_eq!(kept_at(what, "a", LONG, 1, look(4)), Some(3));
     }
 
     /// A press looks itself when its folder has answered. In a silent folder it takes what is kept, one look is made behind it, and the page is told of its end.

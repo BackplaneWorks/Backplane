@@ -23,7 +23,7 @@ impl Render for Part {
 
 /// The window's parts, made on first use, and the controls each drew (the e2e inventory; the root's own are `Backplane::controls`).
 #[derive(Default)]
-pub struct Parts { views: Vec<(Draw, Entity<Part>)>, pub side_ctl: Vec<CtlEntry>, pub crew_ctl: Vec<CtlEntry>, pub focus_ctl: Vec<CtlEntry>, pub projects_ctl: Vec<CtlEntry>, pub rows_ctl: Vec<CtlEntry>, ticking: Vec<usize> }
+pub struct Parts { pub project_fold: crate::screens::sections::ProjectFold, views: Vec<(Draw, Entity<Part>)>, pub side_ctl: Vec<CtlEntry>, pub crew_ctl: Vec<CtlEntry>, pub focus_ctl: Vec<CtlEntry>, pub projects_ctl: Vec<CtlEntry>, pub rows_ctl: Vec<CtlEntry>, ticking: Vec<usize> }
 impl Parts {
     /// Notify only `draw`'s cached part so region-local updates skip rebuilding the rest of the window. Returns false if `draw` has not been rendered yet.
     pub fn notify(&self, draw: Draw, cx: &mut Context<Backplane>) -> bool {
