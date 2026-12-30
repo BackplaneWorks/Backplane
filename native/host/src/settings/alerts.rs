@@ -229,6 +229,28 @@ pub fn start(hub: &Arc<Hub>) -> Arc<Desks> {
     d
 }
 
+/// How long after the person last did something in a focused window what it shows counts as read by them.
+async fn read_window(hub: &Hub) -> u64 {
+    match crate::push::desk_timeout_s(hub.setting(crate::push::DESK_TIMEOUT).await.as_deref()) { 0 => WINDOW_S, t => t }
+}
+impl Desks {
+    /// The person has the thread's newest reply in front of them: the marks of a read thread (`Policy::read`), none when it is read already or is another
+    /// machine's. The write follows; nobody waits for it.
+    async fn mark_read(&self, hub: &Arc<Hub>, thread: &str, now: u64) {
+        if hub.far().map_or(false, |f| f.has(thread)) { return }
+        let evs = if let Some(pol) = crate::statehost::policy_of(hub) { pol.read(thread, now) }
+            else if let Some(pol) = crate::statehost::policies() { pol.read(thread, now).await }
+            else { vec![] };
+        if evs.is_empty() { return }
+        let hub = hub.clone();
+        #[cfg(test)] let held = self.held();
+        tokio::spawn(async move {
+            #[cfg(test)] let _held = held;
+            let _ = hub.commit_many(&evs).await;
+        });
+    }
+}
+
 struct DeskRpc(Arc<Desks>);
 impl RpcHandler for DeskRpc {
     fn methods(&self) -> &'static [&'static str] { &["desk.look", "tray.quit"] }
@@ -256,36 +278,9 @@ impl RpcHandler for DeskRpc {
             };
             self.0.say_full(who.client, thread, focused, now, active_at, kind);
             // Only an actively interacting focused desk marks a thread seen/read (an unattended idle window heartbeat must NOT cancel deferred pushes or mark threads read).
-            let active_now = if focused && !thread.is_empty() && active_at > 0 {
-                let timeout_s = crate::push::desk_timeout_s(hub.setting(crate::push::DESK_TIMEOUT).await.as_deref());
-                let read_window = if timeout_s > 0 { timeout_s } else { WINDOW_S };
-                now < active_at.saturating_add(read_window)
-            } else {
-                false
-            };
-            if active_now {
+            if focused && !thread.is_empty() && active_at > 0 && now < active_at.saturating_add(read_window(hub).await) {
                 if let Some(h) = hub.rpc_for("push.seen") { let _ = h.call(hub, who, &Value::Null, "push.seen", &json!({"thread":thread})).await; }
-                if !hub.far().map_or(false, |f| f.has(thread)) {
-                    let evs = if let Some(pol) = crate::statehost::policy_of(hub) {
-                        pol.read(thread, now)
-                    } else if let Some(pol) = crate::statehost::policies() {
-                        pol.read(thread, now).await
-                    } else {
-                        vec![]
-                    };
-                    if !evs.is_empty() {
-                        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                            let hub_c = hub.clone();
-                            #[cfg(test)] let held = self.0.held();
-                            rt.spawn(async move {
-                                #[cfg(test)] let _held = held;
-                                let _ = hub_c.commit_many(&evs).await;
-                            });
-                        } else {
-                            let _ = hub.commit_many(&evs).await;
-                        }
-                    }
-                }
+                self.0.mark_read(hub, thread, now).await;
             }
             vec![json!({"t":"reply","id":id,"ok":true})]
         })
@@ -299,6 +294,20 @@ impl Observer for Alerts {
             // a need answered: the desk that was told about it closes its notification
             if e["$"] == "AskOpened" { if let (Some(id), Some(th)) = (e["id"].as_str(), e["thread"].as_str()) { self.0.needs.lock().unwrap().opened(id, th); } continue }
             if e["$"] == "AskClosed" { if let Some((th, c, key)) = e["id"].as_str().and_then(|id| self.0.needs.lock().unwrap().closed(id)) { hub.push(c, clear_frame(&th, &key)); } continue }
+            // a turn that ends in front of the person: the reply that is not announced to them (`seen`) is read. A window nobody has touched for a while still
+            // holds the notification but reads nothing, as its `desk.look` does. From the turn, not its alert: alerts can be off, and a turn that goes on by
+            // itself has none.
+            if e["$"] == "TurnChanged" && matches!(e["state"].as_str(), Some("completed" | "failed")) {
+                let (Some(thread), now) = (e["thread"].as_str(), now_ms() / 1000) else { continue };
+                if !seen(&self.0.live(hub), thread, now) || tokio::runtime::Handle::try_current().is_err() { continue }
+                let (hub, desks, thread) = (hub.clone(), self.0.clone(), thread.to_string());
+                #[cfg(test)] let held = desks.held();
+                tokio::spawn(async move {
+                    #[cfg(test)] let _held = held;
+                    if presence_state(&desks.live(&hub), &thread, now, read_window(&hub).await) == Presence::ActiveSameThread { desks.mark_read(&hub, &thread, now).await }
+                });
+                continue
+            }
             if e["$"] != "SettingSet" { continue }
             // a secret an agent waits on: the desk used last is told, whatever it shows (the box is easy to miss in a thread not open); its end closes the notification
             if let Some(name) = e["key"].as_str().and_then(|k| k.strip_prefix(crate::push::SECRET)) {
@@ -405,5 +414,37 @@ mod tests {
         assert!(recv_notify(&mut o2).await.is_none());
         let _ = (&mut c1, &mut c2);
     }
-
+    /// An answer that ends in front of the person is read; one that ends with nobody there, or in a window behind or left alone, is not.
+    #[tokio::test(flavor = "multi_thread")] async fn an_answer_that_ends_on_show_is_read() {
+        let n = crate::net::peering::tests::node_extra("alerts-read", false, false, None).await;
+        let hub = n.hub.clone(); let d = start(&hub);
+        let pol = crate::statehost::start_unshared(hub.clone()); for _ in 0..500 { if pol.booted() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await } assert!(pol.booted());
+        hub.commit(&json!({"$":"ThreadCreated","id":"t1","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})).await.unwrap();
+        let (mut c1, _) = hub.connect(false); let _o1 = hub.attach(c1.client); let (mut c2, _) = hub.connect(false); let _o2 = hub.attach(c2.client);
+        let marks = || hub.store.all().iter().filter(|l| l.contains("\"autosettle.read.t1\"")).count();
+        // (window 1, window 2, the setting notify.settled) and whether the answer that ends then is read
+        let look = |th: &str, focused: bool, idle_s: u64| json!({"thread":th,"focused":focused,"interacted_at_ms":now_ms() - idle_s * 1000});
+        let cases = [
+            ("on show in front", ("t1", true, 0), ("t9", false, 0), "on", true),
+            ("alerts are off", ("t1", true, 0), ("t9", false, 0), "off", true),
+            ("the other window shows it", ("t9", false, 0), ("t1", true, 0), "on", true),
+            ("the window is behind", ("t1", false, 0), ("t9", true, 0), "on", false),
+            ("another thread is on show", ("t9", true, 0), ("t9", false, 0), "on", false),
+            ("nobody has touched the window for ten minutes", ("t1", true, 600), ("t9", false, 0), "on", false),
+        ];
+        for (i, (what, one, two, alerts, read)) in cases.into_iter().enumerate() {
+            let at = now_ms() / 1000;
+            hub.commit(&json!({"$":"SettingSet","key":"notify.settled","value":alerts,"at":at})).await.unwrap();
+            for (c, (th, focused, idle_s)) in [(&mut c1, one), (&mut c2, two)] { let r = hub.request(c, &json!({"id":1,"m":"desk.look","p":look(th, focused, idle_s)})).await; assert_eq!(r[0]["ok"], true, "{r:?}"); }
+            d.idle().await; let before = marks();
+            hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":format!("u{i}"),"role":"user","text":"go","at":at}), json!({"$":"TurnChanged","thread":"t1","state":"running","at":at})]).await.unwrap();
+            for part in 0..5 { hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":format!("a{i}-{part}"),"role":"assistant","text":"a paragraph","at":at})).await.unwrap(); }
+            d.idle().await; assert_eq!(marks(), before, "{what}: nothing is written while it runs");
+            hub.commit(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":at})).await.unwrap();
+            d.idle().await;
+            assert_eq!(hub.setting("autosettle.output.t1").await.unwrap_or_default(), format!("a{i}-4"));
+            assert_eq!(hub.setting("autosettle.read.t1").await.unwrap_or_default() == format!("a{i}-4"), read, "{what}");
+            assert_eq!(marks(), before + read as usize, "{what}: one line for the turn at most");
+        }
+    }
 }
