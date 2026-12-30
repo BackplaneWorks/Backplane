@@ -117,8 +117,12 @@ pub fn put_away(this: &mut Backplane, cx: &mut Context<Backplane>) {
 }
 /// What is unsaved, for whoever closes the window (closing.rs).
 fn tell(this: &Backplane, cx: &App) {
-    let ui = &this.screens.files;
-    crate::closing::texts(ui.doc.iter().chain(&ui.kept).filter(|d| holds(d, cx)).map(|d| d.told.clone()).collect());
+    crate::closing::texts(close_names(&this.screens.files, |d| holds(d, cx)));
+}
+fn close_names(ui: &super::filesui::FilesUi, mut check: impl FnMut(&Doc) -> bool) -> Vec<std::path::PathBuf> {
+    // put_away only keeps unsaved documents and answered removes clean ones.
+    // Only the visible document can change with each keystroke.
+    ui.doc.iter().filter(|d| check(d)).chain(&ui.kept).map(|d| d.told.clone()).collect()
 }
 // Reload is still waiting for a replacement. Keep the old words in the close question.
 fn holds(d: &Doc, cx: &App) -> bool { !d.sent.is_empty() || d.ed.read(cx).content.as_ref() != d.saved }
@@ -955,6 +959,12 @@ mod tests {
                 show(a, "ta", "w.rs", cx); is("a clean one", on(a, cx), "w.rs loading"); texts(a, &mut rx, cx);
                 // the 32 last are kept (y.rs is the first of them); one more, and the oldest goes, with a word
                 for i in 0..31 { show(a, "ta", &format!("n{i}.rs"), cx); texts(a, &mut rx, cx); typed(a, "N ", cx); } show(a, "ta", "w.rs", cx); texts(a, &mut rx, cx); is("32 kept", a.note.clone(), "");
+                let ui = &a.screens.files;
+                let mut checks = 0;
+                let names = close_names(ui, |d| { checks += 1; holds(d, cx) });
+                let all: Vec<_> = ui.doc.iter().chain(&ui.kept).filter(|d| holds(d, cx)).map(|d| d.told.clone()).collect();
+                assert_eq!(names, all);
+                assert_eq!((names.len(), checks), (32, 1));
                 typed(a, "W ", cx); show(a, "ta", "v.rs", cx); texts(a, &mut rx, cx); is("the 33rd", a.note.contains("y.rs").to_string(), "true");
                 show(a, "ta", "n0.rs", cx); is("the next oldest", on(a, cx), "*n0.rs N ta:n0.rs"); show(a, "ta", "y.rs", cx); is("the oldest", on(a, cx), "y.rs loading");
                 assert!(bad.is_empty(), "\n{}", bad.join("\n"));
