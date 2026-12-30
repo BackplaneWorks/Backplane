@@ -384,6 +384,37 @@ where F: Fn(&'static str, Value) -> Fut, Fut: std::future::Future<Output = Value
     Ok(n)
 }
 
+async fn finish_headless<F, Fut>(call: &F, doc: &Value, sch: &str, pro: &str, sheets_clean: bool, plan: Plan, refs: &[String], field: &str, value: &str) -> Result<(usize, String, Vec<String>), String>
+where F: Fn(&'static str, Value) -> Fut, Fut: std::future::Future<Output = Value> {
+    // Omit sheet_path to ask KiCad about the entire hierarchy. Even after CMA_DROP
+    // a refused EndCommit can leave edits live, but closing would lose earlier work too.
+    let mut root = doc.clone();
+    if let Some(d) = root.as_object_mut() { d.remove("sheet_path"); }
+    let clean = !plan.todo.is_empty() && sheets_clean && ok_of(&call("kiapi.common.commands.GetDocumentModifiedState",
+        json!({"document": root})).await).is_ok_and(|m| m["state"] == "DMS_UNMODIFIED");
+    let discard = |why: String| async move {
+        if !clean { return why }
+        match ok_of(&call("kiapi.common.commands.CloseDocument", json!({"document": doc})).await) {
+            Ok(_) => why, Err(e) => format!("{why}. CloseDocument: {e}"),
+        }
+    };
+    let n = match commit(call, &plan.todo, field, refs, value).await {
+        Ok(n) => n, Err(e) => return Err(discard(e).await),
+    };
+    if n > 0 {
+        if let Err(e) = read_back(call, doc, Some(sch), &plan, refs, field, value).await { return Err(discard(e).await) }
+        ok_of(&call("kiapi.common.commands.SaveDocument", json!({"document": doc})).await).map_err(|e| format!("SaveDocument: {e}"))?;
+    }
+    // A live match alone cannot confirm even a no-op without an editor.
+    let project = std::path::Path::new(pro).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let (file, targets, f, v) = (sch.to_owned(), plan.targets, field.to_owned(), value.to_owned());
+    if !tokio::task::spawn_blocking(move || saved_shows(&sheet_texts(&file), &targets, &project, &f, &v)).await.unwrap_or(false) {
+        if n == 0 { return Err(format!("{field} = {value} for {} is in the open copy but is not saved yet.", refs.join(", "))) }
+        return Err(format!("the schematic was saved, but the saved file does not show {field} = {value} for {}: not kept", refs.join(", ")))
+    }
+    Ok((n, plan.was, plan.shared))
+}
+
 /// `mgmt.bom.edit`: {via: "kicad"|"file", changed}.
 pub async fn edit(hub: &Arc<Hub>, pro: &str, sch: &str, p: &Value) -> Result<Value, String> {
     if crate::copy::on() { return Err("a hub on a copied log (BACKPLANE_COPY=1) writes no design".into()) }
@@ -465,16 +496,9 @@ pub async fn edit(hub: &Arc<Hub>, pro: &str, sch: &str, p: &Value) -> Result<Val
         if !live.reserve_cleanup() || crate::agents::design::raw_commit_open(pro) {
             return Err("A KiCad edit is in progress. Retry the BOM change when it finishes.".into())
         }
-        let n = commit(&call, &plan.todo, &field, &refs, &value).await?;
-        if n > 0 {
-            read_back(&call, &doc, Some(&doc_path), &plan, &refs, &field, &value).await?;
-            ok_of(&call("kiapi.common.commands.SaveDocument", json!({"document": doc})).await).map_err(|e| format!("SaveDocument: {e}"))?;
-            let (t, targets, project, f, v) = (sheet_texts(&doc_path), plan.targets, std::path::Path::new(pro).file_stem().unwrap_or_default().to_string_lossy().into_owned(), field.clone(), value.clone());
-            if !tokio::task::spawn_blocking(move || saved_shows(&t, &targets, &project, &f, &v)).await.unwrap_or(false) {
-                return Err(format!("the schematic was saved, but the saved file does not show {field} = {value} for {}: not kept", refs.join(", ")))
-            }
-        }
-        Ok::<(usize, String, Vec<String>), String>((n, plan.was, plan.shared))
+        let sheets_clean = !plan.todo.is_empty() && (!super::blood::is_cli(&ipc::runtime(hub).await.cli)
+            || super::blood::schematics_clean(pro).await);
+        finish_headless(&call, &doc, &doc_path, pro, sheets_clean, plan, &refs, &field, &value).await
     }.await;
     ag.lock_http("release", &json!({"name": name, "holder": holder})).await;
     let (n, was, shared) = r?;
@@ -541,6 +565,50 @@ mod tests {
             if ty.ends_with(fail) && !fail.is_empty() && log.lock().unwrap().iter().filter(|(t, _)| t.ends_with(fail)).count() == 1 { return json!({"ok": false, "error": "no"}) }
             match ty { "kiapi.common.commands.GetItems" => json!({"ok": true, "message": {"items": [sym("R1", 1, vec![])]}}), "kiapi.common.commands.BeginCommit" => json!({"ok": true, "message": {"id": {"value": "c1"}}}), _ => json!({"ok": true, "message": {}}) }
         }) }
+    }
+    #[tokio::test] async fn refused_commit_and_two_retries_never_save_or_claim_success() {
+        let doc = json!({"type": "DOCTYPE_SCHEMATIC", "sheet_path": {"path": [{"value":"root"}]}});
+        let state = std::cell::Cell::new("DMS_UNMODIFIED");
+        let closes = std::cell::Cell::new(0);
+        let refs = vec!["U1".to_string()];
+        let disk: Vec<_> = (1..=3).map(|unit| sym("U1", unit, vec![])).collect();
+        let live = std::cell::RefCell::new(disk.clone());
+        let call = |ty: &'static str, msg: Value| std::future::ready(match ty.rsplit('.').next().unwrap() {
+            "GetDocumentModifiedState" => {
+                assert_eq!(msg["document"], json!({"type": "DOCTYPE_SCHEMATIC"}));
+                json!({"ok": state.get() != "error", "message": {"state": state.get()}})
+            }
+            "BeginCommit" => json!({"ok": true, "message": {"id": {"value": "c1"}}}),
+            "UpdateItems" => { live.replace(msg["items"].as_array().unwrap().clone()); json!({"ok": true}) }
+            "EndCommit" if msg["action"] == "CMA_COMMIT" => json!({"ok": false, "error": "Duplicate connectivity source identity"}),
+            "EndCommit" => json!({"ok": true}), // CMA_DROP leaves the edits live
+            "CloseDocument" => { closes.set(closes.get() + 1); live.replace(disk.clone()); json!({"ok": true}) }
+            _ => panic!("unexpected command {ty}, especially SaveDocument"),
+        });
+        let edit = |sheets_clean| {
+            let plan = plan_sheets(&[(doc.clone(), live.borrow().clone())], &refs, "value", "22k");
+            finish_headless(&call, &doc, "/missing/root.kicad_sch", "root.kicad_pro", sheets_clean, plan, &refs, "value", "22k")
+        };
+        for _ in 0..3 {
+            assert_eq!(edit(true).await.unwrap_err(), "EndCommit: Duplicate connectivity source identity");
+            assert_eq!(*live.borrow(), disk);
+        }
+        assert_eq!(closes.get(), 3);
+        live.replace(disk.iter().cloned().map(|it| set_field(it, "value", "22k")).collect());
+        assert!(edit(true).await.unwrap_err().contains("open copy but is not saved yet"));
+        assert_eq!(closes.get(), 3);
+        for (before, sheets_clean) in [("DMS_MODIFIED", true), ("error", true), ("unknown", true), ("DMS_UNMODIFIED", false)] {
+            state.set(before);
+            let mut prior = disk.clone();
+            prior[0] = set_field(prior[0].clone(), "mpn", "agent");
+            live.replace(prior);
+            assert_eq!(edit(sheets_clean).await.unwrap_err(), "EndCommit: Duplicate connectivity source identity");
+            assert_eq!(current(&live.borrow()[0], "mpn"), "agent");
+            let unsaved = live.borrow().clone();
+            assert!(edit(sheets_clean).await.unwrap_err().contains("open copy but is not saved yet"));
+            assert_eq!(*live.borrow(), unsaved);
+            assert_eq!(closes.get(), 3);
+        }
     }
     #[tokio::test] async fn a_commit_is_always_ended_on_the_schematic() {
         let doc = json!({"type": "DOCTYPE_SCHEMATIC", "sheet_path": {}});
