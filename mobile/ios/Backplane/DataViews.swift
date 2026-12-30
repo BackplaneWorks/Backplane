@@ -758,6 +758,7 @@ struct DataThreadsView: View {
                         .foregroundStyle(paneBadgeColor(info.tone))
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(paneBadgeColor(info.tone).opacity(0.14), in: Capsule())
+                        .dChromeCap()
                 }
                 Spacer(minLength: 8)
                 Image(systemName: open ? "chevron.down" : "chevron.right")
@@ -765,7 +766,7 @@ struct DataThreadsView: View {
                     .foregroundStyle(BackplaneDesign.dim)
                     .frame(width: 20)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 16).padding(.vertical, 6)
             .frame(minHeight: 50)
             .background(BackplaneDesign.panel)
             .overlay(alignment: .top) { DLine() }
@@ -1124,7 +1125,7 @@ struct DataThreadsView: View {
     }
     /// A bot's mood as the pill ranks it (Home.crewTopPlan): asks, works or neither.
     private func crewMood(_ b: DBot) -> String { botNeeds(b) ? "wait" : (botStatusInfo(b).tone == "run" ? "work" : "idle") }
-    /// The title bar's crew switcher: the word, how many bots there are (in red while one other than Bub asks) and a chevron; a press slides up
+    /// The title bar's crew switcher: the word, how many bots there are, a red dot while one other than Bub asks, and a chevron; a press slides up
     /// every bot with its cat, name and status. No faces here: Bub's is in the action bar, the others' in the sheet and the Crew pane.
     @ViewBuilder private var crewPill: some View {
         let bots = crewBots
@@ -1133,13 +1134,14 @@ struct DataThreadsView: View {
             Button { crewSheet = true } label: {
                 HStack(spacing: 5) {
                     Text(Tr.t("Crew")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.text)
-                    Text(verbatim: "\(bots.count)").dmono(12, bold: true).foregroundStyle(asks ? BackplaneDesign.bad : BackplaneDesign.dim)
+                    Text(verbatim: "\(bots.count)").dmono(12, bold: true).foregroundStyle(BackplaneDesign.dim)
+                    if asks { Circle().fill(BackplaneDesign.bad).frame(width: 7, height: 7) }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
                 }
                 .lineLimit(1).fixedSize().dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 .padding(.leading, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel(Tr.t("Expand crew")).accessibilityIdentifier("data.crew.switch")
+            .accessibilityLabel(Tr.t("Expand crew")).accessibilityValue(asks ? Tr.t("Needs you") : "").accessibilityIdentifier("data.crew.switch")
         }
     }
     /// The crew switcher: every bot on a line of its own, as in the Crew pane; New bot and the Crew pane at its head.
@@ -1193,7 +1195,7 @@ struct DataThreadsView: View {
         HStack(spacing: 12) {
             icon().frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text(name).dui(16, weight: strong ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                Text(name).dui(16, weight: strong ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(typeSize.isAccessibilitySize ? 3 : 2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 if !status.isEmpty || !machine.isEmpty {
                     HStack(spacing: 6) {
                         if !status.isEmpty { Text(status).dui(13).foregroundStyle(color).lineLimit(1).layoutPriority(1) }
