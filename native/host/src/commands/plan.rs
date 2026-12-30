@@ -78,6 +78,8 @@ fn retire(f: &Fold, th: &str, at: u64, first: Value, wake: bool) -> Vec<Value> {
     ev.push(json!({"$":"WorkSet","thread":th,"kind":"watch","rows":"","at":at}));
     ev
 }
+/// What a button on a queued message's row says when the message is not there any more: it was sent, or removed on another device. The apps show it as it is.
+pub const NOT_WAITING: &str = "That message is no longer waiting in the queue.";
 fn running(f: &Fold, th: &str) -> bool { f.threads.get(th).map_or(false, |t| t.turn == "running") }
 
 /// Tree.alive: a thread the log knows that is not deleted.
@@ -221,6 +223,8 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
             let data = json!({"op": op, "id": tid, "text": s(p, "text", ""), "status": s(p, "status", ""), "to": nat(p, "to")}).to_string();
             done(vec![json!({"$":"TodosChanged","thread":th,"who":"person","data":data,"at":at})], id)
         }
+        // (a message that left the queue since the row was drawn: Edit would put words that were sent back into the draft)
+        "queue.edit" | "queue.remove" | "queue.move" if !f.queue(&th).iter().any(|(i, _)| *i == s(p, "msg", "")) => Some(Plan { events: vec![], reply: err(id, NOT_WAITING), stop: None, wt: None, scratch: None, chat: None, act: None }),
         "queue.edit" => done(vec![json!({"$":"QueueEdited","thread":th,"msg":s(p, "msg", ""),"text":s(p, "text", ""),"at":at})], id),
         "queue.remove" => done(vec![json!({"$":"QueueRemoved","thread":th,"msg":s(p, "msg", ""),"at":at})], id),
         "queue.move" => done(vec![json!({"$":"QueueMoved","thread":th,"msg":s(p, "msg", ""),"to":nat(p, "to"),"at":at})], id),
@@ -243,7 +247,7 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
         // Queue.steer: a queued message sent now (into the running turn, or as a turn of its own); the agents module runs it
         "queue.steer" => {
             let m = s(p, "msg", "");
-            let Some((_, text)) = f.queue(&th).iter().find(|(i, _)| *i == m).cloned() else { return Some(Plan { events: vec![], reply: err(id, "no such queued message"), stop: None, wt: None, scratch: None, chat: None, act: None }) };
+            let Some((_, text)) = f.queue(&th).iter().find(|(i, _)| *i == m).cloned() else { return Some(Plan { events: vec![], reply: err(id, NOT_WAITING), stop: None, wt: None, scratch: None, chat: None, act: None }) };
             Some(Plan { events: vec![json!({"$":"QueueTakenOne","thread":th,"msg":m,"at":at})], reply: ok(id), stop: None, wt: None, scratch: None, chat: None, act: Some((if running(f, &th) { "steer" } else { "start_one" }, th.clone(), text)) })
         }
         // Hub.resume: the held queue of an idle thread (kept across a restart, or after a stop) starts now
