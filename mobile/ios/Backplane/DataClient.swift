@@ -950,7 +950,7 @@ final class DataClient {
             needsSoundTracker.reset()
         case "reply":
             guard let id = o["id"] as? Int ?? (o["id"] as? Double).map(Int.init), let k = calls.removeValue(forKey: id) else { return }
-            let raw = asSent.contains(id) ? BytePatch.result(data, id: id) : nil
+            let raw = asSent.contains(id) ? BytePatch.objectResult(data, id: id, reply: o) : nil
             if o["ok"] as? Bool == true {
                 k.resume(returning: raw ?? o["result"].flatMap { $0 is NSNull ? nil : WireJSON.data($0) } ?? Data("{}".utf8))
             } else if let e = o["error"] as? [String: Any] {
@@ -1017,7 +1017,9 @@ final class DataClient {
     }
 
     func call<T: Decodable>(_ m: String, _ p: [String: Any] = [:], as: T.Type = T.self) async throws -> T {
-        let data = try await callRaw(m, p)
+        // The two bundled reads can carry hundreds of rows. Decode the hub's result
+        // directly instead of serialising the parsed object back to JSON first.
+        let data = try await callRaw(m, p, asSent: m == "thread.open" || m == "shell.sync")
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -1706,7 +1708,7 @@ final class DataClient {
         olderRequests[id] = token
         Task {
             defer { if olderRequests[id] == token { olderRequests[id] = nil } }
-            let raw = try? await callRaw("thread.entries", ["thread": id, "limit": 40, "before": cursor])
+            let raw = try? await callRaw("thread.entries", ["thread": id, "limit": 40, "before": cursor], asSent: true)
             guard olderRequests[id] == token, older[id] == cursor else { return }
             guard let raw else { olderFailed.insert(id); return }
             let page = await Task.detached(priority: .userInitiated) { () -> DEntriesPage? in

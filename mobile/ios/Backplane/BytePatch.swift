@@ -24,6 +24,12 @@ enum BytePatch {
         }
         return id(out) == hash ? out : nil
     }
+    /// Only slice a four-field reply with an object result. Extra fields after
+    /// the result would be part of the slice. Leave those to the parsed fallback.
+    static func objectResult(_ frame: Data, id: Int, reply: [String: Any]) -> Data? {
+        guard reply.count == 4, reply["result"] is NSDictionary else { return nil }
+        return result(frame, id: id)
+    }
     /// The result's own bytes in a reply's frame, as the hub wrote it; nil for a frame of another form.
     static func result(_ frame: Data, id: Int) -> Data? {
         let head = Data("{\"t\":\"reply\",\"id\":\(id),\"ok\":true,\"result\":".utf8)
