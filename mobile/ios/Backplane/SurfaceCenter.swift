@@ -290,13 +290,21 @@ final class SurfaceCenter {
             if focus.voice, !voice.active { voice.read(Briefing.spoken(t.title) + ". " + Briefing.spoken(t.quick.isEmpty ? t.body : t.quick, max: 240)) }
             return
         }
+        guard toast?.reply.writing != true else { return }
         withAnimation(.spring(duration: 0.35)) { toast = t }
         toastEnd?.cancel()
-        toastEnd = Task { try? await Task.sleep(for: .seconds(6)); if !Task.isCancelled { withAnimation { self.toast = nil } } }
+        toastEnd = Task {
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled { dismissToast(t.id) }
+        }
+    }
+    func dismissToast(_ id: String, explicit: Bool = false) {
+        guard let t = toast, t.reply.allowsDismissal(explicit: explicit, current: t.id, original: id) else { return }
+        withAnimation { toast = nil }
     }
     func toastGone(thread: String) {
         guard let t = toast, !thread.isEmpty, t.thread == thread else { return }
-        withAnimation { toast = nil }
+        dismissToast(t.id)
     }
 }
 
@@ -304,6 +312,7 @@ struct SurfaceToast: Equatable, Identifiable {
     var id = "", hub = "", thread = "", title = "", body = "", quick = "", category = ""
     /// It asks for something: a question, a request, or a thread that waits for the person.
     var asks = false
+    var reply = ToastReply()
     var target = PushTarget()
     init(info: [AnyHashable: Any], title: String, body: String, category: String) {
         func s(_ k: String) -> String { info[k] as? String ?? "" }

@@ -194,7 +194,7 @@ struct ToastCard: View {
     let t: SurfaceToast
     @State private var center = SurfaceCenter.shared
     @State private var reply = ""
-    @State private var writing = false
+    @State private var sending = false
     private var hub: String { center.key(of: t.hub) }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -206,14 +206,14 @@ struct ToastCard: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Button { gone() } label: { Image(systemName: "xmark").dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close"))
             }.accessibilityElement(children: .contain)
-            if writing {
+            if t.reply.writing {
                 HStack(spacing: 8) {
-                    TextField(Tr.t("Message"), text: $reply).dui(15).padding(.horizontal, 10).frame(minHeight: 44).dbox().onSubmit(send)
-                    Button(Tr.t("Send"), action: send).buttonStyle(DButton(primary: true)).disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
+                    TextField(Tr.t("Message"), text: $reply).dui(15).padding(.horizontal, 10).frame(minHeight: 44).dbox().disabled(sending).onSubmit(send)
+                    Button(Tr.t("Send"), action: send).buttonStyle(DButton(primary: true)).disabled(sending || reply.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             } else {
                 FlowRow(spacing: 8) {
-                    if t.category.hasPrefix("THREAD") { Button(Tr.t("Reply")) { writing = true }.buttonStyle(DButton()) }
+                    if t.category.hasPrefix("THREAD") { Button(Tr.t("Reply")) { if center.toast?.id == t.id { center.toast?.reply.writing = true } }.buttonStyle(DButton()) }
                     Button(Tr.k("surface.open.thread")) { gone(); DataClient.shared.openPush(t.target) }.buttonStyle(DButton(primary: true))
                 }
             }
@@ -226,10 +226,17 @@ struct ToastCard: View {
         .accessibilityIdentifier("surface.toast")
     }
     @State private var failed: String?
-    private func gone() { withAnimation { center.toast = nil } }
+    private func gone() { center.dismissToast(t.id, explicit: true) }
     private func send() {
         let words = reply.trimmingCharacters(in: .whitespacesAndNewlines); guard !words.isEmpty else { return }
-        Task { do { try await SurfaceHubs.send(hub, thread: t.thread, words); gone() } catch { failed = SurfaceError.text(error) } }
+        guard !sending else { return }
+        sending = true
+        let destination = hub
+        Task {
+            defer { sending = false }
+            do { try await SurfaceHubs.send(destination, thread: t.thread, words); gone() }
+            catch { failed = SurfaceError.text(error) }
+        }
     }
 }
 
