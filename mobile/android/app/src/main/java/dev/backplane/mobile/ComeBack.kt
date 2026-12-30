@@ -1,6 +1,6 @@
 package dev.backplane.mobile
 
-/** Coming back to the front, the app asks its hub something: how long that may stay unanswered before the socket is replaced. */
+/** How long the hub may take: to answer when the app comes back to the front, before the socket is replaced, and to answer a call. */
 object ComeBack {
     const val WAIT_MS = 2_500L
     /** While a dictation records or still sends its last words: the hub ends it with the socket, and a line that only stood still goes on and loses
@@ -17,4 +17,7 @@ object ComeBack {
         }
         return true
     }
+    /** How long a call waits for its answer. Review's Checks page runs KiCad's checks, over a minute on a large board. A line that is lost ends every
+     *  call at once, whatever is left of this. */
+    fun callWaitMs(m: String, page: String): Long = if (m == "review.page" && page == "checks") 180_000L else 25_000L
 }
