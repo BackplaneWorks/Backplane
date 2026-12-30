@@ -393,32 +393,45 @@ pub fn settings_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("sett
 pub fn data_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("data") }
 /// SolidCraft's recovery directory under Backplane's isolated `XDG_DATA_HOME`.
 pub fn recovery_dir(home: &Path) -> PathBuf { data_dir(home).join("solidcraft").join("recovery") }
-/// Extract the PID from a SolidCraft recovery filename (`<saved_at>-<pid>-<idx>.<ext>`).
-pub fn parse_recovery_pid(name: &str) -> Option<u32> {
+/// Extract the save time and PID from a SolidCraft recovery filename (`<saved_at>-<pid>-<idx>.<ext>`).
+fn recovery_owner(name: &str) -> Option<(u64, u32)> {
     let stem = name.split('.').next()?;
     let mut parts = stem.split('-');
-    let _ts = parts.next()?.parse::<u64>().ok()?;
+    let ts = parts.next()?.parse::<u64>().ok()?;
     let pid = parts.next()?.parse::<u32>().ok()?;
     let _idx = parts.next()?.parse::<u64>().ok()?;
     if parts.next().is_some() || pid == 0 { return None }
-    Some(pid)
+    Some((ts, pid))
 }
-/// Remove stale recovery files in `dir` whose owning PID is no longer alive.
-/// Never touches live processes' recovery files or real project `.sc`/`.step` files.
-pub fn prune_stale_recovery_with(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
-    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
-    let mut removed = 0usize;
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        if !ft.is_file() { continue }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(pid) = parse_recovery_pid(&name) {
-            if !is_alive(pid) && std::fs::remove_file(entry.path()).is_ok() {
-                removed += 1;
+// Keep autosaves outside the folder SolidCraft scans at startup, including on
+// hub shutdown (which can end the editor without saving).
+const RECOVERY_KEEP_S: u64 = 14 * 24 * 60 * 60;
+fn kept_dir(dir: &Path) -> PathBuf { dir.with_file_name("recovery-kept") }
+
+/// Expire only archived entries. A failed move leaves the original for SolidCraft.
+fn keep_recovery(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
+    let kept = kept_dir(dir);
+    let now = now_s();
+    if kept.is_symlink() { return 0 }
+    if let Ok(entries) = std::fs::read_dir(&kept) {
+        for e in entries.flatten() {
+            if let Some((saved, _)) = recovery_owner(&e.file_name().to_string_lossy()) {
+                if now.saturating_sub(saved) > RECOVERY_KEEP_S { let _ = std::fs::remove_file(e.path()); }
             }
         }
     }
-    removed
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut moved = 0;
+    for e in entries.flatten() {
+        if !e.file_type().is_ok_and(|ft| ft.is_file()) { continue }
+        let Some((_, pid)) = recovery_owner(&e.file_name().to_string_lossy()) else { continue };
+        if is_alive(pid) { continue }
+        let dst = kept.join(e.file_name());
+        if std::fs::create_dir_all(&kept).is_err() || !matches!(dst.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound) { continue }
+        if std::fs::rename(e.path(), &dst).is_ok() { moved += 1 }
+    }
+    if moved > 0 { eprintln!("solidcraft embed: kept {moved} recovery file(s) in {}", kept.display()); }
+    moved
 }
 /// Remove stale dead-PID recovery entries from Backplane's isolated SolidCraft recovery folder.
 /// SolidCraft marks a design it holds open with `.~<name>.sc.lock` beside it (JSON with the holder's `host` and `pid`). A program that
@@ -448,13 +461,13 @@ pub fn prune_dead_locks_with(root: &Path, is_alive: impl Fn(u32) -> bool) -> usi
     n
 }
 pub fn prune_dead_locks(root: &str) -> usize { prune_dead_locks_with(Path::new(root), crate::plat::proc::alive) }
-pub fn prune_stale_recovery(home: &Path) -> usize {
-    prune_stale_recovery_with(&recovery_dir(home), crate::plat::proc::alive)
+pub fn keep_stale_recovery(home: &Path) -> usize {
+    keep_recovery(&recovery_dir(home), crate::plat::proc::alive)
 }
-/// Remove recovery entries belonging to a specific exited embedded SolidCraft `pid`.
-pub fn prune_pid_recovery(home: &Path, pid: u32) -> usize {
+/// Archive recovery entries belonging to a specific exited embedded SolidCraft `pid`.
+pub fn keep_pid_recovery(home: &Path, pid: u32) -> usize {
     if pid == 0 { return 0 }
-    prune_stale_recovery_with(&recovery_dir(home), |p| p != pid)
+    keep_recovery(&recovery_dir(home), |p| p != pid)
 }
 /// The environment every SolidCraft the hub starts gets (the window program and the agent's `solidcraft-cli` alike, so they share
 /// one settings and recovery folder): its folders under the hub's home, no usage statistics, no update check.
@@ -577,8 +590,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
         let h = home.clone();
         tokio::task::spawn_blocking(move || {
             seed_settings(&h)?;
-            let n = prune_stale_recovery(&h);
-            if n > 0 { eprintln!("solidcraft embed: pruned {n} stale recovery file(s) before launch"); }
+            keep_stale_recovery(&h);
             Ok::<_, String>(())
         }).await.map_err(|e| e.to_string())??;
     }
@@ -685,9 +697,14 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
             if s.state == "failed" && kept.contains("control channel") { s.reason = kept; }
             (true, was_closing || s.state == "stopped")
         });
-        if clean_exit && pid != 0 {
+        if ours && pid != 0 {
             let h = home.clone();
-            let _ = tokio::task::spawn_blocking(move || prune_pid_recovery(&h, pid)).await;
+            let moved = tokio::task::spawn_blocking(move || keep_pid_recovery(&h, pid)).await.unwrap_or(0);
+            if !clean_exit && moved > 0 {
+                with(&root, |s| if s.gen == gen && s.state == "failed" {
+                    s.reason.push_str(&format!(" Look for a recovered .sc file in {}.", kept_dir(&recovery_dir(&home)).display()));
+                });
+            }
         }
         // the design locks it left (stopped by the hub, or crashed): gone, so the next window does not report them stale
         { let r = root.clone(); let n = tokio::task::spawn_blocking(move || prune_dead_locks(&r)).await.unwrap_or(0); if n > 0 { eprintln!("solidcraft embed: {root}: removed {n} design lock(s) left by pid {pid}"); } }
@@ -2397,8 +2414,7 @@ pub fn start(hub: &Arc<Hub>) {
     if !crate::copy::on() {
         let home = hub.cfg.home.clone();
         tokio::task::spawn_blocking(move || {
-            let n = prune_stale_recovery(&home);
-            if n > 0 { eprintln!("solidcraft embed: pruned {n} stale recovery file(s) on hub startup"); }
+            keep_stale_recovery(&home);
         });
     }
     let hub = hub.clone();
@@ -2430,27 +2446,37 @@ mod tests {
 
     #[test]
     fn stale_recovery_pruning() {
-        assert_eq!(parse_recovery_pid("1796353749-15624-1.sc"), Some(15624));
-        assert_eq!(parse_recovery_pid("1796353749-15624-1.json"), Some(15624));
-        assert_eq!(parse_recovery_pid("1796353749-15624-1.lock"), Some(15624));
-        assert_eq!(parse_recovery_pid("not-a-recovery.sc"), None);
-        assert_eq!(parse_recovery_pid("1796353749-0-1.sc"), None);
+        assert_eq!(recovery_owner("1796353749-15624-1.sc"), Some((1796353749, 15624)));
+        assert_eq!(recovery_owner("1796353749-15624-1.json"), Some((1796353749, 15624)));
+        assert_eq!(recovery_owner("1796353749-15624-1.lock"), Some((1796353749, 15624)));
+        assert_eq!(recovery_owner("not-a-recovery.sc"), None);
+        assert_eq!(recovery_owner("1796353749-0-1.sc"), None);
         let t = crate::plat::tmp::dir("sc-rec");
         let rec = recovery_dir(&t);
         std::fs::create_dir_all(&rec).unwrap();
-        for f in ["1796353749-100-1.sc", "1796353749-100-1.json", "1796353749-100-1.lock", "1796353749-200-1.sc", "other.txt"] {
+        let recent = now_s() - 60;
+        for ext in ["sc", "json", "lock"] {
+            std::fs::write(rec.join(format!("{recent}-100-1.{ext}")), "unsaved").unwrap();
+        }
+        for f in ["1-100-1.sc", "1-100-1.json", "1-100-1.lock", "1-200-1.sc", "other.txt"] {
             std::fs::write(rec.join(f), "x").unwrap();
         }
-        // PID 100 is dead, PID 200 is alive: only PID 100's recovery entries are pruned; non-recovery files untouched.
-        let removed = prune_stale_recovery_with(&rec, |pid| pid == 200);
-        assert_eq!(removed, 3);
-        assert!(!rec.join("1796353749-100-1.sc").exists());
-        assert!(rec.join("1796353749-200-1.sc").exists());
+        let kept = kept_dir(&rec);
+        // An unavailable archive leaves every file in place.
+        std::fs::write(&kept, "blocked").unwrap();
+        assert_eq!(keep_recovery(&rec, |_| false), 0);
+        std::fs::remove_file(&kept).unwrap();
+        assert_eq!(keep_recovery(&rec, |pid| pid == 200), 6);
+        assert!(kept.join("1-100-1.sc").exists());
+        assert!(rec.join("1-200-1.sc").exists());
         assert!(rec.join("other.txt").exists());
-        // prune_pid_recovery removes only the named PID's files.
-        assert_eq!(prune_pid_recovery(&t, 200), 1);
-        assert!(!rec.join("1796353749-200-1.sc").exists());
-        assert!(rec.join("other.txt").exists());
+        assert_eq!(keep_pid_recovery(&t, 200), 1);
+        assert!(!kept.join("1-100-1.sc").exists());
+        for ext in ["sc", "json", "lock"] {
+            let name = format!("{recent}-100-1.{ext}");
+            assert!(!rec.join(&name).exists());
+            assert_eq!(std::fs::read_to_string(kept.join(name)).unwrap(), "unsaved");
+        }
     }
     #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
         let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
