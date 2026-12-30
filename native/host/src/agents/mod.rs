@@ -2543,13 +2543,14 @@ impl Actor {
     /// the note joins the thread's ride (once per id). A running Claude turn takes the ride on its input at once; for any other provider, only
     /// `RideMode::Steer` (and never a quiet `told:` / `RideMode::Note`) restarts a running turn, while `RideMode::Defer` and `RideMode::Note`
     /// wait in `ride.<thread>` so running processes and their background tasks stay untouched. On an idle thread, only non-quiet modes start a turn.
-    /// `with` (the answered card's closing; a deferred note only) is written in the same commit as the note, wherever that goes.
+    /// `with` (the answered card's closing; a deferred note only) is written in the same commit as the note, wherever that goes: when the log does not take it,
+    /// the card is open, the agent hears nothing, and who answered is told.
     async fn wake_ride(&mut self, id: String, text: String, mode: RideMode, with: Vec<Value>) -> Result<(), String> {
         let (mut t, mut cwd, cx, ride) = { let w = self.ag.world().await; let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) }; (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string()) };
         if t.archived || t.deleted { return Err("the thread is gone".into()) }
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", t.provider)) }
         let quiet = mode == RideMode::Note || id.starts_with("told:");
-        let (now, th) = (now_s(), self.th.clone());
+        let (now, th, answered, was) = (now_s(), self.th.clone(), !with.is_empty(), self.before());
         let v = if quiet { codex::ride_add_k(&ride, &id, &text, true) } else if mode == RideMode::Defer { codex::ride_add_room(&ride, &id, &text) } else { codex::ride_add_k(&ride, &id, &text, false) };
         let running = self.cx.running || t.turn == "running";
         let keep = |mut ev: Vec<Value>| {
@@ -2560,12 +2561,13 @@ impl Actor {
         };
         if crate::copy::person_only() {
             let ev = keep(with);
-            if !ev.is_empty() { self.commit(ev).await; }
+            if !self.commit(ev).await && answered { return self.not_stored(was).await }
             return Ok(())
         } // Copy.turns: on a copy the note waits in the ride for the person's next message
         if running && t.provider == "claude" && self.live_proc.is_some() { // Ride.note.k True: into the running turn at once, with whatever waited (a "running" turn with no process, after a restart, keeps the ride)
             let msg = hub_id("w", now, self.ag.seq()); let block = codex::ride_input(&v); self.give(&msg, "Backplane", &block, false).await;
-            let mut ev = codex::ride_done_events(&th, &v, "into the running turn", now, !ride.is_empty()); ev.extend(with); ev.push(set(format!("ridden.{th}"), now.to_string(), now)); self.commit(ev).await;
+            let mut ev = codex::ride_done_events(&th, &v, "into the running turn", now, !ride.is_empty()); ev.extend(with); ev.push(set(format!("ridden.{th}"), now.to_string(), now));
+            if !self.commit(ev).await && answered { return self.not_stored(was).await }
             if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
             self.cwd = cwd.clone();
             self.auto = true; self.by_person = false; // after the running step, in this turn (arrive.rs)
@@ -2579,7 +2581,7 @@ impl Actor {
         }
         if running || quiet || self.budget_pause_if_reached(now).await || self.quota_pause_if_reached(now).await {
             let ev = keep(with);
-            if !ev.is_empty() { self.commit(ev).await; }
+            if !self.commit(ev).await && answered { return self.not_stored(was).await }
             return Ok(())
         } // a running turn without steer, quiet note on idle thread, or budget/quota pause keeps the ride saved
         self.by_person = false;
@@ -2587,8 +2589,8 @@ impl Actor {
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.writer_lock_tries = 0;
         let msg = hub_id("w", now, self.ag.seq()); let input = codex::ride_input(&v); self.give(&msg, "Backplane", &input, false).await;
         let mut ev = codex::ride_done_events(&th, &v, "with a new turn", now, !ride.is_empty()); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
-        let answered = !with.is_empty(); ev.extend(with);
-        self.commit(ev).await; if answered { if let Some(re) = self.early.take() { let _ = re.send(Ok(())); } } // the person's tap does not wait for the agent's start
+        ev.extend(with); if !self.commit(ev).await && answered { return self.not_stored(was).await }
+        if answered { if let Some(re) = self.early.take() { let _ = re.send(Ok(())); } } // the person's tap does not wait for the agent's start
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
         let stop_gen = self.hist_ends.stop_gen();
         if !self.guard_turn_start(&mut t, &mut cwd, None, stop_gen).await || { self.jobs_start(&cwd, &codex::ride_last(&v)); !self.settle_ends(stop_gen).await } {

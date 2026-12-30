@@ -194,6 +194,8 @@ impl Agents {
     pub fn seq_n(&self) -> u64 { self.seq() }
     pub fn gen_of(&self, thread: &str) -> Option<String> { self.gens.lock().unwrap().get(thread).cloned() }
     pub fn set_gen(&self, thread: &str, gen: &str) { self.gens.lock().unwrap().insert(thread.into(), gen.into()); }
+    /// `commit_events` for what somebody waits to hear of.
+    async fn stored(&self, ev: Vec<Value>) -> Result<(), String> { self.hub.commit_many(&ev).await.map(|_| ()).map_err(|e| { self.stats.commit_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed); eprintln!("agents: could not write {} events: {e:#}", ev.len()); super::NOT_STORED.to_string() }) }
     pub async fn commit_events(&self, ev: Vec<Value>) { if let Err(e) = self.hub.commit_many(&ev).await { self.stats.commit_errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed); eprintln!("agents: could not write {} events: {e:#}", ev.len()) } }
 
     pub(crate) async fn same_project(&self, a: &str, b: &str) -> bool { if crate::net::far::is(a) { return true } /* a thread of another of the owner's machines (net/rpc.rs vouched for the link) */ if let Some(m) = self.mailroom() { if let Some(v) = m.reach(a, b).await { return v } } let w = self.world().await; match (w.threads.get(a), w.threads.get(b)) { (Some(x), Some(y)) => !y.deleted && x.project == y.project, _ => false } }
@@ -627,14 +629,13 @@ impl Agents {
         super::rules::refusal(&rules, tool, &last)
     }
 
-    /// Hub.answer: the person answers an ask. It closes once; a parked agent request gets its reply; a plan answered "implement" leaves plan mode and asks for the work.
+    /// Hub.answer: the person answers an ask. One the log does not take is no answer: the card stays open, nobody is given it, and the person is told. It closes once; a parked agent request gets its reply; a plan answered "implement" leaves plan mode and asks for the work.
     pub async fn answer(self: &Arc<Self>, ask: &str, answer: &str) -> Result<(), String> {
         let a = { let w = self.world().await; w.asks.get(ask).cloned() };
         let Some(a) = a else { return Ok(()) }; // ask_closes_once: an ask already closed (or never opened) changes nothing
         if a.kind == "approval" && !["accept", "session", "decline", "deny"].contains(&answer) && !(a.tool == crate::settings::proposal::TOOL && crate::settings::proposal::answer_ok(answer)) { return Err(format!("\"{answer}\" is not an answer to an approval: use accept, session or decline")) } // not silently a decline: the ask stays open
-        if a.kind == "browser" && a.tool == "task_pause" { if let Some(d) = crate::term::driver::get(&self.hub) { d.answered(ask, answer).await; } } // the paused task tool waits for this answer
         if crate::files::rv::checks_answer(&self.hub.cfg.home.to_string_lossy(), ask, answer) { // Checks.answer.k: a project's own checks ask closes with no "answer" activity
-            let pend = self.pending_ev(&a.thread, 0, ask, now_s()).await; self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now_s()}), pend]).await;
+            let pend = self.pending_ev(&a.thread, 0, ask, now_s()).await; self.stored(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now_s()}), pend]).await?;
             if let Some(p) = self.parked.lock().unwrap().remove(ask) { let _ = p.tx.send(answer.to_string()); }
             return Ok(())
         }
@@ -658,26 +659,24 @@ impl Agents {
             use crate::settings::order as od;
             let ans = answer.trim();
             let off_now = { let w = self.world().await; w.setting(&od::pick_key(ask)).to_string() };
-            if let Some(i) = od::pick_toggle(ans) { self.commit_events(vec![json!({"$":"SettingSet","key":od::pick_key(ask),"value":od::pick_flip(&off_now, i),"at":now_s()})]).await; return Ok(()) }
+            if let Some(i) = od::pick_toggle(ans) { return self.stored(vec![json!({"$":"SettingSet","key":od::pick_key(ask),"value":od::pick_flip(&off_now, i),"at":now_s()})]).await }
             if ans.is_empty() { // dismissed: nothing is ordered and nothing is said for the person; the agent is told
                 let ev = vec![json!({"$":"AskClosed","id":ask,"answer":"","at":now}), json!({"$":"SettingSet","key":od::pick_key(ask),"value":"","at":now}), self.answer_ev(&th, &a, "", now)];
-                self.put_away(ask, &th, ev, &a.detail).await;
-                return Ok(())
+                return self.put_away(ask, &th, ev, &a.detail).await
             }
             let items: Vec<&str> = a.options.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
             let added = if ans == "go" { "" } else { ans };
             let text = od::pick_answer(&items, &od::pick_off(&off_now), added);
             let pend = self.pending_ev(&th, 0, ask, now).await;
-            self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":text,"at":now}), json!({"$":"SettingSet","key":od::pick_key(ask),"value":"","at":now}), pend]).await;
+            self.stored(vec![json!({"$":"AskClosed","id":ask,"answer":text,"at":now}), json!({"$":"SettingSet","key":od::pick_key(ask),"value":"","at":now}), pend]).await?;
             return self.deliver(&th, &hub_id("m", now, self.seq()), &text, None, vec![]).await
         }
         if a.tool.starts_with("order_ask") { // Hub.answer.order: it parks nothing: the answer is the person's message, which starts (or queues) the agent's turn however long they took
             if answer.trim().is_empty() { // dismissed: no words of the person's, the agent is told to go on
                 let ev = vec![json!({"$":"AskClosed","id":ask,"answer":"","at":now}), self.answer_ev(&th, &a, "", now)];
-                self.put_away(ask, &th, ev, &a.detail).await;
-                return Ok(())
+                return self.put_away(ask, &th, ev, &a.detail).await
             }
-            let pend = self.pending_ev(&th, 0, ask, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
+            let pend = self.pending_ev(&th, 0, ask, now).await; self.stored(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await?;
             if a.tool == crate::settings::order::STOCK_TOOL { return crate::settings::order::stock_answered(self, &th, &a.options, answer).await }
             return self.deliver(&th, &hub_id("m", now, self.seq()), crate::settings::order::answer_text(answer), None, vec![]).await
         }
@@ -692,7 +691,7 @@ impl Agents {
                     let sel_now = { let w = self.world().await; w.setting(&skey).to_string() };
                     if let Some(idx) = super::ask::sel_toggle(answer) {
                         if idx < spec.choices.len() {
-                            self.commit_events(vec![json!({"$":"SettingSet","key":skey,"value":super::ask::sel_flip(&sel_now, idx),"at":now})]).await;
+                            self.stored(vec![json!({"$":"SettingSet","key":skey,"value":super::ask::sel_flip(&sel_now, idx),"at":now})]).await?;
                         }
                         return Ok(());
                     }
@@ -774,7 +773,7 @@ impl Agents {
             return rx.await.unwrap_or_else(|_| Err("The agent stopped".into()))
         }
         if bare_cancel {
-            self.put_away(ask, &th, ev, &a.detail).await;
+            self.put_away(ask, &th, ev, &a.detail).await?;
             if let (Some(p), Some(_)) = (permit, self.driver_asks.lock().unwrap().remove(ask)) { p.send(super::Cmd::Answer { ask: ask.to_string(), answer: String::new() }); }
             return Ok(())
         }
@@ -790,10 +789,15 @@ impl Agents {
             // from here on nothing is left half done, also when the app that pressed is gone before this ends. `answered` is the only thing that sends
             // the files: the person's own Send
             let (ag, ask, th, answer) = (self.clone(), ask.to_string(), th.clone(), answer.to_string());
-            let _ = tokio::spawn(async move { ag.commit_events(ev).await; crate::settings::order::answered(&ag, &ask, &th, &answer, q) }).await;
+            // An answer the log did not take sends nothing: the card is still open, and the question can be answered again
+            tokio::spawn(async move { match ag.stored(ev).await {
+                Ok(()) => { crate::settings::order::answered(&ag, &ask, &th, &answer, q); Ok(()) }
+                Err(e) => { crate::settings::order::unclaim(&ag, &ask, q); Err(e) }
+            } }).await.unwrap_or(Ok(()))?;
         } else {
-            self.commit_events(ev).await;
+            self.stored(ev).await?;
         }
+        if a.kind == "browser" && a.tool == "task_pause" { if let Some(d) = crate::term::driver::get(&self.hub) { d.answered(ask, answer).await; } } // the paused task tool waits for this answer
         if let Some(p) = self.parked.lock().unwrap().remove(ask) { let _ = p.tx.send(answer.to_string()); }
         if let Some(permit) = permit {
             if self.driver_asks.lock().unwrap().remove(ask).is_some() {
@@ -811,13 +815,14 @@ impl Agents {
     /// A dismissed question whose agent has no result to read it from: `ev` closes the card, in one commit with the note that tells the agent to go on
     /// alone (`ask::dismissed_note`; a turn that runs takes it when it can, an idle thread starts one). A thread no agent can be woken in (archived)
     /// still has its card put away.
-    async fn put_away(self: &Arc<Self>, ask: &str, th: &str, ev: Vec<Value>, question: &str) {
+    async fn put_away(self: &Arc<Self>, ask: &str, th: &str, ev: Vec<Value>, question: &str) -> Result<(), String> {
         let (reply, rx) = tokio::sync::oneshot::channel();
         let cmd = super::Cmd::WakeRide { id: format!("answer-{ask}"), text: super::ask::dismissed_note(question), mode: super::RideMode::Defer, epoch: None, closes: Some((ask.to_string(), ev.clone())), reply };
-        let told = self.actor(th).send(cmd).await.is_ok() && matches!(rx.await, Ok(Ok(())));
-        if told || !self.world().await.asks.contains_key(ask) { return }
+        let told = match self.actor(th).send(cmd).await { Ok(()) => rx.await.unwrap_or_else(|_| Err(String::new())), Err(_) => Err(String::new()) };
+        if told.as_ref().is_err_and(|e| e == super::NOT_STORED) { return told }
+        if told.is_ok() || !self.world().await.asks.contains_key(ask) { return Ok(()) }
         let mut ev = ev; ev.push(self.pending_ev(th, 0, ask, now_s()).await);
-        self.commit_events(ev).await;
+        self.stored(ev).await
     }
 }
 

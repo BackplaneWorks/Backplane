@@ -79,6 +79,17 @@ pub fn parse(asks: &Value) -> Vec<Ask> {
     }).collect()
 }
 
+thread_local! { /// Typed answers on their way: the ask, its words, and when.
+    static SENT: RefCell<std::collections::HashMap<String, (String, std::time::Instant)>> = RefCell::default(); }
+/// Pressed again before the hub's answer: still one answer. (One the line lost does not stop it for good; other words are another answer.)
+fn waits(id: &str, text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty() && SENT.with(|s| s.borrow().get(id).is_some_and(|(w, at)| w == t && at.elapsed() < std::time::Duration::from_secs(10)))
+}
+fn on_its_way(id: &str, text: &str) { SENT.with(|s| s.borrow_mut().insert(id.into(), (text.trim().into(), std::time::Instant::now()))); }
+/// The hub refused something, or the line is gone: the words still in a box can be sent again.
+pub fn may_send_again() { SENT.with(|s| s.borrow_mut().clear()) }
+
 /// What pressing a button sends.
 pub fn answer(value: &str) -> Command { Command::Action("answer".into(), value.to_string()) }
 
@@ -241,7 +252,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
     if revising {
         if let Some(input) = input {
             let sid = ask.id.clone();
-            let can_send = !input.read(cx).content.trim().is_empty();
+            let can_send = { let t = &input.read(cx).content; !t.trim().is_empty() && !waits(&ask.id, t) };
             content = content.child(div().pt_2().border_t_1().border_color(c("line")).flex().flex_wrap().items_center().gap_2()
                 .child(div().flex_1().flex_basis(px(220.)).min_w_0().px_2().py_1().border_1().border_color(c("input")).bg(c("view")).child(input))
                 .child(div().id(SharedString::from(format!("ask-{i}-revise-send"))).px_3().py_1().text_size(crate::scale::tpx(12.)).border_1()
@@ -495,11 +506,12 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     let chips = chips.children(chip_els);
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
-        let primary = ask.typed || ask.buttons.is_empty() || ask.multi && ask.buttons.iter().any(|b| b.selected);
+        let sent = waits(&ask.id, &input.read(cx).content);
+        let primary = !sent && (ask.typed || ask.buttons.is_empty() || ask.multi && ask.buttons.iter().any(|b| b.selected));
         let boxed = div().flex().gap_2().items_center()
             .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
             .child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-                .bg(if primary { c("accent") } else { c("raise") }).text_color(if primary { c("on-accent") } else { c("text") }).child(trs(&ask.go))
+                .bg(if primary { c("accent") } else { c("raise") }).text_color(if sent { c("faint") } else if primary { c("on-accent") } else { c("text") }).child(trs(&ask.go))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
     } else {
@@ -522,7 +534,8 @@ fn framed(light: bool, i: usize, rail: &str, col: Div) -> AnyElement {
         .into_any_element()
 }
 
-/// The typed answer of an ask: its box's text, sent as `pre + text`; the box is cleared once sent.
+/// The typed answer of an ask: its box's text, sent as `pre + text`. The words stay in the box, which goes with its card once the hub has them: an answer it
+/// refuses (a full disk) is still there to send again. Until the hub answers, the same words are not sent twice (`waits`) and the button is grey.
 pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     // Fetch live remote bot task rows whenever a bot thread is active.
     let bot_id = if this.data["bot"]["kind"] == "bot" {
@@ -550,10 +563,9 @@ pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let asks = parse(&this.data["thread"]["asks"]);
     let (Some(ask), Some(input)) = (asks.iter().find(|a| a.id == id), this.screens.ask_inputs.get(id).cloned()) else { return };
     let text = input.read(cx).content.to_string();
+    if waits(id, &text) { return }
     if let Some(cmd) = typed_answer(ask, &text) {
-        let _ = this.tx.try_send(cmd);
-        input.update(cx, |i, cx| i.set(String::new(), cx));
-        if this.screens.plan_revising.as_deref() == Some(id) { this.screens.plan_revising = None; }
+        if this.tx.try_send(cmd).is_ok() { on_its_way(id, &text); }
     }
     cx.notify();
 }
@@ -608,6 +620,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
     this.screens.proposals.prune(&open_ids);
     let needs_box = |a: &Ask| ((a.needs || a.inline_input) && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
+    SENT.with(|s| s.borrow_mut().retain(|id, _| open_ids.contains(id)));
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
     this.screens.plan_expanded.retain(|id| asks.iter().any(|a| a.id == *id));
     if let Some(ref rev) = this.screens.plan_revising {
@@ -773,6 +786,14 @@ mod tests {
             Command::Action(n, v) => assert_eq!((n.as_str(), v.as_str()), ("answer", "kp1|revise:Keep LDO")),
             c => panic!("{c:?}"),
         }
+    }
+    #[test] fn a_typed_answer_goes_once_until_the_hub_refuses_it() {
+        assert!(!waits("k1", "CAN")); on_its_way("k1", "CAN ");
+        assert!(waits("k1", " CAN")); assert!(!waits("k1", "CAN bus") && !waits("k2", "CAN"));
+        may_send_again(); assert!(!waits("k1", "CAN"));
+        on_its_way("k1", ""); assert!(!waits("k1", ""), "a list's ticks may have changed: the hub looks at them");
+        SENT.with(|s| s.borrow_mut().insert("k1".into(), ("CAN".into(), std::time::Instant::now().checked_sub(std::time::Duration::from_secs(11)).unwrap())));
+        assert!(!waits("k1", "CAN"), "an answer that never comes holds none up");
     }
     #[test] fn keeps_every_ask_and_skips_malformed() {
         let many: Vec<Value> = (0..20).map(|i| serde_json::from_str(&format!(r#"{{"id":"x{i}","buttons":[]}}"#)).unwrap()).collect();

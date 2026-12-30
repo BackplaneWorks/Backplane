@@ -442,3 +442,45 @@ async fn a_message_or_an_answer_gives_the_browser_page_back() {
     assert_eq!(br.drive_of(T1).await, "");
     ag.shutdown();
 }
+
+/// A full disk: an answer the log did not take is refused, the card stays open and no agent hears of it. Sent again once there is space it is stored and told, once.
+/// An idle thread; a running turn of Codex, where it waits; a dismissal; and a question whose agent waits for the answer itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_the_log_did_not_take_leaves_the_card_open_and_is_told_once_when_sent_again() {
+    let (hub, ag, sd) = on("ans-full", "").await; let full = |on: bool| hub.fail_writes.store(on, Relaxed);
+    let (idle, busy, gone) = (card(&ag, T1, "Which port?").await, card(&ag, T2, "Which fuse?").await, card(&ag, T1, "Which case?").await);
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T2,"text":"hang on"})).await["ok"], true); wait_file(&sd.join("pid")).await;
+    let from = len(&hub).await; full(true);
+    for (id, words) in [(&idle, "zq words"), (&busy, "zq words"), (&gone, "")] { assert_eq!(ag.answer(id, words).await, Err(NOT_STORED.to_string())) }
+    full(false);
+    assert_eq!(len(&hub).await, from); for id in [&idle, &busy, &gone] { assert!(ag.world().await.asks.contains_key(id)) }
+    tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!((given(&sd, "zq words"), given(&sd, "dismissed this question")), (0, 0)); assert!(!ag.world().await.running(T1));
+    for _ in 0..2 { ag.answer(&idle, "zq words").await.unwrap(); ag.answer(&busy, "zq words").await.unwrap(); }
+    let ev = ended(&hub, from, T1).await; assert_eq!((closes(&ev, &idle), closes(&ev, &busy), closes(&ev, &gone), runs(&ev, T1)), (1, 1, 0, 1), "{ev:?}");
+    assert_eq!(given(&sd, &format!("(request {idle})")), 1); assert_eq!(hub.setting(&format!("ride.{T2}")).await.unwrap_or_default().matches(&format!("(request {busy})")).count(), 1, "it waits for the running turn");
+    ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_the_log_did_not_take_is_not_given_to_a_running_claude_turn_nor_to_an_agent_that_waits_for_it() {
+    let sd = dir("ans-mid-bin"); script(&sd, "claude", &RECORDS.replace("read l;", "read -r l;").replace("echo \"$l\"", "printf '%s\\n' \"$l\"")); // (an answer's line has quotes in quotes)
+    let ask = json!({"$":"AskOpened","id":"q-own","thread":T1,"kind":"input","tool":"request_user_input","detail":"Which one?","options":"","at":5}).to_string() + "\n";
+    let (hub, ag, _h, _w) = start("ans-mid", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"zq first"})).await; lines_at_least(&sd, 1).await; let id = card(&ag, T1, "Which port?").await;
+    hub.commit(&serde_json::from_str(&ask).unwrap()).await.unwrap(); let (tx, mut rx) = tokio::sync::oneshot::channel(); ag.parked.lock().unwrap().insert("q-own".into(), mcp::Parked { thread: T1.into(), tx });
+    hub.fail_writes.store(true, Relaxed); for q in [id.as_str(), "q-own"] { assert_eq!(ag.answer(q, "zq words").await, Err(NOT_STORED.to_string())) } hub.fail_writes.store(false, Relaxed);
+    tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(user_lines(&sd).len(), 1); assert!(rx.try_recv().is_err());
+    for _ in 0..2 { for q in [id.as_str(), "q-own"] { ag.answer(q, "zq words").await.unwrap() } }
+    let l = lines_at_least(&sd, 2).await; assert_eq!(l.len(), 2, "{l:?}"); assert!(l[1].to_string().contains("zq words")); assert_eq!(rx.await.unwrap(), "zq words"); assert!(ag.world().await.asks.is_empty()); ag.shutdown();
+}
+/// A paused browser task goes on only with an answer that was kept: the risky step is not taken while the person reads that their yes was not saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_paused_browser_task_does_not_go_on_with_an_answer_the_log_did_not_take() {
+    let (hub, ag, _sd) = codex_start("pause-full").await; crate::term::browser::start(&hub); let d = crate::term::driver::get(&hub).unwrap();
+    let (ok, e) = d.tool(T1, "task_save", &json!({"slug":"pay","name":"Pay","steps":[{"n":1,"do":"navigate","url":"https://x.test"}]})).await; assert!(ok, "{e}");
+    let (ok, r) = d.tool(T1, "task_run", &json!({"slug":"pay"})).await; assert!(ok, "{r}"); let from = len(&hub).await;
+    let (d2, run) = (d.clone(), r["run"].clone()); let paused = tokio::spawn(async move { d2.tool(T1, "task_pause", &json!({"run":run,"n":1,"kind":"purchase","question":"Pay?","risky":true})).await });
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await; let id = ev.iter().find(|e| is(e, "AskOpened")).unwrap()["id"].as_str().unwrap().to_string();
+    hub.fail_writes.store(true, Relaxed); assert_eq!(ag.answer(&id, "confirm").await, Err(NOT_STORED.to_string())); hub.fail_writes.store(false, Relaxed);
+    tokio::time::sleep(Duration::from_millis(300)).await; assert!(!paused.is_finished() && ag.world().await.asks.contains_key(&id));
+    ag.answer(&id, "confirm").await.unwrap(); let (ok, t) = paused.await.unwrap(); assert!(ok && t.as_str().unwrap().starts_with("The person confirmed"), "{t}"); assert!(ag.world().await.asks.is_empty()); ag.shutdown();
+}
