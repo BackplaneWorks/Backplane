@@ -43,8 +43,17 @@ extension View {
         background(fill).clipShape(RoundedRectangle(cornerRadius: radius)).overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(line, lineWidth: 1))
     }
 
-    /// A sheet: on the panel colour, its corners rounded.
-    func dataSheet() -> some View { presentationBackground(BackplaneDesign.panel).presentationCornerRadius(DRadius.sheet) }
+    /// A sheet: on the panel colour, its corners rounded, and form-sized on unfolded/regular-width screens.
+    @ViewBuilder func dataSheet() -> some View {
+        if #available(iOS 18, *) {
+            presentationBackground(BackplaneDesign.panel)
+                .presentationCornerRadius(DRadius.sheet)
+                .presentationSizing(.form)
+        } else {
+            presentationBackground(BackplaneDesign.panel)
+                .presentationCornerRadius(DRadius.sheet)
+        }
+    }
 
     /// A row of a flat list: no insets, no separator, its own background.
     func dataRow(_ fill: Color = BackplaneDesign.panel) -> some View { listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(fill) }

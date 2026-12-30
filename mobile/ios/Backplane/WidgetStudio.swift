@@ -143,6 +143,6 @@ private struct EditSheet: View {
                         }.disabled(draft.busy || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
-        }.dataSheet().presentationDetents([.medium])
+        }.dataSheet().presentationDetents([.medium, .large])
     }
 }
