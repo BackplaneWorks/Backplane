@@ -26,7 +26,8 @@ struct DuoLayout: Equatable {
     /// The least a half can be and still hold a title bar and the composer.
     static let halfMin: CGFloat = 160
 
-    var wide: Bool { size.width >= Self.wideWidth && size.height >= Self.wideHeight }
+    /// By the screen's height, not what the bars leave of it: a download's strip or a link's note coming up must not fold the workspace.
+    var wide: Bool { size.width >= Self.wideWidth && size.height + top + bottom >= Self.wideHeight }
     var fold: DuoFold {
         if let d = division, d.width != d.height { return d.width > d.height ? .horizontal : .vertical }
         return size.width + leading + trailing >= size.height + top + bottom ? .vertical : .horizontal
