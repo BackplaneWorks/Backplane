@@ -1120,6 +1120,10 @@ pub(crate) fn signin_term_el(
 }
 fn e_id(key: &str) -> String { key.rsplit(':').next().unwrap_or("").to_string() }
 
+/// The palette and New project are drawn in the thread's column, and the open panel, a later child of the window, lay over them. While it is
+/// open they are drawn last (`lift`), but never over what covers the panel too: setup, Settings, the keys sheet and an old home's move.
+pub fn lifts(open: bool, covered: bool) -> bool { open && !covered }
+pub fn lift(up: bool, el: AnyElement) -> AnyElement { if up { gpui::deferred(el).into_any_element() } else { el } }
 /// The panel, while it is open.
 pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &crate::local::Local, title: &str, t: &Term, left: f32) -> Option<AnyElement> {
     if !t.open { return None }
@@ -1214,6 +1218,16 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn the_palette_is_lifted_only_over_an_open_terminal() {
+        assert!(lifts(true, false));
+        assert!(!lifts(false, false), "drawn in its place, as before");
+        assert!(!lifts(true, true), "setup, Settings and the keys sheet stay on top");
+        // both sites use it: the New project page and the palette
+        let ui = include_str!("../ui.rs");
+        for page in ["screens::projects::view(cx", "screens::palette::view(cx"] {
+            assert!(ui.lines().any(|l| l.contains(page) && l.contains("term::lift(over_term")), "{page}");
+        }
+    }
     #[test] fn streamer_preserves_wide_cells_across_colors() {
         let run = |text: &str, fg| vt::VRun { text: text.into(), fg, bg: 0, bold: false, underline: false };
         let rows = masked_runs(&[run("x=漢", 1), run("字!", 2)], "x=••!");
