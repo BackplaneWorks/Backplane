@@ -90,6 +90,22 @@ internal fun downloadFolderTail(folder: String): String {
     return if (start > 0) folder.substring(start) else ""
 }
 
+/** Pre-Android 10 has no MediaStore Downloads collection to allocate unique names. */
+internal fun saveAppDownload(dir: File, source: File) {
+    var file = File(dir, source.name)
+    var index = 2
+    val ext = source.extension.let { if (it.isEmpty()) "" else ".$it" }
+    while (!file.createNewFile()) {
+        file = File(dir, "${source.nameWithoutExtension} (${index++})$ext")
+    }
+    try {
+        source.inputStream().use { input -> file.outputStream().use { input.copyTo(it) } }
+    } catch (e: Exception) {
+        file.delete()
+        throw e
+    }
+}
+
 object Downloads {
     val rows = mutableStateListOf<DownloadRow>()
     private val jobs = HashMap<String, Job>()
@@ -205,7 +221,7 @@ object Downloads {
             } catch (e: Exception) { cr.delete(u, null, null); throw e }
         } else {
             val d = c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: throw IOException("no Downloads")
-            f.copyTo(File(d, f.name), overwrite = true)
+            saveAppDownload(d, f)
             return DownloadRow.Storage.APP
         }
     }
