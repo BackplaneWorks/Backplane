@@ -56,6 +56,12 @@ pub fn structural(ty: &str) -> bool {
 
 /// The simulation runs agents started: "<project>|<run id>" -> the thread (kicad_call: StopSimulation is the starter's alone).
 fn sim_runs() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
+fn edit_message(mut v: Value) -> Value {
+    let mut m = v.get_mut("message").map(Value::take).unwrap_or_default();
+    for k in ["not_saved", "format_upgrade", "kicad_load_changes"] { if v[k].is_string() { if !m.is_object() { m = json!({}) } m[k] = v[k].clone() } }
+    m
+}
+
 impl Agents {
     /// The thread works in the main checkout for design files.
     pub async fn on_main(&self, th: &str) -> bool { self.world().await.setting(&main_key(th)) == "on" }
@@ -290,9 +296,7 @@ impl Agents {
                 }
                 let v = self.ag.kicad_call_on(self.thread, self.path, ty, msg, self.file.load(SeqCst)).await?;
                 if !v["person"].is_null() { *self.person.lock().unwrap() = v["person"].clone() }
-                let mut m = v["message"].clone();
-                for k in ["not_saved", "format_upgrade", "kicad_load_changes"] { if v[k].is_string() { if !m.is_object() { m = json!({}) } m[k] = v[k].clone() } }
-                Ok(m)
+                Ok(edit_message(v))
             }) }
             fn caps(&self) -> Vec<String> { self.caps.clone() }
             fn served(&self) -> Option<&'static str> { crate::files::kicad::ipc::SERVED.try_with(|s| s.borrow().last()).ok().flatten() }
@@ -1029,6 +1033,17 @@ pub fn match_open_document(docs: &[Value], path: &str, kind: &str) -> Option<Val
 #[cfg(test)]
 mod match_doc_tests {
     use super::*;
+
+    #[test]
+    fn kicad_reply_keeps_edit_warnings_without_copying_items() {
+        let input = json!({"message":{"items":[1,2]},"person":"busy","kicad_load_changes":"models"});
+        let items = input["message"]["items"].as_array().unwrap().as_ptr();
+        let out = edit_message(input);
+        assert_eq!(out, json!({"items":[1,2],"kicad_load_changes":"models"}));
+        assert_eq!(out["items"].as_array().unwrap().as_ptr(), items);
+        assert_eq!(edit_message(json!({"not_saved":"why"})), json!({"not_saved":"why"}));
+        assert_eq!(edit_message(json!({})), Value::Null);
+    }
 
     #[test]
     fn two_pcbs_in_one_project_match_by_exact_filename() {

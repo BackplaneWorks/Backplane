@@ -26,6 +26,12 @@ const TIMEOUT_MS: u64 = 30000;
 /// How long after child exit we keep draining stdout/stderr before emitting `exit` anyway (so a pipe-holding grandchild never stalls readiness invalidation).
 pub const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(1500);
 
+// Interpolating a Value into json! serializes it again, including every filled polygon.
+fn success(id: Value, ty: &str, message: Value) -> Value {
+    let mut reply = json!({"id":id,"ok":true,"type":ty});
+    reply["message"] = message;
+    reply
+}
 fn fail(id: Value, error: &str, status: Option<&str>) -> Value { match status { Some(s) => json!({"id":id,"ok":false,"status":s,"error":error}), None => json!({"id":id,"ok":false,"error":error}) } }
 
 struct Job { id: Value, schema: Arc<Schema>, ty: String, message: Value, timeout: u64, deadline: tokio::time::Instant, client: String }
@@ -210,7 +216,7 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
     match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || proto::decode_response(&schema, &reply))).await {
         Ok(Ok(Ok(rep))) => {
             if !rep.token().is_empty() { *token = rep.token().to_string() }
-            match rep { Reply::Ok { ty, message, .. } => json!({"id":id,"ok":true,"type":ty,"message":message}), Reply::Err { status, error, .. } => fail(id, &error, Some(&status)) }
+            match rep { Reply::Ok { ty, message, .. } => success(id, &ty, message), Reply::Err { status, error, .. } => fail(id, &error, Some(&status)) }
         }
         Ok(Ok(Err(e))) => fail(id, &format!("bad reply: {e}"), None),
         Ok(Err(e)) => fail(id, &format!("bad reply: {e}"), None),
@@ -353,6 +359,15 @@ mod tests {
     use super::*;
     use super::super::nng::tests as stand_in;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+    #[test]
+    fn kicad_reply_moves_the_decoded_list() {
+        let message = json!({"items":[{"points":[1,2,3]}]});
+        let items = message["items"].as_array().unwrap().as_ptr();
+        let result = success(json!(2), "response", message);
+        assert_eq!(result, json!({"id":2,"ok":true,"type":"response","message":{"items":[{"points":[1,2,3]}]}}));
+        assert_eq!(result["message"]["items"].as_array().unwrap().as_ptr(), items);
+    }
 
     fn native(desc: &str) -> (Native, UnboundedReceiver<Value>) { let (t, r) = unbounded_channel(); (Native::new(desc, Arc::new(move |v| { let _ = t.send(v); })), r) }
     async fn next(r: &mut UnboundedReceiver<Value>) -> Value { tokio::time::timeout(Duration::from_secs(60), r.recv()).await.expect("an answer in time").unwrap() }

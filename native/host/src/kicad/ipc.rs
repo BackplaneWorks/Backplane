@@ -1722,6 +1722,12 @@ pub fn approval_refused(type_: &str, msg: &Value) -> Option<String> {
     let action = msg["action"].as_str().unwrap_or("");
     (short == "ApprovePlan" || (short == "RunAction" && ACTIONS.contains(&action))).then(|| format!("Approval is the person's alone: an agent cannot {}. Ask them with plan_approve and end your turn; Backplane tells you what they decided.", if short == "ApprovePlan" { "send ApprovePlan".to_string() } else { format!("run {action}") }))
 }
+fn command_reply(mut response: Value) -> Value {
+    let mut out = json!({"type":response["type"].as_str().unwrap_or("")});
+    out["message"] = response["message"].take();
+    out
+}
+
 /// KiStack cannot glob a Windows named pipe. Give local checks the endpoint
 /// that actually replied, which can differ from --socket after a restart.
 fn status_socket(mut reply: Value, windows: bool, ok: bool, sock: &str) -> Value {
@@ -1892,7 +1898,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
         }
         if !ok { return Err(if short == "SaveDocument" { super::savegate::explain_save_error(&err_of(&o), super::savegate::saves_design(&msg_doc, path)) } else { err_of(&o) }) }
         let wrote_nothing = short == "SaveDocument" && super::savegate::wrote_nothing(&o);
-        let mut o = o; let mut out = json!({"type":o["type"].as_str().unwrap_or(""),"message":o["message"].take()}); // (taken, not copied: a simulation's vectors)
+        let mut out = command_reply(o);
         // an agent's save of a board KiCad changed on load (its 3D model migration): said, so the agent reports it rather than owns it
         if wrote_nothing { out["not_saved"] = json!(super::savegate::NOTHING_CHANGED); }
         else if let Some(u) = upgrade { out["format_upgrade"] = json!(u); }
@@ -1955,7 +1961,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
         return Ok(status_socket(json!({"server":ks::note(&lines),"servers":lines,"argv":argv,"version":env.version,"capabilities":o["message"].clone(),"detail":if ok { String::new() } else { err_of(&o) }}), cfg!(windows), ok, &orig_sock));
     }
     if !ok { return Err(err_of(&o)) }
-    let mut o = o; let mut out = json!({"type":o["type"].as_str().unwrap_or(""),"message":o["message"].take()}); // (taken, not copied: a simulation's vectors)
+    let mut out = command_reply(o);
     // a KiCad Open in KiCad started detached has this project open: it has no API server, so it does not show the agent's change, and
     // its next save would replace it. Said to the agent here and to the person in the thread (no silent overwrite trap)
     let short = ty.rsplit('.').next().unwrap_or(ty);
@@ -2062,6 +2068,15 @@ fn shown_version(manifest: &str, full: &str) -> String { if manifest.is_empty() 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kicad_reply_keeps_only_type_and_message_without_copying_items() {
+        let input = serde_json::json!({"ok":true,"id":2,"type":"response","message":{"items":[1,2]}});
+        let items = input["message"]["items"].as_array().unwrap().as_ptr();
+        let out = super::command_reply(input);
+        assert_eq!(out, serde_json::json!({"type":"response","message":{"items":[1,2]}}));
+        assert_eq!(out["message"]["items"].as_array().unwrap().as_ptr(), items);
+    }
+
     #[test]
     fn windows_placement_uses_the_answering_pipe_only() {
         let name = r"C:\Project With Spaces\μ\api-317.sock";
