@@ -222,6 +222,18 @@ mod tests {
         assert_eq!(mask_with(&vals, "horse battery"), "horse battery"); assert!(!mask_with(&vals, "x correct horse battery").contains("horse"));
     }
 
+    #[test] fn a_value_of_short_lines_is_masked_in_output_with_windows_line_ends() {
+        for stored in ["abcd-1234-ef\nghij-5678-kl", "abcd-1234-ef\r\nghij-5678-kl"] {
+            let vals = merge(&v(&[stored]), &[]); let out = "x abcd-1234-ef\r\nghij-5678-kl y";
+            let json = json!({ "text": out }).to_string(); assert!(json.contains("ef\\r\\ngh"));
+            for s in [out, &json] { let m = mask_with(&vals, s); assert!(!m.contains("abcd-1234-ef") && !m.contains("ghij-5678-kl"), "{m}") }
+            assert_eq!(mask_with(&vals, "only ghij-5678-kl"), "only ghij-5678-kl", "a short line alone is ordinary text");
+        }
+        assert_eq!(pieces("abcd-1234-ef\nghij-5678-kl"), ["abcd-1234-ef\nghij-5678-kl", "abcd-1234-ef\r\nghij-5678-kl"]);
+        for one in ["abcd-1234-ef", "abcd-1234-ef\\nghij-5678-kl", "a value of one line, long enough"] { assert_eq!(pieces(one)[0], one); assert!(!pieces(one).iter().any(|p| p.contains('\r')), "{one}") }
+        assert_eq!(pieces("a value of one line, long enough"), ["a value of one line, long enough"]);
+    }
+
     /// The leak the end-to-end test found: a key saved right after the api.env cache was read stayed unmasked until the cache expired.
     #[test] fn an_api_key_is_masked_the_instant_it_is_saved_not_when_the_cache_expires() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
