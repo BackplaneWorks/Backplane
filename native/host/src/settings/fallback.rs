@@ -547,6 +547,19 @@ mod outage_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn only_antigravity_refusal_signals_quota_among_acp_stops() {
+        use crate::agents::providers::{acp, agy};
+        let out = agy::line(&mut agy::Acp::default(), &agy::AgyTurn::default(),
+            &serde_json::json!({"id":3,"result":{"stopReason":"refusal","usage":{"outputTokens":7}}}));
+        assert!(super::classify("antigravity", "model", &out.emit[0]).is_some());
+        assert_eq!(out.emit[0]["usage"]["output_tokens"], 7);
+        for reason in ["refusal", "cancelled", "max_turn_requests", "max_tokens"] {
+            let rows = acp::finished_with(&mut acp::Acp::default(), &serde_json::json!({"stopReason":reason}));
+            let msg = rows[0]["message"].as_str().unwrap();
+            let failure = serde_json::json!({"type":"turn.failed","message":msg});
+            assert!(super::classify("antigravity", "model", &failure).is_none(), "{msg}");
+        }
+    }
     #[test] fn a_full_window_is_out_until_its_reset_however_old_the_reading() {
         let p = |at: u64| serde_json::json!({"provider":"claude","allowance":{"state":"ok","at":at,"provider":"claude","windows":[{"scope":"seven_day","used_percent":100.0,"resets_at":5000}]}});
         assert_eq!(usage_score(&p(100), 1000, "opus"), Some(0), "a reading 900 s old"); assert_eq!(exhausted(&p(100), 1000, ""), Some(("seven_day".into(), 5000)));

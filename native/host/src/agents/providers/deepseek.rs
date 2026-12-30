@@ -165,11 +165,7 @@ impl DeepSeekDriver {
             (5, true) => { let mut shapes = vec![]; let l = self.effort(o, &mut shapes); Out { send: vec![l], shapes } }
             (6, true) => Out { send: vec![self.say()], shapes: vec![] },
             (3, true) if self.signed_out && s(&o["result"], "stopReason") == "end_turn" => self.fail(SIGNED_OUT),
-            (3, true) => {
-                let mut shapes = vec![];
-                if s(&o["result"], "stopReason") == "max_tokens" { shapes.push(notice("DeepSeek stopped at the model's output limit.".into())) }
-                shapes.extend(acp::finished_with(&mut self.a, &o["result"])); Out { send: vec![], shapes }
-            }
+            (3, true) => Out { send: vec![], shapes: acp::finished_with(&mut self.a, &o["result"]) },
             (_, false) => { let m = err(o); self.fail(&m) }
             _ => Out::default(),
         }
