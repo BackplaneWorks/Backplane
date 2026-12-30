@@ -1305,7 +1305,7 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                 onNote = { txt ->
                     val op = JSONObject().put("op", "note").put("target", found.second.id).put("text", txt)
                     val sendBase = max(panel.revision, ackedRev)
-                    scope.launch { runCatching { DataClient.planUpdate(pro, listOf(op), sendBase) }.onFailure { errMsg = it.message ?: Msg.android_failed_generic } }
+                    DataClient.planUpdate(pro, listOf(op), sendBase)
                 },
                 onDismiss = { inspectorOpen = false },
             )
@@ -1323,10 +1323,13 @@ private fun PlanItemInspectorSheet(
     onApprove: (Boolean) -> Unit,
     onSteer: () -> Unit,
     onCommit: (PlanOptimisticPatch) -> Unit,
-    onNote: (String) -> Unit,
+    onNote: suspend (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val scope = key(item.id) { rememberCoroutineScope() }
     var note by remember(item.id) { mutableStateOf("") }
+    var saving by remember(item.id) { mutableStateOf(false) }
+    var refusal by remember(item.id) { mutableStateOf("") }
     val col = if (item.kind == "plane") PlanFloorplannerModel.railColorRgb(item.name, item.color) else PlanFloorplannerModel.busColorRgb(item.name, item.color)
     val layerTitle = PlanFloorplannerModel.layerDisplayTitle(curLayer, copper, allLayers)
     val widthMm = item.width ?: 1.5
@@ -1409,11 +1412,21 @@ private fun PlanItemInspectorSheet(
             DLine()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.weight(1f)) { DField(note, { note = it }, Msg.gpui_mgmt_plan_note_placeholder) }
-                DBtn(Msg.gpui_mgmt_plan_addnote, true, note.isNotBlank(), small = true) {
-                    val t = note.trim()
-                    if (t.isNotEmpty()) { note = ""; onNote(t); onDismiss() }
+                DBtn(Msg.gpui_mgmt_plan_addnote, true, !saving && note.isNotBlank(), small = true) {
+                    val sent = note
+                    saving = true
+                    refusal = ""
+                    scope.launch {
+                        try {
+                            onNote(sent.trim())
+                            if (note == sent) { note = ""; onDismiss() }
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { refusal = e.message ?: Msg.android_failed_generic }
+                        finally { saving = false }
+                    }
                 }
             }
+            if (refusal.isNotEmpty()) DMono(Tr.t(refusal), dcs.error, 12, lines = 3)
         }
     }
 }
