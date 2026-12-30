@@ -956,10 +956,10 @@ struct DataThreadsView: View {
                 if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.dataRow(BackplaneDesign.background) } }
                 // its plain rooms, as its swarms: gone while it is folded
                 ForEach(r.shownRooms) { x in
-                    DataRoomRow(room: x, indent: 36) { path.append(x) }.dataRow(BackplaneDesign.background)
+                    DataRoomRow(room: x, indent: 66) { path.append(x) }.dataRow(BackplaneDesign.background)
                         .contextMenu { if x.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = x } } }
                 }
-                ForEach(r.threads) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+                ForEach(r.threads) { t in DataSectionThread(r: t, indent: 66) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
                 folderRows(r)
                 if !r.folded && (r.doneCount > 0 || r.doneOpen) && !r.doneToggle.isEmpty {
                     Button { client.toggleSection(r.doneToggle) } label: {
@@ -967,10 +967,10 @@ struct DataThreadsView: View {
                             Image(systemName: r.doneOpen ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
                             Text(Tr.gpui_sections_done(n: r.doneCount)).dmono(11).foregroundStyle(BackplaneDesign.faint)
                             Spacer(minLength: 0)
-                        }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
+                        }.padding(.leading, 66).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.done." + r.key)
                     if r.doneOpen {
-                        ForEach(r.done) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+                        ForEach(r.done) { t in DataSectionThread(r: t, indent: 66) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
                     }
                 }
             }
@@ -987,9 +987,9 @@ struct DataThreadsView: View {
                     Text(streamed(f.title)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                     if f.count > 0 { Text(verbatim: "\(f.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     Spacer(minLength: 0)
-                }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
+                }.padding(.leading, 66).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.folder." + f.id)
-            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 48, faded: t.faded) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
+            ForEach(f.threads) { t in DataSectionThread(r: t, indent: 78, faded: t.faded) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
         }
     }
     /// A project row of the Bench (and of the Inbox's Jump back in): a press opens its page, a long press its menu.
