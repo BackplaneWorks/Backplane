@@ -4,6 +4,15 @@ import Foundation
 // hub's `mgmt.bom.*` and `mgmt.checks.*` info. The rules are the hub's; this only shortens for a narrow screen, the same way Android's `Mgmt`
 // (DataMgmt.kt) does. Pure: no UI, no socket. Views: DataMgmt.swift.
 enum Mgmt {
+    struct BomValues {
+        var mpn: String
+        var dnp: Bool
+        mutating func accepted(_ field: String, value: String) {
+            if field == "mpn" { mpn = value }
+            if field == "dnp" { dnp = value == "yes" }
+        }
+    }
+
     /// The panels this app draws (one the hub has that the phone has no view for stays on the desktop).
     static let drawn: Set<String> = ["bom", "checks", "plan"]
 
