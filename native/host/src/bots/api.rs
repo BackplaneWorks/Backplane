@@ -654,27 +654,25 @@ pub async fn room_page_deferred(hub: &Arc<Hub>, room: &str, now: u64) -> Option<
             Some(rp) => Some(rp),
             None => {
                 let hub2 = hub.clone();
-                let (rendered, ats, names) = tokio::task::spawn_blocking(move || {
-                    let raw = if lines.is_empty() {
-                        Vec::new()
-                    } else {
-                        super::swarm::read_room_events_cached(&hub2.store, &lines, 200)
-                    };
+                // A failed worker defaults to an incomplete page too.
+                let (rendered, ats, names, complete) = tokio::task::spawn_blocking(move || {
+                    let raw = super::swarm::read_room_events_from_store(&hub2.store, &lines, 200, "");
+                    let complete = super::swarm::complete_tail(&lines, 200, &raw);
                     let mut out = Vec::with_capacity(raw.len());
                     let mut ats = Vec::with_capacity(raw.len());
                     let mut names = crate::present::reflabel::Seen::default();
-                    for e in raw {
+                    for (_, e) in raw {
                         let p = room_post(&hub2, &e);
                         let from = p["from"].as_str().unwrap_or("").to_string();
                         ats.push(p["at"].as_u64().unwrap_or(0));
                         out.push(post_json(&p, &from, now, &mut names));
                     }
-                    (out, ats, names)
+                    (out, ats, names, complete)
                 }).await.unwrap_or_default();
                 let valid_until = ats.iter().fold(u64::MAX, |acc, &at| acc.min(ago_next_change(now, at)));
                 let posts_arc = Arc::new(Value::Array(rendered));
                 let id = next_room_posts_id();
-                {
+                if complete {
                     let mut g = NON_SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
                     g.retain(|e| e.key != key);
                     if g.len() >= ROOM_PAGE_POSTS_CACHE_CAP { g.remove(0); }
@@ -751,9 +749,9 @@ async fn room_posts_from_lines_async(hub: &Arc<Hub>, lines: Vec<usize>, limit: u
     if lines.is_empty() || limit == 0 { return vec![] }
     let hub2 = hub.clone();
     tokio::task::spawn_blocking(move || {
-        super::swarm::read_room_events_cached(&hub2.store, &lines, limit)
+        super::swarm::read_room_events_from_store(&hub2.store, &lines, limit, "")
             .into_iter()
-            .map(|e| room_post(&hub2, &e))
+            .map(|(_, e)| room_post(&hub2, &e))
             .collect()
     }).await.unwrap_or_default()
 }
