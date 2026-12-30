@@ -853,6 +853,7 @@ impl Backplane {
         super::onboard::sync(self, cx);
         super::accounts::poll(self, cx); super::google::poll(self, cx); // (Accounts or setup is back on screen)
         super::projects::sync(self, cx);
+        super::bots::reveal_follows(&self.data);
         super::plotview::report_state(self);
         super::follow::tick(self);
         super::histbar::follow_focus(self);

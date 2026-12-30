@@ -603,19 +603,38 @@ pub fn persona_answered(ok: bool, answer: &str, shown: &str) {
     crate::approval_cards_view::keep_refusal("persona", "bot", &json!({"ok": false, "error": why, "asked": {"bot": bot}}));
 }
 
-/// What the last webhook request answered, shown on the Hooks tab until the next one: a new hook's secret (once), or a token and where to post.
-static REVEAL: std::sync::Mutex<Value> = std::sync::Mutex::new(Value::Null);
+/// What the last webhook request answered: a new hook's secret (once), or a token and where to post. Shown on the Hooks tab of the bot it was asked for
+/// until the next one, or until that page is left.
+#[derive(Default)]
+struct Reveal { bot: String, what: Value, /** its page has been on show with it */ seen: bool }
+static REVEAL: std::sync::Mutex<Option<Reveal>> = std::sync::Mutex::new(None);
 /// What a webhook request answered. The hub's replies for these are flat, like the secret ones: `{t, id, ok, tokenHook, token, tokenUrl}`, no `result`. What it reveals goes to the screen only: never a log line.
+/// `asked` is the bot it was for (`hub::asked_for`).
 pub fn hook_answer(reply: &Value) -> Value {
-    if reply["result"].is_object() { return reply["result"].clone() }
-    let mut o = reply.as_object().cloned().unwrap_or_default();
+    let mut o = if reply["result"].is_object() { reply["result"].clone() } else { reply.clone() }.as_object().cloned().unwrap_or_default();
     for k in ["t", "id", "ok"] { o.remove(k); }
+    if reply["ok"] != true { o = json!({"error": super::settings::reply_error(reply)}).as_object().cloned().unwrap_or_default(); }
+    if reply["asked"].is_object() { o.insert("asked".into(), reply["asked"].clone()); }
     Value::Object(o)
+}
+/// The answer for the page of its bot. One that never reached the hub has plain words and names no bot: it is the one on show (`shown`).
+fn revealed(ok: bool, answer: &str, shown: &str) -> Reveal {
+    let mut what: Value = serde_json::from_str(answer).ok().filter(Value::is_object).unwrap_or_else(|| json!({"error": answer}));
+    let asked = what.as_object_mut().and_then(|o| o.remove("asked")).unwrap_or_default();
+    /* i18n-ok: drawn through tr */ if !ok && what["error"].as_str().is_none_or(str::is_empty) { what["error"] = json!("The hub refused it."); }
+    Reveal { bot: asked["bot"].as_str().unwrap_or(shown).to_string(), what, seen: false }
+}
+/// At each picture: what was on show goes with its page; one that came while the person was elsewhere waits for its own.
+pub fn reveal_follows(data: &Value) { follows(&mut REVEAL.lock().unwrap(), &data["bot"]) }
+fn follows(r: &mut Option<Reveal>, bot: &Value) {
+    let Some(x) = r else { return };
+    if bot["tab"] == "hooks" && bot["id"] == x.bot.as_str() { x.seen = true } else if x.seen { *r = None }
 }
 /// The answer of `bots.hook` / `bots.hook_token` (the hub hands the whole reply on for these tags).
 pub fn hook_done(this: &mut Backplane, _tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
-    /* i18n-ok: drawn through tr */ *REVEAL.lock().unwrap() = if ok { serde_json::from_str(why).unwrap_or(Value::Null) } else { json!({"error": if why.is_empty() { "The hub refused it.".to_string() } else { why.to_string() }}) };
-    if ok { if let Some(input) = this.screens.fields.get("hk.name").map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); } }
+    let r = revealed(ok, why, &string(&this.data["bot"], "id")); let here = this.data["bot"]["id"] == r.bot.as_str();
+    *REVEAL.lock().unwrap() = Some(r); reveal_follows(&this.data);
+    if ok && here { if let Some(input) = this.screens.fields.get("hk.name").map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); } }
     let _ = this.tx.try_send(act("hook-refresh", "")); cx.notify();
 }
 fn new_hook(this: &mut Backplane, bot: &str, cx: &mut Context<Backplane>) {
@@ -623,7 +642,8 @@ fn new_hook(this: &mut Backplane, bot: &str, cx: &mut Context<Backplane>) {
     let _ = this.tx.try_send(Command::Rpc("bots.hook".into(), super::settings::Secret(json!({"bot": bot, "name": if name.is_empty() { "webhook".to_string() } else { name }})), "hook-new")); cx.notify();
 }
 fn hook_token(this: &mut Backplane, hook: &str, op: &str, cx: &mut Context<Backplane>) {
-    let _ = this.tx.try_send(Command::Rpc("bots.hook_token".into(), super::settings::Secret(json!({"hook": hook, "op": op})), "hook-token")); cx.notify();
+    let bot = string(&this.data["bot"], "id"); // (for the answer: whose page it goes on)
+    let _ = this.tx.try_send(Command::Rpc("bots.hook_token".into(), super::settings::Secret(json!({"hook": hook, "op": op, "bot": bot})), "hook-token")); cx.notify();
 }
 fn chip(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, accent: bool, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -673,7 +693,7 @@ fn hooks_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     let mut col = div().flex().flex_col();
     col = col.child(div().flex().gap_2().items_center().px_3().py_2().border_b_1().border_color(c("line"))
         .children(field_box(light, fields, "hk.name")).child(chip(cx, light, "hook-new".into(), &trs("New webhook"), true, move |t, cx| new_hook(t, &bot_id, cx))));
-    let r = REVEAL.lock().unwrap().clone();
+    let r = REVEAL.lock().unwrap().as_ref().filter(|r| bot["id"] == r.bot.as_str()).map(|r| r.what.clone()).unwrap_or_default();
     if r.is_object() {
         let line = |k: &str, v: String| div().flex().gap_2().child(div().w(crate::scale::tpx(80.)).text_color(c("dim")).child(k.to_string())).child(div().child(v));
         let mut box_ = div().flex().flex_col().gap_1().px_3().py_2().border_b_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.));
@@ -886,6 +906,22 @@ mod hook_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_webhooks_secret_stands_on_its_own_bots_page_and_goes_with_it() {
+        use super::{follows, hook_answer, revealed}; use crate::hub::asked_for; use serde_json::json;
+        let page = |id: &str, tab: &str| json!({"kind": "bot", "id": id, "tab": tab});
+        let mut x = json!({"t": "reply", "id": 7, "ok": true, "secret": "s1", "path": "/hook/h1"}); x["asked"] = asked_for("bots.hook", &json!({"bot": "a", "name": "n"})).unwrap();
+        // it came while another bot's page was on show: kept for its own, and gone once that was left
+        let mut r = Some(revealed(true, &hook_answer(&x).to_string(), "b")); assert_eq!(r.as_ref().unwrap().bot, "a"); assert_eq!(r.as_ref().unwrap().what, json!({"secret": "s1", "path": "/hook/h1"}));
+        follows(&mut r, &page("b", "hooks")); assert!(r.is_some()); follows(&mut r, &page("a", "hooks")); assert!(r.is_some()); follows(&mut r, &page("a", "hooks")); assert!(r.is_some());
+        for left in [page("b", "hooks"), page("a", "settings"), json!(null)] {
+            let mut r = Some(revealed(true, &hook_answer(&x).to_string(), "a")); follows(&mut r, &page("a", "hooks")); follows(&mut r, &left); assert!(r.is_none(), "{left}");
+        }
+        // a refusal: the hub's words, on the page that asked; one that never reached the hub, on the one on show
+        x = json!({"ok": false, "result": {"error": "no such webhook"}, "error": "no such webhook", "asked": {"bot": "a"}});
+        let r = revealed(false, &hook_answer(&x).to_string(), "b"); assert_eq!((r.bot.as_str(), &r.what), ("a", &json!({"error": "no such webhook"})));
+        let r = revealed(false, "the hub is away", "b"); assert_eq!((r.bot.as_str(), &r.what["error"]), ("b", &json!("the hub is away"))); // i18n-ok: test
+        assert_eq!(revealed(false, "", "b").what["error"], "The hub refused it."); // i18n-ok: test
+    }
     #[test] fn a_refused_persona_is_said_on_the_page_of_its_bot() {
         use crate::{approval_cards_view::{clear_refusal, refusal_at}, hub::{answer_text, asked_for}, i18n}; use serde_json::json;
         i18n::with_lang("en", || {
