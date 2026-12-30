@@ -580,8 +580,8 @@ enum SolidCraftBundleSupport {
             });
             let payload = null;
             try { payload = await resp.json(); } catch {}
-            if (!resp.ok || (payload && payload.ok === false)) {
-              throw new Error(payload?.error || `Save failed (HTTP ${resp.status})`);
+            if (!resp.ok || payload?.ok !== true || payload.path !== currentPath || payload.size !== bytes.byteLength) {
+              throw new Error(payload?.error || `Could not confirm the save (HTTP ${resp.status})`);
             }
             if (DESIGN_EXTS.has(ext) && typeof rev === "number") {
               await api.request("document.saved", { revision: rev }).catch(() => {});

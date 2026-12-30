@@ -74,6 +74,7 @@ if let m = manifest {
     check(boot.contains("createSyncAccessHandle") && boot.contains("X-Uncompressed-Length"), "boot js has OPFS worker fallback and progress header")
     check(boot.contains("patchWritableProto") && boot.contains("byteOffset"), "boot js patches WebKit FileSystemWritableFileStream slice bug")
     check(boot.contains("readLoadingFailure") && boot.contains("tryWebGLFallback") && boot.contains("waitForApi(45000, true)"), "boot js detects startup failure and falls back to WebGL2")
+    check(boot.contains("payload?.ok !== true || payload.path !== currentPath || payload.size !== bytes.byteLength"), "only confirm the matching save")
     check(boot.contains("./files/get") && boot.contains("./save"), "boot js uses relative proxy endpoints")
 }
 
