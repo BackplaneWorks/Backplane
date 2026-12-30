@@ -24,11 +24,16 @@ fn config_dir() -> Option<PathBuf> {
     Some(base.join("backplane-gpui"))
 }
 pub fn saved_path() -> Option<PathBuf> { config_dir().map(|d| d.join("launch.json")) }
-pub fn load() -> Saved { saved_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+pub fn load() -> Saved { saved_path().map(|p| crate::keepfile::read(&p, u64::MAX)).unwrap_or_default() }
 pub fn save(s: &Saved) -> Result<()> {
-    let p = saved_path().with_context(|| crate::i18n::trs("No folder for this device's settings."))?;
+    save_to(&saved_path().with_context(|| crate::i18n::trs("No folder for this device's settings."))?, s)
+}
+/// Written beside and renamed: a crash never leaves half of it.
+fn save_to(p: &Path, s: &Saved) -> Result<()> {
     if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
-    std::fs::write(p, serde_json::to_vec_pretty(s)?)?;
+    if !crate::keepfile::may_write(p) { return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()) }
+    let tmp = crate::keepfile::temp(p);
+    std::fs::write(&tmp, serde_json::to_vec_pretty(s)?)?; std::fs::rename(&tmp, p)?;
     Ok(())
 }
 /// Back to the chooser on the next launch; the homes themselves are not touched.
@@ -268,6 +273,14 @@ pub fn pair(addr: &str, code: &str) -> Result<(String, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn what_this_device_uses_is_kept_whole_and_a_damaged_file_beside_it() {
+        let d = crate::tmp::dir("launch-kept"); let p = d.join("in/launch.json"); let s = Saved { home: "/h/hub".into(), ..Default::default() };
+        let read = || crate::keepfile::read::<Saved>(&p, u64::MAX);
+        assert_eq!(read(), Saved::default()); save_to(&p, &s).unwrap(); assert_eq!(read(), s);
+        std::fs::write(&p, r#"{"home":"/h/hu"#).unwrap(); assert_eq!(read(), Saved::default()); save_to(&p, &s).unwrap();
+        assert_eq!(read(), s); assert_eq!(std::fs::read_to_string(crate::keepfile::kept_as(&p)).unwrap(), r#"{"home":"/h/hu"#);
+        std::fs::remove_file(&p).unwrap(); std::fs::create_dir(&p).unwrap(); read(); assert!(save_to(&p, &s).is_err()); assert!(p.is_dir());
+    }
     /// An update moved CURRENT: the old build's window starts the new build's program; the new build's (and a build tree) starts nothing,
     /// so a restart never loops; a CURRENT naming no app, a path, or nothing at all is left alone.
     #[test] fn a_window_of_an_old_build_finds_the_build_the_update_moved_to() {

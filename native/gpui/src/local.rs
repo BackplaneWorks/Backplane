@@ -71,10 +71,26 @@ fn step(v: u32, dir: i32, (lo, hi, by): (u32, u32, u32)) -> u32 { (if dir < 0 { 
 /// `v` at the nearest stop of a range (`lo` + a whole number of steps), within it.
 pub fn snap(v: u32, (lo, hi, by): (u32, u32, u32)) -> u32 { (lo + (v.clamp(lo, hi) - lo + by / 2) / by * by).min(hi) }
 
+type Fields = serde_json::Map<String, serde_json::Value>;
+fn fields(l: &Local) -> Fields { serde_json::to_value(l).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default() }
+/// The settings as this window last had them in step with each file: what differs from them now, it changed.
+fn known() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Fields>> {
+    static KNOWN: std::sync::Mutex<BTreeMap<PathBuf, Fields>> = std::sync::Mutex::new(BTreeMap::new());
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// The file's fields as they are; one that is no `Local` is as damaged here as it is for `read`.
+#[derive(Default)]
+struct File(Fields);
+impl<'de> Deserialize<'de> for File {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let f = Fields::deserialize(d)?; Local::deserialize(serde_json::Value::Object(f.clone())).map_err(serde::de::Error::custom)?; Ok(File(f))
+    }
+}
+
 impl Local {
     /// Read from `path`; a missing or damaged file is the defaults, and values out of range are brought into range.
     pub fn read(path: &std::path::Path) -> Local {
-        let mut l: Local = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut l: Local = crate::keepfile::read(path, u64::MAX);
         l.text_pct = l.text_pct.clamp(TEXT_PCT.0, TEXT_PCT.1); l.sidebar_px = l.sidebar_px.clamp(SIDEBAR_PX.0, SIDEBAR_PX.1);
         if l.viewer_px != 0 { l.viewer_px = l.viewer_px.clamp(VIEWER_PX.0, VIEWER_PX.1); }
         if !crate::i18n::CHOICES.iter().any(|(k, _)| *k == l.lang) { l.lang = "auto".into() }
@@ -91,20 +107,26 @@ impl Local {
         l
     }
     /// What the app starts with; the language, 3D renderer, and desktop notifications toggle in force are set from it here, once.
-    pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
+    pub fn load() -> Local { let l = path().map(|p| { let l = Local::read(&p); known().entry(p).or_insert_with(|| fields(&l)); l }).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
     /// Written soon, off the window's thread (screens/small_files.rs); a failure is said once on stderr and changes nothing else.
     pub fn save(&self) { if let Some(p) = path() { self.save_soon(p); } }
     fn save_soon(&self, p: PathBuf) { let l = self.clone(); crate::screens::small_files::soon(&p.clone(), move || l.save_to(&p)); }
     /// In the file when it returns true: for what reads it there next.
     pub fn try_save(&self) -> bool { path().is_some_and(|p| self.save_now(p)) }
     fn save_now(&self, p: PathBuf) -> bool { let l = self.clone(); crate::screens::small_files::now(&p.clone(), move || l.save_to(&p)) }
-    /// Written beside and renamed.
+    /// Written beside and renamed: the fields this window changed, on what the file has now, so when two windows are open neither puts the other's back.
     pub fn save_to(&self, p: &std::path::Path) -> bool {
         #[cfg(test)] crate::screens::small_files::count();
         let r = (|| -> std::io::Result<()> {
             if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
-            let tmp = p.with_extension(format!("tmp{}", std::process::id()));
-            std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::from)?)?; std::fs::rename(&tmp, p)
+            let _lock = crate::keepfile::locked(p);
+            let (mine, File(mut all)) = (fields(self), crate::keepfile::read(p, u64::MAX));
+            if !crate::keepfile::may_write(p) { return Err(std::io::ErrorKind::PermissionDenied.into()) }
+            let mut known = known(); let had = known.get(p).filter(|_| !all.is_empty());
+            for (k, v) in &mine { if had.is_none_or(|h| h.get(k) != Some(v)) { all.insert(k.clone(), v.clone()); } }
+            let tmp = crate::keepfile::temp(p);
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&all).map_err(std::io::Error::from)?)?; std::fs::rename(&tmp, p)?;
+            known.insert(p.into(), mine); Ok(())
         })();
         if let Err(e) = r { eprintln!("local settings not saved: {e}"); return false; }
         true
@@ -201,6 +223,19 @@ mod tests {
     #[test] fn defaults_are_a_working_client_and_a_damaged_file_is_the_defaults() {
         let p = tmp("dmg"); std::fs::write(&p, b"{ not json").unwrap(); assert_eq!(Local::read(&p), Local::default());
         assert_eq!(Local::read(&tmp("none")), Local::default());
+    }
+    #[test] fn two_windows_keep_each_others_settings_and_a_damaged_file_is_kept() {
+        let d = crate::tmp::dir("local-two"); let p = d.join("local.json");
+        let mut a = Local::default(); a.sidebar_px = 300; assert!(a.save_to(&p));
+        // the other window (another process, so not in `known`) changes the theme and a shortcut; this one still has the old ones
+        let mut b = Local::read(&p); b.theme = "light".into(); b.shortcuts.insert("sidebar".into(), "alt-s".into()); std::fs::write(&p, serde_json::to_vec(&b).unwrap()).unwrap();
+        a.sidebar_px = 324; assert!(a.save_to(&p));
+        let now = Local::read(&p); assert_eq!((now.sidebar_px, now.theme.as_str(), now.key("sidebar").as_str()), (324, "light", "alt-s"));
+        a.theme = "dark".into(); assert!(a.save_to(&p)); assert_eq!(Local::read(&p).theme, "dark", "changed here, it is this window's");
+        for bad in ["{ not json", r#"{"text_pct":"big"}"#] {
+            std::fs::write(&p, bad).unwrap(); assert_eq!(Local::read(&p), Local::default());
+            assert!(a.save_to(&p)); assert_eq!(Local::read(&p), a, "all of it"); assert_eq!(std::fs::read_to_string(crate::keepfile::kept_as(&p)).unwrap(), bad);
+        }
     }
     #[test] fn a_change_survives_a_save_and_a_read_and_values_out_of_range_are_brought_in() {
         let p = tmp("rt");

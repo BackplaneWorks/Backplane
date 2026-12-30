@@ -7,14 +7,14 @@ pub const MAX_BYTES: usize = 256 * 1024;
 const MAX_ONE: usize = 64 * 1024;
 const MAX_FILE: u64 = 2 * MAX_BYTES as u64;
 const DEBOUNCE: Duration = Duration::from_millis(400);
+const RETRY: Duration = Duration::from_secs(2);
 /// The long texts (over MAX_ONE, or past MAX_BYTES) have a file of their own: an older window throws a drafts file over MAX_FILE away whole, and
 /// it knows nothing of this one. They were kept nowhere, and a restart lost them.
 const MAX_LONG: usize = 16 << 20;
 fn long_path(path: &Path) -> PathBuf { path.with_extension("long.json") }
 type Drafts = HashMap<String, String>;
 fn read(path: &Path, max: usize) -> Drafts {
-    if std::fs::metadata(path).map_or(true, |m| m.len() > max as u64) { return HashMap::new(); }
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    crate::keepfile::read(path, max as u64)
 }
 
 /// Written into the short file at each save under the empty name, which every older window drops: a short file without it was last written by one.
@@ -120,24 +120,33 @@ fn long(drafts: &Drafts) -> Vec<(&String, &String)> {
 
 /// Both files, so that a crash after any of the writes leaves every thread its text from before or the new one, whole: first the long file with
 /// its old texts still in it, then the short one, then the long one without what is no longer long. A write that fails ends it there.
-pub fn save(path: &Path, drafts: &HashMap<String, String>) {
+#[cfg(test)] pub fn save(path: &Path, drafts: &HashMap<String, String>) -> bool { save_on(files(path), path, drafts) }
+/// What this window changed (an empty text: sent or cleared), on what the files have now: when two windows are open, the other's words stay.
+fn save_changes(path: &Path, changes: &Drafts) -> bool {
+    let _lock = crate::keepfile::locked(path);
+    let on = files(path); let mut all = on.1.clone(); all.extend(on.0.clone()); let mut all = normalize(all);
+    for (k, v) in changes { if v.is_empty() { all.remove(k); } else { all.insert(k.clone(), v.clone()); } }
+    save_on(on, path, &all)
+}
+/// False: not all of it is on the disk.
+fn save_on((short, mut now, untidy): (Drafts, Drafts, bool), path: &Path, drafts: &Drafts) -> bool {
     let (kept, long, lp) = (kept(drafts), long(drafts), long_path(path));
     let mark = (String::new(), MARK.to_string()); let marked = [(&mark.0, &mark.1)];
-    let (short, mut now, untidy) = files(path);
-    if untidy && !(write(&lp, &now) && write(path, short.iter().chain(marked))) { return; }
+    if !(crate::keepfile::may_write(path) && crate::keepfile::may_write(&lp)) { return false }
+    if untidy && !(write(&lp, &now) && write(path, short.iter().chain(marked))) { return false }
     if long.iter().any(|(k, v)| now.get(*k) != Some(*v)) {
         for (k, v) in &long { now.insert((*k).clone(), (*v).clone()); }
-        if !write(&lp, &now) { return; }
+        if !write(&lp, &now) { return false }
     }
-    if !write(path, kept.into_iter().chain(marked)) { return; }
-    if long.is_empty() { let _ = std::fs::remove_file(&lp); } else if long.len() != now.len() { write(&lp, long); }
+    if !write(path, kept.into_iter().chain(marked)) { return false }
+    if long.is_empty() { let _ = std::fs::remove_file(&lp); true } else { long.len() == now.len() || write(&lp, long) }
 }
 
 /// Write through a temp file (mode 0600) so a crash never leaves half a file.
 fn write<'a>(path: &Path, drafts: impl IntoIterator<Item = (&'a String, &'a String)>) -> bool {
     let map: HashMap<_, _> = drafts.into_iter().collect();
     let Ok(text) = serde_json::to_string(&map) else { return false };
-    let tmp = path.with_extension("tmp");
+    let tmp = crate::keepfile::temp(path);
     let ok = {
         use std::io::Write;
         let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
@@ -147,26 +156,27 @@ fn write<'a>(path: &Path, drafts: impl IntoIterator<Item = (&'a String, &'a Stri
     ok && std::fs::rename(tmp, path).is_ok()
 }
 
-enum Msg { Set(String, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, HashMap<String, String>, mpsc::Sender<()>) }
+enum Msg { Set(String, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, mpsc::Sender<()>) }
 
-/// One background writer: `set` is cheap, the file is written after DEBOUNCE of quiet, `flush` writes now.
+/// One background writer: `set` is cheap, the file is written after DEBOUNCE of quiet, `flush` writes now. What could not be written is tried again every RETRY.
 pub struct Writer { tx: mpsc::Sender<Msg>, /** the room whose words the post box holds now (shown.rs): what they are kept under */ pub post_of: String }
 impl Writer {
-    pub fn start(mut path: PathBuf, initial: HashMap<String, String>) -> Self {
+    pub fn start(mut path: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
         std::thread::spawn(move || {
-            let mut map = initial; let mut dirty = false;
+            let mut changes = Drafts::new(); let mut wait = DEBOUNCE;
+            let put = |path: &Path, changes: &mut Drafts| { if !changes.is_empty() && save_changes(path, changes) { changes.clear(); } if changes.is_empty() { DEBOUNCE } else { RETRY } };
             loop {
-                match rx.recv_timeout(DEBOUNCE) {
-                    Ok(Msg::Set(k, v)) => { if v.is_empty() { map.remove(&k); } else { map.insert(k, v); } dirty = true; }
-                    Ok(Msg::Flush(ack)) => { if dirty { save(&path, &map); dirty = false; } let _ = ack.send(()); }
-                    Ok(Msg::Retarget(next_path, next_map, ack)) => {
-                        if dirty { save(&path, &map); dirty = false; }
-                        path = next_path; map = next_map;
+                match rx.recv_timeout(wait) {
+                    Ok(Msg::Set(k, v)) => { changes.insert(raw_id(&k).to_string(), v); wait = DEBOUNCE; }
+                    Ok(Msg::Flush(ack)) => { wait = put(&path, &mut changes); let _ = ack.send(()); }
+                    Ok(Msg::Retarget(next_path, ack)) => {
+                        put(&path, &mut changes); changes.clear(); wait = DEBOUNCE; // (another hub's threads: not for the next file)
+                        path = next_path;
                         let _ = ack.send(());
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => { if dirty { save(&path, &map); dirty = false; } }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => { if dirty { save(&path, &map); } return; }
+                    Err(mpsc::RecvTimeoutError::Timeout) => wait = put(&path, &mut changes),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => { put(&path, &mut changes); return; }
                 }
             }
         });
@@ -178,9 +188,9 @@ impl Writer {
     /// Block (up to a second) until everything sent so far is on disk.
     pub fn flush(&self) { let (a, r) = mpsc::channel(); if self.tx.send(Msg::Flush(a)).is_ok() { let _ = r.recv_timeout(Duration::from_secs(1)); } }
     /// Switch to another hub's drafts file (flushing the current hub's pending writes first).
-    pub fn retarget(&self, next_path: PathBuf, next_map: HashMap<String, String>) {
+    pub fn retarget(&self, next_path: PathBuf) {
         let (a, r) = mpsc::channel();
-        if self.tx.send(Msg::Retarget(next_path, next_map, a)).is_ok() { let _ = r.recv_timeout(Duration::from_secs(1)); }
+        if self.tx.send(Msg::Retarget(next_path, a)).is_ok() { let _ = r.recv_timeout(Duration::from_secs(1)); }
     }
 }
 
@@ -509,20 +519,41 @@ mod tests {
     }
     #[test] fn the_writer_debounces_and_flushes() {
         let d = dir("w"); let f = d.join("drafts.json");
-        let w = Writer::start(f.clone(), HashMap::new());
+        let w = Writer::start(f.clone());
         for i in 0..50 { w.set("t1", &format!("draft {i}")); }
         assert!(!f.exists(), "written before the debounce");
         w.flush(); assert_eq!(load(&f)["t1"], "draft 49");
         w.set("t1", ""); w.flush(); assert!(load(&f).is_empty());
         let _ = std::fs::remove_dir_all(d);
     }
+    #[test] fn two_windows_keep_each_others_words() {
+        let d = dir("two"); let f = d.join("drafts.json"); let long = "g".repeat(MAX_ONE + 1); save(&f, &HashMap::from([("t0".to_string(), "before".to_string())]));
+        let (a, b) = (Writer::start(f.clone()), Writer::start(f.clone()));
+        a.set("h:1|t1", "in the first"); a.set("t3", &long); a.flush(); b.set("t2", "in the second"); b.flush();
+        assert_eq!(load(&f), HashMap::from([("t0", "before"), ("t1", "in the first"), ("t2", "in the second"), ("t3", long.as_str())].map(|(k, v)| (k.to_string(), v.to_string()))));
+        // sent in one, it does not come back with the other's next word
+        a.set("t1", ""); a.set("t3", ""); a.flush(); b.set("t2", "more"); b.flush();
+        assert_eq!(load(&f), HashMap::from([("t0", "before"), ("t2", "more")].map(|(k, v)| (k.to_string(), v.to_string())))); assert!(!long_path(&f).exists());
+    }
+    #[test] fn what_cannot_be_taken_in_is_not_written_over() {
+        let d = dir("kept"); let f = d.join("drafts.json"); let bad = "{\"t1\":\"half a th";
+        std::fs::write(&f, bad).unwrap(); assert!(load(&f).is_empty());
+        let w = Writer::start(f.clone()); w.set("t2", "new"); w.flush();
+        assert_eq!(load(&f)["t2"], "new"); assert_eq!(std::fs::read_to_string(crate::keepfile::kept_as(&f)).unwrap(), bad);
+        // not readable (a folder is not, on any system): nothing is written; once it is, both are there, without another key
+        let g = d.join("held.json"); std::fs::create_dir(&g).unwrap(); assert!(load(&g).is_empty());
+        let w = Writer::start(g.clone()); w.set("t2", "new"); w.flush(); assert!(g.is_dir());
+        let good = d.join("good.json"); save(&good, &HashMap::from([("t1".to_string(), "there".to_string())])); std::fs::remove_dir(&g).unwrap(); std::fs::rename(&good, &g).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(30); while load(&g).len() < 2 && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
+        assert_eq!((load(&g)["t1"].as_str(), load(&g)["t2"].as_str()), ("there", "new"));
+    }
     #[test] fn retarget_flushes_old_hub_and_writes_new_hub_separately() {
         let d = dir("retarget");
         let fa = d.join("hub-a.gpui-drafts.json");
         let fb = d.join("hub-b.gpui-drafts.json");
-        let w = Writer::start(fa.clone(), HashMap::new());
+        let w = Writer::start(fa.clone());
         w.set("tA", "draft on hub A");
-        w.retarget(fb.clone(), HashMap::new());
+        w.retarget(fb.clone());
         assert_eq!(load(&fa).get("tA").map(String::as_str), Some("draft on hub A"), "old hub flushed before retarget");
         w.set("tB", "draft on hub B");
         w.flush();
