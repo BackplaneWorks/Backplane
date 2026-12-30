@@ -86,11 +86,11 @@ async function main(binary, output) {
             const dismissals=[];
             page.on('websocket',ws=>ws.on('framesent',f=>{try{const {m,p}=JSON.parse(f.payload);if(m==='machines.setup.act')setupActions.push({action:p.action,value:p.value,destination:p.destination});if(m?.includes('term'))calls.push(m);if(m==='machines.setup.act' && p?.action==='machine-steps-hide')dismissals.push([p.value,p.destination])}catch{}}));
             page.setDefaultTimeout(45000);
-            await page.route('**/assets/app.js',async route=>{
+            await page.route(/\/assets\/(~[0-9a-f]+\/)?app\.js$/,async route=>{
               await route.fulfill({contentType:"application/javascript",body:await fs.readFile('web/dist/assets/app.js')});
             });
-            await page.route('**/assets/terminal.js',async route=>route.fulfill({contentType:'application/javascript',body:await fs.readFile('web/dist/assets/terminal.js')}));
-            await page.route('**/assets/style.css',async route=>route.fulfill({contentType:'text/css',body:await fs.readFile('web/dist/assets/style.css')}));
+            await page.route(/\/assets\/(~[0-9a-f]+\/)?terminal\.js$/,async route=>route.fulfill({contentType:'application/javascript',body:await fs.readFile('web/dist/assets/terminal.js')}));
+            await page.route(/\/assets\/(~[0-9a-f]+\/)?style\.css$/,async route=>route.fulfill({contentType:'text/css',body:await fs.readFile('web/dist/assets/style.css')}));
             const testId = id => page.getByTestId(id);
             const shot = async name => {
               assert.deepEqual(errorsOnPage, []);

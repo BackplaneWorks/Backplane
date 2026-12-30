@@ -20,12 +20,18 @@ const REFUSED_WORDS: &[&str] = &["/secret"];
 
 /// Every path of this hub the client names: (as it stands in the source up to a parameter, method, a request for it).
 const PATHS: &[(&str, &str, &str)] = &[
+    ("/assets/cat-lounge.js", "GET", "/assets/cat-lounge.js"),
+    ("/assets/editor.js", "GET", "/assets/editor.js"),
     ("/assets/favicon-light.svg", "GET", "/assets/favicon-light.svg"),
     ("/assets/favicon.svg", "GET", "/assets/favicon.svg"),
     ("/assets/mesh-worker.js", "GET", "/assets/mesh-worker.js"),
+    ("/assets/mgmt.js", "GET", "/assets/mgmt.js"),
     ("/assets/notify.mp3", "GET", "/assets/notify.mp3"),
+    ("/assets/settings.js", "GET", "/assets/settings.js"),
     ("/assets/terminal.js", "GET", "/assets/terminal.js"),
     ("/assets/tool-", "GET", "/assets/tool-kicad.svg"),
+    ("/assets/usage-chart.js", "GET", "/assets/usage-chart.js"),
+    ("/assets/viewer-pane.js", "GET", "/assets/viewer-pane.js"),
     ("/assets/xterm.css", "GET", "/assets/xterm.css"),
     ("/attach", "POST", "/attach?thread=t1&key=k&name=a.png"),
     ("/auth/web/info", "GET", "/auth/web/info"),
@@ -176,7 +182,10 @@ async fn the_browser_listener_serves_the_paths_the_web_client_names() {
     use crate::hub::{Cfg, Hub};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let words: BTreeSet<&str> = crate::session::slash_args::OWN.iter().map(|s| s.word).chain(NOT_PATHS.iter().copied()).collect();
-    let named: BTreeSet<String> = quoted(&sources(), |s| s.strip_prefix('/').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))).into_iter().filter(|p| !words.contains(p.as_str())).collect();
+    let text = sources();
+    // `assetUrl("terminal.js")` names a file beside the running script: /assets/~<hash>/terminal.js, which is served as /assets/terminal.js is
+    let beside = text.split("assetUrl(\"").skip(1).filter_map(|r| r.split_once('"')).map(|(name, _)| format!("/assets/{name}"));
+    let named: BTreeSet<String> = quoted(&text, |s| s.strip_prefix('/').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))).into_iter().filter(|p| !words.contains(p.as_str())).chain(beside).collect();
     assert_eq!(named, PATHS.iter().map(|(p, ..)| p.to_string()).collect::<BTreeSet<_>>(), "the paths in web/src (left) and PATHS (right)");
 
     let dir = crate::plat::tmp::dir("web-paths");

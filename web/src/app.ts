@@ -67,6 +67,7 @@ import {
 import { needAfter, needPress } from "./swarm-need";
 import type { SettingsRow } from "./settings";
 import { LazySettingsModal } from "./settings-lazy";
+import { assetUrl } from "./asset-url";
 import {
   parseLocalePref,
   parseThemePref,
@@ -259,7 +260,7 @@ function mountApp(): void {
   const brand = document.createElement("div");
   brand.className = "bp-brand";
   const logo = document.createElement("img");
-  logo.src = "/assets/favicon.svg";
+  logo.src = assetUrl("favicon.svg");
   logo.alt = "Backplane";
   logo.className = "bp-logo";
   const brandName = document.createElement("span");
@@ -1824,7 +1825,7 @@ function mountApp(): void {
   let presenceInfo: PresenceInfo | null = null;
   let noProvider: NoProviderNotice | null = null;
   async function openMachineTerminal(link: string,name: string) {
-    const url = new URL("/assets/terminal.js", window.location.origin).href;
+    const url = assetUrl("terminal.js");
     const mod: typeof import("./viewers/terminal") = await import(url);
     mod.openMachineTerminal(hub,link,name);
   }

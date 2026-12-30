@@ -8,6 +8,7 @@ import { editorButton, openEditor, opensProgram } from "../editor";
 
 import type { ViewerHostApi } from "../app";
 import { trs } from "../i18n";
+import { assetUrl } from "../asset-url";
 import { renderMarkdown } from "../md";
 import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
@@ -71,7 +72,7 @@ const MOD = isMac ? "⌘" : "Ctrl+";
 let editorModule: Promise<EditorModule> | null = null;
 function loadEditor(): Promise<EditorModule> {
   if (!editorModule) {
-    const url = ["", "assets", "editor.js"].join("/"); // a runtime string: the chunk is fetched, never bundled into app.js
+    const url = assetUrl("editor.js"); // a runtime string: the chunk is fetched, never bundled into app.js
     editorModule = import(/* @vite-ignore */ url) as Promise<EditorModule>;
     editorModule.catch(() => { editorModule = null; });
   }

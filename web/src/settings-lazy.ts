@@ -5,6 +5,7 @@ import type { SettingsCallbacks, SettingsModal } from "./settings";
 import type { AccountsPanel } from "./accounts";
 import type { FleetUpdateSnapshot } from "./fleet-update";
 import { t } from "./i18n";
+import { assetUrl } from "./asset-url";
 
 export interface SettingsChunkModule {
   SettingsModal: typeof SettingsModal;
@@ -28,7 +29,7 @@ let loaded: Promise<SettingsChunkModule> | null = null;
 
 /** Each try has a name of its own (the part after # is not sent): a browser may keep a failed import and answer it from memory. */
 const fetchChunk: SettingsChunkLoader = (attempt) =>
-  import(/* @vite-ignore */ ["", "assets", "settings.js"].join("/") + (attempt ? `#${attempt}` : ""));
+  import(/* @vite-ignore */ assetUrl("settings.js", attempt ? String(attempt) : ""));
 
 function loadSettingsChunk(load: SettingsChunkLoader): Promise<SettingsChunkModule> {
   if (!loaded) {

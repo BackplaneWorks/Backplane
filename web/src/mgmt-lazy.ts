@@ -3,6 +3,7 @@
 // data or tab presses wait for nothing while keeping cold start lean.
 import type { MgmtCallbacks, MgmtStrip } from "./mgmt";
 import { t } from "./i18n";
+import { assetUrl } from "./asset-url";
 
 export interface MgmtChunkModule {
   MgmtStrip: typeof MgmtStrip;
@@ -15,7 +16,7 @@ let loaded: Promise<MgmtChunkModule> | null = null;
 
 /** Each try has a name of its own (the part after # is not sent): a browser may keep a failed import and answer it from memory. */
 const fetchChunk: MgmtChunkLoader = (attempt) =>
-  import(/* @vite-ignore */ ["", "assets", "mgmt.js"].join("/") + (attempt ? `#${attempt}` : ""));
+  import(/* @vite-ignore */ assetUrl("mgmt.js", attempt ? String(attempt) : ""));
 
 function loadMgmtChunk(load: MgmtChunkLoader): Promise<MgmtChunkModule> {
   if (!loaded) {

@@ -42,7 +42,7 @@ async function withBots(n) {
         await withBrowser(tls, async (context, origin) => {
           const page = await context.newPage(), errors = []; page.on('pageerror', e => errors.push(String(e)));
           if (process.env.WEB_DIST) for (const [name, type] of [['app.js', 'application/javascript'], ['cat-lounge.js', 'application/javascript'], ['style.css', 'text/css']])
-            await page.route('**/assets/' + name, async r => r.fulfill({ body: await fs.readFile(path.join(process.env.WEB_DIST, 'assets', name)), contentType: type }));
+            await page.route(u => new URL(u).pathname.replace(/\/~[0-9a-f]+(?=\/)/, '') === '/assets/' + name, async r => r.fulfill({ body: await fs.readFile(path.join(process.env.WEB_DIST, 'assets', name)), contentType: type }));
           // frames asked for by anything on the page, to see that a closed lounge asks for none
           await page.addInitScript(() => { const raf = window.requestAnimationFrame.bind(window); window.__frames = 0; window.requestAnimationFrame = f => { window.__frames++; return raf(f); }; });
           const id = x => page.getByTestId(x), shot = async name => { await page.screenshot({ path: path.join(output, name + '.png') }); shots.push(name); };

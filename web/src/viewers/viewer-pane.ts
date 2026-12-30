@@ -4,6 +4,7 @@
 // Shared empty/loading/error states honor the hub's `retryable` flag and send `force: true` on Retry.
 
 import { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "../i18n";
+import { assetUrl } from "../asset-url";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore virtual module injected by web/build.ts: the words only this chunk says
 import { CATALOGS } from "virtual:i18n";
@@ -58,7 +59,7 @@ addWords(CATALOGS);
 // Lazy chunks: a runtime path keeps them out of app.js. A failed load is forgotten, so the next try fetches again.
 const lazyMods: Record<string, Promise<unknown> | undefined> = {};
 function lazyMod<T>(name: string): Promise<T> {
-  return (lazyMods[name] ??= import(["", "assets", name].join("/")).catch(e => {
+  return (lazyMods[name] ??= import(/* @vite-ignore */ assetUrl(name)).catch(e => {
     lazyMods[name] = undefined;
     throw e;
   })) as Promise<T>;
@@ -2000,7 +2001,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         activePane = mountBrowserPane(stage, api, threadId, header);
       } else if (page === "terminal") {
         setOverlay("loading", "Loading terminal…");
-        const termUrl = "/assets/terminal.js";
+        const termUrl = assetUrl("terminal.js");
         void import(/* @vite-ignore */ termUrl).then(
           (mod: { mountTerminalPane?: (s: HTMLElement, a: ViewerHostApi, t: string, l: boolean) => { setTheme(l: boolean): void; destroy(): void } }) => {
             if (gen !== watchGen) return;

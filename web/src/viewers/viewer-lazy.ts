@@ -3,6 +3,7 @@
 // `mountViewerPane` answers at once; what is asked of the pane before its code is here is kept and done when it is.
 import type { RailHas, ViewerHostApi, ViewerMountFn } from "../app";
 import { t } from "../i18n";
+import { assetUrl } from "../asset-url";
 
 type Mount = (container: HTMLElement, api: ViewerHostApi) => Required<ReturnType<ViewerMountFn>>;
 type Load = (attempt: number) => Promise<{ mountViewerPane: Mount }>;
@@ -10,7 +11,7 @@ type Load = (attempt: number) => Promise<{ mountViewerPane: Mount }>;
 let attempts = 0;
 let loaded: Promise<Mount> | null = null;
 /** Each try has a name of its own (the part after # is not sent): a browser may keep a failed import and answer it from memory. */
-const fetchChunk: Load = (attempt) => import(/* @vite-ignore */ ["", "assets", "viewer-pane.js"].join("/") + (attempt ? `#${attempt}` : ""));
+const fetchChunk: Load = (attempt) => import(/* @vite-ignore */ assetUrl("viewer-pane.js", attempt ? String(attempt) : ""));
 
 function loadPane(load: Load): Promise<Mount> {
   if (!loaded) {

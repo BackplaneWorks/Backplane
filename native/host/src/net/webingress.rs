@@ -69,6 +69,8 @@ mod tests {
             // wasm.js belongs to wasm.html, which the hub does not serve
             if (name.ends_with(".js") && name != "wasm.js") || name.ends_with(".svg") {
                 assert!(static_asset(&format!("/assets/{name}"), true).is_some(), "/assets/{name} is built but not served");
+                let ver = static_asset(&format!("/assets/~{BUNDLE_HASH}/{name}"), true);
+                assert!(ver.as_ref().is_some_and(|a| a.immutable), "/assets/~{BUNDLE_HASH}/{name} must be served immutable");
             }
         }
     }
@@ -165,13 +167,57 @@ mod tests {
         assert!(first < 900_000, "every file once: {first} bytes");
         assert!(again < 1_000, "every file again: {again} bytes");
 
+        // versioned asset folder `/assets/~<hash>/<name>`: current hash is immutable, old hash is no-cache, garbage is 404, unpaired is 401
+        let prefix = format!("/assets/~{BUNDLE_HASH}/");
+        let (root_head, root_body) = get("GET", "/", format!("{cookie}{BROWSER}")).await;
+        let root_html = String::from_utf8(root_body).unwrap();
+        assert!(root_head.contains("Cache-Control: private, no-store\r\n") && field(&root_head, "ETag").is_none());
+        for f in ["app.js", "style.css", "favicon.svg"] {
+            assert!(root_html.contains(&format!("{prefix}{f}")), "index.html must reference {prefix}{f}: {root_html}");
+        }
+        let ver_app = format!("{prefix}app.js");
+        let (vh, vb) = get("GET", &ver_app, format!("{cookie}{BROWSER}")).await;
+        assert!(vh.starts_with("HTTP/1.1 200 ") && vh.contains("Cache-Control: private, max-age=31536000, immutable\r\n") && vh.contains("Vary: Accept-Encoding\r\n"), "{vh}");
+        let v_etag = field(&vh, "ETag").unwrap();
+        assert!(!vb.is_empty());
+        let (vh304, vb304) = get("GET", &ver_app, format!("{cookie}{BROWSER}If-None-Match: {v_etag}\r\n")).await;
+        assert!(vh304.starts_with("HTTP/1.1 304 ") && vb304.is_empty() && vh304.contains("Cache-Control: private, max-age=31536000, immutable\r\n") && field(&vh304, "ETag").as_ref() == Some(&v_etag), "{vh304}");
+        for line in &security { assert!(vh304.contains(line), "versioned 304 lost {line}"); }
+
+        // old hash: serves current file with private, no-cache (not immutable)
+        let old_hash = if BUNDLE_HASH == "0000000000000000" { "1111111111111111" } else { "0000000000000000" };
+        let old_app = format!("/assets/~{old_hash}/app.js");
+        let (oh, ob) = get("GET", &old_app, format!("{cookie}{BROWSER}")).await;
+        assert!(oh.starts_with("HTTP/1.1 200 ") && oh.contains("Cache-Control: private, no-cache\r\n") && !oh.contains("immutable") && ob == vb, "{oh}");
+        let (oh304, ob304) = get("GET", &old_app, format!("{cookie}{BROWSER}If-None-Match: {v_etag}\r\n")).await;
+        assert!(oh304.starts_with("HTTP/1.1 304 ") && ob304.is_empty() && oh304.contains("Cache-Control: private, no-cache\r\n"), "{oh304}");
+
+        // garbage under /assets/~...: 404 when paired
+        for bad in ["/assets/~/app.js", "/assets/~nothex/app.js", "/assets/~deadbeef/a/app.js", "/assets/~deadbeef/nope.js", &format!("/assets/~{BUNDLE_HASH}/../app.js")] {
+            let (bh, _) = get("GET", bad, format!("{cookie}{BROWSER}")).await;
+            assert!(bh.starts_with("HTTP/1.1 404 "), "{bad} must be 404: {bh}");
+        }
+
+        // unpaired on versioned app.js (current or old hash): 401 no-store, no ETag
+        for p in [&ver_app, &old_app] {
+            for extra in ["", &format!("If-None-Match: {v_etag}\r\n")] {
+                let (uh, _) = get("GET", p, format!("{BROWSER}{extra}")).await;
+                assert!(uh.starts_with("HTTP/1.1 401 ") && uh.contains("Cache-Control: private, no-store\r\n") && field(&uh, "ETag").is_none(), "{p}: {uh}");
+            }
+        }
+
         // unpaired, then reloaded: the pairing page, and the app's files are refused though the browser holds their tags
         let device = reg.list()["devices"].as_array().unwrap().iter().find(|d| d["kind"] == "browser").unwrap()["id"].as_str().unwrap().to_owned();
         assert_eq!(reg.revoke(&device)["ok"], true);
         let (head, body) = get("GET", "/", format!("{cookie}{BROWSER}")).await;
         assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("Cache-Control: private, no-store\r\n") && body == static_asset("/", false).unwrap().plain, "{head}");
+        let pair_html = String::from_utf8(body).unwrap();
+        for f in ["pair.js", "style.css", "favicon.svg"] {
+            assert!(pair_html.contains(&format!("{prefix}{f}")), "pair.html must reference {prefix}{f}: {pair_html}");
+        }
         let tag = static_asset("/assets/app.js", true).unwrap().etag.unwrap();
         assert!(get("GET", "/assets/app.js", format!("{cookie}If-None-Match: {tag}\r\n")).await.0.starts_with("HTTP/1.1 401 "));
+        assert!(get("GET", &ver_app, format!("{cookie}If-None-Match: {v_etag}\r\n")).await.0.starts_with("HTTP/1.1 401 "));
     }
 
     #[test]
@@ -1422,6 +1468,9 @@ fn is_protected_asset(path: &str) -> bool {
             })
 }
 
+/// Single content hash across all embedded web assets (build.rs `web_assets`).
+const BUNDLE_HASH: &str = include_str!(concat!(env!("OUT_DIR"), "/web/bundle.hash"));
+
 /// One of the client's own files. They hold nothing of the person's, so a browser may keep them.
 struct Asset {
     mime: &'static str,
@@ -1429,16 +1478,19 @@ struct Asset {
     gz: Option<&'static [u8]>,
     /// Of the plain content. None: never kept (`/`, which is another page once the browser is unpaired).
     etag: Option<&'static str>,
+    /// True only for `/assets/~<BUNDLE_HASH>/<name>` from embedded build outputs (never disk dev-profile).
+    immutable: bool,
 }
 
 impl Asset {
-    /// Only for a caller that passed `static_asset`'s pairing check: a 304 confirms a tag. `no-cache` makes the browser ask again on every
-    /// load, so the first load after a hub update gets the new files.
+    /// Only for a caller that passed `static_asset`'s pairing check: a 304 confirms a tag. `immutable` is set only when
+    /// the request named the current bundle hash folder; plain `/assets/<name>` and old hashes stay `no-cache`.
     fn reply(&self, req: &Req) -> Vec<u8> {
         let Some(etag) = self.etag else {
             return crate::wire::response_for("200 OK", self.mime, SECURITY_HEADERS, self.plain);
         };
-        let headers = SECURITY_HEADERS.replacen("private, no-store", "private, no-cache", 1)
+        let cc = if self.immutable { "private, max-age=31536000, immutable" } else { "private, no-cache" };
+        let headers = SECURITY_HEADERS.replacen("private, no-store", cc, 1)
             + &format!("ETag: {etag}\r\nVary: Accept-Encoding\r\n");
         let opaque = |tag: &str| tag.trim().trim_start_matches("W/").to_owned();
         if req.header("if-none-match").split(',').any(|tag| opaque(tag) == opaque(etag)) {
@@ -1451,15 +1503,35 @@ impl Asset {
     }
 }
 
+/// Parse `/` or `/assets/<name>` or `/assets/~<hex>/<name>` into `(canonical_path, is_current_bundle_hash)`.
+fn parse_asset_path(path: &str) -> Option<(std::borrow::Cow<'_, str>, bool)> {
+    if path == "/" {
+        return Some((std::borrow::Cow::Borrowed("/"), false));
+    }
+    if let Some(rest) = path.strip_prefix("/assets/~") {
+        let (h, name) = rest.split_once('/')?;
+        if h.is_empty() || !h.bytes().all(|b| b.is_ascii_hexdigit()) || name.is_empty() || name.contains('/') {
+            return None;
+        }
+        return Some((std::borrow::Cow::Owned(format!("/assets/{name}")), h == BUNDLE_HASH));
+    }
+    if path.starts_with("/assets/") {
+        return Some((std::borrow::Cow::Borrowed(path), false));
+    }
+    None
+}
+
 fn static_asset(path: &str, paired: bool) -> Option<Asset> {
-    let out = static_asset_built(path, paired);
+    let (canonical, immutable) = parse_asset_path(path)?;
+    let out = static_asset_built(&canonical, paired, immutable);
     // a dev-profile hub serves the web client's dev-profile bundle (web/dist-dev-profile/, `bun web/build.ts --dev-profile`) when there is one
-    prof_only! { if let Some(built) = &out { if let Some(dev) = crate::devprof::web_asset(path) {
-        return Some(Asset { mime: built.mime, plain: &dev.plain, gz: built.gz.map(|_| &dev.gz[..]), etag: Some(&dev.etag) })
+    // always non-immutable so disk edits are never pinned behind an embedded bundle hash
+    prof_only! { if let Some(built) = &out { if let Some(dev) = crate::devprof::web_asset(&canonical) {
+        return Some(Asset { mime: built.mime, plain: &dev.plain, gz: built.gz.map(|_| &dev.gz[..]), etag: Some(&dev.etag), immutable: false })
     } } }
     out
 }
-fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
+fn static_asset_built(path: &str, paired: bool, immutable: bool) -> Option<Asset> {
     macro_rules! plain {
         ($path:literal) => { include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/", $path)) }
     }
@@ -1469,11 +1541,11 @@ fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
     }
     macro_rules! asset {
         ($mime:literal, $path:literal) => {
-            Some(Asset { mime: $mime, plain: plain!($path), gz: Some(include_bytes!(concat!(env!("OUT_DIR"), "/web/", $path, ".gz"))), etag: etag!($path) })
+            Some(Asset { mime: $mime, plain: plain!($path), gz: Some(include_bytes!(concat!(env!("OUT_DIR"), "/web/", $path, ".gz"))), etag: etag!($path), immutable })
         }
     }
     macro_rules! page {
-        ($path:literal) => { Some(Asset { mime: "text/html; charset=utf-8", plain: plain!($path), gz: None, etag: None }) }
+        ($path:literal) => { Some(Asset { mime: "text/html; charset=utf-8", plain: include_bytes!(concat!(env!("OUT_DIR"), "/web/", $path)), gz: None, etag: None, immutable: false }) }
     }
     match path {
         "/" if paired => page!("index.html"),
@@ -1506,7 +1578,7 @@ fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
         "/assets/tool-tscircuit.svg" if paired => asset!("image/svg+xml", "assets/tool-tscircuit.svg"),
         "/assets/tool-solidcraft.svg" if paired => asset!("image/svg+xml", "assets/tool-solidcraft.svg"),
         "/assets/tool-freecad.svg" if paired => asset!("image/svg+xml", "assets/tool-freecad.svg"),
-        "/assets/notify.mp3" => Some(Asset { mime: "audio/mpeg", plain: plain!("assets/notify.mp3"), gz: None, etag: etag!("assets/notify.mp3") }),
+        "/assets/notify.mp3" => Some(Asset { mime: "audio/mpeg", plain: plain!("assets/notify.mp3"), gz: None, etag: etag!("assets/notify.mp3"), immutable }),
         _ => None,
     }
 }
