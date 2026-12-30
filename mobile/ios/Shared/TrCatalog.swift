@@ -6767,6 +6767,16 @@ gpui.browser.neednote	Enter a note or condition	メモまたは条件を入力�
 gpui.browser.needname	Enter a task name	タスク名を入力してください	Introduce un nombre de tarea
 gpui.browser.goto	Go to	移動先	Ir a
 gpui.browser.inspect	Inspect	検証	Inspeccionar
+gpui.browser.signin	Sign in with your browser…	お使いのブラウザーでサインイン…	Iniciar sesión con tu navegador…
+gpui.browser.signin.with	Sign in with {name}	{name}でサインイン	Iniciar sesión con {name}
+gpui.browser.signin.open	Open in your browser	お使いのブラウザーで開く	Abrir en tu navegador
+gpui.browser.signin.refused	Google does not allow signing in here	Googleはここでのサインインを許可していません	Google no permite iniciar sesión aquí
+gpui.browser.signin.going	Sign in to {site} in the {name} window, then close it	{name}のウィンドウで{site}にサインインし、そのウィンドウを閉じてください	Inicia sesión en {site} en la ventana de {name} y luego ciérrala
+gpui.browser.signin.google	Google's own sites stay in your browser	Googleのサイトはお使いのブラウザーで開きます	Los sitios de Google se quedan en tu navegador
+gpui.browser.signin.none	To bring a sign-in back here, install Chrome, Edge, Brave or Chromium	サインインをここに引き継ぐには、Chrome、Edge、Brave、Chromiumのいずれかをインストールしてください	Para traer aquí un inicio de sesión, instala Chrome, Edge, Brave o Chromium
+gpui.browser.signin.empty	No sign-in came back from {name}	{name}からサインインを引き継げませんでした	No volvió ningún inicio de sesión de {name}
+gpui.browser.signin.nowindow	{name} did not open. Close any sign-in window still open and try again	{name}を開けませんでした。開いているサインイン用ウィンドウを閉じて、もう一度お試しください	{name} no se abrió. Cierra cualquier ventana de inicio de sesión abierta e inténtalo de nuevo
+gpui.browser.signin.failed	The sign-in could not be brought here. Try again	サインインを引き継げませんでした。もう一度お試しください	No se pudo traer aquí el inicio de sesión. Inténtalo de nuevo
 gpui.browser.empty	No downloads yet	まだダウンロードはありません	Aún no hay descargas
 gpui.browser.hint	Note, confirmation or text to wait for	メモ、確認内容、または表示を待つテキスト	Nota, confirmación o texto que esperar
 gpui.browser.openimage	Open image in new tab	画像を新しいタブで開く	Abrir imagen en una pestaña nueva
@@ -11408,6 +11418,18 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
 
     /// gpui.plot.ctx.optimize.net = Optimize all {net} tracks
     static func gpui_plot_ctx_optimize_net(net: String) -> String { f("gpui.plot.ctx.optimize.net", ["net": net]) }
+
+    /// gpui.browser.signin.with = Sign in with {name}
+    static func gpui_browser_signin_with(name: String) -> String { f("gpui.browser.signin.with", ["name": name]) }
+
+    /// gpui.browser.signin.going = Sign in to {site} in the {name} window, then close it
+    static func gpui_browser_signin_going(site: String, name: String) -> String { f("gpui.browser.signin.going", ["site": site, "name": name]) }
+
+    /// gpui.browser.signin.empty = No sign-in came back from {name}
+    static func gpui_browser_signin_empty(name: String) -> String { f("gpui.browser.signin.empty", ["name": name]) }
+
+    /// gpui.browser.signin.nowindow = {name} did not open. Close any sign-in window still open and try again
+    static func gpui_browser_signin_nowindow(name: String) -> String { f("gpui.browser.signin.nowindow", ["name": name]) }
 
     /// gpui.redline.drag = Drag to move {tool} · Esc cancels
     static func gpui_redline_drag(tool: String) -> String { f("gpui.redline.drag", ["tool": tool]) }
