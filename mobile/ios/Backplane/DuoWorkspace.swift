@@ -100,29 +100,33 @@ struct DuoWorkspace<Side: View, Main: View>: View {
     @ViewBuilder let main: () -> Main
 
     var body: some View {
-        DuoPlaces(layout: deck.layout, sidebar: deck.sidebarShown, pane: deck.paneShown) {
-            main().layoutValue(key: DuoPartKey.self, value: .main)
-                .accessibilityHidden(deck.drawerShown)
-            if deck.paneShown, let route = deck.pane {
-                DuoPane(client: client, deck: deck, route: route)
-                    .overlay(alignment: deck.layout.fold == .vertical ? .leading : .bottom) { edge(vertical: deck.layout.fold == .vertical) }
-                    .layoutValue(key: DuoPartKey.self, value: .pane)
-                    .transition(deck.layout.fold == .vertical ? .move(edge: .trailing) : .move(edge: .top))
+        VStack(spacing: 0) {
+            DuoPlaces(layout: deck.layout, sidebar: deck.sidebarShown, pane: deck.paneShown) {
+                main().layoutValue(key: DuoPartKey.self, value: .main)
                     .accessibilityHidden(deck.drawerShown)
+                if deck.paneShown, let route = deck.pane {
+                    DuoPane(client: client, deck: deck, route: route)
+                        .overlay(alignment: deck.layout.fold == .vertical ? .leading : .bottom) { edge(vertical: deck.layout.fold == .vertical) }
+                        .layoutValue(key: DuoPartKey.self, value: .pane)
+                        .transition(deck.layout.fold == .vertical ? .move(edge: .trailing) : .move(edge: .top))
+                        .accessibilityHidden(deck.drawerShown)
+                }
+                if deck.drawerShown {
+                    Color.black.opacity(0.35).ignoresSafeArea().contentShape(Rectangle()).onTapGesture { deck.closeDrawer() }
+                        .accessibilityHidden(true).transition(.opacity)
+                }
+                if deck.sidebarShown {
+                    side()
+                        .overlay(alignment: .trailing) { edge(vertical: true) }
+                        .layoutValue(key: DuoPartKey.self, value: .sidebar)
+                        .transition(.move(edge: .leading))
+                }
             }
-            if deck.drawerShown {
-                Color.black.opacity(0.35).ignoresSafeArea().contentShape(Rectangle()).onTapGesture { deck.closeDrawer() }
-                    .accessibilityHidden(true).transition(.opacity)
-            }
-            if deck.sidebarShown {
-                side()
-                    .overlay(alignment: .trailing) { edge(vertical: true) }
-                    .layoutValue(key: DuoPartKey.self, value: .sidebar)
-                    .transition(.move(edge: .leading))
-            }
+            // a row of its own: a page's own stack does not hear of an inset set outside it, and its composer would lie under the strip
+            if !client.streamer { DDownloadStrip() }
         }
         .background(BackplaneDesign.panel.ignoresSafeArea())
-        // the size without the keyboard: typing must not turn two columns into one
+        // the size without the keyboard and with the strip's row: neither typing nor a download may turn two columns into one
         .background {
             GeometryReader { geo in
                 Color.clear
@@ -201,7 +205,8 @@ private struct DuoPageMark: ViewModifier {
     func body(content: Content) -> some View { content.onAppear { deck?.appeared(id, thread: thread) } }
 }
 
-/// A title bar's first button: back, or beside the sidebar (where the first page has nothing behind it) the sidebar's own button, or the pane's close.
+/// A title bar's first buttons: back; the sidebar's button while the sidebar is away (it has its own in its head); or the pane's close. The first page of a wide
+/// workspace has nothing behind it.
 struct DuoLeading: View {
     let back: () -> Void
     @Environment(DuoDeck.self) private var deck: DuoDeck?
@@ -211,7 +216,7 @@ struct DuoLeading: View {
             button("xmark", Tr.k("duo.viewer.close"), "duo.pane.close", close)
         } else {
             HStack(spacing: 4) {
-                if deck?.wide == true, deck?.sidebarShown == false || (deck?.depth ?? 0) <= 1 { DuoSidebarToggle() }
+                if deck?.wide == true, deck?.sidebarShown == false { DuoSidebarToggle() }
                 if deck?.wide != true || (deck?.depth ?? 0) > 1 { button("chevron.left", Tr.t("Back"), "data.back", back) }
             }
         }
