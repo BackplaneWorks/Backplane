@@ -1321,3 +1321,17 @@ enum PlanFloorplannerLogic {
                          primaryAction: "redo", primaryLabel: "Regenerate floorplan")
     }
 }
+
+/// A pan changes the camera, but usually leaves the published panel byte-for-byte identical.
+final class PlanPanelMemo {
+    private var last: Data?
+    private var panel: PlanPanel?
+
+    func read(_ data: Data) -> PlanPanel? {
+        if data != last {
+            panel = PlanFloorplannerLogic.unwrapPanel(from: data)
+            last = data
+        }
+        return panel
+    }
+}

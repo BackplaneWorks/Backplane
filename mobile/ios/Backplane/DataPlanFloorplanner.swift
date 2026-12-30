@@ -183,10 +183,11 @@ struct DataPlanFloorplannerView: View {
     @State private var dragWorldCoord: [Double]? = nil
     @State private var dragScreenPt: CGPoint? = nil
 
+    @State private var panelMemo = PlanPanelMemo()
     private var rawPanel: PlanPanel? {
         let _ = client.mgmtRev
         guard let d = client.mgmtRaw("plan") else { return nil }
-        return PlanFloorplannerLogic.unwrapPanel(from: d)
+        return panelMemo.read(d)
     }
 
     private func canonicalPro(from base: PlanPanel) -> String {

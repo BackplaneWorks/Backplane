@@ -50,4 +50,10 @@ do {
     check(gotUnc == "//server/share/proj/b.kicad_pro", "UNC path resolves without prepending root", gotUnc)
 }
 
+let memo = PlanPanelMemo()
+let firstPanel = Data(#"{"revision":3,"pro":"a"}"#.utf8)
+let otherPanel = Data(#"{"revision":3,"pro":"b"}"#.utf8)
+check(memo.read(firstPanel)?.pro == "a" && memo.read(firstPanel)?.pro == "a", "reuse unchanged bytes")
+check(memo.read(otherPanel)?.pro == "b", "same revision with other bytes replaces panel")
+check(memo.read(Data()) == nil && memo.read(firstPanel)?.pro == "a", "invalid panel never serves old contents")
 print("plan floorplanner paths: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)
