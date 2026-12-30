@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # A stand-in `claude` and `codex` for the account failover tests. No model runs. It answers the sign-in checks of a named account from that account's own store, and for each turn
-# records in @DIR@/turns.jsonl who ran it (the email of the store it was started with), the session it was asked to resume, and the whole prompt it got.
+# records in @DIR@/turns.jsonl who ran it (the email of the store it was started with), the session it was asked to resume, the whole prompt it got, and the model and effort it was started with.
 # @DIR@/mode.<who> says how the turns of that login end:
 #   ok (or no file)   an answer
 #   limit:<reset>     streams a little, then a rejected rate_limit_event, then an error result, then its lifecycle completes (Claude Code 2.1.286+)
@@ -30,7 +30,7 @@ def mode():
     try: return open(os.path.join(D, "mode." + who)).read().strip()
     except OSError: return "ok"
 def say(o): print(json.dumps(o), flush=True)
-def record(session, text): open(os.path.join(D, "turns.jsonl"), "a").write(json.dumps({"who": who, "cli": me, "home": home, "resume": session, "text": text}) + "\n")
+def record(session, text): open(os.path.join(D, "turns.jsonl"), "a").write(json.dumps({"who": who, "cli": me, "home": home, "resume": session, "text": text, **{k: a[a.index("--" + k) + 1] for k in ("model", "effort") if "--" + k in a}}) + "\n")
 def sessions():
     d = os.path.join(home or os.path.join(D, "default-" + me), "sessions"); os.makedirs(d, exist_ok=True); return d
 
