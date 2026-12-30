@@ -27,9 +27,11 @@ object DataDevices {
     var error by mutableStateOf(""); private set
     val available get() = DataClient.has("devices")
     private val keep = DevicesState()
+    var owner by mutableStateOf(""); private set
 
     private fun took(h: String, r: JSONObject) {
-        if (!keep.took(h, r)) return
+        if (h != DataClient.hubAddr || !keep.took(h, r)) return
+        owner = h
         rows = r.optJSONArray("rows").let { a -> if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) } }; error = ""
     }
     private fun hubNow(): String { val h = DataClient.hubAddr; if (h != keep.hub) { rows = emptyList(); error = "" }; return h }
@@ -40,17 +42,22 @@ object DataDevices {
     suspend fun load() {
         val h = hubNow()
         try { took(h, DataClient.call("devices.page", params(h))) }
-        catch (e: Exception) { if (h == keep.hub) error = e.message ?: "" }
+        catch (e: Exception) { if (h == keep.hub && h == DataClient.hubAddr) { owner = h; error = e.message ?: Msg.android_failed_generic } }
     }
-    suspend fun act(action: String, value: String) {
-        val h = hubNow()
+    suspend fun act(h: String, action: String, value: String) {
+        if (h != DataClient.hubAddr || h != keep.hub) return
         try { took(h, DataClient.call("devices.page.act", params(h, JSONObject().put("action", action).put("value", value)))) }
-        catch (e: Exception) { if (h == keep.hub) error = e.message ?: "" }
+        catch (e: Exception) { if (h == keep.hub && h == DataClient.hubAddr) { owner = h; error = e.message ?: Msg.android_failed_generic } }
     }
 }
 
 @Composable
 internal fun DevicesSettings() {
     LaunchedEffect(DataClient.conn, DataClient.hubAddr) { if (DataClient.conn == DataClient.Conn.ONLINE) DataDevices.load() }
-    PageRows(Msg.android_devices_head, "devices", DataDevices.rows, DataDevices.error) { action, value, _ -> DataDevices.act(action, value); null }
+    val owner = DataDevices.owner
+    if (owner == DataClient.hubAddr) key(owner) {
+        PageRows(Msg.android_devices_head, "devices", DataDevices.rows, DataDevices.error) { action, value, _ ->
+            DataDevices.act(owner, action, value); null
+        }
+    }
 }
