@@ -3518,6 +3518,9 @@ mod tests {
         writer.write_all(b"x").unwrap();
         assert_eq!(super::x_socket_ready(reader.as_raw_fd()), Some(true));
         drop(writer);
+        // another test that starts a program right now holds a copy of the writer until that program runs
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while super::x_socket_ready(reader.as_raw_fd()).is_some() && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(5)); }
         assert_eq!(super::x_socket_ready(reader.as_raw_fd()), None);
     }
     #[test] fn prewarm_survives_partial_info_but_restarts_for_a_new_pid() {
