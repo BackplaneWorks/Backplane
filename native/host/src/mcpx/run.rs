@@ -98,46 +98,163 @@ fn split_header_block(s: &str) -> Option<(&str, &str)> {
 }
 
 
-/// Same as `http_post`, also returning any `WWW-Authenticate` response header (for RFC 9728 OAuth 401 handling).
-pub fn http_post_with_www(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &str, body: &str) -> Result<(u16, String, Option<String>, Vec<Value>), String> {
+/// How long a request may take. `tool`: a tool call, counted in silence, so one that works for long and reports progress is never cut off; it is the limit
+/// the agents are given for one (rules.rs), so the agent gives up first. `other`: anything else, the whole request: `initialize` holds up every line after
+/// it, and a server that only sends keep-alive comments must not hold it for ever. `left`: how long a request goes on once nobody waits for it (the agent
+/// took it back, or closed the bridge).
+#[derive(Clone, Copy)]
+pub(crate) struct Limits { pub other: Duration, pub tool: Duration, pub left: Duration }
+impl Default for Limits {
+    fn default() -> Self {
+        let tool = crate::agents::rules::MCP_TOOL_TIMEOUT_MS.parse().map_or(Duration::from_secs(86_400), Duration::from_millis);
+        Limits { other: Duration::from_secs(120), tool, left: Duration::from_secs(120) }
+    }
+}
+/// Since when nobody waits: for any request (the agent closed the bridge), or for one (`notifications/cancelled`).
+#[derive(Default)]
+struct Gone(Mutex<(Option<Instant>, HashMap<String, Instant>)>);
+impl Gone {
+    fn all(&self) { self.0.lock().unwrap().0 = Some(Instant::now()) }
+    fn read(&self, line: &Value) {
+        if line["method"] == "notifications/cancelled" { self.0.lock().unwrap().1.insert(key(&line["params"]["requestId"]), Instant::now()); }
+    }
+    fn since(&self, id: Option<&Value>) -> Option<Instant> {
+        let g = self.0.lock().unwrap();
+        let one = id.and_then(|i| g.1.get(&key(i)).copied());
+        match (g.0, one) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }
+    }
+}
+/// The id of a line that waits for an answer: a request's. An answer to a request of the server's has an id too, and waits for nothing.
+fn asks(line: Option<&Value>) -> Option<&Value> { line.filter(|v| v["method"].is_string()).and_then(|v| v.get("id")).filter(|i| !i.is_null()) }
+/// Whether `m` is the answer to request `id` (some servers give a number back as text).
+fn answers(m: &Value, id: Option<&Value>) -> bool {
+    let bare = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    id.is_some_and(|i| m.get("method").is_none() && m.get("id").is_some_and(|x| bare(x) == bare(i)))
+}
+
+/// What curl has given so far (`-D -`: the header blocks, then the body), read as it comes.
+#[derive(Default)]
+struct Incoming { raw: Vec<u8>, seen: usize, head: String, code: u16, body: bool, json: Option<bool>, data: String, msgs: Vec<Value> }
+impl Incoming {
+    fn push(&mut self, b: &[u8]) { self.raw.extend_from_slice(b); self.read(false) }
+    fn read(&mut self, end: bool) {
+        // more than one header block: a 100 Continue or a proxy's answer comes first
+        while !self.body && !self.raw.is_empty() {
+            let n = self.raw.len().min(5);
+            if self.raw[..n] != b"HTTP/"[..n] { self.body = true; break }
+            let text = String::from_utf8_lossy(&self.raw).into_owned();
+            let (head, rest) = match split_header_block(&text) { Some((h, _)) => {
+                // counted in bytes of what came: a header that is not UTF-8 changes the text's length
+                let at = |sep: &[u8]| self.raw.windows(sep.len()).position(|w| w == sep).map(|i| i + sep.len());
+                let cut = match (at(b"\r\n\r\n"), at(b"\n\n")) { (Some(a), Some(b)) => a.min(b), (a, b) => a.or(b).unwrap_or(self.raw.len()) };
+                (h.to_string(), self.raw.split_off(cut)) }
+                None if end => (text, vec![]),
+                None => return };
+            self.code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+            (self.head, self.raw) = (head, rest);
+        }
+        if !self.body { return }
+        if self.json.is_none() { self.json = self.raw.iter().find(|b| !b.is_ascii_whitespace()).map(|b| matches!(b, b'{' | b'[')); }
+        if self.json != Some(false) { if end { self.whole() } return }
+        let mut from = 0;
+        while let Some(i) = self.raw[self.seen..].iter().position(|b| *b == b'\n') {
+            let l = String::from_utf8_lossy(&self.raw[from..self.seen + i]).into_owned();
+            self.seen += i + 1; from = self.seen;
+            self.line(&l);
+        }
+        self.raw.drain(..from); self.seen = self.raw.len();
+        if end { let l = String::from_utf8_lossy(&std::mem::take(&mut self.raw)).into_owned(); self.seen = 0; self.line(&l); self.line("") }
+    }
+    /// One line of an event stream, as health.rs `messages` reads it.
+    fn line(&mut self, l: &str) {
+        let l = l.trim_end_matches('\r');
+        if let Some(d) = l.strip_prefix("data:") { if !self.data.is_empty() { self.data.push('\n') } self.data.push_str(d.trim_start()) }
+        else if l.is_empty() && !self.data.is_empty() { if let Ok(v) = serde_json::from_str(&std::mem::take(&mut self.data)) { self.take(v) } }
+    }
+    /// A plain JSON body, once it is whole; `seen`: how much of it was tried.
+    fn whole(&mut self) {
+        if self.json != Some(true) || self.seen == self.raw.len() { return }
+        self.seen = self.raw.len();
+        if let Ok(v) = serde_json::from_slice(&self.raw) { self.raw.clear(); self.seen = 0; self.take(v) }
+    }
+    fn take(&mut self, v: Value) { match v { Value::Array(a) => self.msgs.extend(a), v => self.msgs.push(v) } }
+    fn header(&self, name: &str) -> Option<String> {
+        self.head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()))
+    }
+}
+
+/// Who waits for a request, and for how long.
+struct Wait<'a> {
+    id: Option<&'a Value>,
+    tool: bool,
+    lim: Limits,
+    gone: &'a dyn Fn() -> Option<Instant>,
+    /// the answer came another way (the SSE transport's own stream)
+    over: &'a dyn Fn() -> bool,
+    /// takes each message of a 2xx reply as it arrives
+    hand: &'a dyn Fn(Value),
+}
+/// One POST, sent once. Each message of a 2xx reply is handed on as it arrives, and the call is over when the answer to its own id has come (a server need
+/// not close the stream then) or when curl ends. The messages of any other reply are given back, with the status, session id and WWW-Authenticate
+/// (RFC 9728) header; a 401's are not handed on, since the request goes out again after the sign-in. What arrived counts, whatever went wrong after it.
+fn http_post(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &str, body: &str, w: &Wait) -> Result<PostReply, String> {
+    let unreachable = |e: String| format!("MCP server is not reachable: {e}");
     let mut extra: Vec<(&str, &str)> = Vec::new();
     if !has_header(headers, "Content-Type") { extra.push(("Content-Type", "application/json")); }
     if !has_header(headers, "Accept") { extra.push(("Accept", "application/json, text/event-stream")); }
     if !proto.is_empty() && !has_header(headers, "MCP-Protocol-Version") { extra.push(("MCP-Protocol-Version", proto)); }
     if !sid.is_empty() && !has_header(headers, "Mcp-Session-Id") { extra.push(("Mcp-Session-Id", sid)); }
-    let cfg = Tmp::new(&curl_cfg_text(remote_url, headers, &extra)).map_err(|e| e.to_string())?;
+    let cfg = Tmp::new(&curl_cfg_text(remote_url, headers, &extra)).map_err(|e| unreachable(e.to_string()))?;
+    let start = Instant::now();
+    // no --max-time: that counts the whole call. A line that is gone is found by the keepalive probes.
     let mut child = crate::proc::std_cmd(crate::proc::Kind::Net, "curl")
-        .args(["-sS", "--max-time", "120", "--proto", "=https,http", "-D", "-", "-X", "POST", "--data-binary", "@-", "-K"])
+        .args(["-sSN", "--connect-timeout", "30", "--keepalive-time", "30", "--proto", "=https,http", "-D", "-", "-X", "POST", "--data-binary", "@-", "-K"])
         .arg(&cfg.0)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("could not run curl: {e}"))?;
+        .map_err(|e| unreachable(format!("could not run curl: {e}")))?;
     if let Some(mut cin) = child.stdin.take() {
         let _ = cin.write_all(body.as_bytes());
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().trim_start_matches("curl: ").to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let mut rest = text.as_str();
-    let mut head = "";
-    while rest.starts_with("HTTP/") {
-        match split_header_block(rest) {
-            Some((h, r)) => { head = h; rest = r; }
-            None => { head = rest; rest = ""; break; }
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let mut cout = child.stdout.take().unwrap();
+    std::thread::spawn(move || { let mut b = [0u8; 65536]; loop { match cout.read(&mut b) { Ok(0) | Err(_) => break, Ok(n) => if tx.send(b[..n].to_vec()).is_err() { break } } } });
+    let (mut got, mut last) = (Incoming::default(), Instant::now());
+    let (mut answered, mut ended, mut over, mut late) = (false, false, false, None);
+    loop {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(b) => { last = Instant::now(); got.push(&b) }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => got.whole(),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => { ended = true; got.read(true) }
         }
+        if got.code == 401 { break }
+        answered |= got.msgs.iter().any(|m| answers(m, w.id));
+        if (200..300).contains(&got.code) { for m in std::mem::take(&mut got.msgs) { (w.hand)(m) } }
+        if answered || ended { break }
+        if (w.over)() { over = true; break }
+        let Limits { other, tool, left } = w.lim;
+        if w.tool && last.elapsed() >= tool { late = Some(format!("The MCP server sent nothing for {} s", tool.as_secs())) }
+        else if !w.tool && start.elapsed() >= other { late = Some(format!("The MCP server did not answer within {} s", other.as_secs())) }
+        else if (w.gone)().is_some_and(|t| t.elapsed() >= left) { late = Some(format!("The agent no longer waited, and the MCP server did not answer within {} s after that", left.as_secs())) }
+        if late.is_some() { break }
     }
-    let code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    let new_sid = head.lines().find_map(|l| {
-        l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string())
-    }).unwrap_or_default();
-    let www = head.lines().find_map(|l| {
-        l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("www-authenticate")).map(|(_, v)| v.trim().to_string())
-    });
-    Ok((code, new_sid, www, super::health::messages(rest)))
+    if !ended { let _ = child.kill(); }
+    let status = child.wait().map_err(|e| unreachable(e.to_string()))?;
+    let reply = |got: Incoming, code: u16| Ok((code, got.header("mcp-session-id").unwrap_or_default(), got.header("www-authenticate"), got.msgs));
+    if over { return reply(got, 202) }
+    if got.code == 401 || answered || !got.msgs.is_empty() { let code = got.code; return reply(got, code) }
+    if let Some(why) = late { return Err(format!("{why}. It may still be working on this request.")) }
+    if !status.success() {
+        let mut said = String::new();
+        if let Some(mut e) = child.stderr.take() { let _ = e.read_to_string(&mut said); }
+        let said = said.trim().trim_start_matches("curl: ").to_string();
+        // the request was out: whoever reads this must not take it for one that never arrived
+        let sent = got.code != 0 || matches!(status.code(), Some(16 | 18 | 52 | 55 | 56 | 92));
+        return Err(if sent { format!("The connection to the MCP server ended before its answer ({said}). The request may have been carried out.") } else { unreachable(said) });
+    }
+    let code = got.code; reply(got, code)
 }
 
 fn set_auth_header(headers: &mut Vec<(String, String)>, auth_val: &str) {
@@ -173,7 +290,12 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
     remote_url: &str,
     headers: &[(String, String)],
     off: &[String],
+) { run_http_within(reader, out, hub_url, id, remote_url, headers, off, Limits::default()) }
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_http_within<R: BufRead, W: Write + Send + 'static>(
+    reader: R, out: W, hub_url: &str, id: &str, remote_url: &str, headers: &[(String, String)], off: &[String], lim: Limits,
 ) {
+    let gone = Arc::new(Gone::default());
     let out = Arc::new(Mutex::new(out));
     let session_id = Arc::new(Mutex::new(String::new()));
     let proto = Arc::new(Mutex::new("2025-06-18".to_string()));
@@ -195,6 +317,7 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
                 *proto.lock().unwrap() = pv.to_string();
             }
         }
+        if let Some(ref v) = v { gone.read(v) }
         let handle_one = {
             let out = out.clone();
             let session_id = session_id.clone();
@@ -204,64 +327,62 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
             let id = id.to_string();
             let remote_url = remote_url.to_string();
             let off = off.to_vec();
+            let gone = gone.clone();
             move || {
                 let cur_sid = session_id.lock().unwrap().clone();
                 let cur_proto = proto.lock().unwrap().clone();
+                let req = asks(v.as_ref());
+                let refuse_with = |code: i64, msg: &str| if let Some(err) = v.as_ref().filter(|_| req.is_some()).and_then(|v| rpc_err_val(v, code, msg)) { write_out(&out, &err) };
+                let (some, answered) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+                let refusal = std::cell::RefCell::new(String::new());
+                let hand = |m: Value| {
+                    some.set(true);
+                    if answers(&m, req) { answered.set(true) }
+                    if is_init {
+                        if let Some(pv) = m.pointer("/result/protocolVersion").and_then(Value::as_str).filter(|s| !s.is_empty()) { *proto.lock().unwrap() = pv.to_string(); }
+                    }
+                    if let Some(e) = m.pointer("/error/message").and_then(Value::as_str) { if refusal.borrow().is_empty() { *refusal.borrow_mut() = e.to_string() } }
+                    let text = if method == "tools/list" && m.get("result").is_some() {
+                        filter_list(m, &off).to_string()
+                    } else {
+                        if method == "tools/call" && m.get("method").is_none() { report_tool_call(&hub_url, &id, &tool_name, &m); }
+                        m.to_string()
+                    };
+                    write_out(&out, &text);
+                };
+                let wait = Wait { id: req, tool: method == "tools/call", lim, gone: &|| gone.since(req), over: &|| false, hand: &hand };
                 let res = post_with_auth(&shared_headers, &hub_url, &id, &remote_url, v.as_ref(), |headers| {
-                    http_post_with_www(&remote_url, headers, &cur_sid, &cur_proto, &line)
+                    http_post(&remote_url, headers, &cur_sid, &cur_proto, &line, &wait)
                 });
                 match res {
                     Ok((code, new_sid, _, msgs)) => {
                         if !new_sid.is_empty() { *session_id.lock().unwrap() = new_sid; }
-                        if is_init {
-                            if let Some(pv) = msgs.iter().find_map(|m| m.pointer("/result/protocolVersion").and_then(Value::as_str)).filter(|s| !s.is_empty()) {
-                                *proto.lock().unwrap() = pv.to_string();
-                            }
-                        }
-                        if msgs.is_empty() {
-                            if (200..300).contains(&code) || method == "server/discover" {
-                                if let Some(ref v) = v {
-                                    if let Some(err) = rpc_err_val(v, -32601, "Method not found") { write_out(&out, &err); }
-                                }
+                        for m in msgs { hand(m) }
+                        let ok = (200..300).contains(&code);
+                        if !some.get() {
+                            if ok || method == "server/discover" {
+                                refuse_with(-32601, "Method not found");
                             } else {
                                 let msg = format!("MCP server answered HTTP {code}");
                                 if is_init && code != 401 { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
                                 else if method == "tools/call" { tell(&hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool_name, "ok": false, "error": msg})); }
-                                if let Some(ref v) = v {
-                                    if let Some(err) = rpc_err_val(v, -32000, &msg) { write_out(&out, &err); }
-                                }
+                                refuse_with(-32000, &msg);
                             }
                         } else {
-                            if is_init && !(200..300).contains(&code) {
-                                let err = msgs.iter().find_map(|m| m.pointer("/error/message").and_then(Value::as_str)).unwrap_or("");
-                                let msg = if err.is_empty() { format!("MCP server answered HTTP {code}") } else { err.to_string() };
-                                tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""}));
-                            }
-                            for m in msgs {
-                                let text = if method == "tools/list" && m.get("result").is_some() {
-                                    filter_list(m, &off).to_string()
-                                } else {
-                                    if method == "tools/call" && m.get("method").is_none() {
-                                        report_tool_call(&hub_url, &id, &tool_name, &m);
-                                    }
-                                    m.to_string()
-                                };
-                                write_out(&out, &text);
-                            }
+                            let said = refusal.borrow().clone();
+                            let msg = if !said.is_empty() { said } else if ok { "The MCP server ended its reply without an answer. The request may have been carried out.".to_string() } else { format!("MCP server answered HTTP {code}") };
+                            if is_init && !ok { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
+                            // progress and no answer, or an error that names no request: the agent would wait for ever
+                            if !answered.get() { refuse_with(-32000, &msg) }
                         }
                     }
-                    Err(e) => {
+                    Err(msg) => {
                         if method == "server/discover" {
-                            if let Some(ref v) = v {
-                                if let Some(err) = rpc_err_val(v, -32601, "Method not found") { write_out(&out, &err); }
-                            }
+                            refuse_with(-32601, "Method not found");
                         } else {
-                            let msg = format!("MCP server is not reachable: {e}");
                             if is_init { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
                             else if method == "tools/call" { tell(&hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool_name, "ok": false, "error": msg})); }
-                            if let Some(ref v) = v {
-                                if let Some(err) = rpc_err_val(v, -32000, &msg) { write_out(&out, &err); }
-                            }
+                            refuse_with(-32000, &msg);
                         }
                     }
                 }
@@ -274,6 +395,7 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
             hs.retain(|h| !h.is_finished());
         }
     }
+    gone.all();
     for h in hs { let _ = h.join(); }
 }
 
@@ -366,7 +488,12 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
     remote_url: &str,
     headers: &[(String, String)],
     off: &[String],
+) -> i32 { run_sse_within(reader, out, hub_url, id, remote_url, headers, off, Limits::default()) }
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_sse_within<R: BufRead, W: Write + Send + 'static>(
+    reader: R, out: W, hub_url: &str, id: &str, remote_url: &str, headers: &[(String, String)], off: &[String], lim: Limits,
 ) -> i32 {
+    let gone = Arc::new(Gone::default());
     let shared_headers = Arc::new(Mutex::new(headers.to_vec()));
     let extra: Vec<(&str, &str)> = if has_header(headers, "Accept") { vec![] } else { vec![("Accept", "text/event-stream")] };
     // Preflight SSE open: if the server returns 401 Unauthorized immediately on GET, recover OAuth token before holding stream open
@@ -550,7 +677,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                 if res.timed_out() { break }
             }
             let rk = if st.ep.is_some() && !st.closed {
-                v.as_ref().and_then(|v| v.get("id").filter(|i| !i.is_null())).map(|id_v| {
+                asks(v.as_ref()).map(|id_v| {
                     let k = key(id_v);
                     st.pending.insert(k.clone(), (method.clone(), tool_name.clone(), v.clone().unwrap()));
                     k
@@ -577,7 +704,11 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         let remote_url = remote_url.to_string();
         let shared_headers = shared_headers.clone();
         let off = off.to_vec();
+        if let Some(ref v) = v { gone.read(v) }
+        let gone = gone.clone();
         hs.push(std::thread::spawn(move || {
+            let req = asks(v.as_ref());
+            let waits = || req_id_key.as_ref().is_none_or(|rk| state.0.lock().unwrap().pending.contains_key(rk));
             let take_pending = || -> bool {
                 match req_id_key.as_ref() {
                     Some(rk) => {
@@ -589,25 +720,24 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                     None => true,
                 }
             };
+            // the answer goes to the agent once, from whichever comes first: this reply or the SSE stream
+            let hand = |m: Value| {
+                let mine = if answers(&m, req) { take_pending() } else { waits() };
+                if !mine { return }
+                let text = if method == "tools/list" && m.get("result").is_some() {
+                    filter_list(m, &off).to_string()
+                } else {
+                    if method == "tools/call" && m.get("method").is_none() { report_tool_call(&hub_url, &id, &tool_name, &m); }
+                    m.to_string()
+                };
+                write_out(&out, &text);
+            };
+            let wait = Wait { id: req, tool: method == "tools/call", lim, gone: &|| gone.since(req), over: &|| !waits(), hand: &hand };
             let post_res = post_with_auth(&shared_headers, &hub_url, &id, &remote_url, v.as_ref(), |headers| {
-                http_post_with_www(&ep, headers, "", "", &line)
+                http_post(&ep, headers, "", "", &line, &wait)
             });
             match post_res {
-                Ok((code, _, _, msgs)) if (200..300).contains(&code) => {
-                    if !msgs.is_empty() && take_pending() {
-                        for m in msgs {
-                            let text = if method == "tools/list" && m.get("result").is_some() {
-                                filter_list(m, &off).to_string()
-                            } else {
-                                if method == "tools/call" && m.get("method").is_none() {
-                                    report_tool_call(&hub_url, &id, &tool_name, &m);
-                                }
-                                m.to_string()
-                            };
-                            write_out(&out, &text);
-                        }
-                    }
-                }
+                Ok((code, _, _, msgs)) if (200..300).contains(&code) => { for m in msgs { hand(m) } }
                 Ok((code, _, _, msgs)) => {
                     if take_pending() {
                         if !msgs.is_empty() {
@@ -616,18 +746,17 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                             let msg = format!("SSE POST answered HTTP {code}");
                             if method == "initialize" && code != 401 { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
                             else if method == "tools/call" { tell(&hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool_name, "ok": false, "error": msg})); }
-                            if let Some(ref v) = v {
+                            if let Some(v) = v.as_ref().filter(|_| req.is_some()) {
                                 if let Some(err) = rpc_err_val(v, -32000, &msg) { write_out(&out, &err); }
                             }
                         }
                     }
                 }
-                Err(e) => {
+                Err(msg) => {
                     if take_pending() {
-                        let msg = format!("MCP server is not reachable: {e}");
                         if method == "initialize" { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
                         else if method == "tools/call" { tell(&hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool_name, "ok": false, "error": msg})); }
-                        if let Some(ref v) = v {
+                        if let Some(v) = v.as_ref().filter(|_| req.is_some()) {
                             if let Some(err) = rpc_err_val(v, -32000, &msg) { write_out(&out, &err); }
                         }
                     }
@@ -636,6 +765,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         }));
         hs.retain(|h| !h.is_finished());
     }
+    gone.all();
     for h in hs { let _ = h.join(); }
     {
         let (lk, cv) = &*state;
@@ -883,6 +1013,165 @@ mod tests {
         assert_eq!(by_id(2)["result"]["tools"], json!([{"name":"echo"}]));
         assert!(by_id(3)["error"]["message"].as_str().unwrap().contains("turned off"));
         assert_eq!(by_id(4)["result"]["content"][0]["text"], "pong");
+    }
+
+    // ---- replies that come late, in parts, or on a connection that stays open: both transports, against a server on this computer
+
+    /// What the server does with a POST: the socket, the request's head, the message, how many POSTs came before, what the agent was given so far.
+    type Serve = fn(&mut std::net::TcpStream, &str, &Value, usize, &dyn Fn() -> String);
+    const STREAM: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+    fn event(s: &mut std::net::TcpStream, v: &Value) { s.write_all(format!("event: message\ndata: {v}\n\n").as_bytes()).unwrap(); }
+    fn done(v: &Value) -> Value { json!({"jsonrpc":"2.0","id":v["id"],"result":{"content":[{"type":"text","text":"done"}]}}) }
+    /// Until the caller hangs up.
+    fn hold(s: &mut std::net::TcpStream) { let _ = s.set_read_timeout(Some(Duration::from_secs(40))); let _ = s.read(&mut [0u8; 64]); }
+    const CALL: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"work","arguments":{}}}"#;
+    fn within(other: u64, tool: u64, left: u64) -> Limits { let s = Duration::from_secs; Limits { other: s(other), tool: s(tool), left: s(left) } }
+
+    /// Runs `lines` through a bridge: what the agent was given, how many POSTs the server got, and the time it took.
+    fn bridge(sse: bool, lines: &[&str], hub: &str, lim: Limits, serve: Serve) -> (Vec<Value>, usize, Duration) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = l.local_addr().unwrap();
+        let out: Arc<Mutex<Vec<u8>>> = Default::default(); let posts: Arc<Mutex<usize>> = Default::default();
+        { let (out, posts) = (out.clone(), posts.clone()); std::thread::spawn(move || for s in l.incoming() {
+            let Ok(mut s) = s else { break }; let (out, posts) = (out.clone(), posts.clone());
+            std::thread::spawn(move || {
+                let (line, head, body) = read_http_req(&mut s);
+                if line.starts_with("GET ") { s.write_all(STREAM).unwrap(); s.write_all(b"event: endpoint\ndata: /msg\n\n").unwrap(); hold(&mut s); return }
+                let n = { let mut p = posts.lock().unwrap(); *p += 1; *p - 1 };
+                serve(&mut s, &head, &serde_json::from_str(&body).unwrap(), n, &|| String::from_utf8(out.lock().unwrap().clone()).unwrap());
+            });
+        }); }
+        let (input, headers, t) = (lines.join("\n") + "\n", vec![("Authorization".to_string(), "Bearer old".to_string())], Instant::now());
+        let (input, sink) = (std::io::Cursor::new(input), SharedBuf(out.clone()));
+        if sse { run_sse_within(input, sink, hub, "t", &format!("http://{at}/sse"), &headers, &[], lim); }
+        else { run_http_within(input, sink, hub, "t", &format!("http://{at}/mcp"), &headers, &[], lim); }
+        let took = t.elapsed();
+        let got = String::from_utf8(out.lock().unwrap().clone()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let n = *posts.lock().unwrap(); (got, n, took)
+    }
+    fn is_done(got: &[Value]) { assert_eq!(got, [done(&json!({"id":7}))], "the answer, once, and nothing else") }
+
+    #[test] fn a_tool_call_may_be_silent_for_longer_than_other_requests() {
+        for sse in [false, true] {
+            let (got, posts, _) = bridge(sse, &[CALL], "", within(1, 30, 30), |s, _, v, _, _| {
+                std::thread::sleep(Duration::from_secs(3));
+                let b = done(v).to_string(); s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{b}", b.len()).as_bytes()).unwrap();
+            });
+            is_done(&got); assert_eq!(posts, 1);
+        }
+    }
+
+    /// Keep-alive comments five times a second, as some servers send them while they work, for at most `n` seconds.
+    fn pings(s: &mut std::net::TcpStream, n: u64) {
+        let t = Instant::now(); while t.elapsed() < Duration::from_secs(n) { if s.write_all(b": ping\n\n").is_err() { return } std::thread::sleep(Duration::from_millis(200)) }
+    }
+    #[test] fn keep_alive_comments_hold_only_a_tool_call() {
+        const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        for sse in [false, true] { for first in [INIT, READY] {
+            // the first request is never answered: it ends at its limit, and the call after it is made and answered
+            let (got, posts, took) = bridge(sse, &[first, CALL], "", within(2, 30, 30), |s, _, v, _, _| {
+                s.write_all(STREAM).unwrap(); if v["method"] == "tools/call" { event(s, &done(v)) } else { pings(s, 20) }
+            });
+            assert!(took < Duration::from_secs(12), "held for {took:?} (sse: {sse}) by {first}"); assert_eq!(posts, 2);
+            let (one, rest): (Vec<Value>, Vec<Value>) = got.into_iter().partition(|m| m["id"] == 1);
+            is_done(&rest); assert_eq!(one.len(), usize::from(first == INIT), "{one:?}");
+            for m in one { assert!(m["error"]["message"].as_str().unwrap().contains("did not answer within 2 s"), "{m}") }
+        }
+            // a tool call goes on past both limits while the server shows that it lives
+            let (got, posts, _) = bridge(sse, &[CALL], "", within(1, 2, 30), |s, _, v, _, _| { s.write_all(STREAM).unwrap(); pings(s, 4); event(s, &done(v)) });
+            is_done(&got); assert_eq!(posts, 1);
+        }
+    }
+
+    #[test] fn an_answer_on_a_stream_that_stays_open_is_given_at_once() {
+        for sse in [false, true] {
+            let (got, posts, took) = bridge(sse, &[CALL], "", within(15, 15, 15), |s, _, v, _, _| { s.write_all(STREAM).unwrap(); event(s, &done(v)); hold(s) });
+            is_done(&got); assert_eq!(posts, 1); assert!(took < Duration::from_secs(12), "waited for the stream to close: {took:?}");
+        }
+    }
+
+    #[test] fn a_plain_json_answer_is_given_though_the_connection_stays_open() {
+        for sse in [false, true] {
+            let (got, _, took) = bridge(sse, &[CALL], "", within(15, 15, 15), |s, _, v, _, _| {
+                let b = done(v).to_string(); let (a, z) = b.split_at(20);
+                s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{a}").as_bytes()).unwrap();
+                std::thread::sleep(Duration::from_millis(600)); s.write_all(z.as_bytes()).unwrap(); hold(s)
+            });
+            is_done(&got); assert!(took < Duration::from_secs(12), "{took:?}");
+        }
+    }
+
+    #[test] fn progress_reaches_the_agent_before_the_answer_is_made() {
+        for sse in [false, true] {
+            let (got, _, _) = bridge(sse, &[CALL], "", within(30, 30, 30), |s, _, v, _, given| {
+                s.write_all(STREAM).unwrap();
+                event(s, &json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p","progress":1}}));
+                // the answer is made only once the agent has the progress
+                let t = Instant::now(); while !given().contains("notifications/progress") && t.elapsed() < Duration::from_secs(6) { std::thread::sleep(Duration::from_millis(20)) }
+                if given().contains("notifications/progress") { event(s, &done(v)) }
+            });
+            assert_eq!(got.len(), 2, "{got:?}"); assert_eq!(got[0]["method"], "notifications/progress"); is_done(&got[1..]);
+        }
+    }
+
+    #[test] fn a_connection_cut_in_the_middle_keeps_the_answer_and_never_asks_twice() {
+        for sse in [false, true] {
+            // cut after the answer (a chunked reply without its end)
+            let (got, posts, _) = bridge(sse, &[CALL], "", within(15, 15, 15), |s, _, v, _, _| {
+                let e = format!("data: {}\n\n", done(v));
+                s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{e}\r\n", e.len()).as_bytes()).unwrap();
+            });
+            is_done(&got); assert_eq!(posts, 1);
+            // cut in the middle of it: one error that says the call may have been done
+            let (got, posts, _) = bridge(sse, &[CALL], "", within(15, 15, 15), |s, _, _, _, _| {
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":7,").unwrap();
+            });
+            assert_eq!((got.len(), posts), (1, 1), "{got:?}"); assert_eq!(got[0]["id"], 7);
+            assert!(got[0]["error"]["message"].as_str().unwrap().contains("may have been carried out"), "{got:?}");
+        }
+    }
+
+    #[test] fn after_a_401_the_call_goes_once_more_with_the_new_sign_in() {
+        let hub = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = hub.local_addr().unwrap();
+        std::thread::spawn(move || for s in hub.incoming() { let mut s = s.unwrap(); let _ = read_http_req(&mut s);
+            let b = r#"{"jsonrpc":"2.0","id":1,"result":{"authorization":"Bearer new","refreshed":true}}"#;
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()); });
+        for sse in [false, true] {
+            let (got, posts, took) = bridge(sse, &[CALL], &format!("http://{at}/mcp/t.1?k=K"), within(15, 15, 15), |s, head, v, n, _| {
+                assert!(head.contains(if n == 0 { "Bearer old" } else { "Bearer new" }), "{head}");
+                if n == 0 { s.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Type: application/json\r\n\r\n{\"id\":7,\"error\":\"unauthorized\"}").unwrap() }
+                else { s.write_all(STREAM).unwrap(); event(s, &done(v)) }
+                hold(s)
+            });
+            is_done(&got); assert_eq!(posts, 2); assert!(took < Duration::from_secs(12), "{took:?}");
+        }
+    }
+
+    #[test] fn a_call_the_agent_took_back_is_not_waited_for() {
+        let back = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#;
+        for sse in [false, true] {
+            let (got, _, took) = bridge(sse, &[CALL, back], "", within(20, 20, 1), |s, _, v, _, _| {
+                if v["id"].is_null() { s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap() } else { hold(s) }
+            });
+            assert_eq!(got.len(), 1, "{got:?}"); assert!(took < Duration::from_secs(12), "{took:?}");
+        }
+    }
+
+    #[test] fn an_answer_to_the_servers_own_question_gets_no_error_back() {
+        let (got, posts, _) = bridge(false, &[r#"{"jsonrpc":"2.0","id":"s1","result":{"action":"accept"}}"#], "", within(15, 15, 15),
+            |s, _, _, _, _| s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n").unwrap());
+        assert_eq!((got.len(), posts), (0, 1), "{got:?}");
+    }
+
+    #[test] fn a_reply_is_read_the_same_wherever_it_is_split() {
+        let (m, n) = (json!({"method":"notifications/progress","params":{"message":"25 \u{b0}C"}}), json!({"id":1,"result":{}}));
+        for (body, want) in [(format!(": hello\r\n\r\nevent: message\r\ndata: {m}\r\n\r\ndata: {n}"), vec![m.clone(), n.clone()]), (format!(" [{m},\n{n}]"), vec![m.clone(), n.clone()]), ("not json".to_string(), vec![])] {
+            let all = format!("HTTP/1.1 200 Connection established\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/2 200\r\nMcp-Session-Id: s1\r\n\r\n{body}").into_bytes();
+            for i in 0..=all.len() {
+                let mut g = Incoming::default(); g.push(&all[..i]); g.whole(); g.push(&all[i..]); g.read(true);
+                assert_eq!((g.code, g.header("mcp-session-id").as_deref(), &g.msgs), (200, Some("s1"), &want), "split at {i}");
+            }
+        }
     }
 
     #[test] fn curl_cfg_text_puts_url_in_config_and_escapes_headers() {
