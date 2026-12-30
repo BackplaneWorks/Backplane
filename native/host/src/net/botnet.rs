@@ -131,6 +131,30 @@ pub async fn signed(home: &Path, url: &str, peer: &str, secret: &str, now: u64, 
     }
     web(home, url, peer, secret, now, path, post, body).await
 }
+/// Curl reads this private file once. Keep it until the request finishes or is cancelled.
+/// Only persistent secrets need write_secret's sync and rename.
+struct BodyFile(PathBuf);
+impl Drop for BodyFile {
+    fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); }
+}
+
+fn create_body(path: PathBuf, write: impl FnOnce(std::fs::File) -> std::io::Result<()>) -> std::io::Result<BodyFile> {
+    use crate::plat::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    let guard = BodyFile(path); // Only remove a file we created, including after a short write.
+    write(file)?; // The writer closes the file before curl opens it, including on Windows.
+    Ok(guard)
+}
+
+fn body_file(home: &Path, body: &str) -> Result<BodyFile, Resp> {
+    use std::io::Write;
+    let dir = home.join("secrets/tmp");
+    mkdir(&dir);
+    let path = dir.join(hex::encode(super::pairing::urandom(8)));
+    create_body(path, |mut f| f.write_all(body.as_bytes()))
+        .map_err(|_| Resp { code: 0, body: "could not keep the body".into() })
+}
+
 /// `signed` without the socket: sent once.
 pub async fn web(home: &Path, url: &str, peer: &str, secret: &str, now: u64, path: &str, post: bool, body: &str) -> Resp {
     if !url_ok(url) || secret.is_empty() { return Resp { code: 0, body: "no secret, or not an http address".into() } }
@@ -141,13 +165,10 @@ pub async fn web(home: &Path, url: &str, peer: &str, secret: &str, now: u64, pat
         if let Some((code, body)) = super::alwayson::tunnel::ends().call(peer, if post { "POST" } else { "GET" }, path, &headers(peer, now, &sig), if post { body } else { "" }).await { return Resp { code, body } }
     }
     if !post { return curl(args(None, &target), headers(peer, now, &sig)).await }
-    mkdir(&home.join("secrets")); mkdir(&home.join("secrets/tmp"));
-    let file = home.join("secrets/tmp").join(hex::encode(super::pairing::urandom(8)));
-    if !write_secret(&file, body) { return Resp { code: 0, body: "could not keep the body".into() } }
+    let file = match body_file(home, body) { Ok(f) => f, Err(r) => return r };
     let mut h = headers(peer, now, &sig);
     if matches!(path, "/far/rpc" | "/far/log" | "/far/push") { h.push_str(&encoding_offer()); }
-    let r = curl(args(Some(&file), &target), h).await;
-    let _ = std::fs::remove_file(&file); r
+    curl(args(Some(&file.0), &target), h).await
 }
 /// A signed request to a peer whose secret is in its file.
 pub async fn to_peer(home: &Path, url: &str, peer: &str, now: u64, path: &str, post: bool, body: &str) -> Resp {
@@ -157,12 +178,9 @@ pub async fn to_peer(home: &Path, url: &str, peer: &str, now: u64, path: &str, p
 /// when it could not be made.
 pub async fn post_json(home: &Path, url: &str, body: &str) -> Resp {
     if !url_ok(url) { return Resp { code: 0, body: "not an http address".into() } }
-    mkdir(&home.join("secrets")); mkdir(&home.join("secrets/tmp"));
-    let file = home.join("secrets/tmp").join(hex::encode(super::pairing::urandom(8)));
-    if !write_secret(&file, body) { return Resp { code: 0, body: "could not keep the body".into() } }
-    let mut a = args(Some(&file), url); a.insert(a.len() - 2, "-m".into()); a.insert(a.len() - 2, "10".into());
-    let r = curl(a, "Content-Type: application/json\n".into()).await;
-    let _ = std::fs::remove_file(&file); r
+    let file = match body_file(home, body) { Ok(f) => f, Err(r) => return r };
+    let mut a = args(Some(&file.0), url); a.insert(a.len() - 2, "-m".into()); a.insert(a.len() - 2, "10".into());
+    curl(a, "Content-Type: application/json\n".into()).await
 }
 
 /// Where other machines reach this hub: BACKPLANE_URL when set, else (when tailnet is enabled) its MagicDNS name on the tailnet (the hub listens there
@@ -238,6 +256,99 @@ mod tests {
         assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(h.join("secrets/peers")).unwrap().permissions().mode() & 0o777, 0o700), 0o700);
         assert_eq!(peer_secret(&h, "../p1"), "");
         peer_forget(&h, "p1"); assert_eq!(peer_secret(&h, "p1"), "");
+    }
+    #[test] fn peer_save_still_replaces_via_the_durable_writer() {
+        let home = tmp("replace");
+        assert!(peer_save(&home, "p1", "old"));
+        // Block write_secret_bytes' staging file. A direct write would overwrite the old secret.
+        let stage = peer_path(&home, "p1").with_extension(format!("tmp{}", std::process::id()));
+        std::fs::create_dir(&stage).unwrap();
+        assert!(!peer_save(&home, "p1", "new"));
+        assert_eq!(peer_secret(&home, "p1"), "old");
+        std::fs::remove_dir(stage).unwrap();
+        assert!(peer_save(&home, "p1", "new"));
+        assert_eq!(peer_secret(&home, "p1"), "new");
+    }
+
+    #[test] fn body_is_private_complete_closed_and_removed_on_drop() {
+        let home = tmp("body");
+        for text in ["", "first\0second\nπ", &"x".repeat(1 << 20)] {
+            let body = body_file(&home, text).ok().unwrap();
+            let path = body.0.clone();
+            #[cfg(unix)] {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            #[cfg(windows)] {
+                use std::os::windows::fs::OpenOptionsExt;
+                drop(std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap());
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+            drop(body);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test] fn failed_body_write_removes_only_its_own_file() {
+        use std::io::Write;
+        let home = tmp("short");
+        let path = home.join("body");
+        assert!(create_body(path.clone(), |mut f| {
+            f.write_all(b"partial")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        }).is_err());
+        assert!(!path.exists());
+        std::fs::write(&path, b"existing").unwrap();
+        assert!(create_body(path.clone(), |_| panic!("collision")).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), b"existing");
+    }
+
+    #[tokio::test] async fn body_failure_stops_both_posts_before_curl() {
+        let home = tmp("blocked");
+        std::fs::write(home.join("secrets"), b"blocked").unwrap();
+        let url = "http://127.0.0.1:1";
+        for r in [post_json(&home, url, "x").await, web(&home, url, "peer", "test", 1, "/far/rpc", true, "x").await] {
+            assert_eq!((r.code, r.body.as_str()), (0, "could not keep the body"));
+        }
+    }
+
+    #[tokio::test] async fn curl_reads_body_and_cleanup_survives_failure_and_cancellation() {
+        use tokio::io::AsyncReadExt;
+        let home = tmp("post");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let count = || std::fs::read_dir(home.join("secrets/tmp")).unwrap().count();
+        for signed in [false, true] {
+            for outcome in ["success", "disconnect", "cancel"] {
+                let call = async {
+                    if signed { web(&home, &url, "peer", "test", 1, "/far/rpc", true, "payload").await }
+                    else { post_json(&home, &url, "payload").await }
+                };
+                let receive = async {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\npayload") {
+                        assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+                    }
+                    assert_eq!(count(), 1);
+                    if outcome == "success" {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                    }
+                    socket
+                };
+                let mut call = Box::pin(call);
+                let socket = tokio::select! {
+                    socket = receive => socket,
+                    _ = &mut call => panic!("curl ended before the body arrived"),
+                };
+                if outcome == "cancel" { drop(call); }
+                else {
+                    drop(socket);
+                    assert_eq!(call.await.code, if outcome == "success" { 200 } else { 0 });
+                }
+                assert_eq!(count(), 0, "{outcome}");
+            }
+        }
     }
     #[test] fn bot_check_peer_accepts_only_fresh_matching_signatures() {
         let s = fresh_secret(); let body = "{\"a\":1}";
