@@ -45,10 +45,11 @@ impl T {
     fn take(&mut self, frames: Vec<Value>) { self.got.extend(frames.iter().filter(|f| f["t"] == "reply").map(|f| (f["id"].as_u64().unwrap(), f["ok"] == true))) }
     fn drain(&mut self) { let late = self.b.came(); self.take(late) }
     async fn ask(&mut self, id: u64, m: &str, p: Value) { let a = self.b.request(&self.hub, &mut self.c, &json!({"id":id,"m":m,"p":p})).await; self.take(a) }
-    /// Asks what must wait: it is not answered until `id` is opened.
+    /// Asks what must wait, in the loop or beside it: it does not begin until `open` is opened.
     async fn held_by(&mut self, open: u64, id: u64, m: &str, p: Value) {
         let f = self.f.clone(); let begun = format!("{id}+");
-        { let ask = self.ask(id, m, p); tokio::pin!(ask); assert!(tokio::time::timeout(Duration::from_millis(100), &mut ask).await.is_err(), "{m} did not wait"); assert!(!f.log().contains(&begun), "{}", f.log()); f.open(open); ask.await }
+        { let ask = self.ask(id, m, p); tokio::pin!(ask); let here = tokio::time::timeout(Duration::from_millis(100), &mut ask).await.is_ok(); assert!(!f.log().contains(&begun), "{m} did not wait: {}", f.log()); f.open(open); if !here { ask.await } }
+        for _ in 0..3000 { if self.f.log().contains(&begun) { break } tokio::time::sleep(Duration::from_millis(5)).await }
         assert!(f.at(&format!("{open}-")) < f.at(&begun), "{}", f.log());
     }
     async fn answers(&mut self, n: usize) -> Vec<u64> {
@@ -67,7 +68,7 @@ impl T {
     assert_eq!(of(Read), "files.tree files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
     assert_eq!(of(Files), "files.op");
     assert_eq!(of(Post), "bots.post");
-    assert_eq!(of(Line), "turn.interrupt");
+    assert_eq!(of(Line), "turn.interrupt turn.start");
     assert_eq!(of(Show), "editor.kicad.select kicad.checks.focus");
     assert!(!LIST.iter().any(|l| always(l.0)));
 }
@@ -339,7 +340,7 @@ impl T {
         let b_begun = at[format!("{}+", b.0).as_str()];
         let git = |m: &str| matches!(m, "git.status" | "git.diff"); if a.1 == "git.act" && git(b.1) || git(a.1) && b.1 == "git.act" { assert!(a_done < b_begun, "{a:?} {b:?}") } // whatever their threads
         if a.2 != b.2 { continue }
-        if a.1 == b.1 && !a.3 || a.1 == "git.act" && (in_loop(b.1) || check(b.1)) || check(a.1) && check(b.1) { assert!(a_done < b_begun, "{a:?} {b:?}") }
+        if a.1 == b.1 && !a.3 || a.1 == "turn.start" && b.1 == "files.save" || a.1 == "git.act" && (in_loop(b.1) || check(b.1)) || check(a.1) && check(b.1) { assert!(a_done < b_begun, "{a:?} {b:?}") }
         if (a.1 == b.1 && !a.3 || check(a.1) && check(b.1)) && !in_loop(a.1) { assert!(sent[&a.0] < sent[&b.0], "answers of {a:?} {b:?}") }
     } }
 }
@@ -422,11 +423,44 @@ impl Served {
     t.ask(1, "review.checks", json!({"thread":"c","gate":true})).await; t.b.left = Duration::ZERO;
     t.ask(2, "turn.interrupt", json!({"thread":"a","first_ms":80,"line":true,"gate":true})).await; assert!(!t.f.log().contains("2line"), "{}", t.f.log());
     t.ask(3, "turn.start", json!({"thread":"b"})).await; assert!(!t.f.log().contains("2line"), "another thread's waits for nothing: {}", t.f.log());
-    t.ask(4, "turn.start", json!({"thread":"a"})).await;
+    t.ask(4, "turn.start", json!({"thread":"a"})).await; for _ in 0..3000 { if t.f.log().contains("4+") { break } tokio::time::sleep(Duration::from_millis(5)).await }
     assert!(t.f.at("2line") < t.f.at("4+"), "{}", t.f.log()); assert!(!t.f.log().contains("2-"));
-    // a Stop after a message: the message runs in the loop, so it is in the queue before the Stop is read
+    // a Stop after a message
     t.ask(5, "turn.interrupt", json!({"thread":"a","line":true})).await; t.f.open(1); t.f.open(2); t.answers(5).await;
     assert!(t.f.at("4-") < t.f.at("5+"), "{}", t.f.log());
+}
+/// A second message to a thread whose agent is still being started: it stands in the queue, and is answered when the agent takes it. The window goes on, also with that thread:
+/// a Stop, a message, the git status. What would change the thread (a model, an effort, a mode, putting it away) waits for the answer, for it is not meant for this message.
+#[tokio::test] async fn behind_a_message_that_waits_the_window_goes_on() {
+    let mut t = t("message-waits").await; let a = json!({"thread":"a"});
+    t.ask(1, "turn.start", json!({"thread":"a","line":true,"gate":true})).await;
+    t.ask(2, "turn.start", json!({"thread":"b"})).await; t.ask(3, "setting.set", json!({})).await; t.ask(4, "files.save", json!({"thread":"b"})).await; t.ask(5, "ping", a.clone()).await;
+    t.ask(6, "git.status", a.clone()).await; t.ask(7, "turn.interrupt", a.clone()).await; t.ask(8, "turn.start", a.clone()).await;
+    let mut got = t.answers(7).await; got.sort(); assert_eq!(got, (2..=8).collect::<Vec<_>>(), "{}", t.f.log());
+    t.ask(9, "thread.restore", a.clone()).await; assert!(!t.f.log().contains("9+"), "{}", t.f.log());
+    t.held_by(1, 10, "setting.set", a).await; assert_eq!(t.answers(10).await[7..], [1, 9, 10]);
+}
+/// The loop has no moment left to wait, and the first message is slow to reach the queue: neither the next one nor a Stop gets there before it.
+#[tokio::test] async fn messages_and_a_stop_reach_the_queue_in_the_order_asked() {
+    let mut t = t("message-order").await;
+    t.ask(1, "review.checks", json!({"thread":"c","gate":true})).await; t.b.left = Duration::ZERO;
+    for (id, m) in [(2, "turn.start"), (3, "turn.start"), (4, "turn.interrupt"), (5, "turn.start")] { t.ask(id, m, json!({"thread":"a","first_ms":40,"line":true,"gate":true})).await }
+    t.ask(6, "turn.start", json!({"thread":"b"})).await; assert!(!t.f.log().contains("2line"), "{}", t.f.log());
+    for i in 1..=5 { t.f.open(i) } let mut got = t.answers(6).await; got.sort(); assert_eq!(got, [1, 2, 3, 4, 5, 6]);
+    for i in 2..5 { assert!(t.f.at(&format!("{i}line")) < t.f.at(&format!("{}+", i + 1)), "{}", t.f.log()) }
+}
+/// A post puts messages in the queues of its room's threads as well. It holds until every member has it: the first one in a queue lets nothing go.
+#[tokio::test] async fn a_post_holds_until_every_member_has_it() {
+    let mut t = t("message-post").await; t.ask(1, "bots.post", json!({"room":"r1","line":true,"gate":true})).await; assert!(t.f.log().contains("1line"));
+    t.held_by(1, 2, "bots.post", json!({"room":"r1"})).await; t.answers(2).await;
+}
+/// The window closes while a message still waits before the queue, here behind a commit of its thread: it is sent all the same, once.
+#[tokio::test] async fn a_window_that_closes_still_sends_what_waits_once() {
+    let mut t = t("message-closes").await;
+    t.ask(1, "git.act", json!({"thread":"a","gate":true})).await; t.ask(2, "turn.start", json!({"thread":"a","line":true})).await; assert!(!t.f.log().contains("2+"), "{}", t.f.log());
+    t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
+    for _ in 0..3000 { if t.f.log().contains("2-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    tokio::time::sleep(Duration::from_millis(100)).await; assert_eq!(t.f.log(), "1+ 1- 2+ 2line 2-");
 }
 /// It waits for a commit of its thread, as it did in the loop, and for nothing that only reads.
 #[tokio::test] async fn a_stop_waits_for_what_it_always_waited_for() {

@@ -33,6 +33,8 @@ enum Kind {
     Post,
     /// A Stop: what it waits for (an agent that is still being started) may take minutes, but what comes after it only has to come after it in its thread's queue
     /// (`in_line`). Until it stands there everything about that thread waits, so a message sent after a Stop is never the one it stops.
+    /// So is a message: behind another one it waits until the agent of that one has been started. What the loop runs for its thread waits for its answer, as ever
+    /// (`request`): a model, an effort or a mode chosen after it is not for it, and a thread put away after it has it.
     Line,
     /// Shows something in the open KiCad, which may be busy for half a minute. The last one asked is the one on the screen (`of_shows`), whichever threads they name: a window
     /// has one KiCad before it.
@@ -50,7 +52,7 @@ const LIST: &[(&str, Kind)] = &[
     ("project.home", Read), // the window only reads with it; its `op: "intent"` writes the goal and notes, and no window sends that
     ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
     ("bots.post", Post),
-    ("turn.interrupt", Line),
+    ("turn.interrupt", Line), ("turn.start", Line),
     ("editor.kicad.select", Show), ("kicad.checks.focus", Show),
 ];
 /// The kind of a listed request: the editor's `load` only reads, and the search of a project's files is git's list of them.
@@ -74,7 +76,7 @@ fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     if matches!(old, Post | Side | Show) { return same }
     if old == Line { return !apart }
     match new {
-        None | Some(Line | Show) => !apart && matches!(old, Write | Files), // a Stop as in the loop: it need not wait for a check or a reading
+        None | Some(Line | Show) => !apart && matches!(old, Write | Files), // a Stop and a message as in the loop: they need not wait for a check or a reading
         // git takes the index of a folder, and two threads or projects may share one
         // (not for the checks: the loop waits for a writer, and through it would wait for them)
         Some(Write) => matches!(old, Write | Repo | Files) || !apart && old != Check,
@@ -105,7 +107,7 @@ impl Open {
 }
 
 /// What a running request holds back, and the pushes it goes behind.
-struct Hold { end: Option<watch::Sender<()>>, pushes: Vec<End> }
+struct Hold { kind: Kind, end: Option<watch::Sender<()>>, pushes: Vec<End> }
 tokio::task_local! { static HOLD: std::cell::RefCell<Hold>; }
 /// The running request is done with the files and goes to the network (a push, a pull request): what waits for it goes on, and it waits for the pushes before it.
 pub async fn network() {
@@ -114,7 +116,8 @@ pub async fn network() {
 }
 
 /// The running request stands in its thread's queue: what comes after it there may go on, its own answer comes later.
-pub fn in_line() { let _ = HOLD.try_with(|h| h.borrow_mut().end = None); }
+/// (Only a request that is there for that: a post to a room puts messages in queues too, and holds until every member has it.)
+pub fn in_line() { let _ = HOLD.try_with(|h| { let mut h = h.borrow_mut(); if h.kind == Line { h.end = None } }); }
 
 /// `f`'s answer to request `id`, also when it panics: nobody else would tell the window, and a pane would wait for ever.
 pub async fn answered(id: Value, f: impl Future<Output = Vec<Value>>) -> Vec<Value> {
@@ -153,8 +156,12 @@ impl Beside {
         if words(m) && !thread.is_empty() { if let Some(bots) = hub.rpc_for("bots.post") {
             for o in self.open.iter().filter(|o| o.kind == Post) { if bots.hears(&o.room, thread).await { before.push(o.end.clone()) } }
         } }
+        // what may change the thread, or would undo its files as the turn begins, waits for the answer to a message: that has read by then how the thread stood
+        let whole = kind.is_none() || m == "thread.restore";
         for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => of_accounts(m), Show => of_shows(m), _ => o.m == m }, o.apart(thread, project))) {
-            if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) } else { before.push(o.end.clone()) }
+            if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) }
+            else if whole && o.m == "turn.start" && o.thread == thread { before.push(o.net.clone()) }
+            else { before.push(o.end.clone()) }
         }
         let Some((m, kind)) = listed else {
             ended(before).await;
@@ -174,7 +181,7 @@ impl Beside {
         let ((end_tx, end), (net_tx, net)) = (watch::channel(()), watch::channel(()));
         self.open.push(Open { m, kind, room: p["room"].as_str().unwrap_or("").into(), thread: thread.into(), project: project.into(), push, end, net });
         let (answer, mut here) = oneshot::channel();
-        tokio::spawn(run(hub.clone(), c.asker(), v.clone(), (before, reads, self.reads), Hold { end: Some(end_tx), pushes }, (net_tx, permit), (answer, self.tell.clone())));
+        tokio::spawn(run(hub.clone(), c.asker(), v.clone(), (before, reads, self.reads), Hold { kind, end: Some(end_tx), pushes }, (net_tx, permit), (answer, self.tell.clone())));
         let t = tokio::time::Instant::now();
         let out = tokio::time::timeout(self.left, &mut here).await;
         self.left = self.left.saturating_sub(t.elapsed());
