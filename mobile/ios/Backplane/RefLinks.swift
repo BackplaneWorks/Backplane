@@ -48,7 +48,7 @@ typealias DRefWords = (String, Bool, Bool) -> String
 private func rx(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: o) }
 private let uriP = "backplane://[a-z]+[/?][^\\s<>()\"'`\\]]+"
 private let bareP = "(?<![A-Za-z0-9_/~.-])(?:[A-Za-z0-9._-]+~)?[tr]\\d{10,}-\\d+(?![A-Za-z0-9_-])"
-private let reMd = rx("\\\\.|(`+)(.+?)\\1(?!`)|(!?)\\[((?:[^\\[\\]\\\\]|\\\\.)*)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)|(\(uriP))|(\(bareP))|(?<![^\\s(\\[{\"',;*])(%)")
+private let reMd = rx("\\\\.|(`+)(.+?)\\1(?!`)|(!?)\\[((?:[^\\[\\]\\\\]|\\\\.)*)\\]\\(\\s*<?([^)\\s>]+)>?(?:\\s+\"[^\"]*\")?\\s*\\)|(\(uriP))|(\(bareP))|(?<![^\\s(\\[{\"',;*])(%)(?=\\S)")
 private let rePlain = rx("(\(uriP))|(\(bareP))")
 private let reWhole = rx("^(?:[A-Za-z0-9._-]+~)?([tbpr])\\d{10,}-\\d+$")
 private let reNamed = rx("^backplane://(thread|project|room|bot)/[^/?#]+(?:[?#].*)?$")
@@ -90,8 +90,11 @@ private func trimmed(_ s: String, _ marks: String) -> String { var s = s; while 
 /// Messages without a hub-resolved mention can still name a project by title or by the
 /// composer's slug (session/mention.rs). Never guess between projects with the same alias.
 struct DProjectLinks {
+    // DataClient replaces the directory only when its project ids or titles change.
+    fileprivate let generation: String
     private let aliases: [(name: String, id: String)]
     init(_ projects: [(id: String, title: String)] = []) {
+        generation = projects.isEmpty ? "" : UUID().uuidString
         var ids: [String: String] = [:]
         for (id, title) in projects where !id.isEmpty {
             let slug = title.split { !$0.isASCII || !($0.isLetter || $0.isNumber) }
@@ -120,6 +123,19 @@ struct DProjectLinks {
             return (text.substring(with: r), "backplane://project/" + encoded, end)
         }
         return nil
+    }
+}
+
+/// A late directory or a different hub can give the same text a different destination.
+enum DLinkedCache {
+    private final class Box { let value: AttributedString; init(_ value: AttributedString) { self.value = value } }
+    nonisolated(unsafe) private static let cache = NSCache<NSString, Box>()
+    static func value(_ key: String, projects: DProjectLinks, make: () -> AttributedString) -> AttributedString {
+        let k = (projects.generation + key) as NSString
+        if let hit = cache.object(forKey: k) { return hit.value }
+        let value = make()
+        cache.setObject(Box(value), forKey: k)
+        return value
     }
 }
 

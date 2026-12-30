@@ -164,22 +164,20 @@ struct DLinkText: View {
     }
 }
 
-private final class DLinkedCache { nonisolated(unsafe) static let c = NSCache<NSString, Box>(); final class Box { let v: AttributedString; init(_ v: AttributedString) { self.v = v } } }
 @MainActor func dLinked(_ text: String, size: CGFloat, mono: Bool = false, links: [DNamedLink] = []) -> AttributedString {
     let key = "\(mono ? "m" : "s")|\(Int(size.rounded()))|" + links.map { $0.ref + "\u{1}" + $0.text + "\u{1}" + $0.open }.joined(separator: "\u{2}") + "|" + Tr.lang + "|" + text
-    // The directory can arrive after the message, or change on switching hubs.
-    let hasPercent = text.contains("%")
-    if !hasPercent, let c = DLinkedCache.c.object(forKey: key as NSString) { return c.v }
-    var out = AttributedString()
-    for run in dNameText(text, links: links, projects: hasPercent ? DataClient.shared.projectLinks : DProjectLinks(), words: dRefWords).runs {
-        var a = dLinkSpan(run.text, url: run.url)
-        a.font = mono ? Font.mono(size: size, weight: .regular) : Font.system(size: size, weight: .regular)
-        if let u = run.url {
-            a.foregroundColor = BackplaneDesign.accent
-            if dRefKind(u.absoluteString).isEmpty { a.underlineStyle = .single } else { a.backgroundColor = BackplaneDesign.accent.opacity(0.14) }
+    let projects = text.utf8.contains(UInt8(ascii: "%")) ? DataClient.shared.projectLinks : DProjectLinks()
+    return DLinkedCache.value(key, projects: projects) {
+        var out = AttributedString()
+        for run in dNameText(text, links: links, projects: projects, words: dRefWords).runs {
+            var a = dLinkSpan(run.text, url: run.url)
+            a.font = mono ? Font.mono(size: size, weight: .regular) : Font.system(size: size, weight: .regular)
+            if let u = run.url {
+                a.foregroundColor = BackplaneDesign.accent
+                if dRefKind(u.absoluteString).isEmpty { a.underlineStyle = .single } else { a.backgroundColor = BackplaneDesign.accent.opacity(0.14) }
+            }
+            out.append(a)
         }
-        out.append(a)
+        return out
     }
-    if !hasPercent { DLinkedCache.c.setObject(DLinkedCache.Box(out), forKey: key as NSString) }
-    return out
 }
