@@ -188,6 +188,14 @@ impl DeepSeekDriver {
             "usage_update" => vec![event("context.usage", json!({"used": u["used"].as_u64().unwrap_or(0), "window": u["size"].as_u64().unwrap_or(0)}))],
             "tool_call" => {
                 let (id, name, raw) = (s(u, "toolCallId"), gs(u, "title", "tool"), &u["rawInput"]);
+                // A repeated active call must not open another row or erase the
+                // command we need for a later permission request carrying only its ID.
+                if self.a.is_seen(id) && name != "todo_write" {
+                    if matches!(s(u, "status"), "completed" | "failed") { return acp::update(&mut self.a, u) }
+                    if self.calls.get(id).is_some_and(|(n, input)| (name == "tool" || n == name) && (raw.is_null() || input == raw)) {
+                        return vec![]
+                    }
+                }
                 self.calls.insert(id.into(), (name.into(), raw.clone()));
                 self.a.mark_seen(id);
                 if name == "todo_write" && raw["todos"].is_array() { return vec![event("item.updated", json!({"item":{"type":"todo_list","items":acp::plan(&raw["todos"])}}))] }
@@ -309,6 +317,8 @@ mod tests {
         const CALL: &str = r#"{"sessionUpdate":"tool_call","toolCallId":"c7","title":"bash","kind":"other","status":"in_progress","rawInput":{"command":"touch /x","justification":"need it"}}"#;
         let (mut d, _) = begun(|_| {}); ln(&mut d, &ok(2, r#""sessionId":"S1","#));
         assert_eq!(upd(&mut d, CALL), [json!({"type":"item.completed","item":{"type":"command_execution","id":"c7","command":"touch /x"}})]);
+        assert!(upd(&mut d, CALL).is_empty());
+        assert!(upd(&mut d, r#"{"sessionUpdate":"tool_call","toolCallId":"c7","status":"in_progress"}"#).is_empty());
         let r = ln(&mut d, ASK); assert!(r.send.is_empty()); let req = &r.shapes[0]["request"];
         let i = d.ask_info(req).unwrap(); assert_eq!((i.tool.as_str(), i.detail.as_str()), ("bash", "touch /x"));
         for (a, want) in [("accept", "allow-once"), ("session", "allow-once"), ("deny", "reject-once")] { assert_eq!(serde_json::from_str::<Value>(&d.answer(req, a)[0]).unwrap()["result"]["outcome"]["optionId"], want) }
