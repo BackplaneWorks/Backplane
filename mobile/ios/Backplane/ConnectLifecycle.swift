@@ -181,3 +181,34 @@ enum ConnectLifecycle {
     /// call at once, whatever is left of this.
     static func callWait(_ m: String, page: String) -> Double { m == "review.page" && page == "checks" ? 180 : 25 }
 }
+
+/// Still pictures have no uploading filename. Each picker or paste owns one ticket.
+struct PhotoBatch: Equatable {
+    private(set) var jobs: Set<UUID> = []
+    var failed = false
+    var busy: Bool { !jobs.isEmpty }
+
+    mutating func begin() -> UUID {
+        if !busy { failed = false }
+        let ticket = UUID()
+        jobs.insert(ticket)
+        return ticket
+    }
+    mutating func finish(_ ticket: UUID, complete: Bool) -> Bool {
+        guard jobs.remove(ticket) != nil else { return false }
+        if !complete { failed = true }
+        return true
+    }
+    mutating func expire() {
+        jobs.removeAll()
+        failed = true
+    }
+
+    struct Press: Equatable {
+        let hub: String, thread: String, draft: String
+        let token = UUID()
+        func ready(_ batch: PhotoBatch, hub: String, thread: String, text: String) -> Bool {
+            !batch.busy && !batch.failed && self.hub == hub && self.thread == thread && draft == text
+        }
+    }
+}

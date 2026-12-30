@@ -12,6 +12,24 @@ func check(_ cond: Bool, _ name: String, _ got: Any = "") {
     }
 }
 
+var photos = PhotoBatch()
+let press = PhotoBatch.Press(hub: "home", thread: "A", draft: "/spawn test")
+func readyToSend() -> Bool { press.ready(photos, hub: "home", thread: "A", text: "/spawn test") }
+let slow = photos.begin()
+check(!readyToSend(), "a delayed picture holds Send")
+let fast = photos.begin()
+check(photos.finish(fast, complete: true) && !readyToSend(), "second finished first")
+check(photos.finish(slow, complete: true) && readyToSend(), "both photos ready for spawn")
+check(!press.ready(photos, hub: "home", thread: "B", text: press.draft), "changed thread")
+check(!press.ready(photos, hub: "away", thread: "A", text: press.draft), "changed hub")
+check(!press.ready(photos, hub: "home", thread: "A", text: "new"), "changed draft")
+let broken = photos.begin(), other = photos.begin()
+check(photos.finish(broken, complete: false) && !readyToSend(), "one photo failed")
+check(photos.finish(other, complete: true) && !photos.busy && !readyToSend(), "last success cannot send a partial batch")
+let expired = photos.begin()
+photos.expire()
+check(!photos.busy && !readyToSend() && !photos.finish(expired, complete: true), "timeout releases Send and drops late result")
+
 check(ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: "/intent"), "unchanged command")
 check(!ConnectLifecycle.ownsDraft("/intent", visible: "next", saved: "/intent"), "new visible draft")
 check(!ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: "next"), "edited in reopened thread")
