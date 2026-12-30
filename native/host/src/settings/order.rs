@@ -575,14 +575,20 @@ pub fn claim(ag: &Agents, ask: &str, answer: &str) -> Option<Option<Asked>> {
     let home = &ag.hub.cfg.home; let mut all = ag.order_asks.lock().unwrap(); // held over the file too: two answers at once must not find one record each
     let mem = match all.insert(ask.to_string(), None) { Some(None) => return None, Some(q) => q, None => None };
     let disk = asked_read(home, ask);
-    if let Some(f) = asked_path(home, ask) {
-        let kept = answer == "accept" && sending_path(home, ask).is_some_and(|to| crate::plat::fs::rename(&f, &to).is_ok());
-        if !kept { let _ = std::fs::remove_file(&f); }
+    if let Some(f) = asked_path(home, ask).filter(|_| answer == "accept") { // (any other answer's file goes once that answer is kept, `answered`)
+        if !sending_path(home, ask).is_some_and(|to| crate::plat::fs::rename(&f, &to).is_ok()) { let _ = std::fs::remove_file(&f); }
     }
     Some(mem.or(disk))
 }
+/// The answer that took the record (`claim`) could not be kept: its card stays open, so the record is there again for the next one.
+pub fn unclaim(ag: &Agents, ask: &str, got: Option<Asked>) {
+    let home = &ag.hub.cfg.home; let mut all = ag.order_asks.lock().unwrap();
+    if let (Some(from), Some(to)) = (sending_path(home, ask), asked_path(home, ask)) { if from.exists() { let _ = crate::plat::fs::rename(&from, &to); } }
+    match got { Some(q) => { all.insert(ask.to_string(), Some(q)); } None => { all.remove(ask); } }
+}
+fn asked_off(home: &Path, ask: &str) { if let Some(f) = asked_path(home, ask) { let _ = std::fs::remove_file(f); } }
 /// The question went without an answer (its order was cancelled, its agent retired): nothing of it is kept.
-pub fn dropped(ag: &Agents, ask: &str) { let _ = claim(ag, ask, ""); }
+pub fn dropped(ag: &Agents, ask: &str) { let _ = claim(ag, ask, ""); asked_off(&ag.hub.cfg.home, ask); }
 /// At the hub's start: a Send that an earlier run did not finish. Its card is closed, so the person is told; one whose card is still open was
 /// stopped before the answer was kept, and can be pressed again.
 async fn cut_off(ag: &Arc<Agents>) {
@@ -642,6 +648,7 @@ async fn placed(ag: &Arc<Agents>, cwd: &Path, order: &Path, m: &Value) -> super:
 }
 /// Od.wait: the person answered the files' approval, and this answer has its record (`claim`). Send uploads; Not now tells the agent.
 pub fn answered(ag: &Arc<Agents>, ask: &str, thread: &str, answer: &str, got: Option<Asked>) {
+    if answer != "accept" { asked_off(&ag.hub.cfg.home, ask); }
     let Some(q) = got else {
         // an approval from before a restart whose list was not kept (an older hub's): the person's Send is not lost on the agent
         if answer == "accept" && !thread.is_empty() { let (ag, th) = (ag.clone(), thread.to_string()); tokio::spawn(async move { tell(&ag, &th, NOTE_LOST, LOST).await }); }

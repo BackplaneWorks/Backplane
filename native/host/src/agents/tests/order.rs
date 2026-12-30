@@ -788,6 +788,20 @@ fn posts(f: &Shared) -> usize { f.lock().unwrap().hits.iter().filter(|h| h.start
     r.ag.shutdown();
 }
 const UNKNOWN: &str = "It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.";
+/// A full disk: a Send (or a Not now) that could not be kept sends nothing and leaves the card; pressed again once there is space it counts, once.
+#[tokio::test(flavor = "multi_thread")] async fn a_send_that_could_not_be_kept_sends_nothing_and_can_be_pressed_again() {
+    let (r, f, d) = buy_rig("or-full", 0).await; plain_order(&d, true); let (ask, kept) = asked_for(&r).await; let id = ask["id"].as_str().unwrap(); let from = len(&r.hub).await;
+    for answer in ["accept", "decline"] {
+        r.hub.fail_writes.store(true, Relaxed); assert_eq!(r.ag.answer(id, answer).await, Err(NOT_STORED.to_string())); tokio::time::sleep(Duration::from_millis(300)).await; r.hub.fail_writes.store(false, Relaxed);
+        assert!(f.lock().unwrap().hits.is_empty(), "{answer}: nothing left this computer"); assert_eq!(len(&r.hub).await, from);
+        assert!(r.ag.world().await.asks.contains_key(id) && kept.is_file() && !note_of(&r, &ask).exists(), "{answer}: the card and its record are there");
+    }
+    // the record is there for a hub that starts now, too
+    r.ag.order_asks.lock().unwrap().clear();
+    let (told, lines) = send(&r, &ask).await; assert!(told.contains("The quote is posted"), "{told}"); assert_eq!(lines, ["Sent for a quote: 2 files from mfg/1"]);
+    let up = f.lock().unwrap().hits.iter().filter(|h| h.starts_with("POST")).count(); r.ag.answer(id, "accept").await.unwrap(); tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.lock().unwrap().hits.iter().filter(|h| h.starts_with("POST")).count(), up, "a second press sends nothing more"); assert!(!kept.exists()); r.ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn an_upload_without_a_clear_answer_is_not_called_unsent() {
     for (name, broken) in [("cut", false), ("504", true)] {
         let (r, f, d) = buy_rig(&format!("or-unclear-{name}"), 0).await; plain_order(&d, true); let (ask, _) = asked_for(&r).await; { let mut g = f.lock().unwrap(); g.mute = !broken; g.broken = broken; }
