@@ -1236,6 +1236,44 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     let (_, x) = ag.tool_launch(T1, &b).await; let (_, y) = ag.tool_launch(T1, &b).await; assert_ne!(x["threadId"], y["threadId"]);
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")] async fn tool_launch_records_launched_link_on_interim_say_and_originating_user_message() {
+    let (hub, ag, _sd) = codex_start("tllink").await;
+    // 1. User message with no interim assistant reply yet -> launch attaches directly to user message `u1`.
+    hub.commit(&json!({"$":"MessagePosted","thread":T1,"msg":"u1","role":"user","text":"Start first task","at":1700000100})).await.unwrap();
+    let (ok, r1) = ag.tool_launch(T1, &json!({"prompt":"first task","title":"First Task","provider":"codex"})).await;
+    assert!(ok, "{r1}");
+    let c1 = r1["threadId"].as_str().unwrap().to_string();
+    let raw_u1 = hub.setting(&crate::present::launched::key(T1, "u1")).await.expect("u1 setting persisted");
+    let recs_u1 = crate::present::launched::parse_records(&raw_u1);
+    assert_eq!(recs_u1.len(), 1);
+    assert_eq!(recs_u1[0].thread_id, c1);
+    assert_eq!(recs_u1[0].title, "First Task");
+    assert_eq!(recs_u1[0].project_id, "p1");
+    assert_eq!(recs_u1[0].reply_to, "u1");
+
+    // 2. Interim `thread_reply` (`say...`) posted in the same turn -> subsequent launches attach to `say...` and accumulate cleanly.
+    let (ok_say, r_say) = ag.tool_reply(T1, &json!({"text":"On it — kicking off two workers."})).await;
+    assert!(ok_say, "{r_say}");
+    let say_id = r_say["posted"].as_str().unwrap().to_string();
+    assert!(say_id.starts_with("say"), "{say_id}");
+
+    let (ok2, r2) = ag.tool_launch(T1, &json!({"prompt":"worker two","title":"Worker Two","provider":"codex"})).await;
+    assert!(ok2, "{r2}");
+    let c2 = r2["threadId"].as_str().unwrap().to_string();
+    let (ok3, r3) = ag.tool_launch(T1, &json!({"prompt":"worker three","title":"Worker Three","provider":"codex"})).await;
+    assert!(ok3, "{r3}");
+    let c3 = r3["threadId"].as_str().unwrap().to_string();
+
+    let raw_say = hub.setting(&crate::present::launched::key(T1, &say_id)).await.expect("say setting persisted");
+    let recs_say = crate::present::launched::parse_records(&raw_say);
+    assert_eq!(recs_say.len(), 2);
+    assert_eq!(recs_say[0].thread_id, c2);
+    assert_eq!(recs_say[0].reply_to, "u1");
+    assert_eq!(recs_say[1].thread_id, c3);
+    assert_eq!(recs_say[1].reply_to, "u1");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_finishes_a_torn_delivery_and_wakes_the_idle_parent() { // task_repair_activates_idle, end to end
     let sd = dir("rp-bin"); script(&sd, "codex", CODEX_STANDIN); let child = "t1700001001-1";
     let extra = format!("{{\"$\":\"TaskDelegated\",\"task\":\"k1\",\"parent\":\"{T1}\",\"child\":\"{child}\",\"depth\":1,\"provider\":\"codex\",\"model\":\"\",\"at\":1700000010}}\n{{\"$\":\"TaskStateSet\",\"task\":\"k1\",\"state\":\"done\",\"summary\":\"done it\",\"at\":1700000011}}\n{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"t:{child}:td-k1\",\"role\":\"system\",\"text\":\"note\",\"at\":1700000012}}\n");

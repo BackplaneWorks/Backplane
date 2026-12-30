@@ -6,17 +6,89 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 impl Agents {
+    /// Record a kicked-off thread link on the calling turn's newest interim assistant message
+    /// (such as `thread_reply` `say...`) or originating user message so every client shows
+    /// clickable pills immediately, even while the turn is still running.
+    pub(super) async fn record_launched_link(
+        &self,
+        caller_thread: &str,
+        thread_id: &str,
+        title: &str,
+        project_id: &str,
+        project_name: &str,
+        machine: &str,
+        at: u64,
+    ) {
+        let caller = caller_thread.trim();
+        let tid = thread_id.trim();
+        if caller.is_empty() || tid.is_empty() || crate::net::far::is(caller) {
+            return;
+        }
+        let _guard = self.launch_link_mu.lock().await;
+        let rows = {
+            let (u_seqs, a_seqs) = {
+                let m = self.hub.model().await;
+                if !m.threads.contains_key(caller) {
+                    return;
+                }
+                (m.recent_user_seqs(caller), m.recent_assistant_seqs(caller))
+            };
+            let mut seqs = Vec::with_capacity(u_seqs.len() + a_seqs.len());
+            seqs.extend(u_seqs);
+            seqs.extend(a_seqs);
+            if !seqs.is_empty() {
+                seqs.sort_unstable();
+                seqs.dedup();
+                let ents: Vec<crate::model::Ent> = seqs
+                    .into_iter()
+                    .map(|seq| crate::model::Ent { seq, ord: seq })
+                    .collect();
+                crate::model::hydrate_rows(&self.hub.store, &ents, false).unwrap_or_default()
+            } else {
+                self.hub.tail(caller, 64).await
+            }
+        };
+        let Some((target_msg, reply_to)) = crate::present::launched::pick_target_msg(&rows, caller)
+        else {
+            return;
+        };
+        let k = crate::present::launched::key(caller, &target_msg);
+        let existing = self.hub.setting(&k).await.unwrap_or_default();
+        let rec = crate::present::launched::Record {
+            thread_id: tid.to_string(),
+            title: title.trim().to_string(),
+            project_id: project_id.trim().to_string(),
+            project_name: project_name.trim().to_string(),
+            machine: machine.trim().to_string(),
+            reply_to,
+            at,
+        };
+        let merged = crate::present::launched::merge_record(&existing, rec);
+        if merged == existing {
+            return;
+        }
+        self.commit_events(vec![json!({
+            "$": "SettingSet",
+            "key": k,
+            "value": merged,
+            "at": at,
+        })])
+        .await;
+    }
+
     pub async fn tool_launch(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
+        let caller_thread = thread;
         let launcher = match self.mailroom() { Some(m) if !crate::net::far::is(thread) => m.launcher(thread).await, _ => thread.to_string() }; let thread = launcher.as_str(); // a back office launches as its owner
         let prompt = s(a, "prompt").to_string();
         // `_launch`: the id a linked machine gave a launch it held while this one was away and may post again (its answer lost): started once
         let once = s(a, "_launch"); let once = (crate::net::far::is(thread) && !once.is_empty() && once.len() <= 64 && once.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))).then(|| format!("far.launched.{once}"));
         if let Some(k) = &once { let had = self.world().await.setting(k).to_string(); if !had.is_empty() { return (true, json!({"threadId":had,"state":"started","note":"started already"})) } }
-        let (caller, proj, default_prov, default_model, scratch_ok) = { let w = self.world().await;
+        let (caller, proj, proj_name, default_prov, default_model, scratch_ok) = { let w = self.world().await;
             let c = w.threads.get(thread).cloned();
             let asked = s(a, "project");
             let proj = if !asked.is_empty() { w.project_find(asked).or_else(|| crate::net::registry::local_id(asked)) } else { c.as_ref().map(|c| c.project.clone()) };
-            (c, proj, w.setting("agent.provider").to_string(), w.setting("agent.model").to_string(), asked.trim().eq_ignore_ascii_case("scratch")) };
+            let proj_name = proj.as_deref().and_then(|p| w.projects.get(p)).map(|p| p.0.clone()).unwrap_or_default();
+            (c, proj, proj_name, w.setting("agent.provider").to_string(), w.setting("agent.model").to_string(), asked.trim().eq_ignore_ascii_case("scratch")) };
         if scratch_ok { return fail("Scratch is retired: name a project (machine_list), or ask the uberbot") }
         let Some(proj) = proj.filter(|p| !p.is_empty()) else { return fail("name an existing project (project_list shows them)") };
         // Mcp.launch.parent: a bot works across the person's projects and has no local parent; it hears from what it launched all the same
@@ -60,8 +132,9 @@ impl Agents {
         if let Some(k) = once { ev.push(json!({"$":"SettingSet","key":k,"value":th,"at":now})) }
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &th, &mid, &prompt, None, vec![]).await { return fail(&format!("could not start the thread: {e}")) }
+        self.record_launched_link(caller_thread, &th, &title, &proj, &proj_name, "", now).await;
         let note = if report && !by.is_empty() { "Its reports will come to you as messages when its turn ends or it asks the person something. End your turn instead of polling." } else { "" };
-        let mut v = json!({"threadId":th,"parent":parent,"title":title,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
+        let mut v = json!({"threadId":th,"parent":parent,"title":title,"project":proj,"projectName":proj_name,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
         if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
         if !speed.is_empty() { v["speed"] = json!(speed) }
         if read_only { v["readOnly"] = json!(true) }

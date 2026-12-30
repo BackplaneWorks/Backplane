@@ -8,6 +8,7 @@ pub mod panels;
 pub mod tokstats;
 pub mod picker;
 pub mod thread;
+pub mod launched;
 pub mod mailpush;
 pub mod suggest;
 pub mod pushtext;

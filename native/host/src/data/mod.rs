@@ -1204,7 +1204,7 @@ fn entries_response(thread: Value, out: Vec<Value>, next: Value) -> Value {
     Value::Object(page)
 }
 
-fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool) -> Result<Value, Value> {
+fn far_entries(hub: &Hub, f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool) -> Result<Value, Value> {
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     // The mirror caches display pages for the desktop, which may include
     // extra drawer children. The raw data/1 cursor still counts each entry.
@@ -1216,7 +1216,8 @@ fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool)
     let backend = if bot { let o = oldest_ord(&page.rows); backend_of(th, &page.rows, if o > 1 { f.page(th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
     let mut noise = crate::present::thread::Noise::default();
     let models_cat = std::cell::OnceCell::new();
-    let out: Vec<Value> = rows.iter().filter(|r| noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).filter_map(|r| row_entry_hid_with(r, bot, &backend, &models_cat)).collect();
+    let mut out: Vec<Value> = rows.iter().filter(|r| noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).filter_map(|r| row_entry_hid_with(r, bot, &backend, &models_cat)).collect();
+    enrich_launched_far(hub, th, &mut out);
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
     let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     let title = rows.iter().find(|r| r.kind == "msg" && r.role == "user").map(|r| clip(&shown_text(&r.text), 60)).unwrap_or_default();
@@ -1437,7 +1438,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
     // a thread of a linked machine, as this hub mirrors it: its page from the mirror (no asks or live text here)
     if th.contains('~') && !hub.model().await.threads.contains_key(th) { if let Some(f) = hub.far().filter(|f| f.has(th)) {
-        let mut r = far_entries(&f, th, p, far_bot(hub, th))?; let join = with_far(hub, "", |_, un, _| un.far.clone());
+        let mut r = far_entries(hub, &f, th, p, far_bot(hub, th))?; let join = with_far(hub, "", |_, un, _| un.far.clone());
         if let Some(es) = r["entries"].as_array_mut() { push_projects(hub, es); }
         if let Some(t) = thread_row_from_snap(hub, None, th, &HashMap::new(), &join) { r["thread"] = t } // (the mirror knows its title, project and machine)
         if live::asked(p) && s(p, "before").is_empty() { r["paras"] = json!([]) }
@@ -1486,6 +1487,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     if before == 0 {
         out.extend(open_asks_for(hub, th).await);
     }
+    enrich_launched(hub, th, &mut out).await;
     push_projects(hub, &mut out);
     let mut resp = entries_response(thread, out, next);
     if let Some((rows, turn)) = paras { resp["paras"] = live::wire(&live::said_in(hub, th, bot, rows).await); resp["turn"] = json!(turn) }
@@ -1550,6 +1552,180 @@ async fn restore_push(hub: &Hub, th: &str, act: &str) -> Option<Value> {
     let mut en = row_entry_hid(r, bot_chat(th), &HashSet::new())?;
     if let Some(a) = attachments_of(hub, r) { en["attachments"] = a }
     en["restore"] = points[&r.id].clone();
+    enrich_launched(hub, th, std::slice::from_mut(&mut en)).await;
+    Some(en)
+}
+
+/// Attach `launched` thread pills onto user/assistant entries of a local thread from `launched.msg.<th_id>/*`.
+async fn enrich_launched(hub: &Hub, th: &str, entries: &mut [Value]) {
+    if entries.is_empty() || !entries.iter().any(|e| matches!(e["kind"].as_str(), Some("user" | "assistant"))) {
+        return;
+    }
+    let prefix = format!("{}{th}/", crate::present::launched::PREFIX);
+    let map = hub.settings_with_prefix(&prefix).await;
+    if map.is_empty() {
+        return;
+    }
+    let mut need_tids: Vec<String> = Vec::new();
+    let mut need_pids: Vec<String> = Vec::new();
+    for raw in map.values() {
+        for r in crate::present::launched::parse_records(raw) {
+            if !r.thread_id.is_empty() && !need_tids.contains(&r.thread_id) {
+                need_tids.push(r.thread_id);
+            }
+            if !r.project_id.is_empty() && !need_pids.contains(&r.project_id) {
+                need_pids.push(r.project_id);
+            }
+        }
+    }
+    let (titles, projs) = live_launched_names(hub, &need_tids, &need_pids).await;
+    for en in entries.iter_mut() {
+        if !matches!(en["kind"].as_str(), Some("user" | "assistant")) {
+            continue;
+        }
+        let id = en["id"].as_str().unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let k = crate::present::launched::key(th, id);
+        let Some(raw) = map.get(&k) else { continue };
+        let text = en["text"].as_str().unwrap_or("");
+        let push_urls = crate::present::launched::push_urls(en.get("push"));
+        let items = crate::present::launched::for_entry(raw, text, &push_urls, |tid, pid| {
+            (
+                titles.get(tid).cloned().unwrap_or_default(),
+                projs.get(pid).cloned().unwrap_or_default(),
+            )
+        });
+        if !items.is_empty() {
+            en["launched"] = Value::Array(items);
+        }
+    }
+}
+
+/// Attach `launched` thread pills onto entries of a mirrored far thread from its mirror state.
+fn enrich_launched_far(hub: &Hub, th: &str, entries: &mut [Value]) {
+    if entries.is_empty() || !entries.iter().any(|e| matches!(e["kind"].as_str(), Some("user" | "assistant"))) {
+        return;
+    }
+    hub.mirrors().shown(|far| {
+        let Some((_, st)) = machines::holder(far, th) else { return };
+        for en in entries.iter_mut() {
+            if !matches!(en["kind"].as_str(), Some("user" | "assistant")) {
+                continue;
+            }
+            let id = en["id"].as_str().unwrap_or("");
+            if id.is_empty() {
+                continue;
+            }
+            let k = crate::present::launched::key(th, id);
+            let Some(raw) = st.settings.get(&k) else { continue };
+            let text = en["text"].as_str().unwrap_or("");
+            let push_urls = crate::present::launched::push_urls(en.get("push"));
+            let items = crate::present::launched::for_entry(raw, text, &push_urls, |tid, pid| {
+                let t = st.threads.get(tid).map(|x| x.title.clone()).unwrap_or_default();
+                let p = st.projects.get(pid).map(|x| x.title.clone()).unwrap_or_default();
+                (t, p)
+            });
+            if !items.is_empty() {
+                en["launched"] = Value::Array(items);
+            }
+        }
+    });
+}
+
+async fn live_launched_names(
+    hub: &Hub,
+    tids: &[String],
+    pids: &[String],
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    if tids.is_empty() && pids.is_empty() {
+        return (HashMap::new(), HashMap::new());
+    }
+    if let Some(pair) = crate::statehost::with_state_of(hub, |st| {
+        let ts: HashMap<String, String> = tids
+            .iter()
+            .filter_map(|id| st.threads.get(id).map(|t| (id.clone(), t.title.clone())))
+            .collect();
+        let ps: HashMap<String, String> = pids
+            .iter()
+            .filter_map(|id| st.projects.get(id).map(|p| (id.clone(), p.title.clone())))
+            .collect();
+        (ts, ps)
+    }) {
+        return pair;
+    }
+    let m = hub.model().await;
+    let ts: HashMap<String, String> = tids
+        .iter()
+        .filter_map(|id| m.threads.get(id).map(|t| (id.clone(), t.title.clone())))
+        .collect();
+    let ps: HashMap<String, String> = pids
+        .iter()
+        .filter_map(|id| m.projects.get(id).map(|p| (id.clone(), p.title.clone())))
+        .collect();
+    (ts, ps)
+}
+
+/// Live entry update when `launched.msg.<th_id>/<msg_id>` is written: re-send the full target entry
+/// with its updated `launched` pills so connected Web/iOS/Android clients update it in place.
+async fn launched_push(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Option<Value> {
+    let bot = bot_chat(th);
+    let mut rows = {
+        let (u_seqs, a_seqs) = {
+            let m = hub.model().await;
+            (m.recent_user_seqs(th), m.recent_assistant_seqs(th))
+        };
+        let mut seqs = Vec::with_capacity(u_seqs.len() + a_seqs.len());
+        seqs.extend(u_seqs);
+        seqs.extend(a_seqs);
+        if !seqs.is_empty() {
+            seqs.sort_unstable();
+            seqs.dedup();
+            let ents: Vec<crate::model::Ent> = seqs
+                .into_iter()
+                .map(|seq| crate::model::Ent { seq, ord: seq })
+                .collect();
+            crate::model::hydrate_rows(&hub.store, &ents, false).unwrap_or_default()
+        } else {
+            Vec::new()
+        }
+    };
+    if !rows.iter().any(|r| r.thread == th && r.kind == "msg" && r.id == msg_id) {
+        rows = tail_of(hub, th).await;
+    }
+    let r = rows.iter().rev().find(|r| r.thread == th && r.kind == "msg" && r.id == msg_id)?;
+    let backend = if bot {
+        backend_of(th, &rows, Vec::new())
+    } else {
+        HashSet::new()
+    };
+    let mut en = row_entry_hid(r, bot, &backend)?;
+    if en["kind"] == "user" {
+        if let Some(a) = attachments_of(hub, r) {
+            en["attachments"] = a;
+        }
+        let tail = tail_of(hub, th).await;
+        let points = crate::present::thread::restore_points(noise_rows(&tail));
+        if let Some(p) = points.get(&r.id) {
+            en["restore"] = p.clone();
+        }
+    }
+    let recs = crate::present::launched::parse_records(raw_val);
+    let tids: Vec<String> = recs.iter().map(|x| x.thread_id.clone()).filter(|s| !s.is_empty()).collect();
+    let pids: Vec<String> = recs.iter().map(|x| x.project_id.clone()).filter(|s| !s.is_empty()).collect();
+    let (titles, projs) = live_launched_names(hub, &tids, &pids).await;
+    let text = en["text"].as_str().unwrap_or("");
+    let push_urls = crate::present::launched::push_urls(en.get("push"));
+    let items = crate::present::launched::for_entry(raw_val, text, &push_urls, |tid, pid| {
+        (
+            titles.get(tid).cloned().unwrap_or_default(),
+            projs.get(pid).cloned().unwrap_or_default(),
+        )
+    });
+    if !items.is_empty() {
+        en["launched"] = Value::Array(items);
+    }
     Some(en)
 }
 /// Desktop uploads use trailing paths instead of a MessageAttached event.
@@ -3070,6 +3246,18 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let open: Vec<(u64, String)> = subs.subs.iter().filter_map(|(i, t)| match t { Topic::Thread(x) if at.is_empty() || *x == at => Some((*i, x.clone())), _ => None }).collect(); // (an ended ask names no thread: each open thread looks again)
                 for (sub, x) in open { out.push(d(sub, "secret", json!({"thread":x}))) }
             }
+            "SettingSet" if s(&e, "key").starts_with(crate::present::launched::PREFIX) => {
+                if let Some((lth, lmsg)) = crate::present::launched::parse_key(s(&e, "key")) {
+                    if subs.watches(lth) {
+                        if let Some(mut en) = launched_push(hub, lth, lmsg, s(&e, "value")).await {
+                            push_projects(hub, std::slice::from_mut(&mut en));
+                            for sub in subs.threads(lth) {
+                                out.push(d(sub, "entry", json!({"thread": lth, "entry": en})));
+                            }
+                        }
+                    }
+                }
+            }
             // a message or a room's post was deleted (session/msgdel.rs): an open thread drops the entry; every list hears of the room's (a room has no subscription of its own)
             "MessageDeleted" => { for sub in subs.threads(&th) { out.push(d(sub, "entry.removed", json!({"thread":th,"id":s(&e, "msg")}))) } }
             "RoomPostDeleted" => { for &sub in &lists { out.push(d(sub, "room.post.removed", json!({"room":s(&e, "room"),"id":s(&e, "id")}))) } }
@@ -3406,6 +3594,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                 backend_of(&th, &page.rows, older)
             });
             if let Some(mut en) = row_entry_hid(r, bot, hidden) {
+                enrich_launched_far(hub, &th, std::slice::from_mut(&mut en));
                 push_projects(hub, std::slice::from_mut(&mut en));
                 for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) }
             }

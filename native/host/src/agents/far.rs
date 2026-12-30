@@ -134,7 +134,7 @@ impl Agents {
                     digest,
                     Some(crate::bots::action::ActionMachineRef {
                         mid: link.clone(),
-                        name: machine_name,
+                        name: machine_name.clone(),
                     }),
                     start_ms,
                 )
@@ -190,7 +190,51 @@ impl Agents {
             }
         }
         Some(match call_res {
-            Ok((ok, body)) => (ok, prefixed(&link, body)),
+            Ok((ok, body)) => {
+                let out = prefixed(&link, body);
+                if ok && name == "thread_launch" {
+                    let remote_tid = sv(&out, "threadId").to_string();
+                    if !remote_tid.is_empty() {
+                        let remote_title = sv(&out, "title").to_string();
+                        let raw_proj = sv(&out, "project");
+                        let remote_proj_id = if !raw_proj.is_empty() {
+                            if far::is(raw_proj) { raw_proj.to_string() } else { far::id(&link, raw_proj) }
+                        } else {
+                            let asked = sv(a, "project");
+                            if asked.is_empty() || far::is(asked) { asked.to_string() } else { far::id(&link, asked) }
+                        };
+                        let remote_proj_name = {
+                            let pn = sv(&out, "projectName");
+                            if !pn.is_empty() {
+                                pn.to_string()
+                            } else {
+                                let asked = sv(a, "project");
+                                let pid = remote_proj_id.clone();
+                                self.hub.mirrors().shown(|far| {
+                                    far.iter()
+                                        .find_map(|(_, st)| {
+                                            st.projects.get(&pid)
+                                                .or_else(|| st.projects.get(asked))
+                                                .map(|p| p.title.clone())
+                                        })
+                                        .unwrap_or_default()
+                                })
+                            }
+                        };
+                        self.record_launched_link(
+                            thread,
+                            &remote_tid,
+                            &remote_title,
+                            &remote_proj_id,
+                            &remote_proj_name,
+                            &machine_name,
+                            now_s(),
+                        )
+                        .await;
+                    }
+                }
+                (ok, out)
+            }
             // that machine cannot be reached now: the message waits here (net/farsend.rs) and goes, cutting into whatever runs there, the moment it is back
             Err(e) if name == "thread_send" && e == "that machine is away" && crate::net::farsend::global().is_some() => {
                 let out = crate::net::farsend::global().unwrap(); let id = args["_msg"].as_str().unwrap_or("").to_string();
