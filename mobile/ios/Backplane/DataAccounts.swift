@@ -41,7 +41,8 @@ struct DAccountRoute: Hashable { var id: String; var start = false }
 struct DataAccountsView: View {
     @Bindable var client: DataClient
     @State private var page: DAccountsPage?
-    @State private var failure = ""
+    @State private var errors = AccountErrors()
+    private var failure: String { errors.message }
     @State private var adding: DAccProvider?
     @State private var name = ""
     @State private var opened: DAccountRoute?
@@ -55,7 +56,7 @@ struct DataAccountsView: View {
     }
 
     private func load() async {
-        do { page = try await client.call("accounts.page"); failure = "" } catch { failure = error.localizedDescription }
+        do { page = try await client.call("accounts.page"); errors.read = "" } catch { errors.read = error.localizedDescription }
     }
     @ViewBuilder private func addGroup(_ providers: [DAccProvider]) -> some View {
         let addable = providers.filter { !$0.add.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -105,6 +106,7 @@ struct DataAccountsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if page != nil { UsageChartCard(usage: usage) }
+                if page != nil, !failure.isEmpty { Text(Tr.t(failure)).dui(14).foregroundStyle(BackplaneDesign.bad) }
                 if let p = page, let people = p.people {
                     ForEach(people) { person($0) }
                     let googleAccounts = p.providers.filter { $0.provider == "google" && !$0.accounts.isEmpty }
@@ -165,7 +167,8 @@ struct DataAccountsView: View {
             let r: DAccReply = try await client.call("account.act", p)
             if port != nil { GoogleLoop.shared.profile = r.account.id }
             opened = DAccountRoute(id: r.account.id)
-        } catch { GoogleLoop.shared.stop(); failure = error.localizedDescription }
+            errors.action = ""
+        } catch { GoogleLoop.shared.stop(); errors.action = error.localizedDescription }
         await load()
     }
     /// A person's card: the email, then each login (what it is, used for new threads, its state or hold, its bars); a login with an account page opens it.
@@ -267,26 +270,31 @@ struct DataAccountView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var a: DAccount?
-    @State private var failure = ""
+    @State private var errors = AccountErrors()
+    private var failure: String { errors.message }
     @State private var code = ""
     @State private var confirmRemove = false
     @State private var started = false
 
     private func load() async {
-        do { let r: DAccReply = try await client.call("account.view", ["profile": route.id]); a = r.account; failure = "" } catch { failure = error.localizedDescription }
+        do {
+            let r: DAccReply = try await client.call("account.view", ["profile": route.id])
+            errors.refreshed(from: a?.state, url: a?.signin?.url, to: r.account.state, url: r.account.signin?.url)
+            a = r.account
+        } catch { errors.read = error.localizedDescription }
     }
     private func act(_ action: String, _ extra: [String: Any] = [:]) async {
         var p: [String: Any] = ["profile": route.id, "action": action]; for (k, v) in extra { p[k] = v }
         if action == "remove" {
-            do { let _: DAccountsPage = try await client.call("account.act", p); GoogleLoop.shared.stop(); dismiss() } catch { failure = error.localizedDescription }
+            do { let _: DAccountsPage = try await client.call("account.act", p); GoogleLoop.shared.stop(); dismiss() } catch { errors.action = error.localizedDescription }
             return
         }
         let port = action == "signin" && GoogleLoopLogic.wants(route.id, loopback: a?.loopback == true) ? await GoogleLoop.shared.listen() : nil
         if let port { p["redirect"] = GoogleLoopLogic.redirect(port) }
         do {
-            let r: DAccReply = try await client.call("account.act", p); a = r.account; failure = ""; if action == "code" { code = "" }
+            let r: DAccReply = try await client.call("account.act", p); a = r.account; errors = AccountErrors(); if action == "code" { code = "" }
             if port != nil { GoogleLoop.shared.profile = r.account.id.isEmpty ? route.id : r.account.id }
-        } catch { if port != nil { GoogleLoop.shared.stop() }; failure = error.localizedDescription; await load() }
+        } catch { if port != nil { GoogleLoop.shared.stop() }; errors.action = error.localizedDescription; await load() }
     }
     var body: some View {
         ScrollView {
@@ -324,8 +332,12 @@ struct DataAccountView: View {
         .onAppear {
             GoogleLoop.shared.onCatch = { who, address in
                 Task {
-                    let r: DAccReply? = try? await client.call("account.act", ["profile": who, "provider": "google", "action": "code", "code": address])
-                    if let id = r?.account.id, id.hasPrefix("google:"), id != route.id { moved(id) } else { await load() }
+                    do {
+                        let r: DAccReply = try await client.call("account.act", ["profile": who, "provider": "google", "action": "code", "code": address])
+                        errors.action = ""
+                        if r.account.id.hasPrefix("google:"), r.account.id != route.id { moved(r.account.id); return }
+                    } catch { errors.action = error.localizedDescription }
+                    await load()
                 }
             }
         }

@@ -1,5 +1,15 @@
 import Foundation
 
+struct AccountErrors {
+    var action = ""
+    var read = ""
+    var message: String { action.isEmpty ? read : action }
+    mutating func refreshed(from state: String?, url: String?, to next: String, url nextURL: String?) {
+        read = ""
+        if state != next || url != nextURL { action = "" }
+    }
+}
+
 enum ImprovementSend {
     static func canClear(_ sent: String, visible: String, stored: String?) -> Bool {
         sent == visible && sent == stored

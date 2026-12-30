@@ -7,6 +7,17 @@ private func check(_ cond: Bool, _ msg: String) {
     }
 }
 
+var accountErrors = AccountErrors(action: "wrong attempt", read: "offline")
+accountErrors.refreshed(from: "connecting", url: "one", to: "connecting", url: "one")
+check(accountErrors.message == "wrong attempt", "account poll preserves a refusal")
+accountErrors.refreshed(from: "connecting", url: "one", to: "connected", url: "one")
+check(accountErrors.message.isEmpty, "finished sign-in clears the refusal")
+accountErrors.action = "old attempt"
+accountErrors.refreshed(from: "connecting", url: "one", to: "connecting", url: "two")
+check(accountErrors.message.isEmpty, "new sign-in address clears the refusal")
+accountErrors.action = ""
+check(accountErrors.message.isEmpty, "successful retry clears the refusal")
+
 check(ImprovementSend.canClear("idea", visible: "idea", stored: "idea"), "acknowledged idea")
 check(!ImprovementSend.canClear("idea", visible: "next", stored: "idea"), "new edit")
 check(!ImprovementSend.canClear("idea", visible: "idea", stored: "next"), "new edit after reopening")
