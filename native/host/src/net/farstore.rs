@@ -3,7 +3,7 @@
 //!
 //! * `<link>.jsonl` — hub's own mirror format, so either hub reads it: a header `{"epoch":..,"tail":0}`, then
 //!   each batch taken as its items `{"n":..,"c":..}` (the change as its owner numbers it, ids its own) and a
-//!   `{"head":n}` line.
+//!   `{"head":n}` line. Discard an unfinished batch on open, before replay or refetch.
 //! * `<link>.events` — derived from the items: each change renamed into this hub's ids (`far::change`, with
 //!   `Origin.show`), one `Store` and one `Model` per link, so a page of a mirrored thread is `Model::page` over
 //!   the mirror's own store. Reused across restarts when validated by `<link>.meta.json`.
@@ -342,6 +342,51 @@ fn try_load_ckpt(dir: &Path, link: &str, events: &Store) -> Option<FarCkpt> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| load_ckpt(dir, link, events))).unwrap_or(None)
 }
 
+/// Only a head followed by a newline commits its batch. Without it, complete item
+/// lines would replay here and again when the owner resends from the previous head.
+/// Walk back to that head or to the epoch header if the first batch was interrupted.
+fn committed_end(mut pos: u64, mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<()>) -> std::io::Result<u64> {
+    fn boundary(line: &mut [u8]) -> bool {
+        line.reverse();
+        // The owner can send large messages. Skip decoding ordinary item rows.
+        if line.starts_with(br#"{"n":"#) { return false }
+        serde_json::from_slice::<Value>(line).is_ok_and(|o| o["head"].is_u64() || o["epoch"].is_string())
+    }
+
+    let mut block = [0; 4096];
+    let mut line = Vec::new();
+    let mut end = 0;
+    while pos > 0 {
+        let n = pos.min(block.len() as u64) as usize;
+        pos -= n as u64;
+        read(&mut block[..n], pos)?;
+        for i in (0..n).rev() {
+            if block[i] == b'\n' {
+                if end != 0 && boundary(&mut line) { return Ok(end) }
+                line.clear();
+                end = pos + i as u64 + 1;
+            } else if end != 0 { // ignore bytes after the final newline
+                line.push(block[i]);
+            }
+        }
+    }
+    Ok(if end != 0 && boundary(&mut line) { end } else { 0 })
+}
+
+/// Repair before Store indexes the lines or either load path trusts a checkpoint.
+fn open_items(path: &Path) -> anyhow::Result<Store> {
+    use crate::plat::fs::FileExt;
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    let keep = committed_end(len, |buf, off| file.read_exact_at(buf, off))?;
+    if keep < len {
+        file.set_len(keep)?;
+        file.sync_data()?;
+    }
+    drop(file);
+    Store::open(path)
+}
+
 impl Mirror {
     fn fresh(dir: &Path, link: &str, epoch: &str) -> anyhow::Result<Mirror> {
         for e in LINK_EXTS { let _ = std::fs::remove_file(path(dir, link, e)); }
@@ -364,7 +409,7 @@ impl Mirror {
     /// Read a mirror back: reuse `<link>.events` and sidecar checkpoints when valid, incrementally
     /// process any appended tail, or cleanly fall back to a single-pass rebuild from `<link>.jsonl`.
     fn load(dir: &Path, link: &str) -> anyhow::Result<Mirror> {
-        let items = Store::open(&path(dir, link, "jsonl"))?;
+        let items = open_items(&path(dir, link, "jsonl"))?;
         let items_bytes = file_len(items.path());
         let events_path = path(dir, link, "events");
         let model_path = path(dir, link, "model.bin");
@@ -778,6 +823,141 @@ mod tests {
         let again = fs.take("L", "e1", 0, 2, &[thread(1, "t"), msg(2, "t", "user", "kept")]).unwrap(); assert!(again.events.is_empty());
         let _ = std::fs::remove_dir_all(h);
     }
+
+    // Warm: the old sidecars still describe the committed prefix. Cold: even the
+    // derived files and meta made from the uncommitted rows have reached disk.
+    fn interrupted_batch(cut: &str, warm: bool) {
+        let h = home("interrupted");
+        let file = h.join("far/L.jsonl");
+        let events = h.join("far/L.events");
+        let batch = [msg(3, "t", "assistant", "middle"), msg(4, "t", "assistant", "last")];
+        let fs = FarStore::open(&h).unwrap();
+        fs.take("L", "e", 0, 2, &[thread(1, "t"), msg(2, "t", "user", "first")]).unwrap();
+        drop(fs);
+        let fs = FarStore::open(&h).unwrap(); // also make the prefix checkpoints
+        let prefix = std::fs::read(&file).unwrap();
+        let before = std::fs::read(&events).unwrap();
+        let meta = std::fs::read(h.join("far/L.meta.json")).unwrap();
+        fs.take("L", "e", 2, 4, &batch).unwrap();
+        let full = std::fs::read(&file).unwrap();
+        let expected = std::fs::read(&events).unwrap();
+        drop(fs);
+        let tail = &full[prefix.len()..];
+        let mut lines = tail.split_inclusive(|&b| b == b'\n');
+        let first = lines.next().unwrap().len();
+        let head = first + lines.next().unwrap().len();
+        assert_eq!(&tail[head..], b"{\"head\":4}\n");
+        let at = match cut {
+            "first" => 10,
+            "last" => first + 10,
+            "missing" => head,
+            "torn" => head + 4,
+            "newline" => tail.len() - 1,
+            _ => unreachable!(),
+        };
+        if warm {
+            std::fs::write(&events, &before).unwrap();
+            std::fs::write(h.join("far/L.meta.json"), meta).unwrap();
+        }
+        std::fs::write(&file, &prefix).unwrap();
+        // Interrupt the receiver twice in a row while refilling the same batch.
+        for attempt in 0..2 {
+            use std::io::Write;
+            std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(&tail[..at]).unwrap();
+            let fs = FarStore::open(&h).unwrap();
+            assert_eq!(fs.head("L"), 2);
+            assert_eq!(fs.get("L").unwrap().load_stats.rebuilt_events, !warm && attempt == 0);
+            assert_eq!(fs.page("L~t", 0, 32).unwrap().rows.len(), 1);
+            assert_eq!(std::fs::read(&events).unwrap(), before);
+            assert_eq!(std::fs::read(&file).unwrap(), prefix);
+        }
+        let fs = FarStore::open(&h).unwrap();
+        fs.take("L", "e", fs.head("L"), 4, &batch).unwrap();
+        drop(fs);
+        let fs = FarStore::open(&h).unwrap();
+        assert_eq!(fs.head("L"), 4);
+        assert_eq!(fs.page("L~t", 0, 32).unwrap().rows.len(), 3);
+        assert_eq!(std::fs::read(&events).unwrap(), expected);
+        assert_eq!(std::fs::read(&file).unwrap(), full);
+    }
+
+    #[test] fn far_batch_missing_head_warm() { interrupted_batch("missing", true) }
+    #[test] fn far_batch_missing_head_cold() { interrupted_batch("missing", false) }
+    #[test] fn far_batch_torn_head_warm() { interrupted_batch("torn", true) }
+    #[test] fn far_batch_torn_head_cold() { interrupted_batch("torn", false) }
+    #[test] fn far_batch_cut_inside_first_item() { interrupted_batch("first", true) }
+    #[test] fn far_batch_cut_inside_last_item() { interrupted_batch("last", false) }
+    #[test] fn far_batch_head_needs_its_newline() { interrupted_batch("newline", true) }
+
+    #[test]
+    fn far_batch_keeps_legacy_headers_and_batches_without_epoch() {
+        let h = home("legacy");
+        let dir = h.join("far");
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = "{\"epoch\":\"old\"}\n";
+        let old = format!("{}\n{}\n{{\"head\":2}}\n", thread(1, "t").json(), msg(2, "t", "user", "kept").json());
+        std::fs::write(dir.join("L.jsonl"), header).unwrap();
+        std::fs::write(dir.join("M.jsonl"), &old).unwrap();
+        let fs = FarStore::open(&h).unwrap();
+        assert_eq!(fs.epoch("L"), "old");
+        assert_eq!(fs.head("M"), 2);
+        assert_eq!(fs.page("M~t", 0, 32).unwrap().rows[0].text, "kept");
+        assert_eq!(std::fs::read_to_string(dir.join("L.jsonl")).unwrap(), header);
+        assert_eq!(std::fs::read_to_string(dir.join("M.jsonl")).unwrap(), old);
+    }
+
+    #[test]
+    fn far_batch_first_batch_and_split_boundary() {
+        let h = home("split");
+        let dir = h.join("far");
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = "{\"epoch\":\"e\",\"tail\":0}\n";
+        // Split the previous head across blocks. An older file without an epoch
+        // can also stop during its very first batch, with no complete prefix.
+        let prefix = format!("{header}{}\n{{\"head\":1}}\n", thread(1, "t").json());
+        let mut tail = format!("{}\n", msg(2, "t", "assistant", &"x".repeat(5000)).json()).into_bytes();
+        tail.resize(8192 - 5, b'x');
+        for (link, keep) in [("L", header), ("M", prefix.as_str()), ("N", "")] {
+            let p = path(&dir, link, "jsonl");
+            std::fs::write(&p, [keep.as_bytes(), &tail].concat()).unwrap();
+            let items = open_items(&p).unwrap();
+            assert_eq!(items.len(), keep.lines().count());
+            assert_eq!(std::fs::read(&p).unwrap(), keep.as_bytes());
+        }
+    }
+
+    #[test]
+    fn far_batch_intact_restart_keeps_all_files_untouched() {
+        let h = home("intact");
+        let threads: Vec<_> = (1..=50).map(|n| thread(n, &format!("t{n}"))).collect();
+        FarStore::open(&h).unwrap().take("L", "e", 0, 50, &threads).unwrap();
+        drop(FarStore::open(&h).unwrap()); // make all checkpoints
+        let files = LINK_EXTS.map(|ext| path(&h.join("far"), "L", ext));
+        let saved = files.each_ref().map(|p| {
+            let file = std::fs::OpenOptions::new().write(true).open(p).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000)).unwrap();
+            (std::fs::read(p).unwrap(), file.metadata().unwrap().modified().unwrap())
+        });
+        let log = &saved[0].0;
+        let mut reads = Vec::new();
+        let end = committed_end(log.len() as u64, |buf, off| {
+            reads.push((off, buf.len()));
+            buf.copy_from_slice(&log[off as usize..][..buf.len()]);
+            Ok(())
+        }).unwrap();
+        assert_eq!(end, log.len() as u64);
+        assert_eq!(reads, [(end - 4096, 4096)]);
+        let fs = FarStore::open(&h).unwrap();
+        assert_eq!(fs.head("L"), 50);
+        let m = fs.get("L").unwrap();
+        assert!(!m.load_stats.rebuilt_events);
+        assert_eq!((m.load_stats.items_scanned, m.load_stats.events_scanned), (0, 0));
+        for (p, (bytes, time)) in files.iter().zip(saved) {
+            assert_eq!(std::fs::metadata(p).unwrap().modified().unwrap(), time, "{}", p.display());
+            assert_eq!(std::fs::read(p).unwrap(), bytes);
+        }
+    }
+
     #[test] fn far_another_epoch_starts_the_mirror_over() {
         let h = home("epoch"); let fs = FarStore::open(&h).unwrap();
         fs.take("L", "old", 0, 2, &[thread(1, "t"), msg(2, "t", "user", "old")]).unwrap();
