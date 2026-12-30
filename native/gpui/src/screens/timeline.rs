@@ -1573,7 +1573,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
 /// Bounded LRU (evicts oldest half instead of clear-all) so scrolling through 1,000+ entries never thrashes.
 #[derive(Default)]
 pub struct ParseCache {
-    items: Parsed<Block>,
+    items: Parsed<Block, (u64, Option<u64>)>,
     user_items: Parsed<UserSeg>,
     tick: u64,
 }
@@ -1639,8 +1639,27 @@ fn doc_key(nodes: &[Value]) -> u64 {
     h.finish()
 }
 
-type Parsed<T> = std::collections::HashMap<String, (u64, u64, Rc<Vec<T>>, usize)>;
-fn remember<T>(cache: &mut Parsed<T>, id: &str, f: u64, tick: u64, value: &Rc<Vec<T>>, cost: usize) {
+// The hub also marks missing names as pills. For unchanged source, only rows
+// that had a pill need to revisit the nodes when checking the cached parse.
+fn named_links_key(nodes: &[Value]) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hasher};
+    fn visit(nodes: &[Value], key: &mut Option<DefaultHasher>, depth: usize) {
+        if depth > 64 { return; } // beyond the block and inline parsing limits
+        for n in nodes {
+            if n["pill"].is_string() {
+                hash_json_value(n, key.get_or_insert_with(DefaultHasher::new));
+            } else if let Some(kids) = n["kids"].as_array() {
+                visit(kids, key, depth + 1);
+            }
+        }
+    }
+    let mut key = None;
+    visit(nodes, &mut key, 0);
+    key.map(|h| h.finish())
+}
+
+type Parsed<T, K = u64> = std::collections::HashMap<String, (K, u64, Rc<Vec<T>>, usize)>;
+fn remember<T, K>(cache: &mut Parsed<T, K>, id: &str, f: K, tick: u64, value: &Rc<Vec<T>>, cost: usize) {
     cache.remove(id);
     let cost = cost + id.len() + 128;
     if cost > PARSE_BYTES { return; }
@@ -1671,7 +1690,7 @@ impl ParseCache {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (text, packed).hash(&mut hash);
-        let f = hash.finish();
+        let f = (hash.finish(), None);
         self.tick = self.tick.wrapping_add(1);
         if let Some((key, tick, blocks, _)) = self.items.get_mut(id) {
             if *key == f { *tick = self.tick; return Some(blocks.clone()); }
@@ -1694,9 +1713,13 @@ impl ParseCache {
         let f = fingerprint(text, nodes, extra);
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
-        if let Some((g, t, b, _)) = self.items.get_mut(id) {
-            if *g == f { *t = now; return b.clone(); }
+        let hit = self.items.get_mut(id).filter(|((key, _), ..)| *key == f);
+        // Plain hits need only the existing fingerprint. Documents hash the whole tree already.
+        let names = if text.is_empty() || matches!(hit, Some(((_, None), ..))) { None } else { named_links_key(nodes) };
+        if let Some(((_, old), t, b, _)) = hit {
+            if *old == names { *t = now; return b.clone(); }
         }
+        let f = (f, names);
         let mut parsed = md::parse(nodes);
         post(&mut parsed);
         let b = Rc::new(parsed);
@@ -2788,6 +2811,31 @@ mod tests {
         assert_ne!(json_hash(&v("null")), json_hash(&v("false")));
         assert_ne!(json_hash(&v("true")), json_hash(&v("false")));
     }
+    #[test] fn named_links_reparse_on_rename_state_or_destination_only() {
+        let mut cache = ParseCache::default();
+        let mut parses = 0;
+        let mut draw = |name: &str, state: &str, target: &str| {
+            let nodes = [serde_json::json!({"tag":"p","kids":[{"tag":"strong","kids":[
+                {"tag":"a","pill":"thread","state":state,"ref":target,"kids":[{"text":name}]}
+            ]}]})];
+            cache.get_with("reply", "t1798640000-1", &nodes, 0, |_| parses += 1);
+            parses
+        };
+        let here = "backplane://thread/t1798640000-1";
+        assert_eq!(draw("Unknown thread", "missing", here), 1);
+        assert_eq!(draw("Unknown thread", "ok", here), 2);
+        assert_eq!(draw("Board", "ok", here), 3);
+        assert_eq!(draw("Board", "ok", here), 3);
+        assert_eq!(draw("Board", "ok", "backplane://thread/lab~t1798640000-1"), 4);
+
+        let mut plain_parses = 0;
+        for _ in 0..3 {
+            let nodes = [serde_json::json!({"tag":"p","kids":[{"text":"same"}]})];
+            cache.get_with("plain", "same", &nodes, 0, |_| plain_parses += 1);
+        }
+        assert_eq!(plain_parses, 1);
+    }
+
     #[test] fn the_doc_cache_reparses_only_when_the_nodes_or_language_change() {
         let mut c = ParseCache::default();
         let n: Vec<Value> = serde_json::from_str(r#"[{"tag":"p","kids":[{"text":"hi"}]}]"#).unwrap();
