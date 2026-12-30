@@ -6,6 +6,16 @@ var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String, _ got: Any) { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 func r(_ m: String, _ a: [String: String] = [:], _ tag: String = "en") -> String { Tr.render(TrParse.message(m), a, tag) }
 
+// the very first use, from eight threads at once: words by key and by their English
+do {
+    let lock = NSLock(); var wrong: [String] = []
+    DispatchQueue.concurrentPerform(iterations: 8) { i in
+        let a = Tr.table.nodes("files.changed", ["en", "ja"][i % 2]).map { Tr.render($0, ["n": "\(i + 2)"], "ja") } ?? "", b = Tr.translate("\(i + 2) files changed", to: "ja") ?? ""
+        if a != ["\(i + 2) files changed", "変更ファイル\(i + 2)件"][i % 2] || b != "変更ファイル\(i + 2)件" { lock.lock(); wrong.append(a + " " + b); lock.unlock() }
+    }
+    check(wrong.isEmpty, "eight threads at the first use", wrong)
+}
+
 // the ICU subset
 check(r("Plain") == "Plain", "plain", r("Plain"))
 check(r("\\sa\\nb\\\\c") == " a\nb\\c", "escapes", r("\\sa\\nb\\\\c"))
@@ -44,6 +54,22 @@ for (key, e) in Tr.table.byKey {
 }
 check(bad.isEmpty, "every message renders without a hole", bad.prefix(5))
 check(Tr.table.byKey.count > 1000, "the catalog loaded", Tr.table.byKey.count)
+
+// the templates looked at for a text are enough: the first of ALL of them that fits is the one found
+bad = []
+for (i, tpl) in Tr.messages.templates.enumerated() {
+    let text = tpl.parts.map { p -> String in switch p { case .lit(let s): s; case .cap(_, let num): num ? "42" : ["U3", "a new board"][i % 2] } }.joined()
+    let scalars = Array(text.unicodeScalars)
+    let first = Tr.messages.exact[text] ?? Tr.messages.templates.first { t in
+        guard t.anchor.isEmpty || text.contains(t.anchor) else { return false }
+        var caps = t.fixed
+        return Tr.fit(t.parts, 0, scalars, 0, &caps, joins: t.parts.contains { if case .lit(let s) = $0 { s.contains(" · ") } else { false } })
+    }?.key
+    if Tr.match(text)?.key != first { bad.append("\(text): \(Tr.match(text)?.key ?? "nil"), not \(first ?? "nil")") }
+}
+check(bad.isEmpty && Tr.messages.templates.count > 1000, "the first template that fits", bad.prefix(5))
+let order = Tr.messages.templates
+check(zip(order, order.dropFirst()).allSatisfy { $0.weight > $1.weight || ($0.weight == $1.weight && Tr.table.row($0.key)! <= Tr.table.row($1.key)!) }, "the most specific first, equal ones in the catalog's order", "")
 
 // English to Japanese
 Tr.lang = "en"
