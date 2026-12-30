@@ -600,7 +600,7 @@ export interface SidebarCallbacks {
   /** Snooze or wake a thread row (`row-snooze` action with hub-provided value). */
   onSnoozeRow?: (value: string) => void;
   onToggleSection?: (toggle: string) => void;
-  onToggleProjectFold?: (projectKey: string) => void;
+  onToggleProjectFold?: (projectKey: string) => Promise<boolean>;
   /** Sidebar search input changed: refresh hub-filtered sections for parity with GPUI. */
   onFilterChange?: (query: string) => void;
   /** Task folder actions (`folder-new`, `folder-rename`, `folder-delete`, `folder-fold`, `thread-file`). */
@@ -1168,6 +1168,8 @@ export class SidebarView {
   private needBusy = new Set<string>();
   /** What the list shows now; null: not known, so the next `draw` draws it all. */
   private drawn: Drawn | null = null;
+  // One expanded group can stay mounted behind its chevron through a fold acknowledgement.
+  private foldedGroup?: { row: SectionProjectRow; acknowledged: boolean };
   private rowEls = new Map<SectionThreadRow, { el: HTMLElement; how: RowPlace }>();
   private execFocusEnabled = false;
   private execFocusPending = 0;
@@ -1376,6 +1378,13 @@ export class SidebarView {
   }
 
   public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[], tabs?: SideTab[] | null, query = ""): void {
+    const kept = this.foldedGroup;
+    if (kept) {
+      const row = sections?.filter((s) => s.kind === "projects")
+        .flatMap((s) => s.rows as SectionProjectRow[]).find((p) => p.id === kept.row.id && p.nav === kept.row.nav);
+      if (row?.folded) kept.acknowledged = true;
+      else if (kept.acknowledged) this.drawn = null; // reopened on another client
+    }
     this.sections = sections;
     this.sectionsQuery = query.trim().toLowerCase();
     this.bots = bots;
@@ -1432,14 +1441,18 @@ export class SidebarView {
   private makeFoldChevron(folded: boolean, projectId: string): HTMLButtonElement {
     const chev = document.createElement("button");
     chev.type = "button";
+    this.setFoldChevron(chev, folded);
+    chev.setAttribute("data-testid", `project-fold-${projectId}`);
+    return chev;
+  }
+
+  private setFoldChevron(chev: HTMLButtonElement, folded: boolean): void {
     chev.className = "bp-proj-chev" + (folded ? " folded" : "");
     chev.textContent = folded ? "▸" : "▾";
     const label = folded ? t("web.home.unfold", "Show threads") : t("web.home.fold", "Hide threads");
     chev.title = label;
     chev.setAttribute("aria-label", label);
     chev.setAttribute("aria-expanded", folded ? "false" : "true");
-    chev.setAttribute("data-testid", `project-fold-${projectId}`);
-    return chev;
   }
 
   public focusFilter(): void {
@@ -3193,7 +3206,22 @@ export class SidebarView {
             nameSpan.textContent = proj.title || proj.id;
             toggle.append(icon, nameSpan);
             const canFold = proj.fold === "project-fold" && Boolean(proj.nav);
-            const fold = (): void => { if (canFold) this.cb.onToggleProjectFold?.(proj.nav!); };
+            let foldSeq = 0;
+            const fold = (): void => {
+              if (!canFold || !this.cb.onToggleProjectFold) return;
+              const seq = ++foldSeq;
+              const before = chev.getAttribute("aria-expanded") === "false";
+              const show = (closed: boolean): void => {
+                this.setFoldChevron(chev, closed);
+                group.classList.toggle("bp-folded", closed && !q);
+                if (closed && !proj.folded && !q) this.foldedGroup = { row: proj, acknowledged: false };
+                else if (this.foldedGroup?.row === proj) this.foldedGroup = undefined;
+              };
+              show(!before);
+              void this.cb.onToggleProjectFold(proj.nav!).catch(() => false).then((ok) => {
+                if (!ok && seq === foldSeq && this.listEl.contains(group)) show(before);
+              });
+            };
             // the name opens the project's home; the chevron beside it folds its threads (an older hub has no home: the name folds)
             if (!proj.off && this.cb.canOpenProject?.()) toggle.title = t("web.home.open", "Open project home");
             toggle.setAttribute("data-testid", `project-open-${proj.id}`);
@@ -3816,8 +3844,17 @@ export class SidebarView {
       if (sec.kind === "waiting") return { ...sec, rows: sec.rows.map((r) => isProjectRow(r) ? r : apart([r as SectionThreadRow])) };
       if (sec.kind !== "projects") return sec;
       return { ...sec, rows: (sec.rows as SectionProjectRow[]).map((p) => {
+        // The hub omits hidden children. Compare the still-mounted rows until another
+        // structural change redraws the list. Changes to project counts still redraw the header.
+        const kept = this.foldedGroup?.row;
+        if (kept && p.folded && p.nav === kept.nav && p.id === kept.id && !q) {
+          p = { ...p, folded: kept.folded, swarms: kept.swarms, threads: kept.threads, folders: kept.folders,
+            done: kept.done, doneOpen: kept.doneOpen, doneCount: kept.doneCount,
+            doneToggle: kept.doneToggle, more: kept.more };
+        }
         for (const th of [...(p.threads ?? []), ...(p.done ?? [])]) listed.add(th.id).add(rawThreadId(th.id));
-        return { ...p, threads: apart(p.threads), done: apart(p.done), folders: p.folders?.map((f) => ({ ...f, threads: apart(f.threads) })) };
+        const { threads, done, folders, swarms, doneOpen, doneCount, doneToggle, more, ...head } = p;
+        return { ...head, swarms, doneOpen, doneCount, doneToggle, more, threads: apart(threads), done: apart(done), folders: folders?.map((f) => ({ ...f, threads: apart(f.threads) })) };
       }) };
     });
     const open = this.selectedThreadId ? this.threads.find((x) => x.id === this.selectedThreadId) : undefined;
@@ -3854,6 +3891,7 @@ export class SidebarView {
 
   public render(): void {
     this.rowEls.clear();
+    this.foldedGroup = undefined;
     this.drawn = this.picture();
     if (this.workspaceStatus) {
       const el = document.createElement("div");

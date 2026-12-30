@@ -327,6 +327,7 @@ button.primary.stop {
 .bp-proj-filter-btn.active { background: var(--panel); color: var(--text); border-color: var(--accent); }
 
 .bp-proj-group { margin-bottom: 2px; }
+.bp-proj-group.bp-folded > :not(.bp-proj-head) { display: none; }
 .bp-proj-head {
   display: flex;
   align-items: center;

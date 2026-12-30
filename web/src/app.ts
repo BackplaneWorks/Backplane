@@ -982,10 +982,9 @@ function mountApp(): void {
       void refreshSections();
       void focusView.refresh();
     },
-    onToggleProjectFold: (projectKey) => {
-      void hub.rpc("sidebar.act", { action: "project-fold", value: projectKey })
-        .then(() => refreshSections())
-        .catch(() => {});
+    onToggleProjectFold: async (projectKey) => {
+      await hub.rpc("sidebar.act", { action: "project-fold", value: projectKey });
+      return refreshSections(true);
     },
     onFolderAct: (action, value) => {
       void hub.rpc("sidebar.act", { action, value })
@@ -2790,7 +2789,7 @@ function mountApp(): void {
   let sidebarFilterQuery = "";
   let sidebarFilterTimer: number | null = null;
 
-  async function refreshSections(): Promise<boolean> {
+  async function refreshSections(foldOnly = false): Promise<boolean> {
     if (!hub.hasFeature("sections")) return false;
     const gen = ++sectionsGen;
     try {
@@ -2811,6 +2810,7 @@ function mountApp(): void {
       sidebar.setData(projects, threads, bots, rooms, false);
       sidebar.setSections(list, bots, rooms, tabs, reqQuery);
       sidebarSaver.changed();
+      if (foldOnly) return true;
       updateHeader();
       if (homeProjectId) void loadHomeThreads(homeProjectId, homeGen);
       if (selectedSwarmId) void swarmView.refresh(true);
