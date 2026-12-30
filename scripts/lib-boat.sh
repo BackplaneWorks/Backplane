@@ -65,7 +65,12 @@ bo_try() { local d n=${BP_BOAT_POOL:-2} i rc key well=; d=$(bo_dir); mkdir -p "$
   # no box of the pool may run this job (each is marked unfit for it: the compiler was killed there): 95 at once, a failure with its reason,
   # rather than "all taken" and a wait that no box would ever end
   if [ "$n" -gt 0 ] && [ -z "$(bo_order "$d" "$n" "$key")" ]; then bo_say "no box of the pool ($n) can run this job ($key): the compiler was killed on each (BUILD_LOCK_DIR/boat.N.unfit/$key); failed without a result (a larger box: BP_BOAT_TYPE, scripts/boat-pool.sh)"; return 95; fi
-  for i in $(bo_order "$d" "$n" "$key"); do bo_faulty "$i" && continue; well=1; flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i BP_BOAT_KEY="$key" BP_BOAT_BAD="${BO_BAD:-}" "$@"; rc=$?
+  for i in $(bo_order "$d" "$n" "$key"); do bo_faulty "$i" && continue; well=1
+    if [ -n "${BQ_UNTAKE_ME:-}" ]; then
+      flock -n -E 200 -o "$d/boat.$i" sh -c 'rm -f -- "$1"/line.*."$2" "$1"/boatline.*."$2"; shift 2; exec env "$@"' sh "$BQ_UNTAKE_DIR" "$BQ_UNTAKE_ME" BP_BOAT_IDX=$i BP_BOAT_KEY="$key" BP_BOAT_BAD="${BO_BAD:-}" "$@"
+    else
+      flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i BP_BOAT_KEY="$key" BP_BOAT_BAD="${BO_BAD:-}" "$@"
+    fi; rc=$?
     case "$rc" in 200) ;; 201) case " ${BO_BAD:-} " in *" $i "*) ;; *) BO_BAD=${BO_BAD:+$BO_BAD }$i;; esac;; *) return "$rc";; esac; done
   [ -n "$well" ] || { bo_down "every box this job may use failed a moment ago"; return 98; }   # not one box's fault then
   return 200; }
