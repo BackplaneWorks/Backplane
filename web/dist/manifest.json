@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 959262,
+  "totalAssetGzipBytes": 959418,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1224,7 +1224,7 @@
   "i18nSubsetSha256": "77a637a8dac4bd17a065fc0d2ec5182bd6bf225ec212cc24421c09c74937ec67",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
-    "web/src/accounts.ts": "381dca3102706c5a6a87a7abdf2184a4e2ff7a384fe10d604a3320331bba97f5",
+    "web/src/accounts.ts": "495703ded46322ad81198ff1d4d84b66b2ce3ce407877f0e09d22b648bb4ba3b",
     "web/src/addproject.ts": "13c2f405c6c3a2bc5e24bfde57f4b1e0c7b4f4d8510ad9adbd615d7c23d6ed35",
     "web/src/app.ts": "a84e0cc337183b1427c2f0b9d9ebbdf22c3c0c111b4f236c8800286d461baed9",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
@@ -1478,9 +1478,9 @@
       "sha256": "81e74dfa9480a5ba8ad2ef5404a37b47ae9613b0a2ce2c197cdc85779e07f4d2"
     },
     "assets/settings.js": {
-      "bytes": 154398,
-      "gzipBytes": 45305,
-      "sha256": "ba9baf827371ac89456eb6046cf953e42d125ca80bd2a10f794fbeeb65ed38a4"
+      "bytes": 155261,
+      "gzipBytes": 45461,
+      "sha256": "d2f0b4bee1c48a0b238be3aa8844e16d8672ef3f6439cc2f0da8c86dd9d30a17"
     },
     "assets/solid3d.js": {
       "bytes": 22906,
