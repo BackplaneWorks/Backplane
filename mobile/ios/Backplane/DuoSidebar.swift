@@ -87,9 +87,8 @@ struct DuoSidebarActions<NewMenu: View>: View {
                     }
                 }.accessibilityIdentifier("data.home.bub")
             }
-            if client.has("search") {
-                Button(action: search) { DuoSidebarRow(Tr.t("Search"), symbol: "magnifyingglass") }.accessibilityIdentifier("data.home.search")
-            }
+            Button(action: search) { DuoSidebarRow(Tr.t("Search"), symbol: "magnifyingglass") }
+                .disabled(!client.has("search")).opacity(client.has("search") ? 1 : 0.5).accessibilityIdentifier("data.home.search")
             if let openFocus {
                 Button(action: openFocus) { DuoSidebarRow(focusTitle, symbol: "scope", badge: focusBadge) }.accessibilityIdentifier("duo.sidebar.focus")
             }

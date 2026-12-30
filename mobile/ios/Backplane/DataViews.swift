@@ -163,7 +163,6 @@ struct DataRoot: View {
         .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
-        .safeAreaInset(edge: .bottom, spacing: 0) { if !client.streamer { DDownloadStrip() } }
         .safeAreaInset(edge: .top, spacing: 0) { if !client.streamer { DLinkNote(client: client) } }
         .modifier(DFolderAskAlert(client: client))
         .onOpenURL { route($0) }
@@ -455,6 +454,7 @@ struct DataThreadsView: View {
     }
     private var listContent: some View {
         VStack(spacing: 0) {
+            homeHead
             DataHubBanner(client: client)
             DataMigrationBanner(client: client)
             DataTelemetryBanner(client: client)
@@ -488,6 +488,7 @@ struct DataThreadsView: View {
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        .toolbar(.hidden, for: .navigationBar) // (homeHead is the bar)
     }
 
     @ViewBuilder private var newMenu: some View {
@@ -546,51 +547,56 @@ struct DataThreadsView: View {
         .dbox(line, fill: BackplaneDesign.raised).contentShape(RoundedRectangle(cornerRadius: DRadius.control))
     }
 
+    /// The machine and what is done with it.
+    private var machineMenu: some View {
+        Menu {
+            DataMachineItems(client: client)
+            if client.links.count > 1 {
+                Section(Tr.t("Connect to")) {
+                    ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
+                        Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
+                    }
+                }
+            }
+            if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
+            if sectioned {
+                Menu(Tr.t("Tabs")) {
+                    Button(streamed(crewTabTitle)) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
+                    Button(streamed(focusTabTitle)) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
+                    Button(streamed(projectsTabTitle)) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
+                }
+            }
+            Button(Tr.t("Add a hub…")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
+        } label: {
+            HStack(spacing: 6) {
+                BrandMark(size: 20, conn: client.conn == .online)
+                if !client.streamer {
+                    Text(client.shownMachine).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                }
+                Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
+            }.frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle()).dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        }.accessibilityLabel(streamed(client.shownMachine)).accessibilityIdentifier("data.hub")
+    }
+    /// The list's title row: the machine, the connection, the crew. Not the system's bar: on a sidebar or half a screen that one folds the machine
+    /// and the crew away into a "…"; here a long machine name gives way instead.
+    private var homeHead: some View {
+        HStack(spacing: 8) {
+            machineMenu
+            Spacer(minLength: 0)
+            Group {
+                if client.streamer { StreamerBadge(compact: true) }
+                sidebarConnStatus.frame(minHeight: 44)
+                // (beside an open page Bub's row and the Crew section are always on show)
+                if role == .sidebar { DuoSidebarToggle() } else if sectioned { crewPill }
+            }.fixedSize()
+        }
+        .buttonStyle(.plain).padding(.horizontal, 16).frame(minHeight: 54)
+        .background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal]))
+    }
+
     private var homeNavigation: some View {
         homeContent
-        .toolbar {
-            if role == .detail { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } else {
-            ToolbarItem(placement: .topBarLeading) {
-                HStack(spacing: 4) {
-                    Menu {
-                        DataMachineItems(client: client)
-                        if client.links.count > 1 {
-                            Section(Tr.t("Connect to")) {
-                                ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
-                                    Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
-                                }
-                            }
-                        }
-                        if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
-                        if sectioned {
-                            Menu(Tr.t("Tabs")) {
-                                Button(streamed(crewTabTitle)) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
-                                Button(streamed(focusTabTitle)) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
-                                Button(streamed(projectsTabTitle)) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
-                            }
-                        }
-                        Button(Tr.t("Add a hub…")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
-                    } label: {
-                        HStack(spacing: 6) {
-                            BrandMark(size: 20, conn: client.conn == .online)
-                            if !client.streamer {
-                                Text(client.shownMachine).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
-                            }
-                            Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
-                        }.frame(width: client.streamer ? 44 : 160, height: 44, alignment: .leading).dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                    }.accessibilityLabel(streamed(client.shownMachine)).accessibilityIdentifier("data.hub")
-                    if client.streamer { StreamerBadge(compact: true) }
-                }
-            }.dflat()
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 0) {
-                    sidebarConnStatus
-                    // (beside an open page Bub's row and the Crew section are always on show)
-                    if sectioned && role != .sidebar { crewPill }
-                }.buttonStyle(.plain)
-            }.dflat()
-            }
-        }
+        .toolbar { if role == .detail, deck?.sidebarShown != true { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } }
     }
 
     private var homeDestinations: some View {
@@ -722,7 +728,7 @@ struct DataThreadsView: View {
             crewRows
         }
         .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
-        .background(BackplaneDesign.background)
+        .background(BackplaneDesign.panel)
         .refreshable { await client.refresh() }
     }
 
@@ -1385,7 +1391,7 @@ struct DataThreadRow: View {
                 HStack(spacing: 6) {
                     if thread.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.accent) }
                     if !thread.provider.isEmpty { ProviderMark(provider: thread.provider, size: 12) }
-                    Text(thread.title.isEmpty ? Tr.t("New thread") : thread.title).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    Text(thread.title.isEmpty ? Tr.t("New thread") : thread.title).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                 }
                 if !thread.preview.isEmpty { Text(thread.preview.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
             }
