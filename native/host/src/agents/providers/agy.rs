@@ -165,15 +165,6 @@ pub fn hint(msg: &str) -> String {
     if ["auth", "api key", "credential", "sign", "logged in", "no browser is available"].iter().any(|k| l.contains(k)) { format!("{msg} (Settings › Agents › Antigravity: add a key or sign in)") } else { msg.into() }
 }
 fn err_msg(o: &Value) -> String { o.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).unwrap_or("antigravity failed").to_string() }
-/// Stop reasons where ACP ended without finishing: refusal (Antigravity maps QUOTA_EXHAUSTED to refusal), max_tokens, max_turn_requests.
-fn stop_reason_err(r: &Value) -> Option<&'static str> {
-    match gs(r, "stopReason") {
-        "refusal" => Some("Antigravity refused this request (quota exhausted or policy refusal)."),
-        "max_tokens" => Some("Antigravity stopped because its reply reached the output token limit."),
-        "max_turn_requests" => Some("Antigravity stopped because it reached its request limit for this turn."),
-        _ => None,
-    }
-}
 /// The setting by which the person opts in to the pinned agent signing in with their Google account ("yes"); off by default.
 pub const OAUTH_OPTIN: &str = "agy.oauth.optin";
 pub const OAUTH_REFUSED: &str = "Antigravity's pinned agent is set to sign in with a Google account, which Google's Antigravity terms forbid for other software and can get the account suspended. Use a Gemini API key or a Google Cloud project instead, or Google's own agy CLI (uninstall the pinned agent), or opt in knowingly with the setting agy.oauth.optin = yes";
@@ -201,10 +192,9 @@ fn finished_with(a: &mut Acp, r: &Value, cwd: &str) -> Vec<Value> {
     a.done = true; let mut v = a.flush_pending(cwd);
     for id in std::mem::take(&mut a.open_tools) { v.push(event("tool.done", json!({"id": id}))) }
     if !a.buf.is_empty() { v.push(event("item.completed", json!({"item":{"type":"agent_message","text":std::mem::take(&mut a.buf)}}))) }
-    if let Some(why) = stop_reason_err(r) { v.push(failed(why)); return v }
-    let mut end = event("turn.completed", json!({}));
-    if let Some(u) = super::acp::usage(r) { end["usage"] = u }
-    v.push(end); v
+    // This agent maps QUOTA_EXHAUSTED to refusal. The wording drives account fallback.
+    super::acp::prompt_end(&mut v, r, "Antigravity refused this request (quota exhausted or policy refusal).");
+    v
 }
 /// Acp.permit: full access allows at once: the first option whose kind starts with "allow", else the first option.
 pub fn permit_auto(id: &Value, params: &Value) -> String {
@@ -536,6 +526,11 @@ mod tests {
         assert!(emits(&o).contains("without the earlier conversation")); assert_eq!(id(&o.send[0]), 5);
         let mut c = Acp::default(); let o = feed(&mut c, &turn("", "", true), r#"{"id":2,"error":{"message":"missing API key"}}"#);
         assert_eq!(emits(&o), r#"{"type":"turn.failed","message":"missing API key (Settings › Agents › Antigravity: add a key or sign in)"}"#);
+    }
+    #[test] fn agent_cancellation_is_not_success() {
+        let mut a = Acp::default();
+        let out = feed(&mut a, &turn("", "", false), r#"{"id":3,"result":{"stopReason":"cancelled"}}"#);
+        assert_eq!(out.emit[0]["type"], "turn.failed");
     }
     #[test] fn permissions_ask_unless_full_access() {
         let req = r#"{"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{"sessionId":"S1","toolCall":{"kind":"execute","title":"rm"},"options":[{"optionId":"a1","kind":"allow_once"},{"optionId":"a2","kind":"allow_always"},{"optionId":"r1","kind":"reject_once"}]}}"#;

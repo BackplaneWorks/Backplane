@@ -554,7 +554,7 @@ impl Cx {
                 let m = o.get("error").and_then(|e| e.get("message")).and_then(Value::as_str).or_else(|| o.get("message").and_then(Value::as_str)).unwrap_or("turn failed");
                 self.seq += 1;
                 out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("e", at, self.seq),"tone":"error","kind":provider,"summary":m,"at":at}));
-                out.push(json!({"$":"TurnChanged","thread":th,"state":"failed","at":at})); fx.delta_end = true;
+                out.push(json!({"$":"TurnChanged","thread":th,"state":"failed","at":at})); self.codex_usage(o, provider, model, at, out); fx.delta_end = true;
             }
             "item.delta" => { let t = s(o, "text"); if !t.is_empty() { fx.deltas.push(t.to_string()) } }
             "notice" => { self.seq += 1; out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("n", at, self.seq),"tone":"info","kind":"session","summary":s(o, "message"),"at":at})) }
@@ -734,6 +734,13 @@ mod tests {
                     assert!(!v.iter().any(|x| x.contains('"')), "profile argv must stay quote-free for Windows sh launchers: {v:?}");
                 }
             }
+        }
+    }
+    #[test] fn failed_turn_counts_only_reported_usage() {
+        for (line, count) in [(r#"{"type":"turn.failed","usage":{"turn":true,"output_tokens":17}}"#, 1), (r#"{"type":"turn.failed"}"#, 0)] {
+            let mut c = Cx::new("t"); c.running = true;
+            let fx = c.codex_line(&ev(line), "grok", "model", 10);
+            assert_eq!(fx.events.iter().filter(|e| e["$"] == "TurnUsage").count(), count);
         }
     }
     #[test] fn antigravity_cli_cumulative_usage_emits_true_per_turn_deltas_and_handles_resets() {
