@@ -170,6 +170,7 @@ pub fn accounts_changed(this: &mut Backplane) {
 fn other_home(cx: &mut gpui::App) {
     if !crate::closing::free(cx, other_home) { return }
     crate::launch::forget();
+    super::small_files::flush(); // the new program reads them
     if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args().skip(1)).spawn(); }
     cx.quit();
 }

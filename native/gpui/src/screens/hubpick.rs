@@ -123,6 +123,7 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     this.keep_list_words(cx);
     this.screens.drafts.flush();
     this.screens.unsent_rooms.flush();
+    super::small_files::flush();
     // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
     // images, improvements, drafts, place and hubbar all follow the new hub (no leak to the old hub).
     let new_target = crate::screens::attach::Target::from(ws, token_file);
@@ -201,7 +202,7 @@ fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let me = cx.entity().downgrade();
     if !crate::closing::free(cx, move |cx| { let _ = me.update(cx, |this, cx| restart(this, cx)); }) { this.status = crate::i18n::trs("Restart Backplane to use the other hub."); cx.notify(); return }
     note("restart", this.hubs.first().map_or("", |h| h.key.as_str()));
-    this.screens.drafts.flush(); this.screens.unsent_rooms.flush(); // exec: no quit hook runs
+    this.screens.drafts.flush(); this.screens.unsent_rooms.flush(); this.screens.imp.settle(); super::small_files::flush(); // exec: no quit hook runs
     this.remote_leave()();
     let e = crate::pairing::relaunch();
     this.status = crate::i18n::tf("gpui.could.not.restart", &[("why", e.to_string().into())]); cx.notify();

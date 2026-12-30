@@ -92,10 +92,15 @@ impl Local {
     }
     /// What the app starts with; the language, 3D renderer, and desktop notifications toggle in force are set from it here, once.
     pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
-    /// Written beside and renamed; a failure is said once on stderr and changes nothing else.
-    pub fn save(&self) { self.try_save(); }
-    pub fn try_save(&self) -> bool { path().is_some_and(|p| self.save_to(&p)) }
+    /// Written soon, off the window's thread (screens/small_files.rs); a failure is said once on stderr and changes nothing else.
+    pub fn save(&self) { if let Some(p) = path() { self.save_soon(p); } }
+    fn save_soon(&self, p: PathBuf) { let l = self.clone(); crate::screens::small_files::soon(&p.clone(), move || l.save_to(&p)); }
+    /// In the file when it returns true: for what reads it there next.
+    pub fn try_save(&self) -> bool { path().is_some_and(|p| self.save_now(p)) }
+    fn save_now(&self, p: PathBuf) -> bool { let l = self.clone(); crate::screens::small_files::now(&p.clone(), move || l.save_to(&p)) }
+    /// Written beside and renamed.
     pub fn save_to(&self, p: &std::path::Path) -> bool {
+        #[cfg(test)] crate::screens::small_files::count();
         let r = (|| -> std::io::Result<()> {
             if let Some(d) = p.parent() { std::fs::create_dir_all(d)?; }
             let tmp = p.with_extension(format!("tmp{}", std::process::id()));
@@ -184,6 +189,14 @@ mod tests {
             assert_eq!(attempts, if fail { 2 } else { 1 });
             assert_eq!(Local::read(&file), settings);
         }
+    }
+    #[test] fn the_window_writes_no_file_itself_and_the_last_change_is_kept() {
+        use crate::screens::small_files::{flush, HERE};
+        let p = tmp("soon"); let mut l = Local::default();
+        for px in [200, 300, 400] { l.sidebar_px = px; l.save_soon(p.to_path_buf()); }
+        flush(); assert_eq!(Local::read(&p).sidebar_px, 400);
+        l.streamer = true; assert!(l.save_now(p.to_path_buf())); assert!(Local::read(&p).streamer, "there at once");
+        assert_eq!(HERE.with(|n| n.get()), 0);
     }
     #[test] fn defaults_are_a_working_client_and_a_damaged_file_is_the_defaults() {
         let p = tmp("dmg"); std::fs::write(&p, b"{ not json").unwrap(); assert_eq!(Local::read(&p), Local::default());
