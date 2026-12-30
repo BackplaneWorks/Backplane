@@ -355,40 +355,48 @@ async fn try_reload(c: &dyn Call, kind: TableKind, scope: TableScope, nickname: 
 }
 
 fn list_table_disk(path: &Path, project_dir: &Path, kind: TableKind, scope: TableScope, substituted: bool) -> Value {
-    let exists = path.is_file();
-    let rows: Vec<Value> = if exists {
-        match std::fs::read_to_string(path) {
-            Ok(text) => libtables::parse_rows(&text, kind.head())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| {
-                    let resolved = libtables::resolve_project_uri(&r.uri, project_dir);
-                    let target_exists = resolved.exists();
-                    let shown_uri = if substituted {
-                        resolved.to_string_lossy().into_owned()
-                    } else {
-                        r.uri.clone()
-                    };
-                    json!({
-                        "name": r.name,
-                        "type": r.plugin_type,
-                        "uri": shown_uri,
-                        "resolved_path": resolved.to_string_lossy(),
-                        "exists": target_exists,
-                        "options": r.options,
-                        "descr": r.descr,
-                        "disabled": r.disabled,
-                        "hidden": r.hidden,
-                        "kind": kind.as_str(),
-                        "scope": scope.as_str(),
-                    })
-                })
-                .collect(),
-            Err(_) => vec![],
-        }
-    } else {
-        vec![]
+    let failed = |why: String| json!({
+        "kind": kind.as_str(), "scope": scope.as_str(), "path": path.to_string_lossy(),
+        "via": "disk", "exists": path.exists(), "valid": false, "rows": [],
+        "error": format!("Could not list {}: {why}", path.display()),
+    });
+    // Never open a directory or special file as a library table.
+    if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+        return failed("expected a regular file".into());
+    }
+    let (exists, parsed) = match std::fs::read_to_string(path) {
+        Ok(text) => match libtables::parse_rows(&text, kind.head()) {
+            Some(rows) => (true, rows),
+            None => return failed(format!("expected a complete {} table", kind.head())),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, vec![]),
+        Err(e) => return failed(e.to_string()),
     };
+    let rows: Vec<Value> = parsed
+        .into_iter()
+        .map(|r| {
+            let resolved = libtables::resolve_project_uri(&r.uri, project_dir);
+            let target_exists = resolved.exists();
+            let shown_uri = if substituted {
+                resolved.to_string_lossy().into_owned()
+            } else {
+                r.uri.clone()
+            };
+            json!({
+                "name": r.name,
+                "type": r.plugin_type,
+                "uri": shown_uri,
+                "resolved_path": resolved.to_string_lossy(),
+                "exists": target_exists,
+                "options": r.options,
+                "descr": r.descr,
+                "disabled": r.disabled,
+                "hidden": r.hidden,
+                "kind": kind.as_str(),
+                "scope": scope.as_str(),
+            })
+        })
+        .collect();
     json!({
         "kind": kind.as_str(),
         "scope": scope.as_str(),
@@ -1005,6 +1013,24 @@ mod tests {
     use super::super::Fut;
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn disk_list_distinguishes_absent_empty_and_failed_tables() {
+        let tmp = crate::plat::tmp::dir("list-table");
+        let file = tmp.join("sym-lib-table");
+        let list = || list_table_disk(&file, tmp.path(), TableKind::Symbol, TableScope::Project, false);
+        assert_eq!(list()["exists"], false);
+        for bad in [b"not a table".as_slice(), &[0xff]] {
+            std::fs::write(&file, bad).unwrap();
+            let reply = list();
+            assert_eq!(reply["valid"], false);
+            assert!(reply["error"].as_str().unwrap().contains("sym-lib-table"));
+        }
+        std::fs::write(&file, "(sym_lib_table (version 7))").unwrap();
+        let reply = list();
+        assert_eq!(reply["rows"], json!([]));
+        assert!(reply["error"].is_null());
+    }
 
     struct MockCall {
         ipc_table_ops: bool,
