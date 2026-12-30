@@ -3778,7 +3778,7 @@ pub async fn run_with_timeouts_err(
                         (format!("committed in KiCad but not saved because the zone refill failed ({fill_error}). Refill before saving"), Some(false))
                     } else {
                         match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
-                            Ok(Ok(s)) if s["not_saved"].is_string() => (format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Some(true)),
+                            Ok(Ok(s)) if s["not_saved"].is_string() => (format!("committed in KiCad but no file was written ({})", s["not_saved"].as_str().unwrap_or("")), Some(false)),
                             Ok(Ok(_)) => ("committed and are saved".to_string(), Some(true)),
                             Ok(Err(se)) => (format!("committed in KiCad but the save failed ({se}): they are not on disk"), Some(false)),
                             Err(_) => (format!("committed in KiCad but the save timed out after {}: they may not be on disk", fmt_dur(timeouts.save)), Some(false)),
@@ -4774,6 +4774,15 @@ mod tests {
                 assert_eq!(order, expected, "{served:?} {e:?}");
             }
         }
+    }
+    #[tokio::test] async fn split_recovery_reports_no_write_like_an_ordinary_save() {
+        let mut f = fake(None);
+        f.save = json!({"not_saved": "KiCad says the document is not modified"});
+        let args = json!({"ops":[{"move":"R1","by":[1,0]}, {"find":"footprint"}, {"set":"R9","value":"1k"}]});
+        let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+        let split = e.split.as_ref().unwrap();
+        assert_eq!((split.committed_through, split.saved), (1, Some(false)), "{e:?}");
+        assert!(e.message.contains("no file was written") && e.message.contains("not modified"), "{e:?}");
     }
     #[tokio::test] async fn split_recovery_refill_failure_keeps_the_primary_error_and_skips_save() {
         let f = fake(Some("RefillZones"));
