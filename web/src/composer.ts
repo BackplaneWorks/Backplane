@@ -1510,6 +1510,7 @@ export class ComposerView {
       this.cb.onPicture?.(a, false);
       return false;
     });
+    this.closePopup();
     this.writeEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
     this.renderAttachments();
   }
@@ -1567,6 +1568,7 @@ export class ComposerView {
         name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file), key: pictureKey(),
       };
       this.attachments.push(image);
+      this.closePopup();
       this.writeEdit(insertImage(this.getDraft(), this.getCaret(), n));
       image.ready = this.prepareImage(image, file);
       this.cb.onPicture?.(image, true);
