@@ -1171,11 +1171,13 @@ enum PlanFloorplannerLogic {
             ))
         }
         cands.sort { $0.score > $1.score }
-        var placed = blocked
+        var placed: [CGRect] = []
         var out: [PlanPlacedLabel] = []
         for c in cands {
             let rect = CGRect(x: c.cx - c.bw * 0.5, y: c.cy - c.bh * 0.5, width: c.bw, height: c.bh)
-            if !placed.contains(where: { $0.intersects(rect) }) {
+            // Only labels have a fixed height of 11 points. Allow a point of slack at the edge.
+            if !blocked.contains(where: { $0.intersects(rect) }) &&
+                !placed.contains(where: { abs($0.origin.y - rect.origin.y) <= 12 && $0.intersects(rect) }) {
                 placed.append(rect)
                 out.append(PlanPlacedLabel(text: c.text, cx: c.cx, cy: c.cy))
             }
