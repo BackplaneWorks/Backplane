@@ -32,20 +32,23 @@ pub fn edit(this: &mut Backplane, thread: &str, action: &str, value: &str, cx: &
     this.want_focus = true;
     cx.notify();
 }
+/// Words that came back to a draft, after what is there.
+pub fn joined(held: &str, text: &str) -> String { if held.trim().is_empty() { text.to_string() } else { format!("{held}\n\n{text}") } }
+/// Words go back to the thread they were for: its box when it is on show, else its draft. Never another thread's.
+pub fn words_back(this: &mut Backplane, thread: String, text: &str, cx: &mut Context<Backplane>) {
+    if text.is_empty() { return }
+    if thread == super::glue::box_thread(&this.selected, this.project_page.is_some()) { return this.unsent_to_draft(text, cx) }
+    let all = joined(this.drafts.get(&thread).map_or("", |d| d.as_str()), text);
+    this.screens.drafts.set(&thread, &all);
+    this.drafts.insert(thread, all);
+}
 /// The hub's answer to `edit`. True when it was one of ours.
 pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
     if id >> 48 != ASK >> 48 { return false }
     let Some(i) = this.screens.queue_backs.iter().position(|b| b.asked.contains(&id)) else { return true };
     if reply["ok"] == true {
         let Back { thread, text, .. } = this.screens.queue_backs.remove(i);
-        if text.is_empty() {}
-        else if thread == super::glue::box_thread(&this.selected, this.project_page.is_some()) { this.unsent_to_draft(&text,cx) }
-        else {
-            let held = this.drafts.get(&thread).cloned().unwrap_or_default();
-            let all = if held.trim().is_empty() { text } else { format!("{held}\n\n{text}") };
-            this.screens.drafts.set(&thread, &all);
-            this.drafts.insert(thread, all);
-        }
+        words_back(this, thread, &text, cx);
     } else {
         let b = &mut this.screens.queue_backs[i];
         b.asked.retain(|a| *a != id);

@@ -343,7 +343,7 @@ impl Backplane {
             // the hub made the thread a New thread asked for (its id in the reply). A page's Send: its text goes to that thread at once, by id (on a linked
             // machine the thread shows here once that machine sends it, which the message makes it do); the window opens it as soon as its lists hold it
             Event::Data(tag,v) if tag=="created" => { eprintln!("GPUI_LOG {}",serde_json::json!({"created":v,"armed":self.arm_new.is_some(),"first":self.screens.projects.first_send.is_some()})); if let (Some(_),Some(id))=(self.arm_new.clone(),v.as_str().filter(|s|!s.is_empty())) {
-                if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.screens.projects.sending=Some(text.clone()); let _=self.tx.try_send(screens::projects::first_message(id,&text));
+                if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.screens.projects.sending.push((id.to_string(),text.clone())); let _=self.tx.try_send(screens::projects::first_message(id,&text));
                     // made: the text has gone as its first message, so the box empties now (unless the person has typed on since)
                     if self.input.read(cx).content.to_string()==text { self.input.update(cx,|i,cx|i.set(String::new(),cx)); } }
                 self.error.clear();
@@ -442,8 +442,14 @@ impl Backplane {
             Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="link-open" {self.agent_link(v["url"].as_str().unwrap_or(""),cx)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::accounts::GATEWAY_TAG {screens::accounts::gateway_got(self,v,cx)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
             Event::Voice(f)=>self.voice_frame(f,cx),
             Event::Rpc("voice",ok,why)=>{if !ok{self.error=why;}},
-            // the first message of a thread a page's Send made: refused, the text comes back (never merged) and the error shows; taken, it is done
-            Event::Rpc("first-message",ok,why)=>{ let text=self.screens.projects.sending.take(); if !ok { self.screens.projects.refused=why; if let Some(t)=text { let now=self.input.read(cx).content.to_string(); if let Some(t)=screens::projects::give_back(t,&now,&mut self.screens.projects.restore) { self.input.update(cx,|i,cx|i.set(t,cx)); } } } cx.notify(); },
+            // the first message of a thread a page's Send made: refused, the text goes back to that thread and the error shows; taken, it is done.
+            // While that thread is not open yet (a linked machine's may never be) the text is in the empty box too, which is no thread's
+            Event::Rpc("first-message",ok,why)=>{ if let Some((thread,text,why))=screens::projects::first_answered(&mut self.screens.projects.sending,&why).filter(|_|!ok) {
+                    let page=self.project_page.is_some();
+                    let waits=self.screens.projects.made.as_ref().is_some_and(|m|m.0==thread)&&(page||self.selected.is_empty());
+                    if waits&&self.input.read(cx).content.trim().is_empty() {self.input.update(cx,|i,cx|i.set(text.clone(),cx));}
+                    screens::queue::words_back(self,thread,&text,cx);
+                    if page {self.screens.projects.refused=why;} else {self.error=why;} } cx.notify(); },
             Event::Term(key,pid,b,reset,state)=>self.term_frame(&key,pid,&b,reset,state,cx),
             Event::Hello=>{if self.to_moved_build(cx){return}self.screens.plot.reset_sheet_gens();screens::desk::reset();self.hub_upd_ready=true;self.ask_hub_update(cx);self.streamer_hello(cx);screens::enterprise::refresh_status(self);let was=std::mem::replace(&mut self.had_hello,true);self.term_rejoin(cx);if was{self.kicad_rejoin(cx);self.solidcraft_rejoin(cx);/* the viewer's state again on the new connection (whose page holds KiCad: Follow agent, kicad/follow.rs) */self.screens.last_state.clear();screens::plotview::report_state(self);}{let key=self.screens.offers.on_home.clone().or_else(||self.hubs.first().map(|h|h.key.clone())).unwrap_or_default();let others=hubs::others(&self.hubs,&key);self.screens.unsent_rooms.others=others.clone();self.screens.unsent.others=others;}self.screens.unsent.live=true;self.send_unsent();self.sync_unsent_bubbles();self.screens.unsent_rooms.live=true;self.room_posts_changed(cx);},
             Event::Star(v)=>self.star_offer(&v,cx),
