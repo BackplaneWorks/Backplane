@@ -3120,29 +3120,26 @@ internal fun coalesceTextDeltas(list: List<DEntry>, deltas: Map<String, String>)
 internal class PendingAttachmentStore {
     private val pendingImagesMap = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>>()
     private val pendingFilesMap = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateList<DAttachedFile>>()
-    private val uploadJobs = HashMap<String, MutableList<Job>>()
+    private val uploadJobs = mutableStateMapOf<String, List<Job>>()
     fun pendingImages(tid: String): androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray> =
         pendingImagesMap.getOrPut(tid) { androidx.compose.runtime.mutableStateListOf() }
     fun pendingFiles(tid: String): androidx.compose.runtime.snapshots.SnapshotStateList<DAttachedFile> =
         pendingFilesMap.getOrPut(tid) { androidx.compose.runtime.mutableStateListOf() }
-    fun hasActiveUploads(tid: String): Boolean = synchronized(uploadJobs) {
-        val list = uploadJobs[tid] ?: return false
-        list.removeAll { !it.isActive }
-        list.isNotEmpty()
-    }
+    fun hasActiveUploads(tid: String): Boolean = uploadJobs[tid].orEmpty().any { it.isActive }
     fun hasPendingAttachments(tid: String): Boolean =
         pendingImagesMap[tid]?.isNotEmpty() == true || pendingFilesMap[tid]?.isNotEmpty() == true || hasActiveUploads(tid)
     fun trackUpload(tid: String, job: Job) {
-        synchronized(uploadJobs) { uploadJobs.getOrPut(tid) { mutableListOf() }.add(job) }
-        job.invokeOnCompletion { synchronized(uploadJobs) { uploadJobs[tid]?.remove(job) } }
+        synchronized(uploadJobs) { uploadJobs[tid] = uploadJobs[tid].orEmpty() + job }
+        job.invokeOnCompletion {
+            synchronized(uploadJobs) {
+                val rest = uploadJobs[tid].orEmpty() - job
+                if (rest.isEmpty()) uploadJobs.remove(tid) else uploadJobs[tid] = rest
+            }
+        }
     }
     suspend fun awaitUploads(tid: String) {
         while (true) {
-            val active = synchronized(uploadJobs) {
-                val list = uploadJobs[tid] ?: return@synchronized emptyList()
-                list.removeAll { !it.isActive }
-                list.toList()
-            }
+            val active = uploadJobs[tid].orEmpty().filter { it.isActive }
             if (active.isEmpty()) break
             active.joinAll()
         }

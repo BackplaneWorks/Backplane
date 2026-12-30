@@ -1753,7 +1753,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
     var runningCommand by remember(id) { mutableStateOf(false) }
     fun runCommand() {
-        if (runningCommand || uploading.isNotEmpty()) return
+        if (runningCommand || uploading.isNotEmpty() || DataClient.hasActiveUploads(id)) return
         if ((pending.isNotEmpty() || pendingFiles.isNotEmpty()) && !DataClient.takesFiles(word)) {
             notice = Msg.composer_command_attachments
             return
@@ -2049,7 +2049,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 val blank = draft.isBlank() && pending.isEmpty() && pendingFiles.isEmpty()
             val sendOrStop: @Composable (Modifier) -> Unit = { btnMod ->
                 if (running && blank) DBtn(Msg.composer_stop, false, modifier = btnMod.testTag("thread.stop"), danger = true) { DataClient.interrupt(id) }
-                else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty(), btnMod.testTag("thread.send")) {
+                else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty() && !DataClient.hasActiveUploads(id), btnMod.testTag("thread.send")) {
                     notice = ""; existing = null
                     // sent: the keyboard goes away, so the reply has the screen (a tap on the box brings it back)
                     // (focus first: the keyboard's word in progress is committed before the box empties, never after it)
@@ -3170,10 +3170,10 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, WindowInsets.isImeVisible)
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
-    val photoTools = rememberPhotoTools(pending, { err = it }, "new", onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) { DataClient.takeBack(box); pendingVideos.add(v) } })
+    val photoTools = rememberPhotoTools(pending, { err = it }, "new", trackJob = { DataClient.trackUpload(box, it) }, onVideos = { vids -> for (v in vids) if (pending.size + pendingVideos.size < 4) { DataClient.takeBack(box); pendingVideos.add(v) } })
     val startOrEdit: @Composable (Modifier) -> Unit = { btnMod ->
         if (goes && !starting) DBtn(Msg.queue_edit, false, modifier = btnMod.testTag("new.edit")) { DataClient.takeBack(box); runCatching { focus.requestFocus() } }
-        else DBtn(if (starting) Msg.state_starting else Msg.android_start, true, !starting, btnMod.testTag("new.start")) {
+        else DBtn(if (starting) Msg.state_starting else Msg.android_start, true, !starting && !DataClient.hasActiveUploads(box), btnMod.testTag("new.start")) {
             err = ""
             if (pendingVideos.isEmpty()) DataClient.start(box, target, choice, pending.toList())
             else { DataClient.takeBack(box); busy = true; scope.launch { // videos go up from this page, so this one does not wait
