@@ -193,16 +193,26 @@ fn left_over(top: &Path, side: &Path) -> (Vec<Step>, Vec<PathBuf>) {
             // its place must be free, or have only what was put there; and no link of the person's on the way
             let free = match now { None => true, Some(Is(0, ..)) => made.contains(&at) && only(&at, &ours), i => ours.contains(&i) };
             let way = at.ancestors().skip(1).take_while(|d| *d != top).all(|d| match Is::of(d) { None | Some(Is(0, ..)) => true, i => ours.contains(&i) });
-            if free && way { done.push(Step::Aside(at, from)) } else if now != is || !way { changed.push(p) }
+            // A changed destination blocks rollback, but its saved original
+            // still needs its name in the recovery folder.
+            if !free || !way {
+                // Across disks a crash after copying can leave the original in place.
+                if way && now == is { continue }
+                changed.push(p)
+            }
+            done.push(Step::Aside(at, from))
         }
     } }
     changed.sort(); changed.dedup(); (done, changed)
 }
-fn files_of(done: &[Step]) -> usize { done.iter().filter_map(|s| match s { Step::Aside(p, _) | Step::In(p, _) => Some(p), Step::Folder(_) => None }).collect::<std::collections::HashSet<_>>().len() }
+fn files_in(done: &[Step]) -> std::collections::HashSet<PathBuf> { done.iter().filter_map(|s| match s { Step::Aside(p, _) | Step::In(p, _) => Some(p.clone()), Step::Folder(_) => None }).collect() }
+fn files_of(done: &[Step]) -> usize { files_in(done).len() }
 /// A restore in `top` a killed hub did not end: its thread, and how many files are half way. None while a hub is at work there.
 pub fn cut(top: &Path, side: &Path) -> Option<(String, usize)> {
     if !side.join("o.steps").is_file() { return None } let _l = hold(side).ok()?;
-    let (done, changed) = left_over(top, side); let n = files_of(&done) + changed.len(); (n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n))
+    let (done, changed) = left_over(top, side);
+    // a file changed since then may have its step in `done` as well, and counts once
+    let mut all = files_in(&done); all.extend(changed.iter().map(|p| top.join(p))); let n = all.len(); (n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n))
 }
 /// The files of such a restore put back as they were before it: how many. When one was changed since, nothing is touched: the old files go to a
 /// folder of their own, under their names, and Err says so; the next call then finds nothing to put back.
@@ -210,9 +220,19 @@ pub fn put_back(top: &Path, side: &Path) -> Result<usize, String> {
     if !side.is_dir() { return Ok(0) } let lock = hold(side).map_err(|e| e.to_string())?; if !side.join("o.steps").is_file() { return Ok(0) }
     let (done, changed) = left_over(top, side); let n = files_of(&done); let some = |v: &[PathBuf]| format!("{}{}", v.iter().take(5).map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(", "), if v.len() > 5 { format!(" and {} more", v.len() - 5) } else { String::new() });
     if !changed.is_empty() {
-        let by_name = side.join("files");
-        for s in done.iter().rev() { if let Step::Aside(p, k) = s { let to = by_name.join(p.strip_prefix(top).unwrap_or(p)); if let Some(d) = to.parent() { let _ = fs::create_dir_all(d); } let _ = fs::rename(k, to); } }
-        drop(lock); let to = side.with_extension(crate::agents::now_s().to_string()); fs::rename(side, &to).map_err(|e| e.to_string())?;
+        // Retire the entire recovery folder first. Even if naming one file fails,
+        // another attempt must never clean up a half-organized set of originals.
+        drop(lock);
+        let to = side.with_extension(crate::agents::now_s().to_string());
+        fs::rename(side, &to).map_err(|e| e.to_string())?;
+        for s in done.iter().rev() {
+            if let Step::Aside(p, k) = s {
+                let dest = to.join("files").join(p.strip_prefix(top).unwrap());
+                let old = to.join(k.strip_prefix(side).unwrap());
+                fs::create_dir_all(dest.parent().unwrap()).and_then(|_| fs::rename(old, dest))
+                    .map_err(|e| format!("could not organize the saved originals in {}: {e}", to.display()))?;
+            }
+        }
         return Err(format!("an earlier restore was cut in the middle, and changed since then: {}. So its old files were not put back; they are in {}. Do this again to go on without them", some(&changed), to.join("files").display()))
     }
     let kept = side.join("o"); let mut s = Swap { top, kept: &kept, log: None, done }; let lost: Vec<PathBuf> = s.back().into_iter().map(|p| p.strip_prefix(top).map(Path::to_path_buf).unwrap_or(p)).collect();
@@ -285,6 +305,40 @@ mod tests {
                 if m > 0 && seen < n + m { break } m += 1;
             }
         }
+    }
+    #[test] fn interrupted_copy_leaves_the_original_and_rolls_back_the_rest() {
+        let d = crate::plat::tmp::dir("swap-copy");
+        let top = d.join("top");
+        let side = d.join("undo");
+        put(&top, &[("a", "first"), ("b", "second")]);
+        drop(begin(&side, "t").unwrap());
+        let kept = side.join("o");
+        let mut swap = Swap { top: &top, kept: &kept, log: Some(fs::File::create(side.join("o.steps")).unwrap()), done: vec![] };
+        swap.aside(&top.join("a")).unwrap();
+        let b = top.join("b");
+        swap.note(What::Aside, &b, 1, &b).unwrap();
+        fs::copy(&b, kept.join("1")).unwrap();
+        drop(swap);
+        assert_eq!(put_back(&top, &side), Ok(1));
+        assert_eq!(fs::read_to_string(top.join("a")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(b).unwrap(), "second");
+    }
+    #[test] fn edited_after_interruption_keeps_the_original_under_its_name() {
+        let d = crate::plat::tmp::dir("swap-name");
+        let top = d.join("top");
+        let side = d.join("undo");
+        put(&top, &[("a", "original")]);
+        drop(begin(&side, "t").unwrap());
+        let kept = side.join("o");
+        let mut swap = Swap { top: &top, kept: &kept, log: Some(fs::File::create(side.join("o.steps")).unwrap()), done: vec![] };
+        swap.aside(&top.join("a")).unwrap();
+        drop(swap);
+        put(&top, &[("a", "new edit")]);
+        assert_eq!(cut(&top, &side), Some(("t".into(), 1)), "one file, counted once");
+        let err = put_back(&top, &side).unwrap_err();
+        let folder = err.split_once("they are in ").unwrap().1.split_once(". Do this again").unwrap().0;
+        assert_eq!(fs::read_to_string(Path::new(folder).join("a")).unwrap(), "original");
+        assert_eq!(fs::read_to_string(top.join("a")).unwrap(), "new edit");
     }
     #[test] fn a_file_that_cannot_be_moved_back_is_named_and_kept() {
         let d = crate::plat::tmp::dir("swap-lost"); let top = d.join("top"); put(&top, &[("a", "old")]); let kept = d.join("kept"); fs::create_dir(&kept).unwrap();
