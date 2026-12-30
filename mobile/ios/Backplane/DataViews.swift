@@ -351,6 +351,7 @@ struct DataThreadsView: View {
     @State private var crewAfter: (() -> Void)?
     @State private var searching = false
     @FocusState private var searchFocus: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var execFocusEnabled = false
     @State private var execFocusPending = 0
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
@@ -432,16 +433,17 @@ struct DataThreadsView: View {
             DataTelemetryBanner(client: client)
             DataNoProviderBanner(client: client)
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
-            // the tabs keep the list's whole height: Search is a button of the bar, its field here only while it is used; Add project is on the Bench
+            // the sidebar's main actions, each a labelled button of its own; Search puts its field in their place while it is used
+            if !searching { actionBar }
             if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
                         TextField(Tr.t("Search projects and threads"), text: $query).dui(15).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            .focused($searchFocus).padding(.horizontal, 10).frame(height: 40).dbox().accessibilityIdentifier("data.search")
+                            .focused($searchFocus).padding(.horizontal, 12).frame(minHeight: 44).dbox().accessibilityIdentifier("data.search")
                     } else { Spacer() }
                     if sectioned || searching {
-                        Button { query = ""; searching = false; searchFocus = false } label: { Image(systemName: "xmark").frame(width: 44, height: 40).foregroundStyle(BackplaneDesign.dim) }
-                            .accessibilityLabel(Tr.t("Cancel")).accessibilityIdentifier("data.search.cancel")
+                        Button { query = ""; searching = false; searchFocus = false } label: { Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle()).foregroundStyle(BackplaneDesign.dim) }
+                            .buttonStyle(.plain).accessibilityLabel(Tr.t("Cancel")).accessibilityIdentifier("data.search.cancel")
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
@@ -458,6 +460,52 @@ struct DataThreadsView: View {
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+    }
+
+    /// Bub, New, Search and Settings under the title bar: icon over label, equal widths, two by two at the accessibility text sizes. The title
+    /// bar keeps only the machine and the crew switcher, so nothing there is squeezed on a narrow phone.
+    private var actionBar: some View {
+        let columns = typeSize.isAccessibilitySize ? 2 : (sectioned && bub != nil ? 4 : 3)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: columns), spacing: 8) {
+            if sectioned, let b = bub {
+                let asks = botNeeds(b)
+                Button { path.append(b.thread) } label: {
+                    actionTile(b.name, line: asks ? BackplaneDesign.bad : BackplaneDesign.line) {
+                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 26, bouncing: asks) }
+                        else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
+                    }
+                }.accessibilityLabel(streamed(b.name)).accessibilityValue(Tr.t(botStatusInfo(b).word)).accessibilityIdentifier("data.home.bub")
+            }
+            // the one create control
+            Menu {
+                if let p = client.projects.first(where: { $0.id != Home.chats }) {
+                    Button { newThread = p.id } label: { Label(Tr.t("New thread"), systemImage: "text.badge.plus") }.accessibilityIdentifier("data.new.thread")
+                }
+                Button { addingProject = true } label: { Label(Tr.t("New project…"), systemImage: "folder.badge.plus") }.accessibilityIdentifier("data.project.add")
+                Button { newThread = Home.chats } label: { Label(Tr.t("New chat (no project)"), systemImage: "square.and.pencil") }.accessibilityIdentifier("data.home.chat.new")
+            } label: { actionTile(Tr.t("New")) { actionIcon("plus", BackplaneDesign.accent) } }
+                .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
+            Button { searching = true; searchFocus = true } label: { actionTile(Tr.t("Search")) { actionIcon("magnifyingglass", BackplaneDesign.dim) } }
+                .disabled(!client.has("search")).opacity(client.has("search") ? 1 : 0.5)
+                .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
+            Button { path.append(DPage(name: "settings")) } label: { actionTile(Tr.t("Settings")) { actionIcon("gearshape", BackplaneDesign.dim) } }
+                .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(BackplaneDesign.panel)
+    }
+    private func actionIcon(_ name: String, _ color: Color) -> some View {
+        Image(systemName: name).font(.system(size: 18, weight: .medium)).foregroundStyle(color)
+    }
+    /// The icon's box is taller than a cat, so a hopping one stays inside its button and off the label.
+    private func actionTile<Icon: View>(_ title: String, line: Color = BackplaneDesign.line, @ViewBuilder icon: () -> Icon) -> some View {
+        VStack(spacing: 3) {
+            icon().frame(height: 32)
+            Text(title).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(0.8).dChromeCap()
+        }
+        .padding(.horizontal, 4).padding(.vertical, 6).frame(maxWidth: .infinity, minHeight: 60)
+        .dbox(line, fill: BackplaneDesign.raised).contentShape(RoundedRectangle(cornerRadius: DRadius.control))
     }
 
     private var homeNavigation: some View {
@@ -490,7 +538,7 @@ struct DataThreadsView: View {
                                 Text(client.shownMachine).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
                             }
                             Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
-                        }.frame(width: client.streamer ? 44 : 136, height: 44, alignment: .leading)
+                        }.frame(width: client.streamer ? 44 : 160, height: 44, alignment: .leading).dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     }.accessibilityLabel(streamed(client.shownMachine)).accessibilityIdentifier("data.hub")
                     if client.streamer { StreamerBadge(compact: true) }
                 }
@@ -498,22 +546,7 @@ struct DataThreadsView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     sidebarConnStatus
-                    // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")
                     if sectioned { crewPill }
-                    Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint).frame(width: 44, height: 44) }
-                        .disabled(!client.has("search"))
-                        .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
-                    // the one create control, from every tab
-                    Menu {
-                        if let p = client.projects.first(where: { $0.id != Home.chats }) {
-                            Button { newThread = p.id } label: { Label(Tr.t("New thread"), systemImage: "text.badge.plus") }.accessibilityIdentifier("data.new.thread")
-                        }
-                        Button { addingProject = true } label: { Label(Tr.t("New project…"), systemImage: "folder.badge.plus") }.accessibilityIdentifier("data.project.add")
-                        Button { newThread = Home.chats } label: { Label(Tr.t("New chat (no project)"), systemImage: "square.and.pencil") }.accessibilityIdentifier("data.home.chat.new")
-                    } label: { Image(systemName: "plus").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44) }
-                        .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
-                    Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44) }
-                        .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
                 }.buttonStyle(.plain)
             }.dflat()
         }
@@ -593,7 +626,7 @@ struct DataThreadsView: View {
             .padding(.horizontal, 10).padding(.vertical, 5)
             .background(BackplaneDesign.raised, in: Capsule())
             .overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
-            .padding(.bottom, 14)
+            .padding(.vertical, 6).frame(maxWidth: .infinity).background(BackplaneDesign.background)
             .allowsHitTesting(false)
             .accessibilityIdentifier("data.connection.reconnecting")
         }
@@ -620,7 +653,7 @@ struct DataThreadsView: View {
                 }
             }
         }
-        .overlay(alignment: .bottom) { reconnectingPill }
+        .safeAreaInset(edge: .bottom, spacing: 0) { reconnectingPill }
     }
     private var listBody: some View {
         List {
@@ -640,12 +673,12 @@ struct DataThreadsView: View {
                         let open = client.settledOpen.contains(p.id)
                         Button { client.setSettled(open: !open, p.id) } label: {
                             HStack(spacing: 6) { Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10)); Text(Tr.t(ThreadGroups.title(n))).dmono(11); Spacer() }
-                                .foregroundStyle(BackplaneDesign.faint).padding(.leading, 30).frame(height: 32).contentShape(Rectangle())
+                                .foregroundStyle(BackplaneDesign.faint).padding(.leading, 30).frame(minHeight: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.settled." + p.id)
                         if open {
                             ForEach(ThreadGroups.tree(g.settled, all: g.all, open: treeOpen), id: \.t.id) { treeRow($0) }
                             if client.settledMore[p.id] != nil {
-                                Button { Task { await client.loadSettled(p.id, more: true) } } label: { Text(Tr.t("More")).dmono(11).foregroundStyle(BackplaneDesign.faint).padding(.leading, 34).frame(height: 32) }
+                                Button { Task { await client.loadSettled(p.id, more: true) } } label: { Text(Tr.t("More")).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(.leading, 34).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }
                                     .buttonStyle(.plain).dataRow().accessibilityIdentifier("data.settled.more." + p.id)
                             }
                         }
@@ -715,22 +748,25 @@ struct DataThreadsView: View {
         let info = paneCount(id)
         Button { togglePane(id) } label: {
             HStack(spacing: 8) {
-                Image(systemName: open ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .frame(width: 12, alignment: .leading)
-                Text(paneTitle(id).uppercased())
-                    .dmono(12, bold: true)
+                Text(paneTitle(id))
+                    .dui(17, weight: .semibold)
                     .foregroundStyle(BackplaneDesign.text)
+                    .lineLimit(1)
                 if info.count > 0 {
                     Text("\(info.count)")
-                        .dmono(11, bold: info.tone == "bad")
+                        .dmono(12, bold: true)
                         .foregroundStyle(paneBadgeColor(info.tone))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(paneBadgeColor(info.tone).opacity(0.14), in: Capsule())
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 8)
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(BackplaneDesign.dim)
+                    .frame(width: 20)
             }
-            .padding(.horizontal, 14)
-            .frame(minHeight: 40)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 50)
             .background(BackplaneDesign.panel)
             .overlay(alignment: .top) { DLine() }
             .overlay(alignment: .bottom) { DLine() }
@@ -775,7 +811,7 @@ struct DataThreadsView: View {
             .listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1)
             .background(BackplaneDesign.background).refreshable { await client.refresh() }
             .accessibilityIdentifier("data.home.panes")
-            .overlay(alignment: .bottom) { reconnectingPill }
+            .safeAreaInset(edge: .bottom, spacing: 0) { reconnectingPill }
             .onChange(of: client.sideTabs) { _, _ in paneOpenLocal = [:] }
             .onChange(of: scrollToPane) { _, id in
                 guard !id.isEmpty else { return }
@@ -856,7 +892,7 @@ struct DataThreadsView: View {
                 if s.more > 0 && !s.toggle.isEmpty {
                     Button { client.toggleSection(s.toggle) } label: {
                         Text(Tr.gpui_mgmt_checks_more(n: s.more)).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                            .padding(.leading, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            .padding(.leading, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).dataRow(BackplaneDesign.background)
                 }
             }
@@ -931,7 +967,7 @@ struct DataThreadsView: View {
                             Image(systemName: r.doneOpen ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
                             Text(Tr.gpui_sections_done(n: r.doneCount)).dmono(11).foregroundStyle(BackplaneDesign.faint)
                             Spacer(minLength: 0)
-                        }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 30).contentShape(Rectangle())
+                        }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
                     }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.done." + r.key)
                     if r.doneOpen {
                         ForEach(r.done) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
@@ -951,7 +987,7 @@ struct DataThreadsView: View {
                     Text(streamed(f.title)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                     if f.count > 0 { Text(verbatim: "\(f.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     Spacer(minLength: 0)
-                }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 36).contentShape(Rectangle())
+                }.padding(.leading, 36).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.section.folder." + f.id)
             ForEach(f.threads) { t in DataSectionThread(r: t, indent: 48, faded: t.faded) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
         }
@@ -990,11 +1026,11 @@ struct DataThreadsView: View {
             let prog = client.presence?.moveProgress ?? client.home?.moving?.progress
             // one contained row: the line, whole, and its × when the hub offers to put it away (a move that did not happen)
             VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
                     Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                     if client.presence?.offers("dismiss") == true {
-                        Button { Task { await client.presenceAct("dismiss") } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
+                        Button { Task { await client.presenceAct("dismiss") } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
                             .buttonStyle(.plain).accessibilityLabel(Tr.k("presence.act.dismiss")).accessibilityIdentifier("data.home.away.dismiss")
                     }
                 }
@@ -1024,23 +1060,26 @@ struct DataThreadsView: View {
                 HStack(spacing: 8) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim).frame(width: 14)
                     Text(Tr.t(ThreadGroups.historyTitle(client.history.count)).uppercased()).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1); Spacer(minLength: 0)
-                }.padding(.leading, 10).frame(height: 44).contentShape(Rectangle())
+                }.padding(.leading, 10).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.history")
             ForEach(ThreadGroups.history(live: client.history.live, rows: client.history.threads, open: open)) { threadRow($0) }
             if open && client.history.next != nil {
-                Button { Task { await client.loadHistory(more: true) } } label: { Text(Tr.t("More")).dmono(11).foregroundStyle(BackplaneDesign.faint).padding(.leading, 34).frame(height: 32) }
+                Button { Task { await client.loadHistory(more: true) } } label: { Text(Tr.t("More")).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(.leading, 34).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }
                     .buttonStyle(.plain).dataRow().accessibilityIdentifier("data.history.more")
             }
         }
     }
     @ViewBuilder private var crewRows: some View {
         let bots = client.bots.filter { !$0.uber && !$0.thread.isEmpty }
-        if !bots.isEmpty { DHeading(text: Tr.t("Bots")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow(); ForEach(bots) { botRow($0) } }
+        if !bots.isEmpty { DHeading(text: Tr.t("Bots")).padding(.leading, 16).padding(.top, 12).padding(.bottom, 4).dataRow(); ForEach(bots) { botRow($0) } }
         let rooms = DRoom.crew(client.rooms)
         if !rooms.isEmpty {
-            DHeading(text: Tr.t("Rooms")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow()
+            DHeading(text: Tr.t("Rooms")).padding(.leading, 16).padding(.top, 12).padding(.bottom, 4).dataRow()
             ForEach(rooms) { r in
-                Button { path.append(r) } label: { sideRow("#", r.name, "", r.mark) }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.room." + r.id)
+                Button { path.append(r) } label: {
+                    // a room of a linked machine names its machine, as its threads do
+                    crewLine(name: r.name, status: "", machine: r.mark.map { dAway($0.short, $0.away) } ?? "") { Text(verbatim: "#").dmono(17, bold: true).foregroundStyle(BackplaneDesign.accent) }
+                }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.room." + r.id)
                     // Delete room (a long press on a room the hub offers it for): asked first, then `room.delete`
                     .contextMenu { if r.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = r } } }
             }
@@ -1085,79 +1124,50 @@ struct DataThreadsView: View {
     }
     /// A bot's mood as the pill ranks it (Home.crewTopPlan): asks, works or neither.
     private func crewMood(_ b: DBot) -> String { botNeeds(b) ? "wait" : (botStatusInfo(b).tone == "run" ? "work" : "idle") }
-    /// The top bar's crew pill (matches the desktop's and the web's): Bub's cat, which hops while Bub needs the person (a press opens Bub), and
-    /// the switcher: the other bot that most wants looking at (whoever asks, then whoever works), "+n" for the rest and a chevron; a press
-    /// slides up every bot with its cat, name and status, New bot and the Crew tab.
+    /// The title bar's crew switcher: the word, how many bots there are (in red while one other than Bub asks) and a chevron; a press slides up
+    /// every bot with its cat, name and status. No faces here: Bub's is in the action bar, the others' in the sheet and the Crew pane.
     @ViewBuilder private var crewPill: some View {
         let bots = crewBots
         if !bots.isEmpty {
-            let uber = bots.first { $0.uber }
-            let others = bots.filter { !$0.uber }
-            let plan = Home.crewTopPlan(moods: others.map(crewMood), max: 1)
-            // a phone's pill: the other bot's face only while it asks (it hops), else how many others there are
-            let asking = plan.faces.filter { botNeeds(others[$0]) }
-            let count = others.count - asking.count
-            HStack(spacing: 0) {
-                // two presses in one view, not two Buttons: iOS 26 gives each toolbar Button a slot of its own and pushes the rest into "…"
-                if let b = uber {
-                    Group {
-                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 28, bouncing: botNeeds(b)) } else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
-                    }
-                    .padding(.horizontal, 4).frame(minHeight: 36).contentShape(Rectangle()).onTapGesture { path.append(b.thread) }
-                    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(streamed(b.name)).accessibilityIdentifier("data.home.bub")
-                    .accessibilityAction { path.append(b.thread) }
+            let asks = Home.crewTopPlan(moods: bots.filter { !$0.uber }.map(crewMood), max: 0).hiddenAsks
+            Button { crewSheet = true } label: {
+                HStack(spacing: 5) {
+                    Text(Tr.t("Crew")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    Text(verbatim: "\(bots.count)").dmono(12, bold: true).foregroundStyle(asks ? BackplaneDesign.bad : BackplaneDesign.dim)
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
                 }
-                Group {
-                    HStack(spacing: 2) {
-                        ForEach(asking, id: \.self) { i in
-                            if client.has("cats") { DBouncingBotCat(client: client, look: others[i].look, color: others[i].color, size: 20, bouncing: true) }
-                        }
-                        if count > 0 { Text(verbatim: streamed(asking.isEmpty ? "\(count)" : "+\(count)")).dmono(11).foregroundStyle(plan.hiddenAsks ? BackplaneDesign.bad : BackplaneDesign.dim) }
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
-                    }.padding(.horizontal, 4).frame(minHeight: 36).contentShape(Rectangle())
-                }
-                .onTapGesture { crewSheet = true }
-                .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(Tr.t("Expand crew")).accessibilityIdentifier("data.crew.switch")
-                .accessibilityAction { crewSheet = true }
+                .lineLimit(1).fixedSize().dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .padding(.leading, 8).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
+            .accessibilityLabel(Tr.t("Expand crew")).accessibilityIdentifier("data.crew.switch")
         }
     }
-    /// The crew switcher: every bot on a line of its own with its cat (hopping while it needs the person), its name and its status; New bot
-    /// and the Crew tab at its head.
+    /// The crew switcher: every bot on a line of its own, as in the Crew pane; New bot and the Crew pane at its head.
     private var crewSwitcher: some View {
         let bots = crewBots
         return VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text("\(Tr.t("Crew").uppercased()) \(bots.count)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
-                Spacer()
-                Button { crewAfter = { newThread = Home.chats }; crewSheet = false } label: {
-                    Label(Tr.t("New bot"), systemImage: "plus").dmono(12).foregroundStyle(BackplaneDesign.dim)
-                }.buttonStyle(.plain).accessibilityIdentifier("data.crew.switch.new")
-                Button { jumpToPane("crew"); crewSheet = false } label: {
-                    HStack(spacing: 3) { Text(Tr.t("Crew")).dmono(12); Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)) }.foregroundStyle(BackplaneDesign.dim)
-                }.buttonStyle(.plain).accessibilityIdentifier("data.crew.switch.tab")
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Text(Tr.t("Crew")).dui(20, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                    Text(verbatim: "\(bots.count)").dmono(13, bold: true).foregroundStyle(BackplaneDesign.dim)
+                }
+                HStack(spacing: 8) {
+                    Button { crewAfter = { newThread = Home.chats }; crewSheet = false } label: {
+                        Label(Tr.t("New bot"), systemImage: "plus").minimumScaleFactor(0.8).frame(maxWidth: .infinity)
+                    }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.crew.switch.new")
+                    Button { jumpToPane("crew"); crewSheet = false } label: {
+                        Label(Tr.t("Crew"), systemImage: "list.bullet").minimumScaleFactor(0.8).frame(maxWidth: .infinity)
+                    }.buttonStyle(DButton()).accessibilityIdentifier("data.crew.switch.tab")
+                }
             }
-            .padding(.horizontal, 16).frame(height: 44)
-            Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+            .padding(.horizontal, 16).padding(.top, 24).padding(.bottom, 12).frame(maxWidth: .infinity, alignment: .leading)
+            DLine()
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(bots) { b in
-                        let st = botStatusInfo(b)
-                        Button { crewAfter = { path.append(b.thread) }; crewSheet = false } label: {
-                            HStack(spacing: 10) {
-                                if client.has("cats") {
-                                    DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 30 : 26, bouncing: botNeeds(b))
-                                } else {
-                                    Text(verbatim: "@").dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent)
-                                }
-                                Text(b.name).dui(15, weight: b.uber ? .semibold : .regular).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                Spacer()
-                                Text(Tr.t(st.word)).dmono(12).foregroundStyle(botToneColor(st.tone)).lineLimit(1)
-                            }
-                            .padding(.horizontal, 16).frame(height: b.uber ? 50 : 44).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("data.crew.switch.bot." + b.id)
+                        Button { crewAfter = { path.append(b.thread) }; crewSheet = false } label: { catRow(b) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("data.crew.switch.bot." + b.id)
                     }
                 }
                 .padding(.vertical, 4)
@@ -1168,35 +1178,43 @@ struct DataThreadsView: View {
         .presentationDragIndicator(.visible)
     }
 
-    /// `mark`: a bot or room of a linked machine names its machine, as its threads do
+    /// A bot's row: its cat in a column every bot shares (Bub's is larger, the names still line up), the name on a line of its own and, under it,
+    /// the status and the machine. A long name or note never pushes the other off the row.
     private func catRow(_ b: DBot) -> some View {
         let st = botStatusInfo(b)
-        return HStack(spacing: 10) {
-            DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 36 : 26, bouncing: botNeeds(b))
-            Text(b.name).dui(15, weight: b.uber ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
-            // a bot whose machine does not answer: the hub's word for it (asleep, unreachable) stands alone, with no second "away" beside the machine
-            if let m = b.mark { Text(dAway(m.short, m.away && b.note.isEmpty)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            Text(Tr.t(st.word)).dui(12).foregroundStyle(botToneColor(st.tone))
-        }.padding(.horizontal, 14).padding(.vertical, 6).frame(minHeight: 46).contentShape(Rectangle())
+        return crewLine(name: b.name, strong: b.uber, status: Tr.t(st.word), color: st.tone == "dim" ? BackplaneDesign.dim : botToneColor(st.tone),
+                        // a bot whose machine does not answer: the hub's word for it (asleep, unreachable) stands alone, with no second "away" beside the machine
+                        machine: b.mark.map { dAway($0.short, $0.away && b.note.isEmpty) } ?? "") {
+            if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 40 : 32, bouncing: botNeeds(b)) }
+            else { Text(verbatim: "@").dmono(17, bold: true).foregroundStyle(BackplaneDesign.accent) }
+        }
     }
-    private func sideRow(_ sigil: String, _ name: String, _ detail: String, _ mark: DMark? = nil) -> some View {
-        HStack(spacing: 10) {
-            Text(sigil).dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent).frame(width: 26)
-            Text(name).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer()
-            if let m = mark { Text(dAway(m.short, m.away && detail.isEmpty)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-            if !detail.isEmpty { Text(Tr.t(detail)).dui(12).foregroundStyle(BackplaneDesign.dim) }
-        }.padding(.horizontal, 14).frame(minHeight: 46).contentShape(Rectangle())
+    private func crewLine<Icon: View>(name: String, strong: Bool = false, status: String, color: Color = BackplaneDesign.dim, machine: String, @ViewBuilder icon: () -> Icon) -> some View {
+        HStack(spacing: 12) {
+            icon().frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).dui(16, weight: strong ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                if !status.isEmpty || !machine.isEmpty {
+                    HStack(spacing: 6) {
+                        if !status.isEmpty { Text(status).dui(13).foregroundStyle(color).lineLimit(1).layoutPriority(1) }
+                        if !status.isEmpty && !machine.isEmpty { Text(verbatim: "·").dui(13).foregroundStyle(BackplaneDesign.faint) }
+                        if !machine.isEmpty { Text(machine).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+        }.padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 58).contentShape(Rectangle())
     }
     private func botRow(_ b: DBot) -> some View {
         Button { path.append(b.thread) } label: {
-            // feature cats: the bot's cat in place of its @ (the uberbot's larger, as the desktop's sidebar has it)
-            if client.has("cats") { catRow(b) } else { sideRow("@", b.name, !b.note.isEmpty ? b.note : Tr.k("bots.mood.sleep"), b.mark) }
+            catRow(b)
         }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.bot." + b.id)
             // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
             .contextMenu { if b.delete { Button(Tr.t("Delete bot"), systemImage: "trash", role: .destructive) { botDelete = b } } }
     }
     private func projectHeader(_ p: DProject) -> some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Button { toggle(p) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: shut.contains(p.id) ? "chevron.right" : "chevron.down").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim).frame(width: 14)
@@ -1208,17 +1226,17 @@ struct DataThreadsView: View {
                     if !where_.isEmpty { Text(where_).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).accessibilityIdentifier("data.project.where." + p.id) }
                     if p.waiting > 0 { Text("\(p.waiting)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.bad) }
                     Spacer(minLength: 0)
-                }.frame(height: 40).contentShape(Rectangle())
+                }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("data.project." + p.id)
             if client.has("terms") {
-                Button { path.append(DTermsRoute(project: p.id)) } label: { Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 40).contentShape(Rectangle()) }
+                Button { path.append(DTermsRoute(project: p.id)) } label: { Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_project_terms(project: p.title))).accessibilityIdentifier("data.terms." + p.id)
             }
             if client.has("swarm") && p.mark == nil {
-                Button { newSwarm = p.id } label: { Image(systemName: "circle.hexagongrid").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 40).contentShape(Rectangle()) }
+                Button { newSwarm = p.id } label: { Image(systemName: "circle.hexagongrid").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_swarm_new_in(project: p.title))).accessibilityIdentifier("data.swarm.new." + p.id)
             }
-            Button { if p.newOn.count > 1 { pickNew = p } else { newThread = p.id } } label: { Image(systemName: "plus").font(.system(size: 14)).foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 40).contentShape(Rectangle()) }
+            Button { if p.newOn.count > 1 { pickNew = p } else { newThread = p.id } } label: { Image(systemName: "plus").font(.system(size: 14)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
                 .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_project_newthread(project: p.title))).accessibilityIdentifier("data.thread.new." + p.id)
         }
         .padding(.leading, 10).padding(.trailing, 2).background(flash == p.id ? BackplaneDesign.accent.opacity(0.18) : Color.clear).id("project." + p.id).dataRow()
@@ -1322,7 +1340,7 @@ struct DataThreadRow: View {
                 Group {
                     if kids > 0 {
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
-                            .frame(width: 22, height: 22).contentShape(Rectangle()).highPriorityGesture(TapGesture().onEnded { toggle() })
+                            .frame(width: 22, height: 22).contentShape(Rectangle().inset(by: -11)).highPriorityGesture(TapGesture().onEnded { toggle() })
                             .accessibilityLabel(streamed(open ? Tr.ios_kids_hide(n: kids) : Tr.ios_kids_show(n: kids))).accessibilityAddTraits(.isButton).accessibilityIdentifier("data.thread.kids." + thread.id)
                     } else { Color.clear.frame(width: 22, height: 22) }
                 }.padding(.top, -2)
@@ -1332,9 +1350,9 @@ struct DataThreadRow: View {
                 HStack(spacing: 6) {
                     if thread.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.accent) }
                     if !thread.provider.isEmpty { ProviderMark(provider: thread.provider, size: 12) }
-                    Text(thread.title.isEmpty ? Tr.t("New thread") : thread.title).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    Text(thread.title.isEmpty ? Tr.t("New thread") : thread.title).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                 }
-                if !thread.preview.isEmpty { Text(thread.preview.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
+                if !thread.preview.isEmpty { Text(thread.preview.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
             }
             Spacer(minLength: 0)
             if kids > 0 && !open { Text("\(kids)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
@@ -1343,7 +1361,7 @@ struct DataThreadRow: View {
             if let m = thread.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.thread.mark." + thread.id) }
             Text(dAgo(thread.updatedAt)).dmono(11).foregroundStyle(BackplaneDesign.faint)
         }
-        .padding(.leading, 4 + 16 * CGFloat(min(depth, 4))).padding(.trailing, 12).padding(.vertical, 8).opacity(thread.mark?.away == true ? 0.5 : thread.settled ? 0.55 : 1).contentShape(Rectangle())
+        .padding(.leading, 4 + 16 * CGFloat(min(depth, 4))).padding(.trailing, 12).padding(.vertical, 8).frame(minHeight: 44).opacity(thread.mark?.away == true ? 0.5 : thread.settled ? 0.55 : 1).contentShape(Rectangle())
     }
 }
 
