@@ -144,6 +144,12 @@ let directWidget = await SurfaceHubs.widgetThread("maker") { fatalError("explici
 let defaultWidget = await SurfaceHubs.widgetThread("") { "bub" }
 check(directWidget == "maker" && defaultWidget == "bub", "only untargeted widget actions need Bub")
 
+let composing = ToastReply(writing: true)
+check(!composing.allowsDismissal(explicit: false, current: "a", original: "a"), "six seconds cannot dismiss a reply")
+check(composing.allowsDismissal(explicit: true, current: "a", original: "a"), "send or close dismisses the card")
+check(!composing.allowsDismissal(explicit: true, current: "b", original: "a"), "late send cannot dismiss a newer alert")
+check(ToastReply().allowsDismissal(explicit: false, current: "a", original: "a"), "ordinary cards still expire")
+
 // MARK: share
 let switchedProject = ShareTarget(kind: .project, hub: "h1", hubName: "Studio", ref: "p2", title: "Second")
 check(switchedProject.acceptsModels(from: "h1") && !switchedProject.acceptsModels(from: "h2"), "same hub can finish listing models across projects")

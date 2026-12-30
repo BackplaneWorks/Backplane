@@ -1,5 +1,13 @@
 import Foundation
 
+/// A foreground alert with an open reply belongs to the writer until sent or dismissed.
+struct ToastReply: Equatable {
+    var writing = false
+    func allowsDismissal(explicit: Bool, current: String?, original: String) -> Bool {
+        current == original && (explicit || !writing)
+    }
+}
+
 /// Where a surface outside the app asks it to go. The app takes it when it is ready (a cold launch included).
 enum SurfaceRoute: Equatable {
     case talk(hub: String, thread: String), needs, widgets, open(String), compose, project(hub: String, id: String, title: String)
