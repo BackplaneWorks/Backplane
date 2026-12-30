@@ -20,6 +20,8 @@ struct DFileLink: Codable, Equatable {
 }
 
 enum FileFetch {
+    static func refreshed(_ current: Data?, with reply: Data?) -> Data? { reply ?? current }
+
     // what the hub's share_route writes: the token, then the name with everything but [A-Za-z0-9._~-] percent-encoded (never `\`, `?`, `#`, `..`)
     private static let share = try! NSRegularExpression(pattern: "^/s/[0-9A-Fa-f]{48}/(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+$")
     private static let lineTail = try! NSRegularExpression(pattern: "(?::\\d{1,6}){1,2}$|#L\\d{1,6}(?:-L?\\d{1,6})?$")
@@ -162,4 +164,18 @@ enum DHTMLReportPreview {
         guard let url else { return true }
         return url.absoluteString.lowercased() == "about:blank"
     }
+}
+
+struct DFileLoaded: Decodable { let text: String; let sha: String; let binary: Bool?; let truncated: Bool?
+    func hasEdits(_ buffer: String) -> Bool { editable && buffer != text }
+
+    static func apply(_ reply: Self?, preview: String, loaded: inout Self?, text: inout String) -> Bool {
+        guard let file = reply else { return false }
+        guard loaded == nil || file.editable else { return true }
+        loaded = file
+        text = file.display(preview)
+        return true
+    }
+    func display(_ preview: String) -> String { editable ? text : preview }
+    var editable: Bool { !sha.isEmpty && binary != true && truncated != true }
 }
