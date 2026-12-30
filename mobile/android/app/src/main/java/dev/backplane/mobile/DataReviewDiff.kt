@@ -171,7 +171,7 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
     }
     fun submit(w: Writing, typed: String, send: Boolean) {
         val text = typed.trim(); if (text.isEmpty()) return
-        val done = { writing = null; sel = null }
+        val done = { if (writing === w) { writing = null; sel = null } }
         when {
             w.edit.isNotEmpty() -> code("edit", after = done) { put("id", w.edit); put("text", text) }
             w.reply.isNotEmpty() -> code("add", after = done) { put("parent", w.reply); put("text", text) }
@@ -521,7 +521,7 @@ private fun WriteSheet(w: Writing, busy: Boolean, close: () -> Unit, submit: (St
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp).testTag("diff.write"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DMono((if (w.edit.isNotEmpty()) Msg.gpui_c_dv_edit_comment else if (w.reply.isNotEmpty()) Msg.review_reply else Msg.native_review_comment).uppercase(), dfaint, 11)
             if (w.place.isNotEmpty()) DMono(w.place, dcs.primary, 12, Modifier.testTag("diff.write.place"), lines = 3)
-            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp).testTag("diff.write.text"), textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp),
+            OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().heightIn(min = 120.dp).testTag("diff.write.text"), readOnly = busy, textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp),
                 placeholder = { Text(Msg.gpui_c_dv_placeholder, color = dfaint, fontFamily = BpUi, fontSize = 15.sp) }, minLines = 4, maxLines = 12, shape = dShape)
             if (plain) DText(Msg.gpui_c_dv_write_hint, dfaint, 12)
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
