@@ -254,6 +254,12 @@ function appendPaths(parent: HTMLElement, text: string, opts?: RenderMarkdownOpt
     if (start > last) {
       parent.appendChild(document.createTextNode(text.slice(last, start)));
     }
+    if (lead === "<" && text[start + raw.length] === ">" && /^\/[A-Za-z][A-Za-z0-9-]*$/.test(raw)) {
+      // the end of a tag (`</details>`), not a file at the top of the disk
+      parent.appendChild(document.createTextNode(raw));
+      last = start + raw.length;
+      continue;
+    }
     let path = raw;
     while (path.length > 0 && /[.,;:!?)\]]/.test(path[path.length - 1])) {
       path = path.slice(0, -1);

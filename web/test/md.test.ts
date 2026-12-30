@@ -303,6 +303,13 @@ describe("web md in-place copy", () => {
     }
   });
 
+  test("the end of a tag is no file; a path in angle brackets is", () => {
+    makeFakeDom();
+    const paths = (text: string) => findAll(renderMarkdown(text, { onOpenLink: () => {}, onEditor: () => {} }), (el) => el.className === "bp-md-path").map((el) => el.textContent);
+    expect(paths("One <summary>More</summary> and <b>two</b></details>.")).toEqual([]);
+    expect(paths("See </home/user/a.md>, (/details) and </var/log>.")).toEqual(["/home/user/a.md", "/details", "/var/log"]);
+  });
+
   test("auto-links bare and inline-code thread/room IDs while leaving fenced code and non-IDs untouched", () => {
     makeFakeDom();
     const opened: Array<{ href: string; project?: string }> = [];
