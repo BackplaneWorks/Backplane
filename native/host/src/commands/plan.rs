@@ -219,7 +219,7 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
         "todos.edit" => {
             if th.is_empty() || !f.threads.contains_key(&th) { return Some(Plan { events: vec![], reply: err(id, "No such thread."), stop: None, wt: None, scratch: None, chat: None, act: None }) }
             let op = s(p, "op", ""); if !["add", "delete", "move", "set"].contains(&op.as_str()) { return Some(Plan { events: vec![], reply: err(id, "Unknown to-do edit."), stop: None, wt: None, scratch: None, chat: None, act: None }) }
-            let tid = if op == "add" && s(p, "id", "").is_empty() { format!("u{at}-{}", f.threads.len()) } else { s(p, "id", "") };
+            let tid = if op == "add" && s(p, "id", "").is_empty() { format!("u{at}-{}", f.n()) } else { s(p, "id", "") };
             let data = json!({"op": op, "id": tid, "text": s(p, "text", ""), "status": s(p, "status", ""), "to": nat(p, "to")}).to_string();
             done(vec![json!({"$":"TodosChanged","thread":th,"who":"person","data":data,"at":at})], id)
         }

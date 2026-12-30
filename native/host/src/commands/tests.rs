@@ -548,3 +548,11 @@ impl super::seam::Seam for Slow {
     let n = |s: &Value| s.as_str().unwrap().rsplit('-').next().unwrap().parse::<u64>().unwrap(); let made: Vec<u64> = log.iter().filter(|v| v["$"] == "ThreadCreated" && ["a", "b"].contains(&v["title"].as_str().unwrap())).map(|v| n(&v["id"])).collect();
     assert_eq!(made.len(), 2); assert!(made.iter().all(|m| n(&log[moved]["act"]) > *m), "{made:?} {}", log[moved]);
 }
+
+/// To-dos added within one second are told apart: a move or a delete is of one of them.
+#[tokio::test] async fn todos_added_in_one_second_have_ids_of_their_own() {
+    let h = hub("todoids").await; let mut ids = std::collections::HashSet::new();
+    for i in 0..6 { let (e, r) = ask(&h, "todos.edit", json!({"thread":"t1","op":"add","text":format!("item {i}")})).await; assert_eq!(r, ok());
+        let d: Value = serde_json::from_str(e[0]["data"].as_str().unwrap()).unwrap(); ids.insert(d["id"].as_str().unwrap().to_string()); }
+    assert_eq!(ids.len(), 6, "{ids:?}");
+}
