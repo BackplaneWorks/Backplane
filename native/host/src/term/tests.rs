@@ -234,6 +234,89 @@ async fn collect_pty(mut sp: pty::Spawned) -> (String, i32) {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn term_new_with_watch_subscribes_in_one_call_and_preserves_output_across_200_runs() {
+    use base64::Engine;
+    let (hub, _home, _work) = hub_in("one-ask").await;
+    let t = get(&hub).unwrap();
+
+    // 1. Older page (no watch: true) does not subscribe on term.new and gets no watched: true
+    let mut old_watch = std::collections::HashSet::new();
+    let r_old = crate::data::term::call(&hub, 0, &mut old_watch, "term.new", &json!({"chat":"t1","cols":80,"rows":24}))
+        .await.unwrap().unwrap();
+    assert_eq!(r_old["key"], "t1");
+    assert!(r_old.get("watched").is_none(), "older callers must not see watched: {r_old}");
+    assert!(!old_watch.contains("t1"));
+
+    // 2. New page (watch: true) subscribes in one call and never loses or doubles bytes across 200 immediate-print runs
+    let mut rx = hub.attach(1);
+    let mut watch = std::collections::HashSet::new();
+    for i in 0..200u32 {
+        watch.clear();
+        while rx.try_recv().is_ok() {}
+        let (head, tail) = (format!("ONEASK_MARK_{i:03}"), "_END");
+        let marker = format!("{head}{tail}");
+        // Split the marker in the command so the PTY echo never contains `marker`; only the printed output line does.
+        assert!(t.input("t1", format!("printf '\\n%s%s\\n' '{head}' '{tail}'\n").into_bytes()).await);
+        let r = crate::data::term::call(&hub, 0, &mut watch, "term.new", &json!({"chat":"t1","cols":80,"rows":24,"watch":true}))
+            .await.unwrap().unwrap();
+        assert_eq!(r["watched"], true, "run {i}: {r}");
+        assert!(watch.contains("t1"), "run {i}: watch must include t1");
+
+        let mut held_g = r["g"].as_u64().unwrap_or(0);
+        let mut held_o = r["o"].as_u64().unwrap_or(0);
+        let mut buf = base64::engine::general_purpose::STANDARD.decode(r["b"].as_str().unwrap_or("")).unwrap();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !String::from_utf8_lossy(&buf).lines().any(|l| l.trim() == marker) {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(!left.is_zero(), "run {i}: marker {marker} lost (got {:?})", String::from_utf8_lossy(&buf));
+            if let Ok(Some(crate::hub::Out::Value(v))) = tokio::time::timeout(left, rx.recv()).await {
+                if let Some(p) = crate::data::term::push_of(&watch, &v) {
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(p["b"].as_str().unwrap_or("")).unwrap();
+                    let g = p["g"].as_u64().unwrap_or(held_g);
+                    let o = p["o"].as_u64().unwrap_or(held_o);
+                    let fresh = if g == held_g && o < held_o {
+                        let skip = (held_o - o) as usize;
+                        if skip >= bytes.len() { &[][..] } else { &bytes[skip..] }
+                    } else {
+                        &bytes[..]
+                    };
+                    buf.extend_from_slice(fresh);
+                    if g != held_g { held_g = g; held_o = o + bytes.len() as u64; }
+                    else { held_o = held_o.max(o + bytes.len() as u64); }
+                }
+            }
+        }
+        // Drain any immediately queued frames so we catch any doubled emission
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        while let Ok(crate::hub::Out::Value(v)) = rx.try_recv() {
+            if let Some(p) = crate::data::term::push_of(&watch, &v) {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(p["b"].as_str().unwrap_or("")).unwrap();
+                let g = p["g"].as_u64().unwrap_or(held_g);
+                let o = p["o"].as_u64().unwrap_or(held_o);
+                let fresh = if g == held_g && o < held_o {
+                    let skip = (held_o - o) as usize;
+                    if skip >= bytes.len() { &[][..] } else { &bytes[skip..] }
+                } else {
+                    &bytes[..]
+                };
+                buf.extend_from_slice(fresh);
+                if g != held_g { held_g = g; held_o = o + bytes.len() as u64; }
+                else { held_o = held_o.max(o + bytes.len() as u64); }
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
+        // Count the printed output line (ignore echoed command `printf '%s\n' '...'`)
+        let printed_lines = text.lines().filter(|l| l.trim() == marker).count();
+        assert_eq!(printed_lines, 1, "run {i}: expected exactly 1 printed line for {marker}, got {printed_lines}");
+    }
+
+    t.kill("t1").await;
+    assert!(wait(5, || t.inner.try_lock().is_ok_and(|g| g.shells.is_empty())).await, "chat shell did not exit");
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn machine_terminal_streams_only_to_its_viewer_and_uses_the_remote_pty() {
     use crate::data::term::machine_owner;
     let (hub, home, _work) = hub_in("machine").await;

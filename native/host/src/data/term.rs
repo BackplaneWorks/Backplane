@@ -200,10 +200,23 @@ pub async fn call(hub: &Arc<Hub>, client: u64, watch: &mut HashSet<String>, m: &
         "term.new" if p.get("chat").is_some() => {
             let chat = s(p, "chat");
             if !key_ok(chat) || !chat_known(hub, chat).await { return Some(Err(err("unknown chat"))) }
+            let do_watch = p.get("watch").and_then(Value::as_bool) == Some(true);
+            if do_watch && !watch.contains(chat) && watch.len() >= MAX_WATCH {
+                return Some(Err(err("watching too many terminals")));
+            }
             t.open_shell(chat, size(p, "cols", 80), size(p, "rows", 24)).await;
-            Ok(t.stream_read(chat, 0, None).await.unwrap_or_else(|| json!({"key":chat})))
+            let mut r = t.stream_read(chat, 0, None).await.unwrap_or_else(|| json!({"key":chat}));
+            if do_watch {
+                watch.insert(chat.to_string());
+                r["watched"] = json!(true);
+            }
+            Ok(r)
         }
         "term.new" => {
+            let do_watch = p.get("watch").and_then(Value::as_bool) == Some(true);
+            if do_watch && watch.len() >= MAX_WATCH {
+                return Some(Err(err("watching too many terminals")));
+            }
             let (project, thread) = (s(p, "project"), s(p, "thread"));
             let (pk, cwd) = if !thread.is_empty() {
                 let pk = hub.model().await.threads.get(thread).map(|x| x.project.clone());
@@ -215,7 +228,14 @@ pub async fn call(hub: &Arc<Hub>, client: u64, watch: &mut HashSet<String>, m: &
                 (project.to_string(), root)
             } else { (String::new(), crate::plat::dirs::home_or_empty()) };
             match t.new_shell(&pk, &cwd, size(p, "cols", 80), size(p, "rows", 24)).await {
-                Ok(k) => Ok(t.stream_read(&k, 0, None).await.unwrap_or_else(|| json!({"key":k}))),
+                Ok(k) => {
+                    let mut r = t.stream_read(&k, 0, None).await.unwrap_or_else(|| json!({"key":k}));
+                    if do_watch {
+                        watch.insert(k);
+                        r["watched"] = json!(true);
+                    }
+                    Ok(r)
+                }
                 Err(e) => Err(json!(e)),
             }
         }
