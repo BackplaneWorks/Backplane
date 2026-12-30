@@ -410,7 +410,13 @@ impl Session {
     }
 
     fn index_path(&self) -> PathBuf { self.dir.join("checkpoints.json") }
-    pub fn checkpoints(&self) -> Vec<Checkpoint> { std::fs::read(self.index_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+    /// The checkpoints as shown and counted: none when their list cannot be read.
+    pub fn checkpoints(&self) -> Vec<Checkpoint> { self.read_checkpoints().unwrap_or_default() }
+    /// The checkpoints for whoever writes the list back or restores from it: a list that is there and cannot be read is an error, never an empty one.
+    fn read_checkpoints(&self) -> Result<Vec<Checkpoint>, String> {
+        let p = self.index_path(); let why = |e: String| format!("the list of checkpoints {} could not be read, so it is left as it is: {e}", p.display());
+        match crate::kept::read(&p).map_err(|e| why(e.to_string()))? { None => Ok(vec![]), Some(b) => serde_json::from_slice(&b).map_err(|e| why(e.to_string())) }
+    }
     fn ck_file(&self, id: u64) -> PathBuf { self.dir.join(format!("{id}.sc")) }
     fn put_index(&self, v: &[Checkpoint]) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
@@ -421,7 +427,7 @@ impl Session {
     pub fn checkpoint_file(&self, file: &str, note: &str, force: bool) -> Result<Option<Checkpoint>, String> {
         if crate::copy::on() { return Ok(None) }
         let Ok(bytes) = std::fs::read(file) else { return Ok(None) };
-        let hash = sha(&bytes); let mut all = self.checkpoints();
+        let hash = sha(&bytes); let mut all = self.read_checkpoints()?;
         if !force && all.iter().rev().find(|c| c.file == file).map_or(false, |c| c.hash == hash) { return Ok(None) }
         let id = all.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
@@ -436,7 +442,7 @@ impl Session {
     /// Puts checkpoint `id` (the newest when None) back as its design file, keeping what is there now as a checkpoint of its own.
     fn restore_file(&self, id: Option<u64>) -> Result<(Checkpoint, Option<Checkpoint>), String> {
         if crate::copy::on() { return Err(crate::copy::HOME_ONLY.into()) }
-        let all = self.checkpoints();
+        let all = self.read_checkpoints()?;
         let ck = match id { Some(i) => all.iter().find(|c| c.id == i), None => all.last() }.cloned().ok_or_else(|| match id { Some(i) => format!("no checkpoint {i} (solidcraft_checkpoint {{action:\"list\"}} shows them)"), None => "there is no checkpoint yet".to_string() })?;
         let bytes = std::fs::read(self.ck_file(ck.id)).map_err(|e| format!("checkpoint {} is gone: {e}", ck.id))?;
         let kept = self.checkpoint_file(&ck.file, &format!("before restoring checkpoint {}", ck.id), false)?;
@@ -1144,7 +1150,7 @@ impl Session {
         let action = a.get("action").and_then(Value::as_str).unwrap_or("list");
         let list = |s: &Session| json!(s.checkpoints().iter().rev().map(|c| json!({"id": c.id, "at": c.at, "file": c.file, "note": c.note, "bytes": c.bytes})).collect::<Vec<_>>());
         match action {
-            "list" => (true, json!({"checkpoints": list(self)})),
+            "list" => match self.read_checkpoints() { Ok(_) => (true, json!({"checkpoints": list(self)})), Err(e) => (false, json!({"error": e})) },
             "save" => {
                 let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let _busy = self.busy(inner, "checkpoint"); let mut notes = vec![];
                 if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }

@@ -706,3 +706,16 @@ async fn opening_another_design_leaves_the_window_on_what_the_person_looks_at() 
     let (ok, v) = r.call("new_design", json!({})).await; assert!(ok, "{v}"); assert!(!r.s.in_window(&r.seam));
     crate::solidcraft::embed::set_file_for_test(&root, "");
 }
+
+/// A list of checkpoints that cannot be read is left alone: nothing is added to it as if it were empty, no older copy is replaced, and the agent is told.
+#[tokio::test]
+async fn an_unreadable_list_of_checkpoints_is_never_written_over() {
+    let r = rig(); let f = r.opened().await; let edit = || r.call("execute", json!({"command":"solid.box","params":{"length":4}}));
+    assert!(edit().await.0); let cks = r.s.checkpoints(); assert_eq!(cks.len(), 1);
+    let list = r._tmp.path().join("home/checkpoints.json"); let copy = list.with_file_name(format!("{}.sc", cks[0].id)); let first = std::fs::read(&copy).unwrap(); let whole = std::fs::read(&list).unwrap();
+    std::fs::write(&list, &whole[..whole.len() / 2]).unwrap();
+    let (ok, v) = edit().await; assert!(ok, "the edit itself goes on: {v}"); assert!(v.to_string().contains("list of checkpoints"), "{v}");
+    assert_eq!(std::fs::read(&list).unwrap(), &whole[..whole.len() / 2]); assert_eq!(std::fs::read(&copy).unwrap(), first);
+    assert!(r.s.checkpoint_file(&f, "n", true).is_err());
+    std::fs::write(&list, &whole).unwrap(); assert!(r.s.checkpoint_file(&f, "n", true).unwrap().is_some()); assert_eq!(r.s.checkpoints().len(), 2);
+}
