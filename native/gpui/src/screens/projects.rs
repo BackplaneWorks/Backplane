@@ -41,7 +41,8 @@ pub struct Projects {
     /// Text a page's Send could not deliver, while the box holds something else: shown over the box with Restore (never merged into it)
     pub restore: Option<String>,
     /// The thread a New thread's reply named (raw id, `<link>~<id>` for a linked machine's), opened once the lists hold it
-    pub made: Option<(String, std::time::Instant)>,
+    /// A slash launch also remembers which thread or project page asked.
+    pub made: Option<(String, Option<(String, Option<String>)>)>,
     /// A first message on its way to the thread just made (kept until its answer, so a refusal gives it back)
     pub sending: Option<String>,
     /// What the hub said when it would not make a page's New thread (its machine away, not linked...): drawn by the box until the next Send
@@ -379,7 +380,7 @@ fn key(this: &mut Backplane, k: Option<Key>, cx: &mut Context<Backplane>) {
 fn open_clone(this: &mut Backplane, v: &str, cx: &mut Context<Backplane>) {
     let (th, pid) = v.split_once('\u{1f}').unwrap_or((v, ""));
     let _ = this.tx.try_send(close_cmd());
-    if !th.is_empty() { this.screens.projects.made = Some((th.to_string(), std::time::Instant::now())); this.adopt_new(cx); } else if !pid.is_empty() { this.open_project(pid.to_string(), cx); }
+    if !th.is_empty() { this.screens.projects.made = Some((th.to_string(), None)); this.adopt_new(cx); } else if !pid.is_empty() { this.open_project(pid.to_string(), cx); }
     cx.notify();
 }
 fn auto_open_job(job: &Value, done: &mut String) -> Option<String> {

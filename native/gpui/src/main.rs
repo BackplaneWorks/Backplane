@@ -336,13 +336,13 @@ impl Backplane {
             // the hub made the thread a New thread asked for (here or on a linked machine): it is opened by the id the reply carries, not looked for in the lists
             // the hub made the thread a New thread asked for (its id in the reply). A page's Send: its text goes to that thread at once, by id (on a linked
             // machine the thread shows here once that machine sends it, which the message makes it do); the window opens it as soon as its lists hold it
-            Event::Data(tag,v) if tag=="created" => { eprintln!("GPUI_LOG {}",serde_json::json!({"created":v,"armed":self.arm_new.is_some(),"first":self.screens.projects.first_send.is_some()})); if let (Some((at,_)),Some(id))=(self.arm_new.clone(),v.as_str().filter(|s|!s.is_empty())) {
+            Event::Data(tag,v) if tag=="created" => { eprintln!("GPUI_LOG {}",serde_json::json!({"created":v,"armed":self.arm_new.is_some(),"first":self.screens.projects.first_send.is_some()})); if let (Some(_),Some(id))=(self.arm_new.clone(),v.as_str().filter(|s|!s.is_empty())) {
                 if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.screens.projects.sending=Some(text.clone()); let _=self.tx.try_send(screens::projects::first_message(id,&text));
                     // made: the text has gone as its first message, so the box empties now (unless the person has typed on since)
                     if self.input.read(cx).content.to_string()==text { self.input.update(cx,|i,cx|i.set(String::new(),cx)); } }
                 self.error.clear();
                 if id.contains('~') { self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it."); }
-                self.screens.projects.made=Some((id.to_string(),at)); self.adopt_new(cx); } cx.notify(); }
+                self.screens.projects.made=Some((id.to_string(),None)); self.adopt_new(cx); } cx.notify(); }
             // /project: the hub made the project (its thread is opened as a New thread's is, `created` next); the command leaves the box. A folder that
             // holds something: the Add project dialog opens on it, where Add takes it as it is
             Event::Data(tag,v) if tag=="project-made" => { let now=self.input.read(cx).content.to_string(); if screens::sidebox::makes_project(&now) { self.input.update(cx,|i,cx|i.set(String::new(),cx)); self.drafts.remove(&self.selected); self.screens.drafts.set(&self.selected,""); let _=self.tx.try_send(Command::Draft(String::new())); } if let Some(n)=v.as_str().filter(|n|!n.is_empty()) { self.note=crate::i18n::trs(n); } cx.notify(); }
@@ -367,7 +367,12 @@ impl Backplane {
                     if v["ok"]!=true {
                         self.error=screens::settings::reply_error(&v);
                     } else if let Some(id)=v["result"]["thread"].as_str() {
-                        if source==self.selected && page==self.project_page && self.input.read(cx).content.as_ref()==sent {
+                        let here = page == self.project_page && (page.is_some() || source == self.selected);
+                        if !here && page.is_none() && self.drafts.get(&source) == Some(&sent) {
+                            self.drafts.remove(&source);
+                            self.screens.drafts.set(&source,"");
+                        }
+                        if here && self.input.read(cx).content.as_ref()==sent {
                             self.screens.pending_draft=None;
                             self.screens.popup_fast=None;
                             self.input.update(cx,|i,cx|i.set(String::new(),cx));
@@ -385,9 +390,11 @@ impl Backplane {
                                 let _=self.tx.try_send(Command::Action("attach-end".into(),serde_json::json!({"attached":path,"thread":id}).to_string()));
                             }
                         }
-                        self.screens.projects.made=Some((id.to_string(),Instant::now()));
-                        if id.contains('~') && v["result"]["unsent"].is_null() {self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it.");}
-                        self.adopt_new(cx);
+                        if here {
+                            self.screens.projects.made=Some((id.to_string(),Some((source,page))));
+                            if id.contains('~') && v["result"]["unsent"].is_null() {self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it.");}
+                            self.adopt_new(cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -1001,6 +1008,11 @@ impl Backplane {
         // A thread of this hub opens at once by that id: the sidebar lists a project's pins and one other thread (the one that runs, if any), so a new
         // idle thread beside a running one is never in the lists and waiting for it there left the window where it was. One on a linked machine waits
         // until that machine has sent it.
+        if let Some((_,Some((source,page)))) = &self.screens.projects.made {
+            if page != &self.project_page || (page.is_none() && source != &self.selected) {
+                self.screens.projects.made = None;
+            }
+        }
         if let Some((id,_))=self.screens.projects.made.clone() { if let Some(q)=screens::projects::open_made(&id,&self.thread_ids()) { self.screens.projects.made=None;self.arm_new=None;self.note.clear();self.select_id(q,cx);self.want_focus=true;return } }
         let Some((at,known))=self.arm_new.as_ref() else {return};
         // (a thread made on a linked machine shows once that machine has pushed it: a few seconds, more while it sets up a worktree)
