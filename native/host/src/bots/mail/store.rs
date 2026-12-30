@@ -1,5 +1,5 @@
 //! The mail journal: one file per conversation, `<home>/mail/<pct(conversation)>.jsonl`, a body per line.
-//! An append first looks at the end of the file: an incomplete last line (a crash mid-write) is cut off, a complete last line must be a valid body, and only then
+//! An append first looks at the end of the file: a torn body is cut off, a missing final newline is supplied, a terminated last line must be a valid body, and only then
 //! the new body is added and fsynced (`sync_data`, plus parent directory fsync on creation) before returning so a durable receipt is never emitted for an un-fsynced body.
 //! Files are opened without following links: the directory must be a real
 //! directory, the file a regular file, and a file written to has exactly one link (a link at `<home>/mail/x.jsonl` would send mail text somewhere else).
@@ -70,7 +70,7 @@ fn truncate_for_repair(p: &Path, cut: u64) -> Result<(), StoreError> {
     f.sync_data().map_err(|_| StoreError::Io)?;
     Ok(())
 }
-/// Append a body to its conversation's file. Ok(true): an incomplete last line was cut off first.
+/// Append a body to its conversation's file. Ok(true): the end of the journal needed repair.
 pub fn append(home: &Path, b: &Body) -> Result<bool, StoreError> {
     let d = dir(home)?; let p = d.join(format!("{}.jsonl", pct(&b.conv.id)));
     let mut f = open(&p, true)?;
@@ -82,7 +82,10 @@ pub fn append(home: &Path, b: &Body) -> Result<bool, StoreError> {
             let end = (cut - off) as usize; let body = &buf[..end.saturating_sub(1)]; let start = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
             if body_parse(&String::from_utf8_lossy(&body[start..])).is_none() { return Err(StoreError::Malformed) }
         }
-        if repaired {
+        // Recovery accepts a complete body even when the write missed just the newline.
+        if repaired && std::str::from_utf8(&buf[(cut - off) as usize..]).ok().and_then(body_parse).is_some() {
+            f.write_all(b"\n").map_err(|_| StoreError::Io)?;
+        } else if repaired {
             #[cfg(windows)]
             {
                 drop(f);
@@ -199,6 +202,18 @@ mod tests {
         let got2 = read(&p);
         assert_eq!(got2.len(), 2);
         assert_eq!(got2[1].mail.id, "m-2");
+
+        // A restart indexes a complete last record without its delimiter. Keep its body too.
+        let mut body3 = body.clone();
+        body3.mail.id = "m-3".into();
+        let mut f = OpenOptions::new().append(true).open(&p).unwrap();
+        f.write_all(body_line(&body3).trim_end().as_bytes()).unwrap();
+        drop(f);
+        assert_eq!(headers(&p).last().unwrap().1.id, "m-3");
+        body3.mail.id = "m-4".into();
+        assert_eq!(append(&dir, &body3), Ok(true));
+        let all = read(&p);
+        assert_eq!(all.iter().map(|b| b.mail.id.as_str()).collect::<Vec<_>>(), ["m-1", "m-2", "m-3", "m-4"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
