@@ -1218,20 +1218,21 @@ impl Bots {
                 }
             });
         }
-        for result in futures_util::future::join_all(launches).await {
+        let mut gone: Vec<String> = vec![];
+        for (result, p) in futures_util::future::join_all(launches).await.into_iter().zip(&plan) {
             match result {
                 Ok(row) => started.push(row),
-                Err((why, detail)) => { failed.push(why); failures.extend(detail); }
+                // (one that did not start on another machine was never in the room)
+                Err((why, detail)) => { failed.push(why); failures.extend(detail); if p.3.is_none() { gone.push(format!("{THREAD}{}", p.0)) } }
             }
         }
-        if !failed.is_empty() { // a member that did not start is no member
+        if !failed.is_empty() { // a member that did not start is no member; one that joined meanwhile stays
             let _tx = self.tx_lock().await;
             let evs = {
                 let w = self.world_read().await;
                 w.room(&rid).cloned().map(|r| {
-                    let keep: Vec<String> = started.iter().map(|s| format!("{THREAD}{}", s["thread"].as_str().unwrap_or(""))).collect();
                     w.also(now_s(), vec![r.set_ev(now_s(), |x| {
-                        x.members.retain(|m| keep.contains(m) || m.strip_prefix(THREAD).map_or(false, farid::is));
+                        x.members.retain(|m| !gone.contains(m));
                         if x.members.is_empty() { x.state = "stopped".into() }
                     }), self.guard_post(&rid, &format!("Not started: {}", failed.join("; ")), &[], true, now_s())])
                 })
