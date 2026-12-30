@@ -400,9 +400,9 @@ pub fn info_about(a: &Info) -> Value {
 // ---- The driver ----
 /// Agt.go: the runner script with the sign-in the settings name (agy.auth, agy.account, agy.gcp.project, agy.gcp.location), when Backplane's pinned
 /// agent is installed; otherwise the person's own `agy` CLI (agy_cli.rs), signed in as they are in a terminal. `prepare` decides.
-pub struct AgyDriver { turn: AgyTurn, st: Acp, cli: Option<std::path::PathBuf>, cs: super::agy_cli::St, bases: Vec<Base>, unset: Vec<&'static str>, need_ssh: bool }
+pub struct AgyDriver { turn: AgyTurn, st: Acp, cli: Option<std::path::PathBuf>, cs: super::agy_cli::St, bases: Vec<Base>, unset: Vec<&'static str>, need_ssh: bool, /** where agy keeps its conversations */ home: String }
 impl AgyDriver {
-    pub fn new() -> AgyDriver { AgyDriver { turn: AgyTurn::default(), st: Acp::default(), cli: None, cs: Default::default(), bases: vec![], unset: vec![], need_ssh: false } }
+    pub fn new() -> AgyDriver { AgyDriver { turn: AgyTurn::default(), st: Acp::default(), cli: None, cs: Default::default(), bases: vec![], unset: vec![], need_ssh: false, home: String::new() } }
     #[cfg(test)] pub fn with_cli(p: &str) -> AgyDriver { AgyDriver { cli: Some(p.into()), ..AgyDriver::new() } }
     /// Whether this turn runs the person's agy CLI.
     #[cfg(test)] pub fn on_cli(&self) -> bool { self.cli.is_some() }
@@ -420,6 +420,7 @@ impl Driver for AgyDriver {
         if standalone { if let Some(p) = super::agy_cli::find_for(std::path::Path::new(&a.home)) {
             let home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
             if let super::agy_cli::Mcp::Skipped(why) = super::agy_cli::ensure_mcp(&super::agy_cli::mcp_config(&home), !a.pcbparts_url.is_empty(), &a.mcp.ids) { self.cs.note = format!("Backplane's tools are not available to Antigravity this turn: {why}.") }
+            self.home = if cfg!(test) { a.home.clone() } else { home.to_string_lossy().into_owned() };
             self.bases = bases_cached(&bases_path(&a.home)); // the probe's folded list: model + effort -> agy's variant
             self.unset = super::agy_cli::storage_unset_here(&home); // the sign-in's store, as it is at this turn's start
             self.need_ssh = super::agy_cli::storage_need_ssh_here(&home);
@@ -443,7 +444,7 @@ impl Driver for AgyDriver {
         e
     }
     fn start(&mut self, a: &TurnIn) -> Vec<String> {
-        if self.cli.is_some() { let note = std::mem::take(&mut self.cs.note); self.cs = super::agy_cli::St { session: a.session.clone(), step: -1, note, ..Default::default() }; return vec![super::agy_cli::input(a)] }
+        if self.cli.is_some() { let note = std::mem::take(&mut self.cs.note); self.cs = super::agy_cli::St { session: a.session.clone(), step: -1, note, live: super::agy_live::Live::new(&self.home), ..Default::default() }; return vec![super::agy_cli::input(a)] }
         self.turn = AgyTurn { acp: AcpTurn { cwd: a.cwd.clone(), mcp: a.mcp_url.clone(), prompt: a.prompt.clone(), text: a.text.clone(), session: a.session.clone(), ask: mode_runtime(&a.runtime) != 3, servers: a.mcp.acp.clone() },
             method: method(a.setting("agy.auth")).into(), mode: mode(&a.runtime).into(), model: a.model.clone() };
         self.st = Acp::default(); vec![init()]
@@ -466,9 +467,10 @@ impl Driver for AgyDriver {
     fn next_turn(&mut self, a: &TurnIn) -> Vec<String> {
         if self.cli.is_none() { return vec![] }
         let session = if !self.cs.session.is_empty() { self.cs.session.clone() } else { a.session.clone() };
-        self.cs = super::agy_cli::St { session, step: -1, ..Default::default() };
+        self.cs = super::agy_cli::St { session, step: -1, live: self.cs.live.next(), ..Default::default() };
         vec![super::agy_cli::input(a)]
     }
+    fn beat(&mut self, quiet: std::time::Duration) -> Vec<Value> { if self.cli.is_some() { super::agy_cli::beat(&mut self.cs, quiet) } else { vec![] } }
     /// Proto.install
     fn install_hint(&self) -> Option<String> { Some("Install Google's Antigravity CLI (agy) and sign in once by running it, or install it under Settings › Agents › Antigravity.".into()) }
     fn exit_why(&self, _code: i32) -> Option<String> {
