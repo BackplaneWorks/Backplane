@@ -442,9 +442,15 @@ impl HubAgent {
                 if last {
                     self.start_http(id, req).await;
                 } else {
-                    let mut g = self.maps.lock().unwrap();
-                    if g.partial.len() < MAX_HTTP_PER_VM {
-                        g.partial.insert(id, req);
+                    let full = {
+                        let mut g = self.maps.lock().unwrap();
+                        if g.partial.len() >= MAX_HTTP_PER_VM { true } else {
+                            g.partial.insert(id, req);
+                            false
+                        }
+                    };
+                    if full {
+                        self.refuse_http(id, 429, "too many requests at once").await;
                     }
                 }
             }
@@ -791,6 +797,24 @@ mod tests {
         for bad in ["https://127.0.0.1:3797", "http://10.0.0.5:3797", "http://example.com", "http://user@127.0.0.1:1", "ftp://127.0.0.1", "nope"] {
             assert!(loopback_authority(bad).is_none(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_full_partial_request_table_replies_to_the_next_upload() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let cfg = HubAgentConfig { token_file: PathBuf::new() };
+        let agent = HubAgent::new(Some(Arc::new(cfg)), "http://127.0.0.1:1", tx);
+        let upload = |id| Msg::HttpReq { id, method: "POST".into(), path: "/attach".into(),
+            headers: vec![], last: false, body: vec![] }.encode().unwrap();
+        for _ in 0..MAX_HTTP_PER_VM {
+            agent.on_frame(&upload(Uuid::new_v4())).await;
+        }
+        assert!(rx.try_recv().is_err());
+        let next = Uuid::new_v4();
+        agent.on_frame(&upload(next)).await;
+        let reply = rx.try_recv().expect("the extra upload needs a reply");
+        assert!(matches!(Msg::decode(&reply.payload), Some(Msg::HttpRep { id, status: 429, last: true, .. }) if id == next));
+        assert_eq!(agent.maps.lock().unwrap().partial.len(), MAX_HTTP_PER_VM);
     }
 
     #[tokio::test]
