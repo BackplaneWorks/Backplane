@@ -1073,7 +1073,7 @@ pub fn gone(pid: u32) -> bool {
 }
 
 #[cfg(test)]
-pub(in crate::agents) mod tests {
+pub(crate) mod tests {
     #[test] fn agents_get_the_temp_folder_the_hub_was_given() {
         let d = crate::plat::tmp::dir("agent-tmp"); let want = d.join("scratch");
         assert_eq!(agent_tmp_from(Some(want.clone())), vec![("TMPDIR", want.clone()), ("CLAUDE_CODE_TMPDIR", want.join("claude"))]);
@@ -1354,11 +1354,11 @@ pub(in crate::agents) mod tests {
         assert!(plan(&sh, &hard, true, &|| None).is_err()); assert_eq!(plan_for(&sh, &hard, true, &|| None, true).unwrap(), (sh.clone(), vec![]));
         assert!(is_standin(&sh, &d) && !is_standin(&sh, &d.join("nope")));
     }
-    /// Which thread wrote or removed each run file.
+    /// Which thread wrote or removed each file of a kind that must stay off the runtime's workers (run files, watched work, the steps' locks).
     static TOUCHED: std::sync::Mutex<Vec<(PathBuf, &'static str, std::thread::ThreadId)>> = std::sync::Mutex::new(vec![]);
-    pub(super) fn note(f: &Path, what: &'static str) { TOUCHED.lock().unwrap().push((f.to_path_buf(), what, std::thread::current().id())); }
-    /// (writes, removals) of the run files under `dir`, and how many of them this thread did itself.
-    pub(in crate::agents) fn touched(dir: &Path) -> (usize, usize, usize) {
+    pub(crate) fn note(f: &Path, what: &'static str) { TOUCHED.lock().unwrap().push((f.to_path_buf(), what, std::thread::current().id())); }
+    /// (writes, removals) of those files under `dir`, and how many of them this thread did itself.
+    pub(crate) fn touched(dir: &Path) -> (usize, usize, usize) {
         let (t, me) = (TOUCHED.lock().unwrap(), std::thread::current().id());
         let mine: Vec<_> = t.iter().filter(|(f, _, _)| f.starts_with(dir)).collect();
         (mine.iter().filter(|x| x.1 == "write").count(), mine.iter().filter(|x| x.1 == "remove").count(), mine.iter().filter(|x| x.2 == me).count())

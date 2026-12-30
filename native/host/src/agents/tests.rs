@@ -1401,6 +1401,19 @@ fn copy_turns_child(copy: bool) -> String {
     assert!(!ag.tool_work_run(T1, &json!({"command":"true","lock":"no/such"})).await.0, "a bad lock name is refused, not ignored"); assert!(!ag.tool_work_run(T1, &json!({"command":" "})).await.0);
     ag.shutdown();
 }
+/// The whole hub runs on this test's one thread, so a file this thread made or removed is one a hub worker waited for.
+#[tokio::test] async fn a_jobs_files_are_made_and_removed_off_the_runtimes_workers() {
+    let (hub, ag, _sd) = codex_start("wk-files").await; let home = hub.cfg.home.join("work");
+    let told = |ev: &[Value]| ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").map(|e| e["text"].as_str().unwrap().to_string());
+    let from = len(&hub).await; assert!(ag.tool_work_run(T1, &json!({"command":"echo built; exit 3","note":"j"})).await.0);
+    let ev = until(&hub, from, 20, |ev| told(ev).is_some()).await; assert_eq!(told(&ev).unwrap(), "[Backplane] Watched work \"j\" ended: exit 3\nbuilt");
+    let gone = || async { let end = Instant::now() + Duration::from_secs(10); while !ag.tool_work_list(T1).await.1["work"].as_array().unwrap().is_empty() { assert!(Instant::now() < end, "the row is dropped once told"); tokio::time::sleep(Duration::from_millis(20)).await } };
+    gone().await; assert_eq!(proc::tests::touched(&home), (1, 2, 0), "made once, `clean` and `exit` removed, none of it here");
+    // no output file: said as ever
+    std::fs::remove_dir_all(&home).unwrap(); std::fs::write(&home, "").unwrap(); let from = len(&hub).await;
+    assert!(ag.tool_work_run(T1, &json!({"command":"true","note":"n"})).await.0); let ev = until(&hub, from, 20, |ev| told(ev).is_some()).await;
+    let t = told(&ev).unwrap(); assert!(t.contains("could not open the output file: "), "{t}"); gone().await; ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn work_run_preserves_shell_vars_pid_specifiers_quotes_and_newlines() {
     let (hub, ag, _sd) = codex_start("wk-expand").await; let from = len(&hub).await;
     let cmd = "X=hello; echo \"brace=${X}\"\nD=/safe/dir; echo \"path=${D}/y\"\necho \"pid=$$\"\nprintf 'spec=%s\\n' '%u/%h/%t/%n/%%'\nA='single \"q\"'\nB=\"double 'q' ${A}\"\nprintf 'q1=%s\\nq2=%s\\n' \"$A\" \"$B\"\nprintf 'env=%s\\n' \"${BACKPLANE_WORK_CMD-UNSET}\"\nE=7; exit \"${E}\"";

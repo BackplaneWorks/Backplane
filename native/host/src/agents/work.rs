@@ -173,9 +173,15 @@ impl Agents {
         tokio::spawn(async move { me.run_work(th, id, cmd, cwd, dl, rx, guard).await });
     }
     async fn run_work(self: Arc<Self>, th: String, id: String, cmd: String, cwd: String, dl: u64, mut stop: watch::Receiver<bool>, guard: Option<std::fs::File>) {
-        let dir = job_dir(&self.hub.cfg.home, &id); let _ = std::fs::create_dir_all(&dir);
-        let outp = dir.join("out"); let _ = std::fs::write(dir.join("cmd"), &cmd);
-        let (so, se) = match std::fs::File::create(&outp).and_then(|f| f.try_clone().map(|g| (f, g))) { Ok(x) => x, Err(e) => { self.work_end(&th, &id, "gone", &format!("could not open the output file: {e}")).await; return } };
+        let dir = job_dir(&self.hub.cfg.home, &id); let outp = dir.join("out");
+        // on the blocking pool, like the two removals at the end: a busy disk takes seconds for a new file, and a hub worker would wait them out
+        let made = super::proc::file_work({ let (dir, outp, cmd) = (dir.clone(), outp.clone(), cmd.clone()); move || {
+            #[cfg(test)] super::proc::tests::note(&dir, "write");
+            let _ = std::fs::create_dir_all(&dir); let _ = std::fs::write(dir.join("cmd"), &cmd);
+            std::fs::File::create(&outp).and_then(|f| f.try_clone().map(|g| (f, g)))
+        } }).await;
+        let Ok(made) = made else { return }; // the hub is stopping: the row stays, and the next one tells how it ended
+        let (so, se) = match made { Ok(x) => x, Err(e) => { self.work_end(&th, &id, "gone", &format!("could not open the output file: {e}")).await; return } };
         // in a memory scope of its own (memscope.rs), the command in an inner sh: after a kill the outer one keeps the scope there until its watcher
         // has looked (a fast eater's sh ends with it, and the scope with them); else it says so in `clean` and ends (SCOPED_WORK_WRAPPER)
         let clean = dir.join("clean");
@@ -214,7 +220,11 @@ impl Agents {
         };
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // anything the command left running in its group
         // nothing in its scope was killed: any word of a kill is another scope's. Else the watcher's last word lands before the end is told
-        let word = if std::fs::remove_file(&clean).is_ok() { None } else { tokio::time::sleep(Duration::from_millis(150)).await; killed.lock().unwrap_or_else(|e| e.into_inner()).take() };
+        let Ok(unharmed) = super::proc::file_work(move || {
+            #[cfg(test)] super::proc::tests::note(&clean, "remove");
+            std::fs::remove_file(&clean).is_ok()
+        }).await else { return };
+        let word = if unharmed { None } else { tokio::time::sleep(Duration::from_millis(150)).await; killed.lock().unwrap_or_else(|e| e.into_inner()).take() };
         let detail = match word { Some(w) => format!("{w}\n{}", tail(&outp)), None => tail(&outp) };
         self.work_end(&th, &id, &status, &detail).await;
     }
@@ -252,7 +262,12 @@ impl Agents {
     async fn work_told(self: &Arc<Self>, th: &str, id: &str, say: Option<String>) {
         if let Some(say) = say { if !self.work_say(th, &end_msg(id), say).await { return } }
         self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
-        let _ = std::fs::remove_file(job_dir(&self.hub.cfg.home, id).join(EXIT));
+        let exit = job_dir(&self.hub.cfg.home, id).join(EXIT);
+        let gone = super::proc::file_work(move || {
+            #[cfg(test)] super::proc::tests::note(&exit, "remove");
+            let _ = std::fs::remove_file(&exit);
+        }).await;
+        if gone.is_err() { return } // (a hub that is stopping leaves both to the next)
         let _g = self.work_lock.lock().await; let rows = self.rows_of(th).await;
         if rows.iter().any(|l| bg::field(l, 0) == bg::clean(id)) { let _ = self.hub.commit_many(&[self.rows_event(th, &bg::drop(&rows, id))]).await; } // (a hub that is stopping leaves it to the next)
     }
