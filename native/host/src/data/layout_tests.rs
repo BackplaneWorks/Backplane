@@ -209,3 +209,25 @@ fn a_saved_source_is_resolved_again_at_every_use_and_a_changed_link_is_not_follo
     }
 }
 
+
+#[test]
+fn restart_keeps_the_last_changed_layout_when_the_device_fills() {
+    let f = fx();
+    let file = f.dir.join("viewer-layouts.json");
+    let store = Store::open(Some(file.clone()));
+    act(&f, &store, "d", "t", "add", json!({"kind":"gerbers","page":"board"}), DESKTOP).unwrap();
+    let mut entry = store.entry("d", "t").unwrap();
+    let layout = entry.drafts.remove("@view.layout:t").unwrap();
+    for i in (1..THREADS_PER_DEVICE).rev() {
+        let mut e = Entry::default();
+        e.drafts.insert(format!("@view.layout:t{i}"), layout.clone());
+        store.put("d", &format!("t{i}"), e);
+    }
+    act(&f, &store, "d", "t", "add", json!({"kind":"schematic"}), DESKTOP).unwrap();
+    store.flush();
+    let reopened = Store::open(Some(file));
+    assert_eq!(reopened.len(), THREADS_PER_DEVICE);
+    reopened.put("d", "new", Entry::default());
+    assert!(reopened.entry("d", "t").is_some());
+    assert!(reopened.entry("d", &format!("t{}", THREADS_PER_DEVICE - 1)).is_none());
+}

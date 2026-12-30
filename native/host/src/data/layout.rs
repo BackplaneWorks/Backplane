@@ -104,9 +104,13 @@ impl Store {
                 let drafts: serde_json::Map<String, Value> = drafts.into_iter().filter(|(k, _)| persisted_key(k, thread)).collect();
                 if !has_layout(&drafts, thread) { continue }
                 let recent = e["recent"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                g.insert((device.clone(), thread.clone()), Entry { drafts, recent, rev: e["rev"].as_u64().unwrap_or(1).max(1), stamp: self.tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed) });
+                g.insert((device.clone(), thread.clone()), Entry { drafts, recent, rev: e["rev"].as_u64().unwrap_or(1).max(1), stamp: e["stamp"].as_u64().unwrap_or(0) });
             }
         }
+        // Rebase the saved order onto this process's counter, including older files without stamps.
+        let mut entries: Vec<_> = g.values_mut().collect();
+        entries.sort_by_key(|e| e.stamp);
+        for e in entries { e.stamp = self.tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
         // the limits hold for what is read back as for what is written
         Self::bound(&mut g, None);
     }
@@ -140,7 +144,7 @@ impl Store {
             let slot = devices.entry(device.clone()).or_insert_with(|| json!({}));
             // only what is root-relative stays on disk: the layout and the picked board (`@view.file` & co. hold the absolute path the desktop derives)
             let kept: serde_json::Map<String, Value> = e.drafts.iter().filter(|(k, _)| persisted_key(k, thread)).map(|(k, v)| (k.clone(), v.clone())).collect();
-            slot[thread] = json!({"drafts": kept, "recent": e.recent, "rev": e.rev});
+            slot[thread] = json!({"drafts": kept, "recent": e.recent, "rev": e.rev, "stamp": e.stamp});
         }
         let body = json!({"version": 1, "devices": devices}).to_string();
         if *written == body { return }
