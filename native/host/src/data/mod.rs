@@ -2594,10 +2594,15 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             // it began already: what was chosen since stands
             let began = first.is_some() || (again && far);
             let mut stands = again.then(|| first.as_ref().map_or("", |e| s(e, "text")).to_string());
+            // what fails from here on names the thread, which is there; its first message was not sent
+            let made = |mut e: Value| {
+                if !e.is_object() { e = json!({"message": e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())}); }
+                e["thread"] = json!(id); e
+            };
             if !began {
-                rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await?;
-                if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await?; }
-                if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await?; }
+                rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await.map_err(made)?;
+                if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await.map_err(made)?; }
+                if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await.map_err(made)?; }
             }
             // (a thread just made on a linked machine is not in the mirror yet: its first message goes straight there)
             if has_text && !began {
@@ -2607,14 +2612,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                 } else {
                     send_message(hub, c, &id, s(p, "text"), client_id, &atts, &Value::Null, &Value::Null).await.map(|_| ())
                 };
-                if let Err(mut e) = sent {
-                    if !e.is_object() {
-                        let msg = e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string());
-                        e = json!({"message": msg});
-                    }
-                    e["thread"] = json!(id);
-                    return Err(e);
-                }
+                if let Err(e) = sent { return Err(made(e)) }
                 if again { stands = Some(s(p, "text").to_string()) } // (made by an earlier try that ended before its message: this one sent it)
             }
             let answer = |thread: Value| { let mut a = json!({"thread":thread}); if let Some(t) = &stands { a["text"] = json!(t) } a };
