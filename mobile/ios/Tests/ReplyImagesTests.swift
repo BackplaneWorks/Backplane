@@ -16,3 +16,12 @@ for file in paths + ["/workspace/bots/b1/reports/a + b#1%.png"] {
     }
 }
 print("Reply image layout and requests passed")
+
+do {
+    let prose = String(repeating: "plain text ", count: 400)
+    let names = ["/fig/a.png", "/fig/b.png"]
+    let split = ReplyImages.layout("/fig/a.png\n\(prose)\n/fig/b.png", images: names)
+    precondition(split.slots == [[names[0]], [names[1]]] && split.text.contains(prose))
+    precondition(ReplyImages.layout("/fig/\na.png", images: names).slots == [[names[0]]])
+    precondition(ReplyImages.layout("a.png", images: names + ["a.png"]).slots == [["a.png"]])
+}
