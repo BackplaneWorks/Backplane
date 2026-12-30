@@ -32,3 +32,7 @@ enum SurfaceRoute: Equatable {
     /// The thread, at its request when `ask` is given: the app's own link for the Live Activity.
     static func thread(_ hub: String, _ thread: String, ask: String = "") -> URL { url("island", ask.isEmpty ? ["hub": hub, "thread": thread] : ["hub": hub, "thread": thread, "ask": ask]) }
 }
+
+extension Overview.RowAt {
+    var destination: URL { SurfaceRoute.thread(hub, row.thread) }
+}

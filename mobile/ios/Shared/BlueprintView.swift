@@ -114,8 +114,8 @@ private struct NodeView: View {
         case "divider": Divider()
         case "spacer": Spacer(minLength: 0)
         case "button": button
-        case "asks": LiveAsks(asks: cx.glance?.asks ?? [], max: node.int("max", cx.size == .large ? 3 : 1), hub: cx.hub, widget: cx.widget, old: cx.old != nil)
-        case "threads": LiveThreads(rows: cx.glance?.threads ?? [], max: node.int("max", cx.size == .large ? 5 : 2), hub: cx.hub)
+        case "asks": LiveAsks(asks: (cx.glance?.asks ?? []).map { .init(hub: cx.hub, hubName: "", ask: $0) }, max: node.int("max", cx.size == .large ? 3 : 1), widget: cx.widget, old: cx.old != nil)
+        case "threads": LiveThreads(rows: (cx.glance?.threads ?? []).map { .init(hub: cx.hub, hubName: "", row: $0) }, max: node.int("max", cx.size == .large ? 5 : 2))
         default: EmptyView()
         }
     }
@@ -251,11 +251,9 @@ struct SurfaceStop: AppIntent {
 
 /// Requests, each with the buttons it may have here.
 struct LiveAsks: View {
-    let asks: [Glance.Ask]
+    let asks: [Overview.AskAt]
     let max: Int
-    let hub: String
     let widget: String
-    var hubOf: ((Glance.Ask) -> String)?
     /// No computer answers now: the request may be gone, so it is opened, not answered.
     var old = false
     var body: some View {
@@ -263,7 +261,7 @@ struct LiveAsks: View {
             Label(Tr.k("surface.needs.none"), systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(asks.prefix(Swift.max(1, max))) { a in AskRow(ask: a, hub: hubOf?(a) ?? hub, widget: widget, old: old) }
+                ForEach(asks.prefix(Swift.max(1, max))) { a in AskRow(ask: a.ask, hub: a.hub, widget: widget, old: old) }
                 if asks.count > max { Text(Tr.surface_more(n: asks.count - max)).font(.caption).foregroundStyle(.secondary) }
             }
         }
@@ -291,14 +289,12 @@ struct AskRow: View {
     }
 }
 struct LiveThreads: View {
-    let rows: [Glance.Row]
+    let rows: [Overview.RowAt]
     let max: Int
-    let hub: String
-    var hubOf: ((Glance.Row) -> String)?
     var body: some View {
         if rows.isEmpty { Label(Tr.k("surface.threads.none"), systemImage: "moon.zzz.fill").font(.subheadline).foregroundStyle(.secondary) } else {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(rows.prefix(Swift.max(1, max))) { r in Link(destination: SurfaceRoute.thread(hubOf?(r) ?? hub, r.thread)) { ThreadLine(row: r) } }
+                ForEach(rows.prefix(Swift.max(1, max))) { r in Link(destination: r.destination) { ThreadLine(row: r.row) } }
                 if rows.count > max { Text(Tr.surface_more(n: rows.count - max)).font(.caption).foregroundStyle(.secondary) }
             }
         }
