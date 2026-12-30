@@ -66,12 +66,61 @@ pub fn choice_in(root: &Path, fab_files: &[(String, String)], board: &str, defau
 pub fn tier_of(s: &str) -> String { if s == "extra" { "extra".into() } else { "free".into() } }
 
 /// Keep the person's pick (and what revision they have seen). Refused on a copy.
-pub fn write(root: &Path, fab: &str, kind: &str, options: &Value, tier: &str, rev_seen: u64) -> Result<(), String> {
+pub fn write(root: &Path, previous: &Choice, fab: &str, kind: &str, options: &Value, tier: &str, rev_seen: u64) -> Result<(), String> {
     if crate::copy::on() { return Err(crate::copy::HOME_ONLY.into()) }
     if !KINDS.contains(&kind) { return Err(format!("{kind} is not a board kind (one of {})", KINDS.join(", "))) }
-    let p = root.join(FILE);
-    std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
+    let mut p = root.join(FILE);
+    // Replace the target, keeping a project's link to shared settings in place.
+    if p.is_symlink() {
+        match crate::plat::fs::canonicalize(&p) {
+            Ok(target) => p = target,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {} // write through a dangling link below
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let existing = match std::fs::metadata(&p) {
+        Ok(m) if m.is_file() => true,
+        Ok(_) => return Err(format!("{FILE} is not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e.to_string()),
+    };
+    if previous.by != "picked" && existing {
+        let loaded = crate::kept::or_aside(&p, |bytes| {
+            let v = serde_json::from_slice::<Value>(bytes).ok()?;
+            (!v["fab"].as_str()?.is_empty()).then_some(())
+        });
+        if loaded.is_some() { return Err(format!("{FILE} changed. Reopen the fab panel before saving.")) }
+        if p.try_exists().map_err(|e| e.to_string())? { return Err(format!("Could not set aside {FILE}")) }
+    }
     let text = serde_json::to_string_pretty(&json!({"fab": fab, "kind": kind, "options": options, "tier": tier_of(tier), "rev_seen": rev_seen})).unwrap() + "\n";
-    std::fs::write(&p, text).map_err(|e| e.to_string())
+    if p.is_symlink() { return std::fs::write(&p, text).map_err(|e| e.to_string()) }
+    crate::files::syncsafe::write_atomic(&p, text.as_bytes()).map_err(|e| e.to_string())
 }
 
+#[test]
+fn a_broken_pick_survives_saving_defaults() {
+    let root = crate::plat::tmp::dir("fab-broken-pick");
+    let file = root.join(FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let original = r#"{"fab":"custom","options":{"layers":6"#;
+    std::fs::write(&file, original).unwrap();
+    let c = choice_in(&root, &[], "", "default");
+    write(&root, &c, "new", &c.kind, &c.options, &c.tier, 1).unwrap();
+    assert_eq!(choice_in(&root, &[], "", "default").fab, "new");
+    assert_eq!(crate::kept::aside(file.parent().unwrap()), [("fab-profile.json".to_string(), original.as_bytes().to_vec())]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_profile_stays_linked() {
+    let root = crate::plat::tmp::dir("fab-linked");
+    let file = root.join(FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("shared.json", &file).unwrap();
+    for fab in ["first", "second"] {
+        let c = choice_in(&root, &[], "", "default");
+        write(&root, &c, fab, &c.kind, &c.options, &c.tier, 1).unwrap();
+        assert!(file.is_symlink());
+        assert_eq!(choice_in(&root, &[], "", "default").fab, fab);
+    }
+}

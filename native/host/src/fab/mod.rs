@@ -142,7 +142,7 @@ pub async fn act_in(hub: &Arc<Hub>, root: Option<PathBuf>, a: &Value) -> Result<
                 let c = choice(r); let p = profile_of(&home, &c.fab)?; let id = sv(&a, "id");
                 if !p.stackups.iter().any(|s| s.id == id) { return Err(format!("{id:?} is not a stackup the fab publishes")) }
                 let mut o = if c.options.is_object() { c.options.clone() } else { json!({}) }; o["stackup"] = json!(id);
-                project::write(r, &c.fab, &c.kind, &o, &c.tier, c.rev_seen)?;
+                project::write(r, &c, &c.fab, &c.kind, &o, &c.tier, c.rev_seen)?;
                 view_in(&home, Some(r))
             }
             "pick" | "seen" => {
@@ -153,7 +153,7 @@ pub async fn act_in(hub: &Arc<Hub>, root: Option<PathBuf>, a: &Value) -> Result<
                 let kind = if sv(&a, "kind").is_empty() || action == "seen" { c.kind.clone() } else { sv(&a, "kind").to_string() };
                 let options = match a.get("options") { Some(o @ Value::Object(_)) if action == "pick" => o.clone(), _ => c.options.clone() };
                 let tier = if action == "pick" && !sv(&a, "tier").is_empty() { sv(&a, "tier").to_string() } else { c.tier.clone() };
-                project::write(r, &fab, &kind, &options, &tier, p.rev)?;
+                project::write(r, &c, &fab, &kind, &options, &tier, p.rev)?;
                 // a rules file that has the fab's rules follows the new pick (below, through KiCad when it is open)
                 let mut v = view_in(&home, Some(r))?;
                 if drc_plan(r, &p, &choice(r)).map_or(false, |(dru, _)| drc::present(&std::fs::read_to_string(&dru).unwrap_or_default())) { v["_rewrite"] = json!(true) }
@@ -267,7 +267,7 @@ mod tests {
         let r = crate::plat::tmp::dir("fab-tool-project");
         let home = crate::plat::tmp::dir("fab-tool-home");
         put(r.join("boards/a/a.kicad_pro"), "{}");
-        project::write(&r, "jlcpcb", "pcb", &json!({"layers": 4, "thickness_mm": 1.6}), "free", 1).unwrap();
+        project::write(&r, &choice(&r), "jlcpcb", "pcb", &json!({"layers": 4, "thickness_mm": 1.6}), "free", 1).unwrap();
         let full = view_in(&home, Some(&r)).unwrap();
         let compact = tool_view(full.clone(), &json!({}));
         assert_eq!(tool_view(full.clone(), &json!({"action": "get"})), compact);
