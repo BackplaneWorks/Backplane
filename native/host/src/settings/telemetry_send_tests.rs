@@ -26,6 +26,128 @@ fn packaged_configuration_requires_the_real_endpoint_and_stamped_channel() {
 
 // ---- the planner and the outbox ----
 
+fn view(day: &str, now: u64) -> View {
+    View { reset: "0:".into(), ver: "0.16.2".into(), ch: "release".into(), os: "linux".into(), arch: "x64".into(), day: day.into(), now }
+}
+
+#[test]
+fn heartbeat_wire_payload_matches_active_metadata_exactly() {
+    let id = uuid(&[7; 16]);
+    let v = view("2026-12-29", 1_798_502_400);
+    let st = plan(&Tm::default(), &v, &id, "");
+    let hb = st.queue.iter().find(|e| e.e == "heartbeat").expect("heartbeat queued");
+    assert!(clean(hb));
+    let obj = ev_json(hb);
+    let map = obj.as_object().unwrap();
+    assert_eq!(map.keys().map(String::as_str).collect::<Vec<_>>(), ["e", "day", "id", "share", "ver", "ch", "os", "arch"]);
+    assert_eq!(obj, json!({"e": "heartbeat", "day": "2026-12-29", "id": id, "share": true, "ver": "0.16.2", "ch": "release", "os": "linux", "arch": "x64"}));
+    // invalid heartbeat fields are rejected by clean()
+    let mut bad_prev = hb.clone(); bad_prev.prev = "0.16.1".into(); assert!(!clean(&bad_prev));
+    let mut bad_pow = hb.clone(); bad_pow.pow = "abc".into(); assert!(!clean(&bad_pow));
+    let mut bad_share = hb.clone(); bad_share.share = false; assert!(!clean(&bad_share));
+    let mut bad_held = hb.clone(); bad_held.held = true; assert!(!clean(&bad_held));
+}
+
+#[test]
+fn planner_emits_one_heartbeat_per_utc_day_without_ui_actions_and_rolls_over() {
+    let id = uuid(&[9; 16]);
+    let id2 = uuid(&[10; 16]);
+    let day1 = view("2026-12-29", 1_798_502_400);
+    let st1 = plan(&Tm::default(), &day1, &id, "");
+    assert_eq!(st1.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "heartbeat"]);
+    assert_eq!(st1.heartbeat_day, "2026-12-29");
+    assert_eq!(st1.today, "");
+
+    // second pass same UTC day: no duplicate heartbeat (even after queue was acknowledged)
+    let mut acked = st1.clone(); acked.queue.clear();
+    let st2 = plan(&acked, &day1, &id2, "");
+    assert!(st2.queue.is_empty());
+    assert_eq!(st2.id, id);
+    assert_eq!(st2.heartbeat_day, "2026-12-29");
+
+    // clock jitter backwards across midnight does not re-emit yesterday
+    let jitter = view("2026-12-28", day1.now - 5);
+    let st_jitter = plan(&st2, &jitter, &id2, "");
+    assert!(st_jitter.queue.is_empty());
+    assert_eq!(st_jitter.heartbeat_day, "2026-12-29");
+
+    // next UTC day rolls over and emits exactly one heartbeat, still zero active events
+    let day2 = view("2026-12-30", day1.now + 86400);
+    let st3 = plan(&st2, &day2, &id2, "");
+    assert_eq!(st3.queue.len(), 1);
+    assert_eq!((st3.queue[0].e.as_str(), st3.queue[0].day.as_str()), ("heartbeat", "2026-12-30"));
+    assert_eq!(st3.heartbeat_day, "2026-12-30");
+    assert_eq!(st3.today, "");
+
+    // duplicate heartbeat for same day in queue is deduplicated by tidy()
+    let mut dup = st3.clone();
+    dup.heartbeat_day.clear();
+    let st4 = plan(&dup, &day2, &id2, "");
+    assert_eq!(st4.queue.iter().filter(|e| e.e == "heartbeat" && e.day == "2026-12-30").count(), 1);
+
+    // expiry after 7 days and queue cap (200) drop oldest daily events first
+    let mut old_hb = st3.queue[0].clone(); old_hb.made = day2.now - WEEK - 1;
+    let mut st_exp = st3.clone(); st_exp.queue = vec![old_hb];
+    let st_exp = plan(&st_exp, &day2, &id2, "");
+    assert!(st_exp.queue.is_empty(), "heartbeat older than 7 days expires");
+
+    let mut st_cap = st3.clone();
+    st_cap.queue = vec![Ev { e: "update".into(), day: "2026-12-29".into(), share: true, id: id.clone(), ver: "0.16.2".into(), prev: "0.16.1".into(), ch: "release".into(), os: "linux".into(), arch: "x64".into(), pow: String::new(), made: day2.now, held: false }];
+    for i in 0..205u32 {
+        let d = format!("2026-{:02}-{:02}", 1 + (i / 28), 1 + (i % 28));
+        st_cap.queue.push(Ev { e: "heartbeat".into(), day: d, share: true, id: id.clone(), ver: "0.16.2".into(), prev: String::new(), ch: "release".into(), os: "linux".into(), arch: "x64".into(), pow: String::new(), made: day2.now, held: false });
+    }
+    let st_cap = plan(&st_cap, &day2, &id2, "");
+    assert_eq!(st_cap.queue.len(), MAX_QUEUE);
+    assert_eq!(st_cap.queue[0].e, "update", "cap drops oldest daily events before update");
+
+    // legacy state.json without heartbeat_day deserializes cleanly and queues today's heartbeat
+    let legacy: Tm = serde_json::from_str(&format!(r#"{{"id":"{id}","ver":"0.16.2","today":"2026-12-29","share":true,"reset":"0:","queue":[],"next":0,"busy":0,"seen":true}}"#)).unwrap();
+    assert_eq!(legacy.heartbeat_day, "");
+    let upgraded = plan(&legacy, &day1, &id2, "");
+    assert_eq!(upgraded.id, id);
+    assert_eq!(upgraded.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["heartbeat"]);
+}
+
+#[test]
+fn reset_rotates_id_and_emits_fresh_heartbeat_and_kill_switches_block_sending() {
+    let id1 = uuid(&[11; 16]);
+    let id2 = uuid(&[12; 16]);
+    let v1 = view("2026-12-29", 1_798_502_400);
+    let st1 = plan(&Tm::default(), &v1, &id1, "");
+    let mut v2 = v1.clone(); v2.reset = "1:".into();
+    let st2 = plan(&st1, &v2, &id2, "");
+    assert_eq!(st2.id, id2);
+    assert_eq!(st2.queue.iter().map(|e| (e.e.as_str(), e.id.as_str())).collect::<Vec<_>>(), [("install", id2.as_str()), ("heartbeat", id2.as_str())]);
+
+    // kill switches close the gate (blocking install, active, heartbeat and usage alike)
+    let clean_env = |_: &str| String::new();
+    assert!(gate(&clean_env, false));
+    assert!(!gate(&clean_env, true), "--sandbox");
+    for (k, v) in [("DO_NOT_TRACK", "1"), ("BACKPLANE_TELEMETRY", "0"), ("BACKPLANE_TELEMETRY", "off"), ("CI", "true"), ("BACKPLANE_SANDBOX", "1")] {
+        assert!(!gate(&|name| if name == k { v.into() } else { String::new() }, false), "{k}={v}");
+    }
+}
+
+#[test]
+fn active_allowlist_stays_limited_to_the_seven_ui_actions() {
+    let allowed = ["turn.start", "thread.create", "bots.say", "bots.post", "project.new", "project.add", "thread.fork"];
+    for m in allowed { assert!(human_method(m), "{m} must be allowlisted"); }
+    for m in ["view.update", "view.open", "hello", "setting.set", "telemetry.notice", "telemetry.choice", "thread.list", "project.list", "heartbeat", "turn.stop", "bots.list"] {
+        assert!(!human_method(m), "{m} must not trigger active");
+    }
+}
+
+#[test]
+fn ready_core_and_ready_heartbeat_separate_batches() {
+    let id = uuid(&[13; 16]);
+    let v = view("2026-12-29", 1_798_502_400);
+    let mut st = plan(&Tm::default(), &v, &id, "2026-12-29");
+    for e in st.queue.iter_mut().filter(|e| e.e == "install") { e.pow = "1".into(); }
+    assert_eq!(ready_core(&st.queue, v.now).iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "active"]);
+    assert_eq!(ready_heartbeat(&st.queue, v.now).iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["heartbeat"]);
+}
+
 // ---- end to end: a hub, a loopback receiver ----
 
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -40,14 +162,15 @@ fn alone(name: &str) -> bool {
     true
 }
 /// A receiver on 127.0.0.1 that checks the signature and answers `status`; keeps each accepted body.
-struct Recv { port: u16, bodies: Arc<StdMutex<Vec<Value>>>, status: Arc<AtomicU64> }
+/// If `reject_heartbeat` is set, any request containing `e == "heartbeat"` receives HTTP 400 (simulating an older receiver) and is not recorded as accepted.
+struct Recv { port: u16, bodies: Arc<StdMutex<Vec<Value>>>, seen: Arc<StdMutex<Vec<(u16, Value)>>>, status: Arc<AtomicU64>, reject_heartbeat: Arc<AtomicBool> }
 async fn receiver() -> Recv {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
-    let (bodies, status) = (Arc::new(StdMutex::new(vec![])), Arc::new(AtomicU64::new(202)));
-    let (b2, s2) = (bodies.clone(), status.clone());
+    let (bodies, seen, status, reject_heartbeat) = (Arc::new(StdMutex::new(vec![])), Arc::new(StdMutex::new(vec![])), Arc::new(AtomicU64::new(202)), Arc::new(AtomicBool::new(false)));
+    let (b2, seen2, s2, rh2) = (bodies.clone(), seen.clone(), status.clone(), reject_heartbeat.clone());
     tokio::spawn(async move { loop {
         let Ok((mut sock, _)) = l.accept().await else { return };
-        let (b3, s3) = (b2.clone(), s2.clone());
+        let (b3, seen3, s3, rh3) = (b2.clone(), seen2.clone(), s2.clone(), rh2.clone());
         tokio::spawn(async move {
             let mut buf = vec![]; let mut chunk = [0u8; 4096];
             let (head, body) = loop {
@@ -62,12 +185,15 @@ async fn receiver() -> Recv {
             let h = |k: &str| head.lines().find_map(|l| { let (a, b) = l.split_once(':')?; a.trim().eq_ignore_ascii_case(k).then(|| b.trim().to_string()) }).unwrap_or_default();
             let ts: u64 = h("X-Backplane-Timestamp").parse().unwrap_or(0);
             let genuine = h("X-Backplane-Key") == "dev-test" && crate::net::sign::check(KEY, now_ms() / 1000, ts, &body, &h("X-Backplane-Signature")) && h("Content-Type") == "application/json";
-            let code = if !genuine { 401 } else { s3.load(Relaxed) as u16 };
-            if genuine && code == 202 { b3.lock().unwrap().push(serde_json::from_str(&body).unwrap_or(Value::Null)); }
+            let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let has_hb = parsed["events"].as_array().map_or(false, |evs| evs.iter().any(|e| e["e"] == "heartbeat"));
+            let code = if !genuine { 401 } else if rh3.load(Relaxed) && has_hb { 400 } else { s3.load(Relaxed) as u16 };
+            if genuine { seen3.lock().unwrap().push((code, parsed.clone())); }
+            if genuine && code == 202 { b3.lock().unwrap().push(parsed); }
             let _ = sock.write_all(format!("HTTP/1.1 {code} X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await;
         });
     } });
-    Recv { port, bodies, status }
+    Recv { port, bodies, seen, status, reject_heartbeat }
 }
 fn tcfg(port: u16) -> Cfg { Cfg { url: format!("http://127.0.0.1:{port}/api/v1/events"), kid: "dev-test".into(), key: KEY.into(), channel: "dev".into() } }
 async fn hub(name: &str) -> crate::hub::TestHub {
@@ -110,14 +236,16 @@ fn sent_kinds(r: &Recv) -> Vec<String> { r.bodies.lock().unwrap().iter().flat_ma
     let _g = SERIAL.lock().await; let r = receiver().await; let h = hub("replay").await; let c = tcfg(r.port);
     set(&h, &[("onboard.done", "1"), (tc::NOTICE, "chosen")]).await;
     r.status.store(503, Relaxed); ALLOWED.store(true, Relaxed); human(); job(&h, &c).await;
-    let st = load_state(&h.cfg.home).unwrap(); assert_eq!(st.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "active"]); assert!(st.next > now_ms() / 1000);
+    let st = load_state(&h.cfg.home).unwrap(); assert_eq!(st.queue.iter().map(|e| e.e.as_str()).collect::<Vec<_>>(), ["install", "active", "heartbeat"]); assert!(st.next > now_ms() / 1000);
     // a receiver down: nothing sent again before the backoff
     r.status.store(202, Relaxed); job(&h, &c).await; assert!(r.bodies.lock().unwrap().is_empty());
     // "restart": the in-memory state goes; the file is all that is left (the backoff is let lapse)
-    let mut st = load_state(&h.cfg.home).unwrap(); st.next = 0; write_private(&h.cfg.home, "state.json", &serde_json::to_string(&st).unwrap()).unwrap(); HUMAN.store(0, Relaxed);
+    let mut st = load_state(&h.cfg.home).unwrap(); st.next = 0; write_private(&h.cfg.home, "state.json", &serde_json::to_string(&st).unwrap()).unwrap(); write_private(&h.cfg.home, "state.backup.json", &serde_json::to_string(&st).unwrap()).unwrap(); HUMAN.store(0, Relaxed);
     job(&h, &c).await; job(&h, &c).await;
-    assert_eq!(sent_kinds(&r), ["install", "active"], "each queued event once, the outbox's own"); assert!(load_state(&h.cfg.home).unwrap().queue.is_empty());
-    let id = load_state(&h.cfg.home).unwrap().id; assert!(r.bodies.lock().unwrap()[0]["events"].as_array().unwrap().iter().all(|e| e["id"] == id.as_str()));
+    assert_eq!(sent_kinds(&r), ["install", "active", "heartbeat"], "each queued event once, the outbox's own"); assert!(load_state(&h.cfg.home).unwrap().queue.is_empty());
+    let id = load_state(&h.cfg.home).unwrap().id;
+    assert_eq!(r.bodies.lock().unwrap().len(), 2, "core batch first, heartbeat in its own separate batch");
+    assert!(r.bodies.lock().unwrap().iter().flat_map(|b| b["events"].as_array().unwrap()).all(|e| e["id"] == id.as_str()));
 }
 #[tokio::test] async fn nothing_but_the_documented_fields_and_numbers_ever_leaves() {
     if alone("settings::telemetry_send::tests::nothing_but_the_documented_fields_and_numbers_ever_leaves") { return }
@@ -235,12 +363,116 @@ async fn failed_persistence_sends_nothing_and_a_replacement_id_never_inherits_us
     let id = load_state(home).unwrap().id;
     tu::count(&[json!({"$":"ThreadCreated","id":"t"})], now_ms()/1000 - 86400);
     job(&h, &c).await;
-    assert_eq!(sent_kinds(&r), ["install", "usage"]);
+    assert_eq!(sent_kinds(&r), ["install", "heartbeat", "usage"]);
     std::fs::remove_file(d.join("state.json")).unwrap();
     job(&h, &c).await;
     assert_eq!(load_state(home).unwrap().id, id);
     for f in ["state.json", "state.backup.json"] { std::fs::remove_file(d.join(f)).unwrap(); }
     job(&h, &c).await;
     assert_ne!(load_state(home).unwrap().id, id);
-    assert_eq!(sent_kinds(&r), ["install", "usage", "install"]);
+    assert_eq!(sent_kinds(&r), ["install", "heartbeat", "usage", "install", "heartbeat"]);
+}
+
+#[tokio::test]
+async fn running_hub_emits_daily_heartbeat_with_zero_ui_actions_and_rolls_over() {
+    if alone("settings::telemetry_send::tests::running_hub_emits_daily_heartbeat_with_zero_ui_actions_and_rolls_over") { return }
+    let _g = SERIAL.lock().await; let r = receiver().await; let h = hub("hb-daily").await; let c = tcfg(r.port);
+    // uncompleted onboarding (no notice recorded yet): sends nothing
+    set(&h, &[("onboard.step", "welcome")]).await;
+    job(&h, &c).await;
+    assert!(r.bodies.lock().unwrap().is_empty(), "uncompleted onboarding sends no heartbeat");
+    assert!(!dir(&h.cfg.home).join("state.json").exists());
+
+    // onboarding completed with telemetry allowed, zero UI actions
+    call(&h, "telemetry.notice.act", json!({"action": "setup"})).await;
+    set(&h, &[("onboard.done", "1")]).await;
+    job(&h, &c).await;
+    job(&h, &c).await; // second pass same UTC day must not duplicate heartbeat
+    assert_eq!(sent_kinds(&r), ["install", "heartbeat"], "zero UI actions => install + one heartbeat, no active");
+    {
+        let bodies = r.bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2, "install and heartbeat go in separate requests");
+        assert_eq!(bodies[0]["events"].as_array().unwrap().len(), 1);
+        assert_eq!(bodies[0]["events"][0]["e"], "install");
+        assert_eq!(bodies[1]["events"].as_array().unwrap().len(), 1);
+        let hb = &bodies[1]["events"][0];
+        assert_eq!(hb["e"], "heartbeat");
+        assert_eq!(hb.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), ["e", "day", "id", "share", "ver", "ch", "os", "arch"]);
+        assert_eq!(hb["share"], true);
+    }
+
+    // simulate UTC day rollover by rewinding persisted heartbeat_day to yesterday
+    let mut st = load_state(&h.cfg.home).unwrap();
+    st.heartbeat_day = day_of(now_ms() / 1000 - 86400);
+    let data = serde_json::to_string(&st).unwrap();
+    write_private(&h.cfg.home, "state.json", &data).unwrap();
+    write_private(&h.cfg.home, "state.backup.json", &data).unwrap();
+    job(&h, &c).await;
+    job(&h, &c).await;
+    assert_eq!(sent_kinds(&r), ["install", "heartbeat", "heartbeat"], "next UTC day sends one more heartbeat, still no active");
+
+    // reset-id rotates identity and emits fresh install + heartbeat under new id
+    let old_id = load_state(&h.cfg.home).unwrap().id;
+    set(&h, &[("telemetry.reset", "1")]).await;
+    job(&h, &c).await;
+    let new_id = load_state(&h.cfg.home).unwrap().id;
+    assert_ne!(new_id, old_id);
+    assert_eq!(sent_kinds(&r), ["install", "heartbeat", "heartbeat", "install", "heartbeat"]);
+    let last_hb = r.bodies.lock().unwrap().last().unwrap()["events"][0].clone();
+    assert_eq!(last_hb["e"], "heartbeat");
+    assert_eq!(last_hb["id"], new_id.as_str());
+
+    // opt-out clears everything and sends nothing further
+    set(&h, &[("telemetry.share", "off")]).await;
+    let before = r.bodies.lock().unwrap().len();
+    job(&h, &c).await;
+    assert_eq!(r.bodies.lock().unwrap().len(), before);
+    assert!(!dir(&h.cfg.home).join("state.json").exists());
+}
+
+#[tokio::test]
+async fn older_receiver_rejecting_heartbeat_never_costs_install_update_active_or_usage() {
+    if alone("settings::telemetry_send::tests::older_receiver_rejecting_heartbeat_never_costs_install_update_active_or_usage") { return }
+    let _g = SERIAL.lock().await; let r = receiver().await; let h = hub("hb-compat").await; let c = tcfg(r.port);
+    r.reject_heartbeat.store(true, Relaxed);
+    set(&h, &[("onboard.done", "1"), (tc::NOTICE, "chosen")]).await;
+
+    // 1. Fresh install + UI action: install & active arrive together (202), heartbeat gets 400 in its own batch without backoff
+    ALLOWED.store(true, Relaxed);
+    human();
+    job(&h, &c).await;
+    assert_eq!(sent_kinds(&r), ["install", "active"], "heartbeat 400 never drops or delays install or active");
+    {
+        let seen = r.seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "two separate HTTP requests: core, then heartbeat");
+        assert_eq!(seen[0].0, 202);
+        assert_eq!(seen[0].1["events"].as_array().unwrap().iter().map(|e| e["e"].as_str().unwrap()).collect::<Vec<_>>(), ["install", "active"]);
+        assert_eq!(seen[1].0, 400);
+        assert_eq!(seen[1].1["events"].as_array().unwrap().iter().map(|e| e["e"].as_str().unwrap()).collect::<Vec<_>>(), ["heartbeat"]);
+    }
+    let st = load_state(&h.cfg.home).unwrap();
+    assert!(st.queue.is_empty(), "rejected heartbeat was consumed");
+    assert_eq!(st.next, 0, "permanent 400 on heartbeat must not trigger backoff");
+
+    // 2. Version upgrade + next day UI action + usage: update & active (202), heartbeat (400), usage (202) in three separate batches
+    let mut prev = st.clone();
+    prev.ver = "0.15.2".into();
+    prev.today = day_of(now_ms() / 1000 - 86400);
+    prev.heartbeat_day = day_of(now_ms() / 1000 - 86400);
+    let data = serde_json::to_string(&prev).unwrap();
+    write_private(&h.cfg.home, "state.json", &data).unwrap();
+    write_private(&h.cfg.home, "state.backup.json", &data).unwrap();
+    human();
+    tu::count(&[json!({"$": "ThreadCreated", "id": "t1"})], now_ms() / 1000);
+    job(&h, &c).await;
+    assert_eq!(sent_kinds(&r), ["install", "active", "update", "active", "usage"], "update, active, and usage succeed despite heartbeat 400");
+    {
+        let seen = r.seen.lock().unwrap();
+        assert_eq!(seen.len(), 5, "core, heartbeat(400), then update+active, heartbeat(400), usage");
+        assert_eq!(seen[2].0, 202);
+        assert_eq!(seen[3].0, 400);
+        assert_eq!(seen[3].1["events"].as_array().unwrap().iter().map(|e| e["e"].as_str().unwrap()).collect::<Vec<_>>(), ["heartbeat"]);
+        assert_eq!(seen[4].0, 202);
+        assert_eq!(seen[4].1["events"].as_array().unwrap().iter().map(|e| e["e"].as_str().unwrap()).collect::<Vec<_>>(), ["usage"]);
+    }
 }

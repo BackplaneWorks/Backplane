@@ -24,7 +24,7 @@ pub fn may_send(share: &str, usage: &str, onboard_usage: &str, notice: &str) -> 
 /// The token of the one notice there is (one per hub home).
 pub const NOTICE_TOKEN: &str = "telemetry-notice-1";
 /// What the notice says; the client draws exactly this.
-pub const NOTICE_TEXT: &str = "Backplane now sends anonymous usage counts: installs, updates, daily activity, and daily totals of threads, messages, model tokens, bot traffic, boards made and boards ordered, with a random install id, the version, the system and the day. Never your conversations, projects, files, names, paths or keys. It is on. Turn it off here or in Settings, Privacy.";
+pub const NOTICE_TEXT: &str = "Backplane now sends anonymous usage counts: installs, updates, daily running-hub heartbeats, daily activity, and daily totals of threads, messages, model tokens, bot traffic, boards made and boards ordered, with a random install id, the version, the system and the day. Never your conversations, projects, files, names, paths or keys. It is on. Turn it off here or in Settings, Privacy.";
 /// Tm.notice.offer: the one-time notice an existing install gets (`existing`: setup is not what shows the disclosure on this home), while
 /// it is not Off and was not closed, in a build that can send. `{token, text, off, settings}` or null.
 pub fn notice_offer(s: &State, existing: bool, capable: bool) -> Value {
@@ -166,5 +166,9 @@ mod tests {
         for n in ["", "setup", "shown", "closed", "chosen"] { assert!(!may_send("off", "1", "", n) && !may_send("on", "0", "", n) && !may_send("", "", "off", n), "Off stays Off ({n})") }
         assert!(!may_send("", "", "", ""), "unanswered and unseen: nothing");
         for n in ["setup", "shown", "closed", "chosen"] { assert!(may_send("", "", "", n) && may_send("on", "1", "1", n) && may_send("", "", "on", n)) }
+    }
+    #[test] fn notice_text_matches_english_catalog() {
+        let en = include_str!("../../../../i18n/en.msg");
+        assert!(en.contains(&format!("gpui.e.telemetry.notice = {NOTICE_TEXT}\n")), "NOTICE_TEXT must match i18n/en.msg");
     }
 }
