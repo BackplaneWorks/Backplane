@@ -159,13 +159,13 @@ pub fn perm_answers(input: &Value, answer: &str) -> Value {
 /// Perm.verdict.k
 pub fn perm_verdict(tool: &str, input: &Value, answer: &str) -> Value {
     if super::ask::is_question_tool(tool) { if answer.trim().is_empty() { perm_deny(super::ask::DISMISSED) } else { perm_allow(&perm_answers(input, answer)) } }
-    else if answer == "accept" || answer == "session" { perm_allow(input) } else { perm_deny("The user declined this tool call.") }
+    else if answer == "accept" || (answer == "session" && !super::world::never_auto_approve(tool)) { perm_allow(input) } else { perm_deny("The user declined this tool call.") }
 }
 /// Ans.line: what the person decided, kept in the thread.
 pub fn ans_line(kind: &str, tool: &str, q: &str, answer: &str) -> String {
     // the files' approval: one line, what was sent (its long list stays in the card that asked)
     if tool == "order_quote" { let first = q.lines().next().unwrap_or("").trim(); let what = first.strip_prefix("Send ").and_then(|r| r.split(" to Backplane").next()).unwrap_or(first);
-        return if matches!(answer, "accept" | "session") { format!("Sent for a quote: {what}") } else { format!("Not sent: {what}") } }
+        return if answer == "accept" { format!("Sent for a quote: {what}") } else { format!("Not sent: {what}") } }
     if kind == "input" { let first = q.lines().next().unwrap_or(q).chars().take(200).collect::<String>(); format!("{} → {}", first.trim(), if answer.trim().is_empty() { "dismissed" } else { answer.trim() }) }
     else { format!("{}: {tool} {}", match answer { "accept" => "Allowed", "session" => "Allowed for this session", _ => "Denied" }, q.chars().take(160).collect::<String>()) }
 }
@@ -1106,6 +1106,15 @@ mod tests {
         assert!(r413.starts_with("HTTP/1.1 413"), "{r413}");
 
         ag.shutdown();
+    }
+
+    #[test]
+    fn never_auto_approve_session_answer_is_denied_in_verdict_and_ans_line() {
+        assert_eq!(perm_verdict("order_quote", &json!({}), "session")["behavior"], "deny");
+        assert_eq!(perm_verdict("order_quote", &json!({}), "accept")["behavior"], "allow");
+        assert_eq!(perm_verdict("gmail_send", &json!({}), "session")["behavior"], "deny");
+        assert_eq!(ans_line("approval", "order_quote", "Send mfg/out to Backplane", "session"), "Not sent: mfg/out");
+        assert_eq!(ans_line("approval", "order_quote", "Send mfg/out to Backplane", "accept"), "Sent for a quote: mfg/out");
     }
 }
 
