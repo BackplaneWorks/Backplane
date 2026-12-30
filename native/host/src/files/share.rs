@@ -271,6 +271,8 @@ fn rule(who: Who, roots: &[PathBuf], home: &Path, real: &Path) -> Result<(), &'s
     if dirs.iter().any(|d| closed_dir(d)) || secret_name(name) { return Err("that file is not shared") }
     // a dotfile at any depth (`.git`, `.ssh` contents are already refused as a folder on the way)
     if name.starts_with('.') && !matches!(name.as_str(), ".backplane.json" | ".gitignore") { return Err("that file is not shared") }
+    // The bots' folder may be reached through a link, and `real` has none. Asked last: only a file that would pass costs this look.
+    if crate::plat::fs::canonicalize(&crate::bots::relocate::root(&home)).is_ok_and(|b| real.starts_with(b)) { return Err("that file is not shared") }
     Ok(())
 }
 
