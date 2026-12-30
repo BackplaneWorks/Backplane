@@ -14,6 +14,8 @@ pub(super) struct Peers {
     /// threads that were there before any swarm (bots/adopt.rs): what each is, those a thread of another project cannot write to, those whose brief cannot be
     /// handed over, and a gate a brief waits at (one permit each)
     pub(super) old: StdMutex<HashMap<String, ThreadInfo>>, pub(super) walled: StdMutex<Vec<String>>, pub(super) deaf: StdMutex<Vec<String>>, pub(super) gate: StdMutex<Option<Arc<tokio::sync::Semaphore>>>,
+    /// the providers whose launch fails, once it may: a gate it waits at (one permit each)
+    pub(super) broken: StdMutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
     pub(super) info_calls: std::sync::atomic::AtomicUsize,
     pub(super) info_many_calls: std::sync::atomic::AtomicUsize,
     /// the bots, so `unclaim` takes their world lock as the real one does (a freed lock is granted to its waiter, and that delivery takes it)
@@ -60,6 +62,8 @@ impl Inbox for Arc<Peers> {
     }) }
     fn launch<'a>(&'a self, _by: &'a str, a: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move { let id = a["_id"].as_str().unwrap().to_string(); self.launched.lock().unwrap().push(a);
         if let Some(b) = self.launch_barrier.get() { b.wait().await; }
+        let held = { let l = self.launched.lock().unwrap(); let prov = l.iter().find(|a| a["_id"] == id.as_str()).and_then(|a| a["provider"].as_str()).unwrap_or(""); self.broken.lock().unwrap().get(prov).cloned() };
+        if let Some(g) = held { g.acquire().await.unwrap().forget(); return Err(json!({"error":"it did not start"})) }
         Ok(id) }) }
     fn claim<'a>(&'a self, th: &'a str, files: Vec<String>, _n: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async move {
         let mut l = self.locks.lock().unwrap(); let fifo = self.fifo.load(std::sync::atomic::Ordering::SeqCst); let mut q = self.queue.lock().unwrap();

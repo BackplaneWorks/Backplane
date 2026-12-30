@@ -179,6 +179,24 @@ fn err(r: &(bool, Value)) -> String { assert!(!r.0, "should be refused: {}", r.1
     assert_eq!(threads(&bots, &room).await, ["t-old"]);
 }
 
+/// A thread added while a launch of `swarm_create` is still under way has its brief: that launch failing takes out only its own member.
+#[tokio::test(flavor = "multi_thread")] async fn a_launch_that_fails_leaves_a_thread_added_meanwhile_in_the_swarm() {
+    let (hub, bots, peers) = hub_of("ad-meanwhile").await; for id in ["t-old", "t-two"] { had(&hub, &peers, id, "claude", "claude-opus-5-5", "Encoder").await }
+    let gate = Arc::new(tokio::sync::Semaphore::new(0)); peers.broken.lock().unwrap().insert("codex".into(), gate.clone());
+    // (the members, the thread added meanwhile, who is left of the members, the swarm's state after)
+    for (topic, first, add, left, state) in [("one fails", "claude", Some("t-old"), 1, ""), ("all fail", "codex", Some("t-two"), 0, ""), ("nobody left", "codex", None, 0, "stopped")] {
+        let making = { let (b, topic) = (bots.clone(), topic.to_string()); tokio::spawn(async move { create(&b, "t-boss", &topic, json!([{"provider":first}, {"provider":"codex"}])).await }) };
+        let mut room = String::new();
+        for _ in 0..400 { if let Some(r) = bots.world().await.rooms.values().find(|r| r.name == topic) { room = r.id.clone() } if !room.is_empty() { break } tokio::time::sleep(std::time::Duration::from_millis(5)).await }
+        let made = threads(&bots, &room).await; assert_eq!(made.len(), 2);
+        if let Some(th) = add { let (ok, x) = control(&bots, "t-boss", json!({"room":room,"action":"add","thread":th})).await; assert!(ok, "{x}"); assert_eq!(briefs(&peers, th).len(), 1); }
+        assert!(!making.is_finished(), "{topic}: the launch is still under way");
+        gate.add_permits(2 - left); let (ok, r) = making.await.unwrap(); assert_eq!(ok, left > 0, "{r}"); assert_eq!(r["failed"].as_array().unwrap().len(), 2 - left, "{r}");
+        let mut want = made[..left].to_vec(); want.extend(add.map(str::to_string));
+        assert_eq!(threads(&bots, &room).await, want, "{topic}"); assert_eq!(bots.world().await.room(&room).unwrap().state, state, "{topic}");
+    }
+}
+
 #[tokio::test] async fn a_settled_thread_is_active_again_when_it_joins() {
     let (hub, bots, peers) = hub_of("ad-settled").await; for id in ["t-s1", "t-s2"] { had(&hub, &peers, id, "claude", "claude-opus-5-5", "").await; change(&peers, id, |i| i.settled = true); hub.commit(&json!({"$":"ThreadSettled","id":id,"manual":true,"at":4})).await.unwrap(); }
     let (ok, r) = create(&bots, "t-boss", "debounce", json!([{"thread":"t-s1"}, {"provider":"codex"}])).await; assert!(ok, "{r}");
