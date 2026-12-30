@@ -188,7 +188,7 @@ struct DDownloadStrip: View {
                         GeometryReader { g in ZStack(alignment: .leading) { Rectangle().fill(BackplaneDesign.line); Rectangle().fill(BackplaneDesign.accent).frame(width: g.size.width * r.fill) } }.frame(height: 3)
                     }
                     if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(11).foregroundStyle(r.state == .fail ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(3) }
-                }.padding(.horizontal, 12).padding(.vertical, 8).accessibilityIdentifier("download.\(r.name)")
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8).accessibilityIdentifier("download.\(r.name)")
             }
         }
     }
