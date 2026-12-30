@@ -1,5 +1,11 @@
 import Foundation
 
+/// The hub returns a SHA for the bytes submitted, even if the editor has moved on.
+struct FileSubmission {
+    let text: String
+    func isCurrent(_ editor: String) -> Bool { editor == text }
+}
+
 // Files of the hub's machine on the phone (docs/file-links.md; the Android app's FileFetch.kt is the same rules): which tapped link is a file the hub
 // serves, the address it is fetched from, and how a download that stopped goes on. Pure, Foundation only, so mobile/ios/Tests/FileFetchTests.swift runs it.
 

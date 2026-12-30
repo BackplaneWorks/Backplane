@@ -2519,6 +2519,7 @@ struct DataQuickEdit: View {
     @State private var text = ""
     @State private var editing = false
     @State private var note = ""
+    @State private var saved = false
     @State private var conflict: String?
     @State private var busy = false
     private var dirty: Bool { loaded?.hasEdits(text) == true }
@@ -2545,6 +2546,7 @@ struct DataQuickEdit: View {
                     Button(Tr.t("Overwrite")) { Task { await save(over: true) } }.buttonStyle(DButton(compact: true))
                 }.disabled(busy).padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.bad.opacity(0.12))
             } else if !note.isEmpty { Text(note).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12) }
+            else if saved && !dirty { Text(Tr.t("Saved")).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12) }
             Divider()
             if editing {
                 TextEditor(text: $text).font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).padding(8).disabled(reloading).accessibilityIdentifier("data.edit.field")
@@ -2570,15 +2572,19 @@ struct DataQuickEdit: View {
         let reply = await client.fileLoad(thread.id, path)
         guard !Task.isCancelled else { return }
         readFailed = !DFileLoaded.apply(reply, preview: initial, loaded: &loaded, text: &text)
-        if !readFailed, reply?.editable == true { conflict = nil; note = "" }
+        if !readFailed, reply?.editable == true { conflict = nil; note = ""; saved = false }
     }
     private func save(over: Bool) async {
-        guard let l = loaded else { return }
+        guard !busy, let l = loaded else { return }
+        let sent = FileSubmission(text: text)
+        note = ""; saved = false
         busy = true; defer { busy = false }
         do {
-            let r = try await client.fileSave(thread.id, path, text: text, base: over ? (conflict ?? "") : l.sha)
+            let r = try await client.fileSave(thread.id, path, text: sent.text, base: over ? (conflict ?? "") : l.sha)
             if r.conflict == true { conflict = r.sha ?? ""; return }
-            loaded = DFileLoaded(text: text, sha: r.sha ?? "", binary: false, truncated: false); conflict = nil; note = Tr.t("Saved")
+            loaded = DFileLoaded(text: sent.text, sha: r.sha ?? "", binary: false, truncated: false)
+            conflict = nil
+            saved = sent.isCurrent(text)
         } catch { note = error.localizedDescription }
     }
 }
