@@ -2983,3 +2983,127 @@ fn proj_facts_patch_live_swarm_parity_and_bench() {
     );
     clear_proj_row_cache();
 }
+
+#[test]
+fn deferred_single_pass_query_parity_and_bench() {
+    let now = 1_798_534_800u64;
+    let mut st = State::new();
+    let far: Vec<(String, &State)> = Vec::new();
+    // 115 projects × 140 threads ≈ 16,100 threads
+    for p in 0..115usize {
+        let pid = format!("p_{p:03}");
+        let pname = if p == 3 { "Thermal Lab".to_string() } else { format!("Project {p:03}") };
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":pname,"root":format!("/w/{pid}"),"at":now - 500_000}));
+        for j in 0..140usize {
+            let tid = format!("t_{p:03}_{j:03}");
+            let title = if p == 5 && j == 0 {
+                "Parent Root Unmatched".to_string()
+            } else if p == 5 && j == 1 {
+                "Child Thermal Café Fix".to_string()
+            } else if p % 7 == 0 && j % 20 == 0 {
+                format!("Thermal Café Check {p}-{j}")
+            } else {
+                format!("Routine task {p}-{j} on workspace")
+            };
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":title,"at":now - ((j as u64) * 60)}));
+        }
+    }
+    // Nest t_005_001 under t_005_000 so we test `is_held` + `selected` parent nesting parity.
+    st.apply(&json!({"$":"SettingSet","key":"thread.parent.t_005_001","value":"t_005_000","at":now - 10}));
+
+    let cm = crate::present::merged::CachedMerged::from_merged(
+        &merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[]),
+        &st,
+        &far,
+    );
+    let open = HashSet::new();
+
+    for (label, query, selected) in [
+        ("ascii", "thermal check", ""),
+        ("unicode_held_parent", "thermal café", "t_005_001"),
+        ("project_name_match", "Thermal Lab", ""),
+        ("no_match", "zzzz_no_hit_999", ""),
+    ] {
+        let c = Ctx { hub: "local", now, query, open: &open, selected };
+        // Compare lazy deferred path vs fully-hydrated non-deferred path for 100% JSON parity.
+        clear_proj_row_cache();
+        let (mut r_lazy, d_lazy) = cm.hydrate_lazy_all(&st, &far);
+        let (sec_got, jump_got, _, groups_got, _) = build_and_jump_cached_with_page_lazy_far(
+            &st, &far, &mut r_lazy, LazySource { cm: &cm, deferred: &d_lazy }, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None,
+        );
+        clear_proj_row_cache();
+        let mut r_full = cm.hydrate_lazy_all(&st, &far).0;
+        for pi in 0..r_full.len() {
+            r_full[pi].threads = cm.hydrate_project_threads(pi, &st, &far);
+        }
+        let (sec_ref, jump_ref, _, groups_ref, _) = build_and_jump_cached_with_page_deferred_far_arcs(
+            &st, &far, &r_full, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None, false,
+        );
+        let sec_ref_val = Value::Array(sec_ref.into_iter().map(std::sync::Arc::unwrap_or_clone).collect());
+        let jump_ref_val = match jump_ref { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
+        assert_eq!(sec_got, sec_ref_val, "sections mismatch for query case {label}");
+        assert_eq!(jump_got, jump_ref_val, "jump mismatch for query case {label}");
+        assert_eq!(groups_got, groups_ref.map(std::sync::Arc::unwrap_or_clone), "groups mismatch for query case {label}");
+    }
+
+    // Direct benchmark: old double-scan (deferred_project_any_word_hit + hydrate_deferred_query_matches)
+    // vs new single-pass (QueryMatcher + hydrate_deferred_query_matches_base cached + append_selected_parent_if_held).
+    let q = "thermal café";
+    let (r_lazy, d_lazy) = cm.hydrate_lazy_all(&st, &far);
+    let pre_local = StateFactsPre::of(&st);
+    let n_proj = r_lazy.len();
+    let df = DeferredFacts {
+        deferred: vec![true; n_proj],
+        special_ths: (0..n_proj).map(|_| Vec::new()).collect(),
+        selected_th: None,
+        listed_counts: vec![140; n_proj],
+        cached_facts: vec![None; n_proj],
+        order_waits: vec![None; n_proj],
+        far_valid_untils: vec![u64::MAX; n_proj],
+        uber_local: None,
+        pre_local,
+        lazy: Some(LazySource { cm: &cm, deferred: &d_lazy }),
+        far: &far,
+    };
+
+    let iters = 10usize;
+    let t0 = std::time::Instant::now();
+    let mut old_count = 0usize;
+    for _ in 0..iters {
+        for (pi, p) in r_lazy.iter().enumerate() {
+            if deferred_project_any_word_hit(&st, &df, pi, p, q, now) {
+                let is_held = p.key == "p_005";
+                let got = hydrate_deferred_query_matches(&st, &df, pi, p, q, now, UNDER, is_held, "t_005_001");
+                old_count += got.len();
+            }
+        }
+    }
+    let before_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t1 = std::time::Instant::now();
+    let mut new_count = 0usize;
+    for _ in 0..iters {
+        let qm = crate::sidebar::QueryMatcher::new(q);
+        let mut cache: crate::state::FastMap<usize, Vec<ThOwned<'_>>> = Default::default();
+        for (pi, p) in r_lazy.iter().enumerate() {
+            let matched = hydrate_deferred_query_matches_base(&st, &df, pi, p, &qm, now, UNDER);
+            if !matched.is_empty() {
+                cache.insert(pi, matched);
+            }
+        }
+        for (pi, p) in r_lazy.iter().enumerate() {
+            if let Some(mut got) = cache.remove(&pi) {
+                let is_held = p.key == "p_005";
+                append_selected_parent_if_held(&st, &df, &mut got, is_held, "t_005_001");
+                new_count += got.len();
+            }
+        }
+    }
+    let after_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    assert_eq!(old_count, new_count);
+    eprintln!(
+        "BENCH present.sections deferred search (115p x 16.1k t): double-scan={before_ms:.3}ms -> single-pass={after_ms:.3}ms ({:.2}x)",
+        before_ms / after_ms.max(0.001)
+    );
+    clear_proj_row_cache();
+}

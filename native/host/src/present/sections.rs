@@ -1859,11 +1859,11 @@ struct ProjRowBaseMeta {
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRef<'_>], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<&ProjFlags>, is_held: bool) -> Value {
-    project_row_with_vu(st, c, p, ths, sw, &[], wait, gid, groups_list, folders, folder_of_thread, peering_live, lookups, any_active_snooze, pflags, is_held, None, None, None)
+    project_row_with_vu(st, c, p, ths, sw, &[], wait, gid, groups_list, folders, folder_of_thread, peering_live, lookups, any_active_snooze, pflags, is_held, None, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn project_row_with_vu(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRef<'_>], rooms: &[RoomRef<'_>], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<&ProjFlags>, is_held: bool, mut vu_out: Option<&mut u64>, listed_total_override: Option<usize>, mut base_meta_out: Option<&mut ProjRowBaseMeta>) -> Value {
+fn project_row_with_vu(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmRef<'_>], rooms: &[RoomRef<'_>], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<&ProjFlags>, is_held: bool, mut vu_out: Option<&mut u64>, listed_total_override: Option<usize>, mut base_meta_out: Option<&mut ProjRowBaseMeta>, query_matcher: Option<&crate::sidebar::QueryMatcher>) -> Value {
     let mut base_vu_acc = u64::MAX;
     let mut swarm_vu_acc = u64::MAX;
     let track_vu = vu_out.is_some();
@@ -2102,6 +2102,8 @@ fn project_row_with_vu(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &
                     (!f.needs || snz) && ((f.show && !f.kid && !snz) || on_show(f))
                 }).collect()
             }
+        } else if let Some(qm) = query_matcher {
+            ths.iter().filter(|f| qm.matches(&f.t.title)).collect()
         } else {
             ths.iter().filter(|f| crate::sidebar::word_hit(&f.t.title, q)).collect()
         };
@@ -3478,6 +3480,7 @@ fn hydrate_cached_merged_thread_for_query<'a>(
 }
 
 /// Zero-allocation check whether any listed thread of a deferred project matches `q` via `word_hit`.
+#[cfg(test)]
 fn deferred_project_any_word_hit<'a>(
     st: &'a State,
     df: &DeferredFacts<'a>,
@@ -3522,19 +3525,16 @@ fn deferred_project_any_word_hit<'a>(
     false
 }
 
-/// Hydrate only the listed threads of a deferred project whose title matches `q` via `word_hit`
-/// (capped at `limit`, plus `shown_parent(st, selected)` when `is_held` for `nest_on_show`).
-#[allow(clippy::too_many_arguments)]
-fn hydrate_deferred_query_matches<'a>(
+/// Hydrate up to `limit` listed threads of a deferred project whose title matches `qm` (single pass,
+/// reusable across both project filtering and row rendering without a second scan).
+fn hydrate_deferred_query_matches_base<'a>(
     st: &'a State,
     df: &DeferredFacts<'a>,
     pi: usize,
     p: &MergedProject<'a>,
-    q: &str,
+    qm: &crate::sidebar::QueryMatcher,
     now: u64,
     limit: usize,
-    is_held: bool,
-    selected: &str,
 ) -> Vec<ThOwned<'a>> {
     let mut out: Vec<ThOwned<'a>> = Vec::with_capacity(limit.min(16));
     let mut kbuf = String::with_capacity(48);
@@ -3555,7 +3555,7 @@ fn hydrate_deferred_query_matches<'a>(
                         },
                         None => cp.offline_title_of(ct),
                     };
-                    if !crate::sidebar::word_hit(title, q) { continue }
+                    if !qm.matches(title) { continue }
                     if let Some(to) = hydrate_cached_merged_thread_for_query(st, df, p, ls.cm, cp, ct, now, &mut kbuf) {
                         out.push(to);
                     }
@@ -3565,7 +3565,7 @@ fn hydrate_deferred_query_matches<'a>(
     } else {
         for mt in &p.threads {
             if out.len() >= limit { break }
-            if !crate::sidebar::word_hit(mt.title.as_ref(), q) { continue }
+            if !qm.matches(mt.title.as_ref()) { continue }
             let f = facts(st, p, mt, now);
             if listed(&f) {
                 let cloned_mt = MergedThread {
@@ -3583,9 +3583,21 @@ fn hydrate_deferred_query_matches<'a>(
             }
         }
     }
+    out
+}
+
+/// Appends `shown_parent(st, selected)` when `is_held` and `selected` is among `out` (for `nest_on_show`).
+fn append_selected_parent_if_held<'a>(
+    st: &'a State,
+    df: &DeferredFacts<'a>,
+    out: &mut Vec<ThOwned<'a>>,
+    is_held: bool,
+    selected: &str,
+) {
     if is_held && !selected.is_empty() && out.iter().any(|x| x.t.id.as_ref() == selected) {
         let par = crate::sidebar::shown_parent(st, selected);
         if !par.is_empty() && !out.iter().any(|x| x.t.id.as_ref() == par) {
+            let mut kbuf = String::with_capacity(48);
             if let Some(to) = hydrate_local_th_by_id(st, par, df.uber_local, &df.pre_local, &mut kbuf) {
                 if listed_pre(&to.as_th(), df.pre_local.has_pagehost) {
                     out.push(to);
@@ -3593,6 +3605,26 @@ fn hydrate_deferred_query_matches<'a>(
             }
         }
     }
+}
+
+/// Hydrate only the listed threads of a deferred project whose title matches `q` via `word_hit`
+/// (capped at `limit`, plus `shown_parent(st, selected)` when `is_held` for `nest_on_show`).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn hydrate_deferred_query_matches<'a>(
+    st: &'a State,
+    df: &DeferredFacts<'a>,
+    pi: usize,
+    p: &MergedProject<'a>,
+    q: &str,
+    now: u64,
+    limit: usize,
+    is_held: bool,
+    selected: &str,
+) -> Vec<ThOwned<'a>> {
+    let qm = crate::sidebar::QueryMatcher::new(q);
+    let mut out = hydrate_deferred_query_matches_base(st, df, pi, p, &qm, now, limit);
+    append_selected_parent_if_held(st, df, &mut out, is_held, selected);
     out
 }
 
@@ -5811,6 +5843,7 @@ fn build_with_deferred<'a>(
       snz.sort_by(|a, b| a.0.cmp(&b.0));
       snz.into_iter().map(|x| x.1).collect()
     };
+    let query_matcher = (!c.query.is_empty()).then(|| crate::sidebar::QueryMatcher::new(c.query));
     // Quick Chats (project-free threads): active unsettled chats (plus pinned or currently open), newest first; search includes settled chats too; omitted when empty
     let mut built_chats: Option<std::sync::Arc<Value>> = None;
     if let Some(cc) = cached_chats {
@@ -5826,8 +5859,8 @@ fn build_with_deferred<'a>(
                     && !((bits & crate::state::PB_SWARM_MEMBER) != 0 && crate::state::visible::swarm_member(st, id))
             })
             .filter(|(id, t)| {
-                if !c.query.is_empty() {
-                    crate::sidebar::word_hit(&t.title, c.query) || crate::sidebar::word_hit("New chat", c.query) && t.title.is_empty()
+                if let Some(qm) = query_matcher.as_ref() {
+                    qm.matches(&t.title) || (qm.matches("New chat") && t.title.is_empty())
                 } else {
                     if settled_of_thread(t) && !t.pinned && *id != c.selected { return false }
                     if any_active_snooze && (t.pebble_bits & crate::state::PB_SNOOZE) != 0 {
@@ -5953,6 +5986,8 @@ fn build_with_deferred<'a>(
             row["settleAction"] = json!("project-archive");
         }
     };
+    let query_limit = if every_mode { PAGE } else { UNDER };
+    let deferred_query_cache: std::cell::RefCell<crate::state::FastMap<usize, Vec<ThOwned<'_>>>> = Default::default();
     let render_item_with_vu = |it: &ProjItem<'_>, is_held: bool, vu_out: Option<&mut u64>, base_meta_out: Option<&mut ProjRowBaseMeta>| -> Value {
         if let Some(df) = deferred_facts.filter(|df| df.deferred[it.pi]) {
             let no_folders = folders.get(it.p.key.as_ref()).map_or(true, Vec::is_empty) || folder_of_thread.is_empty();
@@ -5970,15 +6005,18 @@ fn build_with_deferred<'a>(
             } else {
                 any_active_snooze
             };
-            if !c.query.is_empty() && !proj_snooze {
-                // Fast query path for deferred projects: scan thread titles in-place with zero
-                // `Vec<MergedThread>` allocation and hydrate only the <= UNDER/PAGE matching rows.
-                let limit = if every_mode { PAGE } else { UNDER };
-                let matched_owned = hydrate_deferred_query_matches(st, df, it.pi, it.p, c.query, c.now, limit, is_held, c.selected);
+            if let Some(qm) = query_matcher.as_ref().filter(|_| !proj_snooze) {
+                // Fast query path for deferred projects: reuse bounded matches memoized during
+                // the project-filter pass (O(1), zero second scan) or scan once if project/room/swarm matched.
+                let mut matched_owned = deferred_query_cache
+                    .borrow_mut()
+                    .remove(&it.pi)
+                    .unwrap_or_else(|| hydrate_deferred_query_matches_base(st, df, it.pi, it.p, qm, c.now, query_limit));
+                append_selected_parent_if_held(st, df, &mut matched_owned, is_held, c.selected);
                 let mini_ths: Vec<Th<'_>> = matched_owned.iter().map(ThOwned::as_th).collect();
                 return project_row_with_vu(
                     st, c, it.p, &mini_ths, it.sw, &it.rooms, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
-                    Some(&peering_live), &lookups, proj_snooze, it.pflags, is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out,
+                    Some(&peering_live), &lookups, proj_snooze, it.pflags, is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out, Some(qm),
                 );
             }
             if c.query.is_empty() && !proj_snooze && (no_folders || !every_mode) && !every_sel_special {
@@ -6151,7 +6189,7 @@ fn build_with_deferred<'a>(
                     let mini_ths: Vec<Th<'_>> = mini_owned.iter().map(ThOwned::as_th).collect();
                     return project_row_with_vu(
                         st, c, it.p, &mini_ths, it.sw, &it.rooms, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
-                        Some(&peering_live), &lookups, proj_snooze, Some(&pf_mini), is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out,
+                        Some(&peering_live), &lookups, proj_snooze, Some(&pf_mini), is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out, query_matcher.as_ref(),
                     );
                 }
             }
@@ -6162,7 +6200,7 @@ fn build_with_deferred<'a>(
                         let (ths_local, pf_local) = build_local_project_facts(&owned_threads, df.uber_local, &df.pre_local, every_mode, c.selected);
                         return project_row_with_vu(
                             st, c, it.p, &ths_local, it.sw, &it.rooms, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
-                            Some(&peering_live), &lookups, proj_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out,
+                            Some(&peering_live), &lookups, proj_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out, query_matcher.as_ref(),
                         );
                     }
                 }
@@ -6170,12 +6208,12 @@ fn build_with_deferred<'a>(
             let (ths_local, pf_local) = build_local_project_facts(&it.p.threads, df.uber_local, &df.pre_local, every_mode, c.selected);
             return project_row_with_vu(
                 st, c, it.p, &ths_local, it.sw, &it.rooms, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
-                Some(&peering_live), &lookups, proj_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out,
+                Some(&peering_live), &lookups, proj_snooze, Some(&pf_local), is_held, vu_out, None, base_meta_out, query_matcher.as_ref(),
             );
         }
         project_row_with_vu(
             st, c, it.p, it.ths, it.sw, &it.rooms, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
-            Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held, vu_out, None, base_meta_out,
+            Some(&peering_live), &lookups, any_active_snooze, it.pflags, is_held, vu_out, None, base_meta_out, query_matcher.as_ref(),
         )
     };
     let build_proj_section = |sec_id: &str, items: &[&ProjItem<'_>], header: ProjSectionHeaderKey, build_value: &mut dyn FnMut(Vec<Value>) -> Value| -> std::sync::Arc<Value> {
@@ -6501,13 +6539,20 @@ fn build_with_deferred<'a>(
     for (pi, (p, (sw, wait))) in rows.iter().zip(swarms_by_proj.iter().zip(&waits_by_proj)).enumerate() {
         let ths = facts_of.get(pi);
         let rooms = swarm_cache.rooms_of(p);
-        if !c.query.is_empty() && !hit(&p.name, c.query) && sw.is_empty() && !rooms.iter().any(|r| hit(&r.nav.name, c.query)) {
-            let has_thread_hit = if let Some(df) = deferred_facts.filter(|df| df.deferred[pi]) {
-                deferred_project_any_word_hit(st, df, pi, p, c.query, c.now)
-            } else {
-                ths.iter().any(|f| crate::sidebar::word_hit(&f.t.title, c.query))
-            };
-            if !has_thread_hit { continue }
+        if let Some(qm) = query_matcher.as_ref() {
+            if !hit(&p.name, c.query) && sw.is_empty() && !rooms.iter().any(|r| hit(&r.nav.name, c.query)) {
+                let has_thread_hit = if let Some(df) = deferred_facts.filter(|df| df.deferred[pi]) {
+                    let matched = hydrate_deferred_query_matches_base(st, df, pi, p, qm, c.now, query_limit);
+                    let any = !matched.is_empty();
+                    if any {
+                        deferred_query_cache.borrow_mut().insert(pi, matched);
+                    }
+                    any
+                } else {
+                    ths.iter().any(|f| qm.matches(&f.t.title))
+                };
+                if !has_thread_hit { continue }
+            }
         }
         let gid = all.of_project_with(p, &lookups);
         let wait_ref = wait.as_ref();

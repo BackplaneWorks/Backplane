@@ -518,6 +518,70 @@ impl ComboCache {
         };
         combo(&snap, &t.provider, &model, effort, speed, (&acct.0, &acct.1, acct.2), &self.zone, self.now_s)
     }
+
+    /// Fast batch helper returning `(short, resets_at)` with exact parity to `combo_for(st, id)`'s
+    /// `short` and `resets_at` fields, without cloning cached allowance `Value`s, without per-lookup
+    /// `format!()` allocations, and without constructing the full intermediate `combo` JSON object.
+    pub fn short_and_reset_for(&mut self, st: &State, id: &str, kbuf: &mut String) -> (String, Option<u64>) {
+        let Some(t) = st.threads.get(id) else { return (String::new(), None) };
+        let model = crate::settings::models::sanitize_model(&t.provider, &t.model, self.info.is_object().then_some(&self.info));
+        kbuf.clear();
+        kbuf.push_str("account.thread.");
+        kbuf.push_str(id);
+        kbuf.push('.');
+        kbuf.push_str(&t.provider);
+        let bound = parse_bound_id(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
+        let (snap, assume_provider_ok): (&Value, bool) = if bound.is_empty() {
+            if !self.default_allowances.contains_key(&t.provider) {
+                kbuf.clear();
+                kbuf.push_str("allowance.");
+                kbuf.push_str(&t.provider);
+                let v: Value = serde_json::from_str(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""))
+                    .unwrap_or(Value::Null);
+                self.default_allowances.insert(t.provider.clone(), v);
+            }
+            (self.default_allowances.get(&t.provider).unwrap_or(&Value::Null), false)
+        } else {
+            let p = self.profiles.get(bound.as_ref()).unwrap_or(&Value::Null);
+            let a = &p["allowance"];
+            (a, a.is_object())
+        };
+        kbuf.clear();
+        kbuf.push_str("speed.");
+        kbuf.push_str(id);
+        let want = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
+        let speed = if want.is_empty() {
+            ""
+        } else {
+            let cat_opt = if matches!(t.provider.as_str(), "claude" | "codex") && !bound.is_empty() {
+                self.profiles
+                    .get(bound.as_ref())
+                    .filter(|p| p["provider"] == t.provider)
+                    .and_then(|p| p["catalog"].as_array())
+                    .filter(|cat| cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")))
+            } else {
+                None
+            };
+            match cat_opt {
+                Some(cat) => {
+                    let overlaid = with_catalog(&self.info, &t.provider, cat);
+                    crate::agents::speed::effective(&overlaid, &t.provider, &model, want)
+                }
+                None => crate::agents::speed::effective(&self.info, &t.provider, &model, want),
+            }
+        };
+        let limit = limiting_allowance(snap, &t.provider, &model, self.now_s, assume_provider_ok);
+        let mut short = model_short(&model);
+        if !speed.is_empty() {
+            short.push_str(" · ");
+            short.push_str(crate::agents::speed::label(speed));
+        }
+        if let Some(a) = limit {
+            use std::fmt::Write;
+            let _ = write!(short, " · {}%", a.left);
+        }
+        (short, limit.and_then(|a| a.resets_at))
+    }
 }
 
 /// The combined chip of a thread (`combo`), from the state.
@@ -2339,13 +2403,19 @@ fn plan_mode_from_parts(provider: &str, turn: Turn, interaction: &str, once: boo
 
 /// Thread Plan Mode snapshot (`present::keys::plan_mode`): driven from state, open asks, and settings across five phases.
 pub fn plan_mode(st: &State, id: &str) -> Value {
+    let mut kbuf = String::with_capacity(16 + id.len());
+    plan_mode_with_buf(st, id, &mut kbuf)
+}
+
+/// Zero-allocation-key variant of `plan_mode` for batch callers that reuse `kbuf`.
+pub fn plan_mode_with_buf(st: &State, id: &str, kbuf: &mut String) -> Value {
     let Some(t) = st.threads.get(id) else { return Value::Null };
     let pending = !st.ask_data.is_empty()
         && st.pebble.has_open_ask(id)
         && st.ask_data.iter().any(|(_, th, k, _, _, _)| th == id && k == "plan");
     if t.provider != "claude" && !pending { return Value::Null }
     let interaction = st.interaction.get(id).map(String::as_str).unwrap_or("default");
-    let mut kbuf = String::with_capacity(16 + id.len());
+    kbuf.clear();
     kbuf.push_str("plan.once.");
     kbuf.push_str(id);
     let once = !st.settings.get(kbuf.as_str()).map_or(true, String::is_empty);
@@ -2874,6 +2944,108 @@ mod tests {
         }
         let arc_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!("BENCH present.unified.usage hit: clone={clone_us:.2}us arc={arc_us:.2}us speedup={:.1}x", clone_us / arc_us.max(0.001));
+    }
+
+    #[test]
+    fn combo_cache_short_and_reset_matches_combo_for_and_benchmarks() {
+        let now = 1_798_534_800u64;
+        let mut st = State::new();
+        let inv = json!({
+            "version": 1,
+            "revision": 1,
+            "profiles": [
+                {
+                    "id": "prof1",
+                    "provider": "claude",
+                    "label": "alex@example.com",
+                    "identity": {"email": "alex@example.com"},
+                    "allowance": {
+                        "state": "ok",
+                        "windows": [
+                            {"scope": "five_hour", "used_percent": 32.0, "resets_at": now + 1800},
+                            {"scope": "seven_day", "used_percent": 65.0, "resets_at": now + 86400}
+                        ]
+                    }
+                },
+                {
+                    "id": "prof2",
+                    "provider": "codex",
+                    "label": "Work",
+                    "identity": {"email": "work@example.com"},
+                    "allowance": {
+                        "state": "ok",
+                        "windows": [{"scope": "five_hour", "used_percent": 15.0, "resets_at": now + 900}]
+                    }
+                }
+            ]
+        });
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":now}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":json!({"provider":"claude","email":"cli@example.com","windows":[{"scope":"five_hour","used_percent":20.0,"resets_at":now + 3600},{"scope":"opus","used_percent":75.0,"resets_at":now + 7200}]}).to_string(),"at":now}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.codex","value":json!({"provider":"codex","windows":[{"scope":"five_hour","used_percent":40.0,"resets_at":now + 1200}]}).to_string(),"at":now}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.grok","value":json!({"provider":"grok","windows":[{"scope":"seven_day","used_percent":19.0,"resets_at":now + 5000}]}).to_string(),"at":now}));
+
+        let providers = [
+            ("claude", "claude-opus-5-5"),
+            ("claude", "claude-sonnet-5-5"),
+            ("codex", "gpt-5.4"),
+            ("grok", "grok-4.7"),
+            ("antigravity", "gemini-4-neon"),
+        ];
+        let mut ids = Vec::with_capacity(3000);
+        for i in 0..3000usize {
+            let tid = format!("t_{i:04}");
+            let (prov, model) = providers[i % providers.len()];
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p0","title":format!("Thread {i}"),"provider":prov,"model":model,"at":now - 100}));
+            if i % 7 == 0 && prov == "claude" {
+                st.apply(&json!({"$":"SettingSet","key":format!("account.thread.{tid}.claude"),"value":json!({"id":"prof1"}).to_string(),"at":now}));
+            } else if i % 11 == 0 && prov == "codex" {
+                st.apply(&json!({"$":"SettingSet","key":format!("account.thread.{tid}.codex"),"value":json!({"id":"prof2"}).to_string(),"at":now}));
+            }
+            if i % 5 == 0 {
+                st.apply(&json!({"$":"SettingSet","key":format!("effort.{tid}"),"value":"high","at":now}));
+            }
+            if i % 13 == 0 {
+                st.apply(&json!({"$":"SettingSet","key":format!("speed.{tid}"),"value":"fast","at":now}));
+            }
+            if i % 17 == 0 {
+                st.apply(&json!({"$":"SettingSet","key":format!("plan.once.{tid}"),"value":"1","at":now}));
+            }
+            ids.push(tid);
+        }
+        // Include a missing thread id for edge-case parity.
+        ids.push("t_missing".to_string());
+
+        let mut c_ref = ComboCache::new(&st, now);
+        let mut c_fast = ComboCache::new(&st, now);
+        let mut kbuf = String::with_capacity(64);
+        for id in &ids {
+            let v = c_ref.combo_for(&st, id);
+            let exp_short = v["short"].as_str().unwrap_or("").to_string();
+            let exp_reset = v["resets_at"].as_u64();
+            let (got_short, got_reset) = c_fast.short_and_reset_for(&st, id, &mut kbuf);
+            assert_eq!(got_short, exp_short, "short mismatch for {id}");
+            assert_eq!(got_reset, exp_reset, "resets_at mismatch for {id}");
+            assert_eq!(plan_mode_with_buf(&st, id, &mut kbuf), plan_mode(&st, id), "plan_mode mismatch for {id}");
+        }
+
+        let t0 = std::time::Instant::now();
+        let mut c0 = ComboCache::new(&st, now);
+        for id in &ids {
+            let v = c0.combo_for(&st, id);
+            std::hint::black_box((v["short"].as_str(), v["resets_at"].as_u64()));
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        let mut c1 = ComboCache::new(&st, now);
+        for id in &ids {
+            std::hint::black_box(c1.short_and_reset_for(&st, id, &mut kbuf));
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "BENCH ComboCache (3000 threads): combo_for={before_ms:.3}ms -> short_and_reset_for={after_ms:.3}ms ({:.2}x)",
+            before_ms / after_ms.max(0.001)
+        );
     }
 }
 

@@ -272,16 +272,50 @@ impl ThreadSnap {
         let preview_snap = if preview.is_none() { Some(m.preview_snap(id)) } else { None };
         Some(Self { meta: t.clone(), tip, preview, preview_snap })
     }
-    pub(super) fn capture_many<'a>(store_path: &std::path::Path, m: &crate::model::Model, ids: impl IntoIterator<Item = &'a str>) -> HashMap<String, Self> {
+    /// Snapshots cached `(tip, preview)` entries for `ids` under a single `PREVIEWS` lock
+    /// BEFORE acquiring `model.read`, reusing one `(PathBuf, String)` lookup key.
+    pub(super) fn snapshot_previews<'a>(
+        store_path: &std::path::Path,
+        ids: impl IntoIterator<Item = &'a str>,
+    ) -> HashMap<String, ((usize, u32, usize, u32), String)> {
         let mut out = HashMap::new();
+        let mut key = (store_path.to_path_buf(), String::new());
+        let kept = PREVIEWS.lock().unwrap();
+        if kept.is_empty() {
+            return out;
+        }
         for id in ids {
-            if !out.contains_key(id) {
-                if let Some(s) = Self::capture(store_path, m, id) {
-                    out.insert(id.to_string(), s);
-                }
+            if out.contains_key(id) { continue }
+            key.1.clear();
+            key.1.push_str(id);
+            if let Some(entry) = kept.get(&key) {
+                out.insert(id.to_string(), entry.clone());
             }
         }
         out
+    }
+    /// Captures thread snapshots under `model.read` using pre-snapshotted `cached_previews`
+    /// with ZERO `PREVIEWS` locking and ZERO `PathBuf` allocations.
+    pub(super) fn capture_many_with_previews<'a>(
+        m: &crate::model::Model,
+        ids: impl IntoIterator<Item = &'a str>,
+        cached_previews: &HashMap<String, ((usize, u32, usize, u32), String)>,
+    ) -> HashMap<String, Self> {
+        let mut out = HashMap::new();
+        for id in ids {
+            if out.contains_key(id) { continue }
+            let Some(t) = m.threads.get(id).filter(|t| !t.deleted) else { continue };
+            let tip = m.tip(id);
+            let preview = cached_previews.get(id).filter(|(t0, _)| *t0 == tip).map(|(_, p)| p.clone());
+            let preview_snap = if preview.is_none() { Some(m.preview_snap(id)) } else { None };
+            out.insert(id.to_string(), Self { meta: t.clone(), tip, preview, preview_snap });
+        }
+        out
+    }
+    pub(super) fn capture_many<'a>(store_path: &std::path::Path, m: &crate::model::Model, ids: impl IntoIterator<Item = &'a str>) -> HashMap<String, Self> {
+        let id_list: Vec<&'a str> = ids.into_iter().collect();
+        let cached = Self::snapshot_previews(store_path, id_list.iter().copied());
+        Self::capture_many_with_previews(m, id_list, &cached)
     }
 }
 /// Search also returns thread rows. A reply there previews its own body.
@@ -356,25 +390,33 @@ impl ThreadRowBatch {
         let build_st = |st: &crate::state::State| {
             let mut combo = crate::present::keys::ComboCache::new(st, now_s);
             let mut rows = HashMap::with_capacity(ids.len());
+            let mut kbuf = String::with_capacity(64);
+            let suggest_enabled = crate::present::suggest::on(
+                st.settings.get(crate::present::suggest::ON).map(String::as_str).unwrap_or(""),
+            );
+            let get_prefixed = |prefix: &str, id: &str, kbuf: &mut String| -> String {
+                kbuf.clear();
+                kbuf.push_str(prefix);
+                kbuf.push_str(id);
+                st.settings.get(kbuf.as_str()).cloned().unwrap_or_default()
+            };
             for id in ids {
                 if rows.contains_key(id) { continue }
                 let t_opt = st.threads.get(id);
                 let (pinned, settled, settled_at) = t_opt.map(shelf_flags).unwrap_or((false, false, 0));
                 let model = t_opt.map_or(String::new(), |t| t.model.clone());
-                let effort = st.settings.get(&format!("effort.{id}")).cloned().unwrap_or_default();
+                let effort = get_prefixed("effort.", id, &mut kbuf);
                 let runtime = st.runtime.get(id).cloned().unwrap_or_default();
-                let plan_mode = crate::present::keys::plan_mode(st, id);
-                let combo_v = combo.combo_for(st, id);
-                let chip_reset_at = combo_v["resets_at"].as_u64();
-                let combo_short = combo_v["short"].as_str().unwrap_or("").to_string();
+                let plan_mode = crate::present::keys::plan_mode_with_buf(st, id, &mut kbuf);
+                let (combo_short, chip_reset_at) = combo.short_and_reset_for(st, id, &mut kbuf);
                 let status = t_opt.map_or("", |t| crate::signal::display_name_of_thread(st, crate::signal::of_thread_ref(st, id, t), id, t)).to_string();
                 let pin_order = if pinned { crate::sidebar::pin_place(st, id) } else { 0 };
                 let swarm = st.swarm_of.get(id).cloned().unwrap_or_default();
-                let speed = st.settings.get(&format!("speed.{id}")).cloned().unwrap_or_default();
-                let parent = st.settings.get(&format!("thread.parent.{id}")).cloned().unwrap_or_default();
-                let fork_of = st.settings.get(&format!("fork.{id}")).cloned().unwrap_or_default();
-                let usage = st.settings.get(&format!("usage.{id}")).cloned().unwrap_or_default();
-                let suggest = crate::present::suggest::shown(st, id).unwrap_or("").to_string();
+                let speed = get_prefixed("speed.", id, &mut kbuf);
+                let parent = get_prefixed("thread.parent.", id, &mut kbuf);
+                let fork_of = get_prefixed("fork.", id, &mut kbuf);
+                let usage = get_prefixed("usage.", id, &mut kbuf);
+                let suggest = crate::present::suggest::shown_with_buf(st, id, suggest_enabled, &mut kbuf).unwrap_or("").to_string();
                 let run_hidden = crate::state::is_mail_run_id(id) || st.run_hidden(id);
                 rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, chip_reset_at, status, pin_order, swarm, speed, parent, fork_of, usage, suggest, run_hidden });
             }
@@ -2514,7 +2556,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let more = select_top_k_threads(&mut keyed, lim);
             // only the page's threads are built in full (the preview reads the log outside the model lock)
             let page_ids: Vec<String> = keyed.iter().map(|(_, i)| i.clone()).collect();
-            let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };
+            let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), page_ids.iter().map(String::as_str));
+            let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many_with_previews(&g, page_ids.iter().map(String::as_str), &cached_previews) };
             previews::fill(hub, &mut snaps).await;
             let asks = open_ask_counts(hub);
             let mut built = thread_rows_batch_from_snaps(hub, &snaps, &page_ids, &asks, &join);
@@ -3403,9 +3446,10 @@ async fn memory_pushes(hub: &Hub, th: &str, subs: &Subs) -> Vec<Value> {
 /// Refresh just those rows on the existing list subscription, without opening
 /// the conversations or advancing the subscription's event cursor.
 async fn crew_rows(hub: &Arc<Hub>, ids: &[String]) -> (Vec<Value>, Vec<String>) {
+    let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), ids.iter().map(String::as_str));
     let (mut snaps, mut deleted) = {
         let g = hub.model().await;
-        let snaps = ThreadSnap::capture_many(hub.store.path(), &g, ids.iter().map(String::as_str));
+        let snaps = ThreadSnap::capture_many_with_previews(&g, ids.iter().map(String::as_str), &cached_previews);
         let deleted: Vec<String> = ids.iter()
             .filter(|id| g.threads.get(id.as_str()).is_some_and(|t| t.deleted))
             .cloned()

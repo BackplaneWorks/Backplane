@@ -182,22 +182,56 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
 
     let at = hub.setting("home.at").await.unwrap_or_default();
     let farv = hub.far();
-    let moved = |id: &str, project: &str| crate::net::homemove::moved_thread(&at, id, Some(project), &|x| farv.as_ref().map_or(false, |f| f.has(x))).is_some();
-    let local_raw: Vec<(String, String, u64)> = {
+    // Pre-parse `home.at`'s `link` once BEFORE acquiring `model.read` (avoids per-thread JSON parse + `farv.has` under lock).
+    let home_move_link: Option<String> = (!at.is_empty())
+        .then(|| serde_json::from_str::<Value>(&at).ok())
+        .flatten()
+        .and_then(|v| v.get("link").and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string));
+
+    // Intern project IDs inside `model.read` so we don't clone 16,000 project Strings under lock.
+    let (proj_intern, mut local_raw): (Vec<String>, Vec<(String, u32, u64)>) = {
         let g = hub.model().await;
-        g.threads.iter()
-            .filter(|(id, t)| !t.deleted && !t.archived && t.project != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(id) && !moved(id, &t.project))
-            .map(|(id, t)| (id.clone(), t.project.clone(), ms(t.activity.max(t.created))))
-            .collect()
+        let mut proj_intern: Vec<String> = Vec::with_capacity(g.projects.len() + 2);
+        let mut proj_idx: HashMap<&str, u32> = HashMap::with_capacity(g.projects.len() + 2);
+        let mut out: Vec<(String, u32, u64)> = Vec::with_capacity(g.threads.len());
+        for (id, t) in &g.threads {
+            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
+                continue;
+            }
+            let pidx = match proj_idx.get(t.project.as_str()) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = proj_intern.len() as u32;
+                    proj_intern.push(t.project.clone());
+                    proj_idx.insert(t.project.as_str(), idx);
+                    idx
+                }
+            };
+            out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
+        }
+        (proj_intern, out)
     };
 
-    // Collect local active/settled thread keys per project in one state pass instead of 2xN threads.list calls.
-    let mut local_by_proj: HashMap<String, (Vec<(u64, String)>, Vec<(u64, String)>)> = HashMap::new();
+    // Apply `moved_thread` filtering AFTER dropping `model.read` (only affects threads with empty `project`).
+    if let (Some(link), Some(far)) = (home_move_link.as_deref(), farv.as_ref()) {
+        if let Some(empty_idx) = proj_intern.iter().position(|p| p.is_empty()).map(|i| i as u32) {
+            local_raw.retain(|(id, pidx, _)| {
+                if *pidx != empty_idx || id.is_empty() || crate::net::far::is(id) {
+                    return true;
+                }
+                !far.has(&crate::net::far::id(link, id))
+            });
+        }
+    }
+
+    // Collect local active/settled thread keys per project in one state pass instead of 2xN threads.list calls,
+    // indexing directly by interned project index to avoid cloning project Strings under `state.read`.
+    let mut local_by_idx: Vec<(Vec<(u64, String)>, Vec<(u64, String)>)> = (0..proj_intern.len()).map(|_| (Vec::new(), Vec::new())).collect();
     let mut collect_local = |st: Option<&crate::state::State>| {
-        for (id, project, act_ms) in &local_raw {
+        for (id, pidx, act_ms) in &local_raw {
             if st.is_some_and(|s| s.run_hidden(id)) { continue }
             let (_, settled, settled_at) = st.and_then(|s| s.threads.get(id)).map(shelf_flags).unwrap_or((false, false, 0));
-            let entry = local_by_proj.entry(project.clone()).or_default();
+            let entry = &mut local_by_idx[*pidx as usize];
             if settled {
                 entry.1.push((settled_at, id.clone()));
             } else {
@@ -211,6 +245,8 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     {
         collect_local(None);
     }
+    let mut local_by_proj: HashMap<String, (Vec<(u64, String)>, Vec<(u64, String)>)> =
+        proj_intern.into_iter().zip(local_by_idx).collect();
 
     let (join, mut far_by_proj) = with_far(hub, "", |far, un, _| (un.far.clone(), machines::thread_keys_by_project(far, "", un.far, false)));
 
@@ -236,7 +272,8 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         per_project.push((pr, id, ids));
     }
 
-    let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, all_ids.iter().map(String::as_str)) };
+    let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
+    let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many_with_previews(&g, all_ids.iter().map(String::as_str), &cached_previews) };
     previews::fill(hub, &mut snaps).await;
     previews::trim(hub.store.path(), &snaps);
     let asks = open_ask_counts(hub);
@@ -333,5 +370,140 @@ mod tests {
             let actual = sub_parts("t", "k", &view, &mut held);
             assert_eq!(serde_json::to_vec(&actual).unwrap(), serde_json::to_vec(&expected).unwrap());
         }
+    }
+
+    #[test]
+    fn shell_sync_capture_many_and_project_intern_parity_and_bench() {
+        let now = 1_798_534_800u64;
+        let mut m = crate::model::Model::default();
+        for p in 0..115usize {
+            let pid = format!("p_{p:03}");
+            m.projects.insert(pid.clone(), crate::model::ProjectMeta {
+                title: format!("Project {p}"),
+                root: format!("/w/p_{p:03}"),
+                removed: false,
+            });
+        }
+        let mut all_ids = Vec::with_capacity(3000);
+        for i in 0..16_000usize {
+            let tid = format!("t_{i:05}");
+            let pid = if i < 20 { String::new() } else { format!("p_{:03}", i % 115) };
+            m.threads.insert(tid.clone(), crate::model::ThreadMeta {
+                project: pid,
+                title: format!("Thread {i}"),
+                created: now - (i as u64) * 10,
+                activity: now - (i as u64) * 5,
+                ..Default::default()
+            });
+            if i < 3000 {
+                all_ids.push(tid);
+            }
+        }
+        let store_path = std::path::PathBuf::from("/bp-test-shell-sync-parity.jsonl");
+        {
+            let mut c = PREVIEWS.lock().unwrap();
+            for (idx, id) in all_ids.iter().enumerate() {
+                if idx < 2500 {
+                    c.insert((store_path.clone(), id.clone()), (m.tip(id), format!("Preview {idx}")));
+                } else if idx < 2750 {
+                    // Stale tip: must miss cache and fall back to preview_snap.
+                    c.insert((store_path.clone(), id.clone()), ((999, 1, 0, 0), format!("Stale {idx}")));
+                }
+            }
+        }
+
+        // 1. Parity: capture_many_with_previews vs per-id ThreadSnap::capture
+        let cached_previews = ThreadSnap::snapshot_previews(&store_path, all_ids.iter().map(String::as_str));
+        let fast_snaps = ThreadSnap::capture_many_with_previews(&m, all_ids.iter().map(String::as_str), &cached_previews);
+        let mut ref_snaps = HashMap::new();
+        for id in &all_ids {
+            if let Some(s) = ThreadSnap::capture(&store_path, &m, id) {
+                ref_snaps.insert(id.clone(), s);
+            }
+        }
+        assert_eq!(fast_snaps.len(), ref_snaps.len());
+        for id in &all_ids {
+            let a = &fast_snaps[id];
+            let b = &ref_snaps[id];
+            assert_eq!(a.tip, b.tip);
+            assert_eq!(a.preview, b.preview);
+            assert_eq!(a.preview_snap.is_some(), b.preview_snap.is_some());
+        }
+
+        // 2. Parity: project-interned model scan + post-lock moved_thread filter vs inline moved_thread
+        let at = json!({"link": "lnk1", "name": "far"}).to_string();
+        let far_has: HashSet<String> = (0..10).map(|i| crate::net::far::id("lnk1", &format!("t_{i:05}"))).collect();
+        let moved_ref = |id: &str, project: &str| {
+            crate::net::homemove::moved_thread(&at, id, Some(project), &|x| far_has.contains(x)).is_some()
+        };
+        let t_scan_before = std::time::Instant::now();
+        let mut ref_raw: Vec<(String, String, u64)> = m.threads.iter()
+            .filter(|(id, t)| !t.deleted && !t.archived && t.project != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(id) && !moved_ref(id, &t.project))
+            .map(|(id, t)| (id.clone(), t.project.clone(), ms(t.activity.max(t.created))))
+            .collect();
+        let scan_before_ms = t_scan_before.elapsed().as_secs_f64() * 1000.0;
+
+        let home_move_link: Option<String> = serde_json::from_str::<Value>(&at).ok()
+            .and_then(|v| v.get("link").and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string));
+        let t_scan_after = std::time::Instant::now();
+        let mut proj_intern: Vec<String> = Vec::with_capacity(m.projects.len() + 2);
+        let mut proj_idx: HashMap<&str, u32> = HashMap::with_capacity(m.projects.len() + 2);
+        let mut fast_raw: Vec<(String, u32, u64)> = Vec::with_capacity(m.threads.len());
+        for (id, t) in &m.threads {
+            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
+                continue;
+            }
+            let pidx = match proj_idx.get(t.project.as_str()) {
+                Some(&idx) => idx,
+                None => {
+                    let idx = proj_intern.len() as u32;
+                    proj_intern.push(t.project.clone());
+                    proj_idx.insert(t.project.as_str(), idx);
+                    idx
+                }
+            };
+            fast_raw.push((id.clone(), pidx, ms(t.activity.max(t.created))));
+        }
+        let scan_after_lock_ms = t_scan_after.elapsed().as_secs_f64() * 1000.0;
+        if let Some(link) = home_move_link.as_deref() {
+            if let Some(empty_idx) = proj_intern.iter().position(|p| p.is_empty()).map(|i| i as u32) {
+                fast_raw.retain(|(id, pidx, _)| {
+                    if *pidx != empty_idx || id.is_empty() || crate::net::far::is(id) {
+                        return true;
+                    }
+                    !far_has.contains(&crate::net::far::id(link, id))
+                });
+            }
+        }
+        let mut fast_expanded: Vec<(String, String, u64)> = fast_raw.into_iter().map(|(id, pi, a)| (id, proj_intern[pi as usize].clone(), a)).collect();
+        ref_raw.sort();
+        fast_expanded.sort();
+        assert_eq!(fast_expanded, ref_raw);
+
+        // 3. Benchmark: model.read lock-hold for capture_many (3k threads)
+        let t_cap_before = std::time::Instant::now();
+        let mut before_map = HashMap::new();
+        for id in &all_ids {
+            if let Some(s) = ThreadSnap::capture(&store_path, &m, id) {
+                before_map.insert(id.clone(), s);
+            }
+        }
+        let cap_before_ms = t_cap_before.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(&before_map);
+
+        let snap_pre = ThreadSnap::snapshot_previews(&store_path, all_ids.iter().map(String::as_str));
+        let t_cap_after = std::time::Instant::now();
+        let after_map = ThreadSnap::capture_many_with_previews(&m, all_ids.iter().map(String::as_str), &snap_pre);
+        let cap_after_lock_ms = t_cap_after.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(&after_map);
+
+        eprintln!(
+            "BENCH shell_sync model.read (16k scan + 3k capture): scan {scan_before_ms:.3}ms -> {scan_after_lock_ms:.3}ms ({:.2}x), capture {cap_before_ms:.3}ms -> {cap_after_lock_ms:.3}ms ({:.2}x)",
+            scan_before_ms / scan_after_lock_ms.max(0.001),
+            cap_before_ms / cap_after_lock_ms.max(0.001),
+        );
+
+        // Clean up test entries from global PREVIEWS.
+        PREVIEWS.lock().unwrap().retain(|(p, _), _| *p != store_path);
     }
 }

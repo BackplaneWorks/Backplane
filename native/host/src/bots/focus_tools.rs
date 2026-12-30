@@ -207,10 +207,7 @@ impl Bots {
         match name {
             "focus_snapshot" => {
                 let focus_snap = { self.world_read().await.focus.clone() };
-                let snap = with_state(&self.hub, |st| {
-                    let tz = tz_offset_for_state(st, now);
-                    build_view_payload_fast(&focus_snap, st, now, tz)
-                });
+                let snap = build_view_payload_off_lock(&self.hub, &focus_snap, now);
                 (true, snap)
             }
             "focus_set_pillar" => {
@@ -552,10 +549,7 @@ impl RpcHandler for FocusRpc {
             match method {
                 "focus.get" => {
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 "focus.decision.act" => {
@@ -645,10 +639,7 @@ impl RpcHandler for FocusRpc {
                         ).await;
                     }
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 "focus.radar.act" => {
@@ -834,10 +825,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, "unsupported radar item id")];
                     }
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 "focus.brief.generate" => {
@@ -861,10 +849,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, &format!("{e:#}"))];
                     }
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 "focus.overnight.launch" => {
@@ -909,10 +894,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, &format!("{e:#}"))];
                     }
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 "focus.pillar.save" => {
@@ -949,10 +931,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, &format!("{e:#}"))];
                     }
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 "focus.setting.set" => {
@@ -969,10 +948,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, &format!("{e:#}"))];
                     }
                     let focus_snap = { self.0.world_read().await.focus.clone() };
-                    let snap = with_state(hub, |st| {
-                        let tz = tz_offset_for_state(st, now);
-                        build_view_payload_fast(&focus_snap, st, now, tz)
-                    });
+                    let snap = build_view_payload_off_lock(hub, &focus_snap, now);
                     vec![ok(id, snap)]
                 }
                 _ => vec![err(id, "unknown focus method")],
@@ -1104,23 +1080,25 @@ fn fast_task_board_context(item: &super::ledger::Item) -> String {
     }
 }
 
-fn fast_task_board_owner_label(st: &crate::state::State, owner: &str) -> String {
+fn fast_task_board_owner_label_from_map(
+    bot_names: &std::collections::HashMap<String, String>,
+    owner: &str,
+) -> String {
     if owner.is_empty() { return String::new(); }
-    st.bots_nav
+    bot_names
         .get(owner)
-        .map(|b| b.name.clone())
+        .cloned()
         .unwrap_or_else(|| owner.to_string())
 }
 
-fn fast_open_task_board_entries(
-    st: &crate::state::State,
+fn fast_open_task_board_entries_from_raw(
+    raw_board_items: &[(String, String)],
     now: u64,
     tz_offset_s: i64,
 ) -> Vec<FastTaskBoardEntry> {
     let (today_day, _) = focus::local_day_and_minute(now, tz_offset_s);
     let mut entries = Vec::new();
-    for (k, v) in st.settings_prefix("board.") {
-        let Some(id) = k.strip_prefix("board.") else { continue };
+    for (id, v) in raw_board_items {
         let Ok(o) = serde_json::from_str::<Value>(v) else { continue };
         let item = super::ledger::Item::stored(id, &o);
         if !matches!(item.status.as_str(), "doing" | "blocked" | "todo") {
@@ -1227,17 +1205,183 @@ fn fast_open_task_board_entries(
     entries
 }
 
-/// O(|projects| + |threads|) equivalent of `focus::build_view_payload` (kept outside `bots/focus.rs`
-/// so `ckpt::FOLDS` for `BOTS` is untouched and boots stay 0-refold).
-/// Eliminates the O(|projects| * |threads|) nested scan under `state.read`.
-pub(crate) fn build_view_payload_fast(
-    focus_state: &FocusState,
-    st: &crate::state::State,
-    now: u64,
+struct LiveThreadSnap {
+    id: String,
+    title: String,
+    project: String,
+    pending: u64,
+    activity: u64,
+}
+
+struct IdleProjectSnap {
+    id: String,
+    title: String,
+    open_count: usize,
+    newest: u64,
+}
+
+/// Minimal owned snapshot extracted under `state.read` so all `board.*` JSON parsing,
+/// sorting, urgency/badge formatting, and response JSON construction run off-lock.
+pub(crate) struct FocusStateViewSnap {
     tz_offset_s: i64,
+    settings: FocusSettings,
+    raw_board_items: Vec<(String, String)>,
+    bot_names: std::collections::HashMap<String, String>,
+    project_titles: std::collections::HashMap<String, String>,
+    top_live_threads: Vec<LiveThreadSnap>,
+    idle_projects: Vec<IdleProjectSnap>,
+    eod_shipped_internal: Vec<bool>,
+}
+
+impl FocusStateViewSnap {
+    /// Extracts the minimal raw state needed for the Executive Focus view under `state.read`.
+    /// Performs ZERO `serde_json::from_str`, ZERO `board.*` sorting, and ZERO response JSON assembly.
+    pub(crate) fn capture_with_tz(
+        focus_state: &FocusState,
+        st: &crate::state::State,
+        now: u64,
+        tz_offset_s: i64,
+    ) -> Self {
+        use std::collections::{HashMap, HashSet};
+        let settings = FocusSettings::from_lookup(|k| st.settings.get(k).map(String::as_str));
+        if !settings.enabled {
+            return Self {
+                tz_offset_s,
+                settings,
+                raw_board_items: Vec::new(),
+                bot_names: HashMap::new(),
+                project_titles: HashMap::new(),
+                top_live_threads: Vec::new(),
+                idle_projects: Vec::new(),
+                eod_shipped_internal: Vec::new(),
+            };
+        }
+
+        let raw_board_items: Vec<(String, String)> = st
+            .settings_prefix("board.")
+            .filter_map(|(k, v)| k.strip_prefix("board.").map(|id| (id.to_string(), v.to_string())))
+            .collect();
+
+        let bot_names: HashMap<String, String> = st
+            .bots_nav
+            .iter()
+            .map(|(k, b)| (k.clone(), b.name.clone()))
+            .collect();
+
+        let seen_threads: HashSet<&str> = focus_state
+            .commitments
+            .values()
+            .filter(|c| c.is_open() && !c.thread_id.is_empty())
+            .map(|c| c.thread_id.as_str())
+            .collect();
+
+        // Single O(|threads|) pass: aggregate per-project `(open_count, newest)` without cloning
+        // project strings, and maintain top-6 drifting/pending threads in exact stable-sort order.
+        let mut open_by_project: HashMap<&str, (usize, u64)> = HashMap::with_capacity(st.projects.len().min(256));
+        let mut top6: Vec<(std::cmp::Reverse<u64>, u64, usize, &str, &crate::state::Thread)> = Vec::with_capacity(7);
+        let mut seen_idx: usize = 0;
+        for (tid, t) in &st.threads {
+            if t.deleted || t.archived || t.settled_at != 0 {
+                continue;
+            }
+            if !t.project.is_empty() {
+                let entry = open_by_project.entry(t.project.as_str()).or_insert((0, 0));
+                entry.0 += 1;
+                if t.activity > entry.1 {
+                    entry.1 = t.activity;
+                }
+            }
+            if (t.pending > 0 || (t.activity > 0 && now.saturating_sub(t.activity) >= STALE_IDLE_S))
+                && !seen_threads.contains(tid.as_str())
+                && !is_internal_thread_fast(st, tid, t)
+            {
+                let key = (std::cmp::Reverse(t.pending), t.activity);
+                let idx = seen_idx;
+                seen_idx += 1;
+                if top6.len() < 6 || key < (top6[5].0, top6[5].1) {
+                    let pos = top6
+                        .binary_search_by(|e| (e.0, e.1, e.2).cmp(&(key.0, key.1, idx)))
+                        .unwrap_or_else(|p| p);
+                    top6.insert(pos, (key.0, key.1, idx, tid.as_str(), t));
+                    if top6.len() > 6 {
+                        top6.pop();
+                    }
+                }
+            }
+        }
+
+        let top_live_threads: Vec<LiveThreadSnap> = top6
+            .into_iter()
+            .map(|(_, _, _, tid, t)| LiveThreadSnap {
+                id: tid.to_string(),
+                title: t.title.clone(),
+                project: t.project.clone(),
+                pending: t.pending,
+                activity: t.activity,
+            })
+            .collect();
+
+        let mut project_titles: HashMap<String, String> = HashMap::with_capacity(st.projects.len());
+        let mut idle_projects: Vec<IdleProjectSnap> = Vec::new();
+        for (pid, proj) in &st.projects {
+            project_titles.insert(pid.clone(), proj.title.clone());
+            if proj.removed {
+                continue;
+            }
+            if let Some(&(open_count, newest)) = open_by_project.get(pid.as_str()) {
+                if open_count > 0 && newest > 0 && now.saturating_sub(newest) >= 72 * 3600 {
+                    idle_projects.push(IdleProjectSnap {
+                        id: pid.clone(),
+                        title: proj.title.clone(),
+                        open_count,
+                        newest,
+                    });
+                }
+            }
+        }
+
+        let eod_shipped_internal: Vec<bool> = focus_state
+            .latest_brief("eod")
+            .map(|b| {
+                b.shipped
+                    .iter()
+                    .map(|s| is_internal_shipped_entry_fast(st, s))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Self {
+            tz_offset_s,
+            settings,
+            raw_board_items,
+            bot_names,
+            project_titles,
+            top_live_threads,
+            idle_projects,
+            eod_shipped_internal,
+        }
+    }
+}
+
+/// Acquires `state.read` only to capture `FocusStateViewSnap`, drops the lock, then runs
+/// `board.*` JSON parsing, sorting, formatting, and response JSON assembly off-lock.
+fn build_view_payload_off_lock(hub: &Arc<Hub>, focus_state: &FocusState, now: u64) -> Value {
+    let snap = with_state(hub, |st| {
+        let tz = tz_offset_for_state(st, now);
+        FocusStateViewSnap::capture_with_tz(focus_state, st, now, tz)
+    });
+    build_view_payload_from_snap(focus_state, &snap, now)
+}
+
+/// Off-lock builder for the Executive Focus view payload from a captured `FocusStateViewSnap`.
+pub(crate) fn build_view_payload_from_snap(
+    focus_state: &FocusState,
+    snap: &FocusStateViewSnap,
+    now: u64,
 ) -> Value {
     use std::collections::{HashMap, HashSet};
-    let settings = FocusSettings::from_lookup(|k| st.settings.get(k).map(String::as_str));
+    let settings = &snap.settings;
+    let tz_offset_s = snap.tz_offset_s;
     if !settings.enabled {
         return json!({
             "enabled": false,
@@ -1248,7 +1392,7 @@ pub(crate) fn build_view_payload_fast(
     }
 
     let (urgent_d, stale_c) = decay_candidates(focus_state, now);
-    let tb_entries = fast_open_task_board_entries(st, now, tz_offset_s);
+    let tb_entries = fast_open_task_board_entries_from_raw(&snap.raw_board_items, now, tz_offset_s);
     let tb_by_id: HashMap<&str, &FastTaskBoardEntry> = tb_entries
         .iter()
         .map(|e| (e.item.id.as_str(), e))
@@ -1256,7 +1400,7 @@ pub(crate) fn build_view_payload_fast(
     let has_tb_decay = tb_entries.iter().any(|e| e.is_decay);
     let rhythm = analyze_rhythm(
         focus_state,
-        &settings,
+        settings,
         now,
         tz_offset_s,
         !urgent_d.is_empty() || !stale_c.is_empty() || has_tb_decay,
@@ -1273,7 +1417,7 @@ pub(crate) fn build_view_payload_fast(
         .iter()
         .map(|d| {
             let (urgency, due_label) = focus::deadline_badge(d.deadline_at, now);
-            let proj_title = st.projects.get(&d.project_id).map(|p| p.title.as_str()).unwrap_or("");
+            let proj_title = snap.project_titles.get(&d.project_id).map(String::as_str).unwrap_or("");
             let pillar_title = pillar_titles.get(d.pillar_id.as_str()).copied().unwrap_or("");
             json!({
                 "id": d.id,
@@ -1299,13 +1443,9 @@ pub(crate) fn build_view_payload_fast(
         .collect();
 
     let mut radar: Vec<Value> = Vec::new();
-    let mut seen_threads: HashSet<&str> = HashSet::new();
     let mut seen_projects: HashSet<&str> = HashSet::new();
 
     for c in focus_state.commitments.values().filter(|c| c.is_open()) {
-        if !c.thread_id.is_empty() {
-            seen_threads.insert(c.thread_id.as_str());
-        }
         let idle_h = if c.last_activity_at > 0 { now.saturating_sub(c.last_activity_at) / 3600 } else { 0 };
         let (urgency, due_label) = if c.due_at > 0 {
             focus::deadline_badge(c.due_at, now)
@@ -1314,7 +1454,7 @@ pub(crate) fn build_view_payload_fast(
         } else {
             ("normal", "Open".to_string())
         };
-        let proj_title = st.projects.get(&c.project_id).map(|p| p.title.as_str()).unwrap_or("");
+        let proj_title = snap.project_titles.get(&c.project_id).map(String::as_str).unwrap_or("");
         let pillar_title = pillar_titles.get(c.pillar_id.as_str()).copied().unwrap_or("");
         radar.push(json!({
             "id": c.id,
@@ -1337,7 +1477,7 @@ pub(crate) fn build_view_payload_fast(
 
     let active_pillars = focus_state.active_pillars();
     for e in tb_entries.iter().filter(|e| e.surface_in_radar).take(10) {
-        let proj_title = st.projects.get(&e.item.project).map(|p| p.title.as_str()).unwrap_or("");
+        let proj_title = snap.project_titles.get(&e.item.project).map(String::as_str).unwrap_or("");
         let (pillar_id, pillar_title) = if !e.item.project.is_empty() {
             active_pillars
                 .iter()
@@ -1352,7 +1492,7 @@ pub(crate) fn build_view_payload_fast(
             "source": "task_board",
             "title": e.item.title,
             "context": fast_task_board_context(&e.item),
-            "owner": fast_task_board_owner_label(st, &e.item.owner),
+            "owner": fast_task_board_owner_label_from_map(&snap.bot_names, &e.item.owner),
             "projectId": e.item.project,
             "projectTitle": proj_title,
             "threadId": "",
@@ -1366,47 +1506,24 @@ pub(crate) fn build_view_payload_fast(
         }));
     }
 
-    // Single O(|threads|) pass: simultaneously collect drifting/pending live threads AND
-    // aggregate per-project `(open_count, max_activity)` for the idle-projects radar below.
-    let mut live_threads: Vec<(&String, &crate::state::Thread)> = Vec::new();
-    let mut open_by_project: HashMap<&str, (usize, u64)> = HashMap::with_capacity(st.projects.len().min(256));
-    for (tid, t) in &st.threads {
-        if t.deleted || t.archived || t.settled_at != 0 {
-            continue;
-        }
-        if !t.project.is_empty() {
-            let entry = open_by_project.entry(t.project.as_str()).or_insert((0, 0));
-            entry.0 += 1;
-            if t.activity > entry.1 {
-                entry.1 = t.activity;
-            }
-        }
-        if (t.pending > 0 || (t.activity > 0 && now.saturating_sub(t.activity) >= STALE_IDLE_S))
-            && !seen_threads.contains(tid.as_str())
-            && !is_internal_thread_fast(st, tid, t)
-        {
-            live_threads.push((tid, t));
-        }
-    }
-    live_threads.sort_by_key(|(_, t)| (std::cmp::Reverse(t.pending), t.activity));
-    for (tid, t) in live_threads.into_iter().take(6) {
+    for t in &snap.top_live_threads {
         let idle_h = if t.activity > 0 { now.saturating_sub(t.activity) / 3600 } else { 0 };
         let (urgency, reason) = if t.pending > 0 {
             ("urgent", "Needs you".to_string())
         } else {
             ("soon", format!("Drifting {}d", (idle_h / 24).max(1)))
         };
-        let proj_title = st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("");
+        let proj_title = snap.project_titles.get(&t.project).map(String::as_str).unwrap_or("");
         seen_projects.insert(t.project.as_str());
         radar.push(json!({
-            "id": format!("thread:{tid}"),
+            "id": format!("thread:{}", t.id),
             "source": "thread",
-            "title": if t.title.is_empty() { tid.as_str() } else { t.title.as_str() },
+            "title": if t.title.is_empty() { t.id.as_str() } else { t.title.as_str() },
             "context": format!("Thread in {}", if proj_title.is_empty() { "workspace" } else { proj_title }),
             "owner": "",
             "projectId": t.project,
             "projectTitle": proj_title,
-            "threadId": tid,
+            "threadId": t.id,
             "pillarId": "",
             "pillarTitle": "",
             "dueAt": 0,
@@ -1417,37 +1534,28 @@ pub(crate) fn build_view_payload_fast(
         }));
     }
 
-    // O(|projects|) using the pre-aggregated `open_by_project` map instead of O(|projects| * |threads|).
-    for (pid, proj) in &st.projects {
-        if proj.removed || seen_projects.contains(pid.as_str()) {
+    for p in &snap.idle_projects {
+        if seen_projects.contains(p.id.as_str()) {
             continue;
         }
-        let Some(&(open_count, newest)) = open_by_project.get(pid.as_str()) else {
-            continue;
-        };
-        if open_count == 0 {
-            continue;
-        }
-        if newest > 0 && now.saturating_sub(newest) >= 72 * 3600 {
-            let idle_h = now.saturating_sub(newest) / 3600;
-            radar.push(json!({
-                "id": format!("project:{pid}"),
-                "source": "project",
-                "title": proj.title,
-                "context": format!("{open_count} open thread(s) idle"),
-                "owner": "",
-                "projectId": pid,
-                "projectTitle": proj.title,
-                "threadId": "",
-                "pillarId": "",
-                "pillarTitle": "",
-                "dueAt": 0,
-                "idleHours": idle_h,
-                "urgency": "soon",
-                "reason": format!("Idle {}d", idle_h / 24),
-                "status": "open",
-            }));
-        }
+        let idle_h = now.saturating_sub(p.newest) / 3600;
+        radar.push(json!({
+            "id": format!("project:{}", p.id),
+            "source": "project",
+            "title": p.title,
+            "context": format!("{} open thread(s) idle", p.open_count),
+            "owner": "",
+            "projectId": p.id,
+            "projectTitle": p.title,
+            "threadId": "",
+            "pillarId": "",
+            "pillarTitle": "",
+            "dueAt": 0,
+            "idleHours": idle_h,
+            "urgency": "soon",
+            "reason": format!("Idle {}d", idle_h / 24),
+            "status": "open",
+        }));
     }
 
     let pillars_json: Vec<Value> = active_pillars
@@ -1471,7 +1579,7 @@ pub(crate) fn build_view_payload_fast(
             let project_labels: Vec<String> = p
                 .projects
                 .iter()
-                .map(|pid| st.projects.get(pid).map(|pr| pr.title.clone()).unwrap_or_else(|| pid.clone()))
+                .map(|pid| snap.project_titles.get(pid).cloned().unwrap_or_else(|| pid.clone()))
                 .collect();
             json!({
                 "id": p.id,
@@ -1615,8 +1723,9 @@ pub(crate) fn build_view_payload_fast(
         let shipped: Vec<Value> = b
             .shipped
             .iter()
-            .filter(|s| !is_internal_shipped_entry_fast(st, s))
-            .cloned()
+            .enumerate()
+            .filter(|(i, _)| !snap.eod_shipped_internal.get(*i).copied().unwrap_or(false))
+            .map(|(_, s)| s.clone())
             .collect();
         let loose_commitments: Vec<Value> = b
             .loose_commitments
@@ -1673,6 +1782,19 @@ pub(crate) fn build_view_payload_fast(
         "morningBrief": morning_brief,
         "eodSweep": eod_sweep,
     })
+}
+
+/// O(|projects| + |threads|) equivalent of `focus::build_view_payload` (kept outside `bots/focus.rs`
+/// so `ckpt::FOLDS` for `BOTS` is untouched and boots stay 0-refold).
+/// Captures the minimal state snapshot and builds the response payload off-lock.
+pub(crate) fn build_view_payload_fast(
+    focus_state: &FocusState,
+    st: &crate::state::State,
+    now: u64,
+    tz_offset_s: i64,
+) -> Value {
+    let snap = FocusStateViewSnap::capture_with_tz(focus_state, st, now, tz_offset_s);
+    build_view_payload_from_snap(focus_state, &snap, now)
 }
 
 #[cfg(test)]
@@ -1789,6 +1911,60 @@ mod perf_tests {
             build_view_payload_fast(&focus_state, &st, now, tz),
             focus::build_view_payload(&focus_state, &st, now, tz),
             "edge cases must match reference byte-for-byte"
+        );
+    }
+
+    #[test]
+    fn build_view_payload_off_lock_16k_parity_and_bench() {
+        let now = 1_798_534_800u64;
+        let tz = -5 * 3600;
+        let mut st = crate::state::State::new();
+        st.apply(&json!({"$": "SettingSet", "key": SETTING_ENABLED, "value": "on", "at": now}));
+        // 200 board.* items (realistic heavy task board)
+        for i in 0..200usize {
+            let status = match i % 4 { 0 => "blocked", 1 => "doing", 2 => "todo", _ => "done" };
+            let due = if i % 3 == 0 { "2026-12-28" } else if i % 3 == 1 { "2026-12-30" } else { "" };
+            let item = json!({
+                "title": format!("Board item {i} P1"),
+                "status": status,
+                "project": format!("p_{:03}", i % 115),
+                "owner": "person",
+                "due": due,
+                "group": "HW",
+                "notes": format!("Detailed context for task board item {i}"),
+                "at": now - 10_000 - (i as u64) * 100,
+                "updated": now - 5_000 - (i as u64) * 50,
+            });
+            st.apply(&json!({"$": "SettingSet", "key": format!("board.tb_{i:03}"), "value": item.to_string(), "at": now}));
+        }
+        // 115 projects × 140 threads = 16,100 threads
+        for p in 0..115usize {
+            let pid = format!("p_{p:03}");
+            st.apply(&json!({"$": "ProjectCreated", "id": pid, "title": format!("Project {p}"), "root": format!("/w/{pid}"), "at": now - 500_000}));
+            for j in 0..140usize {
+                let tid = format!("t_{p:03}_{j:03}");
+                let act = if p < 25 { now - 100 * 3600 } else { now - 1000 };
+                st.apply(&json!({"$": "ThreadCreated", "id": tid, "project": pid, "title": format!("Work {p}-{j}"), "at": act}));
+            }
+        }
+        let mut focus_state = FocusState::default();
+        focus_state.apply_event(&json!({"$":"FocusPillarSet","id":"fp1","title":"Ship v1","detail":"Main goal","projects":["p_000","p_001"],"rank":1,"active":true,"at":now - 1000}));
+        focus_state.apply_event(&json!({"$":"FocusDecisionSet","id":"fd1","title":"Approve fab","context":"Ready","kind":"fab_hold","deadline_at":now + 3600,"pillar_id":"fp1","project_id":"p_000","status":"pending","at":now - 500}));
+
+        let t_lock = std::time::Instant::now();
+        let snap = FocusStateViewSnap::capture_with_tz(&focus_state, &st, now, tz);
+        let lock_ms = t_lock.elapsed().as_secs_f64() * 1000.0;
+
+        let t_build = std::time::Instant::now();
+        let fast_val = build_view_payload_from_snap(&focus_state, &snap, now);
+        let off_lock_ms = t_build.elapsed().as_secs_f64() * 1000.0;
+
+        let ref_val = focus::build_view_payload(&focus_state, &st, now, tz);
+        assert_eq!(fast_val, ref_val, "off-lock snapshot + build must match reference byte-for-byte at 16k scale");
+        eprintln!(
+            "BENCH focus off-lock (115p x 16.1k t, 200 board.*): state.read lock={lock_ms:.3}ms, off-lock build={off_lock_ms:.3}ms, total={:.3}ms (lock share {:.1}%)",
+            lock_ms + off_lock_ms,
+            100.0 * lock_ms / (lock_ms + off_lock_ms).max(0.001)
         );
     }
 }

@@ -40,6 +40,59 @@ fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
     }
     false
 }
+#[inline]
+fn contains_ascii_ci_lower(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    if needle_lower.is_empty() { return true; }
+    if needle_lower.len() > haystack.len() { return false; }
+    let first = needle_lower[0];
+    let rest = &needle_lower[1..];
+    let last_start = haystack.len() - needle_lower.len();
+    for i in 0..=last_start {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + needle_lower.len()]
+                .iter()
+                .zip(rest)
+                .all(|(a, &b)| a.to_ascii_lowercase() == b)
+        {
+            return true;
+        }
+    }
+    false
+}
+/// Pre-parsed query matcher for repeated `word_hit` checks across thousands of thread titles.
+/// Splits and lowercases `q` once instead of per thread, with an ASCII fast path that has
+/// 100% parity with `word_hit(text, q)`.
+pub struct QueryMatcher {
+    ascii: bool,
+    words: Vec<String>,
+}
+impl QueryMatcher {
+    pub fn new(q: &str) -> Self {
+        if q.is_empty() {
+            return Self { ascii: true, words: Vec::new() };
+        }
+        if q.is_ascii() {
+            let words = q.split_whitespace().map(|w| w.to_ascii_lowercase()).collect();
+            Self { ascii: true, words }
+        } else {
+            let lower = q.to_lowercase();
+            let words = lower.split_whitespace().map(str::to_string).collect();
+            Self { ascii: false, words }
+        }
+    }
+    #[inline]
+    pub fn matches(&self, text: &str) -> bool {
+        if self.words.is_empty() {
+            return true;
+        }
+        if self.ascii && text.is_ascii() {
+            let tb = text.as_bytes();
+            return self.words.iter().all(|w| contains_ascii_ci_lower(tb, w.as_bytes()));
+        }
+        let t = text.to_lowercase();
+        self.words.iter().all(|w| t.contains(w.as_str()))
+    }
+}
 pub fn word_hit(text: &str, q: &str) -> bool {
     if q.is_empty() { return true; }
     if text.is_ascii() && q.is_ascii() {
@@ -3071,6 +3124,75 @@ mod tests {
             before_ms / after_ms.max(0.0001)
         );
         clear_plan_caches();
+    }
+
+    #[test]
+    fn query_matcher_parity_and_bench() {
+        let queries = [
+            "",
+            "   ",
+            "pcb",
+            "PCB review",
+            "  alpha   BETA  ",
+            "café",
+            "MÜNCHEN",
+            "café PCB",
+            "日本語 テスト",
+            "🚀 launch",
+            "nonexistent_xyz",
+        ];
+        let titles = [
+            "",
+            "PCB review for rev B",
+            "Alpha and beta synthesis",
+            "Café pcb design notes",
+            "münchen hardware lab",
+            "日本語のテストケース",
+            "🚀 Launch checklist",
+            "Routine maintenance task 42",
+        ];
+        for q in queries {
+            let qm = QueryMatcher::new(q);
+            for title in titles {
+                assert_eq!(
+                    qm.matches(title),
+                    word_hit(title, q),
+                    "QueryMatcher mismatch for q={q:?} title={title:?}"
+                );
+            }
+        }
+
+        // Microbenchmark: 16,000 thread titles
+        let corpus: Vec<String> = (0..16_000usize)
+            .map(|i| {
+                if i % 400 == 0 {
+                    format!("Investigate Power Rail PCB Thermal Issue #{i}")
+                } else {
+                    format!("Routine workspace thread update number {i} on bench")
+                }
+            })
+            .collect();
+        let q = "Power PCB thermal";
+        let qm = QueryMatcher::new(q);
+        let t0 = std::time::Instant::now();
+        let mut h0 = 0usize;
+        for title in &corpus {
+            if word_hit(title, q) { h0 += 1; }
+        }
+        let before_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        let mut h1 = 0usize;
+        for title in &corpus {
+            if qm.matches(title) { h1 += 1; }
+        }
+        let after_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(h0, h1);
+        assert_eq!(h1, 40);
+        eprintln!(
+            "BENCH sidebar::QueryMatcher (16k titles): word_hit={before_ms:.3}ms -> QueryMatcher={after_ms:.3}ms ({:.2}x)",
+            before_ms / after_ms.max(0.001)
+        );
     }
 }
 
