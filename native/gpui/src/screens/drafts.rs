@@ -424,6 +424,23 @@ mod tests {
                 a.adopt_new(cx);
                 assert_eq!(a.project_page.as_deref(), Some("p1"));
                 assert!(a.screens.projects.made.is_none());
+
+                // A slash popup waiting for one more key must not keep eating Enter after reconnect.
+                let old = || crate::screens::PopupFast { thread: String::new(), draft: "/s".into(), caret: 2,
+                    seq: 5, position: serde_json::Value::Null, rows: vec![serde_json::json!({"word":"/spawn"})] };
+                a.status = "Connected".into();
+                a.screens.popup_seq = 6;
+                a.screens.popup_fast = Some(old());
+                assert!(a.popup_held("", "/stop", 5).is_some());
+                a.receive(Event::Error("gone".into()), cx);
+                a.receive(Event::Status("Connected".into()), cx);
+                assert!(a.popup_held("", "/stop", 5).is_none());
+                a.screens.popup_fast = Some(old());
+                let (closed, receiver) = tokio::sync::mpsc::channel(1);
+                drop(receiver);
+                a.tx = closed;
+                a.send_draft("/stop".into(), cx);
+                assert!(a.popup_held("", "/stop", 5).is_none());
             }).unwrap();
             std::process::exit(0);
         });
