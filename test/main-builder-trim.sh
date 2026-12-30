@@ -2,6 +2,9 @@
 # Only a made-up target, including its build locks.
 set -eu
 python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 11))' || exit 0
+# Only this session creates or opens the private target. Unrelated services
+# on the host can share our uid while denying access to their /proc entries.
+if [ "${1:-}" != --session ]; then exec setsid --wait bash "$0" --session; fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 . "$repo/scripts/lib-bptmp.sh"
 base=$(mktemp -d "$BP_TMP/main-trim.XXXXXX")
@@ -45,6 +48,55 @@ for lock in "$MAIN_TARGET" "$profile/.cargo-build-lock"; do
   ( flock -s 8; run_trim --apply ) 8<"$lock"
   test -d "$(group first 1)" && test -d "$(group second 1)" || exit 1
 done
+# Make the permission races deterministic. The child holds an inherited fd
+# without naming the group in its command line or environment.
+python3 -I - "$repo/scripts/worktree-gc.sh" "$session" <<'PY'
+import os, subprocess, sys
+from pathlib import Path
+
+inc = Path(os.environ["MAIN_TARGET"])/"host/fast/incremental"
+first, second = (inc/(name + "-0000000000001") for name in ("first", "second"))
+trim = [sys.argv[1], "--main-incremental-only"]
+child = """
+import ctypes, sys
+prctl = ctypes.CDLL(None).prctl
+assert prctl(4, 0, 0, 0, 0) == 0  # PR_SET_DUMPABLE
+print("ready", flush=True)
+if sys.stdin.readline().strip() == "readable":
+    assert prctl(4, 1, 0, 0, 0) == 0
+    sys.stdin.read()
+"""
+
+def reader(detached=False):
+    with open(os.devnull if detached else first/sys.argv[2]/"query-cache.bin") as f:
+        return subprocess.Popen([sys.executable, "-I", "-c", child], start_new_session=detached,
+                                pass_fds=(f.fileno(),), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+with reader(detached=True) as service:
+    assert service.stdout.readline().strip() == "ready"
+    # A same-uid service outside this test session cannot stall the fixture.
+    out = subprocess.check_output(trim, text=True)
+    assert "dry-run 2 groups" in out, out
+    for action in ("readable", "exit"):
+        with reader() as worker:
+            assert worker.stdout.readline().strip() == "ready"
+            try: os.readlink(f"/proc/{worker.pid}/cwd")
+            except PermissionError: pass
+            else: break  # A privileged test process can inspect even this child.
+            if action == "readable":
+                out = subprocess.check_output(trim + ["--apply"], text=True)
+                assert "main incremental stopped" in out and f"/proc/{worker.pid}/" in out, out
+                assert first.exists() and second.exists()
+            with subprocess.Popen(trim, stdout=subprocess.PIPE, text=True) as sweep:
+                line = sweep.stdout.readline()
+                assert "retrying" in line and f"/proc/{worker.pid}/" in line, line
+                print(line.strip())
+                worker.stdin.write(action + "\n")
+                worker.stdin.flush()
+                out = sweep.communicate(timeout=15)[0]
+                assert sweep.returncode == 0 and "stopped" not in out, out
+                assert str(second) in out and (str(first) in out) == (action == "exit"), out
+PY
 run_trim --apply
 for crate in first second; do
   test ! -e "$(group "$crate" 1)"
