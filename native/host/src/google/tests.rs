@@ -211,8 +211,13 @@ async fn a_refresh_google_refuses_is_a_sign_in_expired_and_remove_revokes() {
     // a phone toggles the bot off, then removes the account: revoked at Google, forgotten, the grant gone
     r.g.phone_act(&json!({"profile":format!("google:{id}"),"action":format!("bot:{}", r.bot)})).await.unwrap(); assert!(!r.g.listed(&r.thread));
     r.g.grant(&r.bot, &id, true).await.unwrap();
+    let before = store::get(&id).unwrap();
     assert!(r.g.phone_act(&json!({"profile":format!("google:{id}"),"action":"remove"})).await.unwrap().is_none());
     assert!(r.mock.saw("POST", "/revoke")[0].2.contains("token=1%2F%2Ftest-refresh")); assert!(store::get(&id).is_none()); assert!(r.g.grants(&r.bot).await.is_empty()); assert!(!r.g.listed(&r.thread));
+    // A late refusal for the old snapshot used to put it back as expired.
+    *r.mock.dead.lock().unwrap() = true;
+    assert!(r.g.token(&before).await.is_err());
+    assert!(store::get(&id).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
