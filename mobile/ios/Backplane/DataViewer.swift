@@ -188,9 +188,27 @@ private func plainViewer(open: String, source: String, picked: String, off: UInt
     var drafts: [String: DesignDraft] = [:]
 }
 
+/// Everything inside reads the pane's own height as its vertical size class, not the window's (the keyboard does not count).
+private struct DShortPane: ViewModifier {
+    @Binding var short: Bool
+    let vertical: UserInterfaceSizeClass?
+    func body(content: Content) -> some View {
+        content
+            .environment(\.verticalSizeClass, vertical)
+            .background {
+                Color.clear
+                    .onGeometryChange(for: Bool.self) { $0.size.height > 0 && $0.size.height < 430 } action: { short = $0 }
+                    .ignoresSafeArea(.keyboard)
+            }
+    }
+}
+
 struct DataViewerView: View {
     private let session: DesignSession?
-    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.verticalSizeClass) private var windowVertical
+    /// The viewer's own height is short: a phone on its side, or the upper half of a half-folded one. The window's size class knows only the first.
+    @State private var short = false
+    private var verticalSize: UserInterfaceSizeClass? { short ? .compact : windowVertical }
     let client: DataClient
     let thread: DThread
     var openFile = ""
@@ -589,6 +607,7 @@ struct DataViewerView: View {
                 }
             }
         }
+        .modifier(DShortPane(short: $short, vertical: verticalSize))
         .background(BackplaneDesign.background)
         .dataBar(thread.title.isEmpty ? Tr.t("New thread") : thread.title)
         .onChange(of: hasRail) { _, now in
@@ -1001,8 +1020,10 @@ struct DataPlotTab: View {
             }
             if let frame, frame.badReference { PlotRetry(plots: client.plots, frame: frame) }
             else if !say.isEmpty && three && mesh?.mesh != nil {
-                // a model on show stays; why it may be old is said above it
-                Text(Tr.t(say)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8).accessibilityIdentifier("data.viewer.note")
+                // a model on show stays; why it may be old is said over it
+                Text(Tr.t(say)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
+                    .padding(.top, 54) // under the orientation triad and the view controls
+                    .allowsHitTesting(false).accessibilityIdentifier("data.viewer.note")
             }
             else if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if three && (mesh?.mesh == nil || mesh?.decoding == true) { DLoading(text: Tr.t("Loading 3D model…")) }
