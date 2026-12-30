@@ -614,6 +614,10 @@ struct ProjectRailState: Equatable {
         return next
     }
 
+    func acceptsHost(_ id: String, for project: String) -> Bool {
+        projectId == project && !id.isEmpty && !ViewerRail.isProjectHome(id)
+    }
+
     func applyEnsuredHost(_ newHost: String) -> ProjectRailState {
         guard !newHost.isEmpty else { return self }
         var next = self
