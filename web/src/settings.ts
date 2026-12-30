@@ -1,5 +1,6 @@
 import { editorTarget } from "./editor";
-import { SandboxSettings, type SandboxAct, type SandboxPage } from "./sandbox";
+import { SandboxSettings } from "./sandbox-settings";
+import type { SandboxAct, SandboxPage } from "./sandbox";
 import {keybindPage} from "./keybinds";
 // Grouped, searchable Web Settings modal:
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
@@ -50,6 +51,7 @@ import {
 import { fleetLineText, fleetMachineLines } from "./sidebar";
 import type { FleetInfo, HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
+export { AccountsPanel };
 import type { ActParams } from "./accounts-model";
 import { renderPermissionsGrants, type PersonalApprovalGrantView } from "./permissions-grants";
 import {

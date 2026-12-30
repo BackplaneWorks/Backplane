@@ -11,7 +11,7 @@ import {
   isSafeAuthUrl,
   type CloudProgressInput,
   type CloudProgressView,
-} from "./settings-model";
+} from "./prefs-model";
 
 export interface OnboardStepRail {
   id: string;
@@ -1189,6 +1189,7 @@ export class OnboardOverlay {
   private poll: ReturnType<typeof setInterval> | undefined;
   private typing: ReturnType<typeof setTimeout> | undefined;
   private rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  private onOpen?: () => void;
   private onClose: (land: OnboardLandTarget | null) => void;
   private onOpenAccounts: () => void;
   private onResumeChange?: (resume: OnboardResumeBanner | null) => void;
@@ -1197,12 +1198,14 @@ export class OnboardOverlay {
 
   constructor(opts: {
     rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    onOpen?: () => void;
     onClose: (land: OnboardLandTarget | null) => void;
     onOpenAccounts: () => void;
     onResumeChange?: (resume: OnboardResumeBanner | null) => void;
     mountConnectPanel?: (host: HTMLElement, provider: string) => void;
   }) {
     this.rpc = opts.rpc;
+    this.onOpen = opts.onOpen;
     this.onClose = opts.onClose;
     this.onOpenAccounts = opts.onOpenAccounts;
     this.onResumeChange = opts.onResumeChange;
@@ -1307,6 +1310,7 @@ export class OnboardOverlay {
     if (drawn === this.drawn) return;
     this.drawn = drawn;
     this.host.classList.remove("bp-hidden");
+    if (!prev) this.onOpen?.();
     const keep = prev?.id === tour.id ? this.place() : null;
     renderOnboardTour(this.host, tour, {
       onAction: (action, value) => { void this.act(action, value); },
