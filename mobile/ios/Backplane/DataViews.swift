@@ -48,6 +48,7 @@ struct DataRoot: View {
     @Bindable var client: DataClient
     @Bindable private var settings = AppSettings.shared
     @Environment(\.scenePhase) private var phase
+    @Environment(\.isSceneCaptured) private var captured
     @State private var path: NavigationPath
     @State private var demoMode = false
     @State private var enterprise = false
@@ -145,10 +146,9 @@ struct DataRoot: View {
             client.restoreStreamerNames()
             await client.loadStreamerNames()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
-            if UIScreen.main.isCaptured && !client.streamer { client.setStreamer(true) }
+        .onChange(of: captured, initial: true) { _, active in
+            if active && !client.streamer { client.setStreamer(true) }
         }
-        .onAppear { if UIScreen.main.isCaptured && !client.streamer { client.setStreamer(true) } }
         .overlay {
             if client.streamer && phase != .active {
                 Color(uiColor: .systemBackground).ignoresSafeArea()
