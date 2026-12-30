@@ -1318,9 +1318,9 @@ export class OnboardOverlay {
         this.drafts[`@f.${name}`] = text;
         // a new name: what the last one was refused for is no longer kept
         if (name === "obubername") delete this.drafts["@ob.uber.err"];
-        // the project's folder follows its name until a folder is typed: the hub says it, so ask once the typing pauses
+        // the project's folder follows its name until a folder is typed, and its name a typed folder: the hub says it, so ask once the typing pauses
         // and an example stops being the chosen one once its prompt is edited
-        if (name === "obname" || name === "obprompt") {
+        if (name === "obname" || name === "obproject" || name === "obprompt") {
           clearTimeout(this.typing);
           this.typing = setTimeout(() => { if (this.tour) void this.refresh(); }, 200);
         }
