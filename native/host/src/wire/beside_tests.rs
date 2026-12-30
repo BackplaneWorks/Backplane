@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "queue.steer", "bots.post", "bots.voice", "swarm.act"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "queue.steer", "bots.post", "bots.voice", "swarm.act"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -59,7 +59,8 @@ impl T {
 #[test] fn the_requests_that_run_beside_the_loop() {
     let of = |k: Kind| LIST.iter().filter(|l| l.1 == k).map(|l| l.0).collect::<Vec<_>>().join(" ");
     assert_eq!(of(Write), "git.act git.hunk git.revert project.push");
-    assert_eq!(of(Side), "review.checks onboard.connect");
+    assert_eq!(of(Side), "onboard.connect");
+    assert_eq!(of(Check), "review.checks review.tick review.release");
     assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
     assert_eq!(of(Read), "files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
     assert_eq!(of(Post), "bots.post");
@@ -85,8 +86,50 @@ impl T {
     t.held_by(1, 5, "files.save", json!({"thread":"t1"})).await;
     // one that names no thread waits for every writer, and so does one that names only a project
     t.ask(6, "git.act", json!({"thread":"t1","action":"commit","gate":true})).await; t.held_by(6, 7, "files.save", json!({})).await;
-    t.ask(8, "review.checks", json!({"thread":"t1","gate":true})).await; t.held_by(8, 9, "turn.start", json!({"project":"p1"})).await;
-    let mut all = t.answers(9).await; all.sort(); assert_eq!(all, (1..=9).collect::<Vec<_>>());
+    let mut all = t.answers(7).await; all.sort(); assert_eq!(all, (1..=7).collect::<Vec<_>>());
+}
+/// Review's checks run for seconds to minutes. Whatever the loop runs is answered meanwhile, for the same thread, for a project, and for none.
+#[tokio::test] async fn nothing_the_loop_runs_waits_for_the_checks() {
+    let mut t = t("beside-checks").await; let th = || json!({"thread":"t1"});
+    t.ask(1, "review.checks", json!({"thread":"t1","gate":true})).await; assert!(t.got.is_empty());
+    let asks = [("review.released", th()), ("boards.list", th()), ("mech.list", th()), ("kicad.watch", json!({"kind":"3d","root":"/p"})), ("turn.start", th()), ("files.save", th()), ("setting.set", json!({"key":"k"})), ("thread.new", json!({"project":"p1"})), ("files.save", json!({}))];
+    for (i, (m, p)) in asks.iter().enumerate() {
+        let id = i as u64 + 2; tokio::time::timeout(Duration::from_secs(10), t.ask(id, m, p.clone())).await.unwrap_or_else(|_| panic!("{m} {p} waits for the checks"));
+        assert_eq!(t.got.last(), Some(&(id, true)), "{m} {p}");
+    }
+    assert!(!t.f.log().contains("1-"), "{}", t.f.log()); t.f.open(1); assert_eq!(*t.answers(asks.len() + 1).await.last().unwrap(), 1);
+}
+/// A tick writes the checklist the running checks have read: it comes after their report, or that would show it gone. So do the next checks and a release. A commit
+/// does not wait for them: the loop waits for a commit, and would stand still behind both.
+#[tokio::test] async fn a_tick_and_a_release_come_after_the_checks_and_a_commit_and_the_loop_go_on() {
+    let mut t = t("beside-tick").await;
+    t.ask(1, "review.checks", json!({"thread":"t1","gate":true})).await;
+    t.ask(2, "review.tick", json!({"thread":"t1"})).await; t.ask(3, "review.checks", json!({"thread":"t1"})).await;
+    t.ask(4, "review.tick", json!({"thread":"t2"})).await; t.ask(5, "turn.start", json!({"thread":"t1"})).await; t.ask(6, "files.save", json!({})).await;
+    let mut free = t.answers(3).await; free.sort(); assert_eq!(free, [4, 5, 6]); assert!(!t.f.log().contains("2+") && !t.f.log().contains("3+"), "{}", t.f.log());
+    t.ask(7, "review.release", json!({"thread":"t1"})).await;
+    let soon = Duration::from_secs(10); let commit = async { t.ask(8, "git.act", json!({"thread":"t1","action":"commit"})).await; t.ask(9, "turn.start", json!({"thread":"t1"})).await; t.ask(10, "setting.set", json!({})).await };
+    tokio::time::timeout(soon, commit).await.expect("the window stands still behind a commit"); assert_eq!(t.answers(6).await[3..], [8, 9, 10]);
+    assert!(!t.f.log().contains("7+"), "{}", t.f.log()); t.f.open(1); assert_eq!(t.answers(10).await[6..], [1, 2, 3, 7]);
+    assert!(t.f.at("1-") < t.f.at("2+") && t.f.at("2-") < t.f.at("3+") && t.f.at("3-") < t.f.at("7+"), "{}", t.f.log());
+}
+/// Two boxes ticked while the checks run: each tick reads the checklist and writes it back, so one goes after the other. Both are written when the window has closed.
+#[tokio::test] async fn two_ticks_behind_the_checks_go_one_by_one_also_when_the_window_closes() {
+    let mut t = t("beside-ticks-closed").await;
+    t.ask(1, "review.checks", json!({"thread":"t1","gate":true})).await;
+    t.ask(2, "review.tick", json!({"thread":"t1","ms":20})).await; t.ask(3, "review.tick", json!({"thread":"t1"})).await;
+    t.hub.detach(t.c.client); drop(t.b); assert_eq!(t.f.log(), "1+"); t.f.open(1);
+    for _ in 0..3000 { if t.f.log().contains("3-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(t.f.log(), "1+ 1- 2+ 2- 3+ 3-");
+}
+/// The person goes to another thread while the checks run: their report still reaches the window, with its method. (Any other late read is dropped then.)
+#[tokio::test] async fn the_checks_report_comes_through_when_another_thread_is_on_show() {
+    let mut t = t("beside-checks-away").await; let at = |th: &str| json!({"kind":"thread","id":th});
+    t.c.view_id = "v1".into(); t.c.target = at("t1");
+    t.ask(1, "review.checks", json!({"thread":"t1","gate":true})).await; t.ask(2, "review.tick", json!({"thread":"t1"})).await; t.ask(3, "git.diff", json!({"thread":"t1","gate":true})).await;
+    t.c.target = at("t2"); for id in [1, 3] { t.f.open(id) } t.answers(3).await;
+    let reads = crate::session::take_reads(t.c.client, "v1", &at("t2"));
+    assert_eq!(reads.iter().map(|r| (r["id"].as_u64().unwrap(), r["method"].as_str().unwrap())).collect::<Vec<_>>(), [(1, "review.checks"), (2, "review.tick")], "{reads:?}");
 }
 #[tokio::test] async fn reads_of_one_kind_keep_their_order_and_a_commit_waits_for_them() {
     let mut t = t("beside-reads").await;
@@ -250,22 +293,22 @@ impl T {
 /// 1,000 requests with random delays: each is answered once, and those that depend on each other run one after the other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thousand_mixed_requests_keep_their_order() {
     let mut t = t("beside-mixed").await; let mut r = 7u64; let mut any = |n: u64| { r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (r >> 33) % n };
-    let ms = ["git.status", "git.diff", "git.act", "review.checks", "files.save", "turn.start"]; let mut asked = vec![];
+    let ms = ["git.status", "git.diff", "git.act", "review.checks", "review.tick", "files.save", "turn.start"]; let mut asked = vec![];
     for id in 1..=1000u64 {
-        let (m, th) = (ms[any(6) as usize], any(3)); let push = m == "git.act" && any(2) == 0; asked.push((id, m, th, push));
+        let (m, th) = (ms[any(7) as usize], any(3)); let push = m == "git.act" && any(2) == 0; asked.push((id, m, th, push));
         t.ask(id, m, json!({"thread":format!("t{th}"),"action":if push {"push"} else {"commit"},"net":push,"ms":any(4)})).await; t.drain();
     }
     let mut got = t.answers(1000).await; let order = got.clone(); got.sort(); assert_eq!(got, (1..=1000).collect::<Vec<_>>());
     let log = t.f.log.lock().unwrap().clone(); let at: std::collections::HashMap<&str, usize> = log.iter().enumerate().map(|(i, l)| (l.as_str(), i)).collect();
     let sent: std::collections::HashMap<u64, usize> = order.iter().enumerate().map(|(i, g)| (*g, i)).collect();
-    let in_loop = |m: &str| matches!(m, "files.save" | "turn.start");
+    let in_loop = |m: &str| matches!(m, "files.save" | "turn.start"); let check = |m: &str| matches!(m, "review.checks" | "review.tick");
     for (i, a) in asked.iter().enumerate() { for b in asked[i + 1..].iter() {
         let a_done = at[format!("{}{}", a.0, if a.3 { "+" } else { "-" }).as_str()]; // a push holds back nothing once it began to send
         let b_begun = at[format!("{}+", b.0).as_str()];
         let git = |m: &str| matches!(m, "git.status" | "git.diff"); if a.1 == "git.act" && git(b.1) || git(a.1) && b.1 == "git.act" { assert!(a_done < b_begun, "{a:?} {b:?}") } // whatever their threads
         if a.2 != b.2 { continue }
-        if a.1 == b.1 && !a.3 || matches!(a.1, "git.act" | "review.checks") && (in_loop(b.1) || b.1 == "git.act") { assert!(a_done < b_begun, "{a:?} {b:?}") }
-        if a.1 == b.1 && !a.3 && !in_loop(a.1) { assert!(sent[&a.0] < sent[&b.0], "answers of {a:?} {b:?}") }
+        if a.1 == b.1 && !a.3 || a.1 == "git.act" && (in_loop(b.1) || check(b.1)) || check(a.1) && check(b.1) { assert!(a_done < b_begun, "{a:?} {b:?}") }
+        if (a.1 == b.1 && !a.3 || check(a.1) && check(b.1)) && !in_loop(a.1) { assert!(sent[&a.0] < sent[&b.0], "answers of {a:?} {b:?}") }
     } }
 }
 /// Over a real connection: a window that says `late=1` is answered meanwhile, one that does not gets every answer in the order asked.

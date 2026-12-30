@@ -592,6 +592,20 @@ mod tests {
     fn sess() -> Value { json!({"sel": T, "rid": 5, "panel": false, "drafts": {}, "info": {}}) }
     const DIFF: &str = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@\n one\n-two\n+2\n three\n+four\ndiff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\nindex 3..0\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n";
 
+    /// The checks' report comes after the release read back, or before it, with another thread on show: the same pages either way, and the reading is over.
+    #[test] fn a_late_checks_report_and_the_release_read_back_may_come_in_any_order() {
+        let mut ses = sess(); let (p, _) = open_review(&ses, "h", T, "release", true); patch::merge(&mut ses, &p);
+        let checks = json!({"kind": "history.refs", "method": "review.checks", "id": 5, "ok": true, "any": true, "result": {"report": {"thread": T, "page": "checks", "md": "two errors", "err": "", "gate": "DRC", "line": "2 errors", "tasks": [{"text": "a", "done": false, "group": ""}]}}});
+        let released = json!({"kind": "history.refs", "method": "review.released", "id": 6, "ok": true, "result": {"report": {"thread": T, "page": "release", "md": "v1", "err": ""}}});
+        assert_eq!(tile_review(&ses, T, "release")["busy"], true); ses["sel"] = json!("t2");
+        let (mut a, mut b) = (ses.clone(), ses.clone());
+        apply_reads(&M, "h", &mut a, &[released.clone()]); assert_eq!(tile_review(&a, T, "release")["busy"], true, "the checks still run");
+        apply_reads(&M, "h", &mut a, &[checks.clone()]); apply_reads(&M, "h", &mut b, &[checks, released]); assert_eq!(a, b);
+        let page = tile_review(&a, T, "release"); assert_eq!((&page["busy"], page["checks"]["gate"].as_str(), info(&a, &format!("rp.md:{T}:release"))), (&json!(false), Some("DRC"), "v1"), "{page}");
+        // a box ticked behind the checks is answered after their report: it stays ticked
+        apply_reads(&M, "h", &mut a, &[json!({"kind": "history.refs", "method": "review.tick", "id": 7, "ok": true, "any": true, "result": {"ticked": {"thread": T, "tasks": [{"text": "a", "done": true, "group": ""}]}}})]);
+        assert_eq!(tile_review(&a, T, "release")["checks"]["tasks"][0]["done"], true);
+    }
     #[test] fn the_diff_page_reads_its_scope_and_a_discard_asks_first() {
         let mut ses = sess(); patch::merge(&mut ses, &json!({"panel": true, "info": {format!("view.kind:{T}"): "diff", format!("diff:{T}"): "x"}}));
         // every reading of the diff's text is followed by the page's own

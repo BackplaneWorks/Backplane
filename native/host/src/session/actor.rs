@@ -416,6 +416,12 @@ pub fn record_reply_bound_m(client: u64, kind: &str, method: &str, reply: &Value
     a.record_reply_bound(kind, reply, view, target);
     if let Some(last) = a.reads.last_mut() { last.1["method"] = json!(method); }
 }
+/// `record_answer` that also names the method the reply answers, as `record_reply_bound_m` does.
+pub fn record_answer_m(client: u64, kind: &str, method: &str, reply: &Value) {
+    let mut m = ACTORS.lock().unwrap(); let a = m.entry(client).or_default();
+    a.record_answer(kind, reply);
+    if let Some(last) = a.reads.last_mut() { last.1["method"] = json!(method); }
+}
 pub fn record_answer(client: u64, kind: &str, reply: &Value) { ACTORS.lock().unwrap().entry(client).or_default().record_answer(kind, reply); }
 pub fn record_reply(client: u64, kind: &str, reply: &Value) { ACTORS.lock().unwrap().entry(client).or_default().record_reply(kind, reply); }
 /// The reads recorded since the last V request, for `reads` in the next one.
