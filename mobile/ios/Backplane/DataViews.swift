@@ -2756,8 +2756,9 @@ struct DataThreadView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button { dismiss() } label: {
+                    // no width of its own: the bar pads a button to a full press, and more here comes off the title
                     Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).foregroundStyle(BackplaneDesign.text)
-                        .frame(minWidth: 44, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                        .frame(minHeight: 44).contentShape(Rectangle())
                 }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
             }.dflat()
             ToolbarItem(placement: .principal) {

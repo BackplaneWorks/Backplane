@@ -77,7 +77,7 @@ private struct DBar: ViewModifier {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(BackplaneDesign.text)
-                                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
                     }.dflat()
