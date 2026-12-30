@@ -1,6 +1,6 @@
 // A Backplane reference in a message (`t1798070661-…`, `backplane://thread/…`): the hub names it once (an entry's `links`, docs/links.md) and every
 // client draws that name, never the id. A reference the hub has not named yet (a reply still being written) is its kind in a word.
-import { t } from "./i18n";
+import { trs } from "./i18n";
 import { pillKindWord } from "./skill-pill-view";
 
 export interface MessageLink {
@@ -53,13 +53,6 @@ function rawWords(s: string): boolean {
   return !w || w.startsWith("backplane://") || /^(?:[A-Za-z0-9._-]+~)?[tbpr]\d{10,}-\d+$/.test(w);
 }
 
-function missingText(kind: string, away: boolean): string {
-  return kind === "project" ? t("ref.project.unknown", "Unknown project")
-    : kind === "room" ? t("ref.room.unknown", "Unknown room")
-    : kind === "bot" ? t("ref.bot.unknown", "Unknown bot")
-    : away ? t("ref.thread.away", "Thread on another machine") : t("ref.thread.unknown", "Unknown thread");
-}
-
 function part(parent: Node, tag: string, cls: string, text: string): HTMLElement {
   const e = document.createElement(tag);
   e.className = cls;
@@ -84,7 +77,7 @@ export function linkWords(uri: string, label: string, link?: MessageLink): strin
     return !p || link?.kind !== "thread" || own.startsWith("%") || own.toLowerCase().includes(p.toLowerCase()) ? own : `%${p} · ${own}`;
   }
   if (!link) return pillKindWord(pillKind(uri));
-  return link.state === "missing" ? missingText(link.kind, keyOf(uri).includes("~")) : link.text;
+  return link.state === "missing" ? trs(link.text) : link.text;
 }
 
 /** The pill itself: an anchor, so it is reached and pressed as a link; copying it takes the address, which opens anywhere. */

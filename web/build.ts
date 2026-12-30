@@ -328,6 +328,8 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "memory.conflict.prompt",
     "memory.conflict.prompt.many",
     "memory.conflict.keep",
+    // the hub's words for a link it cannot find (src/ref-links.ts `linkWords`)
+    "ref.thread.unknown", "ref.thread.away", "ref.project.unknown", "ref.room.unknown", "ref.bot.unknown",
   ]);
   for (const k of Object.keys(parseMsg(join(I18N_DIR, "en.msg")))) {
     if (k.startsWith("push.ui.") || k.startsWith("machines.setup.ui.") || k.startsWith("sexcrandr.") || k.startsWith("order.note.")) keys.add(k);

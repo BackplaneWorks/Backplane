@@ -6,6 +6,7 @@ import { editorButton } from "./editor";
 // inline images, safe http(s) links, /s/ shares, file:// and project file links.
 import { t } from "./i18n";
 import { blockIsCommand, inlineKind } from "./copy-kind";
+import { fileName } from "./picture-state";
 import { appendAddresses, linkPill, outsideLink, pillKind, trimAddress, type MessageLink } from "./ref-links";
 
 export interface MarkdownFileLink {
@@ -654,7 +655,7 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
             a.href = "#";
             a.title = target;
             a.setAttribute("data-bp-link", target);
-            a.textContent = m.label.replace(/^pending(?::\s*|$)/i, "") || target.slice(target.replace(/\\/g, "/").lastIndexOf("/") + 1);
+            a.textContent = m.label.replace(/^pending(?::\s*|$)/i, "") || fileName(target);
             a.addEventListener("click", (ev) => { ev.preventDefault(); opts.onOpenLink?.(target); });
             parent.appendChild(a);
           } else {

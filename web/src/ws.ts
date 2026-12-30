@@ -316,7 +316,7 @@ export class HubClient {
             const code = typeof frame.errorCode === "string" ? frame.errorCode : undefined;
             const machine = typeof frame.machine === "string" ? frame.machine : undefined;
             const thread = typeof frame.thread === "string" ? frame.thread : undefined;
-            call.reject(new HubRpcError(this.words(msg), { code, machine, thread, pending: errObj && typeof errObj === "object" ? (errObj as { pending?: unknown }).pending === true : undefined }));
+            call.reject(new HubRpcError(this.words(msg), { code, machine, thread, pending: (errObj as { pending?: unknown } | null | undefined)?.pending === true }));
           }
         }
         return;
