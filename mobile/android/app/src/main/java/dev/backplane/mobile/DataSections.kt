@@ -1279,14 +1279,23 @@ internal fun NewFolderAsk() {
 @Composable
 private fun ProjectNote(title: String, tag: String, empty: String, project: String = "", load: suspend () -> String?) {
     var open by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(open) { if (open && text == null) text = runCatching { load() }.getOrNull().orEmpty() }
+    var text by remember(project) { mutableStateOf<String?>(null) }
+    var error by remember(project) { mutableStateOf("") }
+    LaunchedEffect(project, open, DataClient.conn) {
+        if (open && text == null) {
+            error = ""
+            try { text = load().orEmpty() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { error = e.message.orEmpty().ifBlank { Msg.android_failed_generic } }
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().height(36.dp).clickable { open = !open }.padding(start = 12.dp, top = 6.dp).testTag("project.page.$tag"), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
             DMono(title, dcs.onSurfaceVariant, 11)
         }
-        if (open) when (val t = text) {
+        if (open && error.isNotEmpty()) DMono(Tr.t(error), dcs.error, 12, Modifier.padding(14.dp), lines = 3)
+        else if (open) when (val t = text) {
             null -> DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             else -> if (t.isBlank()) DMono(empty, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 6.dp), lines = 4)
                 else MdText(t, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("project.page.$tag.text"), thread = if (project.isNotEmpty()) "project-home-$project" else null, project = project)
