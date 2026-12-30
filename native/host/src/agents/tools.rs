@@ -678,6 +678,7 @@ impl Agents {
                 return Ok(())
             }
             let pend = self.pending_ev(&th, 0, ask, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
+            if a.tool == crate::settings::order::STOCK_TOOL { return crate::settings::order::stock_answered(self, &th, &a.options, answer).await }
             return self.deliver(&th, &hub_id("m", now, self.seq()), crate::settings::order::answer_text(answer), None, vec![]).await
         }
         // Structured multi-select input asks (`ask_user`, `AskUserQuestion`, `ask_question`, `request_user_input`):

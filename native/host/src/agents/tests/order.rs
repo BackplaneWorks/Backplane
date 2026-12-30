@@ -112,17 +112,25 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
 }
 
 // ---- quotes, against a stand-in order server ----
-#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool }
+#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool, short: bool, chosen: String, choice_code: u16 }
 type Shared = Arc<StdMutex<Fake>>;
+const WAIT: &str = "Wait for the part, all 5 assembled · $140.00 · about 23 days";
+const FEWER: &str = "Assemble 3 of 5, 2 come bare · $112.40 · about 9 days";
 const TOKEN: &str = "tok-0123456789abcdef-secret";
 fn answer_of(f: &mut Fake, line: &str) -> (u16, Value) {
     if line.starts_with("POST /v1/quotes/q_fake1/notes ") { return if f.notes_paid { (409, json!({"detail":"this quote is already paid; email us to change its notes"})) } else { (200, json!({"ok":true})) } }
+    if line.starts_with("POST /v1/quotes/q_fake1/choice ") {
+        if f.choice_code != 0 { return (f.choice_code, json!({"error":"no"})) }
+        f.short = false; f.chosen = f.upload.rsplit("\r\n").next().unwrap_or("").to_string(); return answer_of(f, "GET ")
+    }
     if line.starts_with("POST /v1/quotes") { return if f.refuse { (400, json!({"error":"unknown file type"})) } else { (202, json!({"id":"q_fake1","token":TOKEN,"status":"received"})) } }
     f.polls += 1;
     if f.polls <= f.flaky { return (if f.polls == 1 { 503 } else { 429 }, json!({"error":"too many requests; try again in 1 min"})) }
     if f.fails { return (200, json!({"id":"q_fake1","status":"failed","pilot":false,"error":"the quote could not be worked out; try again later"})) }
     if f.polls <= f.ready_after { return (200, json!({"id":"q_fake1","status":"analysing"})) }
     let mut q = json!({"id":"q_fake1","status":"ready","pilot":f.pilot,"quote":{"total":112.4,"lead_days":9,"pay_label":"Buy now · $112.40","markdown":"| Total | $112.40 |","problems":[],"warnings":[],"shipping":{"ddp":false}}});
+    if f.short { q["quote"]["total"] = Value::Null; q["quote"]["pay_label"] = json!(""); q["quote"]["markdown"] = json!("**A part is short of stock.**");
+        q["quote"]["choices"] = json!([{"id":"source","label":WAIT,"total":140.0,"lead_days":23},{"id":"fewer","label":FEWER,"total":112.4,"lead_days":9}]) }
     if !f.order.is_null() { q["order"] = f.order.clone() } (200, q)
 }
 fn fake_server(ready_after: usize) -> (String, Shared) {
@@ -212,6 +220,57 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
     let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
     until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await; (r, f)
+}
+/// A quote that waits on the person's choice: the rig, the server, and the hub's question.
+async fn short_rig(name: &str) -> (super::lost::Rig, Shared, Value) {
+    let (r, f, _d) = buy_rig(name, 0).await; f.lock().unwrap().short = true;
+    let from = len(&r.hub).await; call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; let ask = ask_of(&r, from).await;
+    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
+    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened")) && ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    assert!(f.lock().unwrap().upload.to_lowercase().contains("x-backplane-accepts: stock-choice"), "the server is told that this hub can ask");
+    let said = ev.iter().find(|e| is(e, "MessagePosted") && e["msg"] == "q:q_fake1:short").expect("what is short is posted")["text"].as_str().unwrap().to_string();
+    assert!(said.contains("short of stock") && !said.contains("order:q_fake1"), "nothing to pay yet: {said}");
+    assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system" && e["text"].as_str().unwrap().contains("Do not ask the same question yourself")), "{ev:?}");
+    let ask = ev.into_iter().find(|e| is(e, "AskOpened")).unwrap(); (r, f, ask)
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_short_part_is_the_persons_choice_before_they_pay() {
+    let (r, f, ask) = short_rig("or-short").await;
+    assert_eq!((ask["tool"].clone(), ask["options"].clone()), (json!("order_ask.stock"), json!(format!("{WAIT}\n{FEWER}\nChange the part first"))));
+    let v: Value = serde_json::from_str(&r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap()).unwrap(); assert_eq!((v["payable"].clone(), v["total"].clone()), (json!(false), json!("")));
+    let gets = |f: &Shared| f.lock().unwrap().hits.iter().filter(|h| h.starts_with("GET")).count();
+    let n = gets(&f); crate::settings::order::resume(r.ag.clone()); tokio::time::sleep(Duration::from_millis(400)).await; assert_eq!(gets(&f), n, "a restart leaves the question as it is");
+    let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":FEWER})).await["ok"], true);
+    let ev = until(&r.hub, from, 20, |ev| posted(ev, "q:q_fake1") == 1 && ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    assert_eq!(f.lock().unwrap().chosen, r#"{"choice":"fewer"}"#); assert_eq!(posts(&f), 1, "the files are not sent again");
+    assert!(ev.iter().find(|e| e["msg"] == "q:q_fake1").unwrap()["text"].as_str().unwrap().ends_with("[Buy now · $112.40](order:q_fake1)"), "{ev:?}");
+    assert!(ev.iter().any(|e| is_note(e) && e["summary"] == format!("Chosen: {FEWER}")), "{ev:?}"); assert!(!ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "user"), "{ev:?}");
+    f.lock().unwrap().order = json!({"status":"paid","tracking":""}); until(&r.hub, from, 20, |ev| posted(ev, "o:q_fake1:paid") == 1).await; // and it is followed
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_choice_that_did_not_arrive_is_asked_again_and_one_too_late_needs_a_new_quote() {
+    let (r, f, ask) = short_rig("or-shortaway").await; f.lock().unwrap().choice_code = 503;
+    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":WAIT})).await;
+    let again = ask_of(&r, from).await; assert_eq!((again["tool"].clone(), again["options"].clone()), (ask["tool"].clone(), ask["options"].clone()));
+    assert!(log_from(&r.hub, from).await.iter().any(|e| is_note(e) && e["summary"].as_str().unwrap().starts_with("Your choice was not sent")));
+    f.lock().unwrap().choice_code = 409;
+    let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":again["id"],"answer":WAIT})).await;
+    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    assert!(ev.iter().any(|e| e["text"].as_str().is_some_and(|t| t.contains("Call order_quote again for a new quote"))) && posted(&ev, "q:q_fake1") == 0, "{ev:?}"); waits_no_more(&r, "or-shortaway").await;
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn changing_the_part_or_an_answer_of_their_own_goes_to_the_agent() {
+    for (n, answer, said) in [("or-shortchg", "Change the part first", "find one that is in stock"), ("or-shortown", "just do 2", "just do 2")] {
+        let (r, f, ask) = short_rig(n).await;
+        let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":answer})).await;
+        until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"].as_str().unwrap().contains(said))).await;
+        assert!(f.lock().unwrap().chosen.is_empty()); r.ag.shutdown();
+    }
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_choice_answered_as_the_hub_stopped_goes_on_at_its_start() {
+    let (r, f, _ask) = short_rig("or-shortcut").await; f.lock().unwrap().short = false; // the server had it; the hub never read so
+    set(&r.hub, &format!("order.wait.{T1}"), "1").await;
+    let from = len(&r.hub).await; crate::settings::order::resume(r.ag.clone());
+    until(&r.hub, from, 20, |ev| posted(ev, "q:q_fake1") == 1).await; waits_no_more(&r, "or-shortcut").await; r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_watcher_says_each_step_once_and_alerts_then_stops_at_delivered() {
     let (r, f) = quoted_rig("or-watch", false).await;

@@ -393,6 +393,8 @@ mod tests {
             ("old", "Not sent: an earlier Backplane asked you, and it did not note what is in the files. A new question is needed."), ("check", "Not sent: the last check of the files found a problem: b: ungrouped BOM."),
             ("stopped", "Not sent: Backplane was stopped after you pressed Send and before the files went out."), ("lost", "Not sent: Backplane no longer has the list of files you approved."), ("unreached", "Not sent: the order server could not be reached."),
             ("refused", "Not sent for a quote: the order server did not take the files: unknown file type."),
+            ("chosen", "Chosen: Assemble 3 of 5, 2 come bare · $1,047.42 · about 8 days"), ("nochoice", "This quote can no longer be chosen from. A new quote is needed."),
+            ("unchosen", "Your choice was not sent: the order server could not be reached. Choose again below."),
             ("unclear", "It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.")] {
             assert_eq!(c.find(en).map(|f| f.0), Some(format!("order.note.{key}")), "{en}");
             for l in [Lang::Ja, Lang::Es] { let t = c.translate_to(en, l).unwrap(); assert_ne!(t, en); assert!(!t.contains('{'), "{t}"); }

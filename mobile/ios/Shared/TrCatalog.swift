@@ -5906,6 +5906,9 @@ order.note.lost	Not sent: Backplane no longer has the list of files you approved
 order.note.unreached	Not sent: the order server could not be reached.	送信していません：注文サーバーに接続できませんでした。	No enviado: no se pudo contactar con el servidor de pedidos.
 order.note.refused	Not sent for a quote: the order server did not take the files: {why}.	見積もりには送信されていません。注文サーバーがファイルを受け付けませんでした：{why}。	No enviado para presupuesto: el servidor de pedidos no aceptó los archivos: {why}.
 order.note.unclear	It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.	注文サーバーがファイルを受け取ったかどうかは不明です。はっきりした応答がありませんでした。注文も請求も発生していません。受け取られていた場合でも、Backplaneからその見積もりを確認することはできません。必要なときは、ここで新しい見積もりを依頼してください。	No se sabe si el servidor de pedidos recibió los archivos: no llegó una respuesta clara. No se ha pedido ni cobrado nada. Si los recibió, Backplane no puede consultar ese presupuesto; pide uno nuevo aquí cuando lo quieras.
+order.note.chosen	Chosen: {label}	選択：{label}	Elegido: {label}
+order.note.nochoice	This quote can no longer be chosen from. A new quote is needed.	この見積もりではもう選択できません。新しい見積もりが必要です。	Ya no se puede elegir en este presupuesto. Hace falta uno nuevo.
+order.note.unchosen	Your choice was not sent: the order server could not be reached. Choose again below.	選択は送信されませんでした：注文サーバーに接続できませんでした。下でもう一度選んでください。	Tu elección no se envió: no se pudo contactar con el servidor de pedidos. Vuelve a elegir abajo.
 web.home.open	Open project home	プロジェクトホームを開く	Abrir la página del proyecto
 web.home.fold	Hide threads	スレッドを隠す	Ocultar hilos
 web.home.unfold	Show threads	スレッドを表示	Mostrar hilos
@@ -11072,6 +11075,9 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
 
     /// order.note.refused = Not sent for a quote: the order server did not take the files: {why}.
     static func order_note_refused(why: String) -> String { f("order.note.refused", ["why": why]) }
+
+    /// order.note.chosen = Chosen: {label}
+    static func order_note_chosen(label: String) -> String { f("order.note.chosen", ["label": label]) }
 
     /// web.home.lead = Lead time: {n} days
     static func web_home_lead(n: String) -> String { f("web.home.lead", ["n": n]) }

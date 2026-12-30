@@ -31,6 +31,8 @@ const NOTE_OLD: &str = "Not sent: an earlier Backplane asked you, and it did not
 const NOTE_STOPPED: &str = "Not sent: Backplane was stopped after you pressed Send and before the files went out.";
 const NOTE_UNREACHED: &str = "Not sent: the order server could not be reached.";
 const NOTE_UNCLEAR: &str = "It is not known whether the order server took the files: no clear answer came back. Nothing was ordered or charged. If it did, Backplane cannot look that quote up; ask for a new quote here when you want one.";
+const NOTE_NO_CHOICE: &str = "This quote can no longer be chosen from. A new quote is needed.";
+const NOTE_CHOICE_UNSENT: &str = "Your choice was not sent: the order server could not be reached. Choose again below.";
 const DECLINED: &str = "The person chose not to send the files (Not now). Ask whether anything should change first.";
 const COPY_SENDS_NOTHING: &str = "a hub on a copied log (BACKPLANE_COPY=1) sends nothing to the order server";
 const ASKED: &str = "Asked on the person's screen. End your turn now: their answer comes as their next message, however long they take.";
@@ -126,6 +128,65 @@ async fn question(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
     }
     open_ask(ag, thread, ask_tool_name(a["typed"].as_bool().unwrap_or(false)), sv(a, "question"), &ask_choices(sv(a, "last"), &options), vec![]).await;
     (true, json!(ASKED))
+}
+
+// ---- a part the fab has too few of ----
+
+/// Sent with an upload: this hub can ask the person how to go on when parts are short. Without it the order server answers as it always did.
+const STOCK_ACCEPTS: &str = "stock-choice";
+/// The question the hub itself asks when a quote waits on that choice. Its options are the server's labels, and `STOCK_CHANGE`.
+pub const STOCK_TOOL: &str = "order_ask.stock";
+pub const STOCK_CHANGE: &str = "Change the part first";
+const STOCK_Q: &str = "Part of this order is short of stock. How should it go on?";
+const STOCK_CHANGE_SAID: &str = "Change the part first: find one that is in stock, tell me what would change and ask before you change the design. Then get a new quote.";
+/// The record's state while its quote waits on the choice: nothing is followed yet.
+const CHOOSING: &str = "choosing";
+async fn ask_stock(ag: &Arc<Agents>, thread: &str, q: &Value) {
+    let options: Vec<&str> = stock_choices(q).into_iter().map(|c| sv(c, "label")).chain([STOCK_CHANGE]).collect();
+    open_ask(ag, thread, STOCK_TOOL, STOCK_Q, &options.join("\n"), vec![]).await
+}
+/// The person answered it (the card is closed). One of the quote's own choices goes to the order server, and the quote it makes is posted.
+/// Anything else is their message to the agent.
+pub async fn stock_answered(ag: &Arc<Agents>, thread: &str, options: &str, answer: &str) -> Result<(), String> {
+    let answer = answer.trim();
+    if answer == STOCK_CHANGE || !options.lines().any(|l| l.trim() == answer) {
+        return ag.deliver(thread, &hub_id("m", now_s(), ag.seq_n()), if answer == STOCK_CHANGE { STOCK_CHANGE_SAID } else { answer }, None, vec![]).await
+    }
+    let (ag, thread, answer) = (ag.clone(), thread.to_string(), answer.to_string());
+    tokio::spawn(async move { stock_chosen(&ag, &thread, &answer).await }); Ok(())
+}
+async fn stock_chosen(ag: &Arc<Agents>, thread: &str, label: &str) {
+    if crate::copy::on() { return say(ag, thread, "warn", COPY_SENDS_NOTHING).await }
+    let home = ag.hub.cfg.home.clone(); let now = now_s();
+    let id = serde_json::from_str::<Value>(&ag.hub.setting(&format!("order.quote.{thread}")).await.unwrap_or_default()).map(|v| sv(&v, "id").to_string()).unwrap_or_default();
+    let (h2, th) = (home.clone(), thread.to_string());
+    let rec = tokio::task::spawn_blocking(move || records(&h2).into_iter().map(|(r, _)| r).find(|r| r.thread == th && r.id == id)).await.ok().flatten();
+    let Some(r) = rec else { return tell(ag, thread, NOTE_NO_CHOICE, "The person chose how to go on with the short part, but this thread no longer has that quote. Call order_quote again for a new one.").await };
+    // the thread waits on the quote again until it is posted
+    ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.wait.{thread}"),"value":now.to_string(),"at":now})]).await;
+    let q = get(&home, &r).await; let ready = sv(&q, "status") == "ready";
+    if ready && stock_choices(&q).is_empty() { return quoted(ag, r, q).await } // chosen before, and the answer was lost
+    let choice = stock_choices(&q).into_iter().find(|c| sv(c, "label") == label).map(|c| sv(c, "id").to_string());
+    let (code, body) = match choice {
+        Some(c) if ready => post(&home, &r, "choice", &json!({"choice":c})).await,
+        _ if crate::settings::fab::transient(&q) => ("000".into(), String::new()),
+        _ => ("409".into(), String::new()),
+    };
+    if code.starts_with('2') {
+        say(ag, thread, "info", &format!("Chosen: {label}")).await;
+        return quoted(ag, r, serde_json::from_str(&body).unwrap_or(Value::Null)).await
+    }
+    if matches!(code.as_bytes(), [b'4', _, _]) && code != "429" {
+        return tell(ag, thread, NOTE_NO_CHOICE, "The order server no longer takes the person's choice for this quote (it expired, or a choice was made before). Nothing was ordered or paid. Call order_quote again for a new quote.").await
+    }
+    // away, busy or restarting: the choice is not lost, the person is asked again
+    say(ag, thread, "warn", NOTE_CHOICE_UNSENT).await;
+    ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.wait.{thread}"),"value":"","at":now_s()})]).await;
+    open_ask(ag, thread, STOCK_TOOL, STOCK_Q, &ask_stock_again(&q, label), vec![]).await
+}
+/// The same question once more: the server's choices when it answered, else the one the person pressed.
+fn ask_stock_again(q: &Value, label: &str) -> String {
+    let mut o: Vec<&str> = stock_choices(q).into_iter().map(|c| sv(c, "label")).collect(); if o.is_empty() { o.push(label) } o.push(STOCK_CHANGE); o.join("\n")
 }
 
 // ---- the review ----
@@ -592,7 +653,7 @@ pub fn answered(ag: &Arc<Agents>, ask: &str, thread: &str, answer: &str, got: Op
 
 // ---- sending and following ----
 
-fn heads(install: &str) -> Vec<String> { vec![format!("X-Backplane-Install: {install}"), crate::settings::fab::version_header(), "Accept: application/json".into()] }
+fn heads(install: &str) -> Vec<String> { vec![format!("X-Backplane-Install: {install}"), crate::settings::fab::version_header(), "Accept: application/json".into(), format!("X-Backplane-Accepts: {STOCK_ACCEPTS}")] }
 /// Od.upload: one multipart request from the folder of the private copies, by the checked relative paths; its URL and headers in a 0600 config, never on the command line.
 fn upload(home: &Path, server: &str, install: &str, dir: &Path, ps: &[String]) -> Went {
     let q = crate::settings::webhook::q; let sec = home.join("secrets");
@@ -625,6 +686,14 @@ async fn get(home: &Path, r: &Rec) -> Value {
     let (home, r) = (home.to_path_buf(), r.clone());
     tokio::task::spawn_blocking(move || { let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home)), crate::settings::fab::version_header()];
         let (c, b) = crate::settings::fab::curl(&home, &format!("{}/v1/quotes/{}", r.server, r.id), &hs, None); crate::settings::fab::est_got(&c, &b) }).await.unwrap_or(Value::Null)
+}
+/// One JSON request about a quote, by its token: curl's code and the answer.
+async fn post(home: &Path, r: &Rec, what: &str, body: &Value) -> (String, String) {
+    let (home, r, url, body) = (home.to_path_buf(), r.clone(), format!("{}/v1/quotes/{}/{what}", r.server, r.id), body.to_string());
+    tokio::task::spawn_blocking(move || {
+        let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home)), crate::settings::fab::version_header(), "Content-Type: application/json".into(), "Accept: application/json".into()];
+        crate::settings::fab::curl(&home, &url, &hs, Some(&body))
+    }).await.unwrap_or(("000".into(), String::new()))
 }
 /// Hub.order.wake: the agent hears what came of it as a system note (the conversation hides it), and a quote on its way no longer is.
 async fn wake(ag: &Arc<Agents>, thread: &str, text: &str) {
@@ -692,10 +761,12 @@ async fn watch(ag: Arc<Agents>, r: Rec, mut last: String) {
 async fn quoted(ag: &Arc<Agents>, r: Rec, q: Value) {
     if !buy_active(ag, &r.thread).await { return }
     if sv(&q, "status").is_empty() { return wake(ag, &r.thread, &format!("The quote could not be worked out: {}.", q["error"].as_str().unwrap_or("no answer from the order server"))).await }
-    let md = quote_md(&q);
-    if !md.trim().is_empty() { ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,"msg":format!("q:{}", r.id),"role":"assistant","text":md,"at":now_s()})]).await }
+    let md = quote_md(&q); let choosing = !stock_choices(&q).is_empty();
+    // what is short is its own message: the quote the choice makes comes after it
+    if !md.trim().is_empty() { ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,"msg":format!("q:{}{}", r.id, if choosing { ":short" } else { "" }),"role":"assistant","text":md,"at":now_s()})]).await }
     card_set(ag, &r.thread, &sum_for(&q, &r), &r.id, true).await;
-    let _ = keep(&ag.hub.cfg.home, &r, "quoted");
+    let _ = keep(&ag.hub.cfg.home, &r, if choosing { CHOOSING } else { "quoted" });
+    if choosing { ask_stock(ag, &r.thread, &q).await; return wake(ag, &r.thread, &format!("{}", said(&q))).await }
     // a quote the server could not work out has nothing posted: the agent hears why, and the card says it (state "failed")
     wake(ag, &r.thread, &if sv(&q, "status") == "failed" { format!("The quote could not be worked out. {}", said(&q)) } else { format!("The quote is posted in this thread. {}", said(&q)) }).await;
     tokio::spawn(watch(ag.clone(), r, "quoted".into()));
@@ -834,6 +905,10 @@ pub fn resume(ag: Arc<Agents>) {
         for (r, st) in records(&home) {
             PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
             if done(&st) { continue }
+            if st == CHOOSING { // its question is still open and it is followed once answered; one answered as the hub stopped (the thread still waits) goes on
+                if ag.hub.setting(&format!("order.wait.{}", r.thread)).await.unwrap_or_default().is_empty() { continue }
+                tokio::spawn(poll(ag.clone(), r)); continue
+            }
             if st == "quoting" { let now = now_s(); ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.wait.{}", r.thread),"value":now.to_string(),"at":now})]).await; tokio::spawn(poll(ag.clone(), r)); continue }
             // its card is filled from a first look whatever its state (one missed stays on Details while its reply has Buy now), and a step it took
             // while the hub was away is said now, not a watch's pause later (paid, placed or shipped could otherwise wait ten minutes for its message)
@@ -877,11 +952,7 @@ async fn notes(hub: &Arc<crate::hub::Hub>, p: &Value) -> Result<Value, String> {
     let Some(r) = rec.filter(|_| !thread.is_empty() && id_ok(&qid)) else { return Err("This thread has no quote to pay.".into()) };
     let link = pay_of(&r.server, &r.id, &r.token);
     if text.is_empty() { return Ok(json!({"pay": link, "notes": false})) }
-    let body = json!({"notes": text}).to_string();
-    let (code, out) = tokio::task::spawn_blocking(move || {
-        let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home)), crate::settings::fab::version_header(), "Content-Type: application/json".into(), "Accept: application/json".into()];
-        crate::settings::fab::curl(&home, &format!("{}/v1/quotes/{}/notes", r.server, r.id), &hs, Some(&body))
-    }).await.unwrap_or(("000".into(), String::new()));
+    let (code, out) = post(&home, &r, "notes", &json!({"notes": text})).await;
     if code.starts_with('2') { Ok(json!({"pay": link, "notes": true})) } else { Err(notes_refused(&code, &out)) }
 }
 pub struct OrderRpc;
