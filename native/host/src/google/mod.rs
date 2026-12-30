@@ -145,7 +145,7 @@ impl Google {
     pub fn url(&self, a: &Attempt) -> String { oauth::auth_url(&self.ends.auth, &a.client.id, &a.redirect, &oauth::challenge(&a.verifier), &a.state, &a.email) }
     pub fn newest(&self) -> Option<Attempt> { let now = now_s(); self.attempts.lock().unwrap().iter().rev().find(|a| now.saturating_sub(a.at) < WAIT_S * 2).cloned() }
     fn set(&self, id: &str, f: impl FnOnce(&mut Attempt)) { if let Some(a) = self.attempts.lock().unwrap().iter_mut().find(|a| a.id == id) { f(a) } }
-    pub fn cancel(&self, id: &str) { self.set(id, |a| if a.status == "waiting" { a.status = "failed".into(); a.error = "cancelled".into() }) }
+    pub fn cancel(&self, id: &str) { self.set(id, |a| if matches!(a.status.as_str(), "waiting" | "trading") { a.status = "failed".into(); a.error = "cancelled".into() }) }
     /// The waiting sign-in this redirect's state names (any when the person pasted only the code: then the newest waiting one).
     fn waiting_for(&self, state: &str, bare: bool, attempt: &str) -> Option<Attempt> {
         let now = now_s(); let v = self.attempts.lock().unwrap();
@@ -162,9 +162,13 @@ impl Google {
             return Err(why)
         };
         let Some(a) = self.waiting_for(&cs.state, cs.bare, attempt) else { return Err("this sign-in was not started here, or it waited too long: start again".into()) };
-        self.set(&a.id, |x| x.status = "trading".into());
+        {
+            let mut pending = self.attempts.lock().unwrap();
+            let x = pending.iter_mut().find(|x| x.id == a.id && x.status == "waiting").ok_or("This sign-in is no longer waiting.")?;
+            x.status = "trading".into();
+        }
         let r = self.trade(&a, &cs.code).await;
-        match &r { Ok(e) => self.set(&a.id, |x| { x.status = "done".into(); x.email = e.clone() }), Err(m) => self.set(&a.id, |x| { x.status = "failed".into(); x.error = m.clone() }) }
+        if let Err(m) = &r { self.set(&a.id, |x| if x.status == "trading" { x.status = "failed".into(); x.error = m.clone() }) }
         self.hub.push_all(&json!({"t":"google"}));
         r
     }
@@ -177,6 +181,8 @@ impl Google {
         if email.is_empty() { return Err("Google did not say which account signed in".into()) }
         let id = store::id_of(&email);
         if !a.account.is_empty() && a.account != id { return Err(format!("that was {email}, not the account being signed in to again; sign in to it as a new account instead")) }
+        let mut pending = self.attempts.lock().unwrap();
+        let active = pending.iter_mut().find(|x| x.id == a.id && x.status == "trading").ok_or("This sign-in was cancelled or expired.")?;
         let old = store::get(&id);
         let refresh = if t.refresh.is_empty() { old.as_ref().map(|o| o.refresh.clone()).unwrap_or_default() } else { t.refresh.clone() };
         if refresh.is_empty() { return Err("Google sent no refresh token; remove Backplane's access at https://myaccount.google.com/permissions and sign in again".into()) }
@@ -184,6 +190,8 @@ impl Google {
             client: a.client.id.clone(), at: old.as_ref().map_or(now, |o| o.at), state: "ok".into(), why: String::new() };
         store::put(&acct)?;
         self.access.lock().unwrap().insert(id, (t.access, t.expiry));
+        active.status = "done".into();
+        active.email = email.clone();
         Ok(email)
     }
     /// Remove: the refresh token revoked at Google (best effort), the account forgotten, and every bot's grant of it dropped.
@@ -239,7 +247,7 @@ impl Google {
     /// A press made on another machine: `start` (`text` the loopback address the asking side listens on, else this hub's own), `keys` (the address the
     /// browser ended on, or the bare code), `stop`.
     pub async fn there_act(&self, action: &str, text: &str) -> Result<(), String> {
-        let waiting = || -> Vec<String> { let now = now_s(); self.attempts.lock().unwrap().iter().filter(|a| a.status == "waiting" && now.saturating_sub(a.at) < WAIT_S).map(|a| a.id.clone()).collect() };
+        let waiting = || -> Vec<String> { let now = now_s(); self.attempts.lock().unwrap().iter().filter(|a| matches!(a.status.as_str(), "waiting" | "trading") && now.saturating_sub(a.at) < WAIT_S).map(|a| a.id.clone()).collect() };
         match action {
             "start" => { for id in waiting() { self.cancel(&id) } self.begin(text, "").await.map(|_| ()) }
             "keys" | "secret" => { if text.trim().is_empty() { return Err("paste the address the browser ended on".into()) } self.finish(text, "").await.map(|_| ()) }

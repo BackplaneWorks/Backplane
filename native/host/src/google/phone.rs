@@ -32,8 +32,8 @@ impl Google {
             return Some(json!({"id":NEW,"provider":"google","title":"Google","label":"New account","email":a.email,"plan":"","state":if a.status == "done" { "connected" } else { "connecting" },
                 "line":if a.status == "done" { "connected" } else if a.status == "failed" { "not signed in" } else { "signing in" },"tone":if a.status == "done" { "ok" } else if a.status == "failed" { "dim" } else { "warn" },
                 "message":"","limits":[],"hold":"","signin":self.signin_json(&a),
-                // a sign-in still waiting for its browser can be given up (every client draws the hub's buttons)
-                "actions":if a.status == "waiting" { json!([{"label":"Cancel sign-in","action":"cancel","danger":false}]) } else { json!([]) },"remove":"","loopback":true}))
+                // a sign-in can be cancelled until the account is saved (every client draws the hub's buttons)
+                "actions":if matches!(a.status.as_str(), "waiting" | "trading") { json!([{"label":"Cancel sign-in","action":"cancel","danger":false}]) } else { json!([]) },"remove":"","loopback":true}))
         }
         let id = id_of(profile);
         let a = v["accounts"].as_array()?.iter().find(|x| s(x, "id") == id)?.clone();
@@ -63,7 +63,7 @@ impl Google {
                 if profile == NEW { return Ok(self.phone_view(&format!("google:{}", store::id_of(&email))).await.or(self.phone_view(NEW).await)) }
             }
             "cancel" => {
-                let a = self.phone_attempt(profile).filter(|a| a.status == "waiting").ok_or("No pending sign-in for this account.")?;
+                let a = self.phone_attempt(profile).filter(|a| matches!(a.status.as_str(), "waiting" | "trading")).ok_or("No pending sign-in for this account.")?;
                 self.cancel(&a.id)
             }
             "remove" => { self.remove(&id).await?; return Ok(None) }

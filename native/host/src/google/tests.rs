@@ -295,3 +295,14 @@ async fn phone_cancel_stays_with_the_selected_profile() {
     assert_eq!(r.g.newest().unwrap().id, again.id);
     assert_eq!(r.g.newest().unwrap().status, "waiting");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_during_google_exchange_prevents_a_late_save() {
+    let r = rig("late-sign-in").await;
+    let a = r.g.begin("", "").await.unwrap();
+    r.g.set(&a.id, |x| x.status = "trading".into());
+    r.g.phone_act(&json!({"profile":phone::NEW,"action":"cancel"})).await.unwrap();
+    assert!(r.g.trade(&a, "4/0-test-code").await.unwrap_err().contains("cancelled"));
+    assert!(store::get(&store::id_of("bub@example.org")).is_none());
+    assert_eq!(r.g.newest().unwrap().error, "cancelled");
+}
