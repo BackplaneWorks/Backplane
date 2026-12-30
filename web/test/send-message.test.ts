@@ -824,6 +824,27 @@ test("a refusal follows newer words and files in the source thread, even after a
   }
 });
 
+test("what was typed or attached before the page's first thread is open stays, under the draft of that thread", async () => {
+  const { DraftStore } = await import("../src/drafts");
+  const open = (typed: string, draft: string, held: PendingAttachment[] = [], stored: PendingAttachment[] = []) => {
+    const { composer, draftChanges, textarea } = createHarness(), drafts = new DraftStore<PendingAttachment>(null);
+    let focused = 0;
+    textarea.focus = () => { focused++; };
+    drafts.setAttachments("A", stored);
+    textarea.value = typed;
+    composer.setAttachments(held);
+    composer.openFirst("A", drafts, draft);
+    return { text: composer.getDraft(), files: composer.getAttachments(), stored: draftChanges.at(-1), focused };
+  };
+  const [one, two] = [{ name: "one.png" }, { name: "two.png" }] as PendingAttachment[];
+  expect(open("please check", "")).toEqual({ text: "please check", files: [], stored: "please check", focused: 0 });
+  expect(open("please check", "older words")).toEqual({ text: "older words\n\nplease check", files: [], stored: "older words\n\nplease check", focused: 0 });
+  expect(open("", "older words", [], [one])).toEqual({ text: "older words", files: [one], stored: undefined, focused: 0 });
+  // a browser that fills the field again after a reload: not twice
+  expect(open("older words", "older words").text).toBe("older words");
+  expect(open("see [Image 1]", "older [Image 1]", [two], [one])).toMatchObject({ text: "older [Image 1]\n\nsee [Image 2]", files: [one, two] });
+});
+
 test("a message with files is carried by the page until it is sent, has failed or is taken back; words alone are not", async () => {
   const pdf = () => [new File(["x"], "a.pdf", { type: "application/pdf" })], settle = () => new Promise((r) => setTimeout(r, 0));
   const send = (h: ReturnType<typeof createHarness>, files: File[]) => {

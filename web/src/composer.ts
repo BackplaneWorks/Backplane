@@ -1260,7 +1260,15 @@ export class ComposerView {
     this.updatePopups();
   }
 
-  public restoreCommand(thread: string, here: boolean, drafts: DraftStore<PendingAttachment>, text: string, held: PendingAttachment[]): void {
+  /** The first thread of the page opens: what was typed or attached while it was on its way stays, under the draft the thread has. */
+  public openFirst(thread: string, drafts: DraftStore<PendingAttachment>, draft: string): void {
+    const text = this.getDraft(), held = this.getAttachments();
+    this.setDraft(draft, false, false);
+    this.setAttachments(drafts.getAttachments(thread));
+    if (held.length || (text.trim() && text.trim() !== draft.trim())) this.restoreCommand(thread, true, drafts, text, held, false);
+  }
+
+  public restoreCommand(thread: string, here: boolean, drafts: DraftStore<PendingAttachment>, text: string, held: PendingAttachment[], focus = true): void {
     const current = here ? this.getAttachments() : drafts.getAttachments(thread);
     const offset = current.filter(a => !a.file).length;
     if (offset) {
@@ -1271,7 +1279,7 @@ export class ComposerView {
     const next = draftWithEdit(here ? this.getDraft() : drafts.get(thread), text);
     if (here) {
       this.setAttachments([...current, ...held]);
-      this.setDraft(next);
+      this.setDraft(next, focus);
     } else {
       drafts.set(thread, next);
       drafts.setAttachments(thread, [...current, ...held]);

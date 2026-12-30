@@ -3244,8 +3244,12 @@ function mountApp(): void {
     if (otherThread) void sandboxBadge.refresh();
     if (otherThread) {
       const next = draftStore.switchThread(prevThreadId, threadId, composer.getDraft(), composer.getAttachments());
-      composer.setDraft(next.text || askWords.recover(threadId), false, false);
-      composer.setAttachments(next.attachments);
+      const draft = next.text || askWords.recover(threadId);
+      if (gen === 1) composer.openFirst(threadId, draftStore, draft);
+      else {
+        composer.setDraft(draft, false, false);
+        composer.setAttachments(next.attachments);
+      }
       composer.dismissPopup();
       composer.resetSkillPills();
     }
