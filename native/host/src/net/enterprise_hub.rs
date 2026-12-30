@@ -1316,12 +1316,8 @@ async fn finish_pkce_callback(
         }
     }
 
-    let reply_html = if code.is_some() {
-        "<!doctype html><html><body><h2>Signed in to Backplane Enterprise</h2><p>You may close this tab and return to Backplane.</p></body></html>"
-    } else {
-        "<!doctype html><html><body><h2>Sign-in did not complete</h2><p>Return to Backplane to retry.</p></body></html>"
-    };
-    let status_line = if code.is_some() { "200 OK" } else { "400 Bad Request" };
+    let code = code.filter(|c| !c.trim().is_empty());
+    let (status_line, reply_html) = callback_page(code.is_some());
     let http_resp = format!(
         "HTTP/1.1 {status_line}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_html}",
         reply_html.len()
@@ -1329,7 +1325,7 @@ async fn finish_pkce_callback(
     let _ = stream.write_all(http_resp.as_bytes()).await;
     let _ = stream.shutdown().await;
 
-    let Some(auth_code) = code.filter(|c| !c.trim().is_empty()) else {
+    let Some(auth_code) = code else {
         {
             let mut g = sh.st.lock().unwrap();
             g.login = None;
@@ -2709,6 +2705,22 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     }
 
     r
+}
+
+fn callback_page(received: bool) -> (&'static str, &'static str) {
+    if received {
+        ("200 OK", "<!doctype html><html><body><h2>Return to Backplane</h2><p>Backplane is checking your sign-in. You may close this tab.</p></body></html>")
+    } else {
+        ("400 Bad Request", "<!doctype html><html><body><h2>Sign-in did not complete</h2><p>Return to Backplane to retry.</p></body></html>")
+    }
+}
+
+#[test]
+fn callback_does_not_promise_sign_in_before_exchange() {
+    let (status, page) = callback_page(true);
+    assert_eq!(status, "200 OK");
+    assert!(page.contains("checking your sign-in") && !page.contains("Signed in"));
+    assert_eq!(callback_page(false).0, "400 Bad Request");
 }
 
 #[cfg(test)]
