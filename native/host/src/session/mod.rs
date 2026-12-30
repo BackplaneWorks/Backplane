@@ -22,7 +22,7 @@ pub mod pages;
 pub mod event_type;
 pub use event_type::event_type;
 #[cfg(test)] pub use actor::{take_reads, ViewActor};
-pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late};
+pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_answer_m, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late};
 /// Registers this lane's handlers: `thread.search`, `thread.find`, `composer.popup` (sub-ms sigil/slash completion), and message delete, and starts their index (index.rs).
 pub fn start(hub: &Arc<Hub>) {
     index::start(&hub.store);

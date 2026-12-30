@@ -21,6 +21,9 @@ enum Kind {
     Repo,
     /// Writes, but not what the reads show: they need not wait for it.
     Side,
+    /// A report on the project as it is, seconds to minutes, and what must come after the one before it (a tick writes the checklist that the running check has
+    /// read: its report would show the tick gone). Nothing the loop runs waits for it: a page opened, a message sent, a file saved go on.
+    Check,
     /// Writes the project's files or its repository.
     Write,
     /// A post to a room: answered when every member has been woken, several at a time. Only what is about rooms and bots waits for it (`of_rooms`),
@@ -30,7 +33,8 @@ enum Kind {
 use Kind::*;
 const LIST: &[(&str, Kind)] = &[
     ("git.act", Write), ("git.hunk", Write), ("git.revert", Write), ("project.push", Write),
-    ("review.checks", Side), // runs the project's own checks in its folder, and may ask the person
+    ("review.checks", Check), // runs the project's own checks in its folder, and may ask the person
+    ("review.tick", Check), ("review.release", Check),
     ("onboard.connect", Side), // the account it makes and signs in
     ("git.status", Repo), ("git.diff", Repo), ("git.review", Repo), ("history.refs", Repo), ("history.resolve", Repo), ("history.steps", Repo), ("files.git", Repo), ("files.list", Repo),
     ("files.video", Read), ("pdf.page", Read), ("fab.look", Read), ("mgmt.bom.alts", Read), ("mgmt.bom.recheck", Read),
@@ -51,9 +55,11 @@ fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     match new {
         None => !apart && matches!(old, Side | Write),
         // git takes the index of a folder, and two threads or projects may share one
-        Some(Write) => matches!(old, Write | Repo) || !apart,
+        // (not for the checks: the loop waits for a writer, and through it would wait for them)
+        Some(Write) => matches!(old, Write | Repo) || !apart && old != Check,
         Some(Repo) => old == Write || !apart && same,
         Some(Post) => !apart && matches!(old, Side | Write), // as in the loop
+        Some(Check) => !apart && matches!(old, Check | Write),
         Some(_) => !apart && (same || old == Write),
     }
 }
