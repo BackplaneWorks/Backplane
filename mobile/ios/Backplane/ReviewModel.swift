@@ -193,6 +193,22 @@ enum ReviewModel {
         }
     }
 
+    struct CommentSave {
+        private(set) var busy = false
+        private(set) var refusal: String?
+        mutating func begin() -> Bool {
+            guard !busy else { return false }
+            busy = true
+            refusal = nil
+            return true
+        }
+        mutating func finish(error: String?) -> Bool {
+            busy = false
+            refusal = error
+            return error == nil
+        }
+    }
+
     /// `review.code` → `{id?, sent?}`: the comment written, the ids a review sent.
     struct CodeAnswer: Decodable {
         var id: String

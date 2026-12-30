@@ -185,5 +185,11 @@ do {
     check((try JSONDecoder().decode(R.CodeAnswer.self, from: Data("{}".utf8))).sent.isEmpty, "an empty answer")
 } catch { check(false, "decoding threw \(error)") }
 
+var commentSave = R.CommentSave()
+check(commentSave.begin(), "start comment")
+check(!commentSave.begin(), "double tap while saving")
+check(!commentSave.finish(error: "offline") && commentSave.refusal == "offline", "keep refused draft open")
+check(commentSave.begin() && commentSave.refusal == nil, "explicit retry")
+check(commentSave.finish(error: nil), "accepted comment dismisses")
 if failed > 0 { print("\(failed) failed"); exit(1) }
 print("review model ok")
