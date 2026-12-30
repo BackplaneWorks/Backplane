@@ -112,6 +112,15 @@ impl World {
     fn owner_accept(&self, link: &str, p: &Value) -> bool { self.ub_on() && self.holder_me() && gs(p, "uid") == self.uid() && gn(p, "term") == self.lease().1 && self.owner_peer(link, p) }
 }
 
+// A walk has at most 16 tickets. Read each journal on first use, keeping the original ticket order.
+fn journal_groups(records: &[Value]) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+    let mut by_conv = std::collections::HashMap::new();
+    for r in records {
+        by_conv.entry(gs(r, "conv").to_owned()).or_insert_with(std::collections::HashSet::new).insert(gs(r, "id").to_owned());
+    }
+    by_conv
+}
+
 impl Bots {
     pub fn set_owner_link(&self, l: Arc<dyn OwnerLink>) { let _ = self.owner_link.set(l); }
 
@@ -235,11 +244,16 @@ impl Bots {
             }).collect()
         };
         if records.is_empty() { return }
+        let mut groups = journal_groups(&records);
+        let mut bodies = std::collections::HashMap::new();
         for r in records {
-            let (home, conv, id) = (self.hub.cfg.home.clone(), gs(&r, "conv").to_string(), gs(&r, "id").to_string());
-            let ids: std::collections::HashSet<String> = [id].into();
-            let b = tokio::task::spawn_blocking(move || store::exact(&store::path(&home, &conv), &ids).into_values().next()).await.ok().flatten();
-            let Some(b) = b else { continue };
+            let conv = gs(&r, "conv");
+            if let Some(ids) = groups.remove(conv) {
+                let journal = store::path(&self.hub.cfg.home, conv);
+                let found = tokio::task::spawn_blocking(move || store::exact(&journal, &ids)).await.unwrap_or_default();
+                bodies.insert(conv.to_owned(), found);
+            }
+            let Some(b) = bodies.get_mut(conv).and_then(|group| group.remove(gs(&r, "id"))) else { continue };
             let to = gs(&r, "to").to_string();
             if to.is_empty() {
                 let _tx = self.tx_lock().await;
@@ -525,3 +539,25 @@ impl Bots {
     }
 }
 
+
+#[test]
+fn one_journal_pass_per_conversation_in_an_outbox_walk() {
+    let home = crate::plat::tmp::dir("mail-groups");
+    let mut tickets = vec![];
+    for i in 0..16 {
+        let id = format!("m{i}");
+        let body = Body { conv: Conv { id: "c".into(), ..Default::default() },
+            mail: Hdr { id: id.clone(), conv: "c".into(), want: "act".into(), ..Default::default() }, text: id.clone() };
+        store::append(&home, &body).unwrap();
+        if i == 0 { store::append(&home, &Body { text: "retry".into(), ..body }).unwrap(); }
+        tickets.push(json!({"id":id,"conv":"c"}));
+    }
+    let mut groups = journal_groups(&tickets);
+    assert_eq!(groups.len(), 1);
+    let ids = groups.remove("c").unwrap();
+    assert_eq!(ids.len(), 16);
+    let found = store::exact(&store::path(&home, "c"), &ids);
+    for id in ids { assert_eq!(found[&id].text, id); }
+    tickets[3]["conv"] = json!("other");
+    assert_eq!(journal_groups(&tickets).len(), 2);
+}
