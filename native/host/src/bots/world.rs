@@ -85,10 +85,13 @@ pub struct World {
     #[serde(skip)] room_dead: Vec<(String, String, usize)>,
     /// what the guards read of a room's newest posts (gate::keep of them), oldest first
     #[serde(default)] pub room_meta: HashMap<String, std::collections::VecDeque<super::gate::PostMeta>>,
-    /// a room's use against its budget: member posts, member turns started, member tokens (since the room was made)
+    /// a room's use against its budget: member posts, member turns started, member tokens (since the room was made; a turn that began after a swarm was over is not its)
     #[serde(default)] pub room_used: HashMap<String, super::gate::Budget>,
     /// the rooms a thread is a member of (`thread:<id>` members), and each member thread's turn state
     #[serde(default)] pub member_rooms: HashMap<String, Vec<String>>, #[serde(default)] pub member_turns: HashMap<String, String>,
+    /// the swarms of a member thread that were over when its running (or newest) turn began: that turn is none of theirs. A swarm that ends during a turn
+    /// is not among them, so it still gets the tokens told after its synthesis. A thread with none is left out.
+    #[serde(default)] turn_over: HashMap<String, Vec<String>>,
     /// projects (id -> title, root, removed): project_list
     pub projects: std::collections::BTreeMap<String, (String, String, bool)>,
     /// a project's disposition, next action, goal and the line its newest finished turn left (ProjectStateSet): the index, project_list
@@ -766,9 +769,18 @@ impl World {
                     else { let (room, line) = (std::mem::take(&mut rt.1), rt.2); if st == "completed" && !room.is_empty() && line > 0 { self.steps.push(StepEnd::RoomReply { thread: th.into(), room, line }) } }
                 }
                 if let Some(rs) = self.member_rooms.get(th) { self.member_turns.insert(th.into(), st.into());
-                    if st == "running" { for r in rs { self.room_used.entry(r.clone()).or_default().turns += 1 } } }
+                    if st == "running" {
+                        let (over, live): (Vec<&String>, Vec<&String>) = rs.iter().partition(|r| self.rooms.get(*r).is_some_and(Room::ended));
+                        for r in live { self.room_used.entry(r.clone()).or_default().turns += 1 }
+                        // still running: the same turn goes on (after a change of accounts), and what was over when it began stays as noted
+                        if self.turns.get(th).map(String::as_str) != Some("running") {
+                            if over.is_empty() { self.turn_over.remove(th); } else { self.turn_over.insert(th.into(), over.into_iter().cloned().collect()); }
+                        }
+                    } }
                 self.turns.insert(th.into(), st.into()); }
-            "TurnUsage" => { if let Some(rs) = self.member_rooms.get(s(e, "thread")) { let t = ["input", "output", "cwrite", "reasoning"].iter().map(|k| n(e, k)).sum::<u64>(); for r in rs { self.room_used.entry(r.clone()).or_default().tokens += t } } }
+            "TurnUsage" => { if let Some(rs) = self.member_rooms.get(s(e, "thread")) { let t = ["input", "output", "cwrite", "reasoning"].iter().map(|k| n(e, k)).sum::<u64>();
+                let over = self.turn_over.get(s(e, "thread"));
+                for r in rs { if !(self.rooms.get(r).is_some_and(Room::ended) && over.is_some_and(|o| o.contains(r))) { self.room_used.entry(r.clone()).or_default().tokens += t } } } }
             "ThreadLaunched" => { self.launched.insert(id, s(e, "by").into()); }
             "ActivityLogged" => { if s(e, "kind") == "fallback-blocked" { let th = s(e, "thread"); self.steps.push(StepEnd::Fallback { thread: th.into(), run: self.mail.run_of(th).filter(|r| r.live).cloned() }) } }
             "RunSet" => { self.mail.run_set(s(e, "thread"), s(e, "bot"), s(e, "conv"), s(e, "mail"), at); self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS; }

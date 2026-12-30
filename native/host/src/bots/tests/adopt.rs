@@ -186,6 +186,75 @@ fn err(r: &(bool, Value)) -> String { assert!(!r.0, "should be refused: {}", r.1
     for id in ["t-s1", "t-s2"] { assert_eq!(log(&hub).iter().filter(|e| e["$"] == "ThreadUnsettled" && e["id"] == id).count(), 1, "{id}") }
 }
 
+/// One turn event of a thread, and what a turn cost it (100 in, 50 out).
+async fn turn(hub: &Arc<Hub>, th: &str, state: &str) { hub.commit(&json!({"$":"TurnChanged","thread":th,"state":state,"at":now_s()})).await.unwrap(); }
+async fn usage(hub: &Arc<Hub>, th: &str) { hub.commit(&json!({"$":"TurnUsage","thread":th,"provider":"claude","model":"opus","key":"u","input":100,"cread":0,"cwrite":0,"output":50,"reasoning":0,"cost":0,"at":now_s()})).await.unwrap(); }
+/// A room's turns and tokens: as the running hub has them, as the log folded again gives them, and as a hub started from its snapshot after every single
+/// line would have them.
+async fn totals(hub: &Arc<Hub>, b: &Arc<Bots>, room: &str) -> (u64, u64) {
+    let of = |w: &crate::bots::world::World| { let u = crate::bots::xswarm::used_all(w, room); (u.turns, u.tokens) };
+    let live = of(&*b.world().await);
+    let mut fresh = crate::bots::world::World::default(); fresh.sync(&hub.store).unwrap(); assert_eq!(of(&fresh), live, "from the log");
+    let mut saved = crate::bots::world::World::default();
+    for n in 1..=hub.store.len() { saved.sync_to(&hub.store, n).unwrap(); saved = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap() }
+    assert_eq!(of(&saved), live, "from a snapshot");
+    live
+}
+
+/// What a thread does on its own after its swarm is over is not that swarm's use; the swarm it joins next counts it.
+#[tokio::test] async fn an_ended_swarm_counts_no_later_turn_of_its_members() {
+    let (hub, bots, peers) = hub_of("ad-totals").await; had(&hub, &peers, "t-old", "claude", "claude-opus-5-5", "Encoder").await;
+    let (_, r) = create(&bots, "t-boss", "first", json!([{"thread":"t-old"}, {"provider":"codex"}])).await; let a = r["room"].as_str().unwrap().to_string();
+    turn(&hub, "t-old", "running").await; usage(&hub, "t-old").await; turn(&hub, "t-old", "completed").await;
+    assert_eq!(totals(&hub, &bots, &a).await, (1, 150));
+    // paused: still its use
+    assert!(control(&bots, "t-boss", json!({"room":a,"action":"pause"})).await.0);
+    turn(&hub, "t-old", "running").await; usage(&hub, "t-old").await; turn(&hub, "t-old", "completed").await;
+    assert_eq!(totals(&hub, &bots, &a).await, (2, 300), "a paused swarm counts as before");
+    // stopped while a turn runs: that turn began in the swarm. The next one did not
+    turn(&hub, "t-old", "running").await;
+    assert!(control(&bots, "t-boss", json!({"room":a,"action":"stop"})).await.0);
+    turn(&hub, "t-old", "interrupted").await; usage(&hub, "t-old").await;
+    assert_eq!(totals(&hub, &bots, &a).await, (3, 450), "the turn it was stopped in");
+    turn(&hub, "t-old", "running").await; usage(&hub, "t-old").await; turn(&hub, "t-old", "completed").await; usage(&hub, "t-old").await;
+    assert_eq!(totals(&hub, &bots, &a).await, (3, 450), "a private turn");
+    let (ok, r) = create(&bots, "t-boss", "second", json!([{"thread":"t-old"}, {"provider":"codex"}])).await; assert!(ok, "{r}"); let b = r["room"].as_str().unwrap().to_string();
+    turn(&hub, "t-old", "running").await; usage(&hub, "t-old").await; turn(&hub, "t-old", "completed").await;
+    assert_eq!((totals(&hub, &bots, &a).await, totals(&hub, &bots, &b).await), ((3, 450), (1, 150)), "only the swarm it is in now");
+    assert!(threads(&bots, &a).await.contains(&"t-old".to_string()), "who was in it stays");
+}
+
+/// The tokens of the turn that posted the synthesis are told after it: the swarm is over by then, and they are its.
+#[tokio::test] async fn the_tokens_told_after_the_synthesis_are_the_swarms() {
+    let (hub, bots, peers) = hub_of("ad-last").await; had(&hub, &peers, "t-old", "claude", "claude-opus-5-5", "Encoder").await;
+    let (_, r) = create(&bots, "t-boss", "first", json!([{"thread":"t-old"}, {"provider":"codex"}])).await; let a = r["room"].as_str().unwrap().to_string();
+    turn(&hub, "t-old", "running").await;
+    let (ok, x) = post(&bots, "t-old", json!({"room":a,"text":"Synthesis: 4 ms hysteresis.","tags":["synthesis"]})).await; assert!(ok, "{x}");
+    assert_eq!(bots.world().await.room(&a).unwrap().state, "done");
+    usage(&hub, "t-old").await;
+    // its account is used up and the same turn goes on with another one
+    hub.commit(&json!({"$":"TurnChanged","thread":"t-old","state":"interrupted","failover":true,"at":now_s()})).await.unwrap();
+    turn(&hub, "t-old", "running").await; usage(&hub, "t-old").await;
+    // the end of a turn comes before its last tokens
+    turn(&hub, "t-old", "completed").await; usage(&hub, "t-old").await;
+    assert_eq!(totals(&hub, &bots, &a).await, (1, 450));
+    turn(&hub, "t-old", "running").await; usage(&hub, "t-old").await; turn(&hub, "t-old", "completed").await;
+    assert_eq!(totals(&hub, &bots, &a).await, (1, 450), "the next turn is its own");
+}
+
+/// The machine of a member elsewhere counts for the home, by the same rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_member_elsewhere_counts_nothing_for_an_ended_swarm() {
+    let p = pair("totals").await; let (room, _, crit) = far_swarm(&p).await;
+    turn(&p.hb, &crit, "running").await; usage(&p.hb, &crit).await; turn(&p.hb, &crit, "completed").await;
+    for _ in 0..400 { p.b.x_state_push(&room).await; if totals(&p.ha, &p.a, &room).await == (1, 150) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    assert_eq!(totals(&p.ha, &p.a, &room).await, (1, 150), "told to the home");
+    assert!(control(&p.a, "t-boss", json!({"room":room,"action":"stop"})).await.0);
+    for _ in 0..400 { if p.b.world().await.room(&room).is_some_and(|r| r.ended()) { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    assert!(p.b.world().await.room(&room).unwrap().ended(), "the copy hears of the end");
+    turn(&p.hb, &crit, "running").await; usage(&p.hb, &crit).await; turn(&p.hb, &crit, "completed").await; p.b.x_state_push(&room).await;
+    assert_eq!((totals(&p.hb, &p.b, &room).await, totals(&p.ha, &p.a, &room).await), ((1, 150), (1, 150)));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_thread_on_another_machine_joins_from_either_side_and_leaves() {
     let p = pair("adopt").await; had(&p.hb, &p.pb, "t-far", "codex", "", "Bench tests").await; had(&p.hb, &p.pb, "t-far2", "claude", "claude-opus-5-5", "Docs").await; had(&p.ha, &p.pa, "t-near", "claude", "claude-opus-5-5", "Driver").await;
     // created with one there and one here
