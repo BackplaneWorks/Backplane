@@ -1534,6 +1534,13 @@ pub(crate) fn claude_mcp_disconnected(v: &Value) -> Option<String> {
     claude_mcp_disconnected_with(v, |_| false)
 }
 
+// One read can contain both a posted message and the start of another.
+fn failed_reply<'a>(live: &'a str, posted: usize, end: Option<&str>, retry: bool) -> Option<&'a str> {
+    if !retry && end != Some("failed") { return None }
+    let tail = &live[posted..];
+    (tail.len() < LIVE_CAP && !tail.trim().is_empty()).then_some(tail)
+}
+
 /// The state a line's events end the turn in.
 fn turn_end(ev: &[Value]) -> Option<String> { ev.iter().rev().find(|e| e["$"] == "TurnChanged" && matches!(e["state"].as_str(), Some("failed" | "interrupted" | "completed"))).and_then(|e| e["state"].as_str()).map(str::to_string) }
 /// What a failed turn says of itself, left out when the driver takes the turn over: it writes the Interrupted and the line that says what happened.
@@ -2149,9 +2156,10 @@ impl Actor {
         xs.into_iter().map(|x| x.1).collect::<Vec<_>>().join("\n\n")
     }
     /// What streamed of a reply the turn will not finish, as a message: it is part of the conversation the next account is handed.
-    fn partial(&mut self, at: u64) -> Option<Value> {
-        if self.live.trim().is_empty() || self.live.len() >= LIVE_CAP { return None }
-        Some(json!({"$":"MessagePosted","thread":self.th,"msg":format!("live:{}:{}:stopped", self.th, self.live_gen),"role":"assistant","text":self.live,"at":at}))
+    fn partial(&self, at: u64) -> Option<Value> { self.partial_from(at, 0, None, true) }
+    fn partial_from(&self, at: u64, posted: usize, end: Option<&str>, dropped: bool) -> Option<Value> {
+        let text = failed_reply(&self.live, posted, end, dropped)?;
+        Some(json!({"$":"MessagePosted","thread":self.th,"msg":format!("live:{}:{}:stopped", self.th, self.live_gen),"role":"assistant","text":text,"at":at}))
     }
 
     /// Wt.start / Hub.resume: an idle thread's queued text runs as one turn (QueueTaken, TurnChanged running).
@@ -2558,6 +2566,7 @@ impl Actor {
         let at = now_s(); self.heard = Instant::now(); self.start = None;
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut writer_lock = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         let mut batch_watchdog_why: Option<&'static str> = None;
+        let mut posted = 0;
         for l in ls {
             if lost || writer_lock { break }
             if l.trim().is_empty() { continue }
@@ -2596,11 +2605,23 @@ impl Actor {
             if let Some(info) = verdict.failure { self.tag_worker_failure(&mut fx.events, info).await }
             let (drop_end, vevents) = (verdict.drop_turn_end, verdict.events); if verdict.act.is_some() { act = verdict.act } dropped |= drop_end;
             if let Some(id) = codex::step_for(&v) { self.jobs_step(&id) }
+            if posted > 0 && !fx.deltas.is_empty() {
+                self.live_close().await; posted = 0; clear = false;
+            }
             for d in &fx.deltas {
                 self.ag.stats.deltas.fetch_add(1, Relaxed);
                 if self.live.is_empty() { self.live_gen = now_ms() }
                 if self.live.len() + d.len() <= LIVE_CAP { self.live.push_str(d) }
                 let _ = self.ag.hub.live_delta(&self.th, d).await;
+            }
+            if fx.events.iter().any(|e| e["$"] == "MessagePosted" && e["role"] == "assistant") {
+                posted = self.live.len();
+            }
+            if !dropped {
+                if let Some(e) = self.partial_from(at, posted, end.as_deref(), false) {
+                    posted = self.live.len();
+                    events.push(e);
+                }
             }
             for mut e in fx.events {
                 if drop_end && failure_row(&e) { continue }
@@ -2625,7 +2646,10 @@ impl Actor {
         if let Some(why) = batch_watchdog_why {
             if let Some(p) = crate::statehost::policies() { events.extend(p.line_why(&self.th, at, why)); } // Watchdog.line: at most once per batch
         }
-        if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } } // the process may exit before the switch stops it: that is no failed turn
+        if dropped { // The next account gets the conversation, including any unposted tail.
+            clear = true; self.cx.running = false;
+            if let Some(e) = self.partial_from(at, posted, None, true) { events.push(e) }
+        }
         if clear { self.live_close().await }
         let failed_turn = events.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed");
         self.commit(events).await;
@@ -3055,6 +3079,7 @@ impl Actor {
         }
         let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":text,"at":now}), json!({"$":"TurnChanged","thread":th,"state":"failed","at":now})]; if ended { ev[1]["_end"] = json!(true) };
         if let Some(info) = failure { self.tag_worker_failure(&mut ev, info).await }
+        if ended && self.codex && kind == "exit" { if let Some(p) = self.partial(now) { ev.insert(0, p) } }
         if ended && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), now)) } // writes failed.<msg> for an agent-gone end, not for a spawn failure
         self.live_close().await; self.commit(ev).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
     }
@@ -3630,6 +3655,17 @@ mod remake_tests {
             assert_eq!(idle_under(s(30), load), s(30), "a shorter one is kept at {load:?}");
         }
         assert_eq!(idle_reap_timeout_ms("t1", 0, 0).map(|d| idle_under(d, Some(99))), None, "off stays off");
+    }
+    #[test] fn only_unposted_words_survive_failure_or_handoff() {
+        use super::failed_reply;
+        let failed = Some("failed");
+        assert_eq!(failed_reply("Café", 0, failed, false), Some("Café"));
+        assert_eq!(failed_reply("Café", 0, failed, true), Some("Café"));
+        assert_eq!(failed_reply("Cafémore", "Café".len(), None, true), Some("more"));
+        assert_eq!(failed_reply("Café", "Café".len(), None, true), None);
+        assert_eq!(failed_reply("Café", "Café".len(), failed, false), None);
+        assert_eq!(failed_reply("Cafémore", "Café".len(), failed, false), Some("more"));
+        assert_eq!(failed_reply("done", 0, Some("completed"), false), None);
     }
     #[tokio::test] async fn actor_can_reap_idle_blocks_on_every_active_or_waiting_state() {
         use std::{sync::Arc, time::{Duration, Instant}};
