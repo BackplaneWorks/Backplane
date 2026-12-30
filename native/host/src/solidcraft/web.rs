@@ -1076,8 +1076,8 @@ async function saveCurrent() {{
     }});
     let payload = null;
     try {{ payload = await resp.json(); }} catch {{}}
-    if (!resp.ok || (payload && payload.ok === false)) {{
-      throw new Error(payload?.error || `Save failed (HTTP ${{resp.status}})`);
+    if (!resp.ok || payload?.ok !== true || payload.path !== currentPath || payload.size !== bytes.byteLength) {{
+      throw new Error(payload?.error || `Could not confirm the save (HTTP ${{resp.status}})`);
     }}
     if (DESIGN_EXTS.has(ext) && typeof rev === "number") {{
       await api.request("document.saved", {{ revision: rev }}).catch(() => {{}});
@@ -2001,6 +2001,8 @@ mod tests {
         assert!(index.starts_with("HTTP/1.1 200 OK") && index.contains("solidcraft-web-abc123.js") && index.contains("bp-boot.js") && !index.contains("solidcraft.io"));
         let boot = String::from_utf8_lossy(&ask("/solidcraft-web/bp-boot.js".into(), vec![], String::new()).await).into_owned();
         assert!(boot.starts_with("HTTP/1.1 200 OK") && boot.contains("solidcraft-web-abc123_bg.wasm") && boot.contains("waitForExportedBytes"));
+
+        assert!(boot.contains("payload?.ok !== true || payload.path !== currentPath || payload.size !== bytes.byteLength"));
 
         let wasm_raw = ask("/solidcraft-web/solidcraft-web-abc123_bg.wasm".into(), vec![], String::new()).await;
         let split = wasm_raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
