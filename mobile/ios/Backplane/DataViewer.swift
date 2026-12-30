@@ -621,7 +621,12 @@ struct DataViewerView: View {
             }
         }
         .modifier(DShortPane(short: $short, vertical: verticalSize))
-        .onAppear { if let step = session?.live { session?.live = nil; goLive(step) } }
+        .onAppear {
+            if let step = session?.live { session?.live = nil; goLive(step) }
+            #if DEBUG
+            client.agentLive.act(thread: thread.id)
+            #endif
+        }
         .background(BackplaneDesign.background)
         // (beside its thread the title is already there)
         .dataBar(paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title)
@@ -2259,6 +2264,20 @@ private enum SolidCraftWebSource {
     case remote(url: URL, token: String)
 }
 
+/// The web view in a view of ours: WebKit holds back every recognizer on or inside a web view until the page has had the touch, and SolidCraft's canvas
+/// takes them all. The marquee's is on this one, outside of it.
+private final class SolidCraftWebHolder: UIView {
+    let web: WKWebView
+    init(_ web: WKWebView) {
+        self.web = web
+        super.init(frame: .zero)
+        web.frame = bounds
+        web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(web)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+}
+
 private struct SolidCraftWKWebView: UIViewRepresentable {
     let source: SolidCraftWebSource
     let saveNonce: Int
@@ -2274,7 +2293,7 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> SolidCraftWebHolder {
         let cfg = WKWebViewConfiguration()
         cfg.websiteDataStore = WKWebsiteDataStore(forIdentifier: SolidCraftWebPolicy.dataStoreID)
         cfg.allowsInlineMediaPlayback = true
@@ -2335,12 +2354,14 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
         view.navigationDelegate = context.coordinator
         view.scrollView.isScrollEnabled = false
         view.scrollView.bounces = false
-        context.coordinator.marquee(on: view)
+        let holder = SolidCraftWebHolder(view)
+        context.coordinator.marquee(on: holder)
         context.coordinator.load(view: view, source: source)
-        return view
+        return holder
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {
+    func updateUIView(_ holder: SolidCraftWebHolder, context: Context) {
+        let view = holder.web
         context.coordinator.parent = self
         context.coordinator.drag?.pan.isEnabled = boxing
         if context.coordinator.lastReportNonce != reportNonce {
@@ -2362,7 +2383,8 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+    static func dismantleUIView(_ holder: SolidCraftWebHolder, coordinator: Coordinator) {
+        let view = holder.web
         coordinator.localServer?.stop()
         coordinator.localServer = nil
         let store = view.configuration.websiteDataStore.httpCookieStore
@@ -2389,11 +2411,12 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
         var boxed: CGRect?
 
         /// One finger draws a box over the page; the page's own script asks SolidCraft what is in it.
-        func marquee(on view: WKWebView) {
-            over.frame = view.bounds
+        func marquee(on holder: SolidCraftWebHolder) {
+            let view = holder.web
+            over.frame = holder.bounds
             over.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            view.addSubview(over)
-            let d = MarqueeDrag(on: view)
+            holder.addSubview(over)
+            let d = MarqueeDrag(on: holder)
             d.moved = { [weak self] r in self?.over.show(marquee: r, picked: nil, parts: nil, whole: nil) }
             d.done = { [weak self, weak view] r in
                 self?.boxed = r
@@ -2410,7 +2433,6 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
                 parent.onSelection(body, nil); return
             }
             let size = view.bounds.size, part = box.map { ModelView.crop($0, in: size) } ?? CGRect(origin: .zero, size: size)
-            // (the overlay is a subview of the page's view: the page's own picture may lack it, so it is drawn on it below)
             view.takeSnapshot(with: nil) { [weak self] page, _ in
                 guard let self else { return }
                 var png: Data?

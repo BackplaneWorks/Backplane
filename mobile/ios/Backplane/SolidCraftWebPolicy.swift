@@ -42,14 +42,16 @@ enum SolidCraftWebPolicy {
           return msg;
         }
       }
-      // The rectangle is in CSS pixels of the page. SolidCraft answers which face or edge is seen at each point of a grid in it: what is hidden is not taken.
+      // The rectangle is in CSS pixels of the page, ui.pick's points in those of the canvas (three to one on a phone). SolidCraft answers which face or edge is seen at each point of a grid in it: what is hidden is not taken.
       async function box(x0, y0, x1, y1) {
         const rect = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
         try {
           const a = api(), w = rect[2] - rect[0], h = rect[3] - rect[1];
+          const canvas = document.getElementById("solidcraft_canvas") || document.querySelector("canvas"), r = canvas.getBoundingClientRect();
+          const sx = canvas.width / r.width, sy = canvas.height / r.height;
           const nx = Math.max(2, Math.min(32, Math.ceil(w / 6))), ny = Math.max(2, Math.min(32, Math.ceil(h / 6)));
           const pixels = [];
-          for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) pixels.push([rect[0] + (w * (i + 0.5)) / nx, rect[1] + (h * (j + 0.5)) / ny]);
+          for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) pixels.push([(rect[0] + (w * (i + 0.5)) / nx - r.left) * sx, (rect[1] + (h * (j + 0.5)) / ny - r.top) * sy]);
           const got = await a.request("ui.pick", { pixels });
           const seen = new Map();
           for (const hit of (got && got.hits) || []) {

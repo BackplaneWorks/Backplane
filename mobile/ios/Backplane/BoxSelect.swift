@@ -123,7 +123,8 @@ struct DesignSelection: Identifiable, Equatable {
     }
 
     static func plot(kind: Kind, file: String, reply r: BoxSelectReply, box: [Double], layers: [String]) -> DesignSelection {
-        let parts = r.refs.isEmpty ? r.symbols : r.refs
+        // power symbols (#PWR01) and other parts without a body last
+        let listed = r.refs.isEmpty ? r.symbols : r.refs, parts = listed.filter { !$0.hasPrefix("#") } + listed.filter { $0.hasPrefix("#") }
         var facts: [(String, [String])] = []
         if !r.sheetPath.isEmpty { facts.append(("sheet", [r.sheetPath])) }
         facts += [("refs", r.refs), ("symbols", r.symbols.filter { !r.refs.contains($0) }), ("labels", r.labels), ("nets", r.nets), ("pins", r.pins),
@@ -139,13 +140,15 @@ struct DesignSelection: Identifiable, Equatable {
         return DesignSelection(kind: .mech, file: file, names: bodies, facts: facts, truncated: r.truncated)
     }
 
+    /// SolidCraft Web opens a copy (`bp-active-<time>-<id>-bracket.step`) and names an imported body after it: the file's own name is what an agent knows.
+    static func staged(_ s: String) -> String { s.replacingOccurrences(of: #"^bp-active-[0-9]+-[a-z0-9]+-"#, with: "", options: .regularExpression) }
     /// SolidCraft's own selection (`selection.get`), by its persistent names. Nil when it says nothing is selected.
     static func solidcraft(file: String, message: [String: Any]) -> DesignSelection? {
         guard let items = message["items"] as? [[String: Any]], !items.isEmpty else { return nil }
         var names: [String] = [], groups: [(String, [String])] = []
         for it in items {
             let type = it["type"] as? String ?? "item"
-            let name = it["name"] as? String ?? "", body = it["body"] as? String ?? ""
+            let name = staged(it["name"] as? String ?? ""), body = staged(it["body"] as? String ?? "")
             let index = (it["index"] as? NSNumber)?.intValue
             let own = !name.isEmpty && name != body ? name : index.map { "\(type) \($0)" } ?? (it["id"].map { "\(type) \($0)" } ?? "")
             let label = [body, own].filter { !$0.isEmpty }.joined(separator: "/")
@@ -253,6 +256,12 @@ struct FollowState: Equatable {
 }
 
 enum FollowCamera {
+    /// A filled piece over much of the plot (a copper pour): lit, it would hide what was meant. A track is a stroke, however far it goes.
+    static func swamps(_ piece: SIMD4<Float>, filled: Bool, of plot: [Float]) -> Bool {
+        guard filled, plot.count == 4 else { return false }
+        return (piece.z - piece.x) * (piece.w - piece.y) > abs((plot[2] - plot[0]) * (plot[3] - plot[1])) * 0.25
+    }
+
     /// Around a small part the view keeps this much of the board (µm).
     static let least: Float = 24_000
 

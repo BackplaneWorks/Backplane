@@ -160,7 +160,9 @@ final class MarqueeDrag: NSObject, UIGestureRecognizerDelegate {
         }
     }
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool { !(touch.view is UIControl) }
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { other.view === view }
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { inside(other) }
+    /// The view's own recognizers, and those of what is in it (a web page's touches are its content view's).
+    private func inside(_ other: UIGestureRecognizer) -> Bool { view.map { v in other.view?.isDescendant(of: v) == true } ?? false }
     /// The page under a pane never scrolls or goes back while a box is drawn.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool { other.view !== view }
 }
@@ -302,15 +304,16 @@ struct SelectionChips: View {
     let thread: String
     var body: some View {
         if let all = client.pendingSelections[thread], !all.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) { ForEach(all) { s in chip(s) } }
-            }.accessibilityIdentifier("composer.selections")
+            Group {
+                if all.count == 1 { chip(all[0], most: 420) } // in the width there is: its × stays on screen
+                else { ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) { ForEach(all) { s in chip(s, most: 220) } } } }
+            }
         }
     }
-    private func chip(_ s: DesignSelection) -> some View {
+    private func chip(_ s: DesignSelection, most: CGFloat) -> some View {
         HStack(spacing: 7) {
             Image(systemName: s.kind == .mech || s.kind == .solidcraft ? "cube" : "rectangle.dashed").font(.system(size: 13, weight: .medium)).foregroundStyle(BackplaneDesign.accent)
-            Text(verbatim: streamed(s.chip)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: 340, alignment: .leading)
+            Text(verbatim: streamed(s.chip)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: most, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             Button { client.dropSelection(s, from: thread) } label: {
                 Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(Tr.k("viewer.box.drop")).accessibilityIdentifier("composer.selection.drop")
@@ -416,9 +419,18 @@ struct SelectionPrompt: View {
         var p: [String: Any] = ["key": frame.key, "min_x": mm[0], "min_y": mm[1], "max_x": mm[2], "max_y": mm[3]]
         if let off = layers?.off, off != 0 { p["layer_bits"] = Int(~off) }
         hold({ [weak canvas] _ in
-            let reply: BoxSelectReply = try await client.call("viewer.box_select", p)
-            guard let canvas, client.plots.frame?.at == frame.at || canvas.chunks.count == frame.chunks.count else { return nil }
-            canvas.showBoxed(pieces: reply.pieces)
+            var frame = frame, reply = BoxSelectReply(), same = false
+            // an agent may save while the hub looks: the pieces are numbered by the revision asked about, so another one on show is asked again
+            for _ in 0..<4 {
+                if let now = client.plots.frame, now.key == frame.key { frame = now }
+                reply = try await client.call("viewer.box_select", p)
+                guard let canvas else { return nil }
+                same = canvas.shownAt == frame.at && client.plots.frame?.at == frame.at
+                if same { break }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            if !same { reply.pieces = [] } // the names hold; which pieces they are is not known
+            canvas?.showBoxed(pieces: reply.pieces)
             var on: [String] = []
             if kind == .board, let rows = layers?.layerList {
                 let hit = Set(reply.pieces.compactMap { p in frame.chunks.indices.contains(p[0]) ? frame.chunks[p[0]].layer : nil })

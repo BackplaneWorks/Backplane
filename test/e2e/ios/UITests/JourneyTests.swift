@@ -567,6 +567,93 @@ final class Journeys: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5); d.shot("05-share-sheet")
     }
 
+    /// Box select and an agent at work (AgentLive.swift, BoxSelect.swift) against scripts/mobile/ios-duo-journey.sh's hub. A phone has the prompt bar over the
+    /// viewer and the banner over the thread; a wide screen has the viewer beside the thread, and the chip in its composer.
+    private func duo(_ page: String, _ more: [String: String] = [:]) {
+        d.app.terminate()
+        let wide = d.env["DUO_WIDE"] == "1"
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": wide || page.isEmpty ? "t1" : "viewer:t1", "BACKPLANE_VTAB": page, "BACKPLANE_PERFORMANCE": "1"]
+            .merging(wide ? ["BACKPLANE_DUO": "pane,nosidebar"] : [:]) { a, _ in a }.merging(more) { _, b in b }
+        d.app.launch(); d.skipTour()
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard"); if sb.buttons["Allow"].waitForExistence(timeout: 2) { sb.buttons["Allow"].tap() }
+    }
+    private func drag(_ e: XCUIElement, _ a: CGVector, _ b: CGVector) {
+        e.coordinate(withNormalizedOffset: a).press(forDuration: 0.05, thenDragTo: e.coordinate(withNormalizedOffset: b), withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+    func test_duo_box() {
+        d = Driver("duo-box"); defer { d.finish() }
+        let wide = d.env["DUO_WIDE"] == "1"
+        for page in ["Board", "Schematic"] {
+            duo(page)
+            guard d.step("\(page) offers the box", timeout: 60, act: {}, expect: { d.el("data.viewer.box").exists }) else { return }
+            Thread.sleep(forTimeInterval: 2)
+            d.tap(d.el("data.viewer.box"))
+            d.step("a drag on the \(page) puts a chip in the composer", timeout: 25, act: { drag(d.el("data.viewer.surface"), CGVector(dx: 0.25, dy: 0.35), CGVector(dx: 0.75, dy: 0.62)) },
+                   expect: { d.el("composer.selection").exists })
+            d.shot(page + "-boxed")
+            if !wide { d.step("the prompt bar is there without a composer", act: {}, expect: { d.el("viewer.box.prompt").exists }) }
+            if page == "Board", !wide {
+                d.type(d.el("viewer.box.prompt"), "Move these left")
+                d.shot("prompt")
+                d.step("Send takes the selection away", act: { d.tap(d.el("viewer.box.send")) }, expect: { !d.el("composer.selection").exists })
+            } else {
+                d.step("x takes the selection and its box away", act: { d.tap(d.el("composer.selection.drop")) }, expect: { !d.el("composer.selection").exists })
+                Thread.sleep(forTimeInterval: 1); d.shot(page + "-dropped")
+            }
+        }
+        duo("Mech")
+        guard d.step("the model offers the box", timeout: 90, act: {}, expect: { d.el("cad.hud.box").exists }) else { return }
+        Thread.sleep(forTimeInterval: 2)
+        d.tap(d.el("cad.hud.box"))
+        d.step("a drag on the model puts a chip in the composer", timeout: 25, act: { drag(d.el("data.mech.surface"), CGVector(dx: 0.25, dy: 0.35), CGVector(dx: 0.75, dy: 0.65)) },
+               expect: { d.el("composer.selection").exists })
+        d.shot("Mech-boxed")
+    }
+    func test_duo_solidcraft() {
+        d = Driver("duo-solidcraft"); defer { d.finish() }
+        duo("Mech")
+        guard d.step("SolidCraft Web opens", timeout: 60, act: { let step = d.app.buttons["bracket.step"].firstMatch; if step.waitForExistence(timeout: 50) { step.tap() }; d.tap(d.el("data.mech.solidcraft")) }, expect: { d.el("data.solidcraft.close").exists }) else { return }
+        guard d.step("it is ready and offers the box", timeout: 150, act: {}, expect: { d.el("data.solidcraft.box").exists }) else { return }
+        Thread.sleep(forTimeInterval: 4); d.shot("ready")
+        d.tap(d.el("data.solidcraft.box"))
+        let web = d.app.webViews.firstMatch
+        d.step("a drag over the page selects in SolidCraft", timeout: 30, act: { drag(web, CGVector(dx: 0.3, dy: 0.3), CGVector(dx: 0.75, dy: 0.7)) }, expect: { d.el("composer.selection").exists })
+        d.shot("boxed")
+        d.step("x", act: { d.tap(d.el("composer.selection.drop")) }, expect: { !d.el("composer.selection").exists })
+        d.step("Attach selection takes what is selected", timeout: 20, act: { d.tap(d.el("data.solidcraft.attach")) }, expect: { d.el("composer.selection").exists })
+        d.shot("attached")
+    }
+    func test_duo_live() {
+        d = Driver("duo-live"); defer { d.finish() }
+        let wide = d.env["DUO_WIDE"] == "1"
+        func acts(_ kind: String, _ path: String, _ steps: [(String, String, [String], [String], [Double])]) -> String {
+            let all = steps.map { s in ["kind": kind, "path": path, "phase": s.0, "summary": s.1, "target_refs": s.2, "target_nets": s.3, "focus_bbox_mm": s.4, "ttl_ms": 6000] as [String: Any] }
+            return String(data: try! JSONSerialization.data(withJSONObject: all), encoding: .utf8)!
+        }
+        let board = acts("board", "ecc83.kicad_pcb", [("move", "Moving U1 (149.23, 113.66 mm)", ["U1"], [], [149.225, 113.665, 149.225, 113.665]), ("route", "Routing GND", [], ["GND"], []), ("edit", "Editing R1", ["R1", "C1"], [], [])])
+        duo("Board", ["BACKPLANE_LIVE": board])
+        guard d.step("the pill says what the agent does", timeout: 60, act: {}, expect: { d.el("viewer.live.pill").exists }) else { return }
+        for i in 0..<3 { Thread.sleep(forTimeInterval: 3); d.shot("board-\(i)") }
+        d.step("a finger on the board pauses following", act: { drag(d.el("data.viewer.surface"), CGVector(dx: 0.6, dy: 0.7), CGVector(dx: 0.3, dy: 0.5)) }, expect: { d.el("viewer.live.recenter").exists })
+        d.shot("paused")
+        d.step("Re-center follows again", act: { d.tap(d.el("viewer.live.recenter")) }, expect: { d.el("viewer.live.follow").exists && !d.el("viewer.live.recenter").exists })
+        Thread.sleep(forTimeInterval: 1); d.shot("recentered")
+        duo("Mech", ["BACKPLANE_LIVE": acts("mech", d.env["DUO_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? "mech/bracket.step", [("edit", "Filleting F12", [], [], [])])])
+        _ = d.el("cad.hud.box").waitForExistence(timeout: 90)
+        d.step("the model says it too", timeout: 60, act: {}, expect: { d.el("viewer.live.pill").exists && d.el("viewer.live.follow").exists })
+        Thread.sleep(forTimeInterval: 1); d.shot("mech")
+        duo("Schematic", ["BACKPLANE_LIVE": board])
+        d.step("a step on another page opens it", timeout: 60, act: { _ = d.el("viewer.live.pill").waitForExistence(timeout: 50); d.tap(d.el("viewer.live.pill")) }, expect: { d.el("viewer.live.follow").exists })
+        d.shot("jumped")
+        if !wide {
+            duo("", ["BACKPLANE_LIVE": board])
+            guard d.step("the thread shows the banner", timeout: 60, act: {}, expect: { d.el("thread.live").exists }) else { return }
+            d.shot("banner")
+            d.step("one press opens the viewer at work", timeout: 40, act: { d.tap(d.el("thread.live")) }, expect: { d.el("viewer.live.follow").exists })
+            Thread.sleep(forTimeInterval: 2); d.shot("banner-opened")
+        }
+    }
+
     /// The BOM and Checks panels under the schematic (DataMgmt.swift; Android: scripts/mobile/android-mgmt.sh) against scripts/mobile/ios-mgmt-journey.sh's
     /// hub: the tabs of the strip, the BOM's rows with stock in words, a line's MPN written into the saved schematic and put back, the findings by rule.
     func test_mgmt() {
