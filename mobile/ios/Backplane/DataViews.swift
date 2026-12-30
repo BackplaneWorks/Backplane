@@ -4604,6 +4604,7 @@ struct DataImprovementsView: View {
     let client: DataClient
     @Environment(\.openURL) private var openURL
     @State private var text = ""
+    @State private var sendingIdea = false
     @State private var box = "" // kept on disk as a new thread's text is
     @State private var project = ""
     @State private var sent = ""
@@ -4633,11 +4634,22 @@ struct DataImprovementsView: View {
                         }.accessibilityIdentifier("improvements.project.\(r.id)")
                     }
                     Button(Tr.t("Send to an agent thread")) {
-                        let p = project
-                        Task { if (try? await client.createThread(project: p, text: "Improvement idea for this app:\n\n" + text)) != nil { sent = "Thread started in Threads."; text = ""; client.putDraft(box, "") } }
+                        guard !sendingIdea else { return }
+                        let p = project, idea = text
+                        sendingIdea = true
+                        Task {
+                            defer { sendingIdea = false }
+                            do {
+                                _ = try await client.createThread(project: p, text: "Improvement idea for this app:\n\n" + idea)
+                                sent = "Thread started in Threads."
+                                if ImprovementSend.canClear(idea, visible: text, stored: client.drafts[box]) {
+                                    text = ""; client.putDraft(box, "")
+                                }
+                            } catch { client.refused(error) }
+                        }
                     }
                     .buttonStyle(DButton(primary: true))
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || client.conn != .online || project.isEmpty).accessibilityIdentifier("improvements.thread")
+                    .disabled(sendingIdea || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || client.conn != .online || project.isEmpty).accessibilityIdentifier("improvements.thread")
                     if !sent.isEmpty { Text(Tr.t(sent)).dmono(12).foregroundStyle(BackplaneDesign.dim) }
                     Text(Tr.t("Starts a thread on your hub in the chosen project with this text.")).dmono(11).foregroundStyle(BackplaneDesign.dim)
                 }
