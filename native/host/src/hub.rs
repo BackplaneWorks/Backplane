@@ -303,6 +303,7 @@ pub struct SentPicture {
     pub window: Option<Arc<Value>>,
     pub thread_parts: Option<crate::present::thread::DeferredThreadParts>,
     pub enrich: Option<Arc<crate::session::EnrichPayload>>,
+    pub room_posts: Option<crate::bots::DeferredRoomPosts>,
 }
 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<SentBody>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }

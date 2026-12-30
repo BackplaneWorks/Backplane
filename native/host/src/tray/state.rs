@@ -322,8 +322,9 @@ impl TrayStateSummary {
     }
 }
 
-/// Derive the state-dependent portion of `TraySnapshot` in a single fast pass over `st.threads`
-/// using pre-synced `Thread::pebble_bits` and short-circuiting `own`/`looked`/`settled` unless `abnormal(w)`.
+/// Derive the state-dependent portion of `TraySnapshot` in O(active + recent_since_looked)
+/// using `PebbleIndex` sparse sets and `by_activity_slots()` (bounded by `looked_since`),
+/// avoiding an O(15,000+) full `st.threads` scan under `state.read()`.
 pub fn state_summary(st: &State) -> TrayStateSummary {
     let mut working_count = 0usize;
     let mut needs: Vec<NeedsYouItem> = Vec::new();
@@ -331,7 +332,50 @@ pub fn state_summary(st: &State) -> TrayStateSummary {
     let mut uber_resolved: Option<Option<&str>> = None;
     let mut kbuf = String::new();
 
-    for (id, t) in &st.threads {
+    // Collect every thread that could match `running | monitoring | needs | abnormal(w) && !settled && !looked`.
+    let mut cands: crate::state::FastSet<&str> = crate::state::FastSet::with_capacity_and_hasher(64, Default::default());
+    for id in st.pebble.attention_candidates() {
+        cands.insert(id);
+    }
+    for id in st.pebble.busy_turn_threads() {
+        cands.insert(id);
+    }
+    for (k, v) in st.settings_prefix("carry.wait.") {
+        if !v.is_empty() {
+            if let Some(id) = k.strip_prefix("carry.wait.") {
+                cands.insert(id);
+            }
+        }
+    }
+    for id in st.pebble.nonempty_bg_threads() {
+        cands.insert(id);
+    }
+    for id in st.pebble.nonempty_watch_threads() {
+        cands.insert(id);
+    }
+    for id in st.pebble.order_waits() {
+        cands.insert(id);
+    }
+    for (parent, _, terminal, _) in st.tasks.values() {
+        if !*terminal {
+            cands.insert(parent.as_str());
+        }
+    }
+    let since = st.pebble.looked_since();
+    for slot in st.pebble.by_activity_slots() {
+        if since > 0 && slot.order_at < since {
+            break;
+        }
+        if slot.archived {
+            continue;
+        }
+        cands.insert(slot.id.as_str());
+    }
+
+    for id in cands {
+        let Some((id_key, t)) = st.threads.get_key_value(id) else {
+            continue;
+        };
         if t.deleted || (t.pebble_bits & skip_bits) != 0 || crate::state::is_mail_run_id(id) {
             continue;
         }
@@ -359,8 +403,8 @@ pub fn state_summary(st: &State) -> TrayStateSummary {
             } else {
                 NeedsKind::Stopped
             };
-            let title = if t.title.trim().is_empty() { id.clone() } else { t.title.clone() };
-            needs.push(NeedsYouItem { id: id.clone(), title, kind, activity: t.activity });
+            let title = if t.title.trim().is_empty() { id_key.clone() } else { t.title.clone() };
+            needs.push(NeedsYouItem { id: id_key.clone(), title, kind, activity: t.activity });
         }
     }
 
@@ -537,5 +581,137 @@ fn strip_raw_urls(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod perf_parity_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn state_summary_full_scan_oracle(st: &State) -> TrayStateSummary {
+        let mut working_count = 0usize;
+        let mut needs: Vec<NeedsYouItem> = Vec::new();
+        let skip_bits = crate::state::PB_RUN | crate::state::PB_LIVE_SWARM_MEMBER;
+        let mut uber_resolved: Option<Option<&str>> = None;
+        let mut kbuf = String::new();
+
+        for (id, t) in &st.threads {
+            if t.deleted || (t.pebble_bits & skip_bits) != 0 || crate::state::is_mail_run_id(id) {
+                continue;
+            }
+            let w = visible::status_of_thread_bits(t);
+            if matches!(w, "running" | "monitoring") {
+                working_count += 1;
+            }
+            let is_needs = if w == "needs" {
+                true
+            } else if visible::abnormal(w)
+                && !visible::settled_of_thread(t)
+                && !visible::looked_of_thread(st, id, t)
+            {
+                let uber = *uber_resolved.get_or_insert_with(|| {
+                    let ub = st.settings.get("uber.bot").map(String::as_str).unwrap_or("");
+                    st.bots_nav.get(ub).map(|b| b.thread.as_str()).filter(|s| !s.is_empty())
+                });
+                visible::own_fast(st, id, uber, &mut kbuf)
+            } else {
+                false
+            };
+            if is_needs {
+                let kind = if visible::wants_person_of_thread(st, id, t) {
+                    if t.pending > 0 { NeedsKind::Approval } else { NeedsKind::Question }
+                } else {
+                    NeedsKind::Stopped
+                };
+                let title = if t.title.trim().is_empty() { id.clone() } else { t.title.clone() };
+                needs.push(NeedsYouItem { id: id.clone(), title, kind, activity: t.activity });
+            }
+        }
+        for sw in crate::sidebar::live_swarms(st) {
+            if sw.working > 0 { working_count += sw.working; } else if sw.monitoring { working_count += 1; }
+            if sw.asking || sw.need.is_some() {
+                let title = if sw.title.trim().is_empty() { sw.id.clone() } else { sw.title.clone() };
+                needs.push(NeedsYouItem { id: sw.nav, title, kind: NeedsKind::Question, activity: sw.activity });
+            }
+        }
+        needs.sort_by(|a, b| {
+            let rank = |k: NeedsKind| match k { NeedsKind::Approval => 0u8, NeedsKind::Question => 1u8, NeedsKind::Stopped => 2u8 };
+            rank(a.kind).cmp(&rank(b.kind)).then_with(|| b.activity.cmp(&a.activity)).then_with(|| a.id.cmp(&b.id))
+        });
+        let total_needs_you = needs.len();
+        needs.truncate(MAX_NEEDS_YOU_MENU);
+        let enabled = enabled_from_setting(st.settings.get(SETTING_ENABLED).map(String::as_str));
+        TrayStateSummary { working_count, needs_you: needs, total_needs_you, enabled }
+    }
+
+    #[test]
+    fn state_summary_parity_and_bench_15k_threads() {
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/r","at":100}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.looked.since","value":"50000","at":50000}));
+
+        // Populate 15,000 historical threads (below looked.since)
+        for i in 0..15_000u64 {
+            let id = format!("th-{i:05}");
+            let at = 1000 + (i % 40_000);
+            st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p1","title":format!("T {i}"),"at":at}));
+            if i % 10 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":id,"state":"failed","at":at + 1}));
+            } else {
+                st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":at + 1}));
+            }
+        }
+
+        // Add active/edge-case threads covering every status branch
+        for (id, state, at) in [
+            ("live-run", "running", 60_000u64),
+            ("live-fail", "failed", 60_001),
+            ("live-int", "interrupted", 60_002),
+            ("live-carry", "interrupted", 60_003),
+            ("live-cut", "interrupted", 60_004),
+            ("live-ask", "completed", 60_005),
+            ("live-pend", "completed", 60_006),
+            ("live-bg", "completed", 60_007),
+            ("live-task-parent", "completed", 60_008),
+            ("live-task-child", "running", 60_009),
+            ("live-del", "running", 60_010),
+        ] {
+            st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p1","title":id,"at":at}));
+            st.apply(&json!({"$":"TurnChanged","thread":id,"state":state,"at":at + 1}));
+        }
+        st.apply(&json!({"$":"SettingSet","key":"carry.wait.live-carry","value":"1","at":60_020}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.cut.live-cut","value":"1","at":60_021}));
+        st.apply(&json!({"$":"AskOpened","id":"a1","thread":"live-ask","at":60_022}));
+        st.apply(&json!({"$":"PendingChanged","thread":"live-pend","count":2,"at":60_023}));
+        st.apply(&json!({"$":"SettingSet","key":"bg.live-bg","value":"1\tsh\trunning","at":60_024}));
+        st.apply(&json!({"$":"TaskDelegated","task":"tk1","parent":"live-task-parent","child":"live-task-child","at":60_025}));
+        st.apply(&json!({"$":"ThreadDeleted","id":"live-del","at":60_026}));
+
+        // Check parity before and after settling / looking / closing ask
+        assert_eq!(state_summary(&st), state_summary_full_scan_oracle(&st), "parity before transitions");
+        st.apply(&json!({"$":"ThreadSettled","id":"live-fail","manual":true,"at":60_030}));
+        assert_eq!(state_summary(&st), state_summary_full_scan_oracle(&st), "parity after settle");
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.looked.live-int","value":"60040","at":60_040}));
+        assert_eq!(state_summary(&st), state_summary_full_scan_oracle(&st), "parity after looked");
+        st.apply(&json!({"$":"AskClosed","id":"a1","at":60_050}));
+        assert_eq!(state_summary(&st), state_summary_full_scan_oracle(&st), "parity after ask close");
+
+        // Microbenchmark at 15,000 threads
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(state_summary_full_scan_oracle(&st));
+        }
+        let full_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(state_summary(&st));
+        }
+        let fast_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!(
+            "BENCH Target #3 tray::state_summary (15,000 threads, {iters} iters): full_scan={full_us:.1}us indexed={fast_us:.1}us speedup={:.1}x",
+            full_us / fast_us.max(0.01)
+        );
+    }
 }
 

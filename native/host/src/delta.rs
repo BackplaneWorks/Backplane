@@ -356,6 +356,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_thread_parts: Option<&'a crate::present::thread::DeferredThreadParts>,
     pub old_enrich: Option<&'a crate::session::EnrichPayload>,
     pub new_enrich: Option<&'a crate::session::EnrichPayload>,
+    pub old_room_posts: Option<&'a crate::bots::DeferredRoomPosts>,
+    pub new_room_posts: Option<&'a crate::bots::DeferredRoomPosts>,
 }
 
 impl<'a> SnapDiffCtx<'a> {
@@ -560,6 +562,7 @@ fn hydrate_shown_clone(
     usage: Option<(u64, &Value)>,
     thread_parts: Option<&crate::present::thread::DeferredThreadParts>,
     enrich: Option<&crate::session::EnrichPayload>,
+    room_posts: Option<&crate::bots::DeferredRoomPosts>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     let has_thread_defer = picker_agents.is_some()
@@ -571,6 +574,14 @@ fn hydrate_shown_clone(
             if let Some(tm) = v.as_object() {
                 out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents, thread_entries, viewer_mech, thread_parts));
                 continue;
+            }
+        }
+        if k == "bot" {
+            if let Some(rp) = room_posts {
+                if let Some(bm) = v.as_object() {
+                    out.insert(k.clone(), rp.hydrate_bot_clone(bm));
+                    continue;
+                }
             }
         }
         if k == "projectPage" {
@@ -599,7 +610,7 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
     let Some(sc) = snap_ctx else { return n.clone() };
     let Some(b) = n.as_object() else { return n.clone() };
     match at {
-        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() => {
+        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() || sc.new_room_posts.is_some() => {
             let mut out = serde_json::Map::with_capacity(b.len());
             for (k, v) in b {
                 if k == "window" {
@@ -609,8 +620,8 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
                     }
                 } else if k == "shown" {
                     if let Some(sm) = v.as_object() {
-                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() {
-                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts, sc.new_enrich));
+                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() || sc.new_room_posts.is_some() {
+                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts, sc.new_enrich, sc.new_room_posts));
                             continue;
                         }
                     }
@@ -622,8 +633,14 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
         [StepRef::Key("window")] => {
             if let Some(w) = sc.new_window { w.clone() } else { n.clone() }
         }
-        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() => {
-            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts, sc.new_enrich)
+        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() || sc.new_usage.is_some() || sc.new_enrich.is_some() || sc.new_room_posts.is_some() => {
+            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page, sc.new_usage, sc.new_thread_parts, sc.new_enrich, sc.new_room_posts)
+        }
+        [StepRef::Key("shown"), StepRef::Key("bot")] => {
+            if let Some(rp) = sc.new_room_posts { rp.hydrate_bot_clone(b) } else { n.clone() }
+        }
+        [StepRef::Key("shown"), StepRef::Key("bot"), StepRef::Key("swarm")] => {
+            if let Some(rp) = sc.new_room_posts.filter(|rp| rp.is_swarm) { rp.hydrate_swarm_clone(b) } else { n.clone() }
         }
         [StepRef::Key("shown"), StepRef::Key("thread")] if sc.has_new_thread_defer() => {
             hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_thread_parts)
@@ -893,6 +910,8 @@ fn diff_node<'a>(
         }
         (Value::Object(a), Value::Object(b)) => {
             let in_shown = matches!(at.as_slice(), [StepRef::Key("shown")]);
+            let in_bot = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("bot")]);
+            let in_swarm = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("bot"), StepRef::Key("swarm")]);
             let in_thread = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread")]);
             let in_viewer = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer")]);
             let in_tiles = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer"), StepRef::Key("tiles")]);
@@ -1055,6 +1074,12 @@ fn diff_node<'a>(
                                 }
                                 at.push(StepRef::Key(kstr));
                                 if !diff_plain(rx, ry, at, ops, fuel) { return false }
+                                at.pop();
+                                continue;
+                            }
+                            if kstr == "bot" && (sc.old_room_posts.is_some() || sc.new_room_posts.is_some()) {
+                                at.push(StepRef::Key(kstr));
+                                if !diff_node(x, y, at, ops, fuel, &[], Some(sc)) { return false }
                                 at.pop();
                                 continue;
                             }
@@ -1273,6 +1298,47 @@ fn diff_node<'a>(
                                     continue;
                                 }
                                 _ => {}
+                            }
+                        }
+                    } else if in_bot && ka == "posts" {
+                        if let Some(sc) = snap_ctx {
+                            let old_rp = sc.old_room_posts.filter(|rp| !rp.is_swarm);
+                            let new_rp = sc.new_room_posts.filter(|rp| !rp.is_swarm);
+                            if old_rp.is_some() || new_rp.is_some() {
+                                if matches!((old_rp, new_rp), (Some(o), Some(n)) if (o.id != 0 && o.id == n.id) || std::sync::Arc::ptr_eq(&o.posts, &n.posts)) {
+                                    continue;
+                                }
+                                let rx = old_rp.map(|rp| rp.posts.as_ref()).unwrap_or(x);
+                                let ry = new_rp.map(|rp| rp.posts.as_ref()).unwrap_or(y);
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_plain(rx, ry, at, ops, fuel) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
+                    } else if in_bot && ka == "swarm" {
+                        if let Some(sc) = snap_ctx {
+                            if sc.old_room_posts.is_some_and(|rp| rp.is_swarm) || sc.new_room_posts.is_some_and(|rp| rp.is_swarm) {
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_node(x, y, at, ops, fuel, &[], Some(sc)) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
+                    } else if in_swarm && ka == "posts" {
+                        if let Some(sc) = snap_ctx {
+                            let old_rp = sc.old_room_posts.filter(|rp| rp.is_swarm);
+                            let new_rp = sc.new_room_posts.filter(|rp| rp.is_swarm);
+                            if old_rp.is_some() || new_rp.is_some() {
+                                if matches!((old_rp, new_rp), (Some(o), Some(n)) if (o.id != 0 && o.id == n.id) || std::sync::Arc::ptr_eq(&o.posts, &n.posts)) {
+                                    continue;
+                                }
+                                let rx = old_rp.map(|rp| rp.posts.as_ref()).unwrap_or(x);
+                                let ry = new_rp.map(|rp| rp.posts.as_ref()).unwrap_or(y);
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_plain(rx, ry, at, ops, fuel) { return false }
+                                at.pop();
+                                continue;
                             }
                         }
                     } else if in_thread && ka == "viewer" {

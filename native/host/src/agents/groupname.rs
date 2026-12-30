@@ -116,6 +116,25 @@ fn groups_due_cached(
     (due, false)
 }
 
+/// Pre-warm `origin_of_root` and `repo_rel_of_root` caches for all local projects off-lock
+/// (on a blocking thread) so `merged_meta_of` inside `pol.with_state` never performs git/filesystem
+/// I/O while holding `state.read()`.
+async fn warm_local_project_roots(pol: &crate::statehost::Policies) {
+    let roots: Vec<String> = pol.with_state(|st| {
+        st.projects.values()
+            .filter(|p| !p.removed && !p.root.is_empty())
+            .map(|p| p.root.clone())
+            .collect()
+    }).unwrap_or_default();
+    if roots.is_empty() { return; }
+    let _ = tokio::task::spawn_blocking(move || {
+        for r in &roots {
+            let _ = crate::mirror::origin_of_root(r);
+            let _ = crate::mirror::repo_rel_of_root(r);
+        }
+    }).await;
+}
+
 /// `before_recover`: the time this start began, before its recovery cut any turn (agents/mod.rs).
 pub fn start(ag: &Arc<Agents>, hub: &Arc<Hub>, before_recover: u64) {
     if cfg!(test) { return }
@@ -132,9 +151,19 @@ pub fn start(ag: &Arc<Agents>, hub: &Arc<Hub>, before_recover: u64) {
             let Some(hub) = h.upgrade() else { return };
             let m = hub.mirrors();
             let env = MetaEnv::capture(m);
-            let sets = crate::statehost::policies()
-                .and_then(|pol| m.shown(|far| pol.with_state(|st| key_moves_cached(st, far, m, &env, &mut last_stamp).0)))
-                .unwrap_or_default();
+            let sets = if let Some(pol) = crate::statehost::policies() {
+                let hit = pol.with_state(|st| last_stamp.as_ref() == Some(&env.stamp(st))).unwrap_or(false);
+                if hit {
+                    Vec::new()
+                } else {
+                    warm_local_project_roots(&pol).await;
+                    let env = MetaEnv::capture(m);
+                    m.shown(|far| pol.with_state(|st| key_moves_cached(st, far, m, &env, &mut last_stamp).0))
+                        .unwrap_or_default()
+                }
+            } else {
+                Vec::new()
+            };
             if !sets.is_empty() {
                 let at = super::now_s();
                 eprintln!("sidebar: {} project setting(s) carried to the 0.16.1 keys", sets.len());
@@ -162,7 +191,16 @@ impl Agents {
         let Some(pol) = crate::statehost::policies() else { return };
         let m = self.hub.mirrors();
         let env = MetaEnv::capture(m);
-        let due = m.shown(|far| pol.with_state(|st| groups_due_cached(st, far, m, &env, cache).0)).unwrap_or_default();
+        let due = if let Some(cached) = pol.with_state(|st| {
+            let stamp = env.stamp(st);
+            cache.as_ref().filter(|(s, _)| *s == stamp).map(|(_, d)| d.clone())
+        }).flatten() {
+            cached
+        } else {
+            warm_local_project_roots(&pol).await;
+            let env = MetaEnv::capture(m);
+            m.shown(|far| pol.with_state(|st| groups_due_cached(st, far, m, &env, cache).0)).unwrap_or_default()
+        };
         let due: Vec<_> = { let f = failed().lock().unwrap(); due.into_iter().filter(|g| f.get(&g.0).map_or(true, |at| now >= at + RETRY)).collect() };
         for (gid, raw, members) in due {
             match self.shot_healthy(textgen::TITLE_MODEL, &system(), &input(&raw, &members), "swarm names").await.map(|a| parse(&a)).filter(|n| !n.is_empty()) {
@@ -231,6 +269,57 @@ mod tests {
         assert_eq!(
             crate::present::sections::groups_due(&st, &meta),
             crate::present::sections::groups_due(&st, &full),
+        );
+    }
+
+    #[test]
+    fn merged_meta_o1_project_best_live_parity_and_bench_15k_threads() {
+        let mut st = crate::state::State::new();
+        for p in 0..115u64 {
+            let pid = format!("p{p:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Proj {p}"),"root":format!("/work/org{}/repo{p}", p % 12),"at":100 + p}));
+        }
+        for i in 0..15_000u64 {
+            let pid = format!("p{:03}", i % 115);
+            let tid = format!("t{i:05}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("T {i}"),"at":1000 + i}));
+        }
+        let local_origin = |r: &str| -> String { format!("github.com{}", r.strip_prefix("/work").unwrap_or(r)) };
+        let local_rel = |_r: &str| -> String { String::new() };
+
+        let full = crate::present::merged::merged_projects_in(
+            &st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &local_origin, &local_rel,
+        );
+        let meta = crate::present::merged::merged_projects_meta_in(
+            &st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &local_origin, &local_rel,
+        );
+        assert_eq!(
+            crate::present::merged::key_moves(&st, &meta),
+            crate::present::merged::key_moves(&st, &full),
+        );
+        assert_eq!(
+            crate::present::sections::groups_due(&st, &meta),
+            crate::present::sections::groups_due(&st, &full),
+        );
+
+        let iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::present::merged::merged_projects_in(
+                &st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &local_origin, &local_rel,
+            ));
+        }
+        let full_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::present::merged::merged_projects_meta_in(
+                &st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &local_origin, &local_rel,
+            ));
+        }
+        let meta_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH Target #4 group_round merged_meta_in (15,000 threads, 115 projects, {iters} iters): full={full_ms:.2}ms meta_o1={meta_ms:.2}ms speedup={:.1}x",
+            full_ms / meta_ms.max(0.001)
         );
     }
 

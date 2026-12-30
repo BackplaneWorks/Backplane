@@ -169,6 +169,7 @@ struct Frozen {
     window: Option<Arc<Value>>,
     thread_parts: Option<crate::present::thread::DeferredThreadParts>,
     enrich: Option<Arc<EnrichPayload>>,
+    room_posts: Option<crate::bots::DeferredRoomPosts>,
 }
 
 type Freeze = std::sync::LazyLock<Option<Frozen>, Box<dyn FnOnce() -> Option<Frozen> + Send>>;
@@ -239,6 +240,7 @@ impl SentPicture {
             window: self.window,
             thread_parts: self.thread_parts,
             enrich: self.enrich,
+            room_posts: self.room_posts,
         })
     }
 
@@ -257,6 +259,7 @@ impl SentPicture {
             window: old.window.clone(),
             thread_parts: old.thread_parts.clone(),
             enrich: old.enrich.clone(),
+            room_posts: old.room_posts.clone(),
         })
     }
 }
@@ -273,6 +276,7 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
         + old.viewer_mech.as_ref().map_or(0, |m| cached_arc_frame_bytes(m.id, &m.value))
         + old.project_page.as_ref().map_or(0, |pp| cached_arc_frame_bytes(pp.base_id, &pp.base) + pp.est_bytes())
         + old.usage.as_ref().map_or(0, |(id, u)| cached_arc_frame_bytes(*id, u))
+        + old.room_posts.as_ref().map_or(0, |rp| cached_arc_frame_bytes(rp.id, &rp.posts))
         + old.window.as_ref().map_or(0, |w| cached_arc_frame_bytes(Arc::as_ptr(w) as u64, w))
         + old.thread_parts.as_ref().and_then(|tp| tp.keys.as_ref()).map_or(0, |tk| cached_arc_map_frame_bytes(tk.id, &tk.map))
         + old.enrich.as_ref().map_or(0, |e| e.est_bytes());
@@ -341,7 +345,7 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
     let mut sent = Vec::new();
     for i in 1..=16 {
         let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
-            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None, enrich: None };
+            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None, window: None, thread_parts: None, enrich: None, room_posts: None };
         keep_sent(&mut sent, SentBody { token: i.to_string(), picture: Picture::Current(Box::new(picture)) }, "");
     }
     assert_eq!(sent.len(), SENT_KEEP);
@@ -361,7 +365,7 @@ fn evicted_delta_token_recovers_a_complete_picture() {
     let reply = |c: &mut Conn, rev, token: &str, text: &str| {
         let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
         let result = json!({"remoteReady":true,"shown":{"text":text},"window":{"older":"cursor"}});
-        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None, None, None)
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, None, None, None, None, None)
     };
     let large = "x".repeat(COLD_BODY_BYTES);
     assert_eq!(reply(&mut conn, 1, "", &large)["shown"]["text"], large);
@@ -409,6 +413,7 @@ fn deferred_enrich_delta_reply_and_freeze_thaw_round_trip() {
         make_res("v0", &e2),
         None, false, 0, None, None, None, None, None, None, None,
         Some(Arc::clone(&e2)),
+        None,
     );
     assert_eq!(full["shown"]["home"], e2.home);
     assert_eq!(full["shown"]["presence"], e2.presence);
@@ -424,6 +429,7 @@ fn deferred_enrich_delta_reply_and_freeze_thaw_round_trip() {
         make_res("v1", &e1),
         None, false, 0, None, None, None, None, None, None, None,
         Some(Arc::clone(&e1)),
+        None,
     );
     assert_eq!(r1["shown"]["home"], e1.home);
     assert_eq!(r1["shown"]["presence"], e1.presence);
@@ -436,6 +442,7 @@ fn deferred_enrich_delta_reply_and_freeze_thaw_round_trip() {
         make_res("v2", &e1),
         None, false, 0, None, None, None, None, None, None, None,
         Some(Arc::clone(&e1)),
+        None,
     );
     assert_eq!(r2["viewDelta"]["base"], "1");
     assert_eq!(r2["viewDelta"]["ops"], json!([["s", ["shown", "text"], "v2"]]));
@@ -445,7 +452,7 @@ fn deferred_enrich_delta_reply_and_freeze_thaw_round_trip() {
         body: json!({"shown": {"text": "v2", "home": null, "presence": null, "fleet": null}}),
         snap: None, snap_bots_in_body: false, inv_id: 0, picker_agents: None,
         thread_entries: None, viewer_mech: None, project_page: None, usage: None,
-        window: None, thread_parts: None, enrich: Some(Arc::clone(&e1)),
+        window: None, thread_parts: None, enrich: Some(Arc::clone(&e1)), room_posts: None,
     };
     let frozen = pic.freeze().expect("freeze");
     let archive = Archive {
@@ -462,6 +469,7 @@ fn deferred_enrich_delta_reply_and_freeze_thaw_round_trip() {
         make_res("v2", &e2),
         None, false, 0, None, None, None, None, None, None, None,
         Some(Arc::clone(&e2)),
+        None,
     );
     assert_eq!(r3["viewDelta"]["base"], "2");
     let ops_str = serde_json::to_string(&r3["viewDelta"]["ops"]).unwrap();
@@ -498,6 +506,86 @@ fn frame_bytes_and_weight_matches_two_pass_and_is_faster() {
     }
     let one_pass_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
     eprintln!("BENCH demote.measure: two_pass={two_pass_us:.1}us one_pass={one_pass_us:.1}us speedup={:.2}x", two_pass_us / one_pass_us.max(0.001));
+}
+
+#[test]
+fn sub_log_cache_lru_promotes_hits_and_retains_32_rows() {
+    let tmp = crate::plat::tmp::dir("sublog-lru-unique");
+    let store = tmp.to_path_buf();
+    // Insert 80 threads (> old cap 64)
+    for i in 0..80usize {
+        let th = format!("lru-th-{i:03}");
+        let val = Arc::new(json!({"host": "h", "calls": {"i": i}}));
+        let rows = Arc::new(vec![(i as u32 + 1, None)]);
+        sub_log_cache_put(store.clone(), th, i + 1, val, rows);
+        // Touch thread 0 before it falls past the 32-entry rows retention window so true LRU keeps it hot
+        if i == 25 || i == 50 || i == 75 {
+            assert!(sub_log_cache_get(&store, "lru-th-000", 1).is_some());
+        }
+    }
+    // Thread 0 must still be present in the 256-entry LRU AND still retain its rows!
+    assert!(sub_log_cache_get(&store, "lru-th-000", 1).is_some(), "LRU-promoted thread must survive >64 inserts");
+    assert!(sub_log_cache_prev_rows(&store, "lru-th-000").is_some(), "LRU-promoted thread must retain rows");
+    // Most recent 32 threads must retain rows; oldest threads must have dropped rows to bound RAM.
+    let mut retained = 0usize;
+    for i in 0..80usize {
+        if sub_log_cache_prev_rows(&store, &format!("lru-th-{i:03}")).is_some() {
+            retained += 1;
+        }
+    }
+    assert_eq!(retained, SUB_LOG_ROWS_RETAIN, "must retain rows for exactly SUB_LOG_ROWS_RETAIN threads");
+}
+
+#[tokio::test]
+async fn window_for_bot_chat_batches_older_page_in_single_get_many() {
+    use crate::{hub::Cfg, presenter::Canned};
+    let home = crate::plat::tmp::dir("window-for-bot-batch");
+    let hub = Hub::start(
+        Cfg { home: home.to_path_buf(), version: "0.17.4-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+        Arc::new(Canned { reply: json!({}) }),
+    ).await.unwrap();
+    let now = 1_750_000_000u64;
+    let mut evs = vec![
+        json!({"$":"ThreadCreated","id":"bot-th","project":"","title":"Bot Chat","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}),
+    ];
+    for i in 0..64u64 {
+        evs.push(json!({"$":"MessagePosted","thread":"bot-th","msg":format!("m{i:03}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":format!("msg {i}"),"at":now + i}));
+    }
+    // Also seed 600 subagent log entries to benchmark cold vs LRU-cached `sub_log_for`
+    let sub_key = crate::agents::bg::log("bot-th");
+    for i in 0..600u64 {
+        evs.push(json!({"$":"ActivityLogged","thread":sub_key,"act":format!("a{i:04}"),"tone":"info","kind":"Read","summary":format!("file_{i}.rs"),"role":"call-1","at":now + i}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+
+    // Measure `get_many_calls` delta on a cold `window_for` (must batch page + older_p into <=1 call)
+    let before_calls = hub.store.get_many_calls();
+    let req = json!({"target": {"kind": "thread", "id": "bot-th"}});
+    let out = hub.window_for(&req, 0, Some("bot-th")).await.expect("window_for");
+    let after_calls = hub.store.get_many_calls();
+    // Cold `window_for` overlaps `hydrate_sub_log` concurrently (1 get_many for page+older_p, 1 for cold sub_log)
+    assert!(after_calls - before_calls <= 2, "window_for + cold sub_log must make <=2 store.get_many calls, got {}", after_calls - before_calls);
+    assert!(!out.bb);
+
+    // Warm `sub_log_for` LRU hit must make 0 store.get_many calls
+    let t_cold = std::time::Instant::now();
+    let snap = { hub.model().await.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW) };
+    let _ = hub.hydrate_sub_log("bot-th-cold".into(), 600, snap).await;
+    let cold_us = t_cold.elapsed().as_secs_f64() * 1e6;
+
+    let calls_before_warm = hub.store.get_many_calls();
+    let iters = 200usize;
+    let t_warm = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(hub.sub_log_for("bot-th").await);
+    }
+    let warm_us = t_warm.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    assert_eq!(hub.store.get_many_calls(), calls_before_warm, "warm sub_log_for LRU hit must make 0 store.get_many calls");
+    eprintln!(
+        "BENCH Target #2 sub_log_for (600 entries, {iters} iters): cold={cold_us:.1}us lru_hit={warm_us:.1}us speedup={:.1}x",
+        cold_us / warm_us.max(0.01)
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 fn empty_window() -> Value { json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}) }
@@ -993,22 +1081,48 @@ struct SubLogCacheEntry {
     /// the newly-appended `delta` entries from disk with zero String clones on reused rows.
     rows: Option<Arc<Vec<SubLogCachedRow>>>,
 }
-const SUB_LOG_ROWS_RETAIN: usize = 8;
+const SUB_LOG_CACHE_CAP: usize = 256;
+const SUB_LOG_ROWS_RETAIN: usize = 32;
 static SUB_LOG_CACHE: std::sync::Mutex<Vec<SubLogCacheEntry>> = std::sync::Mutex::new(Vec::new());
 static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
+fn sub_log_cache_trim_rows(g: &mut [SubLogCacheEntry]) {
+    let drop_before = g.len().saturating_sub(SUB_LOG_ROWS_RETAIN);
+    for e in &mut g[..drop_before] {
+        e.rows = None;
+    }
+}
+
 fn sub_log_cache_get(store_path: &std::path::Path, thread: &str, count: usize) -> Option<Arc<Value>> {
-    let g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    g.iter()
-        .find(|e| e.count == count && e.thread == thread && e.store_path.as_path() == store_path)
-        .map(|e| Arc::clone(&e.value))
+    let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let pos = g
+        .iter()
+        .position(|e| e.count == count && e.thread == thread && e.store_path.as_path() == store_path)?;
+    // Promote hit to MRU (back of Vec) so active threads are never evicted by FIFO churn.
+    let last = g.len() - 1;
+    if pos != last {
+        let entry = g.remove(pos);
+        g.push(entry);
+        sub_log_cache_trim_rows(&mut g);
+    }
+    Some(Arc::clone(&g.last().unwrap().value))
 }
 
 fn sub_log_cache_prev_rows(store_path: &std::path::Path, thread: &str) -> Option<Arc<Vec<SubLogCachedRow>>> {
-    let g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    g.iter()
-        .find(|e| e.thread == thread && e.store_path.as_path() == store_path)
-        .and_then(|e| e.rows.as_ref().map(Arc::clone))
+    let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let pos = g
+        .iter()
+        .position(|e| e.thread == thread && e.store_path.as_path() == store_path)?;
+    let rows = g[pos].rows.as_ref().map(Arc::clone);
+    if rows.is_some() {
+        let last = g.len() - 1;
+        if pos != last {
+            let entry = g.remove(pos);
+            g.push(entry);
+            sub_log_cache_trim_rows(&mut g);
+        }
+    }
+    rows
 }
 
 fn sub_log_cache_put(
@@ -1022,15 +1136,12 @@ fn sub_log_cache_put(
     if let Some(pos) = g.iter().position(|e| e.thread == thread && e.store_path == store_path) {
         g.remove(pos);
     }
-    if g.len() >= 64 {
+    if g.len() >= SUB_LOG_CACHE_CAP {
         g.remove(0);
     }
     g.push(SubLogCacheEntry { store_path, thread, count, value, rows: Some(rows) });
-    // Keep hydrated raw rows only for the newest `SUB_LOG_ROWS_RETAIN` threads to bound RAM.
-    let drop_before = g.len().saturating_sub(SUB_LOG_ROWS_RETAIN);
-    for e in &mut g[..drop_before] {
-        e.rows = None;
-    }
+    // Keep hydrated raw rows only for the newest `SUB_LOG_ROWS_RETAIN` MRU threads to bound RAM.
+    sub_log_cache_trim_rows(&mut g);
 }
 
 /// Slice `s` into UTF-8 chunks of at most `max_chars` Unicode scalar values without allocating a `Vec<char>`.
@@ -1138,9 +1249,13 @@ impl Hub {
         if let (Some(_), Some(pg), Some(o)) = (&bot, bot_page, params.as_object_mut()) {
             o.insert("botPage".into(), pg);
         }
+        let mut presented_room_posts: Option<crate::bots::DeferredRoomPosts> = None;
         if let (("room", id), Some(o)) = ((p["target"]["kind"].as_str().unwrap_or(""), p["target"]["id"].as_str().unwrap_or("")), params.as_object_mut()) {
             let me = self.arc();
-            if let Some(pg) = { prof!("view.room_page"); Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await } { o.insert("roomPage".into(), pg); }
+            if let Some((pg, rp)) = { prof!("view.room_page"); Box::pin(crate::bots::room_page_deferred(&me, id, now_ms() / 1000)).await } {
+                o.insert("roomPage".into(), pg);
+                presented_room_posts = rp;
+            }
         }
         let before = actor::page(c.client, &view_id, m, p["action"].as_str().unwrap_or(""), &p["target"], if m == "view.page" { page_before(p) } else { 0 });
         // the conversation the target shows: a thread's own, a bot's chat thread (a bot view without its window stays on "Updating conversation...")
@@ -1312,7 +1427,7 @@ impl Hub {
         } else {
             None
         };
-        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_usage, presented_window, presented_thread_parts, presented_enrich));
+        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page, presented_usage, presented_window, presented_thread_parts, presented_enrich, presented_room_posts));
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -1869,32 +1984,47 @@ impl Hub {
         }
         let (ents_snap, ctx_plan) = ents_snap_opt?;
         // Resolve disk slices + hydrate page/context + compute window off the tokio async worker thread.
+        // Overlap cold `sub_log` hydration concurrently with window hydration so `rpc.view.open` does not
+        // serialize two blocking `store.get_many` reads back-to-back.
         let store = self.store.clone();
         let thread_owned = thread.to_string();
         let epoch_owned = self.epoch.clone();
         let mut req_map = Map::with_capacity(3);
         req_map.insert("target".into(), t.clone());
         if let Some(a) = p.get("anchor") { req_map.insert("anchor".into(), a.clone()); }
-        let blocking = tokio::task::spawn_blocking(prof_carry!(move || {
+        let win_fut = tokio::task::spawn_blocking(prof_carry!(move || {
             let (resolved, picks) = ents_snap.pick(32);
             let older_p = if bot {
                 picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
             } else {
                 None
             };
-            let page = crate::model::Model::hydrate_page(&store, picks).ok()?;
-            let bb = if bot {
-                match older_p {
-                    Some(op) => {
-                        let mut rows = crate::model::Model::hydrate_page(&store, op).ok().map(|p| p.rows).unwrap_or_default();
-                        rows.retain(|r| r.thread == thread_owned);
-                        rows.sort_by(|a, b| b.seq.cmp(&a.seq));
-                        crate::present::thread::last_input_backend(&rows)
-                    }
-                    None => false,
+            // Hydrate both the page and (for bot chats) the older lookbehind slice in a single
+            // batched `hydrate_rows` / `store.get_many` call instead of two separate disk reads.
+            let (page, bb) = match older_p {
+                Some(op) if !op.picks.is_empty() => {
+                    let main_len = picks.picks.len();
+                    let mut combined = Vec::with_capacity(main_len + op.picks.len());
+                    combined.extend_from_slice(&picks.picks);
+                    combined.extend_from_slice(&op.picks);
+                    let mut all_rows = crate::model::hydrate_rows(&store, &combined, true).ok()?;
+                    let mut older_rows = all_rows.split_off(main_len);
+                    let page = crate::model::Page {
+                        display: picks.display,
+                        ids: picks.ids,
+                        below: picks.below,
+                        above: picks.above,
+                        rows: all_rows,
+                    };
+                    older_rows.retain(|r| r.thread == thread_owned);
+                    older_rows.sort_by(|a, b| b.seq.cmp(&a.seq));
+                    let bb = crate::present::thread::last_input_backend(&older_rows);
+                    (page, bb)
                 }
-            } else {
-                false
+                _ => {
+                    let page = crate::model::Model::hydrate_page(&store, picks).ok()?;
+                    (page, false)
+                }
             };
             req_map.insert("backendBefore".into(), json!(bb));
             let req = Value::Object(req_map);
@@ -1936,9 +2066,15 @@ impl Hub {
             } else {
                 Some(Err((page, bb, req, FallbackCtx::Ready(ctx))))
             }
-        }))
-        .await
-        .ok()??;
+        }));
+        let (blocking_res, sub_snap) = match sub_snap {
+            Some(SubLogSnap::Hydrate { thread, count, snap }) => {
+                let (b, hydrated) = tokio::join!(win_fut, self.hydrate_sub_log(thread, count, snap));
+                (b, Some(SubLogSnap::Ready(hydrated)))
+            }
+            other => (win_fut.await, other),
+        };
+        let blocking = blocking_res.ok()??;
         let (w, pj, bb, fp_bb, rows_fp) = match blocking {
             Ok(done) => done,
             Err((page, bb, req, fallback_ctx)) => {
@@ -2046,6 +2182,7 @@ impl Hub {
         window: Option<std::sync::Arc<Value>>,
         thread_parts: Option<crate::present::thread::DeferredThreadParts>,
         enrich: Option<std::sync::Arc<EnrichPayload>>,
+        room_posts: Option<crate::bots::DeferredRoomPosts>,
     ) -> Value {
         prof!("view.delta");
         let offered = p["viewDelta"]["version"] == json!(1);
@@ -2080,6 +2217,9 @@ impl Hub {
                 }
                 if let Some(en) = enrich.as_ref() {
                     en.hydrate_in_place(sm);
+                }
+                if let Some(rp) = room_posts.as_ref() {
+                    rp.hydrate_shown_in_place(sm);
                 }
             }
             return result;
@@ -2130,6 +2270,8 @@ impl Hub {
                 new_thread_parts: thread_parts.as_ref(),
                 old_enrich: old_s.enrich.as_deref(),
                 new_enrich: enrich.as_deref(),
+                old_room_posts: old_s.room_posts.as_ref(),
+                new_room_posts: room_posts.as_ref(),
             };
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
@@ -2140,7 +2282,7 @@ impl Hub {
             }
             None if crate::delta::draft_is_long(draft) => {
                 let hydrated;
-                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || usage.is_some() || window.is_some() || thread_parts.is_some() || enrich.is_some() {
+                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() || usage.is_some() || window.is_some() || thread_parts.is_some() || enrich.is_some() || room_posts.is_some() {
                     let mut b = body.clone();
                     if let (Some(w), Some(bo)) = (window.as_deref(), b.as_object_mut()) {
                         if bo.contains_key("window") {
@@ -2171,6 +2313,9 @@ impl Hub {
                         }
                         if let Some(en) = enrich.as_ref() {
                             en.hydrate_in_place(sm);
+                        }
+                        if let Some(rp) = room_posts.as_ref() {
+                            rp.hydrate_shown_in_place(sm);
                         }
                     }
                     hydrated = b;
@@ -2215,6 +2360,9 @@ impl Hub {
                         if let Some(en) = enrich.as_ref() {
                             en.hydrate_in_place(sm);
                         }
+                        if let Some(rp) = room_posts.as_ref() {
+                            rp.hydrate_shown_in_place(sm);
+                        }
                     }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
                     o.insert("viewDelta".into(), Value::Object(meta));
@@ -2223,7 +2371,7 @@ impl Hub {
             }
         };
         keep_sent(&mut c.sent, SentBody { token, picture: Picture::Current(Box::new(SentPicture {
-            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, usage, window, thread_parts, enrich
+            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page, usage, window, thread_parts, enrich, room_posts
         })) }, base);
         out
     }

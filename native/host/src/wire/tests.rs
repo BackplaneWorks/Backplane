@@ -581,3 +581,46 @@ async fn a_press_that_waits_for_a_silent_folder_is_told_so_before_its_answer() {
         drop(quiet); while reach::ask(&d).await.is_err() { tokio::time::sleep(Duration::from_millis(5)).await }
     } }
 }
+
+#[test]
+fn hello_active_turns_parity_and_bench_15k_threads() {
+    let mut m = crate::model::Model::default();
+    for i in 0..15_000u32 {
+        let id = format!("th-{i:05}");
+        let mut th = crate::model::ThreadMeta::default();
+        th.turn = if i < 7 {
+            "running".into()
+        } else if i < 15 {
+            "failed".into()
+        } else {
+            "completed".into()
+        };
+        if i == 6 {
+            th.deleted = true;
+        }
+        if !th.deleted && (th.turn == "running" || th.turn == "failed") {
+            m.active_turns.insert(id.clone());
+        }
+        m.threads.insert(id, th);
+    }
+    let oracle_live = m.threads.values().filter(|t| !t.deleted && t.turn == "running").count();
+    let indexed = m.active_turns.iter().filter(|id| m.threads.get(*id).is_some_and(|t| t.turn == "running")).count();
+    assert_eq!(indexed, oracle_live);
+    assert_eq!(indexed, 6);
+
+    let iters = 1000usize;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(m.threads.values().filter(|t| t.turn == "running").count());
+    }
+    let full_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(m.active_turns.iter().filter(|id| m.threads.get(*id).is_some_and(|t| t.turn == "running")).count());
+    }
+    let fast_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    eprintln!(
+        "BENCH Target #3 wire::/hello busy count (15,000 threads, {iters} iters): full_scan={full_us:.1}us active_turns={fast_us:.2}us speedup={:.1}x",
+        full_us / fast_us.max(0.001)
+    );
+}

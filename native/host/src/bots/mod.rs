@@ -43,7 +43,7 @@ pub(crate) mod ubsync;
 mod waking;
 pub mod world;
 pub mod xswarm;
-pub use api::{bot_view_from, room_page, view_meta as view_bots_meta};
+pub use api::{bot_view_from, room_page, room_page_deferred, view_meta as view_bots_meta, DeferredRoomPosts};
 #[cfg(test)]
 pub use api::{page as bot_page, page_from as bot_page_from};
 pub use rpc::Bots;

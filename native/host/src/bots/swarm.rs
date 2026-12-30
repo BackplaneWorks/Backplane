@@ -202,6 +202,35 @@ impl CachedPostRender {
 }
 static SWARM_POST_CACHE: OnceLock<Mutex<SwarmPostCache>> = OnceLock::new();
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SwarmRoomPostsKey {
+    store_id: u64,
+    room: String,
+    limit: usize,
+    lines_len: usize,
+    tail_hash: u64,
+    proj_root: String,
+    home_dir: std::path::PathBuf,
+    home: Option<String>,
+    me: String,
+    colors: Vec<(String, String)>,
+    x_names: Option<(String, Vec<String>, Vec<String>)>,
+    far_names: Vec<(String, String)>,
+    is_far_room: bool,
+}
+
+struct SwarmRoomPostsCached {
+    key: SwarmRoomPostsKey,
+    id: u64,
+    posts: Arc<Value>,
+    ats: Vec<u64>,
+    eval_now: u64,
+    valid_until: u64,
+}
+
+const SWARM_ROOM_POSTS_CACHE_CAP: usize = 16;
+static SWARM_ROOM_POSTS_CACHE: Mutex<Vec<SwarmRoomPostsCached>> = Mutex::new(Vec::new());
+
 fn hash_str(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);
@@ -1454,6 +1483,16 @@ impl Bots {
         self.board_from_mode(room, snap, since, limit, mode).await
     }
     pub(super) async fn board_from_mode(&self, room: &str, snap: BoardSnap, since: &str, limit: usize, mode: BoardMode) -> Value {
+        let (mut out, deferred) = self.board_from_mode_deferred(room, snap, since, limit, mode).await;
+        if let Some(rp) = deferred {
+            if let Some(o) = out.as_object_mut() {
+                o.insert("posts".into(), rp.posts.as_ref().clone());
+            }
+        }
+        out
+    }
+
+    pub(super) async fn board_from_mode_deferred(&self, room: &str, snap: BoardSnap, since: &str, limit: usize, mode: BoardMode) -> (Value, Option<super::api::DeferredRoomPosts>) {
         let BoardSnap { r, members, lines, cl, need_rec, proj_root, used, home, waiting, me } = snap;
         let now_x = now_s();
         // a copy shows the budget as its home counts it
@@ -1461,7 +1500,6 @@ impl Bots {
         // where each member runs: "" for this machine, else the machine's name as this one calls it
         let mach_of = |th: &str| if farid::is(th) { self.x_machine(&farid::link(th)) } else { String::new() };
         let for_agent = matches!(mode, BoardMode::Agent);
-        let raw_posts = self.read_room_events(&lines, limit, since);
         let color: HashMap<String, String> = members.iter().map(|(m, _, meta)| (m.clone(), meta["color"].as_str().unwrap_or("").to_string())).collect();
         let member_threads: Vec<String> = members.iter().filter_map(|(m, _, _)| m.strip_prefix(THREAD).map(str::to_string)).collect();
         let mut infos = self.x_info_many(&member_threads).await;
@@ -1484,88 +1522,171 @@ impl Bots {
             ms.push(row);
         }
         let label_of: HashMap<String, (String, String)> = ms.iter().filter(|m| !gs(m, "thread").is_empty()).map(|m| (gs(m, "thread").to_string(), (gs(m, "name").to_string(), gs(m, "machine").to_string()))).collect();
-        // a post held while the swarm was paused and released by a resume after it is no longer held (it was delivered)
-        let resumed = raw_posts.iter().rposition(|(_, e)| resumes(e));
         // a copy reads the home's own lines about the members from its side: its members bare, the home's `name@<home>`
-        let x_names: Option<(String, Vec<String>, Vec<String>)> = home.as_deref().map(|h| { let hn = self.x_machine(h);
-            let mine = label_of.values().filter(|(_, m)| m.is_empty()).map(|(n, _)| n.clone()).collect(); let theirs = label_of.values().filter(|(_, m)| *m == hn).map(|(n, _)| n.clone()).collect(); (hn, mine, theirs) });
-        let n_posts = raw_posts.len();
+        let x_names: Option<(String, Vec<String>, Vec<String>)> = home.as_deref().map(|h| {
+            let hn = self.x_machine(h);
+            let mut mine: Vec<String> = label_of.values().filter(|(_, m)| m.is_empty()).map(|(n, _)| n.clone()).collect();
+            let mut theirs: Vec<String> = label_of.values().filter(|(_, m)| *m == hn).map(|(n, _)| n.clone()).collect();
+            mine.sort_unstable();
+            theirs.sort_unstable();
+            (hn, mine, theirs)
+        });
         let store_id = self.hub.store.instance_id();
         let is_far_room = room.contains('~');
-        let proj_hash = hash_str(&proj_root);
-        let add_images = |p: &mut Value, attachments: &Value| {
-            if !attachments.is_array() { return }
-            let paths = crate::files::room_images::paths(&self.hub.cfg.home, room, attachments);
-            let images = match mode {
-                BoardMode::RoomPage { .. } => crate::present::thread::images_for_paths(gs(p, "id"), &paths),
-                _ => paths.into_iter().map(Value::String).collect(),
-            };
-            if !p["images"].is_array() { p["images"] = json!([]) }
-            p["images"].as_array_mut().unwrap().extend(images);
-            if !for_agent { p["attachments"] = attachments.clone() }
-        };
-        let posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
-            let e = e_arc.as_ref();
-            let guard = e["guard"] == true;
-            let raw_held = gs(e, "held");
-            let was_released_by_resume = resumed.map_or(false, |at| i < at) && !guard && !raw_held.is_empty() && raw_held != "backstop";
-            let held_val = if was_released_by_resume { json!("") } else { e.get("held").cloned().unwrap_or(json!("")) };
-            let released_val = was_released_by_resume || e["released"] == true;
-            let th = gs(e, "thread");
-            let key = if th.is_empty() { String::new() } else { format!("{THREAD}{th}") };
-            let mut p = json!({"id":e["id"],"from":e["from"],"thread":th,"color":color.get(&key).cloned().unwrap_or_default(),"text":e["text"],"tags":e.get("tags").cloned().unwrap_or(json!([])),"reply":e.get("reply").cloned().unwrap_or(json!("")),
-                "mentions":e.get("mentions").cloned().unwrap_or(json!([])),"files":e.get("files").cloned().unwrap_or(json!([])),"guard":guard,"held":held_val,"released":released_val,"at":e["at"]});
-            if guard { if let Some((hn, mine, theirs)) = &x_names { p["text"] = json!(xswarm::relabel(gs(e, "text"), &me, hn, mine, theirs)); } }
-            // a post by a member elsewhere says where it came from: `machine`, and `label` (name@machine)
-            if farid::is(th) { let machine = mach_of(th); p["label"] = json!(xswarm::label(gs(e, "from"), &machine)); p["machine"] = json!(machine); }
-            // what a client draws a copy button (and Run in terminal) for: the post's code (md/copy.rs), rendered Markdown blocks, and images for data/1 clients
-            match mode {
-                BoardMode::Agent => {
-                    let o = p.as_object_mut().unwrap();
-                    o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false)));
-                }
-                BoardMode::Board => {
-                    let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, false);
-                    if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
-                    if !guard {
-                        if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
-                        if let Some(imgs) = &cached.mimg_paths { p["images"] = imgs.clone(); }
-                    }
-                }
-                BoardMode::RoomPage { now } => {
-                    let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, true);
-                    if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
-                    if !guard {
-                        if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
-                    }
-                    let at = e["at"].as_u64().unwrap_or(0);
-                    p["ago"] = json!(super::api::ago(now, at));
-                    p["mine"] = json!(e["from"] == "you" && !guard);
-                    if !guard {
-                        if i + 30 >= n_posts {
-                            if let Some(imgs) = &cached.thread_images { p["images"] = imgs.clone(); }
+
+        // Fast path for `BoardMode::RoomPage`: reuse cached rendered posts (and refresh only changed `ago` strings),
+        // avoiding `read_room_events`, per-post `Value` clones, and `room_images` formatting on steady-state ticks.
+        let room_page_key: Option<(u64, SwarmRoomPostsKey)> = match mode {
+            BoardMode::RoomPage { now } if since.is_empty() && waiting.is_empty() => {
+                let mut colors_vec: Vec<(String, String)> = color.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                colors_vec.sort_unstable();
+                let mut far_names: Vec<(String, String)> = Vec::new();
+                if home.is_some() || members.iter().any(|(m, _, _)| m.strip_prefix(THREAD).is_some_and(farid::is)) {
+                    for m in self.x_machines(now_x) {
+                        if let (Some(l), Some(nm)) = (m["link"].as_str(), m["name"].as_str()) {
+                            far_names.push((l.to_string(), nm.to_string()));
                         }
-                        if let Some(Some(lf)) = &cached.link_files { p["linkFiles"] = lf.clone(); }
+                    }
+                    far_names.sort_unstable();
+                }
+                Some((now, SwarmRoomPostsKey {
+                    store_id,
+                    room: room.to_string(),
+                    limit,
+                    lines_len: lines.len(),
+                    tail_hash: super::api::tail_lines_hash(&lines, limit),
+                    proj_root: proj_root.clone(),
+                    home_dir: self.hub.cfg.home.clone(),
+                    home: home.clone(),
+                    me: me.clone(),
+                    colors: colors_vec,
+                    x_names: x_names.clone(),
+                    far_names,
+                    is_far_room,
+                }))
+            }
+            _ => None,
+        };
+
+        let cached_deferred: Option<super::api::DeferredRoomPosts> = if let Some((now, ref key)) = room_page_key {
+            let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = g.iter().position(|e| e.key == *key) {
+                let mut entry = g.remove(pos);
+                super::api::refresh_posts_ago(&mut entry.posts, &entry.ats, &mut entry.id, &mut entry.eval_now, &mut entry.valid_until, now);
+                let out = super::api::DeferredRoomPosts { id: entry.id, is_swarm: true, posts: Arc::clone(&entry.posts) };
+                g.push(entry);
+                Some(out)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let (posts_val, deferred_out): (Vec<Value>, Option<super::api::DeferredRoomPosts>) = if let Some(rp) = cached_deferred {
+            (Vec::new(), Some(rp))
+        } else {
+            let raw_posts = self.read_room_events_async(&lines, limit, since).await;
+            // a post held while the swarm was paused and released by a resume after it is no longer held (it was delivered)
+            let resumed = raw_posts.iter().rposition(|(_, e)| resumes(e));
+            let n_posts = raw_posts.len();
+            let proj_hash = hash_str(&proj_root);
+            let add_images = |p: &mut Value, attachments: &Value| {
+                if !attachments.is_array() { return }
+                let paths = crate::files::room_images::paths(&self.hub.cfg.home, room, attachments);
+                let images = match mode {
+                    BoardMode::RoomPage { .. } => crate::present::thread::images_for_paths(gs(p, "id"), &paths),
+                    _ => paths.into_iter().map(Value::String).collect(),
+                };
+                if !p["images"].is_array() { p["images"] = json!([]) }
+                p["images"].as_array_mut().unwrap().extend(images);
+                if !for_agent { p["attachments"] = attachments.clone() }
+            };
+            let mut ats: Vec<u64> = if room_page_key.is_some() { Vec::with_capacity(n_posts) } else { Vec::new() };
+            let mut posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
+                let e = e_arc.as_ref();
+                let guard = e["guard"] == true;
+                let raw_held = gs(e, "held");
+                let was_released_by_resume = resumed.map_or(false, |at| i < at) && !guard && !raw_held.is_empty() && raw_held != "backstop";
+                let held_val = if was_released_by_resume { json!("") } else { e.get("held").cloned().unwrap_or(json!("")) };
+                let released_val = was_released_by_resume || e["released"] == true;
+                let th = gs(e, "thread");
+                let key = if th.is_empty() { String::new() } else { format!("{THREAD}{th}") };
+                let mut p = json!({"id":e["id"],"from":e["from"],"thread":th,"color":color.get(&key).cloned().unwrap_or_default(),"text":e["text"],"tags":e.get("tags").cloned().unwrap_or(json!([])),"reply":e.get("reply").cloned().unwrap_or(json!("")),
+                    "mentions":e.get("mentions").cloned().unwrap_or(json!([])),"files":e.get("files").cloned().unwrap_or(json!([])),"guard":guard,"held":held_val,"released":released_val,"at":e["at"]});
+                if guard { if let Some((hn, mine, theirs)) = &x_names { p["text"] = json!(xswarm::relabel(gs(e, "text"), &me, hn, mine, theirs)); } }
+                // a post by a member elsewhere says where it came from: `machine`, and `label` (name@machine)
+                if farid::is(th) { let machine = mach_of(th); p["label"] = json!(xswarm::label(gs(e, "from"), &machine)); p["machine"] = json!(machine); }
+                // what a client draws a copy button (and Run in terminal) for: the post's code (md/copy.rs), rendered Markdown blocks, and images for data/1 clients
+                match mode {
+                    BoardMode::Agent => {
+                        let o = p.as_object_mut().unwrap();
+                        o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false)));
+                    }
+                    BoardMode::Board => {
+                        let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, false);
+                        if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
+                        if !guard {
+                            if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
+                            if let Some(imgs) = &cached.mimg_paths { p["images"] = imgs.clone(); }
+                        }
+                    }
+                    BoardMode::RoomPage { now } => {
+                        let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, true);
+                        if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
+                        if !guard {
+                            if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
+                        }
+                        let at = e["at"].as_u64().unwrap_or(0);
+                        if room_page_key.is_some() { ats.push(at); }
+                        p["ago"] = json!(super::api::ago(now, at));
+                        p["mine"] = json!(e["from"] == "you" && !guard);
+                        if !guard {
+                            if i + 30 >= n_posts {
+                                if let Some(imgs) = &cached.thread_images { p["images"] = imgs.clone(); }
+                            }
+                            if let Some(Some(lf)) = &cached.link_files { p["linkFiles"] = lf.clone(); }
+                        }
                     }
                 }
+                if !guard { add_images(&mut p, &e["attachments"]); }
+                p
+            }).collect();
+            // the posts made here that wait for the swarm's home (it is away): shown last, as waiting, until the home has logged them
+            for (msg, rec) in &waiting {
+                let th = gs(rec, "thread"); let key = if th.is_empty() { String::new() } else { format!("{THREAD}{th}") };
+                let from = if th.is_empty() { "you".to_string() } else { label_of.get(th).map(|x| x.0.clone()).unwrap_or_else(|| "peer".into()) };
+                let mut p = json!({"id":msg,"from":from,"thread":th,"color":color.get(&key).cloned().unwrap_or_default(),"text":rec["args"]["text"],"tags":rec["args"].get("tags").cloned().unwrap_or(json!([])),"reply":rec["args"].get("reply").cloned().unwrap_or(json!("")),
+                    "mentions":[],"files":rec["args"].get("files").cloned().unwrap_or(json!([])),"guard":false,"held":"","released":false,"at":rec["at"],"pending":true,
+                    "pendingSay":format!("Waiting for {}", home.as_deref().map(|h| self.x_machine(h)).unwrap_or_default())});
+                match mode { BoardMode::Agent => { let o = p.as_object_mut().unwrap(); o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false))); }
+                    BoardMode::RoomPage { now } => { p["ago"] = json!(super::api::ago(now, rec["at"].as_u64().unwrap_or(now))); p["mine"] = json!(th.is_empty()); }
+                    BoardMode::Board => {} }
+                add_images(&mut p, &rec["args"]["attachments"]);
+                posts.push(p);
             }
-            if !guard { add_images(&mut p, &e["attachments"]); }
-            p
-        }).collect();
-        let mut posts = posts;
-        // the posts made here that wait for the swarm's home (it is away): shown last, as waiting, until the home has logged them
-        for (msg, rec) in &waiting {
-            let th = gs(rec, "thread"); let key = if th.is_empty() { String::new() } else { format!("{THREAD}{th}") };
-            let from = if th.is_empty() { "you".to_string() } else { label_of.get(th).map(|x| x.0.clone()).unwrap_or_else(|| "peer".into()) };
-            let mut p = json!({"id":msg,"from":from,"thread":th,"color":color.get(&key).cloned().unwrap_or_default(),"text":rec["args"]["text"],"tags":rec["args"].get("tags").cloned().unwrap_or(json!([])),"reply":rec["args"].get("reply").cloned().unwrap_or(json!("")),
-                "mentions":[],"files":rec["args"].get("files").cloned().unwrap_or(json!([])),"guard":false,"held":"","released":false,"at":rec["at"],"pending":true,
-                "pendingSay":format!("Waiting for {}", home.as_deref().map(|h| self.x_machine(h)).unwrap_or_default())});
-            match mode { BoardMode::Agent => { let o = p.as_object_mut().unwrap(); o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false))); }
-                BoardMode::RoomPage { now } => { p["ago"] = json!(super::api::ago(now, rec["at"].as_u64().unwrap_or(now))); p["mine"] = json!(th.is_empty()); }
-                BoardMode::Board => {} }
-            add_images(&mut p, &rec["args"]["attachments"]);
-            posts.push(p);
-        }
+            if let Some((now, key)) = room_page_key {
+                let valid_until = ats.iter().fold(u64::MAX, |acc, &at| acc.min(super::api::ago_next_change(now, at)));
+                let posts_arc = Arc::new(Value::Array(posts));
+                let id = super::api::next_room_posts_id();
+                {
+                    let mut g = SWARM_ROOM_POSTS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    g.retain(|e| e.key != key);
+                    if g.len() >= SWARM_ROOM_POSTS_CACHE_CAP { g.remove(0); }
+                    g.push(SwarmRoomPostsCached {
+                        key,
+                        id,
+                        posts: Arc::clone(&posts_arc),
+                        ats,
+                        eval_now: now,
+                        valid_until,
+                    });
+                }
+                (Vec::new(), Some(super::api::DeferredRoomPosts { id, is_swarm: true, posts: posts_arc }))
+            } else {
+                (posts, None)
+            }
+        };
         // a claim says whose it is and where that member runs; one that waits names who holds its file; one whose holder's machine is out of reach says so
         let held_by: Vec<(String, String)> = cl.iter().filter(|(_, c)| c["state"] == "held").flat_map(|(_, c)| { let th = gs(c, "thread").to_string(); c["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(move |f| (f.to_string(), th.clone())).collect::<Vec<_>>() }).collect();
         let claims: Vec<Value> = cl.into_iter().map(|(p, c)| { let th = gs(&c, "thread"); let (nm, machine) = label_of.get(th).cloned().unwrap_or_else(|| ("peer".into(), mach_of(th)));
@@ -1585,7 +1706,7 @@ impl Bots {
             need::of(&r.state, &r.reason, &need_rec, &ms).map_or(Value::Null, |n| n.json("", &r.id)) };
         let _ = HashSet::<()>::new;
         let mut out = json!({"room":{"id":r.id,"name":r.name,"kind":r.kind,"project":r.project,"goal":r.goal,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"reason":r.reason,"by":r.by,"budget":r.budget,"used":used,"need":need_now},
-            "members":ms,"posts":posts,"claims":claims});
+            "members":ms,"posts":posts_val,"claims":claims});
         // a swarm that spans machines (absent for one that does not): which, whether each answers, what waits (bots/xswarm.rs `x_board`)
         if !sync.is_null() { self.x_spans(); out["room"]["sync"] = sync }
         // where a member may be added (absent with no machine linked): on a copy, here or on the swarm's home; each says whether it answers
@@ -1593,7 +1714,7 @@ impl Bots {
             let ms: Vec<Value> = self.x_machines(now_x).into_iter().filter(|m| home.as_deref().map_or(true, |h| m["link"] == h)).collect();
             if !ms.is_empty() { out["room"]["places"] = json!(xswarm::places(&ms)); out["room"]["machines"] = json!(ms) }
         }
-        out
+        (out, deferred_out)
     }
     /// The swarms of a project (all with ""), newest first: the sidebar's rows and swarm.list.
     pub async fn swarm_list(&self, project: &str) -> Vec<Value> {
