@@ -12,6 +12,10 @@ func check(_ cond: Bool, _ name: String, _ got: Any = "") {
     }
 }
 
+check(ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: "/intent"), "unchanged command")
+check(!ConnectLifecycle.ownsDraft("/intent", visible: "next", saved: "/intent"), "new visible draft")
+check(!ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: "next"), "edited in reopened thread")
+check(!ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: nil), "already cleared")
 // 1. Cold launch race: scenePhase -> .active 100ms after init connect() must NOT kill the in-flight handshake.
 let coldActive = ConnectLifecycle.foregroundAction(
     hasLink: true, explicitlyUnpaired: false, conn: "connecting", needsRepair: false,

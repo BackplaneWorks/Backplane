@@ -3099,16 +3099,21 @@ struct DataThreadView: View {
             defer { runningCommand = false }
             do {
                 let r = try await client.runCommand(id, t.trimmingCharacters(in: .whitespacesAndNewlines), images: images, files: files)
+                func replace(_ value: String) {
+                    guard ConnectLifecycle.ownsDraft(t, visible: text, saved: client.drafts[id]) else { return }
+                    text = value
+                    client.setDraft(id, value)
+                }
                 switch r.kind {
-                case "edit": text = r.text ?? ""; client.setDraft(id, text)
-                case "secret": box = r.name ?? ""; text = ""; client.setDraft(id, "")
-                case "intent": notice = "Intent saved"; text = ""; client.setDraft(id, "")
+                case "edit": replace(r.text ?? "")
+                case "secret": box = r.name ?? ""; replace("")
+                case "intent": notice = "Intent saved"; replace("")
                 // /project: alone, the Add project sheet; made, its first thread opens; a folder that holds something, Add existing under the reason
-                case "project": text = ""; client.setDraft(id, ""); client.openAddProject = true
+                case "project": replace(""); client.openAddProject = true
                 // /project <address>: Add project opens on Clone from git with it, the rest of the line as the first thread's first message
-                case "clone": text = ""; client.setDraft(id, ""); client.pendingClone = (r.repo ?? "", r.text ?? ""); client.openAddProject = true
+                case "clone": replace(""); client.pendingClone = (r.repo ?? "", r.text ?? ""); client.openAddProject = true
                 case "made":
-                    if text == t { text = ""; client.setDraft(id, "") }
+                    replace("")
                     client.dropPending(id, images: images, files: files)
                     notice = r.note ?? ""
                     if let th = r.thread, !th.isEmpty {
@@ -3116,7 +3121,7 @@ struct DataThreadView: View {
                         client.pendingThread = th
                     }
                 case "exists": notice = r.error ?? ""; existing = r.path
-                default: text = ""; client.setDraft(id, "")
+                default: replace("")
                 }
             } catch { notice = (error as? DError)?.message ?? "That could not be done." }
         }
