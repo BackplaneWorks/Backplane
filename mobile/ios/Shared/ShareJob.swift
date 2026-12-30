@@ -13,6 +13,19 @@ struct ShareItem: Identifiable, Equatable {
     var text = ""
     var bytes: Int64 = 0
 }
+struct ShareModelOption: Identifiable {
+    let provider: String
+    let value: String
+    let label: String
+    var id: String { provider + "|" + value }
+
+    static func selection(_ id: String, busy: Bool, current: [String: String]) -> [String: String] {
+        guard !busy else { return current }
+        let pair = id.split(separator: "|", maxSplits: 1).map(String.init)
+        return pair.count == 2 ? ["provider": pair[0], "model": pair[1]] : [:]
+    }
+}
+
 struct ShareTarget: Identifiable, Hashable {
     enum Kind: String { case bub, thread, project }
     var kind: Kind
