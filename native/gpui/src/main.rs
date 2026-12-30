@@ -331,6 +331,8 @@ impl Backplane {
                 if let Some((_,_,echo))=self.sent_wait.take() {if let Some(id)=echo {self.drop_row(&id,cx);}}
                 else if self.input.read(cx).content.trim()==item.text {self.empty_box(cx);} // a command kept its text in the box until now
                 self.screens.unsent.adopt(item);self.send_unsent();self.sync_unsent_bubbles();self.timeline_to_end();cx.notify(); } }
+            // no thread was made (a refused fork, New thread, Buy it...): the window waits for none, so another one that appears does not take it there
+            Event::Data("make-refused",_) => { self.arm_new=None; }
             Event::Data(tag,why) if tag=="create-refused" => { if let Some(text)=screens::projects::take_back(&mut self.screens.projects.first_send) { self.arm_new=None; self.screens.projects.refused=crate::i18n::tf("gpui.hub.refused.it", &[("why", crate::i18n::trs(why.as_str().unwrap_or("")).into())]);
                 let now=self.input.read(cx).content.to_string(); if let Some(t)=screens::projects::give_back(text,&now,&mut self.screens.projects.restore) { self.input.update(cx,|i,cx|i.set(t,cx)); } } cx.notify(); }
             // the hub made the thread a New thread asked for (here or on a linked machine): it is opened by the id the reply carries, not looked for in the lists

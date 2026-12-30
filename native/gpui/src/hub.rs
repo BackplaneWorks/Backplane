@@ -1170,6 +1170,44 @@ impl View {
             server.await.unwrap();
         });
     }
+    /// Fork thread: the press answers with the hub's request (`cmds`), whose reply names the fork. The window is told that id (`created`), or that none was made.
+    #[test] fn a_forks_reply_tells_the_window_the_new_thread() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        for (reply, tag, want) in [(json!({"ok":true,"result":{"thread":"t9"}}), "created", json!("t9")), (json!({"ok":true,"thread":"t9"}), "created", json!("t9")), (json!({"ok":false,"error":"no such thread"}), "make-refused", Value::Null)] { // i18n-ok: test
+            rt.block_on(async {
+                let tok = TempToken::new("fork-made");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = listener.local_addr().unwrap(); let srv_hub = format!("http://{at}");
+                let server = tokio::spawn(async move {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                    ws.send(Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap();
+                    while let Some(req) = next_req(&mut ws).await {
+                        let out = match req["m"].as_str().unwrap_or("") {
+                            "view.action" if req["p"]["action"] == "fork" => {
+                                let p = &req["p"]; let text = json!({"id":42,"m":"thread.fork","p":{"thread":"t1"}}).to_string();
+                                Message::Text(json!({"t":"reply","id":req["id"],"ok":true,"result":{"version":1,"hub":srv_hub,"generation":"1","epoch":"e1","requestRevision":p["requestRevision"],"target":p["target"],"viewId":"v1","session":p["session"],"shown":{"phase":"open"},"cmds":[{"type":"send","hub":srv_hub,"text":text}]}}).to_string().into())
+                            }
+                            "thread.fork" => { let mut r = reply.clone(); r["t"] = json!("reply"); r["id"] = req["id"].clone(); Message::Text(r.to_string().into()) }
+                            "view.open" | "view.update" => view_reply(&req, &srv_hub, json!({"phase":"open"})),
+                            _ => continue,
+                        };
+                        if ws.send(out).await.is_err() { break }
+                    }
+                });
+                let mut cfg = test_config(); cfg.hub = format!("ws://{at}"); cfg.token_file = tok.0.clone();
+                let mut v = View::fresh(&cfg);
+                let (cmd_tx, mut cmd_rx) = mpsc::channel(32); let (ev_tx, ev_rx) = async_channel::unbounded(); let mut queued = VecDeque::new();
+                let sess = tokio::spawn(async move { session(&cfg, &mut cmd_rx, &mut queued, &ev_tx, &mut v, None).await });
+                next_picture(&ev_rx).await;
+                cmd_tx.send(Command::Action("fork".into(), "t1".into())).await.unwrap();
+                let mut got = None;
+                while got.is_none() { match tokio::time::timeout(Duration::from_secs(5), ev_rx.recv()).await.expect(tag) { Ok(Event::Data(t, v)) if t == "created" || t == "make-refused" => got = Some((t, v)), Ok(_) => {}, Err(_) => break } }
+                drop(cmd_tx); let end = sess.await.unwrap(); server.abort();
+                assert_eq!(got, Some((tag, want)), "the session ended: {:?}", end.err());
+            });
+        }
+    }
     /// How a line of the stand-in hub ends: before its greeting (503, still starting), before it answered the view, after so many presses were read, or once all is still.
     #[derive(Clone, Copy)] enum Ends { Starting, Early, After(usize), Quiet }
     /// The hub goes away with t1 open, `presses` are made, then it comes back for these `lines`. What it was asked on each, and what the person was told.
@@ -2126,7 +2164,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                         // every product RPC's answer is logged, so a refused send is never silent (the reply's error may be a plain string, a code or a message)
                         let why=if x["ok"]==true {String::new()} else {rpc_error(&x)};
                         eprintln!("GPUI_LOG {}",json!({"rpc_reply":name,"ok":x["ok"]==true,"error":why.chars().take(160).collect::<String>()}));
-                        if x["ok"]==true {if is_post {let _=events.send(Event::Accepted).await;} if name=="thread.create"||name=="project.new"||name=="project.start" {let th=x["thread"].as_str().or(x["result"]["thread"].as_str()).unwrap_or("").to_string(); eprintln!("GPUI_LOG {}",json!({"made":th,"by":name})); if !th.is_empty() {if name=="project.new" {let _=events.send(Event::Data("project-made",x["note"].clone())).await;} let _=events.send(Event::Data("created",json!(th))).await;}}}else{if name=="thread.create"{let _=events.send(Event::Data("create-refused",json!(why))).await;} if let Some(d)=x["result"]["exists"].as_str().filter(|_|name=="project.new") {let _=events.send(Event::Data("project-exists",json!(d))).await;}if !form_shows_refusal(&name) {if name=="boards.list" {let _=events.send(Event::Data("page-refused",Value::Null)).await;}let _=events.send(Event::Refused(crate::i18n::tf("gpui.hub.refused.it", &[("why", crate::i18n::trs(&why).into())]))).await;}}if v.dirty&&v.pending.is_empty()&&!v.view_id.is_empty(){v.dirty=false;let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}continue;}
+                        if x["ok"]==true {if is_post {let _=events.send(Event::Accepted).await;} if crate::screens::tools::made_by(&name) {let th=x["thread"].as_str().or(x["result"]["thread"].as_str()).unwrap_or("").to_string(); eprintln!("GPUI_LOG {}",json!({"made":th,"by":name})); if !th.is_empty() {if name=="project.new" {let _=events.send(Event::Data("project-made",x["note"].clone())).await;} let _=events.send(Event::Data("created",json!(th))).await;}}}else{if crate::screens::tools::made_by(&name) {let _=events.send(Event::Data("make-refused",Value::Null)).await;} if name=="thread.create"{let _=events.send(Event::Data("create-refused",json!(why))).await;} if let Some(d)=x["result"]["exists"].as_str().filter(|_|name=="project.new") {let _=events.send(Event::Data("project-exists",json!(d))).await;}if !form_shows_refusal(&name) {if name=="boards.list" {let _=events.send(Event::Data("page-refused",Value::Null)).await;}let _=events.send(Event::Refused(crate::i18n::tf("gpui.hub.refused.it", &[("why", crate::i18n::trs(&why).into())]))).await;}}if v.dirty&&v.pending.is_empty()&&!v.view_id.is_empty(){v.dirty=false;let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}continue;}
                     let Some((revision,target,method))=v.pending.remove(&id) else{continue};
                     let was_send_action=v.send_reqs.remove(&id);let was_draft=v.draft_reqs.remove(&id);
                     let paged=v.paging.take_if(|(page,_)|*page==id).map(|(_,cursor)|cursor);

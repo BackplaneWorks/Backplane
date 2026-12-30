@@ -44,6 +44,9 @@ pub fn rename_save(id: &str, text: &str) -> Option<Command> { let t = text.trim(
 /// A thread tool whose answer is a new thread the window goes to (Fork thread, Buy it, New subthread): the window arms for it before sending, as New
 /// thread does. Unarmed, the hub's `created` reply is dropped (main.rs) and the window stays where it was while the thread is made out of sight.
 pub fn makes_thread(action: &str) -> bool { matches!(action, "fork" | "fab-buy" | "thread-child") }
+/// The hub's requests whose reply names the thread they made: the window goes to it by that id (hub.rs `created`). It is not looked for in the lists,
+/// which leave out a new idle thread beside a running one: a fork stayed out of sight that way.
+pub fn made_by(method: &str) -> bool { matches!(method, "thread.create" | "project.new" | "project.start" | "thread.fork" | "order.buy") }
 /// The header's right-click menu: the hub's thread menu (Diff, Terminal, Find file, Snooze choices, Delete...) as context-menu items.
 pub fn context_items(thread: &Value) -> Vec<super::ctxmenu::Item> {
     let mut v = Vec::new();
@@ -89,6 +92,11 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+    #[test] fn every_tool_that_makes_a_thread_is_followed_to_it() {
+        // the action the window arms for, and the request the hub makes of it (session/thread_actions.rs, commands/actions.rs)
+        for (action, method) in [("fork", "thread.fork"), ("fab-buy", "order.buy"), ("thread-child", "thread.create")] { assert!(makes_thread(action) && made_by(method), "{action}"); }
+        assert!(!made_by("thread.back") && !made_by("post") && !made_by(""));
+    }
     #[test] fn a_raw_id_is_qualified_from_the_sidebar_rows() {
         let d = j(r#"{"projects":[{"id":"h|p1","threads":[{"id":"h|t3"},{"id":"h|t1"}]}]}"#);
         assert_eq!(qualify(&d, "t3"), "h|t3"); assert_eq!(qualify(&d, "zz"), "zz");
