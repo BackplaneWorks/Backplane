@@ -66,12 +66,20 @@ async fn create(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat, o: &Opts) -> Result<
             false => super::save(hub, sh, |k| { *k = json!({}); }).await,
         }
     }
-    let idem = format!("bp-{}", hex::encode(crate::net::pairing::urandom(8)));
-    let s = b.create(&o.size, &o.name, &idem).await?;
+    let idem = sh.create_key(o);
+    let recovered = if sh.check_create() {
+        b.get(&format!("/sandboxes?label=bp_request%3D{idem}")).await.ok()
+            .and_then(|list| sh.recover_create(&idem, &o.name, &list))
+    } else { None };
+    let s = match recovered {
+        Some(vm) => vm,
+        None => sh.created(b.create(&o.size, &o.name, &sh.create_key(o)).await)?,
+    };
     let id = s["id"].as_str().unwrap_or("").to_string();
     if id.is_empty() { return Err("The hosting provider made a sandbox but named no id".into()) }
     let (name, size, created) = (o.name.clone(), o.size.clone(), s["createdAt"].as_str().unwrap_or("").to_string());
     super::save(hub, sh, |k| { *k = json!({"id": id, "name": name, "size": size, "created": created, "network": "", "url": "", "made": false}); }).await;
+    sh.st.lock().unwrap().creating = None;
     Ok(format!("{}, {}", s["id"].as_str().unwrap_or(""), o.size))
 }
 

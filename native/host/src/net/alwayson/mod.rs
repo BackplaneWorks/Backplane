@@ -38,6 +38,7 @@ struct St {
     login_gen: u64, unused_key: String,
     opts: Opts, steps: Vec<Value>, running: bool,
     saved: Value,
+    creating: Option<(String, String, String, u8)>, // size, name, request key and uncertain answers
     status: Value, down_since: u64, alerted: bool, cost: Value, cost_at: u64, busy: String, note: String, move_err: String,
 }
 impl St {
@@ -74,6 +75,42 @@ pub fn edit_hosting_key<T>(name: &str, edit: impl FnOnce() -> T) -> T {
 #[derive(Default)]
 pub struct Shared { st: Mutex<St> }
 impl Shared {
+    fn create_key(&self, o: &Opts) -> String {
+        let mut g = self.st.lock().unwrap();
+        if let Some((size, name, key, _)) = &g.creating {
+            if size == &o.size && name == &o.name { return key.clone() }
+        }
+        let key = format!("bp-{}", hex::encode(crate::net::pairing::urandom(8)));
+        g.creating = Some((o.size.clone(), o.name.clone(), key.clone(), 0));
+        key
+    }
+    fn created(&self, r: boat::Resp) -> Result<Value, String> {
+        let vm = r.json()["sandbox"].clone();
+        if r.ok() && vm["id"].as_str().is_some_and(|id| !id.is_empty()) { return Ok(vm) }
+        let mut g = self.st.lock().unwrap();
+        // a clear refusal; not one that says an earlier request with this key is still at work (409, 425) or was waited for too long (408)
+        if r.code.starts_with('4') && !matches!(r.code.as_str(), "408" | "409" | "425") { g.creating = None }
+        else if let Some((_, _, _, count)) = &mut g.creating { *count = count.saturating_add(1) }
+        Err(if r.ok() { "The hosting provider returned no Cloud VM ID.".into() } else { r.why() })
+    }
+    fn check_create(&self) -> bool {
+        matches!(&self.st.lock().unwrap().creating, Some((_, _, _, count)) if *count >= 2)
+    }
+    // The list is filtered by this request's unique label. Only an unambiguous,
+    // complete empty result permits another billable request with a fresh key.
+    fn recover_create(&self, key: &str, name: &str, list: &Value) -> Option<Value> {
+        if list["ok"] != true || list["type"] != "sandbox.list" { return None }
+        let rows = list["sandboxes"].as_array()?;
+        let page = &list["pageInfo"];
+        if !page.is_null() && (!page.is_object() || !page["nextCursor"].is_null() || page["hasMore"] == true) { return None }
+        if rows.is_empty() {
+            self.st.lock().unwrap().creating = None;
+        }
+        let [vm] = rows.as_slice() else { return None };
+        (vm["labels"]["bp_request"] == key && vm["name"] == name
+            && vm["id"].as_str().is_some_and(|id| !id.is_empty())
+            && !matches!(vm["state"].as_str(), Some("deleted" | "deleting"))).then(|| vm.clone())
+    }
     pub fn opts(&self) -> Opts { self.st.lock().unwrap().opts.clone() }
     pub fn saved(&self) -> Value { self.st.lock().unwrap().saved.clone() }
     pub fn box_id(&self) -> String { self.st.lock().unwrap().saved["id"].as_str().unwrap_or("").to_string() }
@@ -295,6 +332,7 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
                 let info = hub.info_now();
                 if g.opts.size.is_empty() { let types: Vec<String> = g.account["types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(); g.opts.size = sizes::pick(g.opts.dictation, 2, &types).into(); }
                 if g.opts.network.is_empty() { g.opts.network = if on_tailnet(&info) { "tailnet".into() } else { "public".into() }; }
+                if action == "alwayson-make" { g.creating = None }
                 g.running = true;
             }
             let from = if action == "alwayson-retry" { let g = sh.st.lock().unwrap(); g.steps.iter().find(|s| s["state"] == "fail").and_then(|s| s["id"].as_str()).unwrap_or("").to_string() } else { sh.st.lock().unwrap().steps.clear(); String::new() };

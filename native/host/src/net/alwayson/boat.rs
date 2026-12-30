@@ -128,11 +128,12 @@ impl Boat {
     }
     /// `POST /sandboxes`: no auto-stop (`ttlSeconds: null`), none of the account's stored logins (`noEnv`), labelled so it can be found again.
     /// The Idempotency-Key makes a retry after a lost answer return the same Boat rather than a second one that bills.
-    pub async fn create(&self, size: &str, name: &str, idem: &str) -> Result<Value, String> {
-        let mut c = Call::new("POST", self.url("/sandboxes"), &self.key).secs(90).json(&create_body(size, name));
+    pub async fn create(&self, size: &str, name: &str, idem: &str) -> Resp {
+        let mut body = create_body(size, name);
+        body["labels"]["bp_request"] = json!(idem);
+        let mut c = Call::new("POST", self.url("/sandboxes"), &self.key).secs(90).json(&body);
         if !idem.is_empty() { c.headers.push(format!("Idempotency-Key: {idem}")) }
-        let r = send(&self.home, c).await;
-        if r.ok() { Ok(r.json()["sandbox"].clone()) } else { Err(r.why()) }
+        send(&self.home, c).await
     }
     pub async fn existing(&self, id: &str) -> Result<bool, String> {
         let r = send(&self.home, Call::new("GET", self.url(&format!("/sandboxes/{id}")), &self.key)).await;
