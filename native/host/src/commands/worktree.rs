@@ -109,6 +109,18 @@ async fn note(hub: &Arc<Hub>, th: &str, tone: &str, summary: String) -> Vec<serd
     vec![json!({"$":"ActivityLogged","thread":th,"act":super::plan::hub_id("g", at, hub.alloc_n(1) as usize),"tone":tone,"kind":"git","summary":summary,"at":at})]
 }
 
+/// The design files taken out of a hardware thread's new worktree: how many. Tried twice (another git may hold the index for a moment); when they stay in,
+/// the thread is told, since its design edits then land in the worktree and not in the main checkout.
+async fn taken_out(hub: &Arc<Hub>, th: &str, wt: &str) -> Option<usize> {
+    use crate::files::kicad::canonical::strip_design;
+    if let Ok(n) = strip_design(wt).await { return Some(n) }
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    match strip_design(wt).await {
+        Ok(n) => Some(n),
+        Err(e) => { let _ = hub.commit_many(&note(hub, th, "error", format!("the design files could not be taken out of this thread's worktree, so its changes to them stay there and do not show in the main checkout: {e}")).await).await; None }
+    }
+}
+
 /// Hub.job.ready: the job's report lands only if the thread still has the provider and account binding it started with; then the change, the
 /// record that the worktree was asked for again is cleared (Wt.answered) and the thread's waiting messages start (Wt.start, the agents'
 /// `agents.start_queued`). A stale report only commits the change and the clearing.
@@ -200,7 +212,7 @@ async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<supe
             // a hardware project: the thread works in the main checkout for design files, and this
             // worktree (with its design files taken out) holds its code (agents/design.rs)
             let hw = { let rr = root.clone(); tokio::task::spawn_blocking(move || hardware(&rr)).await.unwrap_or(false) };
-            let stripped = if hw { crate::files::kicad::canonical::strip_design(&r).await.ok() } else { None };
+            let stripped = if hw { taken_out(&hub, &th, &r).await } else { None };
             if stripped.is_some() { let _ = hub.commit_many(&[json!({"$":"SettingSet","key":crate::agents::design::main_key(&th),"value":"on","at":super::now_s()})]).await; }
             if let Some(l) = late { let _ = hub.commit_many(&note(&hub, &th, "warn", l).await).await; }
             ready(&hub, fold.as_ref(), &th, &provider, &binding, json!({"$":"WorktreeSet","id":th,"branch":sanitize(&branch),"worktree":r,"at":super::now_s()})).await;
@@ -249,5 +261,20 @@ mod tests {
         // a link that leads nowhere at all: said, and no worktree
         let d = a_write_under_way("wt-nowhere"); let p = d.to_string_lossy().into_owned(); let ex = d.join(".git/info/exclude"); std::fs::create_dir_all(d.join(".git/info")).unwrap(); let _ = std::fs::remove_file(&ex);
         std::os::unix::fs::symlink(away.join("no/such/rules"), &ex).unwrap(); let a = thread_wt(&p, false, "one", "", &mut None).await; assert!(a.starts_with("error"), "{a}");
+    }
+    #[tokio::test] async fn design_files_that_stay_in_a_worktree_are_said_in_the_thread() {
+        let home = crate::plat::tmp::dir("strip-home"); let hub = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let d = crate::plat::tmp::dir("strip-said"); let p = d.to_str().unwrap();
+        let g = |a: &[&str]| { let o = std::process::Command::new("git").args(a).current_dir(p).env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t").env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t").output().unwrap(); assert!(o.status.success(), "{a:?}") };
+        g(&["init", "-q"]); std::fs::write(d.join("a.kicad_pro"), "{}").unwrap(); std::fs::write(d.join("a.kicad_pcb"), "(pcb)").unwrap(); g(&["add", "."]); g(&["commit", "-qm", "x"]);
+        let r = thread_wt(p, false, "backplane/said", "", &mut None).await; let lock = d.join(".git/worktrees/backplane-said/index.lock");
+        let said = |n0: usize| hub.store.range(n0, hub.store.len()).unwrap().iter().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).collect::<Vec<_>>();
+        // held for good: one line that says so, and the files are still there
+        std::fs::write(&lock, "").unwrap(); let n0 = hub.store.len(); assert_eq!(taken_out(&hub, "t1", &r).await, None);
+        let ev = said(n0); assert_eq!(ev.len(), 1, "{ev:?}"); assert_eq!((ev[0]["$"].as_str(), ev[0]["thread"].as_str(), ev[0]["tone"].as_str()), (Some("ActivityLogged"), Some("t1"), Some("error")));
+        assert!(ev[0]["summary"].as_str().unwrap().contains("index.lock"), "{}", ev[0]); assert!(std::path::Path::new(&r).join("a.kicad_pcb").exists());
+        // held for a moment: the second try does it, and nothing is said
+        let l2 = lock.clone(); tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_millis(300)).await; std::fs::remove_file(l2).unwrap(); });
+        let n0 = hub.store.len(); assert!(taken_out(&hub, "t1", &r).await.unwrap() >= 1); assert!(said(n0).is_empty()); assert!(!std::path::Path::new(&r).join("a.kicad_pcb").exists());
     }
 }
