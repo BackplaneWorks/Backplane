@@ -136,6 +136,9 @@ interface PendingCall {
   timer: number;
 }
 
+/** How long a sent message waits for the hub's answer. The answer may take long (a drive that does not answer), and a refusal nobody waits for is lost: the message would stand as queued. A line that falls ends the wait at once. */
+const SEND_MS = 300_000;
+
 export class HubClient {
   /** A refusal's text as the person reads it. The app sets it (i18n.ts folderSilent): this file knows no catalog. */
   words: (english: string) => string = (english) => english;
@@ -229,7 +232,7 @@ export class HubClient {
 
   /** Only the requests of methods.ts, which the hub's tests hold against what a browser may send. */
   public rpc<T = Record<string, unknown>>(...call: Call): Promise<T>;
-  public rpc<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<T> {
+  public rpc<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, timeoutMs = method === "message.send" ? SEND_MS : 20_000): Promise<T> {
     return this.ask<T>(method, params, timeoutMs, false);
   }
 
