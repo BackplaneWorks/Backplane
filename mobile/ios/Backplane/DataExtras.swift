@@ -430,8 +430,8 @@ struct DataRoomView: View {
                 }.padding()
             }.id(room.id)
             DLine()
-            RoomComposer(client: client, room: room.id, hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
-                try await client.roomPost(room.id, text, images: images)
+            RoomComposer(client: client, room: room.id, hint: Tr.ios_room_post_to(room: room.name), tag: "room") { post in
+                try await client.roomPost(room.id, post)
             }.id(room.id)
         }
         .background(BackplaneDesign.background)
@@ -447,6 +447,7 @@ struct DataRoomView: View {
                 let outcome = await client.roomPosts(refresh.room)
                 guard !Task.isCancelled, refresh == self.refresh else { return }
                 posts = RoomRefresh.apply(existing: posts, outcome: outcome, started: refresh, current: self.refresh)
+                if case .posts(let page) = outcome { client.roomPosting(refresh.room).seen(page.map(\.id)) }
                 if case .deleted = outcome { return }
                 try? await Task.sleep(for: .seconds(2.5))
             }

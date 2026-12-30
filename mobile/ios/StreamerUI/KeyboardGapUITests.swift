@@ -131,6 +131,38 @@ final class KeyboardGapUITests: XCTestCase {
         }
     }
 
+    /// Issue 3356: the next message is typed while a post waits for the hub's answer. A refusal keeps both, Retry sends the first, and its late
+    /// answer leaves the correction in the field.
+    @MainActor func testTypingWhileARoomPostIsOnItsWay() async throws {
+        app.terminate()
+        app.launchEnvironment = ["BACKPLANE_LINK": env["HISTORY_LINK"]!, "BACKPLANE_LINK_KEEP": "1", "BACKPLANE_OPEN_URL": "backplane://room/r1"]
+        app.launchArguments = ["-BackplaneLang", "en", "-AppleLanguages", "(en)", "-alerts.later.at", "9999999999", "-data.drafts", "{}"]
+        app.launch()
+        let composer = app.descendants(matching: .any).matching(identifier: "data.room.composer").firstMatch
+        XCTAssertTrue(composer.waitForExistence(timeout: 25), "the room did not open")
+        let post = app.buttons["data.room.post"].firstMatch, retry = app.buttons["data.room.retry"].firstMatch
+        let sending = app.descendants(matching: .any).matching(identifier: "data.room.sending").firstMatch
+        composer.tap(); app.typeText("11111")
+        do {
+            try await ctl("mode/hold-post")
+            post.tap()
+            XCTAssertTrue(sending.waitForExistence(timeout: 5), "the post on its way is not shown")
+            app.typeText("22222") // without another tap: the field kept the keyboard
+            XCTAssertEqual(composer.value as? String, "22222")
+            XCTAssertFalse(post.isEnabled, "a second post while one is on its way")
+            try await ctl("mode/fail-post")
+            XCTAssertTrue(retry.waitForExistence(timeout: 10), "a refused post offers no Retry")
+            XCTAssertEqual(composer.value as? String, "22222", "the refusal took the correction")
+            try await ctl("mode/hold-post")
+            retry.tap(); app.typeText("3")
+            try await ctl("mode/")
+        } catch { try? await ctl("mode/"); throw error }
+        XCTAssertTrue(sending.waitForNonExistence(timeout: 10), "Retry did not send it")
+        XCTAssertEqual(composer.value as? String, "222223", "the late answer took the correction")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '11111'")).firstMatch.waitForExistence(timeout: 10), "the post is not in the room")
+        XCTAssertTrue(post.isEnabled)
+    }
+
     /// The keyboard up, turns short and long; messages that go away; the composer growing and shrinking.
     @MainActor func testRepliesWithTheKeyboardUp() async throws {
         open("keys1"); try settled(); XCTAssertEqual(room, 57, accuracy: 12)

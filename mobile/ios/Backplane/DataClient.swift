@@ -541,6 +541,7 @@ final class DataClient {
     func forgetHub(_ key: String) {
         let current = Pairing.key(link ?? "") == key
         uploads.forget(key); sentPhotos.forget(key)
+        for b in BoxDraft.of(key, roomPostings.keys) { roomPostings[b] = nil }
         for b in BoxDraft.of(key, drafts.keys) { putDraft(b, "") }
         try? FileManager.default.removeItem(at: Self.outboxURL(key))
         try? FileManager.default.removeItem(at: Self.cacheURL(for: key))
@@ -2720,9 +2721,18 @@ final class DataClient {
             return .transientFailure
         }
     }
-    func roomPost(_ room: String, _ text: String, images: [Data] = [], swarm: Bool = false) async throws {
-        var params: [String: Any] = ["room": room, "text": text, "clientId": UUID().uuidString]
-        if !images.isEmpty { params["attachments"] = Self.attachmentsParam(images) }
+    /// The rooms' composers (RoomPosting), by their draft key: a post on its way goes on when its room is left.
+    @ObservationIgnored private var roomPostings: [String: RoomPosting] = [:]
+    func roomPosting(_ room: String) -> RoomPosting {
+        let key = box("room/" + room)
+        if let kept = roomPostings[key] { return kept }
+        let made = RoomPosting(box: key, get: { drafts[$0] }, put: { [weak self] in self?.putDraft($0, $1) })
+        roomPostings[key] = made
+        return made
+    }
+    func roomPost(_ room: String, _ post: RoomPosting.Post, swarm: Bool = false) async throws {
+        var params: [String: Any] = ["room": room, "text": post.text, "clientId": post.id]
+        if !post.images.isEmpty { params["attachments"] = Self.attachmentsParam(post.images) }
         _ = try await call(swarm ? "swarm.post" : "room.post", params, as: DEmpty.self)
         if !swarm { roomPostsMoved += 1 }
     }
@@ -2736,8 +2746,8 @@ final class DataClient {
         var p: [String: Any] = ["room": room]; if !since.isEmpty { p["since"] = since }
         return try await call("swarm.get", p)
     }
-    func swarmPost(_ room: String, _ text: String, images: [Data] = []) async throws {
-        try await roomPost(room, text, images: images, swarm: true)
+    func swarmPost(_ room: String, _ post: RoomPosting.Post) async throws {
+        try await roomPost(room, post, swarm: true)
     }
     func swarmAct(_ room: String, _ action: String, _ extra: [String: Any] = [:]) async throws {
         _ = try await call("swarm.act", extra.merging(["room": room, "action": action]) { _, b in b }, as: DEmpty.self)
