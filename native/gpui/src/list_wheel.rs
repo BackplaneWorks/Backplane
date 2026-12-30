@@ -14,6 +14,18 @@ mod tests {
             list(self.0.clone(), |_, _, _| div().h(px(40.)).w_full().into_any()).w(px(200.)).h(px(200.))
         }
     }
+    struct Chat(crate::screens::chat::Feed, Option<ListState>);
+    impl Render for Chat {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let footer = self.0.footer(cx, false, "to-latest", String::new(), &[], self.1.clone());
+            let viewport = match &self.1 {
+                Some(l) => list(l.clone(), |_, _, _| div().h(px(40.)).w_full().into_any()).w_full().h(px(200.)).into_any_element(),
+                None => div().id("scroll").w_full().h(px(200.)).overflow_y_scroll().track_scroll(&self.0.handle)
+                    .child(div().h(px(1200.))).into_any_element(),
+            };
+            div().flex().flex_col().w(px(200.)).child(viewport).child(footer)
+        }
+    }
     fn wheel(delta: ScrollDelta) -> PlatformInput { PlatformInput::ScrollWheel(ScrollWheelEvent { position: point(px(50.), px(50.)), delta, ..Default::default() }) }
     fn pixels(y: f32) -> ScrollDelta { ScrollDelta::Pixels(point(px(0.), px(y))) }
     fn lines(y: f32) -> ScrollDelta { ScrollDelta::Lines(point(0., y)) }
@@ -63,6 +75,44 @@ mod tests {
                 window.dispatch_event(wheel(pixels(-10.)), cx); state.splice(0..0, 3); window.dispatch_event(wheel(pixels(-10.)), cx);
                 assert_eq!(at(), 500. + 3. * 40. + 20.);
             }).unwrap();
+            // Press the shared footer once, mid-burst. Include both the virtual
+            // timeline and the plain scroll handle used for subagent steps.
+            for list in [Some(ListState::new(30, ListAlignment::Bottom, px(2000.))), None] {
+                let view = Chat(Default::default(), list.clone());
+                let h = view.0.handle.clone();
+                let window = cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| view)).unwrap();
+                cx.update_window(window.into(), |_, window, cx| {
+                    let at = || match &list {
+                        Some(l) => -f32::from(l.scroll_px_offset_for_scrollbar().y),
+                        None => -f32::from(h.offset().y),
+                    };
+                    let draw = |window: &mut Window, cx: &mut App| { window.refresh(); window.draw(cx).clear(); };
+                    draw(window, cx);
+                    for delta in [pixels(25.), lines(1.)] {
+                        for _ in 0..8 { window.dispatch_event(wheel(delta), cx); }
+                        draw(window, cx);
+                        draw(window, cx);
+                        assert!(at() < 888.);
+                        window.dispatch_event(wheel(delta), cx);
+                        let position = point(px(100.), px(216.));
+                        window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent {
+                            position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                        }), cx);
+                        assert_eq!(at(), 1000., "first press, virtual: {}", list.is_some());
+                        window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent {
+                            position, button: MouseButton::Left, click_count: 1, ..Default::default()
+                        }), cx);
+                        window.dispatch_event(wheel(delta), cx);
+                        draw(window, cx);
+                        window.dispatch_event(wheel(delta), cx);
+                        assert_eq!(at(), 1000.);
+                        window.dispatch_event(PlatformInput::ScrollWheel(ScrollWheelEvent {
+                            position: point(px(50.), px(50.)), delta, touch_phase: TouchPhase::Started, ..Default::default()
+                        }), cx);
+                        assert!(at() < 1000.);
+                    }
+                }).unwrap();
+            }
             println!("ALL SAID");
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });

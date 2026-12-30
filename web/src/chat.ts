@@ -1408,6 +1408,7 @@ export class ChatView {
     );
     if (idx < 0) return false;
 
+    this.feed.resume();
     const targetRow = this.displayRows[idx];
     let el = this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`)
       ?? this.scrollEl.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(targetRow.key)}"]`);
@@ -1432,6 +1433,7 @@ export class ChatView {
 
   /** Scroll to a pending approval/ask card (or bottom of thread when askId is empty or not found). */
   public scrollToAsk(askId?: string): boolean {
+    this.feed.resume();
     if (askId) {
       if (this.goTo(`ask:${askId}`)) return true;
       const card = this.scrollEl.querySelector<HTMLElement>(`[data-testid="ask-${CSS.escape(askId)}"]`);
@@ -1461,7 +1463,7 @@ export class ChatView {
     }
   }
 
-  private isNearBottom(): boolean { return this.feed.near(); }
+  private isNearBottom(): boolean { return this.feed.following(); }
   private scrollToBottom(): void { this.feed.end(); }
 
   private renderBanners(): void {

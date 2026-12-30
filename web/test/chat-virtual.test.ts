@@ -354,6 +354,40 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     el.dispatchEvent(new Event("scroll"));
   }
 
+  test("one Latest click during momentum cancels scrolling and follows until new input", () => {
+    for (const input of ["wheel", "touch"]) {
+      const { chat, container, scrollEl } = mountChat();
+      chat.setThread({ id: "t1" } as any, makeEntries(100), false, null, null);
+      pinToEnd(scrollEl);
+      const button = container.childNodes.find((e: any) => e.className.includes("bp-to-latest-bar")).childNodes[0];
+      const bottom = () => scrollEl.scrollHeight - scrollEl.clientHeight;
+      scrollEl.scrollTo = ({ top, behavior }: ScrollToOptions) => {
+        expect(behavior).toBe("instant");
+        scrollEl.scrollTop = top;
+      };
+      const tick = () => {
+        if (input === "wheel") scrollEl.dispatchEvent({ type: "wheel", deltaY: -120 });
+        scrollEl.scrollTop -= 200;
+        scrollEl.dispatchEvent({ type: "scroll" });
+      };
+      tick();
+      expect(button.classList.contains("bp-hidden")).toBe(false);
+      button.dispatchEvent({ type: "click" });
+      expect(scrollEl.scrollTop).toBe(bottom());
+      tick();
+      tick();
+      expect(scrollEl.scrollTop).toBe(bottom());
+      expect(button.classList.contains("bp-hidden")).toBe(true);
+      Object.defineProperty(scrollEl, "scrollHeight", { value: scrollEl.scrollHeight + 200 });
+      chat.upsertEntry({ id: "extra", kind: "assistant", text: "Reply", at: 1 });
+      expect(scrollEl.scrollTop).toBe(bottom());
+      scrollEl.dispatchEvent({ type: "pointerdown" });
+      tick();
+      expect(scrollEl.scrollTop).toBe(bottom() - 200);
+      expect(button.classList.contains("bp-hidden")).toBe(false);
+    }
+  });
+
   test("a refresh that changes row heights keeps a pinned thread at the end", () => {
     const { chat, scrollEl } = mountChat();
     chat.setThread({ id: "t1" } as any, makeEntries(30), false, null, null);

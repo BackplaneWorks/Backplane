@@ -56,11 +56,15 @@ enum ThreadScrollLogic {
     struct LatestJump: Equatable {
         private(set) var pending = false
 
-        /// Begin a Latest request. Returns whether the caller may try an immediate offset move right now
-        /// (false while a finger is on the scroll view).
-        mutating func begin(touching: Bool) -> Bool {
-            pending = true
-            return !touching
+        mutating func begin() { pending = true }
+
+        /// An explicit tap takes the list even from a drag still in progress.
+        /// Stop first, then measure and move in the same event. Keep pending
+        /// until layout (including removal of the dock) has settled.
+        static func interrupt(touching: Bool, cancelPan: () -> Void, stop: () -> Void, move: () -> Bool?) -> Bool {
+            if touching { cancelPan() }
+            stop()
+            return move() == true
         }
 
         /// Cancel a pending Latest request (new drag, fingerless upward scroll, fold/find/ask navigation, disappear, or detached settle).
