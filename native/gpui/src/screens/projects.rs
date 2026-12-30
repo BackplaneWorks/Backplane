@@ -45,8 +45,8 @@ pub struct Projects {
     /// The thread a New thread's reply named (raw id, `<link>~<id>` for a linked machine's), opened once the lists hold it
     /// A slash launch also remembers which thread or project page asked.
     pub made: Option<(String, Option<(String, Option<String>)>)>,
-    /// A first message on its way to the thread just made (kept until its answer, so a refusal gives it back)
-    pub sending: Option<String>,
+    /// First messages on their way, each with the thread made for it (kept until its answer, so a refusal gives it back to that thread)
+    pub sending: Vec<(String, String)>,
     /// What the hub said when it would not make a page's New thread (its machine away, not linked...): drawn by the box until the next Send
     /// (kept apart from the window's `error`, which a view that says Connected clears)
     pub refused: String,
@@ -318,6 +318,14 @@ pub fn take_back(first_send: &mut Option<(String, String, std::time::Instant)>) 
 pub fn first_message(id: &str, text: &str) -> Command {
     let msg = format!("m{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()), id.len());
     Command::Rpc("turn.start".into(), crate::screens::settings::Secret(serde_json::json!({"thread": id, "text": text, "msg": msg})), "first-message")
+}
+/// The answer to a `first_message` (`hub::answer_text`): its thread, its text, and the hub's words. One that never reached the hub has plain
+/// words and names no thread: it is the last one sent.
+pub fn first_answered(sending: &mut Vec<(String, String)>, answer: &str) -> Option<(String, String, String)> {
+    let v: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    let i = match v["asked"]["thread"].as_str() { Some(t) => sending.iter().position(|s| s.0 == t)?, None => sending.len().checked_sub(1)? };
+    let (thread, text) = sending.remove(i);
+    Some((thread, text, v["error"].as_str().unwrap_or(answer).to_string()))
 }
 /// Where text that came back goes: into the box when it is empty, else held to restore (`restore`), so it is never merged with what is there.
 pub fn give_back(text: String, box_now: &str, restore: &mut Option<String>) -> Option<String> {
@@ -1475,6 +1483,14 @@ mod home_tests {
         // given back: into an empty box exactly; a box with new text keeps it, and the old text waits to be restored (never merged)
         match no_thread_send("", false, "what is a pull-up resistor for") { Some(Command::Action(a, v)) => assert_eq!((a.as_str(), v.as_str()), ("new-thread", crate::keys::CHATS)), other => panic!("{other:?}") }
         match first_message("L~t9", "a thread sent to boat-hub") { Command::Rpc(m, p, _) => { assert_eq!(m, "turn.start"); assert_eq!((p.0["thread"].as_str(), p.0["text"].as_str()), (Some("L~t9"), Some("a thread sent to boat-hub"))) } other => panic!("{other:?}") }
+        // two on their way: each refusal gives back its own words, to its own thread
+        let mut on_way = vec![("t1".to_string(), "one".to_string()), ("t2".to_string(), "two".to_string())];
+        let no = |m: &str, p: serde_json::Value| crate::hub::answer_text(&serde_json::json!({"ok": false, "error": "away", "asked": crate::hub::asked_for(m, &p)}));
+        assert_eq!(first_answered(&mut on_way, &no("turn.start", serde_json::json!({"thread": "t1", "text": "one"}))), Some(("t1".into(), "one".into(), "away".into())));
+        assert_eq!(first_answered(&mut on_way, "Not sent"), Some(("t2".into(), "two".into(), "Not sent".into())));
+        assert_eq!(first_answered(&mut on_way, "Not sent"), None);
+        assert_eq!(crate::screens::queue::joined("typed since", "one"), "typed since\n\none", "newer words stay, and stay first");
+        assert_eq!(crate::screens::queue::joined(" ", "one"), "one");
         let mut r = None;
         assert_eq!(give_back("old".into(), "", &mut r).as_deref(), Some("old")); assert!(r.is_none());
         assert_eq!(give_back("old".into(), "new words", &mut r), None); assert_eq!(r.as_deref(), Some("old"));
