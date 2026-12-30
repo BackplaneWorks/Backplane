@@ -29,6 +29,20 @@ pub fn may(text: &str) -> bool {
 }
 
 fn short(s: &str) -> String {
+    if s.is_empty() { return String::new() }
+    let mut chars = 0usize;
+    let mut prev_ws = true;
+    let mut clean = true;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if c != ' ' || prev_ws { clean = false; break }
+            prev_ws = true;
+        } else {
+            prev_ws = false;
+        }
+        chars += 1;
+    }
+    if clean && !prev_ws && chars <= TITLE_MAX { return s.to_string() }
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= TITLE_MAX { return s }
     let cut: String = s.chars().take(TITLE_MAX - 1).collect();
@@ -169,6 +183,8 @@ static HUB: OnceLock<Weak<crate::hub::Hub>> = OnceLock::new();
 pub fn start(hub: &Arc<crate::hub::Hub>) { let _ = HUB.set(Arc::downgrade(hub)); }
 /// This machine's name (a link may name it), "" before the hub runs.
 pub fn here() -> String { HUB.get().and_then(Weak::upgrade).map(|h| h.mirrors().here()).unwrap_or_default() }
+/// Monotonic generation bumped whenever `here()` changes (lock-free, zero allocation).
+pub fn here_gen() -> u64 { HUB.get().and_then(Weak::upgrade).map(|h| h.mirrors().generation()).unwrap_or(0) }
 /// `f` with the running hub's states: the mirrors first, this hub's own inside (lockorder.rs). Never call it from inside `with_state`.
 fn with_now<R>(f: impl FnOnce(&Names) -> R) -> Option<R> {
     let hub = HUB.get()?.upgrade()?; let m = hub.mirrors(); let here = m.here();

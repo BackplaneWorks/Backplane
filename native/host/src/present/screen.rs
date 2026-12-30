@@ -3935,7 +3935,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 }
             }
         }
-        let incr_base: Option<(crate::retained::Packed, IncrBaseHot, ProjectsIncrementalMeta)> = if query.is_empty() && mpick.is_empty() {
+        let incr_base: Option<(crate::retained::Packed, IncrBaseHot, ProjectsIncrementalMeta)> = if mpick.is_empty() {
             proj_cache_key.as_ref().and_then(|pk| {
                 let cm = env.cache?;
                 let (packed, meta) = {
@@ -3984,7 +3984,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let mut proj_base_vu = snooze_vu;
         let mut proj_swarm_vu = u64::MAX;
         let mut kbuf = String::with_capacity(48);
-        let record_meta = track_proj_vu && query.is_empty() && mpick.is_empty();
+        let record_meta = track_proj_vu && mpick.is_empty();
         let mut new_selected_owners: Vec<String> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
         let mut new_owner_is_local: Vec<bool> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
         let mut new_owner_proj_revs: Vec<u64> = if record_meta { Vec::with_capacity(selected.len()) } else { Vec::new() };
@@ -4228,7 +4228,22 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         };
 
         // Tier 2 (InvariantCache): reuse `rooms`, `groupsTo`, and `jump` when WorldKey + hub match and `now_s < jump_valid_until`.
-        // When `defer_snap && query.is_empty() && snap_eligible`, share `Arc<InvValues>` directly into `SnapFields` with zero JSON clones.
+        // When `defer_snap && snap_eligible`, share `Arc<InvValues>` directly into `SnapFields` with zero JSON clones for `groupsTo` and `jump`
+        // (and for `rooms` when `query.is_empty()`; when `!query.is_empty()`, filter directly from `rooms_arc` so only matching rooms are cloned).
+        let filter_rooms_by_query = |rooms_val: &Value, q: &str| -> Value {
+            let ql = q.to_lowercase();
+            Value::Array(
+                rooms_val
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql))
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+        };
         let (inv_key, zero_clone_inv, jump_cache_key, reused_jump_packed, rooms_shown, rooms_arc, cached_groups_to, cached_jump, mut inv_id, mut shared_inv): (
             Option<InvariantKey>, bool, Option<JumpCacheKey>, Option<(crate::retained::Packed, u64)>,
             Value, Option<Arc<Value>>, Option<Value>, Option<Value>, u64, Option<Arc<InvValues>>,
@@ -4240,7 +4255,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 c.invariant.as_ref().filter(|e| e.key == *ik).map(Arc::clone)
             }))
         });
-        let zero_clone_inv = defer_snap && query.is_empty() && snap_key.is_some();
+        let zero_clone_inv = defer_snap && snap_key.is_some();
         let jump_cache_key = match (env.mirrors, env.reg_keep) {
             (Some(m), Some(_)) => Some(JumpCacheKey::of(st, far, m, hub)),
             _ => None,
@@ -4249,16 +4264,23 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         let (rooms_shown, rooms_arc, cached_groups_to, mut cached_jump, inv_id, shared_inv): (Value, Option<Arc<Value>>, Option<Value>, Option<Value>, u64, Option<Arc<InvValues>>) = match cached_inv_arc {
             Some(e) => {
                 let jump_ok = now_s < e.jump_valid_until;
+                let rooms_val = if !query.is_empty() {
+                    filter_rooms_by_query(&e.values.rooms, &query)
+                } else if zero_clone_inv {
+                    Value::Null
+                } else {
+                    (*e.values.rooms).clone()
+                };
                 if zero_clone_inv && jump_ok {
-                    (Value::Null, Some(Arc::clone(&e.values.rooms)), Some(Value::Null), Some(Value::Null), e.id, Some(Arc::clone(&e.values)))
+                    (rooms_val, Some(Arc::clone(&e.values.rooms)), Some(Value::Null), Some(Value::Null), e.id, Some(Arc::clone(&e.values)))
                 } else {
                     (
-                        if zero_clone_inv { Value::Null } else { (*e.values.rooms).clone() },
+                        rooms_val,
                         Some(Arc::clone(&e.values.rooms)),
                         Some((*e.values.groups_to).clone()),
                         if jump_ok { Some(e.values.jump.get().into_owned()) } else { None },
                         if jump_ok { e.id } else { 0 },
-                        if jump_ok && query.is_empty() { Some(Arc::clone(&e.values)) } else { None },
+                        if jump_ok { Some(Arc::clone(&e.values)) } else { None },
                     )
                 }
             }
@@ -4280,7 +4302,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                         }
                         v
                     });
-                let rooms_val = if zero_clone_inv { Value::Null } else { (*rooms_arc).clone() };
+                let rooms_val = if !query.is_empty() {
+                    filter_rooms_by_query(&rooms_arc, &query)
+                } else if zero_clone_inv {
+                    Value::Null
+                } else {
+                    (*rooms_arc).clone()
+                };
                 (rooms_val, Some(rooms_arc), None, None, 0, None)
             }
         };
@@ -4432,18 +4460,10 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           let c=super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel };
           let bub=shown["bots"].as_array().and_then(|b|b.iter().find(|r|r["uber"]==json!(true))).cloned().unwrap_or(Value::Null);
           let need_inv_store = cached_groups_to.is_none() || cached_jump.is_none() || reused_jump_packed.is_some();
-          let rooms_for_cache = if need_inv_store && !zero_clone_inv {
-              Some(shown["rooms"].clone())
-          } else {
-              None
-          };
           if !query.is_empty() {
               let ql = query.to_lowercase();
               if let Some(arr) = shown["bots"].as_array_mut() {
                   arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql) || r["note"].as_str().unwrap_or("").to_lowercase().contains(&ql));
-              }
-              if let Some(arr) = shown["rooms"].as_array_mut() {
-                  arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql));
               }
           }
           let chats_key = if query.is_empty() && env.cache.is_some() {
@@ -4579,7 +4599,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                           .unwrap_or((None, None));
                       let prev_groups_to = prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to));
                       let new_id = next_cache_id();
-                      let rooms_shared = rooms_arc.unwrap_or_else(|| Arc::new(rooms_for_cache.unwrap_or(Value::Null)));
+                      let rooms_shared = rooms_arc.unwrap_or_else(|| Arc::new(Value::Array(vec![])));
                       let groups_shared = match prev_groups_to {
                           Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
                           _ => Arc::new(groups_to_val.clone()),
@@ -4604,7 +4624,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                       });
                       let _old_inv = cm.lock().ok().and_then(|mut guard| guard.invariant.replace(entry));
                       drop_arc_off_thread(_old_inv);
-                      if query.is_empty() { shared_inv = Some(inv_vals); }
+                      shared_inv = Some(inv_vals);
                       inv_id = new_id;
                       shown["jump"] = jump_opt.take().unwrap();
                       shown["groupsTo"] = groups_to_val;
@@ -4753,7 +4773,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             if defer_snap {
                 if let Some(sm) = shown.as_object_mut() {
                     for &k in SNAP_SHOWN_KEYS {
-                        if has_shared_inv && INV_SHOWN_KEYS.contains(&k) {
+                        if has_shared_inv && INV_SHOWN_KEYS.contains(&k) && !(k == "rooms" && !query.is_empty()) {
                             continue;
                         }
                         if has_core_entries && CORE_SHOWN_KEYS.contains(&k) {
@@ -4779,7 +4799,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 }
             } else if let Some(sm) = shown.as_object() {
                 for &k in SNAP_SHOWN_KEYS {
-                    if has_shared_inv && INV_SHOWN_KEYS.contains(&k) {
+                    if has_shared_inv && INV_SHOWN_KEYS.contains(&k) && !(k == "rooms" && !query.is_empty()) {
                         continue;
                     }
                     if has_core_entries && CORE_SHOWN_KEYS.contains(&k) {
@@ -8937,6 +8957,362 @@ mod selected_thread_tests {
             full_ms / inc_big_ms.max(0.0001),
         );
         shared_join_cache_clear();
+    }
+
+    #[test]
+    fn query_inv_projects_deferred_parity_and_delta() {
+        let _lock = super::super::sections::proj_row_cache_test_lock();
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+
+        let now_s = 1_750_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 10_000})));
+
+        for pi in 0..12usize {
+            let pid = format!("p{pi:02}");
+            let title = if pi < 3 { format!("AlphaProj{pi:02}") } else if pi < 6 { format!("BetaProj{pi:02}") } else { format!("GammaProj{pi:02}") };
+            assert!(st.apply(&json!({"$":"ProjectCreated","id":pid,"title":title,"root":format!("/home/user/ws/{pid}"),"at":now_s - 2_000_000})));
+            for ti in 0..3usize {
+                let tid = format!("t_{pi:02}_{ti:02}");
+                assert!(st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Work {pi}-{ti}"),"at":now_s - 1000 - (pi as u64 * 60 + ti as u64 * 10)})));
+            }
+        }
+        // Bots and rooms: some match "alpha", some match "beta", most match neither.
+        assert!(st.apply(&json!({"$":"BotSet","id":"b_alpha","name":"AlphaBot","thread":"t_00_00","persona":"Alpha helper","color":"#ff0000","at":now_s - 5000})));
+        assert!(st.apply(&json!({"$":"BotSet","id":"b_gamma","name":"GammaBot","thread":"t_06_00","persona":"Other","color":"#00ff00","at":now_s - 5000})));
+        for ri in 0..20usize {
+            let rid = format!("r_{ri:02}");
+            let rname = if ri < 2 { format!("Alpha Room {ri}") } else if ri < 4 { format!("Beta Room {ri}") } else { format!("General Room {ri}") };
+            assert!(st.apply(&json!({"$":"RoomSet","id":rid,"name":rname,"kind":"room","members":"bot:b_alpha","at":now_s - 4000})));
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let mirrors = crate::mirror::Mirrors::default();
+        let empty_far: HashMap<String, String> = HashMap::new();
+        let empty_marks: HashMap<String, Value> = HashMap::new();
+        let empty_rows: HashMap<String, Value> = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, rows: &empty_rows, here: "desk" };
+
+        let make_req = |ts: u64, pq: &str| {
+            json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": ts * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": "t_00_00"},
+                "session": {"sel": "t_00_00", "open": {}, "drafts": {"@f.pq": pq}, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": "t_00_00", "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            })
+        };
+
+        let materialize_full = |out: &crate::presenter::Presented| -> Value {
+            let mut full = out.value.clone();
+            if let (Some(snap), Some(sm)) = (out.snap.as_ref(), full["shown"].as_object_mut()) {
+                for &k in SNAP_SHOWN_KEYS {
+                    if let Some(slot) = sm.get_mut(k) {
+                        if slot.is_null() {
+                            if let Some(v) = snap.get(k) {
+                                *slot = v.into_owned();
+                            }
+                        }
+                    }
+                }
+                if let Some(slot) = sm.get_mut("settingsPages") {
+                    if slot.is_null() {
+                        *slot = palette_pages_cached();
+                    }
+                }
+            }
+            if let Some(te) = out.thread_entries.as_ref() {
+                if let Some(th) = full["shown"]["thread"].as_object_mut() {
+                    if th.get("entries").is_some_and(Value::is_null) {
+                        th.insert("entries".into(), te.materialize());
+                    }
+                }
+            }
+            full
+        };
+
+        let run_step = |label: &str, st: &State, ts: u64, pq: &str, prev: Option<(&crate::presenter::Presented, &Value)>| -> (crate::presenter::Presented, Value) {
+            let merged = super::super::merged::merged_projects(st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&merged, st, &[]);
+            let wk = WorldKey::of(st, &[], &mirrors, 0);
+            let req = make_req(ts, pq);
+
+            let out = rt.block_on(async {
+                recent_unified_with_merged_env_presented(st, &[], &un, None, &req, ViewEnv {
+                    cache: Some(&cache),
+                    world_key: Some(&wk),
+                    cached_merged: Some(&cm),
+                    mirrors: Some(&mirrors),
+                    reg_keep: Some(&reg_keep),
+                    defer_snap: true,
+                    ..ViewEnv::default()
+                }).unwrap()
+            });
+            let cold = rt.block_on(async {
+                recent_unified_with_merged_env_presented(st, &[], &un, None, &req, ViewEnv {
+                    cache: None,
+                    world_key: None,
+                    cached_merged: Some(&cm),
+                    mirrors: Some(&mirrors),
+                    reg_keep: Some(&reg_keep),
+                    defer_snap: false,
+                    ..ViewEnv::default()
+                }).unwrap()
+            });
+            let full = materialize_full(&out);
+            for &k in SNAP_SHOWN_KEYS {
+                assert_eq!(
+                    serde_json::to_string(&full["shown"][k]).unwrap(),
+                    serde_json::to_string(&cold.value["shown"][k]).unwrap(),
+                    "defer_snap=true vs defer_snap=false mismatch on shown.{k} at {label} (pq={pq:?})"
+                );
+            }
+            let snap = out.snap.as_ref().expect("snap must be present");
+            assert!(snap.inv.is_some(), "shared_inv must stay populated at {label} (pq={pq:?})");
+            assert_ne!(snap.inv_id, 0, "inv_id must be non-zero at {label} (pq={pq:?})");
+            if !pq.is_empty() {
+                assert!(snap.fields.contains_key("rooms"), "filtered rooms must live in snap.fields at {label}");
+            } else {
+                assert!(!snap.fields.contains_key("rooms"), "unfiltered rooms must stay in shared_inv at {label}");
+            }
+            if let Some((prev_out, prev_full)) = prev {
+                let skip_inv = prev_out.snap.as_ref().is_some_and(|os| os.inv_id != 0 && os.inv_id == snap.inv_id);
+                let sc = crate::delta::SnapDiffCtx {
+                    old_snap: prev_out.snap.as_deref(),
+                    new_snap: Some(snap.as_ref()),
+                    old_thread_entries: prev_out.thread_entries.as_ref(),
+                    new_thread_entries: out.thread_entries.as_ref(),
+                    skip_inv,
+                    ..Default::default()
+                };
+                let ops = crate::delta::diff_with_snaps(&prev_out.value, &out.value, &sc)
+                    .expect("delta diff must succeed");
+                let ops_full = crate::delta::diff(prev_full, &full).expect("full diff must succeed");
+                assert_eq!(ops, ops_full, "delta::diff_with_snaps vs full diff mismatch at {label} (pq={pq:?}, skip_inv={skip_inv})");
+                let patched = crate::delta::apply(&ops, prev_full);
+                assert_eq!(patched, full, "delta apply mismatch at {label} (pq={pq:?}, skip_inv={skip_inv})");
+            }
+            (out, full)
+        };
+
+        // 1. Empty query -> warms InvariantCache
+        let (o0, f0) = run_step("empty", &st, now_s, "", None);
+        assert_eq!(f0["shown"]["rooms"].as_array().unwrap().len(), 20);
+        let inv0 = Arc::clone(o0.snap.as_ref().unwrap().inv.as_ref().unwrap());
+
+        // 2. Non-empty query "alpha": shared_inv reused by Arc::ptr_eq, rooms filtered to 2, sideTabs crew weight matches cold
+        let (o1, f1) = run_step("query-alpha-1", &st, now_s, "alpha", Some((&o0, &f0)));
+        assert_eq!(f1["shown"]["rooms"].as_array().unwrap().len(), 2);
+        let inv1 = o1.snap.as_ref().unwrap().inv.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&inv0.rooms, &inv1.rooms), "unfiltered rooms Arc must be shared across query");
+        assert!(Arc::ptr_eq(&inv0.groups_to, &inv1.groups_to), "groupsTo Arc must be shared across query");
+
+        // 3. Unrelated project thread update while searching "alpha": incremental ProjectsCache + shared_inv + delta parity
+        assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t_07_00","title":"Gamma renamed","at":now_s + 1})));
+        let (o2, f2) = run_step("query-alpha-after-unrelated-update", &st, now_s + 1, "alpha", Some((&o1, &f1)));
+        assert_eq!(f2["shown"]["rooms"].as_array().unwrap().len(), 2);
+
+        // 4. Switch query to "beta", then back to ""
+        let (o3, f3) = run_step("query-beta", &st, now_s + 1, "beta", Some((&o2, &f2)));
+        assert_eq!(f3["shown"]["rooms"].as_array().unwrap().len(), 2);
+        let (_o4, f4) = run_step("query-cleared", &st, now_s + 1, "", Some((&o3, &f3)));
+        assert_eq!(f4["shown"]["rooms"].as_array().unwrap().len(), 20);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_query_inv_projects_and_delta() {
+        let _lock = super::super::sections::proj_row_cache_test_lock();
+        super::super::sections::clear_proj_row_cache();
+        crate::sidebar::clear_plan_caches();
+
+        let now_s = 1_750_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now_s - 10_000})));
+        for pi in 0..80usize {
+            let pid = format!("p{pi:03}");
+            let title = format!("Project {pi:03}");
+            assert!(st.apply(&json!({"$":"ProjectCreated","id":pid,"title":title,"root":format!("/home/user/ws/{pid}"),"at":now_s - 2_000_000})));
+            for ti in 0..25usize {
+                let tid = format!("t_{pi:03}_{ti:02}");
+                assert!(st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {pi}-{ti}"),"at":now_s - 1000 - (pi as u64 * 60 + ti as u64 * 2)})));
+            }
+        }
+        assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t_000_00","persona":"Helper","color":"#ff0000","at":now_s - 5000})));
+        for ri in 0..390usize {
+            let rid = format!("r_{ri:03}");
+            let rname = if ri < 3 { format!("Proj0 Room {ri}") } else { format!("Room {ri:03}") };
+            assert!(st.apply(&json!({"$":"RoomSet","id":rid,"name":rname,"kind":"room","members":"bot:b1","at":now_s - 4000})));
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let reg_keep: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let mirrors = crate::mirror::Mirrors::default();
+        let empty_far: HashMap<String, String> = HashMap::new();
+        let empty_marks: HashMap<String, Value> = HashMap::new();
+        let empty_rows: HashMap<String, Value> = HashMap::new();
+        let un = Unified { far: &empty_far, marks: &empty_marks, rows: &empty_rows, here: "desk" };
+
+        let make_req = |ts: u64, pq: &str| {
+            json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": ts * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": "t_000_00"},
+                "session": {"sel": "t_000_00", "open": {}, "drafts": {"@f.pq": pq}, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": "t_000_00", "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            })
+        };
+
+        let merged = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let cm = super::super::merged::CachedMerged::from_merged(&merged, &st, &[]);
+        let wk = WorldKey::of(&st, &[], &mirrors, 0);
+        let req_q = make_req(now_s, "proj0");
+
+        // Warm caches
+        let warm = rt.block_on(async {
+            recent_unified_with_merged_env_presented(&st, &[], &un, None, &req_q, ViewEnv {
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                cached_merged: Some(&cm),
+                mirrors: Some(&mirrors),
+                reg_keep: Some(&reg_keep),
+                defer_snap: true,
+                ..ViewEnv::default()
+            }).unwrap()
+        });
+        let warm_cold = rt.block_on(async {
+            recent_unified_with_merged_env_presented(&st, &[], &un, None, &req_q, ViewEnv {
+                cache: None,
+                world_key: None,
+                cached_merged: Some(&cm),
+                mirrors: Some(&mirrors),
+                reg_keep: Some(&reg_keep),
+                defer_snap: false,
+                ..ViewEnv::default()
+            }).unwrap()
+        });
+
+        let iters = 30usize;
+        // Apples-to-apples workload: active sidebar search (`@f.pq = "proj0"`) while `side_sel`
+        // alternates between two threads (so SidebarSnap misses, InvariantCache hits, and view.delta runs).
+        let make_sel_req = |sel: &str, pq: &str| {
+            json!({
+                "action": "",
+                "value": "",
+                "hub": "h1",
+                "now": now_s * 1000,
+                "generation": "1",
+                "epoch": "1",
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "noOverlay": true,
+                "target": {"kind": "thread", "id": sel},
+                "session": {"sel": sel, "open": {}, "drafts": {"@f.pq": pq}, "rid": 1},
+                "local": {"local.native.sidebar.key": "00112233445566778899aabbccddeeff", "local.native.sidebar.context": "{\"viewId\":\"v1\"}", "local.native.sidebar.pages": "{}"},
+                "page": {"thread": sel, "rows": [], "before": 0, "hasMore": false},
+                "hubInfo": {"models": "[]", "modelsProbedHere": true},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}
+            })
+        };
+
+        // BEFORE: old `!query.is_empty()` behavior (no zero_clone_inv / no shared_inv -> deep clone + deep diff of rooms, groupsTo, jump)
+        let mut before_present_ns = 0u128;
+        let mut before_delta_ns = 0u128;
+        let mut prev_cold = warm_cold;
+        for i in 0..iters {
+            let sel = if i % 2 == 0 { "t_000_00" } else { "t_000_01" };
+            let r = make_sel_req(sel, "proj0");
+            let t0 = std::time::Instant::now();
+            let cur = rt.block_on(async {
+                recent_unified_with_merged_env_presented(&st, &[], &un, None, &r, ViewEnv {
+                    cache: None,
+                    world_key: None,
+                    cached_merged: Some(&cm),
+                    mirrors: Some(&mirrors),
+                    reg_keep: Some(&reg_keep),
+                    defer_snap: false,
+                    ..ViewEnv::default()
+                }).unwrap()
+            });
+            before_present_ns += t0.elapsed().as_nanos();
+            let t1 = std::time::Instant::now();
+            std::hint::black_box(crate::delta::diff(&prev_cold.value, &cur.value));
+            before_delta_ns += t1.elapsed().as_nanos();
+            prev_cold = cur;
+        }
+
+        // AFTER: defer_snap=true with zero_clone_inv + shared_inv + incremental ProjectsCache on !query.is_empty()
+        // Clear `sidebar` entries each iter to force the miss path (InvariantCache + ProjectsCache + delta) while keeping InvariantCache/ProjectsCache warm.
+        let mut after_present_ns = 0u128;
+        let mut after_delta_ns = 0u128;
+        let mut prev_warm = warm;
+        for i in 0..iters {
+            cache.lock().unwrap().sidebar.clear();
+            let sel = if i % 2 == 0 { "t_000_00" } else { "t_000_01" };
+            let r = make_sel_req(sel, "proj0");
+            let t0 = std::time::Instant::now();
+            let cur = rt.block_on(async {
+                recent_unified_with_merged_env_presented(&st, &[], &un, None, &r, ViewEnv {
+                    cache: Some(&cache),
+                    world_key: Some(&wk),
+                    cached_merged: Some(&cm),
+                    mirrors: Some(&mirrors),
+                    reg_keep: Some(&reg_keep),
+                    defer_snap: true,
+                    ..ViewEnv::default()
+                }).unwrap()
+            });
+            after_present_ns += t0.elapsed().as_nanos();
+            let skip_inv = prev_warm.snap.as_ref().zip(cur.snap.as_ref()).is_some_and(|(o, n)| o.inv_id != 0 && o.inv_id == n.inv_id);
+            let sc = crate::delta::SnapDiffCtx {
+                old_snap: prev_warm.snap.as_deref(),
+                new_snap: cur.snap.as_deref(),
+                old_thread_entries: prev_warm.thread_entries.as_ref(),
+                new_thread_entries: cur.thread_entries.as_ref(),
+                skip_inv,
+                ..Default::default()
+            };
+            let t1 = std::time::Instant::now();
+            std::hint::black_box(crate::delta::diff_with_snaps(&prev_warm.value, &cur.value, &sc));
+            after_delta_ns += t1.elapsed().as_nanos();
+            prev_warm = cur;
+        }
+
+        let bp = before_present_ns as f64 / 1e6 / iters as f64;
+        let ap = after_present_ns as f64 / 1e6 / iters as f64;
+        let bd = before_delta_ns as f64 / 1e6 / iters as f64;
+        let ad = after_delta_ns as f64 / 1e6 / iters as f64;
+        eprintln!(
+            "BENCH Target1 (!query.is_empty(), 80p/2000t/390r): present before={bp:.3}ms after={ap:.3}ms ({:.1}x) | view.delta before={bd:.3}ms after={ad:.3}ms ({:.1}x)",
+            bp / ap.max(0.0001),
+            bd / ad.max(0.0001),
+        );
     }
 
 }

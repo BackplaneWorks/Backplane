@@ -1501,6 +1501,7 @@ struct CachedTimeline {
     watched_titles: Vec<(String, String)>,
     /// the references the messages name and what they were called (reflabel.rs)
     watched_labels: Vec<(md::refs::Ref, Option<super::reflabel::Label>)>,
+    label_rev: std::sync::atomic::AtomicU64,
     watched_projects: Vec<super::mailpush::ProjectWatch>,
     watched_refs: Vec<WatchedRefMsg>,
     has_machine_refs: bool,
@@ -1569,6 +1570,37 @@ fn cached_refs_valid(e: &CachedTimeline, st: &State) -> bool {
     true
 }
 
+/// Conservative O(1) stamp over every state field that `reflabel::Names::label` can read
+/// (local + far `state_id`, `ref_rev`, `rooms_rev`, `bots_meta_rev`, far machine names, and `here_gen`).
+/// Any create/rename/move/delete of a thread, project, room, or bot bumps `ref_rev` (plus `rooms_rev` /
+/// `bots_meta_rev`), so when `label_stamp` matches `CachedTimeline::label_rev`, `watched_labels` is
+/// guaranteed unchanged in O(1) with zero locks and zero allocations.
+#[inline]
+fn label_stamp(projects: &super::mailpush::Projects) -> u64 {
+    #[inline(always)]
+    fn mix(h: u64, v: u64) -> u64 {
+        (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95)
+    }
+    let mut h: u64 = 0x9e37_79b9_7f4a_7c15;
+    let l = projects.local;
+    h = mix(h, l.state_id.0);
+    h = mix(h, l.ref_rev);
+    h = mix(h, l.rooms_rev);
+    h = mix(h, l.bots_meta_rev);
+    h = mix(h, super::reflabel::here_gen());
+    h = mix(h, projects.far.len() as u64);
+    for (m, f) in projects.far {
+        let (a, b) = hash_bytes_128(m.as_bytes());
+        h = mix(h, a);
+        h = mix(h, b);
+        h = mix(h, f.state_id.0);
+        h = mix(h, f.ref_rev);
+        h = mix(h, f.rooms_rev);
+        h = mix(h, f.bots_meta_rev);
+    }
+    h
+}
+
 fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, projects: &super::mailpush::Projects) -> bool {
     if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
     if e.watched_mimg_ver.is_some_and(|v| v != crate::files::mimg::paths_version()) { return false; }
@@ -1582,9 +1614,13 @@ fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, proje
         }
     }
     if !e.watched_labels.is_empty() {
-        let here = super::reflabel::here();
-        let names = super::reflabel::Names { local: projects.local, far: projects.far, here: &here };
-        if e.watched_labels.iter().any(|(r, l)| names.label(r, &e.key.thread) != *l) { return false; }
+        let cur_stamp = label_stamp(projects);
+        if e.label_rev.load(std::sync::atomic::Ordering::Relaxed) != cur_stamp {
+            let here = super::reflabel::here();
+            let names = super::reflabel::Names { local: projects.local, far: projects.far, here: &here };
+            if e.watched_labels.iter().any(|(r, l)| names.label(r, &e.key.thread) != *l) { return false; }
+            e.label_rev.store(cur_stamp, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     for (tid, title) in &e.watched_titles {
         if st.threads.get(tid).map(|t| t.title.as_str()).unwrap_or("") != title.as_str() {
@@ -1625,6 +1661,7 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
             }
             if needs_skill_poke {
                 if let Some((ref cwd, ..)) = hit.watched_skill_scope {
+                    let _nb = crate::agents::skills::NonblockingSkillsGuard::enter();
                     let _ = try_refs(|| crate::agents::skills::popup_index(cwd));
                 }
             }
@@ -2450,14 +2487,18 @@ pub(super) fn thread_with_projects(
             Some(val)
         }).collect()
     };
-    let here_name = super::reflabel::here();
-    let names = super::reflabel::Names { local: projects.local, far: projects.far, here: &here_name };
+    let here_cell: std::cell::OnceCell<String> = std::cell::OnceCell::new();
+    let label_for = |r: &md::refs::Ref| -> Option<super::reflabel::Label> {
+        let here = here_cell.get_or_init(super::reflabel::here);
+        let names = super::reflabel::Names { local: projects.local, far: projects.far, here };
+        names.label(r, thread)
+    };
     // the reply being written names its references too (its paragraphs are kept by their text, so the names go on a copy)
     let paras = |backend: bool| -> Vec<std::sync::Arc<Value>> {
         paras(backend).into_iter().map(|p| {
             if !p["text"].as_str().is_some_and(super::reflabel::may) { return p }
             let mut v = std::sync::Arc::unwrap_or_clone(p);
-            if let Some(b) = v.get_mut("blocks").and_then(Value::as_array_mut) { super::reflabel::apply(b, &mut |r| names.label(r, thread)) }
+            if let Some(b) = v.get_mut("blocks").and_then(Value::as_array_mut) { super::reflabel::apply(b, &mut |r| label_for(r)) }
             std::sync::Arc::new(v)
         }).collect()
     };
@@ -2596,7 +2637,7 @@ pub(super) fn thread_with_projects(
                 if e["text"].as_str().is_some_and(super::reflabel::may) {
                     let mut name = |r: &md::refs::Ref| {
                         if let Some((_, l)) = watched_labels.iter().find(|(k, _)| k == r) { return l.clone() }
-                        let l = names.label(r, thread);
+                        let l = label_for(r);
                         watched_labels.push((r.clone(), l.clone()));
                         l
                     };
@@ -2728,6 +2769,7 @@ pub(super) fn thread_with_projects(
                 watched_settings: ws,
                 watched_titles,
                 watched_labels,
+                label_rev: std::sync::atomic::AtomicU64::new(label_stamp(projects)),
                 watched_projects,
                 watched_refs,
                 has_machine_refs,
@@ -2790,6 +2832,7 @@ pub(super) fn thread_with_projects(
                     watched_settings: ws,
                     watched_titles,
                     watched_labels,
+                    label_rev: std::sync::atomic::AtomicU64::new(label_stamp(projects)),
                     watched_projects,
                     watched_refs,
                     has_machine_refs,
@@ -4050,6 +4093,162 @@ mod tests {
             "BENCH timeline ref_rev bump: before={before_ref_ms:.3}ms after={after_ref_ms:.3}ms ({:.1}x) | intra-turn tool append: before={before_ref_ms:.3}ms after={after_intra_ms:.3}ms ({:.1}x)",
             before_ref_ms / after_ref_ms.max(0.0001),
             before_ref_ms / after_intra_ms.max(0.0001),
+        );
+    }
+
+    #[test]
+    fn timeline_watched_labels_invalidation_and_steady_state_hit() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1798070661-1","title":"Alpha","root":"/w/a","at":1})));
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1798070661-2","title":"Beta","root":"/w/b","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1798070661-100","project":"p1798070661-1","title":"Main","provider":"claude","model":"opus","at":2})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1798070661-101","project":"p1798070661-1","title":"SubWork","provider":"claude","model":"opus","at":2})));
+        assert!(st.apply(&json!({"$":"RoomSet","id":"r1798070661-3","name":"DesignRoom","kind":"room","members":"","at":2})));
+        assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"HelperBot","thread":"t1798070661-100","color":"#ff0000","at":2})));
+
+        let rows = vec![
+            json!(["2", "2", "a1", "t1798070661-100", "", "msg", "assistant", "", "See t1798070661-101, backplane://project/p1798070661-2, r1798070661-3, and backplane://bot/b1.", "2002"]),
+            json!(["1", "1", "u1", "t1798070661-100", "", "msg", "user", "", "Check refs", "2000"]),
+        ];
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+        let p = json!({"page": {"thread": "t1798070661-100", "rows": rows, "pageSize": 40}, "now": 3000_000u64});
+
+        let render = |st: &State| {
+            let (_, _, de, _) = thread_object_checked_with_session_and_info_defer(st, "h", "t1798070661-100", &p, &session, &hub_info, "", false, true).unwrap();
+            let de = de.unwrap();
+            (de.base_id, serde_json::to_string(&de.materialize()).unwrap())
+        };
+
+        let (id0, j0) = render(&st);
+        assert!(j0.contains("%Alpha · SubWork"), "{j0}");
+        assert!(j0.contains("%Beta"), "{j0}");
+        assert!(j0.contains("#DesignRoom"), "{j0}");
+        assert!(j0.contains("@HelperBot"), "{j0}");
+
+        // 1. Steady-state cache hit keeps exact same base_id
+        let (id1, _) = render(&st);
+        assert_eq!(id1, id0, "steady-state cache hit must keep base_id");
+
+        // 2. Unrelated thread creation bumps ref_rev -> must still hit cache and advance label_rev
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1798070661-999","project":"p1798070661-1","title":"Unrelated","provider":"claude","model":"opus","at":3})));
+        let (id2, _) = render(&st);
+        assert_eq!(id2, id0, "unrelated ref_rev bump must not rebuild timeline");
+        let empty_joined = std::collections::HashMap::new();
+        let projects = super::super::mailpush::Projects { local: &st, far: &[], joined: &empty_joined };
+        let expected_stamp = label_stamp(&projects);
+        {
+            let g = timeline_cache().lock().unwrap();
+            let e = g.iter().find(|e| e.entries_id == id0).unwrap();
+            assert_eq!(e.label_rev.load(std::sync::atomic::Ordering::Relaxed), expected_stamp, "label_rev should advance to current label_stamp");
+        }
+
+        // 3. ThreadRenamed invalidates immediately
+        assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t1798070661-101","title":"RenamedSub","at":4})));
+        let (id3, j3) = render(&st);
+        assert_ne!(id3, id0, "ThreadRenamed must invalidate TimelineCache");
+        assert!(j3.contains("%Alpha · RenamedSub"), "{j3}");
+
+        // 4. ThreadProjectSet invalidates immediately
+        assert!(st.apply(&json!({"$":"ThreadProjectSet","id":"t1798070661-101","project":"p1798070661-2","at":5})));
+        let (id4, j4) = render(&st);
+        assert_ne!(id4, id3, "ThreadProjectSet must invalidate TimelineCache");
+        assert!(j4.contains("%Beta · RenamedSub"), "{j4}");
+
+        // 5. ThreadDeleted invalidates immediately
+        assert!(st.apply(&json!({"$":"ThreadDeleted","id":"t1798070661-101","at":6})));
+        let (id5, j5) = render(&st);
+        assert_ne!(id5, id4, "ThreadDeleted must invalidate TimelineCache");
+        assert!(j5.contains("Unknown thread"), "{j5}");
+
+        // 6. Project rename (ProjectCreated) and ProjectRemoved invalidate immediately
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1798070661-2","title":"BetaRenamed","root":"/w/b","at":7})));
+        let (id6, j6) = render(&st);
+        assert_ne!(id6, id5, "Project rename must invalidate TimelineCache");
+        assert!(j6.contains("%BetaRenamed"), "{j6}");
+
+        assert!(st.apply(&json!({"$":"ProjectRemoved","id":"p1798070661-2","at":8})));
+        let (id7, j7) = render(&st);
+        assert_ne!(id7, id6, "ProjectRemoved must invalidate TimelineCache");
+        assert!(j7.contains("Unknown project"), "{j7}");
+
+        // 7. Room rename and RoomDeleted invalidate immediately
+        assert!(st.apply(&json!({"$":"RoomSet","id":"r1798070661-3","name":"DesignRoomV2","kind":"room","members":"","at":9})));
+        let (id8, j8) = render(&st);
+        assert_ne!(id8, id7, "RoomSet rename must invalidate TimelineCache");
+        assert!(j8.contains("#DesignRoomV2"), "{j8}");
+
+        // 8. Bot rename invalidates immediately
+        assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"SuperBot","thread":"t1798070661-100","color":"#ff0000","at":10})));
+        let (id9, j9) = render(&st);
+        assert_ne!(id9, id8, "BotSet rename must invalidate TimelineCache");
+        assert!(j9.contains("@SuperBot"), "{j9}");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_timeline_watched_labels_cache_hit() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1798070661-1","title":"Backplane","root":"/w/bp","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1798070661-0","project":"p1798070661-1","title":"Main","provider":"claude","model":"opus","at":2})));
+        let mut refs_text = String::from("Referenced threads: ");
+        for i in 1..=20usize {
+            let tid = format!("t1798070661-{i:04}");
+            assert!(st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1798070661-1","title":format!("Feature branch task {i}"),"provider":"claude","model":"opus","at":2})));
+            refs_text.push_str(&tid);
+            refs_text.push_str(", ");
+        }
+        let rows = vec![
+            json!(["2", "2", "a1", "t1798070661-0", "", "msg", "assistant", "", refs_text, "2002"]),
+            json!(["1", "1", "u1", "t1798070661-0", "", "msg", "user", "", "Summarize all", "2000"]),
+        ];
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+        let p = json!({"page": {"thread": "t1798070661-0", "rows": rows, "pageSize": 40}, "now": 3000_000u64});
+
+        // Prime cache
+        let (_, _, de0, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t1798070661-0", &p, &session, &hub_info, "", false, true).unwrap();
+        let base_id = de0.unwrap().base_id;
+        let watched_labels = {
+            let g = timeline_cache().lock().unwrap();
+            g.iter().find(|e| e.entries_id == base_id).unwrap().watched_labels.clone()
+        };
+        assert_eq!(watched_labels.len(), 20);
+
+        let iters = 2000usize;
+        // BEFORE: simulating per-tick `reflabel::here()` + re-evaluating every watched label on cache hit
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let here = super::super::reflabel::here();
+            let names = super::super::reflabel::Names { local: &st, far: &[], here: &here };
+            let ok = watched_labels.iter().all(|(r, l)| names.label(r, "t1798070661-0") == *l);
+            std::hint::black_box(ok);
+        }
+        let before_validation_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // AFTER: O(1) `label_stamp` validation vs old per-tick `reflabel::here()` + 20 `Names::label` rechecks
+        let empty_joined = std::collections::HashMap::new();
+        let projects = super::super::mailpush::Projects { local: &st, far: &[], joined: &empty_joined };
+        let t_stamp = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(label_stamp(&projects));
+        }
+        let after_validation_us = t_stamp.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t1798070661-0", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let after_hit_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let est_before_hit_us = after_hit_us + before_validation_us;
+
+        eprintln!(
+            "BENCH Target3 (present.timeline cache hit w/ 20 watched_labels): validation before={before_validation_us:.2}us after={after_validation_us:.3}us ({:.0}x) | full_hit est_before={est_before_hit_us:.2}us after={after_hit_us:.2}us",
+            before_validation_us / after_validation_us.max(0.001),
         );
     }
 }

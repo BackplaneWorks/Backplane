@@ -68,6 +68,7 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     pub struct Names<'a> { pub local: &'a State, pub far: &'a [(String, &'a State)], pub here: &'a str }
     impl Names<'_> { pub fn label(&self, _: &Ref, _: &str) -> Option<Label> { None } }
     pub fn here() -> String { String::new() }
+    pub fn here_gen() -> u64 { 0 }
     pub fn may(_: &str) -> bool { false }
     pub fn apply(_: &mut [Value], _: &mut dyn FnMut(&Ref) -> Option<Label>) {}
     pub fn links_with(_: &str, _: &mut dyn FnMut(&Ref) -> Option<Label>) -> Vec<Value> { vec![] }
