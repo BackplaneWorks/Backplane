@@ -589,7 +589,12 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "limits.set" => {
             let (key, val) = (s(p, "key"), s(p, "value"));
             match limits_set_request(key, val) {
-                Ok((method, params, stored)) => rpc(hub, c, method, params).await.map(|_| json!({"key": key, "value": stored})),
+                Ok((method, params, stored)) => rpc(hub, c, method, params).await.map(|_| {
+                    if key == crate::voice::AUTO_SEND {
+                        if let Some(voice) = hub.voice_service.get() { voice.auto_send_changed(); }
+                    }
+                    json!({"key": key, "value": stored})
+                }),
                 Err(e) => Err(err(e)),
             }
         }
