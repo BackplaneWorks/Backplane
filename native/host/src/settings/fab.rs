@@ -670,6 +670,15 @@ fn look_kept_racy(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, s
     (card, false)
 }
 
+/// Writes the goal and notes of the project in `cwd`. A file that is there and cannot be read (no right to, or not UTF-8) looked like no goal to the person, so it is not
+/// written over: the error is what they are told.
+fn write_intent(cwd: &Path, text: &str) -> Result<(), &'static str> {
+    let d = cwd.join(".backplane"); let f = d.join("intent.md");
+    if crate::kept::text(&f).is_err() { return Err("The goal was not saved: the file .backplane/intent.md already there cannot be read. Check that you may open it and that it is saved as UTF-8 text, then save again.") }
+    let w = || -> std::io::Result<()> { std::fs::create_dir_all(&d)?; std::fs::write(&f, format!("{text}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)) };
+    w().map_err(|_| "the intent could not be written")
+}
+
 /// The answer to `fab.look` / `fab.intent` (the hub calls this for `fab.look` itself, to keep the read for the view's policy, and the handler below for `fab.intent`).
 pub async fn reply(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value {
     let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
@@ -687,8 +696,8 @@ pub async fn reply(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value
         {
             let text = p.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
             let c2 = cwd.clone();
-            let w = tokio::task::spawn_blocking(move || -> std::io::Result<()> { let d = c2.join(".backplane"); std::fs::create_dir_all(&d)?; let f = d.join("intent.md"); std::fs::write(&f, format!("{text}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)) }).await;
-            if !matches!(w, Ok(Ok(()))) { return json!({"t":"reply","id":id,"ok":false,"error":"the intent could not be written"}) }
+            let w = tokio::task::spawn_blocking(move || write_intent(&c2, &text)).await.unwrap_or(Err("the intent could not be written"));
+            if let Err(e) = w { return json!({"t":"reply","id":id,"ok":false,"error":e}) }
         }
     }
     json!({"t":"reply","id":id,"ok":true,"result":look(hub, thread).await})
@@ -715,6 +724,21 @@ mod tests {
         let prob = json!({"parts":[{"name":"Main","kind":"pcb","from":null,"problems":["too big","odd"]},{"name":"Cover","kind":"3dp","from":4,"problems":[]}]});
         assert_eq!(note(&ps, &prob, true), "No estimate for Main (a.fab.json): too big; odd");
         assert_eq!(note(&ps, &json!({"error":"x"}), true), "", "a failed estimate says its error, not a part problem"); assert_eq!(note(&ps, &Value::Null, false), "");
+    }
+    #[test] fn a_goal_file_that_cannot_be_read_is_not_written_over() {
+        let d = tmp("intent-unread"); let f = d.join(".backplane/intent.md");
+        write_intent(&d, "# Goal\na lamp").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na lamp\n", "no file yet: made");
+        write_intent(&d, "# Goal\na fan").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na fan\n");
+        // as an editor saves it in Latin-1
+        let latin = b"# Goal\nein Verst\xe4rker\n"; std::fs::write(&f, latin).unwrap();
+        assert!(write_intent(&d, "# Goal\nx").unwrap_err().contains(".backplane/intent.md")); assert_eq!(std::fs::read(&f).unwrap(), latin);
+        #[cfg(unix)] {
+            // may be written, not read
+            std::fs::write(&f, "# Goal\nmine\n").unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o200)).unwrap();
+            if std::fs::read(&f).is_err() { // (root reads everything)
+                assert!(write_intent(&d, "# Goal\nx").is_err()); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\nmine\n");
+            }
+        }
     }
     static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test] fn only_https_or_loopback_order_servers_are_accepted() {
