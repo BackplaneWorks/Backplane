@@ -640,6 +640,7 @@ extension View {
 /// opens its page. `tall` is a row of the bench (Pinned, Recent): the ones a thumb goes for.
 struct DataSectionProject: View {
     let r: DSecRow; var faded = false; var tall = false; var toggleFold: () -> Void = {}
+    @Environment(\.dynamicTypeSize) private var size
     private var hasMeta: Bool { r.needsCount > 0 || r.running > 0 || r.dots.count > 1 || r.mark != nil }
     private func state(_ word: String, _ color: Color) -> some View {
         HStack(spacing: 4) {
@@ -655,10 +656,10 @@ struct DataSectionProject: View {
                     .buttonStyle(.plain).accessibilityLabel(streamed(Tr.t(r.folded ? "Show" : "Hide"))).accessibilityIdentifier("data.section.fold." + r.key).padding(.leading, -8).padding(.trailing, -14)
             } else { Color.clear.frame(width: 6, height: 44) }
             if r.icon == "backplane" { BrandMark(size: tall ? 16 : 14) } else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: tall ? 16 : 14)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok).frame(width: 20) }
-            // the name has the first line to itself; what is known of it goes under, so a long name and a busy project never squeeze each other
+            // the name has the width to itself and wraps; what is known of it goes under, so a long name and a busy project never squeeze each other
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                    Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(size.isAccessibilitySize ? 4 : 2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint) }
                 }
                 if hasMeta {
