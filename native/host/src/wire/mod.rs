@@ -282,7 +282,14 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
         "/hello" => {
             // Same definition as the fleet update gate. The Enterprise idle reaper
             // reads this public aggregate without a pairing credential.
-            let busy = hub.model().await.threads.values().filter(|t| t.turn == "running").count();
+            // Use `Model::active_turns` (O(|active_turns|)) instead of scanning all 15k+ threads under `model.read()`.
+            let busy = {
+                let m = hub.model().await;
+                m.active_turns
+                    .iter()
+                    .filter(|id| m.threads.get(*id).is_some_and(|t| t.turn == "running"))
+                    .count()
+            };
             let body = cbor::encode(&hello_body(&hub.cfg.version, &hub.cfg.commit, crate::copy::person_turn_allowed(), busy));
             response("200 OK", "application/cbor", "", &body)
         }

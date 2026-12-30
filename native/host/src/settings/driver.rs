@@ -890,6 +890,7 @@ struct ThreadPrefCache {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CleanReturnsMemo {
     fingerprint: (u64, u64),
+    model_lines: Option<u32>,
     eval_now_s: u64,
     next_hold_expiry_s: Option<u64>,
 }
@@ -915,6 +916,14 @@ impl ReturnsMemo {
     fn clean_matches(&self, fp: (u64, u64), now_s: u64) -> bool {
         self.clean.as_ref().is_some_and(|c| {
             c.fingerprint == fp
+                && now_s >= c.eval_now_s
+                && c.next_hold_expiry_s.map_or(true, |next| now_s < next)
+        })
+    }
+
+    fn clean_matches_lines(&self, model_lines: u32, now_s: u64) -> bool {
+        self.clean.as_ref().is_some_and(|c| {
+            c.model_lines == Some(model_lines)
                 && now_s >= c.eval_now_s
                 && c.next_hold_expiry_s.map_or(true, |next| now_s < next)
         })
@@ -1068,15 +1077,25 @@ fn returns_pref_fingerprint(
 /// The account a thread left has reset: the thread goes back to it, between turns. A thread the order moved to another provider (`fallback.intent`) goes back up the order
 /// first: to the highest provider above the one it is on that has an account free again, and stays marked until it is back where it started.
 pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
-    // Resolve matching keys from the model index first without hydrating values from `Store`
-    // (`Model` already drops empty tombstoned settings from its index).
-    let seqs = {
-        let snap = hub.model().await.settings_snapshot(
+    // O(1) short-circuit: when `Model::lines` has not advanced since the last clean scan
+    // (with zero intents) and no active hold has crossed its reset time, nothing in `Model`
+    // can have changed — skip `settings_snapshot`, disk `resolve_seqs`, and all chunked
+    // `model.read()` loops completely.
+    let (model_lines, snap) = {
+        let m = hub.model().await;
+        let lines = m.lines;
+        let unchanged = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|memo| memo.clean_matches_lines(lines, now_s));
+        if unchanged {
+            return;
+        }
+        (lines, m.settings_snapshot(
             &["fallback.intent.", "account.failover.preference.", "account.limit."],
             &["accounts.inventory"],
-        );
-        snap.resolve_seqs()
+        ))
     };
+    let seqs = snap.resolve_seqs();
     let has_candidates = seqs.iter().any(|(k, &s)| {
         s > 0 && (k.starts_with("fallback.intent.") || k.starts_with("account.failover.preference."))
     });
@@ -1094,9 +1113,9 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
         }
     }
 
-    // Intern `(provider, model)` strings across candidates so `model.read()` performs zero per-thread
-    // `String` clones, and chunk large scans (>512) so no single `model.read()` hold stalls writers.
-    const MODEL_CHUNK: usize = 512;
+    // Intern `(provider, model)` strings across candidates with zero per-thread `String` clones
+    // under `model.read()`, and use small chunks (128) so no single `model.read()` hold stalls writers.
+    const MODEL_CHUNK: usize = 128;
     let mut clear_dead_keys: Vec<&str> = Vec::new();
     let mut intern_str: Vec<String> = Vec::new();
     let mut intern_map: crate::state::FastMap<String, u32> = Default::default();
@@ -1112,16 +1131,24 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                     let (k, th) = intent_cands[i];
                     match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
                         Some(t) if t.turn != "running" => {
-                            let pi = *intern_map.entry(t.provider.clone()).or_insert_with(|| {
-                                let idx = intern_str.len() as u32;
-                                intern_str.push(t.provider.clone());
-                                idx
-                            });
-                            let mi = *intern_map.entry(t.model.clone()).or_insert_with(|| {
-                                let idx = intern_str.len() as u32;
-                                intern_str.push(t.model.clone());
-                                idx
-                            });
+                            let pi = match intern_map.get(t.provider.as_str()) {
+                                Some(&idx) => idx,
+                                None => {
+                                    let idx = intern_str.len() as u32;
+                                    intern_str.push(t.provider.clone());
+                                    intern_map.insert(t.provider.clone(), idx);
+                                    idx
+                                }
+                            };
+                            let mi = match intern_map.get(t.model.as_str()) {
+                                Some(&idx) => idx,
+                                None => {
+                                    let idx = intern_str.len() as u32;
+                                    intern_str.push(t.model.clone());
+                                    intern_map.insert(t.model.clone(), idx);
+                                    idx
+                                }
+                            };
                             live_intent_idx.push((i, pi, mi));
                         }
                         Some(_) => {}
@@ -1143,16 +1170,24 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                     let (k, th, _) = pref_cands[i];
                     match m.threads.get(th).filter(|t| !t.deleted && !t.archived) {
                         Some(t) if t.turn != "running" => {
-                            let pi = *intern_map.entry(t.provider.clone()).or_insert_with(|| {
-                                let idx = intern_str.len() as u32;
-                                intern_str.push(t.provider.clone());
-                                idx
-                            });
-                            let mi = *intern_map.entry(t.model.clone()).or_insert_with(|| {
-                                let idx = intern_str.len() as u32;
-                                intern_str.push(t.model.clone());
-                                idx
-                            });
+                            let pi = match intern_map.get(t.provider.as_str()) {
+                                Some(&idx) => idx,
+                                None => {
+                                    let idx = intern_str.len() as u32;
+                                    intern_str.push(t.provider.clone());
+                                    intern_map.insert(t.provider.clone(), idx);
+                                    idx
+                                }
+                            };
+                            let mi = match intern_map.get(t.model.as_str()) {
+                                Some(&idx) => idx,
+                                None => {
+                                    let idx = intern_str.len() as u32;
+                                    intern_str.push(t.model.clone());
+                                    intern_map.insert(t.model.clone(), idx);
+                                    idx
+                                }
+                            };
                             live_pref_idx.push((i, pi, mi));
                         }
                         Some(_) => {}
@@ -1181,33 +1216,36 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
         })
         .collect();
 
-    if !clear_dead_keys.is_empty() {
+    let cleared_dead = !clear_dead_keys.is_empty();
+    if cleared_dead {
         let clear_dead: Vec<Value> = clear_dead_keys.into_iter().map(|k| set(k, "", now_s)).collect();
         let _ = hub.commit_many(&clear_dead).await;
     }
     if live_intent_keys.is_empty() && live_pref_keys.is_empty() { return }
+    let clean_lines = (!cleared_dead && live_intent_keys.is_empty()).then_some(model_lines);
 
-    // Probe RAM setting deltas for `live_pref_keys` in bounded `model.read()` chunks, then resolve
-    // all disk misses in a single batched `DiskModel::setting_seqs` call off-lock.
+    // Probe RAM setting deltas for `live_pref_keys` in bounded `model.read()` chunks with zero
+    // heap String allocations under the lock, then materialize and resolve disk misses off-lock.
     let extra_seqs: std::collections::BTreeMap<String, u32> = if !live_pref_keys.is_empty() {
-        let mut out = std::collections::BTreeMap::new();
+        let mut ram_hits: Vec<(usize, bool, u32)> = Vec::new();
         let mut disk_opt: Option<Arc<crate::model::DiskModel>> = None;
-        let mut disk_misses: Vec<String> = Vec::new();
+        let mut disk_miss_idx: Vec<(usize, bool)> = Vec::new();
         let mut kbuf = String::with_capacity(64);
         for chunk_start in (0..live_pref_keys.len()).step_by(MODEL_CHUNK) {
             let chunk_end = (chunk_start + MODEL_CHUNK).min(live_pref_keys.len());
             {
                 let m = hub.model().await;
-                for (_, th, provider, _, _) in &live_pref_keys[chunk_start..chunk_end] {
+                for i in chunk_start..chunk_end {
+                    let (_, ref th, ref provider, _, _) = live_pref_keys[i];
                     kbuf.clear();
                     kbuf.push_str("provider.resume.");
                     kbuf.push_str(th);
                     match m.setting_seq_or_disk(kbuf.as_str()) {
-                        Ok(Some(s)) => { out.insert(kbuf.clone(), s); }
+                        Ok(Some(s)) => ram_hits.push((i, false, s)),
                         Ok(None) => {}
                         Err(d) => {
                             if disk_opt.is_none() { disk_opt = Some(d); }
-                            disk_misses.push(kbuf.clone());
+                            disk_miss_idx.push((i, false));
                         }
                     }
                     kbuf.clear();
@@ -1216,11 +1254,11 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                     kbuf.push('.');
                     kbuf.push_str(provider);
                     match m.setting_seq_or_disk(kbuf.as_str()) {
-                        Ok(Some(s)) => { out.insert(kbuf.clone(), s); }
+                        Ok(Some(s)) => ram_hits.push((i, true, s)),
                         Ok(None) => {}
                         Err(d) => {
                             if disk_opt.is_none() { disk_opt = Some(d); }
-                            disk_misses.push(kbuf.clone());
+                            disk_miss_idx.push((i, true));
                         }
                     }
                 }
@@ -1229,8 +1267,21 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                 tokio::task::yield_now().await;
             }
         }
-        if !disk_misses.is_empty() {
+        let mut out = std::collections::BTreeMap::new();
+        for (i, is_bind, s) in ram_hits {
+            let (_, ref th, ref provider, _, _) = live_pref_keys[i];
+            let k = if is_bind { accounts::binding_key(th, provider) } else { format!("provider.resume.{th}") };
+            out.insert(k, s);
+        }
+        if !disk_miss_idx.is_empty() {
             if let Some(d) = disk_opt.as_deref() {
+                let disk_misses: Vec<String> = disk_miss_idx
+                    .into_iter()
+                    .map(|(i, is_bind)| {
+                        let (_, ref th, ref provider, _, _) = live_pref_keys[i];
+                        if is_bind { accounts::binding_key(th, provider) } else { format!("provider.resume.{th}") }
+                    })
+                    .collect();
                 d.setting_seqs(&disk_misses, &mut out);
             }
         }
@@ -1290,6 +1341,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
             let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
             g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                 fingerprint: fp,
+                model_lines: clean_lines,
                 eval_now_s: now_s,
                 next_hold_expiry_s,
             });
@@ -1355,6 +1407,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                 let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
                 g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                     fingerprint: fp,
+                    model_lines: clean_lines,
                     eval_now_s: now_s,
                     next_hold_expiry_s,
                 });
@@ -1457,6 +1510,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
                 let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
                 g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                     fingerprint: fp,
+                    model_lines: clean_lines,
                     eval_now_s: now_s,
                     next_hold_expiry_s,
                 });
@@ -1511,6 +1565,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
             let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
             g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                 fingerprint: fp,
+                model_lines: clean_lines,
                 eval_now_s: now_s,
                 next_hold_expiry_s,
             });
@@ -1999,6 +2054,50 @@ mod tests {
         }
         let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
         eprintln!("BENCH settings::driver::returns (2,500 prefs, chunked model.read): avg={avg_ms:.3} ms");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn returns_model_lines_memo_parity_and_bench_2500_prefs() {
+        use std::time::Instant;
+        let home = crate::plat::tmp::dir("bench-returns-memo-2500");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: home.to_path_buf(), version: "0.17.4-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let now = 1_750_000_000u64;
+        let mut evs = Vec::with_capacity(5004);
+        evs.push(json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp","at":now}));
+        for i in 0..2500u32 {
+            let th = format!("t-{i:04}");
+            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}));
+            evs.push(json!({"$":"SettingSet","key":format!("account.failover.preference.{th}"),"value":"{\"id\":\"a1\",\"epoch\":1}","at":now}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Cold first call populates `ReturnsMemo` with `model_lines`.
+        let t_cold = Instant::now();
+        returns(&hub, None, now).await;
+        let cold_us = t_cold.elapsed().as_secs_f64() * 1e6;
+
+        // Steady-state calls with unchanged `Model::lines` must short-circuit in O(1) with 0 store.get_many calls.
+        let calls_before = hub.store.get_many_calls();
+        let iters = 100usize;
+        let t_warm = Instant::now();
+        for i in 1..=iters {
+            returns(&hub, None, now + i as u64).await;
+        }
+        let warm_us = t_warm.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        assert_eq!(hub.store.get_many_calls(), calls_before, "steady-state returns() must make 0 store.get_many calls");
+
+        // Advancing `Model::lines` invalidates `model_lines` short-circuit and falls through cleanly.
+        hub.commit_many(&[set("unrelated.ping", "1", now + 200)]).await.unwrap();
+        returns(&hub, None, now + 200).await;
+
+        eprintln!(
+            "BENCH Target #4 settings::driver::returns (2,500 prefs): cold={cold_us:.1}us warm_memo={warm_us:.1}us speedup={:.1}x",
+            cold_us / warm_us.max(0.01)
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

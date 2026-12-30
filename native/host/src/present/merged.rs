@@ -187,12 +187,33 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
             let cap = if include_threads { s.pebble.project_visible_count(pid) } else { 0 };
             let mut max_act = 0u64;
             let mut vec = Vec::with_capacity(cap);
-            for tid in s.pebble.project_visible_thread_ids(pid) {
-                let Some((k, t)) = s.threads.get_key_value(tid) else { continue };
-                if t.deleted || (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(k) { continue }
-                let act = t.activity.max(t.created);
-                if act > max_act { max_act = act; }
-                if include_threads {
+            if !include_threads {
+                // O(1) project activity via `project_best_live` instead of scanning all 15k+ threads.
+                // Falls back to scanning `project_visible_thread_ids` only when invalidated (`None`).
+                match s.pebble.project_best_live(pid) {
+                    Some("") => {}
+                    Some(best_id) => {
+                        if let Some(t) = s.threads.get(best_id) {
+                            if !t.deleted && (t.pebble_bits & crate::state::PB_RUN) == 0 && !crate::state::is_mail_run_id(best_id) {
+                                max_act = t.activity.max(t.created);
+                            }
+                        }
+                    }
+                    None => {
+                        for tid in s.pebble.project_visible_thread_ids(pid) {
+                            let Some((k, t)) = s.threads.get_key_value(tid) else { continue };
+                            if t.deleted || (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(k) { continue }
+                            let act = t.activity.max(t.created);
+                            if act > max_act { max_act = act; }
+                        }
+                    }
+                }
+            } else {
+                for tid in s.pebble.project_visible_thread_ids(pid) {
+                    let Some((k, t)) = s.threads.get_key_value(tid) else { continue };
+                    if t.deleted || (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(k) { continue }
+                    let act = t.activity.max(t.created);
+                    if act > max_act { max_act = act; }
                     vec.push((k.as_str(), t, act));
                 }
             }
