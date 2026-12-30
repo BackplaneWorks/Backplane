@@ -3168,8 +3168,8 @@ function mountApp(): void {
     );
 
     if (canOpenTarget) {
-      // a reconnect while a project's home is on show: the thread under it is opened again, the home stays
-      await openThread(targetId, homeProjectId !== "", preloadedOpen);
+      // a reconnect while a project's home or a swarm is on show: the thread under it is opened again, the page stays
+      await openThread(targetId, homeProjectId !== "" || selectedSwarmId !== "", preloadedOpen);
     } else {
       selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
       composer.setPickerContext("");
@@ -3183,7 +3183,11 @@ function mountApp(): void {
     }
     // still on show (nothing else was opened meanwhile): what it says is read again
     if (homeProjectId) openProjectHome(homeProjectId);
-    if (selectedSwarmId) swarmView.open(selectedSwarmId);
+    if (selectedSwarmId) {
+      sidebar.setSelected(`@room:${selectedSwarmId}`);
+      swarmView.open(selectedSwarmId);
+      void refreshRail(`@room:${selectedSwarmId}`, threadGen);
+    }
   }
 
   function preDispatchForTasks(
@@ -3208,9 +3212,8 @@ function mountApp(): void {
   /** Finished paragraphs of a reply being written, from a hub that has them (live-paras.ts). */
   const askParas = () => (hub.hasFeature("paras") ? { paras: 1 } : {});
 
-  async function openThread(threadId: string, keepHome = false, preloadedOpen: Promise<ThreadOpenReply> | null = null, showDesign?: (files?: DesignFiles) => void): Promise<void> {
-    if (!keepHome) closeProjectHome();
-    closeSwarm();
+  async function openThread(threadId: string, keepPage = false, preloadedOpen: Promise<ThreadOpenReply> | null = null, showDesign?: (files?: DesignFiles) => void): Promise<void> {
+    if (!keepPage) { closeProjectHome(); closeSwarm(); }
     const matchedBot = bots.find((b) => b.thread === threadId);
     const taskGen = threadGen + 1;
     if (matchedBot) {
@@ -3281,11 +3284,11 @@ function mountApp(): void {
     updateHeader();
 
     let th = threads.find((x) => x.id === threadId) ?? null;
-    if (!keepHome && th?.project) {
+    if (!keepPage && th?.project) {
       projectHostThread.set(rawProjectId(th.project), threadId);
     }
     const files = showDesign ? designFiles(() => hub.rpc<DesignPaths>("viewer.files", { thread: threadId })) : undefined;
-    if (!keepHome) {
+    if (!keepPage) {
       if (showDesign) showDesign(files);
       else restoreHostPaneState(threadId);
     }
@@ -3398,7 +3401,7 @@ function mountApp(): void {
         }).catch(() => {});
       }
       void watchMgmtForThread(threadId, gen, files);
-      if (!keepHome) {
+      if (!keepPage) {
         viewerController?.refreshHeader?.();
         secondaryViewerController?.refreshHeader?.();
       }
@@ -3477,9 +3480,9 @@ function mountApp(): void {
     } catch { /* ignore */ }
     if (gen !== threadGen) return;
 
-    if (!keepHome) void refreshRail(threadId, gen);
+    if (!keepPage) void refreshRail(threadId, gen);
     void watchMgmtForThread(threadId, gen, files);
-    if (!keepHome) {
+    if (!keepPage) {
       viewerController?.refreshHeader?.();
       secondaryViewerController?.refreshHeader?.();
     }
