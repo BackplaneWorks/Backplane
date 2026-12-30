@@ -2,7 +2,7 @@
 
 The script starts a private Linux display with Xvfb and i3. Install python-xlib, psutil and Pillow. For the web run also install Python Playwright and Google Chrome. Set `SOLIDCRAFT_BIN_DIR` to the directory containing both 0.77.0 executables, and `BACKPLANE_SOLIDCRAFT_WEB` to the unpacked 0.77.0 web bundle. These are the pinned releases from the hub's SolidCraft runtime and web modules.
 
-Build both binaries with the same profile. These measurements compare `4b5530a8a8` with the same checkout plus the code patch from `7cad57d52e`. The performance branch was subsequently rebased onto `b327e4a09e`. To reproduce the exact pair, apply just the code patch on top of the baseline in a worktree. Keep a copy of each baseline binary in scratch space before rebuilding. Run the same script with each pair. Run one measurement at a time. The output directory holds temporary hub credentials and should be deleted after collecting the JSONL files.
+Build both binaries with the same profile. The original measurements compare `4b5530a8a8` with the same checkout plus the initial patch (“Reduce per-pane SolidCraft discovery and isolate project monitors”). The orbit follow-up below uses a more recent baseline. Keep a copy of each baseline binary in scratch space before rebuilding. Run the same script with each pair. Run one measurement at a time. The output directory holds temporary hub credentials and should be deleted after collecting the JSONL files.
 
 ```sh
 . scripts/lib-bptmp.sh
@@ -24,13 +24,13 @@ python3 test/e2e/solidcraft-multi-perf.py "$hub" "$client" "$out/web" --web > "$
 - Each MCP sample starts one HTTP request per project concurrently, three rounds per tool. The script checks for tool errors, exports STEP and reads back each saved design's format and width. Wall time includes serialization and IPC. It does not isolate mutex wait time.
 - Chrome uses the real authenticated hub shell in same-origin iframes. The test requests WebGL2 with SwiftShader available. Engine time ends at TrunkApplicationStarted. Ready includes design staging, startup and opening. Resource Timing reports decoded bytes even for browser cache hits. Each frame gets a separate linear memory and saves a distinct width, checked on disk.
 
-## Measured results
+## Initial measurements before the orbit follow-up
 
 One sequential run of each binary per configuration on a shared 32-thread Linux workstation with an RTX 5080. Each native child had a 739 by 757 viewport. The first number is the baseline, the second is the branch. The [raw records](solidcraft-multi-perf.jsonl) include per-gesture CPU, RSS, GPU samples and each individual MCP request.
 
 ### Desktop discovery
 
-Each pane was walking the desktop on the main thread every 60 ms after attachment, asking for window properties synchronously, with duplicate dialog and parked-window searches. The new code batches discovery by level, uses root-window notifications for changes and reconciles once a second. Direct frame, focus and input checks retain their cadence.
+Each pane was walking the desktop on the main thread every 60 ms after attachment, asking for window properties synchronously, with duplicate dialog and parked-window searches. The initial patch batched discovery by level, used root-window notifications for changes and reconciled once a second. Direct frame, focus and input checks retained their cadence.
 
 | Running / visible | X11 queries in 3 s | Reduction | Main thread voluntary switches/s | Idle client CPU % | Idle editor CPU % | Idle editor RSS MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -116,6 +116,29 @@ To check sensitivity to the number of windows, run both binaries with `--count 2
 | 2 / 1 | 17640 → 1415 | 12.47× | 2953 → 680 | 3.7 → 2.0 | 49.4 → 53.5 | 50.5 → 54.0 | 51.5 → 57.4 |
 
 Removing the extra windows reduced the absolute amount of discovery work. The two-visible case still eliminated over 90% of those requests. Both runs showed lower orbit FPS with two visible editors. A reduction in window discovery overhead alone does not resolve this interaction slowdown.
+
+## Repeated orbit test
+
+The first run measured a single two-second gesture, always the first gesture after switching windows. To check for a persistent slowdown, repeat the same drag from the same camera. The test reads yaw and pitch on both sides of every timed gesture. It fails if the camera did not rotate or the viewport did not change. It also counts X11 tree and property queries during a separate drag, so tracing cannot inflate or depress measured FPS.
+
+Run this command four times in baseline, revised, revised, baseline order with new output directories. Keep the hub fixed at `6951eb7c98` to isolate client changes. Both clients use the fast profile. The test starts two visible editors and includes the first gesture in the results.
+
+```sh
+python3 test/e2e/solidcraft-multi-perf.py "$hub" "$client" "$(mktemp -d)/orbit" --count 2 --orbit-rounds 6
+```
+
+The revised client listens for container child changes and no longer asks for every frame and title at each tick. An active drag in either pane defers timer-driven discovery for up to four seconds. A new root window, a change in the host or a missing frame still triggers discovery immediately on the next tick. Focus and dialog ownership come from one X11 focus sample. The editor still renders its own frames.
+
+| Run | Orbit FPS by trial | Median FPS | Median first change (ms) | Idle queries (3 s) | Queries during traced gesture |
+| --- | --- | ---: | ---: | ---: | ---: |
+| oldA | 50.9, 45.9, 45.4, 45.0, 48.4, 54.5 | 47.15 | 43.0 | 55384 | 42853 |
+| newB | 51.9, 56.9, 54.9, 56.0, 56.0, 56.4 | 56.0 | 29.5 | 2628 | 1238 |
+| newC | 52.4, 52.9, 51.4, 55.0, 53.5, 55.4 | 53.2 | 29.5 | 2289 | 1254 |
+| oldD | 55.0, 55.9, 56.0, 56.4, 56.9, 56.4 | 56.2 | 29.0 | 57190 | 42248 |
+
+Over 12 drags per client version, median orbit FPS was 54.75 on main and 54.95 with the revised pane. Median first change was 30.0 and 29.5 ms respectively. All 24 drags changed the camera. The previous 34.5 FPS result did not recur. The difference between the two baseline runs illustrates the variation on this shared host. These results support parity in this workload, without establishing a general increase in FPS.
+
+The traced gestures included 85,101 tree and property queries on main and 2,492 on the revised pane, a 34.15× reduction. Idle queries fell from 112,574 to 4,917 across two three-second intervals, a 22.89× reduction. Median main-thread voluntary context switches during orbit fell from 8,967.5 to 578 per second. The [raw records](solidcraft-multi-perf.jsonl) for this comparison have a `run` field. The earlier records have a `build` field.
 
 ## Correctness checks
 
