@@ -86,10 +86,10 @@ impl Imp {
         *self = next;
     }
     fn flush_due(&mut self, generation: u64) {
-        if self.generation == generation && std::mem::take(&mut self.flushing) {
-            let _ = self.write_draft();
-        }
+        if self.generation == generation { self.settle(); }
     }
+    /// What the last letters changed is on its way to the disk.
+    pub fn settle(&mut self) { if std::mem::take(&mut self.flushing) { self.write_soon(); } }
     fn invalidate_preview(&mut self) {
         self.next.retain(|_, step| *step != Next::Preview);
         self.url.clear();
@@ -110,21 +110,31 @@ impl Imp {
     /// Write the draft through a temp file (0600). An error is said, not swallowed: a handoff never goes ahead on an unsaved receipt.
     /// The screen recording in progress, if any, taken (its drop stops the recorder).
     pub fn take_recording(&mut self) -> Option<capture::Recording> { self.rec.take() }
+    /// It is in its file when this returns: a handoff, GitHub's form and a change of hub go on from there.
     fn write_draft(&self) -> Result<(), String> {
-        use std::io::Write;
-        /* i18n-ok: drawn through tr */ if !self.ensure_dir() { return Err("Could not keep this draft on this device. Retry.".into()); }
+        /* i18n-ok: drawn through tr */ if super::small_files::now(&self.file("draft.json"), self.writing()) { Ok(()) } else { Err("Could not keep this draft on this device. Retry.".into()) }
+    }
+    /// The same, off the window's thread: nothing that comes next needs the file.
+    fn write_soon(&self) { super::small_files::soon(&self.file("draft.json"), self.writing()); }
+    /// The write of the draft as it is now.
+    fn writing(&self) -> impl FnOnce() -> bool + Send + 'static {
         let mut d = self.draft.clone(); d.scope = self.scope.clone();
-        /* i18n-ok: drawn through tr */ let text = serde_json::to_string(&d.to_json()).map_err(|_| "Could not keep this draft on this device. Retry.".to_string())?;
-        let (tmp, dst) = (self.file("draft.tmp"), self.file("draft.json"));
-        crate::plat::private_file(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&tmp, &dst))
-            /* i18n-ok: drawn through tr */ .map_err(|_| "Could not keep this draft on this device. Retry.".to_string())
+        let (dir, tmp, dst) = (self.dir.clone(), self.file("draft.tmp"), self.file("draft.json"));
+        move || {
+            use std::io::Write;
+            #[cfg(test)] super::small_files::count();
+            let Ok(text) = serde_json::to_string(&d.to_json()) else { return false };
+            crate::plat::private_dir(&dir) && crate::plat::private_file(&tmp).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&tmp, &dst)).is_ok()
+        }
     }
     fn read_draft(&self) -> Option<Draft> {
+        super::small_files::flush(); // a draft that is on its way to the file (nearly always: nothing is)
         if std::fs::metadata(self.file("draft.json")).map_or(true, |m| m.len() > 600_000) { return None }
         let d = Draft::from_json(&serde_json::from_str(&std::fs::read_to_string(self.file("draft.json")).ok()?).ok()?)?;
         (d.scope == self.scope).then_some(d)
     }
-    fn forget_files(&mut self) { for n in ["draft.json", "shot.png", "shot.jpg", "shot.webp", "recording.webm"] { let _ = std::fs::remove_file(self.file(n)); } self.shot = None; }
+    /// The draft goes in the order of its writes, or one that is still on its way would bring it back. The pictures go now: the next draft's have the same names.
+    fn forget_files(&mut self) { self.flushing = false; let draft = self.file("draft.json"); super::small_files::soon(&draft.clone(), move || std::fs::remove_file(draft).is_ok()); for n in ["shot.png", "shot.jpg", "shot.webp", "recording.webm"] { let _ = std::fs::remove_file(self.file(n)); } self.shot = None; }
     fn os() -> &'static str { std::env::consts::OS }
     fn version(&self) -> String { self.ctx["appVersion"].as_str().unwrap_or("unknown").to_string() }
     fn locked(&self) -> bool { self.busy || self.draft.locked() }
@@ -208,13 +218,14 @@ fn touch(this: &mut Backplane, cx: &mut Context<Backplane>) {
     cx.spawn(async move |weak, cx| { cx.background_executor().timer(Duration::from_millis(400)).await; let _ = weak.update(cx, |this, _| { this.screens.imp.flush_due(generation); }); }).detach();
 }
 fn save_now(this: &mut Backplane) -> Result<(), String> { this.screens.imp.write_draft() }
+fn save_soon(this: &mut Backplane) { this.screens.imp.write_soon() }
 
 pub fn toggle(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.imp.open { close(this, cx) } else { open(this, cx) }
 }
 fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.imp.rec.is_some() { return }   // a recording ends with its own Stop or Cancel
-    let _ = save_now(this); this.screens.imp.open = false; this.screens.imp.hidden = false; cx.notify();
+    save_soon(this); this.screens.imp.open = false; this.screens.imp.hidden = false; cx.notify();
 }
 /// Esc: close the panel if it is the thing on top.
 pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool { if this.screens.imp.open && this.screens.imp.rec.is_none() { close(this, cx); true } else { false } }
@@ -525,7 +536,7 @@ fn take_shot(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 Ok((bytes, path)) => {
                     let auto = std::mem::take(&mut this.screens.imp.auto_shot);
                     set_image(this, path.to_string_lossy().into_owned(), bytes, cx);
-                    if auto { if this.screens.imp.draft.internal { this.screens.imp.draft.inc_shot = true; } let _ = save_now(this); }
+                    if auto { if this.screens.imp.draft.internal { this.screens.imp.draft.inc_shot = true; } save_soon(this); }
                     /* i18n-ok: drawn through tr */ this.screens.imp.note = if auto { "Screenshot captured on open.".into() } else { "Screenshot refreshed.".into() };
                 }
                 /* i18n-ok: drawn through tr */ Err(e) => { this.screens.imp.auto_shot = false; this.screens.imp.note = format!("{e} Your draft and previous image are kept."); }
@@ -538,7 +549,7 @@ fn set_image(this: &mut Backplane, path: String, bytes: Vec<u8>, cx: &mut Contex
     let imp = &mut this.screens.imp;
     imp.shot = Some(Arc::new(Image::from_bytes(format_of(&path), bytes)));
     imp.draft.image = path; imp.draft.path.clear(); imp.draft.forget_report(); imp.review_open = false;
-    let _ = save_now(this); cx.notify();
+    save_soon(this); cx.notify();
 }
 fn choose_image(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.imp.locked() { return }
@@ -596,7 +607,7 @@ fn record_stop(this: &mut Backplane, cx: &mut Context<Backplane>) {
             let imp = &mut this.screens.imp; imp.hidden = false; imp.rec_text.clear();
             match result {
                 Ok((ms, path)) => { imp.draft.recording = path.to_string_lossy().into_owned(); imp.draft.recording_ms = ms; imp.draft.inc_rec = false; imp.draft.rec_reviewed = false; imp.draft.forget_report(); imp.review_open = false;
-                    /* i18n-ok: drawn through tr */ imp.note = "Recording saved locally. Play it, then select it to attach. Clips expire after 24 hours.".into(); let _ = save_now(this); }
+                    /* i18n-ok: drawn through tr */ imp.note = "Recording saved locally. Play it, then select it to attach. Clips expire after 24 hours.".into(); save_soon(this); }
                 Err(e) => imp.note = e,
             }
             cx.notify();
@@ -875,6 +886,23 @@ mod owner_tests {
         assert!(imp.flushing);
         assert_eq!(imp.read_draft().unwrap().text, "second");
         assert_eq!(Imp::new(&a.join("drafts"), None).read_draft().unwrap().text, "first");
+    }
+
+    #[test]
+    fn a_draft_is_kept_without_a_write_by_the_window_and_a_deleted_one_stays_away() {
+        use super::super::small_files::{flush, HERE};
+        let d = crate::tmp::dir("improve-soon"); let of = d.join("drafts");
+        let mut imp = Imp::new(&of, None);
+        for text in ["a", "ab", "abc"] { imp.draft.text = text.into(); imp.flushing = true; imp.flush_due(imp.generation); }
+        assert_eq!(Imp::new(&of, None).read_draft().unwrap().text, "abc", "read behind the writes");
+        // the window closes within the 400 ms after a letter
+        imp.draft.text = "abcd".into(); imp.flushing = true; imp.settle(); flush();
+        let kept: Value = serde_json::from_slice(&std::fs::read(imp.file("draft.json")).unwrap()).unwrap(); assert_eq!(Draft::from_json(&kept).unwrap().text, "abcd");
+        // sent: the write on its way does not bring it back
+        for _ in 0..20 { imp.write_soon(); } imp.forget_files(); flush(); assert!(!imp.file("draft.json").exists());
+        assert!(imp.write_draft().is_ok()); assert!(imp.file("draft.json").exists(), "there when a handoff goes on");
+        std::fs::remove_file(imp.file("draft.json")).unwrap(); std::fs::create_dir(imp.file("draft.json")).unwrap(); assert!(imp.write_draft().is_err(), "a handoff hears of a failure");
+        assert_eq!(HERE.with(|n| n.get()), 0);
     }
 
     #[cfg(target_os = "linux")]
