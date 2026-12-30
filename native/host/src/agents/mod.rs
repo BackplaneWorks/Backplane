@@ -311,10 +311,58 @@ impl Agents {
             }
             if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
-                // Read every batch (up to 4096 lines) OFF-LOCK, and fold in bounded 256-line
-                // write-lock chunks so `agents.world.write()` never stalls concurrent readers
-                // for 50–200ms during catch-up bursts (zero disk I/O under lock).
-                const WORLD_FOLD_CHUNK: usize = 256;
+                // Read every batch (up to 4096 lines) OFF-LOCK, and fold in bounded write-lock
+                // chunks capped by BOTH line count and parsed-JSON byte budget so bursts of large
+                // `MessagePosted`/`ActivityLogged` lines never stall concurrent readers for 50–200ms.
+                const WORLD_FOLD_CHUNK_LINES: usize = 256;
+                const WORLD_FOLD_CHUNK_BYTES: usize = 64 * 1024;
+                #[inline]
+                fn world_parses_event(line: &str) -> bool {
+                    matches!(
+                        crate::session::event_type(line),
+                        Some(
+                            "WorktreeSkipped"
+                                | "ThreadSettled"
+                                | "ThreadUnsettled"
+                                | "ThreadWoke"
+                                | "LockChanged"
+                                | "BotSet"
+                                | "BotDeleted"
+                                | "RoomSet"
+                                | "RoomDeleted"
+                                | "TurnQueued"
+                                | "QueueTaken"
+                                | "QueueRemoved"
+                                | "QueueTakenOne"
+                                | "ThreadParentSet"
+                                | "ProjectRemoved"
+                                | "ThreadLaunched"
+                                | "TaskDelegated"
+                                | "TaskStateSet"
+                                | "TaskDelivered"
+                                | "WorkSet"
+                                | "AskOpened"
+                                | "AskClosed"
+                                | "ThreadRenamed"
+                                | "ThreadProjectSet"
+                                | "ProjectCreated"
+                                | "ThreadCreated"
+                                | "WorktreeSet"
+                                | "ProviderSet"
+                                | "ModesSet"
+                                | "SessionSet"
+                                | "TurnChanged"
+                                | "MessagePosted"
+                                | "ActivityLogged"
+                                | "UsageSet"
+                                | "SettingSet"
+                                | "TurnUsage"
+                                | "ThreadArchived"
+                                | "ThreadDeleted"
+                                | "ThreadForked"
+                        )
+                    )
+                }
                 loop {
                     let cur = self.world_seen.load(Acquire);
                     let total = self.hub.store.len();
@@ -327,7 +375,17 @@ impl Agents {
                     let mut off = 0usize;
                     let mut caught_up = false;
                     while off < lines.len() {
-                        let next = (off + WORLD_FOLD_CHUNK).min(lines.len());
+                        let max_next = (off + WORLD_FOLD_CHUNK_LINES).min(lines.len());
+                        let mut next = off;
+                        let mut parsed_bytes = 0usize;
+                        while next < max_next {
+                            let lb = if world_parses_event(&lines[next]) { lines[next].len() } else { 0 };
+                            if next > off && parsed_bytes + lb > WORLD_FOLD_CHUNK_BYTES {
+                                break;
+                            }
+                            parsed_bytes += lb;
+                            next += 1;
+                        }
                         let chunk_from = cur + off;
                         let chunk = &lines[off..next];
                         {

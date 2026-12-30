@@ -1398,12 +1398,13 @@ impl DeferredEntries {
         Self { base_id, base: std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(base).into()), tail }
     }
     pub fn base_hot(&self) -> crate::retained::PackedRef<'_> { self.base.get_hot() }
-    pub fn materialize(&self) -> Value { self.materialize_cow().into_owned() }
-    pub fn materialize_cow(&self) -> std::borrow::Cow<'_, Value> {
-        let mut base = self.base.get();
+    pub fn materialize(&self) -> Value {
+        let mut base = self.base_hot().into_owned();
         if !self.tail.is_empty() {
-            let rows = base.to_mut().as_array_mut().expect("timeline base array");
-            rows.extend(self.tail.iter().map(|v| (**v).clone()));
+            if let Some(rows) = base.as_array_mut() {
+                rows.reserve(self.tail.len());
+                rows.extend(self.tail.iter().map(|v| (**v).clone()));
+            }
         }
         base
     }

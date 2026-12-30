@@ -21,8 +21,31 @@ pub fn fuzzy_hit(title: &str, q: &str) -> bool {
     q.chars().flat_map(char::to_lowercase).all(|c| t.any(|x| x == c))
 }
 /// Palette.hit: every word of the query is somewhere in the text, whatever the case. For thread titles: they are many and long, and letters in order would match most of them.
+#[inline]
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() { return true; }
+    if needle.len() > haystack.len() { return false; }
+    let first = needle[0].to_ascii_lowercase();
+    let rest = &needle[1..];
+    let last_start = haystack.len() - needle.len();
+    for i in 0..=last_start {
+        if haystack[i].to_ascii_lowercase() == first
+            && haystack[i + 1..i + needle.len()]
+                .iter()
+                .zip(rest)
+                .all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+        {
+            return true;
+        }
+    }
+    false
+}
 pub fn word_hit(text: &str, q: &str) -> bool {
     if q.is_empty() { return true; }
+    if text.is_ascii() && q.is_ascii() {
+        let tb = text.as_bytes();
+        return q.split_whitespace().all(|w| contains_ascii_ci(tb, w.as_bytes()));
+    }
     let t = text.to_lowercase();
     q.to_lowercase().split_whitespace().all(|w| t.contains(w))
 }
