@@ -328,7 +328,7 @@ pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
                 "agent_response" => {
                     s.reached_model = true;
                     if idx != s.step { flush(s, &mut out); s.step = idx }
-                    let t = gs(u, "text_delta"); if !t.is_empty() { s.emitted_text = true; s.buf.push_str(t); out.push(ev("item.delta", json!({"text": t}))) }
+                    let t = gs(u, "text_delta"); if !t.is_empty() { s.buf.push_str(t); out.push(ev("item.delta", json!({"text": t}))) }
                     if state == "DONE" { flush(s, &mut out) }
                 }
                 "tool" => {
@@ -374,7 +374,7 @@ pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
     }
     out
 }
-fn flush(s: &mut St, out: &mut Vec<Value>) { if !s.buf.trim().is_empty() { out.push(ev("item.completed", json!({"item":{"type":"agent_message","text":std::mem::take(&mut s.buf)}}))) } s.buf.clear() }
+fn flush(s: &mut St, out: &mut Vec<Value>) { if !s.buf.trim().is_empty() { s.emitted_text = true; out.push(ev("item.completed", json!({"item":{"type":"agent_message","text":std::mem::take(&mut s.buf)}}))) } s.buf.clear() }
 
 #[cfg(test)]
 mod tests {
@@ -407,6 +407,16 @@ mod tests {
 {"event":"result","result":{"conversation_id":"C1","status":"SUCCESS","response":"","usage":{"input_tokens":5,"output_tokens":1},"denied_actions":[{"action":"command","display_name":"RunCommand"}]}}"#);
         assert!(!got.iter().any(|l| l.contains("thread.started")), "the thread's own conversation is kept");
         assert!(got[0].contains("not allowed to: RunCommand") && got[0].contains("\"notice\"")); assert!(got[1].contains("turn.completed"));
+    }
+    #[test] fn whitespace_does_not_hide_the_final_answer() {
+        for (delta, expected) in [("  \n", "answer"), ("live", "live")] {
+            let mut s = St::default();
+            line(&mut s, &json!({"event":"step_update","step_update":{"step_type":"agent_response","text_delta":delta}}));
+            let rows = line(&mut s, &json!({"event":"result","result":{"status":"SUCCESS","response":"answer"}}));
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["item"]["text"], expected);
+            assert_eq!(rows[1]["type"], "turn.completed");
+        }
     }
     #[test] fn quota_is_said_never_retried() {
         let mut s = St::default(); let got = feed(&mut s, r#"{"event":"result","result":{"status":"ERROR","error":"429 RESOURCE_EXHAUSTED"}}"#);
