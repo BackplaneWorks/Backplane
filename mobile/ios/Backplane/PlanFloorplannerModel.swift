@@ -9,6 +9,10 @@ struct PlanNoteDraft {
     var busy = false
     var problem = ""
 
+    static func afterSuccess(pageError: String, noteError: String) -> String {
+        pageError == noteError ? "" : pageError
+    }
+
     mutating func finish(error: String?) -> Bool {
         busy = false
         problem = error ?? ""
