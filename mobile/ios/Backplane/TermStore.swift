@@ -237,10 +237,10 @@ final class TermStore {
     func stop(_ key: String) { guard let c = client else { return }; Task { _ = try? await c.call("term.stop", ["key": key], as: DEmpty.self) } }
 
     // MARK: lists
-    func list(project: String) async -> [DTermRow]? {
-        guard let c = client else { return nil }
+    func list(project: String) async throws -> [DTermRow] {
+        guard let c = client else { throw DError(code: "OFFLINE", message: "Offline") }
         var p: [String: Any] = [:]; if !project.isEmpty { p["project"] = project }
-        return (try? await c.call("term.list", p, as: DTermList.self))?.terms
+        return try await c.call("term.list", p, as: DTermList.self).terms
     }
     /// A new login shell (in the project's folder, or the hub's home); its key.
     func newShell(project: String, cols: Int, rows: Int) async throws -> String {
