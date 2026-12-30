@@ -24,7 +24,7 @@ async fn hub(name: &str) -> crate::hub::TestHub {
 }
 /// the request, then the log lines it appended (the `at` stamp blanked) and the reply
 async fn ask(h: &Arc<Hub>, m: &str, p: Value) -> (Vec<Value>, Value) {
-    let n0 = h.store.len(); let (mut c, _) = h.connect(true);
+    let n0 = h.store.len(); let (mut c, _) = h.connect(true); ASKED.with(|a| *a.borrow_mut() = Some(h.clone()));
     let out = h.request(&mut c, &json!({"id":7,"m":m,"p":p})).await;
     let ev = h.store.range(n0, h.store.len()).unwrap().iter().map(|l| { let mut v: Value = serde_json::from_str(l).unwrap(); if v.get("at").is_some() { v["at"] = json!(0) } v })
         .collect();
@@ -200,9 +200,17 @@ impl super::seam::Seam for Rec {
         self.0.lock().unwrap().push(("interrupt", th.into(), String::new()));
         let hub = interrupt_hubs().lock().unwrap().get(th).cloned(); if let Some(h) = hub { let _ = h.commit(&json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":10})).await; } }) }
     fn start_queued<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async move { self.0.lock().unwrap().push(("start_queued", th.into(), text.into())); refusal(th) }) }
-    fn steer<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async move { self.0.lock().unwrap().push(("steer", th.into(), text.into())); refusal(th) }) }
-    fn start_one<'a>(&'a self, th: &'a str, text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async move { self.0.lock().unwrap().push(("start_one", th.into(), text.into())); refusal(th) }) }
+    fn steer<'a>(&'a self, th: &'a str, text: &'a str, with: Vec<Value>) -> crate::api::Fut<'a, Result<(), String>> { self.one("steer", th, text, with) }
+    fn start_one<'a>(&'a self, th: &'a str, text: &'a str, with: Vec<Value>) -> crate::api::Fut<'a, Result<(), String>> { self.one("start_one", th, text, with) }
 }
+impl Rec {
+    // agents' contract: `with` is logged when the agent takes the words, so not when it refuses; when it stops, nobody knows
+    fn one<'a>(&'a self, call: &'static str, th: &'a str, text: &'a str, with: Vec<Value>) -> crate::api::Fut<'a, Result<(), String>> {
+        let h = ASKED.with(|a| a.borrow().clone());
+        Box::pin(async move { self.0.lock().unwrap().push((call, th.into(), text.into())); let r = refusal(th);
+            if r.as_ref().map_or_else(|e| e == crate::agents::UNSURE, |_| true) { h.unwrap().commit_many(&with).await.unwrap(); } r }) }
+}
+thread_local! { /** the hub of this test's last `ask` */ static ASKED: std::cell::RefCell<Option<Arc<Hub>>> = const { std::cell::RefCell::new(None) }; }
 /// What the agent says to words for this thread, when it does not take them.
 fn refusals() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
 fn refusal(th: &str) -> Result<(), String> { refusals().lock().unwrap().get(th).cloned().map_or(Ok(()), Err) }
@@ -276,7 +284,7 @@ async fn queue(h: &Arc<Hub>, th: &str, msg: &str, text: &str) { h.commit(&json!(
         let (e, r) = ask(&h, "queue.steer", json!({"thread":th,"msg":msg})).await;
         assert_eq!(r, json!({"t":"reply","id":7,"ok":false,"error":"the thread's turn is running"}), "{th}");
         assert_eq!(rows(th).0, three("a", "b", "c"), "{th}: {e:?}"); assert_eq!(calls(th), vec![(call, format!("text {msg}"))], "asked once");
-        assert_eq!(e[1], json!({"$":"TurnQueued","thread":th,"msg":msg,"text":format!("text {msg}"),"at":0}));
+        assert!(e.is_empty(), "it never left the queue: {e:?}");
         // the agent takes it now: gone from the queue, given once more and no more
         refusals().lock().unwrap().remove(th); let (_, r) = ask(&h, "queue.steer", json!({"thread":th,"msg":msg})).await; assert_eq!(r, ok());
         assert_eq!(calls(th).len(), 2); assert!(!rows(th).0.iter().any(|x| x.0 == msg));
@@ -522,15 +530,15 @@ impl super::seam::Seam for Slow {
     fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async move { self.asked.notify_one(); self.go.notified().await }) }
     fn interrupt<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
     fn start_queued<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
-    fn steer<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
-    fn start_one<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    fn steer<'a>(&'a self, _: &'a str, _: &'a str, _: Vec<Value>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    fn start_one<'a>(&'a self, _: &'a str, _: &'a str, _: Vec<Value>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
 }
 #[tokio::test] async fn an_agent_slow_to_stop_holds_up_its_own_thread_only() {
     use crate::api::{Caller, RpcHandler}; const LONG: std::time::Duration = std::time::Duration::from_secs(20);
     let h = hub("slowstop").await; for p in ["p2", "p3"] { h.commit(&json!({"$":"ProjectCreated","id":p,"title":p,"root":format!("/work/{p}"),"at":6})).await.unwrap(); }
     h.commit(&json!({"$":"ThreadCreated","id":"c1","project":"chats","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":6})).await.unwrap();
     let slow = Arc::new(Slow { asked: Default::default(), go: Default::default() });
-    let c = Arc::new(super::Commands { fold: Arc::new(tokio::sync::Mutex::new(Default::default())), seam: Some(slow.clone()), turns: Default::default() });
+    let c = Arc::new(super::Commands { fold: Arc::new(tokio::sync::Mutex::new(Default::default())), seam: Some(slow.clone()), turns: Default::default(), giving: Default::default() });
     let run = |m: &'static str, p: Value| { let (c, hub) = (c.clone(), h.hub.clone()); tokio::spawn(async move { c.call(&hub, &Caller { gen: String::new(), client: 0 }, &json!(1), m, &p).await[0].clone() }) };
     // its project goes while the agent stops: the move sees it
     let first = run("thread.move_project", json!({"thread":"c1","project":"p2"})); slow.asked.notified().await;

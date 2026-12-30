@@ -116,3 +116,10 @@ fn told(p: &str, xs: &[&str]) { let at: Vec<usize> = xs.iter().map(|x| { assert_
         q.done(1).await; tokio::time::sleep(Duration::from_millis(500)).await; assert_eq!(q.prompts(1).await.len(), 1, "killed: {kill}"); assert_eq!(q.waits().await, (String::new(), String::new())); q.ag.shutdown();
     }
 }
+/// A full disk: a message that would wait for the tool call is not stored, so it does not wait either, and is no reason to cut the turn once the call has ended.
+#[tokio::test(flavor = "multi_thread")] async fn a_message_the_log_did_not_take_does_not_wait_for_the_tool_call() {
+    let r = R::at_work("tw-full", "tool").await; let from = Some(("backplane".to_string(), "system".to_string(), String::new()));
+    r.hub.fail_writes.store(true, Relaxed); assert_eq!(r.ag.deliver_as("system", T1, "n1", "zq-one", from, vec![]).await, Err(NOT_STORED.to_string())); r.hub.fail_writes.store(false, Relaxed);
+    assert_eq!(r.waits().await, (String::new(), String::new())); r.notice("n1", "zq-one").await; assert_eq!(r.waits().await.0, "n1");
+    r.go(); let ev = r.done(1).await; assert_eq!(steers(&ev), 1, "{ev:?}"); told(&r.prompts(2).await[1], &["zq-one"]); r.ag.shutdown();
+}
