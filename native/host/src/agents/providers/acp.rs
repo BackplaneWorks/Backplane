@@ -583,6 +583,7 @@ pub fn update_opts(a: &mut Acp, u: &Value, cwd: &str, wait_for_update: bool) -> 
             // opencode speaks its step preambles ("Let me check…") as one chunk each, and its own UI draws each on a line of
             // its own; run together they read as one wall ("…with it.Let me verify…"). A chunk that opens a new sentence right
             // where the last one closed (closed punctuation, no space, an upper-case opener) is broken onto its own paragraph.
+            let start = a.buf.len();
             if !t.is_empty() && !a.buf.is_empty() {
                 let (last, first) = (a.buf.chars().last(), t.chars().next());
                 if let (Some('.' | '!' | '?'), Some(c)) = (last, first) {
@@ -590,7 +591,7 @@ pub fn update_opts(a: &mut Acp, u: &Value, cwd: &str, wait_for_update: bool) -> 
                 }
             }
             a.buf.push_str(t);
-            vec![event("item.delta", json!({"text":t}))]
+            vec![event("item.delta", json!({"text":&a.buf[start..]}))]
         }
         "tool_call" => step_tool(&mut a.seen, &mut a.finished_tools, &mut a.pending_tools, &mut a.perm_hints, u, cwd, false, wait_for_update).0,
         "plan" => vec![event("item.updated", json!({"item":{"type":"todo_list","items":plan(u.get("entries").unwrap_or(&Value::Null))}}))],
@@ -711,6 +712,16 @@ mod tests {
         assert_eq!(outs(&ln(&mut a, &tt, &u("Hi "))), r#"{"type":"item.delta","text":"Hi "}"#); ln(&mut a, &tt, &u("there"));
         let o5 = ln(&mut a, &tt, r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
         assert_eq!(outs(&o5), r#"{"type":"item.completed","item":{"type":"agent_message","text":"Hi there"}} | {"type":"turn.completed"}"#); assert!(a.done);
+    }
+    #[test] fn streamed_paragraphs_match_the_saved_message() {
+        let mut a = Acp::new();
+        let mut live = String::new();
+        for chunk in ["Café.", "Next", " step.", " Done."] {
+            let rows = update(&mut a, &json!({"sessionUpdate":"agent_message_chunk","content":{"text":chunk}}));
+            live.push_str(s(&rows[0], "text"));
+        }
+        assert_eq!(live, "Café.\n\nNext step. Done.");
+        assert_eq!(finished_in(&mut a, "")[0]["item"]["text"], live);
     }
     #[test] fn resume_loads_and_replay_is_ignored() {
         let mut a = Acp::new(); let old = t("OLD");
