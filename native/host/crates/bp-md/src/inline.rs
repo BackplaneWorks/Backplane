@@ -52,7 +52,11 @@ fn dlink(label: &str, url: &str) -> Node {
 /// Md.text: a finished run of plain text, its links as anchors
 fn text(acc: &[char], out: &mut Vec<Node>) {
     if acc.is_empty() { return }
-    for p in links::pieces(&st(acc)) {
+    link_text(&st(acc), out);
+}
+
+fn link_text(s: &str, out: &mut Vec<Node>) {
+    for p in links::pieces(s) {
         out.push(match p {
             links::Piece::Text(s) => Node::Txt(s),
             links::Piece::Link(l, u) => dlink(&l, &u),
@@ -156,4 +160,21 @@ fn labels(ns: Vec<Node>) -> Vec<Node> {
 }
 
 /// Md.inline
-pub fn inline(s: &str) -> Vec<Node> { let cs: S = s.chars().collect(); labels(igo(&cs)) }
+pub fn inline(s: &str) -> Vec<Node> {
+    // Without code or emphasis, igo passes the original text to links unchanged.
+    if !s.is_empty() && !s.contains('*') && !s.contains('`') {
+        let mut out = Vec::new();
+        link_text(s, &mut out);
+        return labels(out)
+    }
+    let cs: S = s.chars().collect();
+    labels(igo(&cs))
+}
+
+#[test]
+fn plain_inline_keeps_links_labels_and_unicode() {
+    for s in ["", "a é🚀 b", "[board](main.kicad_pcb)", "[unclosed", "https://example.org",
+              "![picture](x)", "*text*", "`code`", "[*label*](https://example.org)"] {
+        assert_eq!(inline(s), labels(igo(&s.chars().collect::<S>())), "{s}");
+    }
+}
