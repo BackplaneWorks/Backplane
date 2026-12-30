@@ -113,13 +113,13 @@ pub fn render<T: 'static>(tools: &Entity<super::browser_tools::BrowserTools>, ow
 pub fn tab_strip<T: 'static>(light: bool, tabs: &[TabView], cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let mut strip = div().id("br-tab-strip").min_w_0().flex_1().overflow_x_scroll().h(crate::scale::tpx(28.)).flex().flex_row().items_end().bg(c("panel")).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).px_1().gap_px();
-    for (n, t) in tabs.iter().enumerate() {
+    for t in tabs {
         let (sel, close, active) = (t.id.clone(), t.id.clone(), t.active);
         strip = strip.child(div().h(crate::scale::tpx(28.)).min_w(px(96.)).max_w(px(200.)).flex().flex_row().items_center().gap_1().pl_3().pr_1()
             .border_1().border_b_0().border_color(c(if active { "line" } else { "panel" })).bg(c(if active { "bg" } else { "panel" })).text_color(c(if active { "text" } else { "dim" }))
-            .child(div().id(("btab", n)).flex_1().h_full().flex().items_center().min_w_0().cursor_pointer().overflow_hidden().whitespace_nowrap().text_ellipsis().tooltip(crate::keys::tip(&t.title, "", light)).child(tab_label(&t.title, &t.url))
+            .child(div().id(SharedString::from(format!("btab-{}", t.id))).flex_1().h_full().flex().items_center().min_w_0().cursor_pointer().overflow_hidden().whitespace_nowrap().text_ellipsis().tooltip(crate::keys::tip(&t.title, "", light)).child(tab_label(&t.title, &t.url))
                 .on_click(cx.listener(move |this, _, w, cx| on(this, Act::Select(sel.clone()), w, cx))))
-            .child(div().id(("btabx", n)).tooltip(crate::keys::tip(&crate::i18n::trs("Close"), "", light)).w(px(20.)).h(px(20.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("x", 12., c("dim")))
+            .child(div().id(SharedString::from(format!("btabx-{}", t.id))).tooltip(crate::keys::tip(&crate::i18n::trs("Close"), "", light)).w(px(20.)).h(px(20.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("x", 12., c("dim")))
                 .on_click(cx.listener(move |this, _, w, cx| on(this, Act::Close(close.clone()), w, cx)))));
     }
     div().flex().items_center().flex_none().bg(c("panel")).child(strip).child(div().id("br-new").flex_none().tooltip(crate::keys::tip(&crate::i18n::trs("New tab"), "", light)).w(px(28.)).h(px(28.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("plus", 14., c("text")))
