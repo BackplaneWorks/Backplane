@@ -1352,6 +1352,7 @@ struct DataThreadRow: View {
 struct DataNewProjectSheet: View {
     let client: DataClient
     @Environment(\.dismiss) private var dismiss
+    @State private var folderRead = FolderRead()
     @State private var dirs: DDirs?
     @State private var path = ""
     @State private var error = ""
@@ -1379,7 +1380,7 @@ struct DataNewProjectSheet: View {
                     }
                 }.dflat()
             }
-            .task { await go(nil) }
+            .task { if dirs == nil && path.isEmpty { await go(nil) } }
             // `/project <address>`: open on Clone from git with that repository and the message after it
             .onAppear { if let c = client.pendingClone { client.pendingClone = nil; cloning = true; clone.repoText = c.repo; clone.text = c.text } }
         }.dataSheet()
@@ -1395,7 +1396,7 @@ struct DataNewProjectSheet: View {
     }
     private var folder: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TextField(Tr.t("Folder on the hub's computer"), text: $path).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField(Tr.t("Folder on the hub's computer"), text: Binding(get: { path }, set: { path = $0; folderRead.edited = true })).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .padding(.horizontal, 10).frame(height: 40).dbox().padding(12).accessibilityIdentifier("data.project.path")
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 12).padding(.bottom, 8) }
             DLine()
@@ -1408,7 +1409,16 @@ struct DataNewProjectSheet: View {
         }
     }
     private func go(_ p: String?) async {
-        do { let d = try await client.dirs(p); dirs = d; path = d.path; error = "" } catch { self.error = error.localizedDescription }
+        let request = folderRead.begin()
+        do {
+            let d = try await client.dirs(p)
+            guard !Task.isCancelled, folderRead.accepts(request) else { return }
+            dirs = d; error = ""
+            if folderRead.fillsPath(request) { path = d.path }
+        } catch {
+            guard !Task.isCancelled, folderRead.accepts(request) else { return }
+            self.error = error.localizedDescription
+        }
     }
     private func add() async {
         busy = true; defer { busy = false }

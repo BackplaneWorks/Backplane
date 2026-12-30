@@ -16,6 +16,13 @@ check(ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: "/intent"
 check(!ConnectLifecycle.ownsDraft("/intent", visible: "next", saved: "/intent"), "new visible draft")
 check(!ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: "next"), "edited in reopened thread")
 check(!ConnectLifecycle.ownsDraft("/intent", visible: "/intent", saved: nil), "already cleared")
+var folderRead = FolderRead()
+let homeRead = folderRead.begin()
+folderRead.edited = true
+check(folderRead.accepts(homeRead) && !folderRead.fillsPath(homeRead), "show the home listing but keep the typed path")
+let folderA = folderRead.begin(), folderB = folderRead.begin()
+check(!folderRead.accepts(folderA) && folderRead.fillsPath(folderB), "last folder tap fills the list and untouched field")
+
 // 1. Cold launch race: scenePhase -> .active 100ms after init connect() must NOT kill the in-flight handshake.
 let coldActive = ConnectLifecycle.foregroundAction(
     hasLink: true, explicitlyUnpaired: false, conn: "connecting", needsRepair: false,

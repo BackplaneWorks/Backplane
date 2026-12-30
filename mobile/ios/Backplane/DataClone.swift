@@ -251,6 +251,7 @@ struct DataFolderPick: View {
     let client: DataClient
     let start: String
     let chosen: (String) -> Void
+    @State private var folderRead = FolderRead()
     @State private var dirs: DDirs?
     @State private var error = ""
     var body: some View {
@@ -274,7 +275,15 @@ struct DataFolderPick: View {
         .task { await go(start.isEmpty ? nil : start) }
     }
     private func go(_ p: String?) async {
-        do { dirs = try await client.dirs(p); error = "" } catch { self.error = (error as? DError)?.message ?? error.localizedDescription }
+        let request = folderRead.begin()
+        do {
+            let d = try await client.dirs(p)
+            guard !Task.isCancelled, folderRead.accepts(request) else { return }
+            dirs = d; error = ""
+        } catch {
+            guard !Task.isCancelled, folderRead.accepts(request) else { return }
+            self.error = error.localizedDescription
+        }
     }
 }
 

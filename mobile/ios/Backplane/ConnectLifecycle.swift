@@ -1,5 +1,17 @@
 import Foundation
 
+/// Both folder pickers can have more than one dirs.list in flight.
+struct FolderRead {
+    private var serial = 0
+    var edited = false
+    mutating func begin() -> Int {
+        serial += 1; edited = false
+        return serial
+    }
+    func accepts(_ request: Int) -> Bool { request == serial }
+    func fillsPath(_ request: Int) -> Bool { accepts(request) && !edited }
+}
+
 /// Pure connection-lifecycle and startup/resume recovery decisions for `DataClient`.
 /// Kept free of SwiftUI/UIKit/Network so unit tests can verify every cold-launch and foreground-resume race.
 enum ConnectLifecycle {
