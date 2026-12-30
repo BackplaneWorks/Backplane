@@ -344,6 +344,9 @@ export class SwarmView {
   private syncEl: HTMLElement;
   private addEl: HTMLElement;
   private addOpen = false;
+  private addSubmitting = false;
+  private addGen = 0;
+  private addKey = "";
   /** Add member's form as filled so far: it is drawn again when its choices arrive or one is picked */
   private addForm = { provider: "", model: "", machine: "", role: "", modelQuery: "" };
   private addAgents: PickerProviderGroup[] | null = null;
@@ -499,6 +502,10 @@ export class SwarmView {
       this.membersEl.replaceChildren();
       this.syncEl.classList.add("bp-hidden");
       this.addOpen = false;
+      this.addSubmitting = false;
+      this.addGen++;
+      this.addKey = "";
+      this.addEl.replaceChildren();
       this.addEl.classList.add("bp-hidden");
       this.follow.reset();
     }
@@ -514,6 +521,9 @@ export class SwarmView {
   public hide(): void {
     this.follow.disconnect();
     this.gen++;
+    this.addGen++;
+    this.addSubmitting = false;
+    this.addKey = "";
     this.roomId = "";
     this.resetComposer();
     this.stopPoll();
@@ -717,7 +727,10 @@ export class SwarmView {
       this.addOpen = false;
     }
     this.barEl.appendChild(acts);
-    this.renderAdd();
+    const wantAddKey = !this.addOpen
+      ? ""
+      : `${b.room.id}|${this.addAgentsFor === b.room.id ? (this.addAgents?.length ?? -1) : -2}|${JSON.stringify(b.room.places)}`;
+    if (wantAddKey !== this.addKey) this.renderAdd();
 
     // A swarm across machines: where it runs and how each machine answers, then what is wrong or was just put right (the hub's words)
     const sync = b.room.sync;
@@ -836,7 +849,8 @@ export class SwarmView {
     const b = this.board;
     this.addEl.classList.toggle("bp-hidden", !this.addOpen || !b);
     this.addEl.replaceChildren();
-    if (!this.addOpen || !b) return;
+    if (!this.addOpen || !b) { this.addKey = ""; return; }
+    this.addKey = `${b.room.id}|${this.addAgentsFor === b.room.id ? (this.addAgents?.length ?? -1) : -2}|${JSON.stringify(b.room.places)}`;
     const f = this.addForm;
     const like = b.members.find((m) => m.provider);
     if (!f.provider) { f.provider = like?.provider ?? "claude"; f.model = ""; }
@@ -925,15 +939,26 @@ export class SwarmView {
     cancel.addEventListener("click", () => { this.addOpen = false; this.addForm = { provider: "", model: "", machine: "", role: "", modelQuery: "" }; this.renderAdd(); });
     const go = el("button", "primary", trs("Add"));
     go.type = "button";
+    go.disabled = this.addSubmitting;
     go.setAttribute("data-testid", "swarm-add-go");
     go.addEventListener("click", () => {
+      if (this.addSubmitting) return;
+      const addGen = this.addGen;
+      const room = b.room.id;
+      this.addSubmitting = true;
       go.disabled = true;
-      void this.cb.onAdd?.(b.room.id, { provider: f.provider, model: f.model, role: role.value.trim(), machine: f.machine }).then(() => {
+      void this.cb.onAdd?.(room, { provider: f.provider, model: f.model, role: role.value.trim(), machine: f.machine }).then(() => {
+        if (addGen !== this.addGen || this.roomId !== room) return;
+        this.addSubmitting = false;
         this.addOpen = false;
         this.addForm = { provider: "", model: "", machine: "", role: "", modelQuery: "" };
         this.setError("");
         return this.refresh(false, this.gen);
       }).catch((e) => {
+        if (addGen !== this.addGen || this.roomId !== room) return;
+        this.addSubmitting = false;
+        const curGo = this.addEl.querySelector<HTMLButtonElement>('[data-testid="swarm-add-go"]');
+        if (curGo) curGo.disabled = false;
         go.disabled = false;
         this.setError(e instanceof Error ? e.message : "Could not add the member.");
       });
