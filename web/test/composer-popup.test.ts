@@ -156,3 +156,25 @@ test("/spawn takes what is attached along, on a hub that knows it; other command
   expect((sent[0][2] as Array<{ name: string }>).map((v) => v.name)).toEqual(["b.mp4"]);
   expect([field.value, view.attachments.length]).toEqual(["", 0]);
 });
+
+test("adding or removing a picture releases Enter despite a late slash answer", async () => {
+  const field = { value: "/spawn demo opus check", selectionStart: 22, selectionEnd: 22, focus() {} };
+  const replies: Array<(answer: unknown) => void> = [];
+  let sent = 0;
+  const view = Object.assign(Object.create(ComposerView.prototype), {
+    textarea: field, mentionReqSeq: 0, popupIdx: 0, attachments: [],
+    popupEl: { classList: { add() {} }, replaceChildren() {} },
+    cb: { onComplete: () => new Promise(resolve => replies.push(resolve)) },
+    autoGrow() {}, renderPopup() {}, renderAttachments() {}, enabled: true, clearError() {}, prepareImage() {}, submit() { sent++; },
+  });
+  for (const add of [true, false]) {
+    view.mentionItems = [{ word: "opus" }];
+    view.updatePopups();
+    if (add) view.addFiles([new File(["x"], "x.png", { type: "image/png" })]);
+    else view.removeImages(new Set([1]));
+    replies.shift()!({ items: [{ word: "stale", insert: "stale " }] });
+    await Promise.resolve();
+    view.onKey({ key: "Enter", ctrlKey: true, preventDefault() {} });
+    expect(sent).toBe(add ? 1 : 2);
+  }
+});
