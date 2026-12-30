@@ -699,6 +699,37 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
 /// On main the program was ended with the socket, also when a new one stood half a second later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_lives_through_a_cut() { a_terminal_over_a_hole("dc", Fate::Cut).await }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_that_is_over_is_said_to_be_closed() { a_terminal_over_a_hole("de", Fate::Over).await }
+/// A phone and the web page send each key as a request of its own. On main each got a task of its own as well, and a quick "echo" was typed there as "ecoh".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_keys_from_a_phone_or_the_web_are_typed_in_the_order_they_came() {
+    use futures_util::{SinkExt, StreamExt}; use tokio_tungstenite::tungstenite::Message;
+    let Line { a, b, l, dead, .. } = through_a_line("do2", true).await; crate::term::start(a.hub.clone());
+    let (near, far) = tokio::io::duplex(1 << 20);
+    let (h, token) = (b.hub.clone(), std::fs::read_to_string(b.home.join("token")).unwrap().trim().to_string());
+    tokio::spawn(async move { crate::data::socket_with(h, far, true, crate::data::Principal::Native(token), "x".into()).await });
+    let (mut tx, mut rx) = tokio_tungstenite::client_async("ws://x/ws?data=1&enc=json", near).await.unwrap().0.split();
+    let got: Arc<Mutex<Vec<Value>>> = Default::default(); let keep = got.clone();
+    tokio::spawn(async move { while let Some(Ok(m)) = rx.next().await { if let Message::Text(t) = m { keep.lock().unwrap().push(serde_json::from_str(&t).unwrap()) } } });
+    let mut say = async |id: u64, m: &str, p: Value| tx.send(Message::Text(json!({"id": id, "m": m, "p": p}).to_string().into())).await.unwrap();
+    let reply = async |id: u64| { for _ in 0..800 {
+        if let Some(v) = got.lock().unwrap().iter().find(|v| v["t"] == "reply" && v["id"] == json!(id)) { return v.clone() }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await
+    } panic!("no answer to {id}") };
+    let shows = async |what: &str| { use base64::Engine; for _ in 0..400 {
+        let text: Vec<u8> = got.lock().unwrap().iter().filter(|v| v["k"] == "term").flat_map(|v| base64::engine::general_purpose::STANDARD.decode(v["b"].as_str().unwrap_or("")).unwrap()).collect();
+        if String::from_utf8_lossy(&text).contains(what) { return true } tokio::time::sleep(std::time::Duration::from_millis(25)).await
+    } false };
+    say(1, "machine.term.new", json!({"on": l, "cols": 200, "rows": 24})).await; let r = reply(1).await;
+    let key = r["result"]["key"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    say(2, "term.watch", json!({"key": key})).await; let r = reply(2).await; assert_eq!(r["ok"], true, "{r}");
+    say(3, "term.write", json!({"key": key, "text": format!("{COUNTS}\n")})).await; assert!(shows("ready").await);
+    // the answers to the first keys come late: the line is silent for a moment
+    let line: String = ('a'..='z').cycle().take(120).collect(); dead.store(true, Relaxed);
+    for (i, c) in line.chars().chain(['\n']).enumerate() { say(10 + i as u64, "term.write", json!({"key": key, "text": c.to_string()})).await }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await; dead.store(false, Relaxed);
+    for i in 0..=line.len() as u64 { let r = reply(10 + i).await; assert_eq!((r["ok"].clone(), r["result"]["sent"].clone()), (json!(true), json!(1)), "{r}"); }
+    assert!(shows(&format!("got 1 {line}")).await, "each letter in its place");
+    say(4, "term.stop", json!({"key": key})).await; reply(4).await;
+}
 /// A phone goes to the background and comes back at once on a new connection: on main its program on the other machine had ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_kept_terminal_waits_for_a_phone_that_was_in_the_background() {
     let Line { a, b, l, .. } = through_a_line("dk", true).await; crate::term::start(a.hub.clone());
