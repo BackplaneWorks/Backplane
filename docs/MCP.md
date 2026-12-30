@@ -125,7 +125,7 @@ Opening a card shows its check, its last error with stderr, the scope chips, its
 
 **Test** (`health.rs`) starts the server as an agent would, sends `initialize`, then lists its tools, resources and prompts. It waits up to 90 s, because a first `npx` or `uvx` downloads the package.
 - A stdio server runs here.
-- A remote server is reached with curl. Its headers go in a 0600 config file, never on the command line. Streamable HTTP keeps the session id the server gives; SSE waits for the stream's `endpoint` event.
+- A remote server is reached with curl. Its headers go in a 0600 config file, never on the command line. Streamable HTTP keeps the session id the server gives; SSE waits for the stream's `endpoint` event. Each message is handed to the agent as it arrives, and a call ends with its own answer, even when the server leaves the stream open. A tool call may be silent for 24 hours (the limit the agents are given, so the agent gives up first). Any other request has 120 seconds in all, whatever the server sends meanwhile, and so has a call once the agent no longer waits for it. Connecting has 30 seconds. A request is sent again only after a 401.
 
 Reports, the last use and the last error are kept in `<home>/mcp/state.json`.
 
