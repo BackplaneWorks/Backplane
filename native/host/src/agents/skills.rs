@@ -637,7 +637,10 @@ pub fn mention_tokens(text: &str) -> Vec<(usize, usize)> {
         Some(c) => c.is_whitespace() || matches!(c, ',' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '`'),
     };
     while i < b.len() {
-        if b[i] != b'$' || !text[..i].chars().next_back().map_or(true, |c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '`')) { i += 1; continue }
+        // i is zero or follows an ASCII dollar sign or name.
+        let Some(skip) = text[i..].find('$') else { break };
+        i += skip;
+        if !text[..i].chars().next_back().map_or(true, |c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '`')) { i += 1; continue }
         let mut e = i + 1; while e < b.len() && namec(b[e] as char) { e += 1 }
         if e > i + 1 && closes(e) { out.push((i, e)) }
         i = e.max(i + 1);
@@ -739,6 +742,12 @@ mod tests {
     fn put(d: &Path, rel: &str, body: &str) { let p = d.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, body).unwrap(); }
     fn sk(n: &str, d: &str) -> String { format!("---\nname: {n}\ndescription: {d}\n---\nbody") }
     fn tmp(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("skills-{tag}")) }
+
+    #[test] fn skill_offsets_stay_on_byte_boundaries_after_skips() {
+        let text = format!("{} $badé $ ($one), $$two x$three $four:ok. $", "🚀".repeat(4096));
+        let found: Vec<_> = mention_tokens(&text).into_iter().map(|(a, b)| &text[a..b]).collect();
+        assert_eq!(found, ["$one", "$four:ok"]);
+    }
 
     #[test] fn every_provider_place_is_read_with_its_source() {
         let t = tmp("places"); let (home, proj) = (t.join("h"), t.join("h/work/proj"));
