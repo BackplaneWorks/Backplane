@@ -256,6 +256,7 @@ impl Bots {
                 b.done_tick().await;
                 b.rooms_due(now_s()).await;
                 b.swarm_tick(now_s()).await;
+                { let b = b.clone(); tokio::spawn(async move { b.far_behind_tick().await }); } // (a machine that is away answers late or not at all)
                 b.uber_heal(now_s()).await;
                 b.uber_init(now_s()).await;
                 b.focus_tick(now_s()).await;
