@@ -11,6 +11,11 @@ var note = PlanNoteDraft(text: "  keep clear ", busy: true)
 check(!note.finish(error: "refused") && note.text == "  keep clear " && !note.busy && note.problem == "refused", "refusal preserves draft for retry")
 check(note.finish(error: nil) && note.text.isEmpty && note.problem.isEmpty, "dismiss on acceptance")
 
+let labels = PlanFloorplannerLogic.layoutLabels(
+    parts: [0.0, 10.9, 11.1, 40].enumerated().map { i, y in PlanPartBox(r: "R"+String(i), b: [-10,y-5,10,y+5]) },
+    cam: PlanCamera(scale: 1, cx: 0, cy: 0), width: 200, height: 200, pinned: ["R0"],
+    blocked: [CGRect(x: 90, y: 120, width: 20, height: 50)])
+check(labels.map(\.text) == ["R0", "R2"], "near overlaps and tall obstacles still block labels", labels)
 do {
     let winRoot = "C:\\work\\proj"
     let bsBoard = PlanBoardRef(
