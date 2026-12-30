@@ -793,21 +793,8 @@ const LOCAL_PROJ_ROWS_CACHE_CAP: usize = 16;
 static LOCAL_PROJ_ROWS_CACHE: std::sync::LazyLock<Mutex<HashMap<LocalProjRowsKey, (std::time::Instant, Arc<Vec<(String, Value)>>)>>> =
     std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
-static LOCAL_PROJ_ROWS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(test)]
-static LOCAL_PROJ_ROWS_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-#[cfg(test)]
 pub(crate) fn local_proj_rows_cache_clear() {
     LOCAL_PROJ_ROWS_CACHE.lock().unwrap().clear();
-    LOCAL_PROJ_ROWS_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
-    LOCAL_PROJ_ROWS_MISSES.store(0, std::sync::atomic::Ordering::Relaxed);
-}
-#[cfg(test)]
-pub(crate) fn local_proj_rows_cache_counts() -> (u64, u64) {
-    (
-        LOCAL_PROJ_ROWS_HITS.load(std::sync::atomic::Ordering::Relaxed),
-        LOCAL_PROJ_ROWS_MISSES.load(std::sync::atomic::Ordering::Relaxed),
-    )
 }
 
 /// Cached `build_local_project_rows_with(hub, ..., true)` keyed by `(store_path, local_projects_signature,
@@ -831,14 +818,10 @@ async fn local_project_rows_cached(hub: &Hub, precomputed_local_sig: Option<u64>
         let cache = LOCAL_PROJ_ROWS_CACHE.lock().unwrap();
         if let Some((built_at, rows)) = cache.get(&key) {
             if built_at.elapsed() < FOLDER_GONE_TTL {
-                #[cfg(test)]
-                LOCAL_PROJ_ROWS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Arc::clone(rows);
             }
         }
     }
-    #[cfg(test)]
-    LOCAL_PROJ_ROWS_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let projs = { let g = hub.model().await; capture_projects(&g) };
     let asks = open_ask_counts(hub);
     let rows = Arc::new(build_local_project_rows_with(hub, &projs, &asks, true));
