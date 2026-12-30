@@ -63,8 +63,11 @@ async fn up(name: &str) -> (crate::hub::TestHub, u16) { up_with(name, "").await 
 /// `up` with more of the log after LOG's lines.
 async fn up_with(name: &str, more: &str) -> (crate::hub::TestHub, u16) {
     let dir = crate::plat::tmp::dir(&format!("data-{name}"));
-    std::fs::write(dir.join("token"), "tok").unwrap(); std::fs::write(dir.join("events.jsonl"), format!("{LOG}{more}")).unwrap();
-    let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+    up_in(dir.to_path_buf(), dir, more).await
+}
+async fn up_in(home: std::path::PathBuf, dir: crate::plat::tmp::TempDir, more: &str) -> (crate::hub::TestHub, u16) {
+    std::fs::write(home.join("token"), "tok").unwrap(); std::fs::write(home.join("events.jsonl"), format!("{LOG}{more}")).unwrap();
+    let cfg = Cfg { home, version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
     let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     hub.register_rpc(Arc::new(Fake(hub.clone())));
     hub.register_rpc(Arc::new(crate::settings::set::ModelsFavoriteRpc));
@@ -3897,9 +3900,25 @@ async fn far_pushes_and_projects_list_cache_parity_and_bench() {
 
 #[tokio::test]
 async fn bot_report_images_keep_their_message_id_and_share_scope() {
+    let dir = crate::plat::tmp::dir("data-bot-report");
+    check_bot_report(dir.to_path_buf(), dir).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bot_report_through_a_symlinked_home() {
+    let dir = crate::plat::tmp::canonical("data-bot-report-link");
+    let home = dir.join("alias");
+    std::fs::create_dir(dir.join("hub")).unwrap();
+    std::os::unix::fs::symlink("hub", &home).unwrap();
+    check_bot_report(home, dir).await;
+}
+
+async fn check_bot_report(home: std::path::PathBuf, dir: crate::plat::tmp::TempDir) {
     use crate::files::share;
     use base64::Engine;
-    let (hub, port) = up_with("bot-report", "{\"$\":\"BotSet\",\"id\":\"b1\",\"name\":\"Reporter\",\"thread\":\"t2\",\"at\":10}\n").await;
+    let (hub, port) = up_in(home, dir, r#"{"$":"BotSet","id":"b1","name":"Reporter","thread":"t2","at":10}
+"#).await;
     let _bots = crate::bots::start_recording(hub.hub.clone()).await;
     let dir = crate::bots::relocate::root(&hub.cfg.home).join("b1/reports");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3935,6 +3954,12 @@ async fn bot_report_images_keep_their_message_id_and_share_scope() {
     }
     let args = json!({"path":paths[0]});
     assert!(share::create(&hub.hub, "t1", &args).await.is_err());
+    #[cfg(unix)] {
+        // A link inside the workspace stays forbidden even if its target is shareable.
+        let alias = dir.join("alias.png");
+        std::os::unix::fs::symlink(&paths[0], &alias).unwrap();
+        assert!(share::create(&hub.hub, "t2", &json!({"path":alias})).await.is_err());
+    }
     let link = share::create(&hub.hub, "t2", &args).await.unwrap();
     assert_eq!(super::link::resolve(&hub.hub, &json!({"url":link["link"]})).await.unwrap()["kind"], "share");
     let req = crate::auth::Req::new("GET", s(&link, "link"), vec![]);

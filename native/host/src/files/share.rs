@@ -1205,14 +1205,17 @@ pub(crate) fn open_share(who: Who, roots: &[PathBuf], home: &Path, p: &str, bot:
     let full = local_path(p).ok_or("not a path on this machine")?;
     let bots = crate::bots::relocate::root(home);
     let real = crate::plat::fs::canonicalize(&full).map_err(|_| "no such file")?;
-    if !full.starts_with(&bots) && !real.starts_with(&bots) {
+    let physical = super::mimg::physical_bot_path(home, &bots).unwrap_or_else(|| bots.clone());
+    if !full.starts_with(&bots) && !full.starts_with(&physical) && !real.starts_with(&physical) {
         rule(who, roots, home, &real)?;
         return open_real(who, roots, home, &real)
     }
     let denied = "that file is not shared";
     let id = bot.filter(|id| crate::bots::rpc::safe_id(id)).ok_or(denied)?;
-    let rel = real.strip_prefix(bots.join(id)).map_err(|_| denied)?;
-    if full != real || !crate::plat::fs::no_link_on(&full).unwrap_or(false) { return Err(denied) }
+    let rel = real.strip_prefix(physical.join(id)).map_err(|_| denied)?;
+    // Creation can name the configured path. Saved shares name the physical one.
+    if full != real && full != bots.join(id).join(rel) { return Err(denied) }
+    if !crate::plat::fs::no_link_on(&real).unwrap_or(false) { return Err(denied) }
     // Only generated documents and media. Bot journals, runs, databases and
     // configuration stay private, even when a project contains the bots folder.
     let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();

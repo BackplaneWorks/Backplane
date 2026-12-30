@@ -3,7 +3,7 @@
 //! effects/message_image.js, core/images): `<home>/message-images/<sha256>.<ext>` plus a ref `<sha256(entry NUL path)>.json`
 //! naming it. The route serves only a snapshot a ref names (the message's own text granted the path); the credential must be the
 //! hub's own (Conn.allowed AND Auth.credential), not a browser's cross-site request. The snapshot code is hub's, line for line:
-//! raster signatures only (no SVG/HTML renamed to .png), 24 MiB encoded, 32 megapixels decoded, no symlink anywhere on the source path,
+//! raster signatures only (no SVG/HTML renamed to .png), 24 MiB encoded, 32 megapixels decoded, no symlink on the normalized source path,
 //! the file read once with O_NOFOLLOW and checked unchanged. Older messages that no ref names answer 404 (hub looks their text up in
 //! store.db; this hub keeps no entry-id index) - stated limitation.
 use sha2::{Digest, Sha256};
@@ -395,6 +395,14 @@ fn normalize_system_aliases_under(file: PathBuf, root: &Path, aliases: &[(&str, 
     file
 }
 
+// Resolve only the configured home prefix. The bots directory, bot ID and
+// every component below them must still pass the no-link checks unchanged.
+pub(super) fn physical_bot_path(home: &Path, file: &Path) -> Option<PathBuf> {
+    let suffix = file.strip_prefix(home).ok()?;
+    if !suffix.starts_with("bots") { return None }
+    Some(crate::plat::fs::canonicalize(home).ok()?.join(suffix))
+}
+
 fn normalize_source_path(file: PathBuf) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -545,7 +553,9 @@ pub fn snapshot(home: &Path, entry: &str, src: &str, thread: &str) -> Result<Sna
 }
 /// The hub can supply a checked file handle when the named image is a symlink.
 pub(super) fn snapshot_with_link(home: &Path, entry: &str, src: &str, thread: &str, link: impl FnOnce() -> Result<std::fs::File, &'static str>) -> Result<Snap, &'static str> {
-    snapshot_inner(home, link, entry, src, thread, normalize_source_path)
+    snapshot_inner(home, link, entry, src, thread, |file| {
+        physical_bot_path(home, &file).unwrap_or_else(|| normalize_source_path(file))
+    })
 }
 
 #[cfg(test)]
