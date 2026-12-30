@@ -23,6 +23,16 @@ fn fleet_update_remembers_nonempty_changes_even_when_malformed() {
     assert_eq!(changed_fleet_update(&json!({"fleet.update": "null"}), &mut sent), Some(Value::Null));
 }
 
+#[test] fn a_refusal_is_always_words() {
+    let none = "That did not work, and no reason was given.";
+    for (e, want) in [(json!("the thread is gone"), "the thread is gone"), (json!(" spaced \n"), "spaced"), (json!({"message": "from an object", "code": 3}), "from an object"),
+        (Value::Null, none), (json!(""), none), (json!("  "), none), (json!({"code": 3}), none), (json!({"message": ""}), none), (json!(7), none)] {
+        assert_eq!(err_from_rpc(&json!({"ok": false, "error": e})), json!(want), "{e}");
+        assert_eq!(err_from_rpc(&json!({"ok": false, "error": e, "thread": "t1", "errorCode": "c"})), json!({"message": want, "thread": "t1", "errorCode": "c"}), "{e}");
+    }
+    assert_eq!(err_from_rpc(&json!({"ok": false})), json!(none));
+}
+
 struct Fake(Arc<Hub>);
 impl RpcHandler for Fake {
     fn methods(&self) -> &'static [&'static str] { &["project.add", "project.new", "thread.create", "thread.move_project", "thread.modes", "thread.effort", "thread.provider", "ask.answer", "turn.interrupt", "thread.pin", "thread.rename", "thread.detach", "setting.set", "thread.review", "thread.snooze"] }
