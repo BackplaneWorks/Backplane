@@ -2853,3 +2853,133 @@ fn names(r: &Value, k: &str) -> Vec<String> { r[k].as_array().unwrap_or_else(|| 
     }
     clear_proj_row_cache();
 }
+
+#[test]
+fn proj_facts_patch_live_swarm_parity_and_bench() {
+    use std::time::Instant;
+    let _guard = proj_row_cache_test_lock();
+    let now = 2_100_000_000u64;
+    let mut st = State::new();
+    st.lean = true;
+    st.apply(&json!({"$":"ProjectCreated","id":"p000","title":"Hot","root":"/home/user/hot","at":now - 10_000_000}));
+    st.apply(&json!({"$":"ProjectCreated","id":"p001","title":"Cold","root":"/home/user/cold","at":now - 10_000_000}));
+    for ti in 0..5_000usize {
+        let tid = format!("t_{ti:05}");
+        let at = now - 5_000_000 + (ti as u64) * 100;
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p000","title":format!("Thread {ti}"),"at":at}));
+        st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+    }
+    st.apply(&json!({"$":"TurnChanged","thread":"t_04999","state":"running","at":now - 50}));
+    // Live swarm with 4 members in p000
+    for si in 0..4usize {
+        let sid = format!("swm_{si}");
+        st.apply(&json!({"$":"ThreadCreated","id":sid,"project":"p000","title":format!("Swarm {si}"),"at":now - 40 + si as u64}));
+        st.apply(&json!({"$":"TurnChanged","thread":sid,"state":"running","at":now - 35 + si as u64}));
+    }
+    st.apply(&json!({
+        "$":"RoomSet","id":"sw_hot","name":"MegaSwarm","kind":"swarm","project":"p000","state":"running",
+        "members":"thread:swm_0\nthread:swm_1\nthread:swm_2\nthread:swm_3","at":now - 30
+    }));
+
+    let far: Vec<(String, &State)> = vec![];
+    let init_merged = merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &far);
+    let open = HashSet::new();
+
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    for _ in 0..2 {
+        let c = Ctx { hub: "local", now, query: "", open: &open, selected: "t_04998" };
+        let (mut r, d) = cm.hydrate_lazy_all(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c, None, None, None, None);
+    }
+
+    let assert_parity = |st: &State, cm: &crate::present::merged::CachedMerged, now_t: u64, expect_deferred: bool, label: &str| {
+        let c = Ctx { hub: "local", now: now_t, query: "", open: &open, selected: "t_04998" };
+        let (mut r_lazy, d_lazy) = cm.hydrate_lazy_all(st, &far);
+        let (sec_got, jump_got, groups_got, _, _) = build_and_jump_cached_with_page_lazy_far(
+            st, &far, &mut r_lazy, LazySource { cm, deferred: &d_lazy }, &Value::Null, &c, None, None, None, None,
+        );
+        if expect_deferred {
+            assert!(r_lazy[0].threads.is_empty(), "{label}: p000 must stay deferred (no hydrate_project_threads!)");
+        }
+        set_proj_row_cache_disabled(true);
+        let r_ref = cm.hydrate(st, &far);
+        let (sec_ref, jump_ref, groups_ref, _, _) = build_and_jump_cached_with_page_deferred_far_arcs(
+            st, &far, &r_ref, &Value::Null, &c, None, None, None, None, false,
+        );
+        let sec_ref_val = Value::Array(sec_ref.into_iter().map(std::sync::Arc::unwrap_or_clone).collect());
+        let jump_ref_val = match jump_ref { JumpOut::Ready(v) => v, JumpOut::Pending(p) => p.into_value() };
+        set_proj_row_cache_disabled(false);
+        assert_eq!(sec_got, sec_ref_val, "{label}: sections mismatch");
+        assert_eq!(jump_got, jump_ref_val, "{label}: jump mismatch");
+        assert_eq!(groups_got, groups_ref, "{label}: groups mismatch");
+    };
+
+    // 1. Live swarm member MessagePosted (user + assistant), TurnChanged, todos.*, summary.* -> must hit O(1) patch with ZERO hydrate!
+    st.apply(&json!({"$":"MessagePosted","thread":"swm_0","msg":"sm1","role":"user","text":"go","at":now + 1}));
+    assert_parity(&st, &cm, now + 1, true, "live swarm MessagePosted user");
+
+    st.apply(&json!({"$":"TurnChanged","thread":"swm_1","state":"completed","at":now + 2}));
+    assert_parity(&st, &cm, now + 2, true, "live swarm TurnChanged completed");
+
+    st.apply(&json!({"$":"SettingSet","key":"todos.swm_2","value":"[{\"content\":\"x\",\"status\":\"in_progress\"}]","at":now + 3}));
+    st.apply(&json!({"$":"SettingSet","key":"summary.swm_2","value":"working","at":now + 4}));
+    assert_parity(&st, &cm, now + 4, true, "live swarm todos+summary");
+
+    // 2. Mixed live-swarm + normal thread dirty in same batch -> must still patch without hydrating p000!
+    st.apply(&json!({"$":"MessagePosted","thread":"swm_0","msg":"sm2","role":"user","text":"more","at":now + 5}));
+    st.apply(&json!({"$":"TurnChanged","thread":"t_04997","state":"running","at":now + 6}));
+    assert_parity(&st, &cm, now + 6, true, "mixed live swarm + normal thread");
+
+    // 3. Live swarm member archived -> falls back cleanly with exact parity
+    st.apply(&json!({"$":"ThreadArchived","id":"swm_3","archived":true,"at":now + 7}));
+    assert_parity(&st, &cm, now + 7, false, "live swarm member archived");
+
+    // 4. Live swarm member deleted -> rebuilds merged + parity
+    st.apply(&json!({"$":"ThreadDeleted","id":"swm_3","at":now + 8}));
+    let cm2 = crate::present::merged::CachedMerged::from_merged(&merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[]), &st, &far);
+    assert_parity(&st, &cm2, now + 8, false, "live swarm member deleted");
+
+    // 5. Swarm ends -> parity
+    st.apply(&json!({"$":"RoomSet","id":"sw_hot","name":"MegaSwarm","kind":"swarm","project":"p000","state":"done","members":"thread:swm_0\nthread:swm_1\nthread:swm_2","at":now + 9}));
+    assert_parity(&st, &cm2, now + 9, false, "swarm ended");
+
+    // Microbenchmark: live swarm member MessagePosted churn in 5,000-thread p000
+    st.apply(&json!({"$":"RoomSet","id":"sw_hot","name":"MegaSwarm","kind":"swarm","project":"p000","state":"running","members":"thread:swm_0\nthread:swm_1\nthread:swm_2","at":now + 20}));
+    let cm_b = crate::present::merged::CachedMerged::from_merged(&merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[]), &st, &far);
+    let iters = 30usize;
+    let t_before = Instant::now();
+    for i in 0..iters {
+        let at = now + 100 + i as u64;
+        st.apply(&json!({"$":"MessagePosted","thread":"swm_0","msg":format!("bm_{i}"),"role":"user","text":"ping","at":at}));
+        let c = Ctx { hub: "local", now: at, query: "", open: &open, selected: "t_04998" };
+        set_proj_row_cache_disabled(true);
+        let mut r = cm_b.hydrate_lazy_all(&st, &far).0;
+        r[0].threads = cm_b.hydrate_project_threads(0, &st, &far);
+        let _ = std::hint::black_box(build_and_jump_cached_with_page_deferred_far_arcs(&st, &far, &r, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None, false));
+        set_proj_row_cache_disabled(false);
+    }
+    let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    clear_proj_row_cache();
+    let warm_c = Ctx { hub: "local", now: now + 200, query: "", open: &open, selected: "t_04998" };
+    for _ in 0..2 {
+        let (mut r, d) = cm_b.hydrate_lazy_all(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm_b, deferred: &d }, &Value::Null, &warm_c, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let t_after = Instant::now();
+    for i in 0..iters {
+        let at = now + 201 + i as u64;
+        st.apply(&json!({"$":"MessagePosted","thread":"swm_0","msg":format!("am_{i}"),"role":"user","text":"ping","at":at}));
+        let c = Ctx { hub: "local", now: at, query: "", open: &open, selected: "t_04998" };
+        let (mut r, d) = cm_b.hydrate_lazy_all(&st, &far);
+        let _ = std::hint::black_box(build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm_b, deferred: &d }, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None));
+    }
+    let after_ms = t_after.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    eprintln!(
+        "BENCH present.sections + hydrate live-swarm churn (5k-thread p000): before={before_ms:.3}ms -> after={after_ms:.4}ms ({:.1}x)",
+        before_ms / after_ms.max(0.0001)
+    );
+    clear_proj_row_cache();
+}

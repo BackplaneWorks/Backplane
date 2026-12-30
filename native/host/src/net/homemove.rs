@@ -893,15 +893,18 @@ fn seen_hashes_from_store(store: &crate::store::Store) -> HashSet<[u8; 32]> {
 pub async fn providers_and_bytes_fast(hub: &Hub) -> (u64, Vec<String>) {
     let st = hub.store.archive_stats();
     let bytes = st.archived_raw_bytes.saturating_add(st.hot_bytes);
-    let m = hub.model().await;
-    let mut v: Vec<String> = m
-        .threads
-        .values()
-        .filter(|t| !t.deleted && t.project.is_empty())
-        .map(|t| if t.provider.is_empty() { "claude".to_string() } else { t.provider.clone() })
-        .collect();
-    v.sort();
-    v.dedup();
+    let mut v: Vec<String> = {
+        let m = hub.model().await;
+        let mut seen: crate::state::FastSet<&str> = Default::default();
+        for t in m.threads.values() {
+            if !t.deleted && t.project.is_empty() {
+                let p = if t.provider.is_empty() { "claude" } else { t.provider.as_str() };
+                seen.insert(p);
+            }
+        }
+        seen.into_iter().map(str::to_string).collect()
+    };
+    v.sort_unstable();
     (bytes, v)
 }
 
@@ -4241,6 +4244,65 @@ mod tests {
         ob_b.abort();
         srv_b.abort();
         mock_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn providers_and_bytes_fast_parity_and_bench() {
+        use std::time::Instant;
+        let dir = crate::plat::tmp::dir("homemove-prov-bench");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let mut batch = Vec::with_capacity(16_000);
+        let provs = ["claude", "codex", "grok", "", "opencode"];
+        // 10,000 projectless threads (mail runs / bot threads) + 6,000 project threads + deleted thread
+        batch.push(json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/home/user/p1","at":1}));
+        for i in 0..10_000usize {
+            let prov = provs[i % provs.len()];
+            batch.push(json!({"$":"ThreadCreated","id":format!("r_{i:05}"),"project":"","title":"Run","provider":prov,"at":10 + i as u64}));
+        }
+        batch.push(json!({"$":"ThreadCreated","id":"r_del","project":"","title":"Del","provider":"deleted_only_prov","at":20_000}));
+        batch.push(json!({"$":"ThreadDeleted","id":"r_del","at":20_001}));
+        batch.push(json!({"$":"ProviderSet","id":"r_00000","provider":"antigravity","model":"m","at":20_002}));
+        for i in 0..6_000usize {
+            batch.push(json!({"$":"ThreadCreated","id":format!("t_{i:05}"),"project":"p1","title":"T","provider":"project_only_prov","at":30_000 + i as u64}));
+        }
+        hub.commit_many(&batch).await.unwrap();
+
+        let fast = providers_and_bytes_fast(&hub).await;
+        let from_store = providers_and_bytes_from_store(&hub.store);
+        assert_eq!(fast, from_store, "providers_and_bytes_fast must match providers_and_bytes_from_store");
+        assert_eq!(fast.1, vec!["antigravity", "claude", "codex", "grok", "opencode"]);
+
+        // Microbenchmark: 16,000 threads (~10,000 projectless)
+        let iters = 50usize;
+        let t_before = Instant::now();
+        for _ in 0..iters {
+            let m = hub.model().await;
+            let mut v: Vec<String> = m
+                .threads
+                .values()
+                .filter(|t| !t.deleted && t.project.is_empty())
+                .map(|t| if t.provider.is_empty() { "claude".to_string() } else { t.provider.clone() })
+                .collect();
+            v.sort();
+            v.dedup();
+            std::hint::black_box(v);
+        }
+        let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t_after = Instant::now();
+        for _ in 0..iters {
+            let res = providers_and_bytes_fast(&hub).await;
+            std::hint::black_box(res);
+        }
+        let after_ms = t_after.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH homemove::providers_and_bytes_fast (16,000 threads, 10,000 projectless): before={before_ms:.3}ms -> after={after_ms:.4}ms ({:.1}x)",
+            before_ms / after_ms.max(0.0001)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

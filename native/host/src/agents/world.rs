@@ -455,6 +455,92 @@ impl World {
         w.save(store);
         true
     }
+}
+
+/// A log line pre-parsed strictly off-lock so `agents.world.write()` never runs `serde_json::from_str`.
+pub struct PreparsedLine {
+    pub raw: String,
+    pub parsed: Option<(&'static str, Value)>,
+}
+
+impl World {
+    /// Returns the static event name if `agents::World` folds this event type.
+    #[inline]
+    pub fn world_event_name(t: &str) -> Option<&'static str> {
+        Some(match t {
+            "WorktreeSkipped" => "WorktreeSkipped",
+            "ThreadSettled" => "ThreadSettled",
+            "ThreadUnsettled" => "ThreadUnsettled",
+            "ThreadWoke" => "ThreadWoke",
+            "LockChanged" => "LockChanged",
+            "BotSet" => "BotSet",
+            "BotDeleted" => "BotDeleted",
+            "RoomSet" => "RoomSet",
+            "RoomDeleted" => "RoomDeleted",
+            "TurnQueued" => "TurnQueued",
+            "QueueTaken" => "QueueTaken",
+            "QueueRemoved" => "QueueRemoved",
+            "QueueTakenOne" => "QueueTakenOne",
+            "ThreadParentSet" => "ThreadParentSet",
+            "ProjectRemoved" => "ProjectRemoved",
+            "ThreadLaunched" => "ThreadLaunched",
+            "TaskDelegated" => "TaskDelegated",
+            "TaskStateSet" => "TaskStateSet",
+            "TaskDelivered" => "TaskDelivered",
+            "WorkSet" => "WorkSet",
+            "AskOpened" => "AskOpened",
+            "AskClosed" => "AskClosed",
+            "ThreadRenamed" => "ThreadRenamed",
+            "ThreadProjectSet" => "ThreadProjectSet",
+            "ProjectCreated" => "ProjectCreated",
+            "ThreadCreated" => "ThreadCreated",
+            "WorktreeSet" => "WorktreeSet",
+            "ProviderSet" => "ProviderSet",
+            "ModesSet" => "ModesSet",
+            "SessionSet" => "SessionSet",
+            "TurnChanged" => "TurnChanged",
+            "MessagePosted" => "MessagePosted",
+            "ActivityLogged" => "ActivityLogged",
+            "UsageSet" => "UsageSet",
+            "SettingSet" => "SettingSet",
+            "TurnUsage" => "TurnUsage",
+            "ThreadArchived" => "ThreadArchived",
+            "ThreadDeleted" => "ThreadDeleted",
+            "ThreadForked" => "ThreadForked",
+            _ => return None,
+        })
+    }
+
+    /// Pre-parse relevant log lines strictly OFF-LOCK before acquiring `agents.world.write()`.
+    pub fn preparse_lines(lines: Vec<String>) -> Vec<PreparsedLine> {
+        let mut out = Vec::with_capacity(lines.len());
+        for raw in lines {
+            let parsed = crate::session::event_type(&raw)
+                .and_then(Self::world_event_name)
+                .and_then(|t| serde_json::from_str::<Value>(&raw).ok().map(|v| (t, v)));
+            out.push(PreparsedLine { raw, parsed });
+        }
+        out
+    }
+
+    /// Fold pre-parsed lines starting at 0-based `from` under `agents.world.write()` without JSON parsing.
+    pub fn apply_preparsed(&mut self, store: &Store, from: usize, items: &[PreparsedLine]) {
+        let end = from + items.len();
+        if self.seen < from || self.seen >= end { return }
+        let skip = self.seen - from;
+        for (i, item) in items[skip..].iter().enumerate() {
+            let parsed = item.parsed.as_ref();
+            store.fold(self.seen + i, &item.raw, |_| {
+                if let Some((t, v)) = parsed {
+                    self.apply_parsed(t, v);
+                }
+            });
+        }
+        self.seen = end;
+    }
+}
+
+impl World {
     pub fn sync(&mut self, store: &Store) -> Result<()> { self.sync_to(store, store.len()) }
     /// Fold lines pre-read outside `agents.world` starting at 0-based `from`.
     pub fn apply_preloaded(&mut self, store: &Store, from: usize, lines: &[String]) {
@@ -476,52 +562,12 @@ impl World {
     }
 
     pub fn apply(&mut self, line: &str) {
-        let Some(t) = crate::session::event_type(line) else { return };
-        if !matches!(
-            t,
-            "WorktreeSkipped"
-                | "ThreadSettled"
-                | "ThreadUnsettled"
-                | "ThreadWoke"
-                | "LockChanged"
-                | "BotSet"
-                | "BotDeleted"
-                | "RoomSet"
-                | "RoomDeleted"
-                | "TurnQueued"
-                | "QueueTaken"
-                | "QueueRemoved"
-                | "QueueTakenOne"
-                | "ThreadParentSet"
-                | "ProjectRemoved"
-                | "ThreadLaunched"
-                | "TaskDelegated"
-                | "TaskStateSet"
-                | "TaskDelivered"
-                | "WorkSet"
-                | "AskOpened"
-                | "AskClosed"
-                | "ThreadRenamed"
-                | "ThreadProjectSet"
-                | "ProjectCreated"
-                | "ThreadCreated"
-                | "WorktreeSet"
-                | "ProviderSet"
-                | "ModesSet"
-                | "SessionSet"
-                | "TurnChanged"
-                | "MessagePosted"
-                | "ActivityLogged"
-                | "UsageSet"
-                | "SettingSet"
-                | "TurnUsage"
-                | "ThreadArchived"
-                | "ThreadDeleted"
-                | "ThreadForked"
-        ) {
-            return;
-        }
+        let Some(t) = crate::session::event_type(line).and_then(Self::world_event_name) else { return };
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+        self.apply_parsed(t, &v);
+    }
+
+    pub fn apply_parsed(&mut self, t: &str, v: &Value) {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
         if let Some(th) = v.get("thread").and_then(Value::as_str).filter(|th| !th.is_empty()) {
             if let Some(x) = self.threads.get_mut(th) {
@@ -950,6 +996,74 @@ mod tests {
         for ok in ["order_review", "order_status", "order_cancel", "design_review"] {
             assert!(!never_auto_approve(ok), "{ok} should not be in never_auto_approve");
         }
+    }
+
+    #[test]
+    fn agents_world_preparsed_parity_and_bench() {
+        use serde_json::json;
+        use std::time::Instant;
+        let dir = crate::plat::tmp::dir("agents-world-preparse");
+        let store = Store::open(&dir.join("log.jsonl")).unwrap();
+        let big_body = "x".repeat(32 * 1024);
+        let mut raw_lines: Vec<String> = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"Demo","root":"/home/user/demo","at":1}).to_string(),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"One","provider":"claude","model":"opus","at":2}).to_string(),
+            json!({"$":"BotSet","id":"b1","name":"Bot","thread":"t_bot","at":3}).to_string(),
+            json!({"$":"RoomSet","id":"r1","name":"Swarm","ephemeral":true,"at":4}).to_string(),
+            json!({"$":"TaskDelegated","task":"tk1","parent":"t1","child":"t2","depth":1,"provider":"claude","model":"sonnet","at":5}).to_string(),
+            json!({"$":"SettingSet","key":"summary.t1","value":"ok","at":6}).to_string(),
+            json!({"$":"UnrelatedEvent","foo":"bar","at":7}).to_string(),
+        ];
+        for i in 0..200usize {
+            if i % 2 == 0 {
+                raw_lines.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"assistant","text":big_body,"at":100 + i as u64}).to_string());
+            } else {
+                raw_lines.push(json!({"$":"ActivityLogged","thread":"t1","kind":"tool","detail":big_body,"at":100 + i as u64}).to_string());
+            }
+        }
+        let refs: Vec<&str> = raw_lines.iter().map(String::as_str).collect();
+        store.append_many(&refs).unwrap();
+
+        // Parity: sync_to vs preparse_lines + chunked apply_preparsed
+        let mut w_ref = World::default();
+        w_ref.sync_to(&store, store.len()).unwrap();
+
+        let lines = store.range(0, store.len()).unwrap();
+        let items = World::preparse_lines(lines);
+        let mut w_pre = World::default();
+        for (chunk_idx, chunk) in items.chunks(64).enumerate() {
+            w_pre.apply_preparsed(&store, chunk_idx * 64, chunk);
+        }
+        assert_eq!(
+            serde_json::to_value(&w_pre).unwrap(),
+            serde_json::to_value(&w_ref).unwrap(),
+            "agents::World apply_preparsed must match sync_to exactly"
+        );
+
+        // Microbenchmark: write-lock hold time for 200 large (32 KiB) MessagePosted/ActivityLogged lines
+        let iters = 10usize;
+        let lines = store.range(0, store.len()).unwrap();
+        let t_before = Instant::now();
+        for _ in 0..iters {
+            let mut w = World::default();
+            w.apply_preloaded(&store, 0, &lines);
+            std::hint::black_box(w.seen());
+        }
+        let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let items = World::preparse_lines(lines);
+        let t_after = Instant::now();
+        for _ in 0..iters {
+            let mut w = World::default();
+            w.apply_preparsed(&store, 0, &items);
+            std::hint::black_box(w.seen());
+        }
+        let after_ms = t_after.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH agents.world.write hold (200x 32KiB MessagePosted/ActivityLogged): before={before_ms:.3}ms -> after={after_ms:.4}ms ({:.1}x)",
+            before_ms / after_ms.max(0.0001)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

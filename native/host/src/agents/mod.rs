@@ -292,9 +292,20 @@ impl Agents {
     }
     /// The world, caught up with the log. Shared across concurrent readers.
     /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers,
-    /// and reads every log chunk strictly OFF-LOCK so `agents.world.write()` never performs disk I/O
-    /// or waits on `store` locks.
+    /// and reads/parses every log chunk strictly OFF-LOCK so `agents.world.write()` never performs
+    /// disk I/O or JSON parsing.
     pub async fn world(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
+        loop {
+            if self.hub.store.len() <= self.world_seen.load(Acquire) {
+                let g = prof_lock!("agents.world", self.world.read().await);
+                if self.hub.store.len() <= g.seen() {
+                    return g;
+                }
+            }
+            Box::pin(self.catch_up_world_off_lock()).await;
+        }
+    }
+    async fn catch_up_world_off_lock(&self) {
         struct PreloadClaim<'a> {
             flag: &'a std::sync::atomic::AtomicBool,
             notify: &'a tokio::sync::Notify,
@@ -305,126 +316,73 @@ impl Agents {
                 self.notify.notify_waiters();
             }
         }
-        loop {
-            if self.hub.store.len() <= self.world_seen.load(Acquire) {
-                let g = prof_lock!("agents.world", self.world.read().await);
-                if self.hub.store.len() <= g.seen() {
-                    return g;
+        if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+            let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
+            // Read and JSON-parse every batch (up to 4096 lines) strictly OFF-LOCK (using
+            // `spawn_blocking` when the batch has >64 lines or >64 KiB of parseable bytes),
+            // then fold pre-parsed values in bounded write-lock chunks so bursts of large
+            // `MessagePosted`/`ActivityLogged` lines never stall concurrent readers.
+            const WORLD_FOLD_CHUNK_LINES: usize = 256;
+            const WORLD_PREPARSE_OFFLOAD_LINES: usize = 64;
+            const WORLD_PREPARSE_OFFLOAD_BYTES: usize = 64 * 1024;
+            loop {
+                let cur = self.world_seen.load(Acquire);
+                let total = self.hub.store.len();
+                if total <= cur {
+                    break;
                 }
-            }
-            if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
-                let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
-                // Read every batch (up to 4096 lines) OFF-LOCK, and fold in bounded write-lock
-                // chunks capped by BOTH line count and parsed-JSON byte budget so bursts of large
-                // `MessagePosted`/`ActivityLogged` lines never stall concurrent readers for 50–200ms.
-                const WORLD_FOLD_CHUNK_LINES: usize = 256;
-                const WORLD_FOLD_CHUNK_BYTES: usize = 64 * 1024;
-                #[inline]
-                fn world_parses_event(line: &str) -> bool {
-                    matches!(
-                        crate::session::event_type(line),
-                        Some(
-                            "WorktreeSkipped"
-                                | "ThreadSettled"
-                                | "ThreadUnsettled"
-                                | "ThreadWoke"
-                                | "LockChanged"
-                                | "BotSet"
-                                | "BotDeleted"
-                                | "RoomSet"
-                                | "RoomDeleted"
-                                | "TurnQueued"
-                                | "QueueTaken"
-                                | "QueueRemoved"
-                                | "QueueTakenOne"
-                                | "ThreadParentSet"
-                                | "ProjectRemoved"
-                                | "ThreadLaunched"
-                                | "TaskDelegated"
-                                | "TaskStateSet"
-                                | "TaskDelivered"
-                                | "WorkSet"
-                                | "AskOpened"
-                                | "AskClosed"
-                                | "ThreadRenamed"
-                                | "ThreadProjectSet"
-                                | "ProjectCreated"
-                                | "ThreadCreated"
-                                | "WorktreeSet"
-                                | "ProviderSet"
-                                | "ModesSet"
-                                | "SessionSet"
-                                | "TurnChanged"
-                                | "MessagePosted"
-                                | "ActivityLogged"
-                                | "UsageSet"
-                                | "SettingSet"
-                                | "TurnUsage"
-                                | "ThreadArchived"
-                                | "ThreadDeleted"
-                                | "ThreadForked"
-                        )
-                    )
-                }
-                loop {
-                    let cur = self.world_seen.load(Acquire);
-                    let total = self.hub.store.len();
-                    if total <= cur {
-                        break;
-                    }
-                    let end = (cur + 4096).min(total);
-                    let Some(lines) = self.preload_range(cur, end).await else { break };
-                    if lines.is_empty() { break; }
-                    let mut off = 0usize;
-                    let mut caught_up = false;
-                    while off < lines.len() {
-                        let max_next = (off + WORLD_FOLD_CHUNK_LINES).min(lines.len());
-                        let mut next = off;
-                        let mut parsed_bytes = 0usize;
-                        while next < max_next {
-                            let lb = if world_parses_event(&lines[next]) { lines[next].len() } else { 0 };
-                            if next > off && parsed_bytes + lb > WORLD_FOLD_CHUNK_BYTES {
-                                break;
+                let end = (cur + 4096).min(total);
+                let Some(lines) = self.preload_range(cur, end).await else { break };
+                if lines.is_empty() { break; }
+                let parseable_bytes: usize = lines
+                    .iter()
+                    .filter(|l| crate::session::event_type(l).and_then(World::world_event_name).is_some())
+                    .map(String::len)
+                    .sum();
+                let items = if lines.len() > WORLD_PREPARSE_OFFLOAD_LINES || parseable_bytes > WORLD_PREPARSE_OFFLOAD_BYTES {
+                    let Ok(parsed) = tokio::task::spawn_blocking(move || World::preparse_lines(lines)).await else { break };
+                    parsed
+                } else {
+                    World::preparse_lines(lines)
+                };
+                let mut off = 0usize;
+                let mut caught_up = false;
+                while off < items.len() {
+                    let next = (off + WORLD_FOLD_CHUNK_LINES).min(items.len());
+                    let chunk_from = cur + off;
+                    let chunk = &items[off..next];
+                    {
+                        let mut g = prof_lock!("agents.world", self.world.write().await);
+                        if g.seen() >= chunk_from && g.seen() < chunk_from + chunk.len() {
+                            prof!("agents.world.sync");
+                            g.apply_preparsed(&self.hub.store, chunk_from, chunk);
+                            self.world_seen.store(g.seen(), Release);
+                        } else {
+                            self.world_seen.store(g.seen(), Release);
+                            if g.seen() >= total {
+                                caught_up = true;
                             }
-                            parsed_bytes += lb;
-                            next += 1;
-                        }
-                        let chunk_from = cur + off;
-                        let chunk = &lines[off..next];
-                        {
-                            let mut g = prof_lock!("agents.world", self.world.write().await);
-                            if g.seen() >= chunk_from && g.seen() < chunk_from + chunk.len() {
-                                prof!("agents.world.sync");
-                                g.apply_preloaded(&self.hub.store, chunk_from, chunk);
-                                self.world_seen.store(g.seen(), Release);
-                            } else {
-                                self.world_seen.store(g.seen(), Release);
-                                if g.seen() >= total {
-                                    caught_up = true;
-                                }
-                            }
-                        }
-                        if caught_up {
-                            break;
-                        }
-                        off = next;
-                        if off < lines.len() {
-                            tokio::task::yield_now().await;
                         }
                     }
                     if caught_up {
                         break;
                     }
+                    off = next;
+                    if off < items.len() {
+                        tokio::task::yield_now().await;
+                    }
                 }
-                drop(_claim);
-                return prof_lock!("agents.world", self.world.read().await);
+                if caught_up {
+                    break;
+                }
             }
-            let notified = self.preload_done.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.preloading.load(Acquire) {
-                notified.await;
-            }
+            return;
+        }
+        let notified = self.preload_done.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if self.preloading.load(Acquire) {
+            notified.await;
         }
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.

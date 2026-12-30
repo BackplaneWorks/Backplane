@@ -3215,9 +3215,14 @@ struct CachedProjFacts {
 const PROJ_FACTS_CACHE_MAX: usize = 512;
 const PROJ_FACTS_CACHE_SCOPES: usize = 4;
 
+struct CachedProjFactsSlot {
+    proj_rev: u64,
+    facts: std::sync::Arc<CachedProjFacts>,
+}
+
 struct ProjFactsCacheScope {
     key: ProjFactsScopeKey,
-    rows: crate::state::FastMap<String, std::sync::Arc<CachedProjFacts>>,
+    rows: crate::state::FastMap<String, CachedProjFactsSlot>,
 }
 
 #[cfg(test)]
@@ -4001,7 +4006,8 @@ fn any_remote_project(rows: &[MergedProject]) -> bool {
 /// opaque/structural/edge case so callers fall back seamlessly to full hydrate + Loop 1.
 #[allow(clippy::too_many_arguments)]
 fn try_patch_proj_facts(
-    entry: &CachedProjFacts,
+    entry: &std::sync::Arc<CachedProjFacts>,
+    entry_proj_rev: u64,
     st: &State,
     far: &[(String, &State)],
     p: &MergedProject,
@@ -4012,7 +4018,7 @@ fn try_patch_proj_facts(
     far_rev_sig: u64,
     now: u64,
     every: bool,
-) -> Option<CachedProjFacts> {
+) -> Option<std::sync::Arc<CachedProjFacts>> {
     if every
         || entry.proj_join_rev != st.proj_join_rev(pid)
         || entry.thread_count != tcount
@@ -4023,7 +4029,7 @@ fn try_patch_proj_facts(
     {
         return None;
     }
-    let dirty = st.proj_dirty_threads_since(pid, entry.proj_rev)?;
+    let dirty = st.proj_dirty_threads_since(pid, entry_proj_rev)?;
     if dirty.is_empty() {
         return None;
     }
@@ -4032,14 +4038,30 @@ fn try_patch_proj_facts(
         | crate::state::PB_LIVE_SWARM_MEMBER
         | crate::state::PB_SNOOZE
         | crate::state::PB_RUN;
+    const UNSAFE_SWARM_BITS: u32 = UNSAFE_BITS & !crate::state::PB_LIVE_SWARM_MEMBER;
     let mut base_max_activity = entry.base_max_activity;
-    let mut base_max_tid = entry.base_max_tid.clone();
+    let mut base_max_tid_opt: Option<String> = None;
+    let mut non_swarm_dirty: Vec<&str> = Vec::new();
     for &tid in &dirty {
-        if entry.live_swarm_thread_ids.iter().any(|x| x == tid) || crate::state::is_mail_run_id(tid) {
+        if crate::state::is_mail_run_id(tid) {
             return None;
         }
         let th = st.threads.get(tid)?;
-        if th.project != pid || th.deleted || th.archived || (th.pebble_bits & UNSAFE_BITS) != 0 {
+        if th.project != pid || th.deleted || th.archived {
+            return None;
+        }
+        if entry.live_swarm_thread_ids.iter().any(|x| x == tid) {
+            // Live swarm members are excluded from `base_*`, `special_thread_ids`,
+            // `r3_jump_cands`, `unread_recent_cands`, and `done_recent_cands`, and overlaid
+            // dynamically on every read in `build_and_jump_cached_with_page_inner`.
+            if (th.pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER) == 0
+                || (th.pebble_bits & UNSAFE_SWARM_BITS) != 0
+            {
+                return None;
+            }
+            continue;
+        }
+        if (th.pebble_bits & UNSAFE_BITS) != 0 {
             return None;
         }
         let act = th.activity.max(th.created);
@@ -4048,9 +4070,16 @@ fn try_patch_proj_facts(
         }
         if act > base_max_activity {
             base_max_activity = act;
-            base_max_tid = tid.to_string();
+            base_max_tid_opt = Some(tid.to_string());
         }
+        non_swarm_dirty.push(tid);
     }
+    if non_swarm_dirty.is_empty() {
+        // Every dirty thread was an already-tracked live swarm member: reuse the `Arc<CachedProjFacts>`
+        // directly with zero clones or re-hydration (caller updates the slot's `proj_rev`).
+        return Some(std::sync::Arc::clone(entry));
+    }
+    let base_max_tid = base_max_tid_opt.unwrap_or_else(|| entry.base_max_tid.clone());
     let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
     let pre_local = StateFactsPre::of(st);
     let mut kbuf = String::with_capacity(48);
@@ -4058,9 +4087,9 @@ fn try_patch_proj_facts(
     let has_unread = st.pebble.has_any_autosettle_unread() || far.iter().any(|(_, s)| s.pebble.has_any_autosettle_unread());
     let has_swarms_local = !st.swarm_of.is_empty();
 
-    // Candidate union: all previously special / non-special-running threads + dirty local threads.
+    // Candidate union: all previously special / non-special-running threads + non-swarm dirty local threads.
     let mut cand_ids: Vec<&str> = Vec::with_capacity(
-        entry.special_thread_ids.len() + entry.non_special_running_ids.len() + dirty.len(),
+        entry.special_thread_ids.len() + entry.non_special_running_ids.len() + non_swarm_dirty.len(),
     );
     for id in &entry.special_thread_ids {
         let s = id.as_str();
@@ -4070,7 +4099,7 @@ fn try_patch_proj_facts(
         let s = id.as_str();
         if !cand_ids.contains(&s) { cand_ids.push(s); }
     }
-    for &id in &dirty {
+    for &id in &non_swarm_dirty {
         if !cand_ids.contains(&id) { cand_ids.push(id); }
     }
 
@@ -4185,7 +4214,7 @@ fn try_patch_proj_facts(
     } else {
         base_max_activity
     };
-    Some(CachedProjFacts {
+    Some(std::sync::Arc::new(CachedProjFacts {
         proj_rev,
         proj_join_rev: entry.proj_join_rev,
         last_activity,
@@ -4219,7 +4248,7 @@ fn try_patch_proj_facts(
         remote_threads: entry.remote_threads.clone(),
         recent_built_at: entry.recent_built_at,
         order_wait: entry.order_wait.clone(),
-    })
+    }))
 }
 
 fn look_up_facts<'a>(
@@ -4291,7 +4320,7 @@ fn look_up_facts<'a>(
             }
         }
         let page_can_hit_facts = page_cand.is_some();
-        let mut patch_cands: Vec<(usize, String, u64, usize, u64, u64, std::sync::Arc<CachedProjFacts>)> = Vec::new();
+        let mut patch_cands: Vec<(usize, String, u64, u64, usize, u64, u64, std::sync::Arc<CachedProjFacts>)> = Vec::new();
         if let Ok(mut g) = proj_facts_cache().lock() {
             if let Some(pos) = g.iter().position(|sc| sc.key == key) {
                 let last = g.len() - 1;
@@ -4305,7 +4334,8 @@ fn look_up_facts<'a>(
                     if p.here.as_deref().is_some_and(|pid| local_snoozed_projs.contains(pid)) { continue }
                     let local_only = facts_local_only(p, has_remote_projects);
                     if !local_only && far.is_empty() { continue }
-                    let Some(entry) = sc.rows.get(p.key.as_ref()) else { continue };
+                    let Some(slot) = sc.rows.get(p.key.as_ref()) else { continue };
+                    let entry = &slot.facts;
                     let far_rev_sig = if local_only {
                         0
                     } else {
@@ -4324,7 +4354,7 @@ fn look_up_facts<'a>(
                         p.last_activity >= entry.last_activity
                     };
                     let msig = if local_only { 0 } else { machines_and_ids_sig(p) };
-                    if entry.proj_rev == proj_rev
+                    if slot.proj_rev == proj_rev
                         && act_ok
                         && entry.thread_count == tcount
                         && entry.machines_sig == msig
@@ -4333,7 +4363,7 @@ fn look_up_facts<'a>(
                     {
                         hits[pi] = Some(std::sync::Arc::clone(entry));
                     } else if !key.every
-                        && entry.proj_rev != proj_rev
+                        && slot.proj_rev != proj_rev
                         && entry.thread_count == tcount
                         && entry.machines_sig == msig
                         && c.now >= entry.recent_built_at
@@ -4341,7 +4371,7 @@ fn look_up_facts<'a>(
                     {
                         if let Some(pid) = p.here.as_deref() {
                             if entry.proj_join_rev == st.proj_join_rev(pid) {
-                                patch_cands.push((pi, pid.to_string(), proj_rev, tcount, msig, far_rev_sig, std::sync::Arc::clone(entry)));
+                                patch_cands.push((pi, pid.to_string(), slot.proj_rev, proj_rev, tcount, msig, far_rev_sig, std::sync::Arc::clone(entry)));
                             }
                         }
                     }
@@ -4361,13 +4391,12 @@ fn look_up_facts<'a>(
             }
         }
         if !patch_cands.is_empty() {
-            let mut patched_to_store: Vec<(String, std::sync::Arc<CachedProjFacts>)> = Vec::new();
-            for (pi, pid, proj_rev, tcount, msig, far_rev_sig, entry) in patch_cands {
+            let mut patched_to_store: Vec<(String, CachedProjFactsSlot)> = Vec::new();
+            for (pi, pid, entry_proj_rev, proj_rev, tcount, msig, far_rev_sig, entry) in patch_cands {
                 let p = &rows[pi];
-                if let Some(patched) = try_patch_proj_facts(&entry, st, far, p, &pid, proj_rev, tcount, msig, far_rev_sig, c.now, key.every) {
-                    let arc = std::sync::Arc::new(patched);
+                if let Some(arc) = try_patch_proj_facts(&entry, entry_proj_rev, st, far, p, &pid, proj_rev, tcount, msig, far_rev_sig, c.now, key.every) {
                     hits[pi] = Some(std::sync::Arc::clone(&arc));
-                    patched_to_store.push((p.key.to_string(), arc));
+                    patched_to_store.push((p.key.to_string(), CachedProjFactsSlot { proj_rev, facts: arc }));
                 }
             }
             if !patched_to_store.is_empty() {
@@ -5271,7 +5300,8 @@ fn build_and_jump_cached_with_page_inner<'a>(
                         sc.rows.clear();
                     }
                     for (k, v) in facts_to_store {
-                        sc.rows.insert(k, v);
+                        let proj_rev = v.proj_rev;
+                        sc.rows.insert(k, CachedProjFactsSlot { proj_rev, facts: v });
                     }
                 }
             }
