@@ -3,14 +3,6 @@ import SwiftUI
 // A tap on a link in a message (docs/PHONE-DATA.md, "Links in messages"). Web addresses open in Safari, emails and phone numbers in the system's Mail and Phone
 // (SwiftUI's openURL; a long press shows the system's Open / Copy / Share menu). A backplane:// link or a path is asked of the hub (link.resolve), which says
 // what it opens: a thread (also one on a linked machine), a project, a room, a file at a line, or a short note why not. The root screen follows `linkTarget`.
-struct DLinkTarget: Equatable {
-    enum Kind { case thread, project, room, file, settings }
-    var kind: Kind; var id: String; var path = ""; var line = 0
-    /// a room link to a swarm (the hub's `link.resolve` says `swarm`): its board opens, not a room's page; `name` titles it until the board loads
-    var swarm = false; var name = ""
-    var n = UUID()
-}
-
 struct DLinkReply: Decodable {
     var kind: String; var thread: String; var project: String; var room: String; var path: String; var absPath: String; var route: String; var line: Int; var note: String; var page: String; var name: String; var size: Int64; var swarm: Bool
     enum CodingKeys: String, CodingKey { case kind, thread, project, room, path, absPath, route, line, note, page, name, size, swarm }
@@ -23,6 +15,21 @@ struct DLinkReply: Decodable {
 }
 
 extension DataClient {
+    var sectionProjectRefs: [ProjectBreadcrumbRef] {
+        sections.filter { $0.kind == "projects" }.flatMap(\.rows).map {
+            ProjectBreadcrumbRef(id: $0.id, key: $0.key.isEmpty ? $0.nav : $0.key, title: $0.title)
+        }
+    }
+
+    /// A link can name a project absent from the visible section, or use its hub-qualified id.
+    func projectRoute(_ id: String, history: Bool = false) -> DProjectRoute? {
+        let projs = projects.map { ProjectBreadcrumbRef(id: $0.id, key: $0.key, title: $0.title) }
+        let owner = projects.first { $0.newOn.contains { $0.value == id } }
+        guard let target = Home.projectBreadcrumb(projectId: owner?.id ?? id, history: history, projects: projs,
+                                                  sectionProjects: sectionProjectRefs, hasSections: has("sections")) else { return nil }
+        return DProjectRoute(key: target.key, title: target.title)
+    }
+
     /// Extracts trailing `#L<n>` / `#L<n>-L?<m>` or `:<n>` / `:<n>:<m>` line suffixes preserved across `absPath` rewrites.
     private func dLinkLineAnchor(_ text: String) -> String {
         if let r = text.range(of: #"#L\d+(?:-L?\d+)?$"#, options: .regularExpression) {
@@ -90,9 +97,9 @@ extension DataClient {
                 if !basePath.isEmpty { params["basePath"] = basePath }
                 let r: DLinkReply = try await call("link.resolve", params)
                 switch r.kind {
-                case "thread": linkTarget = DLinkTarget(kind: .thread, id: r.thread)
-                case "project": linkTarget = DLinkTarget(kind: .project, id: r.project)
-                case "room": linkTarget = DLinkTarget(kind: .room, id: r.room, swarm: r.swarm, name: r.name)
+                case "thread": linkTarget = .reference(kind: r.kind, id: r.thread)
+                case "project": linkTarget = .reference(kind: r.kind, id: r.project)
+                case "room": linkTarget = .reference(kind: r.kind, id: r.room, swarm: r.swarm, name: r.name)
                 case "file": linkTarget = DLinkTarget(kind: .file, id: r.thread, path: r.path, line: r.line)
                 case "download": DDownloads.shared.file(DFileLink(path: r.path, name: r.name, size: r.size, open: "download", project: r.project), thread: thread)
                 case "share":
@@ -149,18 +156,21 @@ struct DLinkText: View {
 }
 
 private final class DLinkedCache { nonisolated(unsafe) static let c = NSCache<NSString, Box>(); final class Box { let v: AttributedString; init(_ v: AttributedString) { self.v = v } } }
-func dLinked(_ text: String, size: CGFloat, mono: Bool = false, links: [DNamedLink] = []) -> AttributedString {
+@MainActor func dLinked(_ text: String, size: CGFloat, mono: Bool = false, links: [DNamedLink] = []) -> AttributedString {
     let key = "\(mono ? "m" : "s")|\(Int(size.rounded()))|" + links.map { $0.ref + "\u{1}" + $0.text + "\u{1}" + $0.open }.joined(separator: "\u{2}") + "|" + Tr.lang + "|" + text
-    if let c = DLinkedCache.c.object(forKey: key as NSString) { return c.v }
+    // The directory can arrive after the message, or change on switching hubs.
+    let hasPercent = text.contains("%")
+    if !hasPercent, let c = DLinkedCache.c.object(forKey: key as NSString) { return c.v }
     var out = AttributedString()
-    for run in dNameText(text, links: links, words: dRefWords).runs {
-        var a = AttributedString(run.text)
+    for run in dNameText(text, links: links, projects: hasPercent ? DataClient.shared.projectLinks : DProjectLinks(), words: dRefWords).runs {
+        var a = dLinkSpan(run.text, url: run.url)
         a.font = mono ? Font.mono(size: size, weight: .regular) : Font.system(size: size, weight: .regular)
         if let u = run.url {
-            a.link = u; a.foregroundColor = BackplaneDesign.accent
+            a.foregroundColor = BackplaneDesign.accent
             if dRefKind(u.absoluteString).isEmpty { a.underlineStyle = .single } else { a.backgroundColor = BackplaneDesign.accent.opacity(0.14) }
         }
         out.append(a)
     }
-    DLinkedCache.c.setObject(DLinkedCache.Box(out), forKey: key as NSString); return out
+    if !hasPercent { DLinkedCache.c.setObject(DLinkedCache.Box(out), forKey: key as NSString) }
+    return out
 }

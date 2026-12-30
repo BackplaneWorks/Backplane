@@ -223,8 +223,8 @@ struct DataRoot: View {
             // the project's page in the place of what is open, in one change of the path: emptied here and pushed onto by the list after it (two
             // changes in a row), the page came up empty when a thread was open (Open on a `%project` pill's card)
             var p = NavigationPath()
-            if !path.isEmpty, client.has("sections"), let r = client.sections.flatMap(\.rows).first(where: { $0.isProject && $0.id == t.id }) {
-                p.append(DProjectRoute(key: r.key, title: r.title)); client.focusProjectPaged = true
+            if !path.isEmpty, let route = client.projectRoute(t.id) {
+                p.append(route); client.focusProjectPaged = true
             }
             path = p; client.focusProject = t.id
         case .settings:
@@ -809,7 +809,7 @@ struct DataThreadsView: View {
             client.focusProject = ""; jumpToPane("projects")
             // (a link followed from an open thread has put the page on the path already; else it is pushed here)
             let paged = client.focusProjectPaged; client.focusProjectPaged = false
-            if !paged, let r = client.sections.flatMap(\.rows).first(where: { $0.isProject && $0.id == id }) { path.append(DProjectRoute(key: r.key, title: r.title)) }
+            if !paged, let route = client.projectRoute(id) { path.append(route) }
         }
     }
     /// Focus pane rows: Needs you, Running, Unread, Agenda, Waiting and Snoozed as the hub lists them.
@@ -2246,10 +2246,7 @@ struct DataThreadView: View {
     private var thread: DThread? { client.threads.first { $0.id == id } }
     private var projectRoute: DProjectRoute? {
         guard let t = thread else { return nil }
-        let projs = client.projects.map { ProjectBreadcrumbRef(id: $0.id, key: $0.key, title: $0.title) }
-        let secs = client.sections.filter { $0.kind == "projects" }.flatMap(\.rows).map { ProjectBreadcrumbRef(id: $0.id, key: $0.key.isEmpty ? $0.nav : $0.key, title: $0.title) }
-        guard let target = Home.projectBreadcrumb(projectId: t.project, history: t.history, projects: projs, sectionProjects: secs, hasSections: client.has("sections")) else { return nil }
-        return DProjectRoute(key: target.key, title: target.title)
+        return client.projectRoute(t.project, history: t.history)
     }
     /// Buy it: the hub makes the buy thread, which opens (as a link to it would)
     private func startBuy() {

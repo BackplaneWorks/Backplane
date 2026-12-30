@@ -332,7 +332,8 @@ private struct SkillTextRep: UIViewRepresentable {
         }
         var at = 0   // (never one pill inside another)
         for t in SkillPills.pillTokens(out.string) where t.start >= at {
-            guard let r = refs[t.word] else { continue }
+            // A named link can start with the same %word as a separate project pill.
+            guard let r = refs[t.word], out.attribute(.skillTextLink, at: t.start, effectiveRange: nil) == nil else { continue }
             SkillPillStyle.apply(out, NSRange(location: t.start, length: t.end - t.start), missing: r.missing, font: font)
             at = t.end
         }
@@ -345,15 +346,19 @@ private struct SkillTextRep: UIViewRepresentable {
         return v
     }
     func updateUIView(_ v: SkillTextUIView, context: Context) {
-        let named = dNameText(text, links: links, words: dRefWords)
+        let named = dNameText(text, links: links, projects: text.contains("%") ? DataClient.shared.projectLinks : DProjectLinks(), pills: Set(refs.keys), words: dRefWords)
         v.set(Self.attributed(named, size: size, refs: refs))
         v.onLink = onLink
         v.onPill = { word, rect in if let r = refs[word] { onPill(r, rect) } }
         // VoiceOver: the message with each pill said as its kind and name ("Thread Fix the lag", "Skill pdf"), and an action a pill that opens its card
-        let pieces = SkillPills.pieces(named.text, known: { refs[$0] != nil })
+        let pieces = named.runs.flatMap { run in SkillPills.pieces(run.text, known: { run.url == nil && refs[$0] != nil }) }
         v.accessibilityLabel = pieces.map { p in p.pill ? (refs[p.text]?.said ?? p.text) : p.text }.joined()
         var said: [String] = []
-        v.accessibilityCustomActions = pieces.compactMap { p in
+        let actions = named.runs.compactMap { run -> UIAccessibilityCustomAction? in
+            guard let url = run.url else { return nil }
+            return UIAccessibilityCustomAction(name: run.text) { _ in onLink(url); return true }
+        }
+        v.accessibilityCustomActions = actions + pieces.compactMap { p in
             guard p.pill, let r = refs[p.text], !said.contains(p.text) else { return nil }
             said.append(p.text)
             return UIAccessibilityCustomAction(name: r.said) { [weak v] _ in

@@ -100,7 +100,17 @@ final class DataClient {
     @ObservationIgnored private var restartTimer: Task<Void, Never>?
     private(set) var needsRepair = false { didSet { if needsRepair { logPair("screen", "re-pair") } } }
     private(set) var failure = ""
-    private(set) var projects: [DProject] = []
+    private(set) var projects: [DProject] = [] { didSet { refreshProjectLinks() } }
+    private(set) var projectLinks = DProjectLinks()
+    @ObservationIgnored private var projectTitles: [String: String] = [:]
+    private func refreshProjectLinks() {
+        // projects.list is paged. The sidebar may already know projects outside its first page.
+        var titles = Dictionary(sectionProjectRefs.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        for p in projects { titles[p.id] = p.title }
+        guard titles != projectTitles else { return }
+        projectTitles = titles
+        projectLinks = DProjectLinks(titles.map { ($0.key, $0.value) })
+    }
     private(set) var threads: [DThread] = []
     private(set) var entries: [String: [DEntry]] = [:]
     // the open thread's reply as far as it is written (LiveParas.swift): never in `entries`, so never saved or found; the voice reads its own (HandsFree)
@@ -1133,7 +1143,7 @@ final class DataClient {
     }
     func refresh() async { guard conn == .online else { return }; let g = gen; _ = try? await loadProjects(g); _ = try? await loadThreads(g); await loadLocks(); await loadHistory(); await loadSwarms(); await loadSections() }
     // MARK: The sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
-    private(set) var sections: [DSection] = []
+    private(set) var sections: [DSection] = [] { didSet { refreshProjectLinks() } }
     private(set) var groupsTo: [DGroupTo] = []
     private(set) var sideTabs: [DSideTab] = []
     private var streamerChoices = (try? JSONDecoder().decode([String: StreamerChoice].self,
@@ -2715,11 +2725,9 @@ final class DataClient {
     /// bot's chat (the thread `bots.list` names for it) or a room.
     func openRef(_ r: DWordRef) {
         guard r.opens else { return }
-        switch r.kind {
-        case "thread": linkTarget = DLinkTarget(kind: .thread, id: r.id)
-        case "project": linkTarget = DLinkTarget(kind: .project, id: r.id)
-        case "room": linkTarget = DLinkTarget(kind: .room, id: r.id, name: r.label)
-        default:
+        if let target = DLinkTarget.reference(kind: r.kind, id: r.id, name: r.label) {
+            linkTarget = target
+        } else {
             Task {
                 if !bots.contains(where: { $0.id == r.id && !$0.thread.isEmpty }) { await loadBots() }
                 if let b = bots.first(where: { $0.id == r.id }), !b.thread.isEmpty { linkTarget = DLinkTarget(kind: .thread, id: b.thread) } else { say("This thread, bot or room is not on this hub: it was deleted, or it is on another machine.") }
