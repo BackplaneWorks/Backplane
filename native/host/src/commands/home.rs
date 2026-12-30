@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-fn hash(b: &[u8]) -> String { hex::encode(Sha256::digest(b)) }
+pub(crate) fn hash(b: &[u8]) -> String { hex::encode(Sha256::digest(b)) }
 fn ms(t: std::time::SystemTime) -> f64 { t.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0).floor() }
 fn num(v: &Value, k: &str) -> u64 { match v.get(k) { Some(Value::Number(n)) => n.as_u64().or_else(|| n.as_f64().map(|f| f.max(0.0) as u64)).unwrap_or(0), Some(Value::String(s)) => s.parse().unwrap_or(0), _ => 0 } }
 fn st(v: &Value, k: &str) -> String { v.get(k).and_then(Value::as_str).unwrap_or("").to_string() }

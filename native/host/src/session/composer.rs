@@ -144,6 +144,8 @@ fn intent_borrow(hub: &str, session: &Value, sel: &str) -> ActOut {
     let d = &session["drafts"]; let current = draft_of(session, sel);
     let text = intent_edit(s(&session["info"], &format!("fab.intent:{sel}")));
     let mut drafts = Map::new(); drafts.insert(sel.to_string(), json!(text));
+    // which goal this edit begins from: the save names it (settings/fab.rs `write_intent`). One not read yet names none
+    drafts.insert(format!("@intent.base:{sel}"), json!(session["info"][format!("fab.intent:{sel}")].as_str().map_or(String::new(), crate::settings::fab::intent_base)));
     if !(s(d, &format!("@intent.edit:{sel}")) == "1" && command_is(current, "/intent")) {
         // a bare `/intent` typed to get here is the command, not a draft to come back to
         drafts.insert(format!("@intent.draft:{sel}"), json!(if word_of(current).is_some() { "" } else { current })); drafts.insert(format!("@intent.edit:{sel}"), json!("1"));
@@ -178,7 +180,10 @@ fn run(cx: &SendCtx, session: &Value, sel: &str, w: Word) -> ActOut {
         Word::Intent(body) if body.is_empty() && session["info"][format!("fab.intent:{sel}")].is_null() =>
             ActOut { session_patch: json!({"rid": rid + 1}), cmds: [say(INTENT_UNREAD).cmds, vec![req("fab.look", json!({"thread": sel}))]].concat() },
         Word::Intent(body) if body.is_empty() => intent_borrow(cx.hub, session, sel),
-        Word::Intent(body) => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("fab.intent", json!({"thread": sel, "text": body}))] },
+        Word::Intent(body) => {
+            let mut p = json!({"thread": sel, "text": body}); let base = s(&session["drafts"], &format!("@intent.base:{sel}")); if !base.is_empty() { p["base"] = json!(base); }
+            ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("fab.intent", p)] }
+        }
         // `/project <repository address> [first message]`: the Add project dialog on Clone from git, at its destination step (commands/clone)
         Word::Project(rest) if clone_args(&rest).is_some() => {
             let (repo, text) = clone_args(&rest).unwrap_or_default();
@@ -253,7 +258,7 @@ pub fn send(cx: &SendCtx, session: &Value) -> Option<ActOut> {
     let mut drafts = Map::new();
     for k in [sel.to_string(), format!("@att:{sel}"), format!("@reply:{sel}"), format!("@reply.q:{sel}"), format!("@reply.full:{sel}")] { drafts.insert(k, json!("")); }
     // Draft.intent.clear: ordinary text sent over an intent edit ends it
-    if s(d, &format!("@intent.edit:{sel}")) == "1" { for k in [format!("@intent.edit:{sel}"), format!("@intent.draft:{sel}")] { drafts.insert(k, json!("")); } }
+    if s(d, &format!("@intent.edit:{sel}")) == "1" { for k in [format!("@intent.edit:{sel}"), format!("@intent.draft:{sel}"), format!("@intent.base:{sel}")] { drafts.insert(k, json!("")); } }
     let mut outbox = Map::new(); outbox.insert(rid.to_string(), json!(request));
     Some(ActOut {
         session_patch: json!({"rid": rid + 1, "drafts": drafts, "outbox": outbox}),
@@ -531,6 +536,23 @@ mod tests {    #[test] fn a_reply_is_a_counted_block_the_clients_take_apart() {
             let o = send(&cx(), &s).unwrap(); assert_eq!((says(&o), boxed(&o).as_deref()), ("", Some(want))); assert!(sent_method(&o).is_none());
         }
         let o = send(&cx(), &with("/intent # Goal")).unwrap(); assert_eq!(sent_method(&o).unwrap().0, "fab.intent", "words of the person's own are saved as before");
+    }
+    #[test] fn a_save_names_the_goal_its_edit_began_from() {
+        let base = |s: &Value| sent_method(&send(&cx(), s).unwrap()).unwrap().1["base"].clone(); let b = crate::settings::fab::intent_base;
+        let mut s = with("half a thought"); s["info"][format!("fab.intent:{T}")] = json!("# Goal\na lamp");
+        let o = intent_borrow("h", &s, T); crate::session::patch::merge(&mut s, &o.session_patch);
+        assert_eq!(base(&s), json!(b("# Goal\na lamp")));
+        // looked at again while the person types: the edit began from the older one
+        s["info"][format!("fab.intent:{T}")] = json!("# Goal\na red lamp"); s["drafts"][T] = json!("/intent\n# Goal\nmine"); assert_eq!(base(&s), json!(b("# Goal\na lamp")));
+        // refused: the box and the draft put aside stay, and the next save names the goal that is there
+        let read = |ok: bool, res: Value| vec![json!({"kind": "fab.intent", "id": 2, "ok": ok, "result": res})];
+        struct F; impl crate::session::select::Facts for F { fn thread_exists(&self, _: &str) -> bool { true } fn turn_name(&self, _: &str) -> String { "idle".into() } fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true } }
+        crate::session::pages::apply_reads(&F, "h", &mut s, &read(false, json!({"thread": T, "base": null}))); assert_eq!(base(&s), json!(b("# Goal\na lamp")), "a file that cannot be read");
+        crate::session::pages::apply_reads(&F, "h", &mut s, &read(false, json!({"thread": T, "base": b("# Goal\na red lamp")})));
+        assert_eq!(base(&s), json!(b("# Goal\na red lamp"))); assert_eq!((s["drafts"][T].as_str(), s["drafts"][format!("@intent.draft:{T}")].as_str()), (Some("/intent\n# Goal\nmine"), Some("half a thought")));
+        crate::session::pages::apply_reads(&F, "h", &mut s, &read(true, json!({"thread": T, "intent": "# Goal\nmine", "goal": "mine"})));
+        assert_eq!(s["drafts"][T], "half a thought"); s["drafts"][T] = json!("/intent # Goal"); assert_eq!(base(&s), Value::Null, "typed straight out: no base, saved as before");
+        let mut s = with(""); let o = intent_borrow("h", &s, T); crate::session::patch::merge(&mut s, &o.session_patch); s["drafts"][T] = json!("/intent x"); assert_eq!(base(&s), Value::Null, "a goal not read yet names none");
     }
     #[test] fn give_keeps_its_text_until_the_hub_took_it() {
         let o = send(&cx(), &with("/give >x see this")).unwrap();

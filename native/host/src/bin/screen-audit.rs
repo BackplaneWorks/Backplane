@@ -40,7 +40,7 @@ mod commands { pub mod clone { pub fn parse_address(_: &str) -> Option<()> { Non
 #[path="../session/select.rs"] #[allow(dead_code)] pub mod select;
 #[path="../session/pages.rs"] #[allow(dead_code)] pub mod pages;
 mod session {
-    pub use crate::{composer, patch, pages};
+    pub use crate::{composer, patch, pages, select};
 }
 #[path="../present/tokstats.rs"] #[allow(dead_code)] pub mod tokstats;
 #[path="../present/tz.rs"] #[allow(dead_code)] mod tz;
@@ -54,6 +54,8 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     pub fn info_value() -> std::sync::Arc<serde_json::Value> { std::sync::Arc::new(serde_json::Value::Null) }
     pub use crate::model_compat::sanitize_model;
 }
+    // the name of the goal an edit began from (settings/fab.rs): the audit saves none, the text stands for itself
+    pub mod fab { pub fn intent_base(intent: &str) -> String { intent.trim().into() } }
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
     pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
 }
