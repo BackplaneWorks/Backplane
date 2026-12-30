@@ -49,7 +49,7 @@ pub struct Session {
     pub closing: bool,
     pub silent: u32,
     /// The pane left it (another page, another project) and keeps its window for a quick return: when, in seconds since the epoch;
-    /// 0 while it is in a pane or popped out. A parked program is closed after [`parked_limit`].
+    /// 0 while it is in a pane or popped out. A parked program is checked for closing after [`parked_limit`].
     pub parked_at: u64,
     /// Linked-machine project id (`<link>~<project_id>`) when `root` is a local sync mirror.
     pub remote: Option<String>,
@@ -1857,6 +1857,12 @@ fn active_design_needs_save(list: &Value) -> Result<bool, String> {
     active["dirty"].as_bool().ok_or_else(|| "SolidCraft did not report unsaved changes".into())
 }
 
+// file.save cannot save an inactive design. Leave the parked program open for the person.
+fn other_design_needs_save(list: &Value) -> bool {
+    list["documents"].as_array().into_iter().flatten().any(|d|
+        d["active"] != true && d["path"].as_str().is_some_and(super::is_design) && d["dirty"] != false)
+}
+
 /// Keep the program open if checking for edits or saving fails. Otherwise give it five seconds to exit.
 async fn close(hub: &Arc<Hub>, root: &str, save: bool, victim: Option<Parked>) -> Result<(), String> {
     if victim.is_some() && with(root, |s| park_key(s)) != victim { return Ok(()) }
@@ -1867,6 +1873,7 @@ async fn close(hub: &Arc<Hub>, root: &str, save: bool, victim: Option<Parked>) -
     if !s.is_live() || (victim.is_some() && park_key(&s) != victim) { return Ok(()) }
     if save && s.state == "ready" {
         let list = command(root, "document.list", json!({}), Duration::from_secs(5)).await?;
+        if victim.is_some() && other_design_needs_save(&list) { return Ok(()) }
         if active_design_needs_save(&list)? {
             command(root, "file.save", json!({}), Duration::from_secs(20)).await?;
         }
@@ -2616,6 +2623,15 @@ mod tests {
             {"active": false, "path": "other.sc", "dirty": true},
             {"active": true, "path": file, "dirty": dirty}
         ]});
+        let mut parked = tabs(json!("old.sc"), json!(false));
+        assert!(other_design_needs_save(&parked), "closing the program would take other.sc with it");
+        parked["documents"][0]["dirty"] = Value::Null;
+        assert!(other_design_needs_save(&parked));
+        parked["documents"][0]["dirty"] = json!(false);
+        parked["documents"][1]["dirty"] = json!(true);
+        assert!(!other_design_needs_save(&parked), "file.save can save the active design");
+        parked["documents"][0] = json!({"active":false, "path":"import.step", "dirty":true});
+        assert!(!other_design_needs_save(&parked));
         assert!(!active_design_needs_save(&tabs(json!("old.sc"), json!(false))).unwrap());
         assert!(active_design_needs_save(&tabs(json!("edited.sc"), json!(true))).unwrap());
         assert!(!active_design_needs_save(&tabs(Value::Null, json!(true))).unwrap());
