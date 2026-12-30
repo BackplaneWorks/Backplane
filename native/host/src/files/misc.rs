@@ -544,7 +544,8 @@ impl RpcHandler for Misc {
                         return reply(true, json!({"pdfPath":path,"pdfPage":page,"pdfErr":"not a PDF path"}))
                     }
                     let dir = hub.cfg.home.join("pdf");
-                    let r = proc_ro("sh", &["-c", PDF, "sh", &path, &page, &dir.to_string_lossy()], "/", &[]).await;
+                    let dpi = p.get("dpi").and_then(Value::as_u64).map(|d| d.clamp(72, 300)).unwrap_or(150).to_string();
+                    let r = proc_ro("sh", &["-c", PDF, "sh", &path, &page, &dir.to_string_lossy(), &dpi], "/", &[]).await;
                     if r.code == 0 {
                         let mut it = r.out.split('\t'); let png = it.next().unwrap_or("").to_string(); let pages = it.next().unwrap_or("0").trim().to_string();
                         reply(true, json!({"pdfPath":path,"pdfPage":page,"pdfPng":png,"pdfPages":pages}))

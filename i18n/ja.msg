@@ -2302,6 +2302,8 @@ gpui.dl.the.hub.kept.changing.the = ハブ上のファイルが変わり続け�
 gpui.dl.the.hub.sent.the.file = ハブがこのクライアントの読めない形式でファイルを送りました
 gpui.go.back = 戻る
 gpui.go.forward = 進む
+gpui.pdf.outline = アウトライン
+gpui.pdf.jump.to.page = ページへ移動
 
 # ---- gpui-c: viewers, plots, terminal, drawing pad ----
 gpui.c.commit = コミット

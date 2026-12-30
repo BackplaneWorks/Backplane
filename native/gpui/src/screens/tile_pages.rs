@@ -394,9 +394,9 @@ pub(crate) fn settled(
                         }
                     }
                     Some("image") => return image(file["url"].as_str()?),
-                    Some("pdf") if !screens.files.pdf.err.is_empty() => return Some("error"),
-                    Some("pdf") if screens.files.pdf.png.is_empty() => return None,
-                    Some("pdf") => return image(&screens.files.pdf.image_key()),
+                    Some("pdf") if screens.files.pdf.is_settled_error(&screens.images) => return Some("error"),
+                    Some("pdf") if screens.files.pdf.is_settled_ready(&screens.images) => return Some("ready"),
+                    Some("pdf") => return None,
                     _ => {}
                 }
             }

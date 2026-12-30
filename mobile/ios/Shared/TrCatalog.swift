@@ -2960,6 +2960,8 @@ gpui.dl.the.hub.kept.changing.the	the hub kept changing the file	ハブ上のフ
 gpui.dl.the.hub.sent.the.file	the hub sent the file in a form this client does not read	ハブがこのクライアントの読めない形式でファイルを送りました	el hub envió el archivo en una forma que este cliente no lee
 gpui.go.back	Go back	戻る	Ir atrás
 gpui.go.forward	Go forward	進む	Ir adelante
+gpui.pdf.outline	Outline	アウトライン	Esquema
+gpui.pdf.jump.to.page	Jump to page	ページへ移動	Ir a la página
 gpui.c.commit	Commit	コミット	Commit
 gpui.c.diff.cut	… the rest of the diff is not shown	… 差分の残りは表示されていません	… el resto del diff no se muestra
 gpui.c.dv.unified	Unified	統合	Unificado

@@ -2280,6 +2280,8 @@ gpui.dl.the.hub.kept.changing.the = el archivo del hub no dejaba de cambiar
 gpui.dl.the.hub.sent.the.file = el hub envió el archivo en una forma que este cliente no lee
 gpui.go.back = Ir atrás
 gpui.go.forward = Ir adelante
+gpui.pdf.outline = Esquema
+gpui.pdf.jump.to.page = Ir a la página
 
 # ---- gpui-c: viewers, plots, terminal, drawing pad ----
 gpui.c.commit = Commit

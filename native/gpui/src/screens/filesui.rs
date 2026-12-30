@@ -14,6 +14,9 @@ mod xdnd;
 pub mod video;
 pub mod inspect;
 mod picture;
+mod pdf;
+mod pdf_engine;
+pub use pdf::Pdf;
 /// The drag out of a Files row, per platform.
 mod drag {
     use gpui::{prelude::*, *};
@@ -88,22 +91,6 @@ pub enum Mode { #[default] Browse, Rename(String), NewFolder, NewFile, Delete(St
 
 #[derive(Clone, Debug)]
 pub enum Text { Loading, Ready(String), Failed(String) }
-
-#[derive(Default)]
-struct PdfSession {
-    hub: String,
-    generation: u64,
-    target: Option<Target>,
-}
-
-#[derive(Default)]
-pub struct Pdf {
-    pub path: String, pub page: u32, pub pages: u32, pub png: String, pub err: String, pub asked: bool,
-    session: PdfSession,
-    owner: String,
-    pending: Option<u64>,
-    cache_id: u64,
-}
 
 #[derive(Default)]
 pub struct FilesUi {
@@ -471,115 +458,14 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if open.is_empty() { if let Some(d) = &this.screens.files.doc { if d.ed.update(cx, |c, _| c.forget_rows()) { crate::trim_allocator(); } } }
     // a picture (or a PDF's drawn page) is asked for here, before the frame's image poll looks (ui.rs): asked only while the tile draws, it
     // came after that look, and nothing drew again when it arrived ("Loading…" for good)
-    let picture = if matches!(open.as_str(), "image" | "pdf") { url.as_str() } else { "" };
+    let picture = if open == "image" { url.as_str() } else { "" };
     this.screens.files.preview.show(&this.data["thread"], picture);
     this.screens.files.pdf.show(&this.data["thread"]);
     if open == "image" && !url.is_empty() { let _ = this.screens.images.get(this.screens.attacher.target.as_ref(), &url); }
     match open.as_str() {
         "text" if !url.is_empty() && !this.screens.files.texts.contains_key(&url) => fetch_text(this, url, cx),
-        "pdf" if !url.is_empty() => {
-            let pdf = &this.screens.files.pdf;
-            if !pdf.asked { let page = pdf.page; ask_pdf(this, page); }
-            else { pdf.prefetch(&this.screens.images); }
-        }
+        "pdf" if !url.is_empty() => pdf::sync_open(this, &url, cx),
         _ => {}
-    }
-}
-
-impl Pdf {
-    fn adjacent(&self, delta: i32) -> Option<u32> {
-        let page = self.page.checked_add_signed(delta)?;
-        // pdf.page accepts at most six digits.
-        (1..=self.pages.min(999_999)).contains(&page).then_some(page)
-    }
-
-    pub(crate) fn disconnect(&mut self) { *self = Self::default(); }
-
-    fn connect(&mut self, hub: &str, generation: u64, target: Option<Target>) {
-        let (addr, tls) = crate::pairing::host_port(hub);
-        let target = target.filter(|t| t.addr == addr && t.tls == tls);
-        // A reconnect to the same hub keeps the reader's place. Even a completed
-        // PNG belongs to the old socket, so ask again on the next picture.
-        if self.session.hub != hub { self.disconnect(); }
-        self.pending = None;
-        self.asked = false;
-        self.png.clear();
-        self.err.clear();
-        self.session = PdfSession { hub: hub.into(), generation, target };
-    }
-
-    fn show(&mut self, thread: &Value) {
-        let owner = thread["id"].as_str().unwrap_or("");
-        let viewer = &thread["viewer"];
-        let path = if viewer["open"] == "pdf" { path_of_url(viewer["file"]["url"].as_str().unwrap_or("")) } else { String::new() };
-        if self.owner != owner || (viewer["open"] == "pdf" && path != self.path) {
-            let session = std::mem::take(&mut self.session);
-            *self = Self { session, owner: owner.into(), path, page: 1, ..Default::default() };
-        } else if path.is_empty() && self.pending.take().is_some() {
-            // Keep the last sheet when returning to the same file, but retire its outstanding request.
-            self.asked = false;
-        }
-    }
-
-    fn current(&self, thread: &Value) -> bool {
-        let viewer = &thread["viewer"];
-        self.session.target.is_some() && self.owner.rsplit_once('|').is_some_and(|(hub, id)| hub == self.session.hub && !id.is_empty())
-            && thread["id"] == self.owner && viewer["open"] == "pdf" && !self.path.is_empty()
-            && path_of_url(viewer["file"]["url"].as_str().unwrap_or("")) == self.path
-    }
-
-    fn request(&mut self, page: u32) -> Command {
-        let id = crate::hub::rpc_id();
-        // Share warm sheets within this document, even on a quick reversal. A new
-        // owner or socket starts with a fresh request id, even for the same PNG path.
-        if !self.asked { self.cache_id = id; }
-        self.pending = Some(id);
-        self.asked = true;
-        self.page = page;
-        self.png.clear(); // never show the previous sheet under the new page number
-        self.err.clear();
-        Command::PdfPage {
-            id, generation: self.session.generation, hub: self.session.hub.clone(),
-            params: Secret(json!({"path": self.path, "page": page})),
-        }
-    }
-
-    fn show_navigation(&self) -> bool { self.pages > 1 }
-
-    pub(super) fn image_key(&self) -> String { format!("pdf:{}:{}", self.cache_id, self.png) }
-
-    fn image(&self, images: &super::images::Images, key: &str) -> Slot {
-        images.get_as(self.session.target.as_ref(), key, &format!("/img?path={}", super::attach::enc(&self.png)))
-    }
-
-    fn prefetch(&self, images: &super::images::Images) -> bool {
-        if self.png.is_empty() || !self.err.is_empty() { return false }
-        matches!(self.image(images, &self.image_key()), Slot::Loading)
-    }
-
-    /// None for stale events. A current reply starts the fetch before the cached viewer draws.
-    fn load_reply(&mut self, x: &Value, thread: &Value, images: &super::images::Images) -> Option<bool> {
-        if self.pending? != x["id"].as_u64()? || x["generation"] != self.session.generation
-            || x["hub"] != self.session.hub || !self.current(thread) { return None }
-        if x["ok"] != true {
-            self.err = trs(&super::settings::reply_error(x));
-        } else if !self.reply(&x["result"]) { return None }
-        self.pending = None;
-        Some(self.prefetch(images))
-    }
-
-    fn reply(&mut self, v: &Value) -> bool {
-        // The hub returns both pdfPage and pdfPages as decimal strings, even for a numeric request.
-        let number = |v: &Value| match v {
-            Value::String(s) => s.parse::<u32>().ok(),
-            _ => u32::try_from(v.as_u64()?).ok(),
-        };
-        if v["pdfPath"].as_str() != Some(self.path.as_str()) || number(&v["pdfPage"]) != Some(self.page) { return false }
-        self.png = v["pdfPng"].as_str().unwrap_or("").to_string();
-        self.err = v["pdfErr"].as_str().unwrap_or("").to_string();
-        // A failed render omits the count. Keep the controls so the reader can go back.
-        if let Some(n) = number(&v["pdfPages"]).filter(|&n| n >= self.page) { self.pages = n; }
-        true
     }
 }
 
@@ -593,16 +479,6 @@ pub fn pdf_session(this: &mut Backplane, v: &Value) {
         None => this.screens.attacher.target.clone(),
     };
     this.screens.files.pdf.connect(hub, generation, target);
-}
-
-fn ask_pdf(this: &mut Backplane, page: u32) {
-    let pdf = &mut this.screens.files.pdf;
-    if !pdf.current(&this.data["thread"]) { return }
-    if this.tx.try_send(pdf.request(page)).is_err() {
-        pdf.pending = None;
-        pdf.asked = false;
-        pdf.err = trs("The hub is not reachable. Try again.");
-    }
 }
 
 pub fn pdf_done(this: &mut Backplane, x: &Value, cx: &mut Context<Backplane>) {
@@ -737,6 +613,13 @@ fn commit_name(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// Escape (the window's ClosePopup action runs before any key listener): while the Files page has the keys (its list, filter or name field focused) it clears the
 /// filter, cancels a rename or a delete, or goes up a folder, and nothing else sees the key. True when it took it.
 pub fn escape(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> bool {
+    if this.data["thread"]["viewer"]["open"].as_str() == Some("pdf") {
+        if this.screens.files.pdf.handle_escape(window) {
+            cx.notify();
+            return true;
+        }
+        return false;
+    }
     if this.data["thread"]["viewer"]["open"].as_str() != Some("files") { return false }
     let f = &this.screens.files;
     let mine = f.focus.as_ref().map_or(false, |h| h.is_focused(window)) || f.filter.as_ref().map_or(false, |e| e.read(cx).focus_handle(cx).is_focused(window)) || f.name.as_ref().map_or(false, |e| e.read(cx).focus_handle(cx).is_focused(window));
@@ -1124,29 +1007,17 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
         bar = bar.child(super::copyable::button(light,format!("preview-path-{rel}"),rel.to_owned(),
             super::copyable::Opts{word:false,always:true},cx).tooltip(crate::keys::tip(&t("gpui.preview.copypath"),"",light)));
     }
-    let pdf_key;
     let raster = match open {
         "image" if !url.is_empty() => Some((url.as_str(), images.get(target, &url))),
-        "pdf" if ui.pdf.err.is_empty() && !ui.pdf.png.is_empty() => {
-            pdf_key = ui.pdf.image_key();
-            Some((pdf_key.as_str(), ui.pdf.image(images, &pdf_key)))
-        }
         _ => None,
     };
-    if matches!(open, "image" | "pdf") {
+    if open == "image" {
         bar = bar.child(ui.preview.tools(cx, light, matches!(&raster, Some((_, Slot::Ready(_))))));
     }
-    if open == "pdf" && ui.pdf.show_navigation() {
-        let (prev, next) = (ui.pdf.adjacent(-1), ui.pdf.adjacent(1));
-        let pages = div().flex_none().flex().items_center().gap(px(2.)).whitespace_nowrap()
-            .child(viewer::tall(div().id("pdf-prev")).px(px(5.)).cursor_pointer().hover(|s| s.bg(c("raise"))).when(prev.is_none(), |d| d.opacity(0.35))
-                .child(crate::art::icon("chevron-left", 14., c("dim")))
-                .on_click(cx.listener(move |this, _, _, cx| { if let Some(page) = prev { ask_pdf(this, page); cx.notify(); } })))
-            .child(div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{} / {}", ui.pdf.page, ui.pdf.pages)))
-            .child(viewer::tall(div().id("pdf-next")).px(px(5.)).cursor_pointer().hover(|s| s.bg(c("raise"))).when(next.is_none(), |d| d.opacity(0.35))
-                .child(crate::art::icon("chevron-right", 14., c("dim")))
-                .on_click(cx.listener(move |this, _, _, cx| { if let Some(page) = next { ask_pdf(this, page); cx.notify(); } })));
-        bar = bar.child(pages);
+    if open == "pdf" {
+        for ctrl in pdf::toolbar_controls(cx, light, &ui.pdf) {
+            bar = bar.child(ctrl);
+        }
     }
     let doc_ok = open == "text" && ui.doc.is_some();
     let rel_name = viewer["file"]["rel"].as_str().unwrap_or("");
@@ -1172,8 +1043,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
                     if wanted.is_empty() {
                         if !path.is_empty() { app.go("fm-open",path.clone(),cx); }
                     } else if viewer["open"] == "pdf" {
-                        app.screens.files.pdf.asked = false;
-                        ask_pdf(app,app.screens.files.pdf.page.max(1));
+                        pdf::retry(app, cx);
                     } else if viewer["open"] == "image" {
                         app.screens.images.retry_failed(&wanted);
                         let _ = app.screens.images.get(app.screens.attacher.target.as_ref(),&wanted);
@@ -1191,6 +1061,12 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
         if matches!(slot,Slot::Failed) { return preview.child(bar).child(failure("")).into_any_element() }
         let body = ui.preview.body(cx, light, images, key, slot);
         return preview.child(bar).child(body).into_any_element();
+    }
+    if open == "pdf" {
+        if !ui.pdf.err.is_empty() {
+            return preview.child(bar).child(failure(&ui.pdf.err)).into_any_element();
+        }
+        return preview.child(bar).child(pdf::body(cx, light, &ui.pdf, images)).into_any_element();
     }
     let body: AnyElement = match open {
         "text" if doc_ok => {
@@ -1211,8 +1087,6 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
             });
             return preview.child(bar).child(div().flex_1().min_h_0().child(super::codeedit::body(cx, light, d, rendered))).into_any_element();
         }
-        "pdf" if !ui.pdf.err.is_empty() => failure(&ui.pdf.err),
-        "pdf" if ui.pdf.png.is_empty() => div().p_3().text_color(c("dim")).child(trs("Drawing the page…")).into_any_element(),
         _ if viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty()) => {
             // a Markdown note: the hub sent its nodes, drawn as the chat draws a reply
             let blocks = viewer["file"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -1431,7 +1305,9 @@ mod tests {
         assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fnow.png".into())]);
     }
     #[test] fn pdf_late_replies_cannot_replace_the_requested_sheet() {
-        let mut pdf = Pdf { path: "/a.pdf".into(), pages: 2, ..Default::default() };
+        let mut pdf = Pdf::default();
+        pdf.path = "/a.pdf".into();
+        pdf.pages = 2;
         pdf.request(2);
         pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":"2","pdfErr":"could not draw page 2"}));
         assert_eq!(pdf.err, "could not draw page 2");

@@ -2031,10 +2031,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
     let mut announce = false;
     let mut dock_probes = std::collections::BTreeMap::new();
     let mut pick_reqs: BTreeMap<u64, (usize, String, usize, u32)> = BTreeMap::new();
-    // Only the latest page on this socket can still be wanted. A queued command
-    // must not take its document path along to a replacement connection.
+    // Multiple PDF pages can be in flight concurrently for smooth scrolling fallback.
+    // A queued command must not take its document path along to a replacement connection.
     let pdf_generation = rpc_id();
-    let mut pdf_page = None;
+    let mut pdf_pages: std::collections::HashSet<u64> = std::collections::HashSet::new();
     loop {
         if let Some(files)=v.files_changed() {let _=events.send(Event::Data("files",files)).await;}
         if announce {
@@ -2063,7 +2063,8 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::Bye(done)=>{let _=done.send(());continue;}
                 Command::PdfPage { id, generation, hub, params } => {
                     if generation != pdf_generation || hub != v.hub { continue }
-                    pdf_page = Some(id);
+                    if pdf_pages.len() >= 32 { pdf_pages.clear(); }
+                    pdf_pages.insert(id);
                     json!({"id":id, "m":"pdf.page", "p":params.0})
                 }
                 Command::DockProbe { method, params, target } => {
@@ -2138,8 +2139,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     let id=rpc_id();v.rpcs.insert(id,"gpnotice");sink.send(Message::Binary(wire::encode(&json!({"id":id,"m":"gitpush.notice","p":{}})).into())).await?;},
                 "reply"=>{
                     let id=x["id"].as_u64().unwrap_or(0);
-                    if pdf_page == Some(id) {
-                        pdf_page = None;
+                    if pdf_pages.remove(&id) {
                         // Stamp both refusals and successes locally, outside the hub's result.
                         x["generation"] = json!(pdf_generation);
                         x["hub"] = json!(v.hub);

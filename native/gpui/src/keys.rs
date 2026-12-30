@@ -24,11 +24,11 @@ macro_rules! file_shortcut_scope {
 /// editor and its Find/Replace fields their document commands, even after rebinding.
 /* i18n-ok: key contexts */ pub const APP_SHORTCUT: Option<&str> = Some(file_shortcut_scope!());
 /// Where no text field, file list or viewer has the keyboard: a bare key may act.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const FREE: &str = outside_fields!("!AccountMenu && !Composer && !Viewer && !BrowserBar && !FilesPage");
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const FREE: &str = outside_fields!("!AccountMenu && !Composer && !Viewer && !BrowserBar && !FilesPage && !PdfPreview");
 /// Where a rail letter acts: as `FREE`, and from a board or schematic plot too. A plot takes no typing, and a click on it is where the keyboard
 /// goes when a person looks at a board; with the letters dead there they never acted (the message box has the keyboard everywhere else).
 /// The 3D and Mech views keep their own letters (F fits, 1-6 turn), and a web page, the terminal and the Files page their typing.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const RAIL: &str = outside_fields!("!AccountMenu && !Composer && (!Viewer || Plot) && !BrowserBar && !FilesPage");
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const RAIL: &str = outside_fields!("!AccountMenu && !Composer && (!Viewer || Plot) && !BrowserBar && !FilesPage && !PdfPreview");
 /// Where Left and Right fold a project row: the sidebar has the keyboard (a press on a project row gives it), and no field or viewer is in it.
 /* i18n-ok: key contexts */ const SIDE: &str = outside_fields!("Sidebar && !Picker");
 /// Where "/" puts the keyboard in the message box: as `FREE`, and from a viewer too (a web page's own "/" is kept: `focus_composer`).
@@ -53,7 +53,7 @@ pub fn escape_is_the_pages(window: &Window) -> bool { window.context_stack().ite
 /// Where F2 renames the open thread: no small text field, no shell, no embedded engine's page has the keyboard. The message box may: it keeps the keyboard
 /// nearly always (a click on the timeline leaves it there) and F2 types nothing in it.
 /// Where Ctrl+=/-/0 change the text size: as `NOT_SHELL`, and not over a picture's lightbox (images.rs) or Files image preview (filesui/picture.rs).
-/* i18n-ok: key contexts */ const ZOOM: &str = concat!(file_shortcut_scope!(), " && !Terminal && !CefBar && !CefPage && !Lightbox && !FileImagePreview");
+/* i18n-ok: key contexts */ const ZOOM: &str = concat!(file_shortcut_scope!(), " && !Terminal && !CefBar && !CefPage && !Lightbox && !FileImagePreview && !PdfPreview");
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = outside_fields!("!Terminal && !CefBar && !CefPage");
 /// The open model menu has its keys wherever the keyboard is: the window says `Picker` while it is open, and these bind at the depth of each text field, after the field's own keys, so they come first.
 /* i18n-ok: key contexts */ const PICK_SCOPES: [&str; 6] = ["Picker", "Picker > Composer", "Picker > PickInput", "Picker > TextInput", "Picker > AskInput", "Picker > ImpInput"];
@@ -178,12 +178,18 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
     v.extend(crate::screens::improvements::bindings());
     v.extend(crate::screens::images::bindings());
     /* i18n-ok: key names and a key context */ const FILE_IMG: Option<&str> = Some("FileImagePreview");
+    /* i18n-ok: key names and a key context */ const PDF_VIEW: Option<&str> = Some("PdfPreview");
     /* i18n-ok: key names and a key context */ v.extend([
         KeyBinding::new("secondary-=", crate::screens::images::ZoomIn, FILE_IMG),
         KeyBinding::new("secondary-+", crate::screens::images::ZoomIn, FILE_IMG),
         KeyBinding::new("secondary-shift-=", crate::screens::images::ZoomIn, FILE_IMG),
         KeyBinding::new("secondary--", crate::screens::images::ZoomOut, FILE_IMG),
         KeyBinding::new("secondary-0", crate::screens::images::ZoomFit, FILE_IMG),
+        KeyBinding::new("secondary-=", crate::screens::images::ZoomIn, PDF_VIEW),
+        KeyBinding::new("secondary-+", crate::screens::images::ZoomIn, PDF_VIEW),
+        KeyBinding::new("secondary-shift-=", crate::screens::images::ZoomIn, PDF_VIEW),
+        KeyBinding::new("secondary--", crate::screens::images::ZoomOut, PDF_VIEW),
+        KeyBinding::new("secondary-0", crate::screens::images::ZoomFit, PDF_VIEW),
     ]);
     let k = |id: &str| {let key=l.key(id); if key.is_empty(){"unbound".into()}else{key}};
     // a browser's own chord (Alt+Left, Ctrl+L) is the browser's where it has the keyboard; a chord the person chose in its place is not, and stays the app's
