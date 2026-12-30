@@ -15,6 +15,8 @@ pub mod cef_focus;
 pub mod cef;
 #[cfg(feature = "cef")]
 pub mod cef_page;
+#[cfg(feature = "cef")]
+pub mod signin;
 pub mod demo;
 pub mod downloads;
 pub mod layers;

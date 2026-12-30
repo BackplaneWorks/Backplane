@@ -23,6 +23,7 @@ pub enum MenuAction {
     Forward,
     Reload,
     SavePage,
+    SignIn(String),
     Inspect,
 }
 pub fn web(u: &str) -> bool {
@@ -87,6 +88,9 @@ impl Hit {
         add(trs("Copy page URL"), CopyText(self.page.clone()));
         add(trs("Save page as…"), SavePage);
         if embedded {
+            if web(&self.page) {
+                add(trs("Sign in with your browser…"), SignIn(self.page.clone()));
+            }
             add(trs("Inspect"), Inspect);
         }
         items

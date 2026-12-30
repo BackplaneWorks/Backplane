@@ -29,7 +29,8 @@ pub struct Frame { pub w: u32, pub h: u32, pub bgra: Vec<u8> }
 pub struct State { pub frame: Option<Frame>, pub fresh: bool, pub got_focus_seq: u64, pub click_seq: u64, pub key_seq: u64, pub keys: Vec<(String, KeyEvent)>, pub took_focus_seq: u64, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub popup_tabs: Vec<Arc<Tab>>, pub dialogs: Vec<Dialog>, pub requests: Vec<Request>, pub transfers: Vec<Update>,
     destinations: Vec<(String, PathBuf, std::time::Instant)>,
     targets: std::collections::HashMap<u32, Option<PathBuf>>,
-    staging: std::collections::HashMap<u32, (PathBuf,String)>, pub closed: bool, pub load_error: String }
+    staging: std::collections::HashMap<u32, (PathBuf,String)>, pub closed: bool, pub load_error: String,
+    /** the last page that was not Google's sign-in: the site a sign-in is for (signin.rs) */ pub site: String, /** the tab whose page opened this one */ pub opener: std::sync::Weak<Tab> }
 impl State {
     // Bind a Save As request when the transfer starts. A slow download can outlive
     // the pending request timeout and two downloads of one URL can finish in reverse.
@@ -105,7 +106,7 @@ wrap_display_handler! {
     struct DisplayH { tab: Arc<Tab> }
     impl DisplayHandler {
         fn on_address_change(&self, _b: Option<&mut Browser>, frame: Option<&mut Frame_>, url: Option<&CefString>) {
-            if frame.map_or(false, |f| f.is_main() == 1) { eprintln!("GPUI_LOG {{\"cef_address\":{}}}", serde_json::Value::String(s(url))); self.tab.st.lock().unwrap().url = s(url); let _ = self.tab.wake.try_send(()); }
+            if frame.map_or(false, |f| f.is_main() == 1) { eprintln!("GPUI_LOG {{\"cef_address\":{}}}", serde_json::Value::String(s(url))); { let mut st = self.tab.st.lock().unwrap(); st.url = s(url); if super::signin::host(&st.url).is_some() && !super::signin::refuses(&st.url) { st.site = st.url.clone(); } } let _ = self.tab.wake.try_send(()); }
         }
         fn on_title_change(&self, _b: Option<&mut Browser>, title: Option<&CefString>) { self.tab.st.lock().unwrap().title = s(title); let _ = self.tab.wake.try_send(()); }
         fn on_cursor_change(&self, _b: Option<&mut Browser>, _c: CursorHandle, ty: CursorType, _i: Option<&CursorInfo>) -> ::std::os::raw::c_int {
@@ -143,6 +144,7 @@ wrap_life_span_handler! {
             let tab = Tab::detached("", w, h, scale, self.tab.wake.clone(), self.tab.host_now());
             *client = Some(client_for(&tab)); wi.runtime_style = RuntimeStyle::ALLOY;
             match tab.host { Some(h) => { child_of(wi, tab.parent(h), native::R { x: 0, y: 0, w: w as i32, h: h_ as i32 }); } None => { wi.windowless_rendering_enabled = true as _; } }
+            { let site = self.tab.st.lock().unwrap().site.clone(); let mut st = tab.st.lock().unwrap(); st.site = site; st.opener = Arc::downgrade(&self.tab); }
             self.tab.st.lock().unwrap().popup_tabs.push(tab); let _ = self.tab.wake.try_send(());
             false as _
         }
@@ -450,7 +452,7 @@ pub fn runtime_dir() -> Option<PathBuf> {
 #[cfg(target_os = "windows")] pub const LIB: &str = "libcef.dll";
 #[cfg(not(target_os = "windows"))] pub const LIB: &str = "libcef.so";
 /// The engine's profile (cookies, storage): `~/.cache/backplane/cef-gpui-profile` (Windows: `%LOCALAPPDATA%\backplane\cef-gpui-profile`).
-fn profile_dir() -> PathBuf {
+pub(super) fn profile_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("BACKPLANE_CEF_PROFILE").filter(|p| !p.is_empty()) { return PathBuf::from(p) }
     #[cfg(target_os = "windows")] { if let Some(c) = crate::plat::cache_base() { return c.join("backplane").join("cef-gpui-profile") } }
     crate::plat::user_home().unwrap_or_default().join(".cache").join("backplane").join("cef-gpui-profile")
@@ -488,7 +490,7 @@ mod win {
 pub struct Engine { pub cdp_port: u16 }
 static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
 
-fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()).unwrap_or(9333) }
+pub(super) fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").ok().and_then(|l| l.local_addr().ok()).map(|a| a.port()).unwrap_or(9333) }
 
 impl Engine {
     /// Returns the initialized engine without starting it, if startup has already finished.
@@ -705,6 +707,23 @@ impl Tab {
 }
 impl Drop for Tab { fn drop(&mut self) { let b = self.browser.get_mut().ok().and_then(|b| b.take()); if let Some(b) = b { if let Some(h) = b.0.host() { h.close_browser(true as _); } } } }
 
+/// What a DevTools server on loopback answers at `at` (`/json/list`, `/json/version`); null when it is not JSON, None when nothing listens.
+pub(super) async fn devtools_json(port: u16, at: &str) -> Option<serde_json::Value> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+    let _ = c.write_all(format!("GET {at} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await; // i18n-ok: an HTTP request to the DevTools server
+    // (the DevTools server keeps the connection open: read to the body's Content-Length, for 3 s at most)
+    let mut buf = Vec::new(); let t0 = std::time::Instant::now(); let mut chunk = [0u8; 8192];
+    while t0.elapsed().as_secs() < 3 {
+        let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_millis(500), c.read(&mut chunk)).await else { continue };
+        if n == 0 { break } buf.extend_from_slice(&chunk[..n]);
+        let t = String::from_utf8_lossy(&buf);
+        if let Some((h, b)) = t.split_once("\r\n\r\n") { let len = h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())); if len.map_or(false, |l| b.len() >= l) { break } }
+    }
+    let body = String::from_utf8_lossy(&buf).into_owned();
+    Some(body.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or_default())
+}
+
 /// CDP `msgs` (each {"method", "params"}) to the engine's page whose address is `url`, in order, on a thread of its own: the e2e's scripted typing on a
 /// windowed page, which goes the way an agent's does (a windowed page takes a person's keys from its own native window, not from send_key_event).
 pub fn cdp(port: u16, url: String, msgs: Vec<serde_json::Value>) {
@@ -712,20 +731,8 @@ pub fn cdp(port: u16, url: String, msgs: Vec<serde_json::Value>) {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         rt.block_on(async move {
             use futures_util::{SinkExt, StreamExt};
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let Ok(mut c) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else { return };
-            let _ = c.write_all(format!("GET /json/list HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await; // i18n-ok: an HTTP request to the DevTools server
-            // (the DevTools server keeps the connection open: read to the body's Content-Length, for 3 s at most)
-            let mut buf = Vec::new(); let t0 = std::time::Instant::now(); let mut chunk = [0u8; 8192];
-            while t0.elapsed().as_secs() < 3 {
-                let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_millis(500), c.read(&mut chunk)).await else { continue };
-                if n == 0 { break } buf.extend_from_slice(&chunk[..n]);
-                let t = String::from_utf8_lossy(&buf);
-                if let Some((h, b)) = t.split_once("\r\n\r\n") { let len = h.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())); if len.map_or(false, |l| b.len() >= l) { break } }
-            }
-            let body = String::from_utf8_lossy(&buf).into_owned();
-            let list: serde_json::Value = body.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or_default();
-            if !list.is_array() { eprintln!("GPUI_LOG {{\"cef_cdp_list\":{}}}", serde_json::Value::String(body.chars().take(200).collect())); }
+            let Some(list) = devtools_json(port, "/json/list").await else { return };
+            if !list.is_array() { eprintln!("GPUI_LOG {{\"cef_cdp_list\":{}}}", serde_json::Value::String(list.to_string().chars().take(200).collect())); }
             let Some(ws) = list.as_array().and_then(|l| l.iter().find(|t| t["type"] == "page" && t["url"] == url.as_str()).or_else(|| l.iter().find(|t| t["type"] == "page")))
                 .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(String::from)) else { eprintln!("GPUI_LOG {{\"cef_cdp\":\"no page target\"}}"); return };
             let (mut sock, _) = match tokio_tungstenite::connect_async(ws).await { Ok(s) => s, Err(e) => { eprintln!("GPUI_LOG {{\"cef_cdp\":{}}}", serde_json::Value::String(e.to_string())); return } };

@@ -5,6 +5,7 @@
 //! Off screen (the fallback): one gpui image repainted from CEF's frames, with the person's mouse, wheel, keys, IME text and focus going to the page. The agent drives the same page
 //! over CDP: the engine's loopback port is handed to the hub (`bots.browser` op `attach`), and the person's first click takes the page over
 //! (`takeover`, said again while they go on; the hub gives it back once they stop), the semantics of docs/browser-native.md.
+use super::signin;
 use super::cef::{self, native, Cur, Engine, ImplFileDialogCallback as _, Tab};
 use crate::{hub::Command, screens::settings::Secret};
 use gpui::{prelude::*, *};
@@ -31,6 +32,8 @@ pub struct CefPage {
     again: bool,
     /// Request and tab identities for the initial, automatic attach only.
     first_pending: Option<(u64, u64)>,
+    /// a sign-in open in the person's own browser (signin.rs)
+    signing: Option<signin::Going>,
 }
 
 impl CefPage {
@@ -44,7 +47,7 @@ impl CefPage {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await; // at most ~60 repaints a second
             }
         }).detach();
-        CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, claim: Default::default(), press_seen: 0, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
+        CefPage { signing: None, popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, claim: Default::default(), press_seen: 0, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
             host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false, binding: Default::default(), own: None, again: false, first_pending: None }
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
@@ -289,6 +292,7 @@ impl CefPage {
             match request {
                 cef::Request::Popup(menu)=>self.popup=Some(menu),
                 cef::Request::Open(url)=>self.new_tab(&url,cx),
+                cef::Request::SignIn(url)=>self.sign_in(&url,cx),
                 cef::Request::Clipboard(s)=>cx.write_to_clipboard(ClipboardItem::new_string(s)),
                 cef::Request::Image(bytes)=>cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png,bytes))),
                 cef::Request::Error(e)=>self.status=e,
@@ -355,6 +359,65 @@ impl CefPage {
             }
             cx.notify();
         }
+    }
+    /// Signs in to the site of `url` in the person's own browser and brings the site's session back (signin.rs). Google's own sites just open there.
+    fn sign_in(&mut self, url: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab().cloned() else { return };
+        if self.signing.is_some() { return }
+        if signin::host(url).is_none_or(|h| signin::google(&h)) {
+            let here = tab.st.lock().unwrap().url.clone(); cx.open_url(if url.is_empty() { &here } else { url });
+            self.status = "Google's own sites stay in your browser".into(); cx.notify(); return; // i18n-ok: drawn through trs
+        }
+        let Some(b) = signin::installed() else {
+            cx.open_url(url); self.status = "To bring a sign-in back here, install Chrome, Edge, Brave or Chromium".into(); cx.notify(); return; // i18n-ok: drawn through trs
+        };
+        self.take_over();
+        // Google's page in a window of its own: the page that opened it is the one that gets the session
+        let (refused, opener) = { let st = tab.st.lock().unwrap(); (signin::refuses(&st.url), st.opener.upgrade()) };
+        let dest = opener.filter(|o| refused && self.tabs.iter().any(|t| Arc::ptr_eq(t, o))).unwrap_or_else(|| tab.clone());
+        let (going, done) = signin::start(b, url.to_string(), self.port, dest.target().unwrap_or_default());
+        self.signing = Some(going); self.status.clear(); cx.notify();
+        cx.spawn(async move |this, cx| {
+            let Ok(r) = done.recv().await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let name = this.signing.take().map_or("", |g| g.name);
+                eprintln!("GPUI_LOG {}", serde_json::json!({"cef_signin": match &r { Ok((n, _)) => format!("{n} cookies"), Err(e) => format!("{e:?}") }}));
+                match r {
+                    Ok((n, page)) => {
+                        if !page.is_empty() { dest.navigate(&page); }
+                        if let Some(i) = this.tabs.iter().position(|t| Arc::ptr_eq(t, &dest)) { this.active = i; this.image = None; }
+                        if !Arc::ptr_eq(&dest, &tab) { tab.close(); }
+                        if n == 0 { this.status = format!("No sign-in came back from {name}"); } // i18n-ok: drawn through trs
+                    }
+                    Err(signin::Failed::Cancelled) => {}
+                    Err(signin::Failed::NoWindow) => this.status = format!("{name} did not open. Close any sign-in window still open and try again"), // i18n-ok: drawn through trs
+                    Err(signin::Failed::Engine) => this.status = "The sign-in could not be brought here. Try again".into(), // i18n-ok: drawn through trs
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+    /// The line over the page while its sign-in belongs in the person's own browser: what to do, and the one button.
+    fn sign_in_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = |n: &str| crate::theme::color(self.light, n);
+        let (text, label) = if let Some(g) = &self.signing {
+            (format!("Sign in to {} in the {} window, then close it", g.base, g.name), "Cancel".to_string()) // i18n-ok: drawn through trs
+        } else {
+            let st = self.tab()?.st.lock().unwrap();
+            if !signin::refuses(&st.url) { return None }
+            let own = st.site.is_empty() || signin::host(&st.site).is_some_and(|h| signin::google(&h));
+            let label = match signin::installed_once() { Some(b) if !own => format!("Sign in with {}", b.name), _ => "Open in your browser".into() }; // i18n-ok: drawn through trs
+            ("Google does not allow signing in here".to_string(), label) // i18n-ok: drawn through trs
+        };
+        Some(div().id("cef-signin").flex_none().min_w_0().h(crate::scale::tpx(30.)).px_2().gap_2().bg(c("panel")).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("text")).flex().items_center()
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::i18n::trs(&text)))
+            .child(div().id("cef-signin-go").flex_none().px_2().py(px(2.)).border_1().border_color(c("line")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("raise"))).child(crate::i18n::trs(&label))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(g) = &this.signing { g.cancel(); return }
+                    let site = this.tab().map(|t| t.st.lock().unwrap().site.clone()).unwrap_or_default();
+                    this.sign_in(&site, cx);
+                })))
+            .into_any_element())
     }
     fn go(&mut self, cx: &mut Context<Self>) {
         let raw = self.bar_text.trim().to_string(); if raw.is_empty() { return }
@@ -527,7 +590,8 @@ impl Render for CefPage {
                     .flex().items_center().justify_center().child(crate::art::icon("x", 13., c("text")))
                     .on_click(cx.listener(|this, _, _, cx| { this.status.clear(); cx.notify(); }))))
         });
-        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(self.tools.clone()).children(notice)
+        let sign_in = self.sign_in_line(cx);
+        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(self.tools.clone()).children(notice).children(sign_in)
             .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus)
                 .child(canvas(move |b, window, _| {
                     *bounds.lock().unwrap() = Some(b);
@@ -575,6 +639,7 @@ impl CefPage {
         let Some(t) = self.tab().cloned() else { return json!({"ok": false, "error": "no tab"}) }; // i18n-ok: an e2e answer
         if let Some(i) = v["tab"].as_u64() { if (i as usize) < self.tabs.len() { self.active = i as usize; self.image = None; if let Some(t) = self.tab() { t.hidden(false); } } cx.notify(); return json!({"ok": true, "tab": i}) }
         if let Some(u) = v["goto"].as_str() { t.navigate(u); return json!({"ok": true, "goto": u}) }
+        if let Some(u) = v["signin"].as_str() { self.sign_in(u, cx); return json!({"ok": true, "signin": self.signing.is_some()}) }
         if v["back"].as_bool() == Some(true) { t.back(); return json!({"ok": true, "back": true}) }
         if v["forward"].as_bool() == Some(true) { t.forward(); return json!({"ok": true, "forward": true}) }
         if let Some(a) = v["click"].as_array() {

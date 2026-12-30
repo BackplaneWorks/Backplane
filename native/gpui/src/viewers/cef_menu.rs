@@ -43,6 +43,8 @@ pub enum Request {
     Image(Vec<u8>),
     Save(String),
     Page(String),
+    /// sign in to the site of this page with the person's own browser (signin.rs)
+    SignIn(String),
     Error(String),
 }
 impl Tab {
@@ -114,6 +116,7 @@ wrap_context_menu_handler! {
                 MenuAction::Cut=>f.cut(),MenuAction::Copy=>f.copy(),MenuAction::Paste=>f.paste(),MenuAction::SelectAll=>f.select_all(),
                 MenuAction::CopyText(text)=>self.tab.request(Request::Clipboard(text)),
                 MenuAction::Open(url)|MenuAction::Search(url)=>self.tab.request(Request::Open(url)),
+                MenuAction::SignIn(url)=>self.tab.request(Request::SignIn(url)),
                 MenuAction::Save(url)=>self.tab.request(Request::Save(url)),
                 MenuAction::SavePage=>if let Some(main)=b.main_frame(){ main.source(Some(&mut SourceH::new(self.tab.clone()))); },
                 MenuAction::CopyImage(url)=>if let Some(h)=b.host(){
