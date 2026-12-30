@@ -2023,14 +2023,29 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
     setOverlay("loading", "Loading…");
 
-    // Fetch project viewer metadata once per thread
+    // Fetch project viewer metadata once per thread. For board and schematic,
+    // viewer.watch does not need filesInfo before starting, so ask for both at once.
     if (!filesInfo.root) {
-      try {
-        const vf = await api.hub.rpc<ViewerFilesReply>("viewer.files", { thread: threadId });
-        if (gen !== watchGen) return;
-        filesInfo = vf || {};
-        renderHeader();
-      } catch {}
+      const reqThread = threadId;
+      if (page === "board" || page === "schematic") {
+        void api.hub.rpc<ViewerFilesReply>("viewer.files", { thread: reqThread }).then(
+          (vf) => {
+            if (gen !== watchGen || reqThread !== threadId) return;
+            filesInfo = vf || {};
+            renderHeader();
+            if (page === "schematic") renderSheetStrip();
+            if (kicadEditMode && !kicadEditor && plot2d) mountKicadEditorIfNeeded();
+          },
+          () => { /* board/schematic plot works without filesInfo */ },
+        );
+      } else {
+        try {
+          const vf = await api.hub.rpc<ViewerFilesReply>("viewer.files", { thread: reqThread });
+          if (gen !== watchGen || reqThread !== threadId) return;
+          filesInfo = vf || {};
+          renderHeader();
+        } catch {}
+      }
     }
 
     if (gen !== watchGen) return;
