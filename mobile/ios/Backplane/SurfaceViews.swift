@@ -219,7 +219,8 @@ struct ToastCard: View {
             }
             if let p = center.problem["toast"] ?? failed { Label(p, systemImage: "exclamationmark.triangle.fill").dui(12).foregroundStyle(BackplaneDesign.bad) }
         }
-        .padding(12).background(.regularMaterial, in: RoundedRectangle(cornerRadius: DRadius.sheet)).overlay(RoundedRectangle(cornerRadius: DRadius.sheet).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+        .padding(12).frame(maxWidth: 480) // a card, not a banner across both panes of an unfolded phone
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DRadius.sheet)).overlay(RoundedRectangle(cornerRadius: DRadius.sheet).strokeBorder(BackplaneDesign.line, lineWidth: 1))
         .shadow(color: .black.opacity(0.2), radius: 12, y: 4).padding(.horizontal, 12).padding(.top, 4)
         .transition(.move(edge: .top).combined(with: .opacity))
         .gesture(DragGesture(minimumDistance: 12).onEnded { if $0.translation.height < -20 { gone() } })

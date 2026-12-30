@@ -155,34 +155,41 @@ struct DDownloadStrip: View {
     private func mb(_ n: Int64) -> String { n < 0 ? "?" : n < 1024 ? "\(n) B" : n < 1 << 20 ? "\(n / 1024) KB" : String(format: "%.1f MB", Double(n) / 1048576) }
     var body: some View {
         if !d.rows.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(d.rows) { r in
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(r.name).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                        FlowRow(spacing: 6) {
-                            switch r.state {
-                            case .run:
-                                Text(r.total > 0 ? Tr.android_download_of(have: mb(r.have), total: mb(r.total)) : mb(r.have)).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                                Button(Tr.t("Cancel")) { d.cancel(r.id) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.cancel")
-                            case .done:
-                                Button(Tr.t("Open")) { if let f = r.file { DDownloads.open(f) } }.buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("download.open")
-                                DFileCopy { r.file }
-                                Button(Tr.t("Share")) { if let f = r.file { DDownloads.present(f) } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.share")
-                                Button { d.dismiss(r.id) } label: { Image(systemName: "xmark") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.close")
-                            case .fail:
-                                Button(Tr.t("Retry")) { d.retry(r.id) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.retry")
-                                Button { d.dismiss(r.id) } label: { Image(systemName: "xmark") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.close")
-                            }
-                        }
-                        if r.state == .run {
-                            GeometryReader { g in ZStack(alignment: .leading) { Rectangle().fill(BackplaneDesign.line); Rectangle().fill(BackplaneDesign.accent).frame(width: g.size.width * r.fill) } }.frame(height: 3)
-                        }
-                        if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(11).foregroundStyle(r.state == .fail ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(3) }
-                    }.padding(.horizontal, 12).padding(.vertical, 8).accessibilityIdentifier("download.\(r.name)")
-                }
+            Group {
+                // more than two scroll in place, so a short canvas (landscape, half folded) keeps its thread
+                if d.rows.count > 2 { ScrollView { list }.frame(height: 176) } else { list }
             }
             .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-            .padding(.bottom, 118).padding(.horizontal, 12).accessibilityIdentifier("downloads")
+            .frame(maxWidth: 520).padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity).background(BackplaneDesign.background)
+            .accessibilityIdentifier("downloads")
+        }
+    }
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(d.rows) { r in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(r.name).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    FlowRow(spacing: 6) {
+                        switch r.state {
+                        case .run:
+                            Text(r.total > 0 ? Tr.android_download_of(have: mb(r.have), total: mb(r.total)) : mb(r.have)).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                            Button(Tr.t("Cancel")) { d.cancel(r.id) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.cancel")
+                        case .done:
+                            Button(Tr.t("Open")) { if let f = r.file { DDownloads.open(f) } }.buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("download.open")
+                            DFileCopy { r.file }
+                            Button(Tr.t("Share")) { if let f = r.file { DDownloads.present(f) } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.share")
+                            Button { d.dismiss(r.id) } label: { Image(systemName: "xmark") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.close")
+                        case .fail:
+                            Button(Tr.t("Retry")) { d.retry(r.id) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.retry")
+                            Button { d.dismiss(r.id) } label: { Image(systemName: "xmark") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.close")
+                        }
+                    }
+                    if r.state == .run {
+                        GeometryReader { g in ZStack(alignment: .leading) { Rectangle().fill(BackplaneDesign.line); Rectangle().fill(BackplaneDesign.accent).frame(width: g.size.width * r.fill) } }.frame(height: 3)
+                    }
+                    if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(11).foregroundStyle(r.state == .fail ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(3) }
+                }.padding(.horizontal, 12).padding(.vertical, 8).accessibilityIdentifier("download.\(r.name)")
+            }
         }
     }
 }

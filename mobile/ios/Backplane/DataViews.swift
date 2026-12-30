@@ -51,6 +51,11 @@ struct DataRoot: View {
     @State private var path: NavigationPath
     @State private var demoMode = false
     @State private var enterprise = false
+    @State private var deck = DuoDeck()
+    /// What the sidebar opens takes the place of what is open beside it.
+    private var sidePath: Binding<NavigationPath> {
+        Binding(get: { NavigationPath() }, set: { p in guard !p.isEmpty else { return }; path = p; deck.closeDrawer() })
+    }
 
     init(client: DataClient) {
         self.client = client
@@ -88,7 +93,12 @@ struct DataRoot: View {
                         }
                 }
             } else {
-                NavigationStack(path: $path) { DataThreadsView(client: client, path: $path) }
+                DuoWorkspace(client: client, deck: deck) {
+                    NavigationStack(path: sidePath) { DataThreadsView(client: client, path: sidePath, role: .sidebar) }
+                } main: {
+                    NavigationStack(path: $path) { DataThreadsView(client: client, path: $path, role: deck.wide ? .detail : .stack) }
+                }
+                    .onChange(of: path.count, initial: true) { _, n in deck.depth = n }
                     .sheet(isPresented: $client.adding) {
                         NavigationStack {
                             PairView(link: "", status: client.pairingError, adding: true, onEnterprise: { enterprise = true }) { client.pair($0) }
@@ -153,7 +163,7 @@ struct DataRoot: View {
         .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
-        .overlay(alignment: .bottom) { if !client.streamer { DDownloadStrip() } }
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !client.streamer { DDownloadStrip() } }
         .safeAreaInset(edge: .top, spacing: 0) { if !client.streamer { DLinkNote(client: client) } }
         .modifier(DFolderAskAlert(client: client))
         .onOpenURL { route($0) }
@@ -218,12 +228,15 @@ struct DataRoot: View {
     private func follow(_ t: DLinkTarget) {
         switch t.kind {
         case .thread: path.append(t.id)
-        case .file: path.append(DViewerRoute(id: t.id, file: t.path, line: t.line))
+        case .file:
+            let route = DViewerRoute(id: t.id, file: t.path, line: t.line)
+            // beside the thread the link is in, where there is room for both
+            if deck.wide, deck.selected == t.id { deck.show(route) } else { path.append(route) }
         case .project:
             // the project's page in the place of what is open, in one change of the path: emptied here and pushed onto by the list after it (two
             // changes in a row), the page came up empty when a thread was open (Open on a `%project` pill's card)
             var p = NavigationPath()
-            if !path.isEmpty, let route = client.projectRoute(t.id) {
+            if !path.isEmpty || deck.wide, let route = client.projectRoute(t.id) {
                 p.append(route); client.focusProjectPaged = true
             }
             path = p; client.focusProject = t.id
@@ -323,6 +336,11 @@ struct DataRoot: View {
 struct DataThreadsView: View {
     @Bindable var client: DataClient
     @Binding var path: NavigationPath
+    /// The whole list on one column; the list beside an open page; or the page column itself, which opens its pages and shows a welcome until then.
+    enum Role { case stack, sidebar, detail }
+    var role = Role.stack
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
+    private var selected: String { deck?.selected ?? "" }
     @State private var addingProject = false
     @State private var newThread: String?       // a project id
     @State private var pickNew: DProject?       // a project on more than one machine: where the new thread starts
@@ -426,7 +444,14 @@ struct DataThreadsView: View {
         UserDefaults.standard.set(Array(shut), forKey: "data.projects.shut")
     }
 
-    private var homeContent: some View {
+    @ViewBuilder private var homeContent: some View {
+        if role == .detail {
+            DuoWelcome(client: client, bub: bub, openBub: { if let b = bub { path.append(b.thread) } }, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        } else { listContent }
+    }
+    private var listContent: some View {
         VStack(spacing: 0) {
             DataHubBanner(client: client)
             DataMigrationBanner(client: client)
@@ -434,7 +459,7 @@ struct DataThreadsView: View {
             DataNoProviderBanner(client: client)
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the sidebar's main actions, each a labelled button of its own; Search puts its field in their place while it is used
-            if !searching { actionBar }
+            if !searching { if role == .sidebar { sidebarActions } else { actionBar } }
             if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
@@ -455,11 +480,26 @@ struct DataThreadsView: View {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
             } else if sectioned { tabs } else { list }
             if !searching { NeedsBar() }
+            if role == .sidebar { DuoSidebarFoot(selected: selected) { path.append(DPage(name: "settings")) } }
         }
         .background(BackplaneDesign.background)
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+    }
+
+    @ViewBuilder private var newMenu: some View {
+        if let p = client.projects.first(where: { $0.id != Home.chats }) {
+            Button { newThread = p.id } label: { Label(Tr.t("New thread"), systemImage: "text.badge.plus") }.accessibilityIdentifier("data.new.thread")
+        }
+        Button { addingProject = true } label: { Label(Tr.t("New project…"), systemImage: "folder.badge.plus") }.accessibilityIdentifier("data.project.add")
+        Button { newThread = Home.chats } label: { Label(Tr.t("New chat (no project)"), systemImage: "square.and.pencil") }.accessibilityIdentifier("data.home.chat.new")
+    }
+    private var sidebarActions: some View {
+        let asks = bub.map(botNeeds) ?? false, info = bub.map(botStatusInfo)
+        return DuoSidebarActions(client: client, bub: sectioned ? bub : nil, bubAsks: asks, bubStatus: info.map { Tr.t($0.word) } ?? "", bubStatusColor: info.map { botToneColor($0.tone) } ?? BackplaneDesign.dim,
+                                 focusTitle: focusTabTitle, focusBadge: focusBadge, selected: selected,
+                                 openBub: { if let b = bub { path.append(b.thread) } }, search: { searching = true; searchFocus = true }, openFocus: { path.append(DPage(name: "focus")) }) { newMenu }
     }
 
     /// Bub, New, Search and Settings under the title bar: icon over label, equal widths, two by two at the accessibility text sizes. The title
@@ -478,11 +518,7 @@ struct DataThreadsView: View {
             }
             // the one create control
             Menu {
-                if let p = client.projects.first(where: { $0.id != Home.chats }) {
-                    Button { newThread = p.id } label: { Label(Tr.t("New thread"), systemImage: "text.badge.plus") }.accessibilityIdentifier("data.new.thread")
-                }
-                Button { addingProject = true } label: { Label(Tr.t("New project…"), systemImage: "folder.badge.plus") }.accessibilityIdentifier("data.project.add")
-                Button { newThread = Home.chats } label: { Label(Tr.t("New chat (no project)"), systemImage: "square.and.pencil") }.accessibilityIdentifier("data.home.chat.new")
+                newMenu
             } label: { actionTile(Tr.t("New")) { actionIcon("plus", BackplaneDesign.accent) } }
                 .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
             Button { searching = true; searchFocus = true } label: { actionTile(Tr.t("Search")) { actionIcon("magnifyingglass", BackplaneDesign.dim) } }
@@ -511,6 +547,7 @@ struct DataThreadsView: View {
     private var homeNavigation: some View {
         homeContent
         .toolbar {
+            if role == .detail { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } else {
             ToolbarItem(placement: .topBarLeading) {
                 HStack(spacing: 4) {
                     Menu {
@@ -546,34 +583,27 @@ struct DataThreadsView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     sidebarConnStatus
-                    if sectioned { crewPill }
+                    // (beside an open page Bub's row and the Crew section are always on show)
+                    if sectioned && role != .sidebar { crewPill }
                 }.buttonStyle(.plain)
             }.dflat()
+            }
         }
     }
 
     private var homeDestinations: some View {
         homeNavigation
-        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
+        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).duoPage($0, thread: true).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
-        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
-        .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0).id($0.id) }
-        .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0, onOpenProject: { path.append($0) }) }
-        .navigationDestination(for: DViewerRoute.self) { r in
-            if let t = client.threads.first(where: { $0.id == r.id }) { DataViewerView(client: client, thread: t, openFile: r.file, line: r.line, tab: r.tab) }
-            // a project's own viewer (the project page's Board / Schematic / 3D / Files): no thread, the project's folder (`project-home-<id>`)
-            else if r.id.hasPrefix("project-home-") && r.id.count > "project-home-".count {
-                let pid = String(r.id.dropFirst("project-home-".count))
-                DataViewerView(client: client, thread: DThread.stub(id: r.id, project: pid, title: client.projects.first { $0.id == pid }?.title ?? r.id), openFile: r.file, line: r.line, tab: r.tab)
-            }
-            else if !r.file.isEmpty { DataViewerView(client: client, thread: DThread.stub(id: r.id, title: (r.file as NSString).lastPathComponent), openFile: r.file, line: r.line) }
-            else { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) } // never a blank page while the thread list comes
-        }
-        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "surfaces" { SurfaceSettingsPage(client: client) } else if p.name == "widgets" { WidgetStudio(client: client) } else if p.name == "focus" { DataFocusView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
+        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).duoPage($0.id, thread: true).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
+        .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0).duoPage($0.id).id($0.id) }
+        .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0, onOpenProject: { path.append($0) }).duoPage($0.id) }
+        .navigationDestination(for: DViewerRoute.self) { DViewerPage(client: client, route: $0).duoPage("@viewer") }
+        .navigationDestination(for: DPage.self) { p in Group { if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "surfaces" { SurfaceSettingsPage(client: client) } else if p.name == "widgets" { WidgetStudio(client: client) } else if p.name == "focus" { DataFocusView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }.duoPage("@" + p.name) }
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
-        .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }) }
+        .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }).duoPage("@project:" + $0.key) }
     }
 
     var body: some View {
@@ -607,7 +637,8 @@ struct DataThreadsView: View {
         }
         .sheet(isPresented: $addingProject) { DataNewProjectSheet(client: client) }
         .sheet(isPresented: $crewSheet, onDismiss: { let go = crewAfter; crewAfter = nil; go?() }) { crewSwitcher }
-        .onChange(of: client.openAddProject) { _, v in if v { client.openAddProject = false; addingProject = true } }
+        .onChange(of: client.openAddProject) { _, v in if v, role != .sidebar { // (the page column is always there, the sidebar is not)
+            client.openAddProject = false; addingProject = true } }
         .sheet(item: Binding(get: { newSwarm.map { Wrapped(id: $0) } }, set: { newSwarm = $0?.id })) { w in
             DataNewSwarmSheet(client: client, project: w.id) { path.append($0) }
         }
@@ -2289,7 +2320,11 @@ struct DataThreadView: View {
     @State private var findAt: Int?        // the current match in findRes.matches (ThreadFind)
     @FocusState private var findFocus: Bool
     @State private var openViewer = false
-    @State private var designSession = DesignSession()
+    @State private var ownSession = DesignSession()
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
+    private var designSession: DesignSession { deck?.session(id) ?? ownSession }
+    /// The viewer: beside the conversation where there is room for both, else over it.
+    private func viewerPressed() { if let deck, deck.wide { deck.togglePane(id) } else { openViewer = true } }
     private let at: String?                // opened at this message (a search hit)
     private let onOpenProject: ((DProjectRoute) -> Void)?
     @State private var hintsDismissed = false
@@ -2695,7 +2730,7 @@ struct DataThreadView: View {
         .onChange(of: id) { oldId, newId in
             if oldId != newId {
                 openViewer = false
-                designSession = DesignSession()
+                ownSession = DesignSession(); deck?.resetSession(id)
                 photoPress = nil
                 client.closeThread(oldId)
                 text = client.drafts[newId] ?? ""
@@ -2758,7 +2793,7 @@ struct DataThreadView: View {
     private var threadMenu: some View {
         Menu {
             if client.has("viewers") {
-                Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { openViewer = true }.accessibilityIdentifier("data.thread.viewer")
+                Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { viewerPressed() }.accessibilityIdentifier("data.thread.viewer")
             }
             if client.has("termChat") {
                 let chatKey = ChatTerm.key(thread: id)
@@ -2783,6 +2818,16 @@ struct DataThreadView: View {
             .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
     }
 
+    /// Beside the conversation the button stays lit while the viewer is open: the same press puts it away.
+    private var viewerIcon: some View {
+        let on = deck?.isOpen(id) == true
+        let split = deck?.layout.fold == .horizontal ? "rectangle.split.1x2" : "rectangle.split.2x1"
+        return Image(systemName: deck?.wide == true ? split : "square.grid.2x2").font(.system(size: 16, weight: on ? .semibold : .regular))
+            .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.accent)
+            .frame(width: 36, height: 32).background(on ? BackplaneDesign.accent : .clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
+            .frame(width: 40, height: 44).contentShape(Rectangle())
+    }
+
     private var threadNavigation: some View {
         threadWithUpdates
         .background(BackplaneDesign.background)
@@ -2792,11 +2837,7 @@ struct DataThreadView: View {
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(thread: id), title: thread?.title ?? ""))
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { dismiss() } label: {
-                    // no width of its own: the bar pads a button to a full press, and more here comes off the title
-                    Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).foregroundStyle(BackplaneDesign.text)
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
+                DuoLeading { dismiss() }
             }.dflat()
             ToolbarItem(placement: .principal) {
                 threadTitle
@@ -2811,9 +2852,7 @@ struct DataThreadView: View {
                         }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
                     }
                     if client.has("viewers") && !client.streamer {
-                        Button { openViewer = true } label: {
-                            Image(systemName: "square.grid.2x2").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
-                        }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
+                        Button { viewerPressed() } label: { viewerIcon }.accessibilityLabel(Tr.t("Viewer")).accessibilityAddTraits(deck?.isOpen(id) == true ? .isSelected : []).accessibilityIdentifier("data.thread.design")
                     }
                     if client.streamer { StreamerBadge(compact: true) }
                     threadMenu
@@ -2846,7 +2885,9 @@ struct DataThreadView: View {
         .onAppear {
             threadAppeared()
         }
-        .onDisappear { photoPress = nil; restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.open("") }
+        // unfolded with the viewer over the conversation: it moves beside it
+        .onChange(of: deck?.wide == true, initial: true) { _, wide in if wide, openViewer { openViewer = false; deck?.show(DViewerRoute(id: id)) } }
+        .onDisappear { photoPress = nil; restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.close(id) }
         .task(id: at) { if let at { try? await Task.sleep(for: .milliseconds(300)); findGo = at } }
         // the find bar: the hub's `find` a moment after typing stops, the newest match first
         .task(id: findOpen ? findQ : "") {

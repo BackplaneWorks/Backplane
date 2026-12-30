@@ -7372,6 +7372,9 @@ modes.now	Applies now.	今すぐ適用されます。	Se aplica ahora.
 modes.now.refused	Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.	今すぐ適用されます。このターンが終わるまで、承認が必要な操作は拒否されます。次のターンからはエージェントが確認します。	Se aplica ahora. Hasta que termine este turno, se rechaza lo que necesite tu aprobación; desde el próximo turno el agente pregunta.
 gpui.ctx.delete.terms	{n, plural, one {1 terminal in it is closed too.} other {{n, number} terminals in it are closed too.}}	開いているターミナル{n, number}個も閉じます。	{n, plural, one {También se cierra 1 terminal abierta en él.} other {También se cierran {n, number} terminales abiertas en él.}}
 thread.delete.terms	Terminals open in it are closed too.	開いているターミナルも閉じます。	También se cierran las terminales abiertas en él.
+duo.sidebar.hide	Hide sidebar	サイドバーを隠す	Ocultar barra lateral
+duo.sidebar.show	Show sidebar	サイドバーを表示	Mostrar barra lateral
+duo.viewer.close	Close viewer	ビューアを閉じる	Cerrar visor
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

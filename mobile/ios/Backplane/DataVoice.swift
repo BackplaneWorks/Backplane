@@ -333,6 +333,8 @@ final class VoiceModel {
         guard openThread != thread else { return }; openThread = thread
         if always, let client { Task { _ = try? await client.call("voice.act", ["thread": "", "action": "voice-target", "value": thread, "draft": ""], as: DEmpty.self) } }
     }
+    /// The thread went off the screen. The one that took its place may have opened first, and keeps the voice.
+    func close(_ thread: String) { if openThread == thread { open("") } }
     func alwaysStart() {
         guard client?.link != nil, active == nil, !alwaysWaits else { return }
         always = true; alwaysPaused = ""
