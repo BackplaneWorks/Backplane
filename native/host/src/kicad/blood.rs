@@ -797,6 +797,21 @@ fn sheets_at(tops: &Value, at: &[Value]) -> Vec<Value> {
     out
 }
 
+/// Closing the root loses all sheets. Its own modified flag covers only one file.
+pub(super) async fn schematics_clean(pro: &str) -> bool {
+    let Some(sock) = ipc::ready_socket(pro).await else { return false };
+    let Ok(list) = v2::call(&sock, "", "ListDocuments", json!({})).await else { return false };
+    let Some(docs) = list["documents"].as_array() else { return false };
+    let mut found = false;
+    for d in docs {
+        let Some(file) = d["path"].as_str().or_else(|| d["doc_id"].as_str()) else { return false };
+        if !file.ends_with(".kicad_sch") { continue }
+        if d["modified"] != false { return false }
+        found = true;
+    }
+    found
+}
+
 /// Whether a save of the root has work to do in one of its sheets.
 pub(super) async fn sheets_unsaved(sock: &str) -> bool {
     open_schematics(sock)
