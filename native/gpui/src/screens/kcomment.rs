@@ -15,6 +15,12 @@ pub const H: f32 = 132.;
 /// A comment never goes without its names and screenshot.
 const WAIT_CAPTURE_MS: u64 = 8000;
 
+const THUMB: (f32, f32) = (96., 72.);
+
+fn preview_size((w, h): (u32, u32)) -> (f32, f32) {
+    super::images::fit(w, h, THUMB.0, THUMB.1)
+}
+
 pub struct KComment {
     pub project: String, pub frame: &'static str, pub thread: String, pub input: Entity<Composer>,
     /// the capture (null until it comes), why it could not be made, and whether Enter is waiting on it (`ask`: which request a timeout belongs to)
@@ -168,8 +174,13 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) ->
     let img = k.cap["image"].as_str().filter(|s| !s.is_empty()).map(|p| format!("/img?path={}", super::attach::enc(p)));
     // the picture's box is there from the first frame (a quiet empty square until the capture's screenshot comes), so nothing moves when it does
     let pic = img.and_then(|u| match w.screens.images.get(w.screens.attacher.target.as_ref(), &u) { super::images::Slot::Ready(im) => Some(im), _ => None });
-    let thumb = div().w(px(96.)).h(px(72.)).flex_none().overflow_hidden().bg(c("raise"))
-        .children(pic.map(|im| gpui::img(ImageSource::Image(im)).w(px(96.)).h(px(72.)).object_fit(ObjectFit::Contain)));
+    // GPUI applies the image aspect ratio during layout, before ObjectFit. A portrait
+    // laid out at the full box width would put the bottom of the selection outside it.
+    let thumb = div().w(px(THUMB.0)).h(px(THUMB.1)).flex_none().flex().items_center().justify_center().overflow_hidden().bg(c("raise"))
+        .children(pic.map(|im| {
+            let (width, height) = super::images::dims(&im.bytes).map(preview_size).unwrap_or(THUMB);
+            gpui::img(ImageSource::Image(im)).flex_none().w(px(width)).h(px(height)).object_fit(ObjectFit::Contain)
+        }));
     let (opened, painted) = (k.opened, k.painted.clone());
     let card = div().id("kcomment").key_context("KComment").absolute().left(px(x)).top(px(y)).w(px(W)).flex().flex_col().gap_2().p_3()
         .bg(c("panel")).border_1().border_color(c("accent")).text_color(c("text")).text_size(crate::scale::tpx(13.)).occlude()
@@ -189,6 +200,11 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) ->
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test] fn the_preview_fits_both_ends_of_the_selection() {
+        assert_eq!(preview_size((400, 800)), (36., 72.));
+        assert_eq!(preview_size((800, 400)), (96., 48.));
+        assert_eq!(preview_size((800, 800)), (72., 72.));
+    }
     #[test] fn enter_posts_the_capture_with_the_note_never_the_note_alone() {
         let cap = json!({"project": "/p/a.kicad_pro", "frame": "FK_PCB", "names": {"references": ["U3"]}, "image": "/h/kicad-comments/a-c1.png", "note": ""});
         let p = post_params(&cap, " move it ", "t1").unwrap();

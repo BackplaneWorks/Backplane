@@ -37,6 +37,7 @@ rep() { last_kicad_report "$OUT/client.log" "$1"; }
 field() { python3 -c 'import json,sys; r=json.loads(sys.argv[1]); v=r.get(sys.argv[2]); print(v if v is not None else "")' "$1" "$2"; }
 klog() { { grep -o "GPUI_LOG {\"kcomment\":\"$1\"[^}]*}" "$OUT/client.log" || true; } | tail -1 | sed 's/^GPUI_LOG //'; }
 wait_klog() { for _ in $(seq 100); do [ -n "$(klog "$1")" ] && return 0; sleep 0.05; done; return 1; }
+xfocus() { xfocus_chain | cut -d: -f1; }
 
 wait_mark ready || true; sleep 1; R=$(rep ready); SOCK=$(field "$R" sock); SHOWN=$(field "$R" shown)
 check "the board editor is embedded and shown" "$([ -n "$SOCK" ] && [ -n "$SHOWN" ] && echo 1 || echo 0)" "sock=$SOCK shown=$SHOWN"
