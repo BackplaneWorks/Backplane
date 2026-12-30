@@ -291,6 +291,17 @@ pub fn path_under(path: &str, root: &str) -> bool {
 pub fn same_path(a: &str, b: &str) -> bool {
     path_key(a) == path_key(b)
 }
+// A second pane can ask for B and then A again while A is still starting.
+fn queue_attach_file(s: &mut Session, file: &str) {
+    if s.state != "starting" || file.is_empty() { return }
+    if !same_path(file, &s.file) {
+        s.pending_file = file.to_owned();
+    } else if !s.pending_file.is_empty() && !same_path(file, &s.pending_file) {
+        // The startup file is already right. Keep an explicit same-file refresh.
+        s.pending_file.clear();
+    }
+}
+
 /// Info key for a project root.
 pub fn info_key(root: &str) -> String { format!("editor.solidcraft.{}", crate::files::kicad::kserve::digest(&path_key(root))) }
 /// One spelling per folder: no trailing separator (preserving `/` and `C:\`).
@@ -2039,9 +2050,7 @@ impl RpcHandler for EmbedRpc {
                             x.container = container;
                             x.toplevel = toplevel;
                             x.parked_at = 0;
-                            if x.state == "starting" && !file.is_empty() && !same_path(&file, &x.file) {
-                                x.pending_file = file.clone();
-                            }
+                            queue_attach_file(x, &file);
                         });
                         let fresh = super::is_design(&file) && !Path::new(&file).exists();
                         if !file.is_empty() && s.state != "starting" && (!same_path(&file, &s.file) || is_disk_changed(&root, &file)) {
@@ -2664,6 +2673,19 @@ mod tests {
         assert!(!active_design_needs_save(&tabs(json!("import.step"), json!(true))).unwrap());
         assert!(active_design_needs_save(&tabs(json!("old.sc"), Value::Null)).is_err());
         assert!(active_design_needs_save(&json!({})).is_err());
+    }
+
+    #[test]
+    fn latest_named_attach_wins_during_startup() {
+        let mut s = Session { file: "a.sc".into(), state: "starting".into(), ..Default::default() };
+        queue_attach_file(&mut s, "b.sc");
+        queue_attach_file(&mut s, "");
+        assert_eq!(s.pending_file, "b.sc", "moving the pane makes no file choice");
+        queue_attach_file(&mut s, "a.sc");
+        assert!(s.pending_file.is_empty(), "do not switch to B after A opens");
+        s.pending_file = "a.sc".into();
+        queue_attach_file(&mut s, "a.sc");
+        assert_eq!(s.pending_file, "a.sc", "keep an explicit same-file refresh");
     }
 
     #[test]
