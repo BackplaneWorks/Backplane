@@ -158,6 +158,8 @@ export interface RoomItem {
   members?: number;
   delete?: boolean;
   ask?: string;
+  /** The one project it belongs to, whose row lists it (the hub's `State::room_project`); "" or none: the Crew list has it. */
+  project?: string;
 }
 
 export interface SnoozeOption {
@@ -326,6 +328,8 @@ export interface SectionProjectRow {
   doneOpen?: boolean;
   doneToggle?: string;
   swarms?: SectionThreadRow[];
+  /** Its plain rooms (none while folded). Ids carry the hub's prefix, as threads' do. */
+  rooms?: RoomItem[];
   more?: number;
   running?: number;
   needsCount?: number;
@@ -733,11 +737,14 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   return null;
 }
 
-/** Whether a swarm row under a project should be shown in the sidebar: never while the project is folded, working or not. */
+/** Whether a swarm row under a project should be shown in the sidebar: it folds with its project, whose own row keeps the count of what runs or asks. */
 export function isSwarmVisibleUnderProject(sw: SectionThreadRow, folded: boolean): boolean {
-  if (sw.settled) return false;
-  if (sw.state === "done" || sw.state === "stopped") return false;
-  return !folded;
+  return !folded && !sw.settled && sw.state !== "done" && sw.state !== "stopped";
+}
+
+/** The Crew list's rooms: those of no one project (a room of a project is under that project's row). */
+export function crewRooms(rooms: RoomItem[]): RoomItem[] {
+  return rooms.filter((r) => !r.project);
 }
 
 export interface StatusPill {
@@ -1707,7 +1714,7 @@ export class SidebarView {
   private renderCrewTab(frag: DocumentFragment, q: string): void {
     const uber = this.bots.find((b) => b.uber);
     const otherBots = this.bots.filter((b) => !b.uber && (!q || b.name.toLowerCase().includes(q) || (b.note ?? "").toLowerCase().includes(q)));
-    const rooms = this.rooms.filter((r) => !q || r.name.toLowerCase().includes(q));
+    const rooms = crewRooms(this.rooms).filter((r) => !q || r.name.toLowerCase().includes(q));
     const showUber = Boolean(uber && (!q || uber.name.toLowerCase().includes(q) || (uber.note ?? "").toLowerCase().includes(q)));
 
     if (showUber && uber) {
@@ -1848,43 +1855,46 @@ export class SidebarView {
       }
       sec.appendChild(head);
 
-      for (const room of rooms) {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "bp-crew-row bp-crew-room-row";
-        row.setAttribute("data-testid", `crew-room-${room.id}`);
-        const hash = document.createElement("span");
-        hash.className = "bp-crew-room-hash";
-        hash.textContent = "#";
-        const name = document.createElement("span");
-        name.className = "bp-crew-row-name";
-        name.textContent = room.name;
-        row.append(hash, name);
-        if (room.members !== undefined && room.members > 0) {
-          const cnt = document.createElement("span");
-          cnt.className = "bp-crew-row-status bp-mood-tone-dim";
-          cnt.textContent = `${room.members} ${room.members === 1 ? "member" : "members"}`;
-          row.appendChild(cnt);
-        }
-        row.title = room.members ? `#${room.name} (${room.members})` : `#${room.name}`;
-        row.addEventListener("click", () => this.cb.onSelectRoom?.(room));
-        if (room.delete && this.cb.onDeleteRoom) {
-          row.addEventListener("contextmenu", (ev) => {
-            ev.preventDefault();
-            const ask = room.ask || t("native.bot.delete.ask", "Delete {name}?").replace("{name}", `#${room.name}`);
-            this.openCrewDeleteMenu(
-              row,
-              t("rooms.delete", "Delete room"),
-              ask,
-              `crew-room-delete-${room.id}`,
-              () => this.cb.onDeleteRoom?.(room),
-            );
-          });
-        }
-        sec.appendChild(row);
-      }
+      for (const room of rooms) sec.appendChild(this.renderRoomRow(room));
       frag.appendChild(sec);
     }
+  }
+
+  /** A room's row: in the Crew list, or (`under`) in its project's tree, one step in as its threads are. */
+  private renderRoomRow(room: RoomItem, under = false): HTMLElement {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "bp-crew-row bp-crew-room-row" + (under ? " bp-room-under" : "");
+    row.setAttribute("data-testid", `${under ? "project" : "crew"}-room-${room.id}`);
+    const hash = document.createElement("span");
+    hash.className = "bp-crew-room-hash";
+    hash.textContent = "#";
+    const name = document.createElement("span");
+    name.className = "bp-crew-row-name";
+    name.textContent = room.name;
+    row.append(hash, name);
+    if (room.members !== undefined && room.members > 0) {
+      const cnt = document.createElement("span");
+      cnt.className = "bp-crew-row-status bp-mood-tone-dim";
+      cnt.textContent = `${room.members} ${room.members === 1 ? "member" : "members"}`;
+      row.appendChild(cnt);
+    }
+    row.title = room.members ? `#${room.name} (${room.members})` : `#${room.name}`;
+    row.addEventListener("click", () => this.cb.onSelectRoom?.(room));
+    if (room.delete && this.cb.onDeleteRoom) {
+      row.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        const ask = room.ask || t("native.bot.delete.ask", "Delete {name}?").replace("{name}", `#${room.name}`);
+        this.openCrewDeleteMenu(
+          row,
+          t("rooms.delete", "Delete room"),
+          ask,
+          `crew-room-delete-${room.id}`,
+          () => this.cb.onDeleteRoom?.(room),
+        );
+      });
+    }
+    return row;
   }
 
   private crewMenuEl: HTMLElement | null = null;
@@ -3107,6 +3117,7 @@ export class SidebarView {
           if ((p.title || p.id).toLowerCase().includes(q)) return true;
           if ((p.threads ?? []).some((th) => th.title.toLowerCase().includes(q))) return true;
           if ((p.swarms ?? []).some((sw) => sw.title.toLowerCase().includes(q))) return true;
+          if ((p.rooms ?? []).some((r) => r.name.toLowerCase().includes(q))) return true;
           return false;
         });
         if (q && sec.id === "all" && this.projects.length > 0) {
@@ -3379,6 +3390,10 @@ export class SidebarView {
               if (!isSwarmVisibleUnderProject(sw, isProjFolded)) continue;
               if (q && !projNameMatches && !sw.title.toLowerCase().includes(q)) continue;
               group.appendChild(this.renderSectionThreadRow(sw, true));
+            }
+            for (const room of isProjFolded ? [] : proj.rooms ?? []) {
+              if (q && !projNameMatches && !room.name.toLowerCase().includes(q)) continue;
+              group.appendChild(this.renderRoomRow({ ...room, id: rawThreadId(room.id) }, true));
             }
             if (!isProjFolded) {
               for (const th of proj.threads ?? []) {
@@ -3854,13 +3869,13 @@ export class SidebarView {
         // structural change redraws the list. Changes to project counts still redraw the header.
         const kept = this.foldedGroup?.row;
         if (kept && p.folded && p.nav === kept.nav && p.id === kept.id && !q) {
-          p = { ...p, folded: kept.folded, swarms: kept.swarms, threads: kept.threads, folders: kept.folders,
+          p = { ...p, folded: kept.folded, swarms: kept.swarms, rooms: kept.rooms, threads: kept.threads, folders: kept.folders,
             done: kept.done, doneOpen: kept.doneOpen, doneCount: kept.doneCount,
             doneToggle: kept.doneToggle, more: kept.more };
         }
         for (const th of [...(p.threads ?? []), ...(p.done ?? [])]) listed.add(th.id).add(rawThreadId(th.id));
-        const { threads, done, folders, swarms, doneOpen, doneCount, doneToggle, more, ...head } = p;
-        return { ...head, swarms, doneOpen, doneCount, doneToggle, more, threads: apart(threads), done: apart(done), folders: folders?.map((f) => ({ ...f, threads: apart(f.threads) })) };
+        const { threads, done, folders, swarms, rooms, doneOpen, doneCount, doneToggle, more, ...head } = p;
+        return { ...head, swarms, rooms, doneOpen, doneCount, doneToggle, more, threads: apart(threads), done: apart(done), folders: folders?.map((f) => ({ ...f, threads: apart(f.threads) })) };
       }) };
     });
     const open = this.selectedThreadId ? this.threads.find((x) => x.id === this.selectedThreadId) : undefined;

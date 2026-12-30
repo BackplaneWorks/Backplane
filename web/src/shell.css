@@ -376,7 +376,7 @@ button.bp-proj-quick {
   cursor: pointer;
 }
 .bp-proj-head:hover button.bp-proj-quick,
-.bp-proj-head:focus-within button.bp-proj-quick { display: inline-flex; }
+.bp-proj-head:has(:focus-visible) button.bp-proj-quick { display: inline-flex; }
 button.bp-proj-quick:hover { color: var(--accent); }
 .bp-proj-add {
   font-size: 14px;
@@ -386,7 +386,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
   opacity: 0.4;
 }
 .bp-proj-head:hover .bp-proj-add,
-.bp-proj-head:focus-within .bp-proj-add { opacity: 1; color: var(--text); }
+.bp-proj-head:has(:focus-visible) .bp-proj-add { opacity: 1; color: var(--text); }
 
 .bp-thread-row {
   display: flex;
