@@ -50,15 +50,31 @@ pub fn start_with(hub: Arc<Hub>, seam: Option<Arc<dyn seam::Seam>>) {
     hub.register_ticker(Arc::new(merge::MergeTicker { fold: fold.clone(), seen: Default::default(), not_in: Default::default(), quiet: Default::default() }));
     // catch the fold up now, off the request path: the first command (a new thread) must not fold the whole log while the person waits
     { let (fold, hub) = (fold.clone(), hub.clone()); tokio::task::spawn_blocking(move || { let _ = fold.blocking_lock().sync(&hub.store); }); }
-    hub.register_rpc(Arc::new(Commands { fold, seam }));
+    hub.register_rpc(Arc::new(Commands { fold, seam, turns: Default::default() }));
     clone::install(&hub);
 }
 
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
-struct Commands { fold: Arc<tokio::sync::Mutex<fold::Fold>>, seam: Option<Arc<dyn seam::Seam>> }
+struct Commands { fold: Arc<tokio::sync::Mutex<fold::Fold>>, seam: Option<Arc<dyn seam::Seam>>,
+    /// one command at a time for each thread, also while its agent is stopped and `fold` is free for all others
+    turns: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>> }
 
 impl Commands { fn agents(&self) -> Option<Arc<dyn seam::Seam>> { self.seam.clone().or_else(seam::current) } }
+impl Commands {
+    /// The turn of the thread a request names (`<provider>|<..>|<thread>` for an account's). Taken before `fold`, never while it is held.
+    async fn turn_of(&self, p: &Value) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let th = p["thread"].as_str().unwrap_or(""); let th = th.rsplit('|').next().unwrap_or(th); if th.is_empty() { return None }
+        let m = { let mut g = self.turns.lock().unwrap_or_else(|e| e.into_inner()); g.retain(|_, m| Arc::strong_count(m) > 1); g.entry(th.to_string()).or_default().clone() };
+        Some(m.lock_owned().await)
+    }
+}
+/// What a plan reads besides the log. Set anew each time `fold` is taken: another request has set its own meanwhile (two would share an id).
+fn ready(f: &mut fold::Fold, hub: &Arc<Hub>) {
+    f.default_agent = crate::settings::models::live().then(|| crate::settings::models::default_now(f.setting("agent.provider"), f.setting("accounts.inventory")));
+    f.chats_root = hub.cfg.home.join("chats").to_string_lossy().into_owned();
+    f.alloc = Some(hub.alloc_n(4) as usize); // p<at>-<n>, t<at>-<n+1>, g<at>-<n+3>: a number no other request shares
+}
 
 impl Commands {
     /// The agent did not take what `queue.steer` (`taken`: its place and the row) or `queue.resume` (`unheld`) gave it: the message is in the queue again, with its
@@ -248,13 +264,13 @@ impl RpcHandler for Commands {
                     let quote = get(format!("order.quote.{th}")).await;
                     Ctx { cancel_buy: plan::CancelBuy { src, last, quote }, ..Default::default() } }
                 else { Ctx::default() };
-            let mut f = self.fold.lock().await;
+            let mine = self.turn_of(p).await;
             // thread.create with a creation key and a base (an Improvements send): the base must be a local branch of the project's repository, else the request is refused and no thread is made
             if method == "thread.create" && p["creationKey"].as_str().map_or(false, |k| !k.is_empty()) { if let Some(base) = p["base"].as_str().filter(|b| !b.is_empty()) {
-                let _ = f.sync(&hub.store);
-                let root = f.projects.get(p["project"].as_str().unwrap_or("")).filter(|x| !x.removed).map(|x| x.root.clone()).unwrap_or_default();
+                let root = { let mut f = self.fold.lock().await; let _ = f.sync(&hub.store); f.projects.get(p["project"].as_str().unwrap_or("")).filter(|x| !x.removed).map(|x| x.root.clone()).unwrap_or_default() };
                 if let Err(why) = check_base(&root, base).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":why})] }
             } }
+            let mut f = self.fold.lock().await;
             if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
             if let Some((th, to)) = entries_bounded {
                 let from = f.threads.get(th).map(|t| t.provider.as_str()).unwrap_or("");
@@ -323,9 +339,7 @@ impl RpcHandler for Commands {
                     restore_case_id = removed_id;
                 }
             }
-            f.default_agent = crate::settings::models::live().then(|| crate::settings::models::default_now(f.setting("agent.provider"), f.setting("accounts.inventory")));
-            f.chats_root = hub.cfg.home.join("chats").to_string_lossy().into_owned();
-            f.alloc = Some(hub.alloc_n(4) as usize); // p<at>-<n>, t<at>-<n+1>, g<at>-<n+3>: a number no other request shares
+            ready(&mut f, hub);
             if let Some(root) = create_in {
                 let pl = plan::project_create(&f, now_s(), id, p, &root, restore_case_id.as_deref());
                 if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})] }
@@ -333,7 +347,7 @@ impl RpcHandler for Commands {
                 // #1163: every project is a git repository, its existing work committed before any agent can change it (files/snapshot.rs);
                 // in the background, so a big folder does not hold the reply (the first turn's guard makes sure of it too)
                 if method != "project.create" && !crate::copy::on() { let (root2, uh) = (root.clone(), crate::plat::dirs::home().map(std::path::PathBuf::from)); let off = crate::settings::offbranch::on(&hub.setting(crate::settings::offbranch::KEY).await.unwrap_or_default()); tokio::spawn(async move { if let Ok(e) = crate::files::snapshot::ensure_repo(&root2, uh.as_deref(), off).await { let l = e.line(); if !l.is_empty() { eprintln!("projects: {root2}: {l}") } } }); }
-                drop(f); // the first message goes to the agents module, which must not wait on this lock
+                drop(f); drop(mine); // the first message goes to the agents module, which must not wait on this lock
                 // /project's first message: the new project's first thread starts with it, as a page's Send does (its failure is the reply's)
                 let first = p["text"].as_str().map(str::trim).unwrap_or("");
                 if method == "project.new" && !first.is_empty() && pl.reply["ok"] == true { if let Some(th) = pl.reply["thread"].as_str() {
@@ -356,11 +370,14 @@ impl RpcHandler for Commands {
             if let Some(th) = pl.stop.clone() {
                 let running = f.threads.get(&th).map_or(false, |t| t.turn == "running");
                 if let Some(s) = self.agents() {
+                    drop(f); // an agent may take long to stop: only this thread's own requests wait for it (`mine`)
                     if running { s.interrupt(&th).await }
                     s.stop(&th).await;
                     // Stop also retires pending cards on an otherwise idle thread.
                     // Re-read them before planning deletion to avoid a second close.
+                    f = self.fold.lock().await;
                     if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
+                    ready(&mut f, hub);
                     if let Some(again) = plan(&f, now_s(), id, method, p, &cx) { pl = again }
                 }
             }
@@ -372,7 +389,7 @@ impl RpcHandler for Commands {
             let taken = (method == "queue.steer" && pl.act.is_some()).then(|| { let m = p["msg"].as_str().unwrap_or(""); let th = p["thread"].as_str().unwrap_or(""); f.queue(th).iter().position(|x| x.0 == m).map(|i| (i, f.queue(th)[i].clone())) }).flatten();
             let unheld = method == "queue.resume" && !pl.events.is_empty();
             let wtc = pl.wt.clone().map(|(th, root, mode, src, op)| { let (pv, bd) = capture(&f, &th, &pl.events); (th, root, mode, src, pv, bd, op) });
-            drop(f); // what follows may wait on an agent or a helper: the next command must not wait with it
+            drop(f); drop(mine); // what follows may wait on an agent or a helper: the next command must not wait with it
             // Settle: the log says settled first, then whatever the thread owns stops (a report that arrives meanwhile finds it settled)
             if method == "thread.settle" { if let Some(s) = self.agents() { s.settle_work(p["thread"].as_str().unwrap_or("")).await } }
             // BotFx gone (thread.delete): the page closes after the reply, in a task (a slow helper must not hold anything)
