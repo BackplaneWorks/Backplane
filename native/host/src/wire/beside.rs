@@ -19,7 +19,8 @@ enum Kind {
     Read,
     /// A read by git, which may hold the repository's index for a moment (status and diff refresh it): a commit beside it would fail.
     Repo,
-    /// An account being made and signed in: seconds, up to a minute. Only what is about accounts and setup waits for it (`of_accounts`).
+    /// A page of Settings or setup that asks another machine: an account being made and signed in, a sign-in, a sync. Seconds, up to a minute. Only what is about the
+    /// same part of them waits for it (`part`).
     Side,
     /// A report on the project as it is, seconds to minutes, and what must come after the one before it (a tick writes the checklist that the running check has
     /// read: its report would show the tick gone). Nothing the loop runs waits for it: a page opened, a message sent, a file saved go on.
@@ -57,6 +58,19 @@ const LIST: &[(&str, Kind)] = &[
     ("turn.interrupt", Line), ("turn.start", Line), ("review.code", Line),
     ("editor.kicad.select", Show), ("kicad.checks.focus", Show),
 ];
+/// What is `Side` with these `op`s or `action`s only: what asks another machine, and what the page asks again meanwhile. Not what takes something away or gives a bot or an agent
+/// the use of it (sign out, remove, grant, disconnect): a message sent after that may count on it, so the loop runs it.
+const ASIDE: &[(&str, &[&str])] = &[
+    ("accounts", &["list", "usage"]), // a thread opened asks for the accounts: that list comes after a sign-in, and the loop would stand still for it
+    ("google", &["", "view", "signin", "code", "cancel"]),
+    ("enterprise", &["", "status", "policy", "begin", "finish", "set_token", "refresh", "sync_now", "cancel"]),
+    ("enterprise.act", &["enterprise-login", "enterprise-login-cancel", "enterprise-token", "enterprise-refresh"]),
+    ("mcp.page.act", &["mcp-oauth-start", "mcp-oauth-reauth", "mcp-oauth-cancel"]),
+];
+fn aside(m: &str, p: &Value) -> Option<(&'static str, Kind)> {
+    let op = p["op"].as_str().or(p["action"].as_str()).unwrap_or("");
+    ASIDE.iter().find(|a| a.0 == m && a.1.contains(&op)).map(|a| (a.0, Side))
+}
 /// The kind of a listed request: the editor's `load` only reads, and the search of a project's files is git's list of them.
 fn kind_of(m: &str, kind: Kind, p: &Value) -> Kind {
     match m { "files.op" if p["op"] == "load" => Read, "files.tree" if p["find"] == true => Repo, _ => kind }
@@ -65,15 +79,19 @@ fn kind_of(m: &str, kind: Kind, p: &Value) -> Kind {
 fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
 /// What decides what KiCad has on the screen: one after the other. (The editor's own `show`, a switch to another of its pages, runs in the loop.)
 fn of_shows(m: &str) -> bool { matches!(m, "editor.kicad.select" | "kicad.checks.focus" | "editor.kicad.show") }
-/// What must find the account a sign-in makes, or comes after it. Nothing else can tell the two apart: a new account is "disconnected" until the person has signed in
-/// at the provider, long after the answer, and until then it is no thread's, no default, and no reason to choose its agent (`models::connected`).
-fn of_accounts(m: &str) -> bool { m == "accounts" || m.starts_with("accounts.") || m.starts_with("onboard.") }
+/// What a request of Settings or setup is about; "" what is about nothing of these. In one part everything keeps its order: it must find the account a sign-in makes, and an
+/// older view of the page must not be the last to come. Nothing else can tell the two apart: a new account is "disconnected" until the person has signed in at the provider,
+/// long after the answer, and until then it is no thread's, no default, and no reason to choose its agent (`models::connected`); a sign-in or a sync also ends without this
+/// connection, by the browser's way back or on its own every few hours, beside whatever the window asks.
+fn part(m: &str) -> &'static str {
+    match m.split('.').next().unwrap_or("") { "accounts" | "onboard" => "accounts", "google" => "google", "mcp" => "mcp", "enterprise" => "machines", _ if m == "settings.backup" => "machines", _ => "" }
+}
 /// What sends words to the thread it names. A stop does not: it need not wait for a bot that hangs.
 fn words(m: &str) -> bool { matches!(m, "turn.start" | "queue.steer" | "queue.resume") }
 /// Keys and what the window shows wait for nothing.
 fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") || matches!(m, "" | "ping" | "load.ping" | "machine.term.write" | "machine.term.resize") }
 /// Whether a request (None: one the loop runs) waits for the end of an unfinished one asked before it. `same`: the same method (behind a post: one
-/// `of_rooms`; `request` adds the posts that `words` go behind; behind a sign-in: one `of_accounts`; behind a show: one `of_shows`); `apart`: they name two threads, or two projects.
+/// `of_rooms`; `request` adds the posts that `words` go behind; behind a sign-in: one of its `part`; behind a show: one `of_shows`); `apart`: they name two threads, or two projects.
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     if matches!(old, Post | Side | Show) { return same }
     if old == Line { return !apart }
@@ -152,9 +170,7 @@ impl Beside {
     pub async fn request(&mut self, hub: &Arc<Hub>, c: &mut Conn, v: &Value) -> Vec<Value> {
         let (m, p) = (v["m"].as_str().unwrap_or(""), &v["p"]);
         let (thread, project) = (p["thread"].as_str().unwrap_or(""), p["project"].as_str().unwrap_or(""));
-        // a thread opened asks for the accounts: that list comes after a sign-in, and the loop would stand still for it
-        let look = m == "accounts" && matches!(p["op"].as_str(), Some("list" | "usage"));
-        let listed = LIST.iter().find(|l| l.0 == m).map(|l| (l.0, kind_of(m, l.1, p))).or(look.then_some(("accounts", Side)));
+        let listed = LIST.iter().find(|l| l.0 == m).map(|l| (l.0, kind_of(m, l.1, p))).or_else(|| aside(m, p));
         if listed.is_none() && always(m) { return hub.request(c, v).await }
         self.open.retain(|o| o.net.has_changed().is_ok());
         let (mut before, mut reads) = (vec![], vec![]); let kind = listed.map(|l| l.1);
@@ -163,7 +179,7 @@ impl Beside {
         } }
         // what may change the thread, or would undo its files as the turn begins, waits for the answer to a message: that has read by then how the thread stood
         let whole = kind.is_none() || m == "thread.restore";
-        for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => of_accounts(m), Show => of_shows(m), _ => o.m == m }, o.apart(thread, project))) {
+        for o in self.open.iter().filter(|o| waits(kind, o.kind, match o.kind { Post => of_rooms(m), Side => part(m) == part(o.m), Show => of_shows(m), _ => o.m == m }, o.apart(thread, project))) {
             if kind == Some(Write) && matches!(o.kind, Read | Repo) { reads.push((o.m, o.end.clone())) }
             else if whole && matches!(o.m, "turn.start" | "review.code") && o.thread == thread { before.push(o.net.clone()) }
             else { before.push(o.end.clone()) }

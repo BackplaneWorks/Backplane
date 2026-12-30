@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "review.bom", "review.code", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "review.bom", "review.code", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "google", "enterprise", "enterprise.act", "mcp.page.act", "settings.backup", "onboard.connect", "onboard.check"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -589,5 +589,32 @@ impl crate::api::RpcHandler for Turn {
             let text = p["text"].as_str().unwrap(); let name = if text.contains("wider") { "wider" } else { text };
             in_line(); self.0.note(format!("{name}+")); self.0.gate(id.as_u64().unwrap()).await; self.0.note(format!("{name}-")); vec![json!({"t":"reply","id":id,"ok":true})]
         })
+    }
+}
+
+/// Signing in to Google, to Enterprise or to an MCP server, and Sync now, ask servers that may not answer for 15 or 30 seconds each. The window goes on, also behind the
+/// next look at the same page, which comes after it. What takes something away comes after it too, and nothing overtakes that.
+#[tokio::test] async fn only_its_own_page_waits_for_a_sign_in_at_a_server() {
+    let slow = [("google", json!({"op":"code"}), json!({"op":"view"}), json!({"op":"remove"})), ("google", json!({"op":"signin"}), json!({}), json!({"op":"grant"})),
+        ("enterprise", json!({"op":"finish"}), json!({"op":"status"}), json!({"op":"sign_out"})), ("enterprise", json!({"op":"begin"}), json!({"op":"cancel"}), json!({"op":"autolink_unlink"})),
+        ("enterprise", json!({"op":"set_token"}), json!({}), json!({"op":"sign_out"})), ("enterprise", json!({"op":"refresh"}), json!({"op":"policy"}), json!({"op":"sign_out"})), ("enterprise", json!({"op":"sync_now"}), json!({"op":"status"}), json!({"op":"sign_out"})),
+        ("enterprise.act", json!({"action":"enterprise-login"}), json!({"action":"enterprise-login-cancel"}), json!({"action":"enterprise-logout"})), ("enterprise.act", json!({"action":"enterprise-token"}), json!({"action":"enterprise-refresh"}), json!({"action":"enterprise-logout"})),
+        ("mcp.page.act", json!({"action":"mcp-oauth-start"}), json!({"action":"mcp-oauth-cancel"}), json!({"action":"mcp-toggle"})), ("mcp.page.act", json!({"action":"mcp-oauth-reauth"}), json!({"action":"mcp-oauth-cancel"}), json!({"action":"mcp-oauth-disconnect"}))];
+    aside_in_its_part("beside-signin", &slow).await;
+    let mut t = t("beside-signin-parts").await; t.ask(1, "enterprise", json!({"op":"finish","gate":true})).await; t.held_by(1, 2, "enterprise.act", json!({"action":"enterprise-logout"})).await; t.answers(2).await;
+    t.ask(3, "enterprise.act", json!({"action":"enterprise-token","gate":true})).await; t.held_by(3, 4, "settings.backup", json!({"op":"now"})).await; t.answers(4).await;
+}
+/// For each: what is slow, what the page asks meanwhile, and what the loop runs after it.
+async fn aside_in_its_part(name: &str, slow: &[(&str, Value, Value, Value)]) {
+    for (i, (m, p, look, takes)) in slow.iter().enumerate() {
+        let what = format!("{m} {p}"); let mut t = t(&format!("{name}-{i}")).await; let mut p = p.clone(); p["gate"] = json!(true); t.ask(1, m, p).await;
+        let soon = Duration::from_secs(10); let th = || json!({"thread":"t1"});
+        for (id, m, p) in [(2, *m, look.clone()), (3, "turn.start", th()), (4, "setting.set", json!({"key":"k"})), (5, "files.save", json!({})), (6, "git.act", th()), (7, "thread.new", json!({"project":"p1"})), (8, "accounts", json!({"op":"list"}))] {
+            tokio::time::timeout(soon, t.ask(id, m, p)).await.unwrap_or_else(|_| panic!("the window stands still behind {what}: {m}"));
+        }
+        let mut got = tokio::time::timeout(soon, t.answers(6)).await.unwrap_or_else(|_| panic!("something waits for {what}: {}", t.f.log())); got.sort(); assert_eq!(got, (3..=8).collect::<Vec<_>>(), "{what}");
+        t.held_by(1, 9, m, takes.clone()).await; t.answers(8).await; assert!(t.f.at("1-") < t.f.at("2+") && t.f.at("2-") < t.f.at("9+"), "{what}: {}", t.f.log());
+        // it takes something away or gives the use of it: what the window asks next finds that done
+        let mut p = takes.clone(); p["gate"] = json!(true); let f = t.f.clone(); { let ask = t.ask(10, m, p); tokio::pin!(ask); assert!(tokio::time::timeout(Duration::from_millis(100), &mut ask).await.is_err(), "{m} {takes} does not run in the loop"); f.open(10); ask.await }
     }
 }
