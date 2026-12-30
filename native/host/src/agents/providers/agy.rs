@@ -263,7 +263,11 @@ fn reply(a: &mut Acp, t: &AgyTurn, o: &Value) -> Out {
         (4, true) => out_send(vec![open(&t.acp)]),
         (2, true) => { let sid = res_sid(&t.acp.session); opened(fresh_at_open, a, t, &sid) }
         (2, false) => if fresh_at_open { fail(a, &hint(&err_msg(o)), &t.acp.cwd) } else { out_send(vec![new_rpc(7, &t.acp.cwd, t.acp.servers())]) },
-        (7, true) => { let sid = o.get("result").and_then(|r| r.get("sessionId")).and_then(Value::as_str).unwrap_or("").to_string(); opened(true, a, t, &sid) }
+        (7, true) => {
+            let mut out = opened(true, a, t, &res_sid(""));
+            out.emit.push(event("notice", json!({"message":"Antigravity could not resume its session. It started a new one without the earlier conversation. Your thread history is still here."})));
+            out
+        }
         (5, _) => moded(true, a, t),
         (15, _) => moded(false, a, t),
         (6, true) => say(true, a, t),
@@ -527,7 +531,9 @@ mod tests {
         let o = feed(&mut a, &t, r#"{"id":16,"result":{}}"#); assert!(o.send[0].contains("\"text\":\"hello\"") && !o.send[0].contains("backplane_instructions"));
         let bad = feed(&mut a, &t, r#"{"id":16,"error":{"message":"no"}}"#); assert!(emits(&bad).contains("has no model gemini-x"));
         let mut b = Acp::default(); let o = feed(&mut b, &t, r#"{"id":2,"error":{"message":"session not found"}}"#); assert_eq!(id(&o.send[0]), 7, "a session the agent no longer has is opened afresh");
-        let o = feed(&mut b, &t, r#"{"id":7,"result":{"sessionId":"NEW"}}"#); assert_eq!(emits(&o), r#"{"type":"thread.started","thread_id":"NEW"}"#); assert_eq!(id(&o.send[0]), 5);
+        let o = feed(&mut b, &t, r#"{"id":7,"result":{"sessionId":"NEW"}}"#); assert_eq!(o.emit[0], json!({"type":"thread.started","thread_id":"NEW"}));
+        assert_eq!(o.emit[1]["type"], "notice");
+        assert!(emits(&o).contains("without the earlier conversation")); assert_eq!(id(&o.send[0]), 5);
         let mut c = Acp::default(); let o = feed(&mut c, &turn("", "", true), r#"{"id":2,"error":{"message":"missing API key"}}"#);
         assert_eq!(emits(&o), r#"{"type":"turn.failed","message":"missing API key (Settings › Agents › Antigravity: add a key or sign in)"}"#);
     }
