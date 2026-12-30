@@ -2440,7 +2440,7 @@ struct DataFilesTab: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            if let p = preview { DataFilePreview(client: client, thread: thread, path: p, line: previewLine) { preview = nil; previewLine = 0 } }
+            if let p = preview { DataFilePreview(client: client, thread: thread, path: p, line: previewLine) { preview = nil; previewLine = 0 }.id(p) }
             else {
                 HStack(spacing: 8) {
                     if !dir.isEmpty {
@@ -2506,7 +2506,6 @@ struct DataFilesTab: View {
     }
 }
 
-struct DFileLoaded: Decodable { let text: String; let sha: String; let binary: Bool?; let truncated: Bool? }
 struct DFileSaved: Decodable { let sha: String?; let conflict: Bool? }
 
 /// A text file read, or edited and saved: Edit turns it into a text editor, "Unsaved" shows while it differs from what was loaded, Save
@@ -2522,28 +2521,33 @@ struct DataQuickEdit: View {
     @State private var note = ""
     @State private var conflict: String?
     @State private var busy = false
-    private var base: String { loaded?.text ?? initial }
-    private var dirty: Bool { text != base }
+    private var dirty: Bool { loaded?.hasEdits(text) == true }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("", selection: $editing) { Text(Tr.t("Read")).tag(false); Text(Tr.t("Edit")).tag(true) }.pickerStyle(.segmented).frame(maxWidth: 160).accessibilityIdentifier("data.edit.mode")
+                Picker("", selection: $editing) { Text(Tr.t("Read")).tag(false); Text(Tr.t("Edit")).tag(true) }.pickerStyle(.segmented).frame(maxWidth: 160).disabled(loaded?.editable != true).accessibilityIdentifier("data.edit.mode")
                 Spacer()
                 if dirty { Text("● " + Tr.t("Unsaved")).dui(12).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.edit.dirty") }
                 Button(Tr.t("Save")) { Task { await save(over: false) } }.buttonStyle(DButton(primary: true, compact: true))
-                    .disabled(!dirty || loaded == nil || loaded?.truncated == true || busy).accessibilityIdentifier("data.edit.save")
+                    .disabled(!dirty || loaded?.editable != true || busy).accessibilityIdentifier("data.edit.save")
             }.padding(.horizontal, 12).padding(.vertical, 6)
+            if readFailed {
+                HStack {
+                    Text(Tr.t("This file could not be read.")).foregroundStyle(BackplaneDesign.bad)
+                    if conflict == nil { Button(Tr.t("Reload")) { Task { await reload() } }.disabled(busy) }
+                }
+            }
             if conflict != nil {
                 HStack {
                     Text(Tr.t("The file changed on disk since it was opened")).dui(12).foregroundStyle(BackplaneDesign.bad)
                     Spacer()
-                    Button(Tr.t("Reload")) { Task { loaded = await client.fileLoad(thread.id, path); if let l = loaded { text = l.text }; conflict = nil } }.buttonStyle(DButton(compact: true))
+                    Button(Tr.t("Reload")) { Task { await reload() } }.buttonStyle(DButton(compact: true))
                     Button(Tr.t("Overwrite")) { Task { await save(over: true) } }.buttonStyle(DButton(compact: true))
-                }.padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.bad.opacity(0.12))
+                }.disabled(busy).padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.bad.opacity(0.12))
             } else if !note.isEmpty { Text(note).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12) }
             Divider()
             if editing {
-                TextEditor(text: $text).font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).padding(8).accessibilityIdentifier("data.edit.field")
+                TextEditor(text: $text).font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).padding(8).disabled(reloading).accessibilityIdentifier("data.edit.field")
             } else {
                 ScrollView {
                     if ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) { DataMarkdown(text: text, thread: thread.id, basePath: path).padding(12) }
@@ -2551,7 +2555,22 @@ struct DataQuickEdit: View {
                 }.accessibilityIdentifier("data.preview.text")
             }
         }
-        .task(id: path) { text = initial; loaded = await client.fileLoad(thread.id, path); if let l = loaded, l.binary != true { text = l.text } }
+        .task(id: path) {
+            guard !dirty else { return }
+            if loaded == nil { text = initial }
+            await reload()
+        }
+    }
+    @State private var reloading = false
+    @State private var readFailed = false
+    private func reload() async {
+        guard !busy else { return }
+        busy = true; reloading = true; readFailed = false
+        defer { busy = false; reloading = false }
+        let reply = await client.fileLoad(thread.id, path)
+        guard !Task.isCancelled else { return }
+        readFailed = !DFileLoaded.apply(reply, preview: initial, loaded: &loaded, text: &text)
+        if !readFailed, reply?.editable == true { conflict = nil; note = "" }
     }
     private func save(over: Bool) async {
         guard let l = loaded else { return }
@@ -2573,6 +2592,8 @@ struct DataFilePreview: View {
     @State private var data: Data?
     @State private var failed = false
     @State private var previewHTML = false
+    // A replacement can be binary or too large for editing. Keep the current editor's route.
+    @State private var editorPreview: Data?
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -2586,7 +2607,7 @@ struct DataFilePreview: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("data.preview.back")
                 Spacer()
                 EditorMenu(client: client, thread: thread.id, path: path, line: line)
-                if let d = data, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
+                if let d = editorPreview ?? data, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
                     Button(streamed(previewHTML ? Tr.t("Source") : Tr.t("Preview"))) { previewHTML.toggle() }
                         .buttonStyle(DButton(primary: !previewHTML, compact: true))
                         .accessibilityIdentifier("data.preview.html.toggle")
@@ -2604,18 +2625,18 @@ struct DataFilePreview: View {
             .padding(.horizontal, 12).background(BackplaneDesign.panel)
             Divider()
             if failed { Text(Tr.t("This file could not be read.")).foregroundStyle(BackplaneDesign.bad).padding(16) }
-            else if let d = data {
+            else if let d = editorPreview ?? data {
                 if imageExt.contains(ext(path)), let dec = DDecodedImage.decode(d) {
                     DPictureView(image: dec.image, animated: dec.animated, contentMode: .fit).padding(8).accessibilityIdentifier("data.preview.image")
                 }
-                else if ext(path) == "pdf" { DataPDFView(data: d).accessibilityIdentifier("data.preview.pdf") }
+                else if ext(path) == "pdf" { DataPDFView(data: d).id(d).accessibilityIdentifier("data.preview.pdf") }
                 else if previewHTML, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
                     DataHTMLReportView(html: DHTMLReportPreview.isolatedHTML(from: d)).accessibilityIdentifier("data.preview.html")
                 }
                 else if d.count < 200_000, !d.contains(0) {
                     let t = String(decoding: d, as: UTF8.self)
                     if line > 0 { DataLinedText(text: t, line: line).accessibilityIdentifier("data.preview.text") }
-                    else { DataQuickEdit(client: client, thread: thread, path: path, initial: t) }
+                    else { DataQuickEdit(client: client, thread: thread, path: path, initial: t).id(path).onAppear { editorPreview = d } }
                 } else if line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
                     VStack(spacing: 12) {
                         Text(Tr.ios_preview_none(size: sizeText(d.count))).foregroundStyle(.secondary)
@@ -2627,7 +2648,13 @@ struct DataFilePreview: View {
             } else { ProgressView().padding(24) }
             Spacer(minLength: 0)
         }
-        .task(id: path) { data = nil; failed = false; previewHTML = false; data = await client.fileBytes(thread.id, path); failed = data == nil }
+        .task(id: path) {
+            // Keep the current preview mounted until the read succeeds.
+            failed = false
+            let bytes = await client.fileBytes(thread.id, path)
+            guard !Task.isCancelled else { return }
+            data = FileFetch.refreshed(data, with: bytes); failed = data == nil
+        }
     }
 }
 /// A file with its line numbers, scrolled to the line a link named and that line marked.
