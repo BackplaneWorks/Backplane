@@ -68,7 +68,16 @@ pub fn copy(old: &Path, home: &Path, bots: &[(String, String)], hooks: &[String]
     }
     // account profiles: their folders (stores, session history), then the registry entries for `adopt_accounts`
     let reg = old.join("providers/accounts-v1");
-    let list: Vec<Value> = std::fs::read_to_string(reg.join("profiles.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default();
+    let index = reg.join("profiles.json");
+    let list = match std::fs::read(&index) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string())
+            .and_then(|v| v["profiles"].as_array().cloned().ok_or_else(|| "Missing account list".to_string())),
+    }.unwrap_or_else(|why| {
+        r.notes.push(json!({"k":"copy-failed","path":index.to_string_lossy(),"why":why}));
+        vec![]
+    });
     let dest = home.join("providers/accounts-v1");
     for p in list {
         let id = p["id"].as_str().unwrap_or("").to_string();
@@ -151,4 +160,20 @@ pub fn adopt_vault(old: &Path) -> Keys {
         Err(why) => k.note = Some(json!({"k":"vault-failed","why":why})),
     }
     k
+}
+
+#[test]
+fn a_broken_account_list_is_reported_but_an_absent_one_is_optional() {
+    let old = crate::plat::tmp::dir("old-account-list");
+    let home = crate::plat::tmp::dir("new-account-list");
+    let import = || copy(&old, &home, &[], &[], false, &[]);
+    assert!(import().notes.is_empty());
+    let index = old.join("providers/accounts-v1/profiles.json");
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    for broken in [r#"{"profiles":["#, "{}"] {
+        std::fs::write(&index, broken).unwrap();
+        let result = import();
+        assert_eq!(result.notes[0]["k"], "copy-failed");
+        assert_eq!(result.notes[0]["path"], json!(index.to_string_lossy()));
+    }
 }
