@@ -1670,7 +1670,11 @@ struct DataNewThreadSheet: View {
     /// A finger touched a row, or a run was opened or shut (VoiceOver does so without one): what they look at is what that opened, and if it leaves the
     /// end below, so do they, before a reply's next words.
     private(set) var touchedAt: TimeInterval = 0
-    func touched() { touchedAt = ProcessInfo.processInfo.systemUptime; opening = false }
+    func touched(began: Bool = false) {
+        if began { latest.touchBegan() }
+        touchedAt = ProcessInfo.processInfo.systemUptime
+        opening = false
+    }
     /// A thread is being opened at its end. The list goes to its end before the title bar and the home bar are known; when they come it is moved off it
     /// by their height, and would show so until the rest of what the phone has of the thread is in the list, a frame or a few later (the hub and the
     /// line have no part in it). That ends this, and so does any scroll that is not ours to the end, and a second in any case.
@@ -1764,11 +1768,11 @@ enum DScrollCompat {
 
 /// Notes each touch on the list and takes no part in it: it recognizes nothing, and neither stops nor waits for another.
 private final class DTouchNote: UIGestureRecognizer {
-    var note: () -> Void = {}
+    var note: (Bool) -> Void = { _ in }
     override func canPrevent(_: UIGestureRecognizer) -> Bool { false }
     override func canBePrevented(by _: UIGestureRecognizer) -> Bool { false }
-    override func touchesBegan(_: Set<UITouch>, with _: UIEvent) { note() }
-    override func touchesEnded(_: Set<UITouch>, with _: UIEvent) { note(); state = .failed }
+    override func touchesBegan(_: Set<UITouch>, with _: UIEvent) { note(true) }
+    override func touchesEnded(_: Set<UITouch>, with _: UIEvent) { note(false); state = .failed }
     override func touchesCancelled(_: Set<UITouch>, with _: UIEvent) { state = .failed }
 }
 
@@ -1799,7 +1803,7 @@ struct DPrependProbe: UIViewRepresentable {
         }
         private lazy var touches: DTouchNote = {
             let t = DTouchNote(); t.cancelsTouchesInView = false; t.delaysTouchesEnded = false
-            t.note = { [weak self] in self?.position?.touched() }
+            t.note = { [weak self] began in self?.position?.touched(began: began) }
             return t
         }()
         // iOS 17: one sample a run loop, after layout, never from inside it
@@ -2016,8 +2020,8 @@ struct DStick: ViewModifier {
                 .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
                 .onScrollPhaseChange { oldPhase, newPhase in
                     // SwiftUI can deliver a phase from the cancelled pan after the tap.
-                    if position?.latestPending == true, newPhase == .tracking || newPhase == .interacting,
-                       let s = position?.probe?.scroller, !s.isTracking && !s.isDragging { return }
+                    if newPhase == .tracking || newPhase == .interacting, let position,
+                       position.latest.ignoreDragPhase(dragging: position.probe?.scroller?.isDragging == true) { return }
                     let active = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
                     if userScrolling != active { userScrolling = active }
                     if newPhase == .tracking || newPhase == .interacting {

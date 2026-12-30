@@ -190,6 +190,19 @@ for touching in [true, false] {
     }
 }
 
+// UIKit may have finished a new flick before its SwiftUI phase is delivered.
+do {
+    var jump = ThreadScrollLogic.LatestJump()
+    jump.begin()
+    check(jump.ignoreDragPhase(dragging: false), "discard a late phase from the cancelled pan")
+    jump.touchBegan()
+    check(!jump.ignoreDragPhase(dragging: false), "a fresh flick takes over even after finger lift")
+    jump.cancel()
+    jump.begin()
+    check(jump.ignoreDragPhase(dragging: false), "a second tap supersedes the previous flick")
+    check(!jump.ignoreDragPhase(dragging: true), "an active indirect pan also takes over")
+}
+
 // Newer fingerless/system upward scroll cancels pending jump; residual fling samples and keyboard settles do not.
 do {
     var jump = ThreadScrollLogic.LatestJump()

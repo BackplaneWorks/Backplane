@@ -22,6 +22,7 @@ export class ChatFeed {
   private lastWheel = -Infinity;
   private direction = 0;
   private interrupted = false;
+  private pressed?: number;
   private observer?: ResizeObserver;
 
   constructor(private viewport: HTMLElement, jump?: () => void) {
@@ -30,11 +31,29 @@ export class ChatFeed {
     this.button.className = "bp-to-latest bp-hidden";
     this.button.setAttribute("data-testid", "to-latest-btn");
     this.localize();
-    this.button.addEventListener("click", () => {
+    const activate = () => {
       this.interrupted = performance.now() - this.lastMotion < BURST_GAP_MS;
       this.end();
       jump?.();
+    };
+    // A touch that stops a fling may never generate a click. Capture it
+    // and keep the dock in place until release so no row receives the tap.
+    this.button.addEventListener("pointerdown", e => {
+      if (!e.isPrimary || e.button !== 0) return;
+      this.pressed = e.pointerId;
+      this.button.setPointerCapture(e.pointerId);
+      activate();
     });
+    const release = (e: PointerEvent) => {
+      if (this.pressed !== e.pointerId) return;
+      this.pressed = undefined;
+      this.paint();
+    };
+    this.button.addEventListener("pointerup", release);
+    this.button.addEventListener("pointercancel", release);
+    this.button.addEventListener("lostpointercapture", release);
+    // Keyboard and accessibility activation can arrive without pointerdown.
+    this.button.addEventListener("click", () => { if (!this.pinned) activate(); });
     this.bar.appendChild(this.button);
     viewport.addEventListener("pointerdown", () => this.resume(), { passive: true });
     viewport.addEventListener("keydown", () => this.resume());
@@ -103,6 +122,7 @@ export class ChatFeed {
   }
 
   reset(): void {
+    this.pressed = undefined;
     this.resume();
     this.tail = "";
     this.pinned = true;
@@ -135,7 +155,7 @@ export class ChatFeed {
 
   private paint(): void {
     const v = this.viewport;
-    const show = !this.pinned && (this.unread > 0 || (this.visible && v.scrollHeight - v.scrollTop - v.clientHeight > 24) || shouldShowLatestPill(v.scrollHeight, v.scrollTop, v.clientHeight));
+    const show = this.pressed !== undefined || !this.pinned && (this.unread > 0 || (this.visible && v.scrollHeight - v.scrollTop - v.clientHeight > 24) || shouldShowLatestPill(v.scrollHeight, v.scrollTop, v.clientHeight));
     this.visible = show;
     this.button.classList.toggle("bp-unread", this.unread > 0);
     this.localize();

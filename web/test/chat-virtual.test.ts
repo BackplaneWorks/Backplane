@@ -372,8 +372,15 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
       };
       tick();
       expect(button.classList.contains("bp-hidden")).toBe(false);
-      button.dispatchEvent({ type: "click" });
+      const pointer = { isPrimary: true, button: 0, pointerId: 42 };
+      button.setPointerCapture = (id: number) => expect(id).toBe(42);
+      button.dispatchEvent({ type: "pointerdown", ...pointer });
       expect(scrollEl.scrollTop).toBe(bottom());
+      expect(button.classList.contains("bp-hidden")).toBe(false);
+      button.dispatchEvent({ type: "pointerup", ...pointer });
+      // Chromium can suppress the click that stopped a fling.
+      if (input === "wheel") button.dispatchEvent({ type: "click" });
+      expect(button.classList.contains("bp-hidden")).toBe(true);
       tick();
       tick();
       expect(scrollEl.scrollTop).toBe(bottom());
