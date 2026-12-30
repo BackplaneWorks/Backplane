@@ -2173,6 +2173,7 @@ impl Render for Backplane {
         let floating_editor_notice = if pane_full || crate::screens::settings::is_open(self) {
             editor_notice.take().map(|notice| notice.absolute().bottom(px(96.)).right(px(80.)))
         } else { None };
+        let over_term = crate::screens::term::lifts(self.screens.term.open, crate::screens::settings::is_open(self) || self.data["tour"].is_object() || self.screens.keysheet || crate::screens::migrate::is_up(&self.data));
         let el = crate::keys::attach(div().size_full().flex().flex_col().bg(c("bg")).capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| { crate::keys::tip_pressed(e.position); crate::screens::kicad_update::person_acted(this); crate::screens::desk::note_interaction(&this.tx); this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); })).capture_key_down(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); })).on_scroll_wheel(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); }))
             // a mouse's Back and Forward buttons, wherever no web page took them (viewers/browser.rs): screens/navhist.rs
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) }))
@@ -2403,10 +2404,10 @@ impl Render for Backplane {
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
                     .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher, self.screens.lounge.as_ref()) }).flatten())
                     .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
-                    .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
+                    .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data).map(|el| crate::screens::term::lift(over_term, el)))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))
                     .children(crate::screens::swarm::form(cx, light, &self.screens.fields, &self.data))
-                    .children((!self.screens.detach.palette_here).then(|| crate::screens::palette::view(cx, light, &self.data, &self.screens.palette, &self.local, &self.selected)).flatten())
+                    .children((!self.screens.detach.palette_here).then(|| crate::screens::palette::view(cx, light, &self.data, &self.screens.palette, &self.local, &self.selected)).flatten().map(|el| crate::screens::term::lift(over_term, el)))
                     .children(crate::screens::images::lightbox(cx, self.screens.lightbox.as_ref(), &self.screens.media_copy, window.scale_factor()))
                 )
                 .children(crate::perf::mark("viewer"))
