@@ -430,7 +430,7 @@ $tmp = Join-Path ([IO.Path]::GetTempPath()) ('bp-codex-' + [guid]::NewGuid().ToS
 $stage = Join-Path $tmp 'stage'
 $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
 $hasCurl = Test-Path -LiteralPath $curl
-$names = @(); $why = ''
+$names = @(); $placed = @(); $keepBackups = @(); $why = ''
 try {
   New-Item -ItemType Directory -Force -Path $stage | Out-Null
   for ($i = 0; $i -lt $args.Count; $i += 5) {
@@ -473,8 +473,6 @@ try {
   }
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
   $first = ''
-  $placed = @()
-  $keepBackups = @()
   foreach ($name in $names) {
     $target = Join-Path $dest $name
     if (Test-Path -LiteralPath $target -PathType Container) { throw ($target + ' is a directory') }
@@ -527,8 +525,9 @@ try {
 }
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 if ($dest -and (Test-Path -LiteralPath $dest -PathType Container)) {
-  Get-ChildItem -LiteralPath $dest -Filter ('.codex-stage.' + $PID + '.*') -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-  Get-ChildItem -LiteralPath $dest -Filter ('.codex-old.' + $PID + '.*') -ErrorAction SilentlyContinue | Where-Object { $keepBackups -notcontains $_.FullName } | Remove-Item -Force -ErrorAction SilentlyContinue
+  Get-ChildItem -LiteralPath $dest -File -Force -Filter ('.codex-stage.' + $PID + '.*') -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+  $keepNames = @($keepBackups | ForEach-Object { [IO.Path]::GetFileName($_) })
+  Get-ChildItem -LiteralPath $dest -File -Force -Filter ('.codex-old.' + $PID + '.*') -ErrorAction SilentlyContinue | Where-Object { $keepNames -notcontains $_.Name } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 }
 if ($why) { [Console]::Error.WriteLine($why); exit 1 }
 "#;
@@ -1418,7 +1417,7 @@ mod tests {
                         let _ = sock.flush();
                         let _ = sock.shutdown(std::net::Shutdown::Write);
                         let _ = sock.set_read_timeout(Some(std::time::Duration::from_millis(200)));
-                        let _ = sock.read(&mut chunk);
+                        while matches!(sock.read(&mut chunk), Ok(n) if n > 0) {}
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(std::time::Duration::from_millis(10)),
                     Err(_) => break,
@@ -1482,8 +1481,9 @@ mod tests {
         let leftovers: Vec<_> = std::fs::read_dir(&d_lock).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(leftovers.len(), 2, "no stage/backup leftovers after rollback: {leftovers:?}");
 
-        // 5. Failed restoration during rollback preserves the .codex-old backup and reports its recovery path
-        let d_keep = root.join("rollback-keep");
+        // 5. Failed restoration during rollback preserves the .codex-old backup and reports its recovery path,
+        // even when $dest is non-canonical (e.g. contains 8.3 short names or "." segments) and differs from Get-ChildItem's FullName.
+        let d_keep = root.join(".").join("rollback-keep");
         std::fs::create_dir_all(&d_keep).unwrap();
         std::fs::write(d_keep.join("codex.exe"), b"MZ-old-codex-v1").unwrap();
         std::fs::write(d_keep.join("codex-code-mode-host.exe"), b"MZ-old-host-v1").unwrap();
