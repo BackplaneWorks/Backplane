@@ -369,6 +369,11 @@ enum ReviewModel {
         var b: Int
         var lo: Int { Swift.min(a, b) }
         var hi: Int { Swift.max(a, b) }
+        func survives(_ old: [File], _ new: [File]) -> Bool {
+            guard let prior = old.first(where: { $0.name == file }),
+                  let next = new.first(where: { $0.name == file }) else { return false }
+            return lo >= 0 && hi < next.lines.count && prior.lines == next.lines
+        }
         func holds(_ file: String, _ row: Int) -> Bool { file == self.file && row >= lo && row <= hi }
     }
 

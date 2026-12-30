@@ -161,11 +161,10 @@ struct DataReviewDiff: View {
 
     /// The hub's page, and what it settled on (a scope or context it corrected).
     private func take(_ p: ReviewModel.Page) {
+        if let k = pick, !k.survives(page?.files ?? [], p.files) { pick = nil }
         page = p
         if !p.scope.isEmpty { scope = p.scope }
         if p.context > 0 { context = p.context }
-        // a pick whose rows left the page is let go
-        if let k = pick, !(p.files.first { $0.name == k.file }.map { k.hi < $0.lines.count } ?? false) { pick = nil }
     }
 
     private func reload() { pick = nil; asking = nil; gen += 1 }
@@ -739,7 +738,7 @@ struct DataReviewDiff: View {
                     HStack(spacing: 12) {
                         if at != nil {
                             Button(Tr.t("Comment")) { draft = DReviewDraft(kind: .lines, file: f.name, a: k.a, b: k.b, place: place) }
-                                .buttonStyle(DReviewButton(primary: true)).accessibilityIdentifier("data.diff.sel.comment")
+                                .buttonStyle(DReviewButton(primary: true)).disabled(busy).accessibilityIdentifier("data.diff.sel.comment")
                         }
                         if let t = target {
                             ForEach(t.acts, id: \.self) { a in
