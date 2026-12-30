@@ -379,6 +379,9 @@ impl Backplane {
                             self.screens.drafts.set(id,prompt);
                             self.drafts.insert(id.to_owned(),prompt.to_owned());
                             self.error=string(&v["result"],"note");
+                            for path in v["result"]["files"].as_array().into_iter().flatten() {
+                                let _=self.tx.try_send(Command::Action("attach-end".into(),serde_json::json!({"attached":path,"thread":id}).to_string()));
+                            }
                         }
                         self.screens.projects.made=Some((id.to_string(),Instant::now()));
                         if id.contains('~') && v["result"]["unsent"].is_null() {self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it.");}
@@ -885,11 +888,12 @@ impl Backplane {
                 self.error=crate::i18n::trs("Not connected");
             } else if self.screens.projects.launching.is_some() {
                 self.note=crate::i18n::trs("Sending…");
-            } else if self.project_page.is_none() && (self.data["thread"]["attaching"].as_array().is_some_and(|a| !a.is_empty())
-                || self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.active())) {
-                self.error=crate::i18n::trs("Remove attachments before running a command.");
+            } else if self.project_page.is_none() && self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.active()) {
+                // a file still going up: as with a message, Send waits for it
             } else {
-                let request=Command::Rpc(method.into(),screens::settings::Secret(serde_json::json!({"text":text})),"composer-launch");
+                // the files above the box go with the new thread's first message
+                let files=if self.project_page.is_none() {screens::attach::paths(&self.data["thread"])} else {vec![]};
+                let request=Command::Rpc(method.into(),screens::settings::Secret(serde_json::json!({"thread":screens::attach::raw_id(&self.selected),"text":screens::attach::with_files(&text,&files)})),"composer-launch");
                 if self.tx.try_send(request).is_ok() {
                     self.screens.projects.launching=Some((self.selected.clone(),self.project_page.clone(),text));
                     self.error.clear();

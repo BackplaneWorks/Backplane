@@ -1,6 +1,8 @@
 //! Positional commands use the same machine mirrors, project keys, model rows and routed
 //! writes as the project picker. Re-resolve on submit, including pasted drafts.
 use super::{err, rpc, s, Conn, Hub};
+use crate::agents::inputs::split_attachments;
+use crate::files::{attach, waiting};
 use crate::net::far;
 use crate::session::{
     composer::mention::{score, slug, MAX},
@@ -237,21 +239,39 @@ fn model_rows(all: &Value, q: &str) -> Vec<Value> {
     hits.into_iter().take(MAX).map(|h| h.1).collect()
 }
 
+/// `p`: `{thread, text, attachments?}`. `attachments` are pictures as `message.send` takes them; one named by its key waits under `thread`, the
+/// composer it was attached in. Uploaded files are the `[attachment: <path>]` lines at the end of `text`, as in any message. Both go to the new thread.
 pub(super) async fn run(
     hub: &Arc<Hub>,
     c: &mut Conn,
-    text: &str,
+    p: &Value,
     runtime: Option<&str>,
 ) -> Result<Value, Value> {
+    let (text, source, pictures) = (s(p, "text"), s(p, "thread"), &p["attachments"]);
+    let pics = pictures.as_array().map_or(&[][..], Vec::as_slice);
     let spec = slash_args::lookup(text)
         .filter(|s| s.launch == Some("composer.spawn"))
         .ok_or_else(|| err("Expected /spawn"))?;
     let a = slash_args::parse(spec, text, text.len());
-    a.validate().map_err(err)?;
+    // pictures alone are a request too, as they are a message
+    if !pics.is_empty() && a.tokens[2].value.trim().is_empty() {
+        if let Some(e) = a.tokens[..2].iter().find_map(|t| t.error.as_ref()) {
+            return Err(err(e));
+        }
+    } else {
+        a.validate().map_err(err)?;
+    }
+    let prompt = a.tokens[2].value.trim_end();
+    let (body, files) = split_attachments(prompt);
     let ps = projects(hub).await;
     let p = resolve(&ps, a.tokens[0].value).map_err(err)?;
     let all = catalog(hub, p);
     let m = model(&all, a.tokens[1].value).map_err(err)?;
+    if !far::link(&p.id).is_empty() && !(pics.is_empty() && files.is_empty()) {
+        return Err(err("Images go to threads on this machine only."));
+    }
+    // Refuse what can be refused before there is a thread.
+    super::attachments_ok(hub, source, pics)?;
     let create = json!({"project":p.id,"provider":m.provider,"model":m.id,"preflightSend":true});
     // The caller supplied a draft. Recheck the resolved provider, model and
     // machine before routing, just as for an explicit thread.create.
@@ -273,16 +293,72 @@ pub(super) async fn run(
         )
         .await?;
     }
-    let prompt = a.tokens[2].value.trim_end();
-    let msg = format!("m{}-{}", super::now_ms(), hub.fresh_client());
-    let turn = json!({"thread":th,"text":prompt,"msg":msg});
-    if let Err(e) = rpc(hub, c, "turn.start", turn).await {
+    let moved = {
+        let (home, from, to, named) = (
+            hub.cfg.home.clone(),
+            source.to_string(),
+            th.to_string(),
+            files.clone(),
+        );
+        // a file can be large, and a copy of it slow
+        tokio::task::spawn_blocking(move || {
+            named
+                .iter()
+                .map(|f| attach::rehome(&home, &from, &to, f))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_else(|_| files.clone())
+    };
+    let sent = match first_turn(hub, source, th, prompt, body, &moved, pictures) {
+        Ok(turn) => rpc(hub, c, "turn.start", turn).await.map(|_| ()),
+        Err(e) => Err(e),
+    };
+    let mut out = json!({"kind":"made","thread":th,"note":""});
+    if !files.is_empty() {
+        out["took"] = json!(files);
+    }
+    if let Err(e) = sent {
         let why = e.as_str().unwrap_or_else(|| s(&e, "message"));
         // Retrying the whole command would create a second thread.
-        return Ok(json!({"kind":"made","thread":th,"unsent":prompt,
-            "note":format!("Created {th}, but could not send the request. {why}")}));
+        out["unsent"] = json!(body);
+        out["note"] = json!(format!("Created {th}, but could not send the request. {why}"));
+        if !moved.is_empty() {
+            out["files"] = json!(moved);
+        }
     }
-    Ok(json!({"kind":"made","thread":th,"note":""}))
+    Ok(out)
+}
+
+/// The new thread's `turn.start`, its pictures stored as `message.send` stores them.
+fn first_turn(
+    hub: &Hub,
+    source: &str,
+    th: &str,
+    prompt: &str,
+    body: &str,
+    files: &[String],
+    pictures: &Value,
+) -> Result<Value, Value> {
+    let home = &hub.cfg.home;
+    for x in pictures.as_array().into_iter().flatten() {
+        if let Some(file) = x["key"].as_str().and_then(|_| waiting::whole(home, source, x)) {
+            waiting::rehome(home, source, th, &file).map_err(|_| err("cannot store the image"))?;
+        }
+    }
+    let (meta, paths, _) = super::store_attachments(hub, th, pictures)?;
+    let text = if files.is_empty() {
+        prompt.to_string()
+    } else {
+        super::with_image_lines(body, files)
+    };
+    let msg = format!("m{}-{}", super::now_ms(), hub.fresh_client());
+    let mut turn = json!({"thread":th,"text":text,"msg":msg});
+    if !meta.is_empty() {
+        turn["attachments"] = json!(meta);
+        turn["agentText"] = json!(super::with_image_lines(&text, &paths));
+    }
+    Ok(turn)
 }
 
 // A remote create or first turn can take seconds. Keep the view socket responsive.
@@ -298,7 +374,7 @@ pub(crate) fn desktop(hub: Arc<Hub>, who: &crate::api::Caller, id: Value, p: Val
         lastrev: 0,
     };
     tokio::spawn(async move {
-        let reply = match run(&hub, &mut c, s(&p, "text"), None).await {
+        let reply = match run(&hub, &mut c, &p, None).await {
             Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}),
             Err(e) => super::err_reply(id, e),
         };

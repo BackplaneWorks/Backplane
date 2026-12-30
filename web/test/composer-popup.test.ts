@@ -128,3 +128,31 @@ test("registered commands with missing or pasted arguments never use the chat se
     expect(sent.pop()).toBe(draft);
   }
 });
+
+test("/spawn takes what is attached along, on a hub that knows it; other commands do not", () => {
+  const image = { name: "a.png", mime: "image/png", data: "eA==", previewUrl: "" };
+  const video = { name: "b.mp4", mime: "video/mp4", data: "", previewUrl: "", file: new File(["x"], "b.mp4") };
+  const sent: unknown[][] = [], errors: string[] = [];
+  let knows = true;
+  const field = { value: "" };
+  const view = Object.assign(Object.create(ComposerView.prototype), {
+    enabled: true, textarea: field, attachments: [image, video], closePopup() {}, clearError() {}, autoGrow() {}, renderAttachments() {},
+    showError: (e: string) => errors.push(e),
+    cb: { onRunCommand: (...a: unknown[]) => sent.push(a), commandTakesFiles: (w: string) => knows && w === "/spawn" },
+  });
+  view.setCommands([{word: "/spawn"}, {word: "/give"}]);
+  for (const [draft, feature] of [["/give >x", true], ["/spawn p opus look", false]] as const) {
+    knows = feature;
+    field.value = draft;
+    view.submit();
+    expect(field.value).toBe(draft);
+    expect(view.attachments).toHaveLength(2);
+  }
+  expect([sent.length, errors.length]).toEqual([0, 2]);
+  knows = true;
+  view.submit();
+  expect(sent[0][0]).toBe("/spawn p opus look");
+  expect(sent[0][1]).toEqual([image]);
+  expect((sent[0][2] as Array<{ name: string }>).map((v) => v.name)).toEqual(["b.mp4"]);
+  expect([field.value, view.attachments.length]).toEqual(["", 0]);
+});

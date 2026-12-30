@@ -1689,7 +1689,7 @@ object DataClient {
             val p = JSONObject().put("thread", tid).put("text", text).put("clientId", cid)
             if (voice != null) p.put("voice", voice)
             if (reply != null) p.put("replyTo", JSONObject(reply))
-            if (keys != null) p.put("attachments", JSONArray(keys.map { JSONObject().put("key", it.key).put("name", it.name).put("mime", it.mime).put("bytes", it.bytes.size) }))
+            if (keys != null) p.put("attachments", keysJson(keys))
             else if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
             val r = call("message.send", p)
             if (images.isNotEmpty()) sentPhotos.drop(cid) else { keepOutbox(outbox.sent(cid)); going = going - cid }
@@ -1939,12 +1939,30 @@ object DataClient {
         return commands.firstOrNull { w -> lead.startsWith(w.word) && lead.substring(w.word.length).let { r -> r.isEmpty() || r[0].isWhitespace() } }
     }
     /** Runs it; throws the hub's plain words when it cannot. The answer's `kind` is what became of it. */
-    suspend fun runCommand(tid: String, text: String): JSONObject {
+    suspend fun runCommand(tid: String, text: String, images: List<ByteArray> = emptyList(), files: List<DAttachedFile> = emptyList()): JSONObject {
         // `exists`: this app offers Add existing on a folder /project found not empty (the answer's kind "exists")
-        val r = call("composer.run", JSONObject().put("thread", tid).put("text", text).put("exists", true))
+        val p = JSONObject().put("thread", tid).put("text", DAttachedFile.join(text, files)).put("exists", true)
+        val r = if (images.isEmpty()) call("composer.run", p) else runWithPictures(tid, p, images)
         if (r.optString("kind") == "btw") btw = btw + (tid to Btw(r.optString("q"), r.optString("a").ifEmpty { Msg.android_thinking }))
         return r
     }
+    /** Whether this command takes what is attached along: `/spawn`, on a hub that knows it. */
+    fun takesFiles(word: Word?) = word?.word == "/spawn" && has("spawnAttachments")
+    /** The draft's pictures by the keys they went up under, else inside the request. Refused, they are the draft's again. */
+    private suspend fun runWithPictures(tid: String, p: JSONObject, images: List<ByteArray>): JSONObject {
+        val up = if (conn == Conn.ONLINE) takeUploads(tid, images) else null
+        var again = false
+        try {
+            while (true) {
+                up?.forEach { it.settled() }
+                val keyed = up?.takeIf { us -> us.all { it.state == PictureUpload.State.THERE } }
+                p.put("attachments", keyed?.let(::keysJson) ?: attachmentsJson(images))
+                try { return call("composer.run", p).also { up?.let(uploads::release) } }
+                catch (e: Refused) { if (e.code != "attachment.gone" || again || keyed == null) throw e; again = true; keyed.forEach(uploads::again) }
+            }
+        } catch (e: Exception) { up?.let(uploads::giveBack); throw e }
+    }
+    private fun keysJson(keys: List<PictureUpload>) = JSONArray(keys.map { JSONObject().put("key", it.key).put("name", it.name).put("mime", it.mime).put("bytes", it.bytes.size) })
     fun closeBtw(tid: String) { btw = btw - tid }
     suspend fun saveSecret(tid: String, name: String, value: String, purpose: String) { call("secret.set", JSONObject().put("name", name).put("value", value).put("purpose", purpose).put("thread", tid)); refreshSecretAsks(tid) }
     suspend fun dismissSecret(tid: String, name: String) { call("secret.dismiss", JSONObject().put("name", name)); refreshSecretAsks(tid) }

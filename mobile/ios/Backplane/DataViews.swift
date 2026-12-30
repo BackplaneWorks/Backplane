@@ -3071,16 +3071,17 @@ struct DataThreadView: View {
     // a command of the composer: the hub runs it; a refusal leaves the draft and says why
     private func run(_ t: String) {
         guard !runningCommand, uploading.isEmpty else { return }
-        guard pending.isEmpty, pendingFiles.isEmpty else {
+        guard (pending.isEmpty && pendingFiles.isEmpty) || client.takesFiles(t) else {
             notice = Tr.t("Remove attachments before running a command.")
             return
         }
         runningCommand = true
         notice = ""; existing = nil
+        let images = pending, files = pendingFiles
         Task {
             defer { runningCommand = false }
             do {
-                let r = try await client.runCommand(id, t.trimmingCharacters(in: .whitespacesAndNewlines))
+                let r = try await client.runCommand(id, t.trimmingCharacters(in: .whitespacesAndNewlines), images: images, files: files)
                 switch r.kind {
                 case "edit": text = r.text ?? ""; client.setDraft(id, text)
                 case "secret": box = r.name ?? ""; text = ""; client.setDraft(id, "")
@@ -3091,9 +3092,10 @@ struct DataThreadView: View {
                 case "clone": text = ""; client.setDraft(id, ""); client.pendingClone = (r.repo ?? "", r.text ?? ""); client.openAddProject = true
                 case "made":
                     if text == t { text = ""; client.setDraft(id, "") }
+                    client.dropPending(id, images: images, files: files)
                     notice = r.note ?? ""
                     if let th = r.thread, !th.isEmpty {
-                        if let prompt = r.unsent { client.setDraft(th, prompt) }
+                        if let prompt = r.unsent { client.setDraft(th, prompt); client.restorePendingAttachments(th, images: images, files: files) }
                         client.pendingThread = th
                     }
                 case "exists": notice = r.error ?? ""; existing = r.path

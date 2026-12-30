@@ -29,7 +29,7 @@ import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
 import {
-  discard, Outgoing, sendAgain, sendMessage as dispatchSendMessage, takeBack,
+  discard, Outgoing, parts, sendAgain, sendMessage as dispatchSendMessage, takeBack, withFiles,
   type OutgoingMessage, type SendMessageContext, type SendVideoAttachment, type WirePicture,
 } from "./send-message";
 import { base64Of } from "./image-upload";
@@ -1326,10 +1326,11 @@ function mountApp(): void {
       const thread = selectedThreadId;
       if (thread) void a.ready?.then(() => { if (!takenOut.has(a)) sendUp(thread, a); });
     },
-    onRunCommand: (text) => {
+    onRunCommand: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
-      void runSlashCommand(text);
+      void runSlashCommand(text, attachments, videos);
     },
+    commandTakesFiles: (word) => word === "/spawn" && hub.hasFeature("spawnAttachments"),
     onDraftChange: (text) => {
       if (selectedThreadId) draftStore.set(selectedThreadId, text);
     },
@@ -3638,23 +3639,39 @@ function mountApp(): void {
     void flushOutbox(); // words written after the pictures waited for them
   }
 
-  async function runSlashCommand(text: string): Promise<void> {
+  async function runSlashCommand(text: string, attachments: PendingAttachment[] = [], videos: SendVideoAttachment[] = []): Promise<void> {
     if (!selectedThreadId) return;
     const gen = threadGen;
     const threadId = selectedThreadId;
+    const held = parts({ attachments, videos });
     const refused = (error: unknown) => {
       if (selectedThreadId === threadId) {
-        composer.restoreDraftIfEmpty(text);
+        composer.restoreDraftIfEmpty(text, held);
         showSendError(error, "Command refused");
       } else if (!draftStore.get(threadId) && !draftStore.getAttachments(threadId).length) {
         draftStore.set(threadId, text);
+        draftStore.setAttachments(threadId, held);
       }
     };
     type CommandResult = { kind?: string; thread?: string; q?: string; a?: string; text?: string; repo?: string;
       error?: string; errorCode?: string; machine?: string; note?: string; unsent?: string };
     let res: CommandResult;
     try {
-      res = await hub.rpc<CommandResult>("composer.run", { thread: threadId, text });
+      if (held.length && !isOutboxOnline()) throw new Error(t("send.waiting.line", "Waiting for the connection…"));
+      const files: Array<{ path: string }> = [];
+      for (const v of videos) files.push(await uploadAttachedFile(threadId, v.file, v.name));
+      const params: { text: string } & Record<string, unknown> = { thread: threadId, text: withFiles(text, files) };
+      const m: OutgoingMessage = { thread: threadId, clientId: "", text, reply: null, attachments, videos, stop: new AbortController(), over: Promise.resolve(),
+        entry: { id: "", kind: "user", text, at: 0 } };
+      if (attachments.length) params.attachments = await picturesFor(m, false);
+      try {
+        res = await hub.rpc<CommandResult>("composer.run", params);
+      } catch (e) {
+        // the hub gave up pictures that waited too long, and has made nothing: once more, with them sent up again
+        if (!attachments.length || !(e instanceof HubRpcError) || e.code !== "attachment.gone") throw e;
+        params.attachments = await picturesFor(m, true);
+        res = await hub.rpc<CommandResult>("composer.run", params);
+      }
     } catch (e) {
       refused(e);
       return;
@@ -3663,7 +3680,13 @@ function mountApp(): void {
       refused(new HubRpcError(res.error, { code: res.errorCode, machine: res.machine }));
       return;
     }
-    if (res.thread && res.unsent && !draftStore.get(res.thread)) draftStore.set(res.thread, res.unsent);
+    if (res.thread && res.unsent !== undefined && !draftStore.get(res.thread) && !draftStore.getAttachments(res.thread).length) {
+      draftStore.set(res.thread, res.unsent);
+      for (const a of attachments) a.up = undefined; // it went up for the thread it came from
+      draftStore.setAttachments(res.thread, held);
+    } else {
+      for (const a of held) if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+    }
     if (gen !== threadGen || selectedThreadId !== threadId) return;
     if (res.kind === "btw" && typeof res.a === "string") {
       chat.showBtw(res.q ?? "", res.a);

@@ -94,6 +94,12 @@ pub fn put_back(home: &Path, thread: &str, file: &str) {
     if let Some(d) = to.parent() { let _ = folder(d); }
     let _ = std::fs::rename(attach::dir(home, thread).join(file), to);
 }
+/// The picture `whole` found for `from` goes with the first message of `to`: it waits there now.
+pub fn rehome(home: &Path, from: &str, to: &str, file: &str) -> std::io::Result<()> {
+    let (src, dst) = (waits(home, from, file), waits(home, to, file));
+    if let Some(d) = dst.parent() { folder(d)? }
+    if size(&src).is_some() { std::fs::rename(src, dst) } else { std::fs::copy(attach::dir(home, from).join(file), dst).map(|_| ()) }
+}
 /// Removes what has waited longer than `keep` since its last piece, and folders left empty.
 pub fn sweep(home: &Path, keep: Duration) -> usize {
     let mut gone = 0;

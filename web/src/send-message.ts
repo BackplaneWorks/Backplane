@@ -108,8 +108,15 @@ function partIds(pictures: PendingAttachment[], files: SendVideoAttachment[]): A
 }
 
 /** What the box held: its pictures, then its files. */
-function parts(m: OutgoingMessage): PendingAttachment[] {
+export function parts(m: Pick<OutgoingMessage, "attachments" | "videos">): PendingAttachment[] {
   return [...m.attachments, ...m.videos.map((v) => ({ ...v, data: "" }))];
+}
+
+/** The words, then a line for each file that went up. */
+export function withFiles(text: string, files: ReadonlyArray<{ path: string }>): string {
+  if (!files.length) return text;
+  const trimmed = text.trimEnd();
+  return `${trimmed}${trimmed ? "\n\n" : ""}${files.map((u) => `[attachment: ${u.path}]`).join("\n")}`;
 }
 
 function revoke(ctx: SendMessageContext, m: OutgoingMessage): void {
@@ -180,12 +187,9 @@ async function deliver(ctx: SendMessageContext, m: OutgoingMessage, before?: Pro
       if (signal.aborted) return;
       uploaded.push(await ctx.uploadAttachedFile(m.thread, v.file, v.name, signal));
     }
-    const trimmed = m.text.trimEnd();
     const params: Record<string, unknown> = {
       thread: m.thread,
-      text: uploaded.length > 0
-        ? `${trimmed}${trimmed ? "\n\n" : ""}${uploaded.map((u) => `[attachment: ${u.path}]`).join("\n")}`
-        : m.text,
+      text: withFiles(m.text, uploaded),
       clientId: m.clientId,
     };
     if (m.reply) params.replyTo = { id: m.reply.id, text: m.reply.text };
