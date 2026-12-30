@@ -323,7 +323,12 @@ export function mountReviewPane(
           chk.checked = !!(task.done ?? task.checked);
           const taskIndex = typeof task.index === "number" ? task.index : idx;
           chk.addEventListener("change", () => {
-            void api.hub.rpc("review.tick", { thread: threadId, index: taskIndex }).then(() => void load(), () => {});
+            const now = chk.checked;
+            void api.hub.rpc("review.tick", { thread: threadId, index: taskIndex }).then(() => void load(), (e) => {
+              if (chk.checked === now) chk.checked = !now; // the hub does not have it
+              list.querySelector(".bp-review-err")?.remove();
+              list.append(el("div", "bp-review-err", e instanceof Error ? e.message : String(e)));
+            });
           });
           row.append(chk, el("span", undefined, task.text || task.label || `Item ${idx + 1}`));
           list.append(row);

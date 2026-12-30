@@ -1181,11 +1181,11 @@ function mountApp(): void {
       const gen = threadGen;
       void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: selectedThreadId, on: nextOn })
         .then((r) => { if (gen === threadGen) chat.setReview(r.review ?? null); })
-        .catch(() => {});
+        .catch(sayFailed(selectedThreadId));
     },
     onUnansweredAction: (action, value) => {
       if (!selectedThreadId) return;
-      void hub.rpc("thread.act", { thread: selectedThreadId, action, value }).catch(() => {});
+      void hub.rpc("thread.act", { thread: selectedThreadId, action, value }).catch(sayFailed(selectedThreadId));
     },
     // feature `delete`: the hub deletes and pushes `entry.removed` (the row goes then); a refusal is its sentence
     canDeleteEntries: () => hub.hasFeature("delete"),
@@ -2061,7 +2061,11 @@ function mountApp(): void {
   }
   /** Stop. The agent goes on when that did not reach the hub, so it is said. */
   function stopTurn(thread: string): void {
-    if (thread) void hub.rpc("turn.interrupt", { thread }).catch((e) => { if (thread === selectedThreadId) showSendError(e, "Not connected to hub"); });
+    if (thread) void hub.rpc("turn.interrupt", { thread }).catch(sayFailed(thread));
+  }
+  /** What was pressed in `thread` did not get through: said while that thread is open. */
+  function sayFailed(thread: string): (e: unknown) => void {
+    return (e) => { if (thread === selectedThreadId) showSendError(e, "Not connected to hub"); };
   }
   function showSendError(err: unknown, fallback: string): void {
     const rawMsg = err instanceof Error ? err.message : fallback;
