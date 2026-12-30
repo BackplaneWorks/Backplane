@@ -307,7 +307,14 @@ fn popup_rows(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> {
 pub fn rows(st: &State, here: &str, draft: &str) -> Vec<Value> { rows_at(st, here, draft, draft.len()) }
 
 pub(crate) fn trim_word(raw: &str) -> &str {
-    let mut w = raw.trim_start_matches(|c| matches!(c, '(' | '{' | '[' | '"' | '\'' | '`'));
+    trim_end_word(skip_openers(raw))
+}
+
+fn skip_openers(raw: &str) -> &str {
+    raw.trim_start_matches(|c| matches!(c, '(' | '{' | '[' | '"' | '\'' | '`'))
+}
+
+fn trim_end_word(mut w: &str) -> &str {
     let mut extra = w.matches(']').count().saturating_sub(w.matches('[').count());
     w = w.trim_end_matches(|c| match c {
         '.' | ',' | ':' | ';' | '!' | '?' | '}' | ')' | '"' | '\'' | '`' => true,
@@ -582,9 +589,13 @@ pub fn has_ref_word(text: &str) -> bool {
 /// `RefIndex::refs_in(hub, text)` (including `~machine` `initial_scope` semantics) while retaining
 /// only the candidate tokens instead of the full message body.
 pub(crate) fn sigil_text(text: &str) -> String {
+    if !has_ref_sigil(text) { return String::new() }
     let mut out = String::new();
     for raw in text.split(ref_sep) {
-        let w = trim_word(raw);
+        let word = skip_openers(raw);
+        // Trailing punctuation cannot turn an ordinary word into a reference.
+        if !matches!(word.as_bytes().first(), Some(b'@' | b'>' | b'%' | b'#' | b'&' | b'~')) { continue }
+        let w = trim_end_word(word);
         if is_ref_candidate(w) {
             if !out.is_empty() {
                 out.push(' ');
@@ -633,6 +644,14 @@ mod tests {
         assert!(!has_ref_word("Привет, main почему не открывается? @"));
     }
 
+    #[test] fn compact_refs_match_the_full_word_filter() {
+        for text in ["plain.", "50% a>b", "[(#room)] ~one >a @b @b", "é;&a/b,[%p] ~a. ~b",
+                     "(&provider/model) #a[i] [#a[i]]", "@中文 &x && [@b]"] {
+            let expected = text.split(ref_sep).map(trim_word).filter(|w| is_ref_candidate(w)).collect::<Vec<_>>().join(" ");
+            assert_eq!(sigil_text(text), expected);
+            assert_eq!(has_ref_word(text), !expected.is_empty());
+        }
+    }
     #[test] fn unicode_around_every_sigil_preserves_reference_order() {
         for word in ["Привет", "Ελλάδα", "中文", "日本語", "école", "“quotes”", "’tis", "—", "🚀"] {
             assert_eq!(sigil_text(word), "");
