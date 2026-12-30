@@ -124,6 +124,7 @@ pub async fn send(hub: &Arc<Hub>, kind: &Kind, link: &str, dir: &Path, ask: &Val
 async fn ready(hub: &Arc<Hub>, link: &str, dir: &Path, part: Part, out: &mut Sent) -> (Vec<(Change, Value)>, Vec<Change>) {
     use futures_util::StreamExt;
     let data = part.data;
+    let before = out.left.len();
     let mut got = futures_util::stream::iter(part.files.into_iter().map(|c| { let path = dir.join(&c.rel); async move {
         let bytes = match tokio::task::spawn_blocking(move || std::fs::read(path)).await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string())) { Ok(b) => b, Err(e) => return (c, Err(e)) };
         if farblob::sha256_hex(&bytes) != c.sha256 { return (c, Ok(None)) }
@@ -139,7 +140,10 @@ async fn ready(hub: &Arc<Hub>, link: &str, dir: &Path, part: Part, out: &mut Sen
     }})).buffered(AT_ONCE);
     let (mut items, mut alone) = (vec![], vec![]);
     while let Some((c, r)) = got.next().await {
-        match r { Ok(None) => {} Ok(Some(Ok(item))) => items.push((c, item)), Ok(Some(Err(()))) => alone.push(c), Err(e) => out.stays([c], Some(e)) }
+        match r { Ok(None) => out.stays([c], Some("file changed while sending".into())), Ok(Some(Ok(item))) => items.push((c, item)), Ok(Some(Err(()))) => alone.push(c), Err(e) => out.stays([c], Some(e)) }
+    }
+    if part.together && out.left.len() != before {
+        out.stays(items.drain(..).map(|(c, _)| c).chain(alone.drain(..)), None);
     }
     (items, alone)
 }
@@ -254,6 +258,25 @@ pub(crate) mod tests {
                 let v = push().await.unwrap(); seen(here); assert!(v["conflict"] != true && tree(own) == tree(here) && std::fs::read_to_string(own.join(&d1)).unwrap() == "killed", "killed at {i}, {owner}, pull first {first}: {v}");
             } } }
         }
+    }
+
+    #[tokio::test]
+    async fn a_sheet_changed_after_listing_holds_the_whole_request() {
+        let d = crate::plat::tmp::dir("mirror-save-set");
+        let hub = Hub::start(crate::hub::Cfg {
+            home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(),
+            listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into(),
+        }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let files = ["top.kicad_sch", "sheet.kicad_sch"].into_iter().map(|rel| {
+            std::fs::write(d.join(rel), "one").unwrap();
+            Change { rel: rel.into(), bytes: 3, sha256: farblob::sha256_hex(b"one"), base: String::new() }
+        }).collect();
+        std::fs::write(d.join("sheet.kicad_sch"), "two").unwrap();
+        let mut out = Sent::default();
+        let (items, alone) = ready(&hub, "link", &d, parts(files).pop_front().unwrap(), &mut out).await;
+        assert!(items.is_empty() && alone.is_empty());
+        assert_eq!(out.left.len(), 2);
+        assert!(out.failed(2).unwrap().contains("sheet.kicad_sch"));
     }
 
     #[test] fn a_request_holds_what_fits_and_a_saves_documents_stay_together() {
