@@ -120,7 +120,7 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
     var said by remember(thread.id) { mutableStateOf("") }
     var saidBad by remember(thread.id) { mutableStateOf(false) }
     // Row indices belong to this rendering of the diff, including its context lines.
-    var sel by remember(thread.id, page, scope, context) { mutableStateOf<ReviewModel.Sel?>(null) }
+    var sel by remember(thread.id) { mutableStateOf<ReviewModel.Sel?>(null) }
     var writing by remember(thread.id) { mutableStateOf<Writing?>(null) }
     var asking by remember(thread.id) { mutableStateOf<DiscardAsk?>(null) }
     var shut by remember(thread.id) { mutableStateOf(emptySet<String>()) }       // files folded away
@@ -129,13 +129,17 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
     val gone by rememberUpdatedState(onGone); val changes by rememberUpdatedState(onChanges)
 
     fun tell(text: String, bad: Boolean = false) { said = text; saidBad = bad }
-    suspend fun again() { runCatching { DataClient.review(thread.id, scope, context) }.getOrNull()?.let { page = it } }
+    fun showPage(next: ReviewModel.Page) {
+        sel = sel?.takeIf { it.survives(page?.files.orEmpty(), next.files) }
+        page = next
+    }
+    suspend fun again() { runCatching { DataClient.review(thread.id, scope, context) }.getOrNull()?.let(::showPage) }
     LaunchedEffect(thread.id, tick, scope, context) {
         loading = true
         try {
             val p = DataClient.review(thread.id, scope, context)
             if (p == null) { if (page == null) gone() }
-            else { page = p; scope = p.scope; context = p.context }
+            else { showPage(p); scope = p.scope; context = p.context }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (page == null) gone() else tell(e.message ?: Msg.android_failed_generic, true) }
         loading = false
@@ -150,7 +154,7 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
         run.launch {
             try {
                 val r = DataClient.hunk(thread.id, scope, context, action, file, id, lines)
-                if (r.review != null) page = r.review else again()
+                if (r.review != null) showPage(r.review) else again()
                 sel = null; tell(r.text)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { tell(e.message ?: Msg.android_failed_generic, true); again() }   // refused: the hub's reason, and the page as it is now
@@ -321,7 +325,7 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
             }
 
             // ---- the picked lines: what may be done with them
-            val s = sel; val f = s?.let { x -> p.files.firstOrNull { it.name == x.file } }
+            val s = sel?.takeIf { p.scope == scope && p.context == context }; val f = s?.let { x -> p.files.firstOrNull { it.name == x.file } }
             if (s != null && f != null) {
                 val at = ReviewModel.commentAnchor(f.lines, s.a, s.b)
                 val target = ReviewModel.lineTarget(f.lines, s.a, s.b)
