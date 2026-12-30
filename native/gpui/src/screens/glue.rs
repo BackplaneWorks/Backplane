@@ -391,6 +391,11 @@ impl Backplane {
             self.screens.popup_fast = None;
             self.input.update(cx, |i, cx| i.set(next, cx));
         }
+        // Pictures are acknowledged below, at the point their tokens are inserted.
+        for b in self.screens.attacher.batches.iter().filter(|b| b.thread == attach::raw_id(selected)) {
+            b.paths.lock().unwrap().retain(|p| attach::is_image(p) || !self.data["thread"]["attaching"]
+                .as_array().into_iter().flatten().any(|a| a["path"] == p.as_str()));
+        }
         self.sync_removed();
         if self.project_page.is_none() {
             let paths = attach::pictures(&self.data["thread"]);

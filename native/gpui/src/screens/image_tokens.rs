@@ -19,7 +19,13 @@ pub struct Batch {
 }
 
 impl Batch {
+    /// Ordinary sends keep their existing wait for the worker and picture tokens.
     pub fn active(&self) -> bool {
+        Arc::strong_count(&self.paths) > 1 || self.paths.lock().unwrap().iter().any(|p| super::attach::is_image(p))
+    }
+
+    /// /spawn builds its own file list from the view, so every path must have arrived.
+    pub fn pending(&self) -> bool {
         Arc::strong_count(&self.paths) > 1 || !self.paths.lock().unwrap().is_empty()
     }
 
@@ -73,7 +79,7 @@ pub fn received(batches: &mut Vec<Batch>, thread: &str, pictures: &[String], ed:
         ed.set_selection(shift(anchor)..shift(head));
         for b in batches.iter_mut().filter(|b| b.thread == thread) { b.at = shift(b.at); b.draft = ed.text().to_owned(); }
     }
-    batches.retain(Batch::active);
+    batches.retain(Batch::pending);
 }
 
 pub fn lost(before: &str, after: &str, count: usize) -> Vec<usize> {
