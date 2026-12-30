@@ -877,10 +877,13 @@ final class DataClient {
         guard !onHome, !probing, let home = homeLink, let main = links.first, let since = downSince else { return }
         let down = Date().timeIntervalSince(since)
         guard HubList.onHome(main: Pairing.key(main) ?? "", home: homeKey, now: false, down: down, homeUp: true, mainUp: false) else { return }
+        let probe = HubList.Probe(main: main, home: home, outage: since)
         probing = true
         Task {
             defer { probing = false }
             let up = await Self.answers(home)
+            guard let current = links.first, let fallback = homeLink,
+                  probe == HubList.Probe(main: current, home: fallback, outage: downSince) else { return }
             guard !onHome, HubList.onHome(main: Pairing.key(main) ?? "", home: homeKey, now: false, down: down, homeUp: up, mainUp: false) else { return }
             logPair("home", homeKey)
             close(); onHome = true; reset(); loadCache(); loadOutbox(); connect()
@@ -889,6 +892,7 @@ final class DataClient {
                     try? await Task.sleep(for: .seconds(10))
                     guard let self, self.onHome, let m = self.links.first else { return }
                     let back = await Self.answers(m)
+                    guard !Task.isCancelled, self.onHome, self.links.first == m, self.homeLink == home else { return }
                     if !HubList.onHome(main: Pairing.key(m) ?? "", home: self.homeKey, now: true, down: 0, homeUp: true, mainUp: back) {
                         self.logPair("back", Pairing.key(m) ?? "")
                         self.close(); self.leaveHome(); self.reset(); self.loadCache(); self.loadOutbox(); self.connect(); return
