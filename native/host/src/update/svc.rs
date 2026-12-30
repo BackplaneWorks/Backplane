@@ -46,12 +46,6 @@ fn hold(hub: &Hub) -> Option<(No, String)> {
     let l = lines_of(&hold_path(hub)).into_iter().next()?; let (k, tag) = l.split_once(' ')?;
     Some((match k { "cancel" => No::Download, "later" => No::Install, _ => return None }, tag.to_string()))
 }
-fn set_hold(hub: &Hub, to: Option<(No, &str)>) {
-    let p = hold_path(hub);
-    let Some((k, tag)) = to else { let _ = fs::remove_file(p); return };
-    let _ = fs::create_dir_all(hub.cfg.home.join("update"));
-    if let Err(e) = fs::write(p, format!("{} {tag}\n", if k == No::Download { "cancel" } else { "later" })) { eprintln!("update: could not keep the choice for {tag}: {e}") }
-}
 
 /// Whether a turn is running anywhere. Queued work counts through its running turn; between turns an update may go.
 pub fn busy<'a>(mut turns: impl Iterator<Item = &'a str>) -> bool { turns.any(|t| t == "running") }
@@ -152,11 +146,26 @@ fn prune(home: &Path, b: &Path) {
 pub struct Updates { bundles: super::bundles::Schedule, st: Mutex<Status>, working: AtomicBool, wanted: AtomicBool, forced: AtomicBool,
     /// The person cancelled the download that runs.
     cancel: AtomicBool, last: Mutex<u64>,
+    /// Honor this choice even while writing it, or if the write fails.
+    local_hold: Mutex<Option<(No, String)>>,
     /// A download that stopped goes on at this time, not before (0: none).
     next: Mutex<u64>,
     /// The staged build that was given its fold (`fold.rs`): one for each, however it ended. `no_fold`: switched off.
     folded: Mutex<String>, no_fold: bool }
 impl Updates {
+    fn hold(&self, hub: &Hub) -> Option<(No, String)> {
+        let pending = self.local_hold.lock().unwrap().clone();
+        pending.or_else(|| hold(hub))
+    }
+    fn set_hold(&self, hub: &Hub, to: Option<(No, &str)>) {
+        let p = hold_path(hub);
+        *self.local_hold.lock().unwrap() = to.map(|(k, tag)| (k, tag.to_owned()));
+        let Some((k, tag)) = to else { let _ = fs::remove_file(p); return };
+        let _ = fs::create_dir_all(hub.cfg.home.join("update"));
+        if let Err(e) = fs::write(p, format!("{} {tag}\n", if k == No::Download { "cancel" } else { "later" })) {
+            eprintln!("update: could not keep the choice for {tag} across a restart: {e}")
+        }
+    }
     fn pending_path(hub: &Hub) -> PathBuf { hub.cfg.home.join("update").join("pending") }
     async fn tell(&self, hub: &Arc<Hub>, f: impl FnOnce(&mut Status)) {
         let (line, moved) = { let mut s = self.st.lock().unwrap(); let was = serde_json::to_string(&*s).unwrap_or_default(); f(&mut s); if !matches!(s.state.as_str(), "downloading" | "verifying") { (s.done, s.total, s.speed) = (0, 0, 0) } if s.state != "ready" { s.held = false } let now = serde_json::to_string(&*s).unwrap_or_default(); let moved = now != was; (now, moved) };
@@ -199,11 +208,11 @@ impl Updates {
             }
         }
         // what the person put off before the restart is still there to take up
-        if state == "idle" { match hold(hub) {
+        if state == "idle" { match self.hold(hub) {
             Some((k, tag)) if rel::tag_ok(&tag) && rel::Ver::parse(&tag).newer(&rel::Ver::parse(&current)) => {
                 state = if k == No::Install && b.join("builds").join(&tag).is_dir() { "ready" } else { "available" }.into(); available = tag;
             }
-            Some(_) => set_hold(hub, None),
+            Some(_) => self.set_hold(hub, None),
             None => {}
         } }
         self.tell(hub, |s| { s.state = state; s.current = current; s.channel = channel; s.note = note; s.available = available; s.held = s.state == "ready"; }).await;
@@ -237,8 +246,8 @@ impl Updates {
             Ok(Some(f)) => f,
         };
         let tag = found.tag.clone();
-        match hold(hub) {
-            Some((_, t)) if t != tag => set_hold(hub, None),
+        match self.hold(hub) {
+            Some((_, t)) if t != tag => self.set_hold(hub, None),
             // cancelled, and nobody has asked for it since
             Some((No::Download, _)) if !self.wanted.load(SeqCst) => { self.tell(hub, |s| { s.state = "available".into(); s.available = tag; s.checked = at; }).await; self.working.store(false, SeqCst); return }
             _ => {}
@@ -279,26 +288,26 @@ impl Updates {
     /// The person cancelled the download: nothing fetches this build again until they ask. What is here of it stays, so it goes on from there then.
     async fn cancelled(&self, hub: &Arc<Hub>, tag: String) {
         self.wanted.store(false, SeqCst); self.forced.store(false, SeqCst); *self.next.lock().unwrap() = 0;
-        set_hold(hub, Some((No::Download, &tag)));
+        self.set_hold(hub, Some((No::Download, &tag)));
         self.tell(hub, |s| { s.state = "available".into(); s.available = tag; s.note.clear(); }).await;
         self.working.store(false, SeqCst);
     }
     /// Whether the staged build waits for the person's word: they said Later, or updates by themselves are off and they have only had it looked for.
     async fn rests(&self, hub: &Hub, tag: &str) -> bool {
         if self.forced.load(SeqCst) { return false }
-        hold(hub).is_some_and(|(k, t)| k == No::Install && t == tag) || (!self.wanted.load(SeqCst) && !Self::silent(hub).await)
+        self.hold(hub).is_some_and(|(k, t)| k == No::Install && t == tag) || (!self.wanted.load(SeqCst) && !Self::silent(hub).await)
     }
     async fn rest(&self, hub: &Arc<Hub>, tag: String, at: u64) {
-        self.wanted.store(false, SeqCst); let held = hold(hub).is_some_and(|h| h.1 == tag);
+        self.wanted.store(false, SeqCst); let held = self.hold(hub).is_some_and(|h| h.1 == tag);
         self.tell(hub, |s| { s.state = "ready".into(); s.available = tag; s.note.clear(); s.checked = at; s.held = held; }).await;
         self.working.store(false, SeqCst);
     }
     /// The person asked for the update (whatever they said of this one before): it goes on, and installs once it may.
-    pub(super) fn asked(&self, hub: &Hub) { set_hold(hub, None); self.wanted.store(true, SeqCst); }
+    pub(super) fn asked(&self, hub: &Hub) { self.set_hold(hub, None); self.wanted.store(true, SeqCst); }
     /// Later: a build that waits to install waits for the person from now on.
     async fn later(&self, hub: &Arc<Hub>) {
         let tag = { let s = self.st.lock().unwrap(); if !matches!(s.state.as_str(), "waiting" | "ready") { return } s.available.clone() };
-        set_hold(hub, Some((No::Install, &tag))); self.wanted.store(false, SeqCst); self.forced.store(false, SeqCst);
+        self.set_hold(hub, Some((No::Install, &tag))); self.wanted.store(false, SeqCst); self.forced.store(false, SeqCst);
         self.tell(hub, |s| { s.state = "ready".into(); s.note.clear(); s.held = true; }).await;
     }
     /// Nobody wants this pass's build any more.
@@ -382,7 +391,7 @@ impl RpcHandler for Rpc {
             else if method == "update.later" { self.0.later(hub).await; }
             else if method != "update.status" && builds().is_some() && !off() {
                 if method != "update.check" { self.0.asked(hub); } else {
-                    if hold(hub).is_some_and(|h| h.0 == No::Download) { set_hold(hub, None); }
+                    if self.0.hold(hub).is_some_and(|h| h.0 == No::Download) { self.0.set_hold(hub, None); }
                     // `install`: what it finds is installed too, for a client that has no button for that (the phones). Later still holds
                     if p["install"] == true { self.0.wanted.store(true, SeqCst); }
                 }
@@ -461,6 +470,19 @@ mod tests {
         u.hand_over(&hub, "v0.2.0".into(), 1).await; assert_eq!(state(), "ready"); assert!(!Updates::pending_path(&hub).exists());
         assert!(!u.rests(&hub, "v0.3.0").await, "a newer one goes its own way");
         u.asked(&hub); u.hand_over(&hub, "v0.2.0".into(), 2).await; assert_eq!(state(), "installing"); assert!(Updates::pending_path(&hub).exists());
+        // A directory in place of the file makes the write fail even for a privileged test.
+        fs::create_dir(hold_path(&hub)).unwrap();
+        let blocked = Updates::default();
+        blocked.tell(&hub, |s| { s.state = "waiting".into(); s.available = "v0.3.0".into(); }).await;
+        blocked.later(&hub).await;
+        assert!(blocked.rests(&hub, "v0.3.0").await);
+        assert!(!blocked.rests(&hub, "v0.4.0").await);
+        blocked.asked(&hub);
+        assert!(!blocked.rests(&hub, "v0.3.0").await);
+        blocked.cancelled(&hub, "v0.3.0".into()).await;
+        assert_eq!(blocked.hold(&hub), Some((No::Download, "v0.3.0".into())));
+        blocked.asked(&hub);
+        assert_eq!(blocked.hold(&hub), None);
         // automatic updates off, and only looked for: it waits for the word too
         hub.commit(&json!({"$":"SettingSet","key":super::super::fleet::SETTING_SILENT_APP,"value":"off","at":1})).await.unwrap();
         let u = Updates::default(); assert!(u.rests(&hub, "v0.2.0").await); u.wanted.store(true, SeqCst); assert!(!u.rests(&hub, "v0.2.0").await);
