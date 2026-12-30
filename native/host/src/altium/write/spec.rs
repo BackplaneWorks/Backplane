@@ -329,7 +329,15 @@ pub fn run(spec: &Value, base: &Path) -> Result<(Value, Vec<PathBuf>), String> {
             if let Some(ps) = pl.get("parameters").and_then(Value::as_object) { for (k, x) in ps { sh.set_param(des, k, &x.as_str().map(String::from).unwrap_or_else(|| x.to_string()), None)? } }
         }
         for st in p.get("set").and_then(Value::as_array).into_iter().flatten() { sh.set_param(s(st, "part"), s(st, "name"), s(st, "value"), st.get("visible").and_then(Value::as_bool))? }
-        for w in p.get("wires").and_then(Value::as_array).into_iter().flatten() { let ps: Vec<(f64, f64)> = w.as_array().map(|a| a.iter().filter_map(pair).collect()).unwrap_or_default(); sh.wire(&ps)?; }
+        if let Some(wires) = p.get("wires") {
+            for (i, wire) in wires.as_array().ok_or("wires must be an array")?.iter().enumerate() {
+                let points = wire.as_array().ok_or_else(|| format!("wires[{i}] must be an array of points"))?;
+                let ps = points.iter().enumerate().map(|(j, v)| {
+                    pair(v).ok_or_else(|| format!("wires[{i}][{j}] must be [x, y]"))
+                }).collect::<Result<Vec<_>, _>>()?;
+                sh.wire(&ps)?;
+            }
+        }
         for l in p.get("labels").and_then(Value::as_array).into_iter().flatten() { sh.label(s(l, "net"), pt(l, "at", "label")?, quarter(l, "rotation")?); }
         for w in p.get("power").and_then(Value::as_array).into_iter().flatten() {
             let net = s(w, "net");
@@ -417,5 +425,13 @@ mod tests {
         assert_eq!(super::super::super::prj::documents(&t), vec!["A.SchDoc", "lib/B.SchLib"]);
         assert_eq!(super::super::super::prj::parameters(&t), vec![("X".to_string(), "1".to_string())]);
         assert!(t.find("[Document2]").unwrap() < t.find("[Parameter1]").unwrap());
+    }
+
+    #[test] fn a_bad_bend_does_not_turn_into_a_direct_wire() {
+        let t = tmp();
+        let spec = json!({"schdoc":{"path":"A.SchDoc","wires":[[[100,100],[200,null],[200,200]]]}});
+        let err = run(&spec, t.path()).unwrap_err();
+        assert!(err.contains("wires[0][1]"), "{err}");
+        assert!(!t.join("A.SchDoc").exists());
     }
 }
