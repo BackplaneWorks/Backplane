@@ -175,8 +175,8 @@ impl Mcpx {
     /// Stores secrets that came with a paste or an import; Err names the first the vault refused.
     pub fn store_secrets(&self, plain: &[(String, String)], purpose: &str, by: &str) -> Result<(), String> {
         for (n, v) in plain {
-            let bad = crate::settings::secret::bad_value(v.trim()); if !bad.is_empty() { return Err(format!("{n}: {bad}")) }
-            let r = vault::put(n, v.trim(), purpose, by); if !crate::settings::secret::saved_is(&r) { return Err(format!("the vault did not take {n}: {}", r.trim_start_matches("fail "))) }
+            let v = crate::settings::secret::clean(v); let bad = crate::settings::secret::bad_value(&v); if !bad.is_empty() { return Err(format!("{n}: {bad}")) }
+            let r = vault::put(n, &v, purpose, by); if !crate::settings::secret::saved_is(&r) { return Err(format!("the vault did not take {n}: {}", r.trim_start_matches("fail "))) }
         }
         Ok(())
     }
@@ -187,6 +187,8 @@ impl Mcpx {
         let missing = s.missing(&|n| vault::person_get(n).is_some());
         if !missing.is_empty() { return Err(format!("the vault has no {} (set {} in Settings > MCP)", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })) }
         let get = |n: &str| vault::person_get(n);
+        // a secret may have several lines, a header may not
+        if let Some(k) = s.headers.iter().find(|k| k.secret && get(&k.v).map_or(false, |v| v.contains('\n'))) { return Err(format!("{} has several lines, and the header {} takes one: replace it in Settings > MCP", k.v, k.k)) }
         let kv = |xs: &[super::model::Kv]| xs.iter().filter_map(|k| gen::value(k, &get).map(|v| (k.k.clone(), v))).collect::<Vec<_>>();
         let mut env = kv(&s.env); if !env.iter().any(|(k, _)| k == "PATH") { if let Some(p) = path_env() { env.push(p) } }
         let command = if s.transport == "stdio" { which(&s.command).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| s.command.clone()) } else { String::new() };

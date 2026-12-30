@@ -344,13 +344,15 @@ fn encode_uri_component(s: &str) -> String {
     o
 }
 
-/// The forms of a value masked in a run's output: as it is, JSON-escaped and percent-encoded, 8+ characters.
+/// The forms of a value masked in a run's output: as it is, JSON-escaped and percent-encoded (a space also as `+`), 8+ characters; so too the lines of a longer one.
 fn forms(vals: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for v in vals {
         if v.chars().count() < super::mask::MIN { continue }
-        let js = serde_json::to_string(v).map(|s| s[1..s.len() - 1].to_string()).unwrap_or_default();
-        for f in [v.clone(), js, encode_uri_component(v)] { if !f.is_empty() && !out.contains(&f) { out.push(f) } }
+        for p in super::mask::pieces(v) {
+            let (js, pc) = (serde_json::to_string(&p).map(|s| s[1..s.len() - 1].to_string()).unwrap_or_default(), encode_uri_component(&p));
+            for f in [p, js, pc.replace("%20", "+"), pc] { if !f.is_empty() && !out.contains(&f) { out.push(f) } }
+        }
     }
     out
 }
@@ -419,7 +421,9 @@ pub async fn run(spec: Value) -> Value {
             Ok(d) => {
                 for (var, _name) in &files {
                     let f = d.join(var.to_lowercase());
-                    let w = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&f).and_then(|mut h| h.write_all(injected[envs.len() + files.iter().position(|(v2, _)| v2 == var).unwrap_or(0)].as_bytes()));
+                    // a key file of several lines ends with a line break, or ssh refuses it
+                    let mut text = injected[envs.len() + files.iter().position(|(v2, _)| v2 == var).unwrap_or(0)].clone(); if text.contains('\n') && !text.ends_with('\n') { text.push('\n') }
+                    let w = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&f).and_then(|mut h| h.write_all(text.as_bytes()));
                     if let Err(e) = w { let _ = std::fs::remove_dir_all(&d); return answer(json!({"error": format!("could not prepare the run: {}", errs(&e.to_string()))})) }
                     cmd.env(var, &f);
                 }
@@ -618,6 +622,18 @@ mod tests {
         let r = run(json!({"command":"printf '%s\\n' 'pa/ss+word&12345' 'pa%2Fss%2Bword%2612345'","env":{"T":"odd-one"}})).await;
         let out = r["stdout"].as_str().unwrap(); assert!(!out.contains("pa/ss") && !out.contains("pa%2Fss"), "{out}");
         let t = run(json!({"command":"sleep 30","env":{"T":"odd-one"},"timeout":1})).await; assert_eq!(t["code"], 124); assert_eq!(t["timedOut"], true);
+        let _ = std::fs::remove_dir_all(&h);
+    }
+    #[tokio::test] async fn secret_run_gives_spaces_quotes_and_lines_as_they_are() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
+        let h = test_home("spaces"); open(&h);
+        let (phrase, key) = ("it's a \"long\" pass\\phrase ñ", "first line of the key\nsecond line of the key");
+        assert_eq!(put("phrase", phrase, "", "person"), "ok"); assert_eq!(put("key", key, "", "person"), "ok");
+        open(&h); assert_eq!(person_get("phrase").as_deref(), Some(phrase), "read back from the disk"); assert_eq!(person_get("key").as_deref(), Some(key));
+        let r = run(json!({"command":"printf %s \"$P\" | wc -c; printf %s \"$K\" | wc -c; wc -c < \"$F\"; wc -c < \"$G\"; echo \"$P\"; tail -n 1 \"$F\"","env":{"P":"phrase","K":"key"},"files":{"F":"key","G":"phrase"}})).await;
+        let out = r["stdout"].as_str().unwrap(); let ns: Vec<usize> = out.lines().take(4).map(|l| l.trim().parse().unwrap()).collect();
+        assert_eq!(ns, [phrase.len(), key.len(), key.len() + 1, phrase.len()], "{r}");
+        assert!(!out.contains("long") && !out.contains("second line"), "{out}");
         let _ = std::fs::remove_dir_all(&h);
     }
     #[test] fn the_kill_guard_never_signals_a_pid_of_0_or_1_or_none() { assert!(!kill_group(None, 0)); assert!(!kill_group(Some(0), 0)); assert!(!kill_group(Some(1), 0)); }
