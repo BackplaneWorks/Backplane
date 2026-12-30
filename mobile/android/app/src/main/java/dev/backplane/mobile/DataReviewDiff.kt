@@ -119,7 +119,8 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
     var busy by remember(thread.id) { mutableStateOf(false) }
     var said by remember(thread.id) { mutableStateOf("") }
     var saidBad by remember(thread.id) { mutableStateOf(false) }
-    var sel by remember(thread.id) { mutableStateOf<ReviewModel.Sel?>(null) }
+    // Row indices belong to this rendering of the diff, including its context lines.
+    var sel by remember(thread.id, page, scope, context) { mutableStateOf<ReviewModel.Sel?>(null) }
     var writing by remember(thread.id) { mutableStateOf<Writing?>(null) }
     var asking by remember(thread.id) { mutableStateOf<DiscardAsk?>(null) }
     var shut by remember(thread.id) { mutableStateOf(emptySet<String>()) }       // files folded away
@@ -271,7 +272,7 @@ internal fun ReviewDiff(thread: DThread, tick: Int, tools: List<DiffTool>, onCha
             // gutter digits per file: 4, more when a file's numbers are longer
             val gutters = remember(p, density) { p.files.map { f -> with(density) { (maxOf(4, f.lines.maxOfOrNull { maxOf(it.o.length, it.n.length) } ?: 0) * 6 + 4).sp.toDp() } } }
             val t = tones()
-            fun tap(f: ReviewModel.File, ri: Int) { sel = ReviewModel.pick(sel, f.name, ri) }
+            fun tap(f: ReviewModel.File, ri: Int) { if (p.scope == scope && p.context == context) sel = ReviewModel.pick(sel, f.name, ri) }
             fun act(c: ReviewModel.Comment, what: String) {
                 when (what) {
                     "show" -> shown = if (c.id in shown) shown - c.id else shown + c.id
