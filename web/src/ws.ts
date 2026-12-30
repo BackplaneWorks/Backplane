@@ -2,6 +2,7 @@
 // Authenticates strictly via the HttpOnly __Host-bp_web cookie (never ?token=).
 import { JsonPatch } from "./jsonPatch";
 import { RawInflater } from "./inflate";
+import { resultText, type HeldReply, type Said } from "./held-reply";
 import { DEV_PROFILE, devRecord } from "./dev-profile";
 import type { Call } from "./methods";
 import type { NoProviderNotice } from "./provider-notice";
@@ -128,6 +129,8 @@ const HELD = 10_000;
 interface PendingCall {
   sent: number;
   scene: boolean;
+  /** The answer is wanted with its own text (`rpcHeld`). */
+  text: boolean;
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
   timer: number;
@@ -227,6 +230,16 @@ export class HubClient {
   /** Only the requests of methods.ts, which the hub's tests hold against what a browser may send. */
   public rpc<T = Record<string, unknown>>(...call: Call): Promise<T>;
   public rpc<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<T> {
+    return this.ask<T>(method, params, timeoutMs, false);
+  }
+
+  /** `rpc` for an answer read again and again: the hub may send what changed in the one `held` has (held-reply.ts). */
+  public rpcHeld<T = Record<string, unknown>>(held: HeldReply, ...[method, params, timeoutMs]: Call): Promise<T> {
+    return held.read((have) => this.ask<Said>(method, { ...params, have }, timeoutMs ?? 20_000, true)) as Promise<T>;
+  }
+
+  /** `text`: the answer is a `Said`, the result with its own text. */
+  private ask<T>(method: string, params: Record<string, unknown>, timeoutMs: number, text: boolean): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         reject(new Error("Not connected to hub"));
@@ -241,12 +254,13 @@ export class HubClient {
       this.pending.set(id, {
         sent: performance.now(),
         scene: method === "kicad.blood.scene",
+        text,
         resolve: DEV_PROFILE ? (v: unknown) => { devRecord("rpc." + method, performance.now() - t0); (resolve as (v: unknown) => void)(v); } : resolve as (v: unknown) => void,
         reject,
         timer,
       });
-      const text = JSON.stringify({ id, m: method, p: params });
-      this.ws.send(this.requests?.request(text) ?? text);
+      const frame = JSON.stringify({ id, m: method, p: params });
+      this.ws.send(this.requests?.request(frame) ?? frame);
     });
   }
 
@@ -307,7 +321,7 @@ export class HubClient {
           quickestAnswer = Math.min(quickestAnswer, performance.now() - call.sent);
           window.clearTimeout(call.timer);
           if (frame.ok) {
-            call.resolve(frame.result ?? {});
+            call.resolve(call.text ? { result: frame.result ?? {}, text: resultText(text, frame.id) } : frame.result ?? {});
           } else {
             const errObj = frame.error;
             const msg =
