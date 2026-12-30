@@ -2444,28 +2444,45 @@ impl Run<'_> {
         for n in &plan {
             if let Some(d) = std::path::Path::new(&n.full).parent() { self.c.make_dir(&d.to_string_lossy()) }
             let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&n.parent), "items": [n.raw]})).await?;
-            if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+            route::check_items(&r, "created_items", 1)?;
+            if r["created_items"][0]["item"]["id"]["value"].as_str().is_none_or(str::is_empty) {
+                return Err("KiCad returned no id for the new sheet".into());
+            }
             for c in r["created_items"].as_array().into_iter().flatten() { let mut it = c["item"].clone(); it["filename_field"]["text"]["text"] = json!(n.file);
                 let mut rw = row("sheet", &it, false); if let Some(o) = rw.as_object_mut() { o.remove("id"); if o.get("page").is_some_and(|p| p == "") { o.remove("page"); } } out.push(rw); made.push((n.parent.clone(), it)) }
         }
         // the hierarchy has them once the commit ends: what comes next in this call draws in them
         let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split_state = batch::SplitState::SheetsInOp { op: i + 1, only_sheets: false }; self.cache.clear(); self.sheets = None;
+        // Until naming or removal is confirmed, the symbols can still be there with absolute paths.
+        self.ambiguous_retained = made.iter().map(|(_, it)| it["id"]["value"].as_str().unwrap().to_string()).collect();
         // each symbol's Sheetfile as it was asked (the sheet keeps the file it was made with): a commit of its own, so nothing that fails
         // later in the call can leave a whole path in the schematic
         self.begin().await?;
         let mut named = Ok(());
         for (parent, it) in &made {
-            named = match self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(parent), "items": [slim("sheet", it.clone(), true)]})).await { Ok(r) => status_bad(&r, "updated_items").map_or(Ok(()), Err), Err(e) => Err(e) };
+            named = match self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(parent), "items": [slim("sheet", it.clone(), true)]})).await { Ok(r) => route::check_items(&r, "updated_items", 1), Err(e) => Err(e) };
             if named.is_err() { break }
         }
         if let Err(e) = named {
             // the new sheets are taken out again rather than left naming their files by whole paths
-            let _ = self.end("CMA_DROP", "").await; self.begin().await?;
-            for (parent, it) in &made { let _ = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(parent), "item_ids": [it["id"]]})).await; }
-            let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.new_sheets.clear(); self.sheets = None; self.cache.clear();
+            self.end("CMA_DROP", "").await?;
+            self.begin().await?;
+            for (parent, it) in &made {
+                let reply = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(parent), "item_ids": [it["id"]]})).await?;
+                let (_, deferred) = batch::check_delete_response(&reply, 1, false)?;
+                if deferred != 0 || reply["deleted_items"][0]["id"] != it["id"] {
+                    return Err(format!("KiCad did not confirm removal of the new sheet after rejecting its file name ({e})"));
+                }
+            }
+            self.end("CMA_COMMIT", &m).await?;
+            self.ambiguous_retained.clear();
+            self.split_state = if i == 0 { batch::SplitState::None } else { batch::SplitState::BeforeOp(i + 1) };
+            self.new_sheets.truncate(self.new_sheets.len() - made.len());
+            self.sheets = None; self.cache.clear();
             return Err(format!("the new sheets were made, but KiCad did not take their file names ({e}), so they were removed again"));
         }
         self.end("CMA_COMMIT", &m).await?; self.cache.clear();
+        self.ambiguous_retained.clear();
         for (k, n) in plan.iter().enumerate() {
             if n.paper.is_none() && n.title.is_none() { continue }
             let Some((_, at)) = self.sheets().await?.into_iter().find(|(h, _)| h.trim_end_matches('/') == n.below) else { return Err(format!("the new sheet {} was made, but KiCad's hierarchy does not show it yet, so its paper and title block were not set", n.below)) };
@@ -4100,6 +4117,14 @@ mod tests {
     impl Call for Sheets {
         fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
             let short = ty.rsplit('.').next().unwrap_or(""); self.log.lock().unwrap().push((short.to_string(), msg.clone()));
+            if matches!(self.fail, Some("cleanup" | "wrong-id")) {
+                if short == "UpdateItems" { return Ok(json!({"status":"IRS_OK", "updated_items": []})); }
+                if short == "DeleteItems" {
+                    let result = if self.fail == Some("cleanup") { json!({"id": msg["item_ids"][0], "status": "IDS_DEFERRED"}) }
+                        else { json!({"id":{"value":"another-sheet"}, "status":"IDS_OK"}) };
+                    return Ok(json!({"status":"IRS_OK", "deleted_items":[result]}));
+                }
+            }
             if self.fail == Some(short) { return Err(format!("KiCad answered AS_BAD_REQUEST: no {short}")) }
             Ok(match short {
                 "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_SCHEMATIC", "project": {"name": "demo", "path": "/p"}}]}),
@@ -4114,7 +4139,7 @@ mod tests {
                     json!({"status": {"code": "ISC_OK"}, "item": it}) }).collect::<Vec<_>>()}),
                 "UpdateItems" => { let mut m = self.made.lock().unwrap(); for i in msg["items"].as_array().unwrap() { if let Some(s) = m.iter_mut().find(|s| s["id"] == i["id"]) { *s = i.clone() } }
                     json!({"updated_items": msg["items"].as_array().unwrap().iter().map(|i| json!({"status": {"code": "ISC_OK"}, "item": i})).collect::<Vec<_>>()}) }
-                "DeleteItems" => { self.made.lock().unwrap().retain(|s| !msg["item_ids"].as_array().unwrap().contains(&s["id"])); json!({"deleted_items": []}) }
+                "DeleteItems" => { self.made.lock().unwrap().retain(|s| !msg["item_ids"].as_array().unwrap().contains(&s["id"])); json!({"status":"IRS_OK", "deleted_items": [{"id": msg["item_ids"][0], "status": "IDS_OK"}]}) }
                 _ => json!({}),
             })
         }) }
@@ -4171,6 +4196,17 @@ mod tests {
         let e = run(&k, "/p/demo.kicad_sch", &json!({"ops": [{"add": [{"sheet": {"name": "A", "file": "a.kicad_sch", "at": [0, 0]}}]}]})).await.unwrap_err();
         assert!(e.contains("did not take their file names") && e.contains("removed again"), "{e}");
         assert!(k.made.lock().unwrap().is_empty() && said(&k).contains(&"DeleteItems".to_string()), "{:?}", said(&k));
+    }
+
+    #[tokio::test] async fn unconfirmed_sheet_cleanup_keeps_the_id_and_skips_save() {
+        for failure in ["cleanup", "wrong-id"] {
+            let k = sheets(&[], Some(failure));
+            let args = json!({"ops":[{"add":[{"sheet":{"name":"A","file":"a.kicad_sch","at":[0,0]}}]}]});
+            let e = run_with_timeouts_err(&k, "/p/demo.kicad_sch", &args, Timeouts::default(), None).await.unwrap_err();
+            assert!(e.replay_unsafe && !e.message.contains("removed again"), "{e:?}");
+            assert_eq!(e.retained_ids, vec!["sheet-1"]);
+            assert!(!said(&k).contains(&"SaveDocument".to_string()));
+        }
     }
 
     /// A stand-in KiCad: a board with two footprints, a track and a zone; it records every command.
