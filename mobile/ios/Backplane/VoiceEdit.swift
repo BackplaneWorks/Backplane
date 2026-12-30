@@ -6,12 +6,12 @@ import Foundation
 enum VoiceEdit {
     /// The Save of the TypeSafe key: name, purpose. Any other key Save of the page is the OpenAI key's.
     private static let jevKey = "typesafe-api-key\u{1f}"
-    /// Settings, Voice: the box whose text a button sends; nil for a button that sends its own value.
     static func finishedField(_ name: String, sent: [String: String], current: [String: String]) -> Bool {
         guard let value = sent[name] else { return false }
         return current[name] == value
     }
 
+    /// Settings, Voice: the box whose text a button sends; nil for a button that sends its own value.
     static func box(_ action: String, _ value: String) -> String? {
         if action == "secret-save" { return value.hasPrefix(jevKey) ? "tskey" : "kval" }
         return ["voice-term": "vterm", "voice-phrases": "vphrase", "voice-jev-model": "vjevmodel", "voice-always-ignore": "valwign"][action]
