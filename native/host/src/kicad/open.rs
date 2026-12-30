@@ -19,19 +19,28 @@ pub fn program(cli: &str, tool: &str) -> Option<PathBuf> {
     let dir = Path::new(cli).parent()?;
     [tool.to_string(), format!("{tool}.exe")].into_iter().map(|n| dir.join(n)).find(|p| p.is_file())
 }
+type EarlyExit = tokio::sync::oneshot::Receiver<std::process::ExitStatus>;
+const STARTUP: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Start `tool` on `file`, detached: its own group, no pipes, the hub's working folder never held. Waited for off the hub's threads, so no zombie stays.
-pub fn launch(bin: &Path, file: &str) -> Result<(), String> {
+pub fn launch(bin: &Path, file: &str) -> Result<EarlyExit, String> {
     let mut _permit = super::geomguard::begin_launch();
     super::geomguard::fence_deferred(&mut _permit);
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, bin);
     c.arg(file).current_dir(Path::new(file).parent().unwrap_or(Path::new("/"))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     crate::plat::proc::own_group(&mut c);
     let mut child = c.spawn().map_err(|e| format!("could not start {}: {e}", bin.display()))?;
+    let started = std::time::Instant::now();
     drop(_permit);
     crate::plat::proc::adopt(child.id(), false);
     note_detached(&super::ipc::pro_of(&super::canonical::route(file)), child.id(), file);
-    std::thread::spawn(move || { let _ = child.wait(); });
-    Ok(())
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        if let Ok(exit) = child.wait() {
+            if !exit.success() && started.elapsed() < STARTUP { let _ = tx.send(exit); }
+        }
+    });
+    Ok(rx)
 }
 /// The KiCads this hub started detached (Open in KiCad), by project: (pid, the file it opened). Such a KiCad has no API server, so an
 /// agent's change through the headless server reaches the files but not its window, and its next save would replace the change.
@@ -82,16 +91,16 @@ pub fn seed_first_run(config_root: &Path, version: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
-fn run(cli: &str, tool: &str, file: &str) -> Result<String, String> {
+fn run(cli: &str, tool: &str, file: &str) -> Result<(String, EarlyExit), String> {
     if cli.is_empty() { return Err("KiCad was not found: set its path in Settings, CAD".into()) }
     if super::blood::is_cli(cli) {
         if let Some(bin) = super::blood::standalone_editor(cli) {
-            return launch(&bin, file).map(|_| format!("backplane-ecad {file}"));
+            return launch(&bin, file).map(|exit| (format!("backplane-ecad {file}"), exit));
         }
         return Err("KiCad on this computer has no windows of its own: it runs inside Backplane. Open the design in Backplane there, or press Edit in Backplane's web app".into())
     }
     let Some(bin) = program(cli, tool) else { return Err(format!("KiCad has no {tool} beside {cli}")) };
-    launch(&bin, file).map(|_| format!("{tool} {file}"))
+    launch(&bin, file).map(|exit| (format!("{tool} {file}"), exit))
 }
 /// What the viewer draws, from its key (`<kind>|<root>|<file>`: 0 board, 1 schematic, 2 3D or a
 /// Mech part, `split`), resolved as the viewer resolves it: the file it names, else the root's
@@ -156,20 +165,34 @@ pub async fn open(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<String, Str
         let f = project::read(&super::canonical::design_root(&root));
         match pick(&f) { Some((tool, file)) if !root.is_empty() => run(&cli, tool, &file), _ => Err(NOTHING.into()) }
     }).await.unwrap_or_else(|e| Err(e.to_string()));
+    record_launch(hub, thread, r).await
+}
+
+async fn record_launch(hub: &Arc<Hub>, thread: &str, r: Result<(String, EarlyExit), String>) -> Result<String, String> {
     let now = crate::agents::now_ms();
     let (tone, summary) = match &r {
-        Ok(what) => {
+        Ok((what, _)) => {
             let (app, target) = match what.split_once(' ') {
                 Some(("backplane-ecad", f)) => ("Backplane-eCAD", f),
                 Some((_, f)) => ("KiCad", f),
                 None => ("KiCad", what.as_str()),
             };
-            ("info", format!("Opened {target} in {app}"))
+            ("info", format!("Started {app} for {target}"))
         }
         Err(why) => ("warn", format!("Open in KiCad: {why}")),
     };
     let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("kicad-open:{now}"),"tone":tone,"kind":"kicad","summary":summary,"at":now})).await;
-    r
+    // Publish the start before a possible failure, without holding up the caller.
+    r.map(|(what, exit)| {
+        let (hub, thread) = (Arc::downgrade(hub), thread.to_owned());
+        tokio::spawn(async move {
+            let Ok(Ok(code)) = tokio::time::timeout(STARTUP, exit).await else { return };
+            let Some(hub) = hub.upgrade() else { return };
+            let warning = format!("{summary} but the editor quit during startup ({code})");
+            let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("kicad-exit:{now}"),"tone":"warn","kind":"kicad","summary":warning,"at":crate::agents::now_ms()})).await;
+        });
+        what
+    })
 }
 
 #[cfg(test)]
@@ -209,14 +232,38 @@ mod tests {
         std::fs::write(&ecad, format!("#!/bin/sh\nprintf '%s' \"$1\" > {} && mv {} {}\n", tmp.display(), tmp.display(), marker.display())).unwrap();
         std::fs::set_permissions(&ecad, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let res = super::run(cli.to_str().unwrap(), "pcbnew", board.to_str().unwrap()).unwrap();
+        let (res, exit) = super::run(cli.to_str().unwrap(), "pcbnew", board.to_str().unwrap()).unwrap();
         assert_eq!(res, format!("backplane-ecad {}", board.display()));
-        for _ in 0..40 {
-            if marker.is_file() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+        assert!(exit.blocking_recv().is_err(), "clean exit is silent");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), board.to_string_lossy());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn early_editor_failure_follows_the_start_in_the_same_thread() {
+        use crate::{hub::{Cfg, Hub}, presenter::Canned};
+        use serde_json::{json, Value};
+        use std::sync::Arc;
+        let dir = crate::plat::tmp::dir("kopen-early");
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let script = dir.join("refused.sh");
+        std::fs::write(&script, "exit 17\n").unwrap();
+        let exit = super::launch(std::path::Path::new("/bin/sh"), script.to_str().unwrap()).unwrap();
+        let request = "backplane-ecad my board";
+        assert_eq!(super::record_launch(&hub, "t", Ok((request.into(), exit))).await.unwrap(), request);
+        tokio::time::timeout(super::STARTUP, async {
+            loop {
+                let rows: Vec<Value> = hub.store.range(0, usize::MAX).unwrap().iter()
+                    .map(|s| serde_json::from_str::<Value>(s).unwrap())
+                    .filter(|e| e["kind"] == "kicad" && e["thread"] == "t").collect();
+                if rows.len() >= 2 {
+                    assert_eq!(rows[0]["summary"], "Started Backplane-eCAD for my board");
+                    assert_eq!(rows[1]["tone"], "warn");
+                    assert!(rows[1]["summary"].as_str().unwrap().contains("17"));
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
     }
 }

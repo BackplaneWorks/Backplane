@@ -83,8 +83,8 @@ def judge(r, name):
     check(moved, "the footprint A moved is in main's board", moved)
     check("M README.md" in git(proj, "status", "--porcelain").split("\n") or " M README.md" in git(proj, "status", "--porcelain"), "A's code edit in the main checkout was not swept into a design commit", git(proj, "status", "--porcelain"))
     check(any(s.startswith("Committed ") and "pushed to origin/main" in s for s in acts(a)), "A's thread says what it committed and pushed", acts(a))
-    # 3. Open in KiCad opened main's board, from the viewer
-    check(any(s == "Opened %s/pic_programmer.kicad_pcb in KiCad" % proj for s in acts(a)), "Open in KiCad opened the main checkout's board the viewer showed", [s for s in acts(a) if "KiCad" in s])
+    # 3. Open in KiCad started KiCad for main's board, from the viewer
+    check(any(s == "Started KiCad for %s/pic_programmer.kicad_pcb" % proj for s in acts(a)), "Open in KiCad started KiCad for the main checkout's board the viewer showed", [s for s in acts(a) if "KiCad" in s])
     # 4. one writer per document
     lc = [e for e in ev if e.get("$") == "LockChanged" and e.get("name") == name]
     hs = [holder(e).get("id", "") for e in lc]
