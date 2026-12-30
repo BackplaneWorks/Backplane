@@ -61,9 +61,9 @@ pub async fn run(hub: Arc<Hub>, sh: Arc<Shared>, b: Boat, from: String) {
 async fn create(hub: &Arc<Hub>, sh: &Arc<Shared>, b: &Boat, o: &Opts) -> Result<String, String> {
     if !sh.box_id().is_empty() {
         // made before: still there? (a Boat deleted on the dashboard is made again)
-        match b.sandbox(&sh.box_id()).await {
-            Ok(s) if !matches!(s["state"].as_str(), Some("deleted" | "deleting")) => { b.keep_on(&sh.box_id()).await.ok(); return Ok(format!("{}, {}", sh.box_id(), o.size)) }
-            _ => super::save(hub, sh, |k| { *k = json!({}); }).await,
+        match b.existing(&sh.box_id()).await? {
+            true => { b.keep_on(&sh.box_id()).await.ok(); return Ok(format!("{}, {}", sh.box_id(), o.size)) }
+            false => super::save(hub, sh, |k| { *k = json!({}); }).await,
         }
     }
     let idem = format!("bp-{}", hex::encode(crate::net::pairing::urandom(8)));
