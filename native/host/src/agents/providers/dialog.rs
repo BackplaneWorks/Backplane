@@ -205,6 +205,32 @@ mod e2e {
         let _ = std::fs::remove_dir_all(&home);
     }
     macro_rules! fx { ($n:literal) => { include_str!(concat!("../../../../../test/agents/prov-pi/fixtures/", $n)) } }
+    /// A dialog of Pi's or Oh My Pi's put away: its extension reads "cancelled", which says nothing to the model, so the model is told in words, once.
+    #[tokio::test(flavor = "multi_thread")] async fn a_dismissed_dialog_is_cancelled_and_its_agent_is_told_to_go_on() {
+        const OMP_ASK: &str = "#!/bin/sh\nsay() { printf '%s\\n' \"$1\"; }\nsay '{\"type\":\"ready\"}'\nwhile IFS= read -r line; do\n  echo \"IN $line\" >> \"$FAKE_LOG\"\n  case \"$line\" in\n    *'\"type\":\"get_state\"'*) say '{\"id\":\"1\",\"type\":\"response\",\"command\":\"get_state\",\"success\":true,\"data\":{\"sessionId\":\"o1\",\"messageCount\":0}}' ;;\n    *zqquest*) say '{\"type\":\"extension_ui_request\",\"id\":\"x1\",\"method\":\"select\",\"title\":\"Which branch?\",\"options\":[\"main\",\"dev\"]}'; IFS= read -r resp; echo \"IN $resp\" >> \"$FAKE_LOG\"; say '{\"type\":\"prompt_result\",\"status\":\"aborted\"}' ;;\n    *'\"type\":\"prompt\"'*) say '{\"type\":\"prompt_result\",\"status\":\"completed\"}' ;;\n  esac\ndone\n";
+        for (prov, body) in [("pi", PI), ("omp", OMP_ASK)] {
+            let (sd, home, work) = (dir(&format!("{prov}-dismiss-bin")), dir(&format!("{prov}-dismiss-home")), dir(&format!("{prov}-dismiss-work")));
+            let heard = sd.join("heard.log"); script(&sd, prov, &body.replacen('\n', &format!("\nFAKE_LOG='{}'\n", heard.display()), 1));
+            let log = format!("{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"fixture\",\"root\":{},\"at\":1700000000}}\n{{\"$\":\"ThreadCreated\",\"id\":\"{T1}\",\"project\":\"p1\",\"title\":\"Fixture 0\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"{prov}\",\"model\":\"\",\"at\":1700000001}}\n",
+                serde_json::to_string(&work.to_string_lossy()).unwrap());
+            std::fs::write(home.join("events.jsonl"), log).unwrap();
+            let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+            let ag = Agents::start_with(hub.clone(), Cli::standin(&sd)).await.unwrap();
+            let events = || hub.store.range(0, usize::MAX).unwrap().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<_>>();
+            let words = || std::fs::read_to_string(&heard).unwrap_or_default();
+            let h = hub.rpc_for("turn.start").expect("handler");
+            assert_eq!(h.call(&hub, &Caller { gen: "1".into(), client: 1 }, &json!(7), "turn.start", &json!({"thread":T1,"text":"zqquest"})).await.remove(0)["ok"], true);
+            let end = Instant::now() + Duration::from_secs(30);
+            let id = loop { if let Some(e) = events().iter().find(|e| e["$"] == "AskOpened") { break e["id"].as_str().unwrap().to_string() } assert!(Instant::now() < end, "{prov}: no card"); tokio::time::sleep(Duration::from_millis(50)).await };
+            ag.answer(&id, "").await.unwrap(); ag.answer(&id, "").await.unwrap();
+            assert_eq!(events().iter().filter(|e| e["$"] == "AskClosed" && e["id"] == id.as_str() && e["answer"] == "").count(), 1, "{prov}: closed at once, once");
+            while !words().contains("The person dismissed this question") { assert!(Instant::now() < end, "{prov}: never told; it heard {}", words()); tokio::time::sleep(Duration::from_millis(50)).await }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let w = words(); assert!(w.contains(r#""cancelled":true"#), "{prov}: {w}");
+            assert_eq!(w.matches("The person dismissed this question").count(), 1, "{prov}: {w}"); assert!(w.contains("not approval") && w.contains("Which branch?"), "{prov}: {w}");
+            ag.shutdown();
+        }
+    }
     #[tokio::test(flavor = "multi_thread")] async fn pi_turn_matches_the_js_hub() { scene("pi", PI, "full-access", "hello pi", None, fx!("js-pi-turn.jsonl")).await }
     #[tokio::test(flavor = "multi_thread")] async fn pi_declined_tool_matches_the_js_hub() { scene("pi", PI, "approval-required", "zqask go", Some("decline"), fx!("js-pi-askdeny.jsonl")).await }
     #[tokio::test(flavor = "multi_thread")] async fn omp_turn_matches_the_js_hub() { scene("omp", OMP, "full-access", "hello omp", None, fx!("js-omp-turn.jsonl")).await }

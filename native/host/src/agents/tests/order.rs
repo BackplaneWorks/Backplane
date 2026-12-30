@@ -48,6 +48,28 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
     assert!(ev.iter().any(|e| is(e, "AskClosed") && e["id"] == ask["id"]), "{ev:?}"); assert!(r.users().iter().any(|u| u.contains("Germany")), "the agent hears it: {:?}", r.users());
     r.ag.shutdown();
 }
+/// Dismissed (the card's ×): the card closes for good, no words are put in the person's mouth, and the waiting agent is woken once and told to go on, with no approval.
+#[tokio::test(flavor = "multi_thread")] async fn a_dismissed_order_question_wakes_its_agent_and_orders_nothing() {
+    let r = rig("or-dismiss", "result", SESSION_OK).await; set(&r.hub, &format!("buy.{T1}"), "t0").await; tokio::time::sleep(Duration::from_millis(100)).await;
+    for (n, a) in [json!({"question":"Ship where?","typed":true}), json!({"question":"What to order?","pick":true,"options":["Main board","Case"]})].into_iter().enumerate() {
+        let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_ask", a.clone()).await; assert!(ok, "{t}");
+        let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await; let ask = ev.iter().find(|e| is(e, "AskOpened")).unwrap()["id"].clone();
+        let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask,"answer":""})).await["ok"], true);
+        let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask,"answer":""})).await["ok"], true);
+        assert_eq!(ev.iter().filter(|e| is(e, "AskClosed") && e["id"] == ask && e["answer"] == "").count(), 1, "{ev:?}");
+        assert!(ev.iter().any(|e| turn_is(e, "completed")), "its agent goes on: {ev:?}"); assert!(!ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "user"), "{ev:?}");
+        assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.ends_with("→ dismissed"))), "{ev:?}");
+        let told: Vec<String> = r.users().into_iter().filter(|u| u.contains("The person dismissed this question")).collect();
+        assert_eq!(told.len(), n + 1, "{told:?}"); assert!(told[n].contains("A dismissal is not approval") && told[n].contains(a["question"].as_str().unwrap()), "{told:?}");
+        assert!(r.ag.world().await.asks.is_empty()); assert_eq!(r.hub.model().await.threads[T1].pending, 0);
+    }
+    // a thread no agent is woken in: the card can still be put away
+    let from = len(&r.hub).await; call(&r.ag, "order_ask", json!({"question":"Again?"})).await;
+    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "AskOpened"))).await; let ask = ev.iter().find(|e| is(e, "AskOpened")).unwrap()["id"].as_str().unwrap().to_string();
+    r.hub.commit(&json!({"$":"ThreadArchived","id":T1,"at":now_s()})).await.unwrap(); tokio::time::sleep(Duration::from_millis(100)).await;
+    r.ag.answer(&ask, "").await.unwrap(); assert!(r.ag.world().await.asks.is_empty());
+    r.ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn the_gate_asks_for_itself_unless_the_review_passed() {
     let r = rig("or-gate", "result", SESSION_OK).await; set(&r.hub, &format!("buy.{T1}"), "t0").await; tokio::time::sleep(Duration::from_millis(100)).await;
     let dir = cwd(&r.ag).await; std::fs::write(dir.join("a.kicad_pcb"), "(kicad_pcb)").unwrap();

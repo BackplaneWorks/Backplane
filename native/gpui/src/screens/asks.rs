@@ -302,7 +302,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     let mut head = card_header().child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(if ask.needs { c("accent") } else { c("text") }).child(head_text));
     if let Some(skip) = &ask.skip {
         let v = skip.value.clone();
-        head = head.child(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-skip"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text"))).child(trs(&skip.label))
+        head = head.child(crate::ui::dismiss_x(light, format!("ask-{i}-skip"), format!("ask:{i}:skip"), &skip.label)
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(answer(&v)); cx.notify(); })));
     }
     col = col.child(head);

@@ -659,9 +659,9 @@ impl Agents {
             let ans = answer.trim();
             let off_now = { let w = self.world().await; w.setting(&od::pick_key(ask)).to_string() };
             if let Some(i) = od::pick_toggle(ans) { self.commit_events(vec![json!({"$":"SettingSet","key":od::pick_key(ask),"value":od::pick_flip(&off_now, i),"at":now_s()})]).await; return Ok(()) }
-            if ans.is_empty() { // dismissed: nothing is ordered and nothing is said for the person
-                let pend = self.pending_ev(&th, 0, ask, now).await;
-                self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":"","at":now}), json!({"$":"SettingSet","key":od::pick_key(ask),"value":"","at":now}), pend]).await;
+            if ans.is_empty() { // dismissed: nothing is ordered and nothing is said for the person; the agent is told
+                let ev = vec![json!({"$":"AskClosed","id":ask,"answer":"","at":now}), json!({"$":"SettingSet","key":od::pick_key(ask),"value":"","at":now}), self.answer_ev(&th, &a, "", now)];
+                self.put_away(ask, &th, ev, &a.detail).await;
                 return Ok(())
             }
             let items: Vec<&str> = a.options.split('\n').map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -672,6 +672,11 @@ impl Agents {
             return self.deliver(&th, &hub_id("m", now, self.seq()), &text, None, vec![]).await
         }
         if a.tool.starts_with("order_ask") { // Hub.answer.order: it parks nothing: the answer is the person's message, which starts (or queues) the agent's turn however long they took
+            if answer.trim().is_empty() { // dismissed: no words of the person's, the agent is told to go on
+                let ev = vec![json!({"$":"AskClosed","id":ask,"answer":"","at":now}), self.answer_ev(&th, &a, "", now)];
+                self.put_away(ask, &th, ev, &a.detail).await;
+                return Ok(())
+            }
             let pend = self.pending_ev(&th, 0, ask, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
             return self.deliver(&th, &hub_id("m", now, self.seq()), crate::settings::order::answer_text(answer), None, vec![]).await
         }
@@ -721,6 +726,8 @@ impl Agents {
             let w = self.world().await;
             (w.threads.get(&th).cloned(), !w.setting(&format!("plan.once.{th}")).is_empty(), !w.setting(&format!("plan.ask.once.{ask}")).is_empty())
         };
+        // Claude's own question gets the dismissal as its tool's result. Any other provider's dialog only knows "cancelled": its agent is told apart.
+        let bare_cancel = permit.is_some() && a.kind == "input" && answer.trim().is_empty() && t.as_ref().is_some_and(|t| t.provider != "claude");
         let mut ev = vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now})];
         if clear_sel_key {
             ev.push(json!({"$":"SettingSet","key":super::ask::sel_key(ask),"value":"","at":now}));
@@ -751,7 +758,7 @@ impl Agents {
             if !th.is_empty() { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":"Proposed plan dismissed","at":now})) }
         } else if a.tool == "order_quote" && matches!(answer, "accept" | "session") { // settings/order.rs says it once the files went, or why they did not
         } else if !th.is_empty() && (a.kind == "input" || a.kind == "approval") {
-            ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":mcp::ans_line(&a.kind, &a.tool, &a.detail, answer),"at":now}))
+            ev.push(self.answer_ev(&th, &a, answer, now))
         }
         if a.wake { // an agent's `ask_user`: the card closes and the thread wakes in one commit, or neither (Cmd::WakeRide). Dismissed too: it is told to go on
             let spec = match super::ask::parse_stored(&a.options) {
@@ -764,6 +771,11 @@ impl Agents {
             let (reply, rx) = tokio::sync::oneshot::channel();
             self.actor(&th).send(super::Cmd::WakeRide { id: format!("answer-{ask}"), text, mode: super::RideMode::Defer, epoch: None, closes: Some((ask.to_string(), ev)), reply }).await.map_err(|_| "The agent stopped".to_string())?;
             return rx.await.unwrap_or_else(|_| Err("The agent stopped".into()))
+        }
+        if bare_cancel {
+            self.put_away(ask, &th, ev, &a.detail).await;
+            if let (Some(p), Some(_)) = (permit, self.driver_asks.lock().unwrap().remove(ask)) { p.send(super::Cmd::Answer { ask: ask.to_string(), answer: String::new() }); }
+            return Ok(())
         }
         let pend = self.pending_ev(&th, 0, ask, now).await; ev.push(pend);
         if implement {
@@ -788,6 +800,23 @@ impl Agents {
             }
         }
         Ok(())
+    }
+
+    /// The thread's line for an answered ask.
+    fn answer_ev(&self, th: &str, a: &super::world::Ask, answer: &str, now: u64) -> Value {
+        json!({"$":"ActivityLogged","thread":th,"act":hub_id("k", now, self.seq()),"tone":"info","kind":"answer","summary":mcp::ans_line(&a.kind, &a.tool, &a.detail, answer),"at":now})
+    }
+
+    /// A dismissed question whose agent has no result to read it from: `ev` closes the card, in one commit with the note that tells the agent to go on
+    /// alone (`ask::dismissed_note`; a turn that runs takes it when it can, an idle thread starts one). A thread no agent can be woken in (archived)
+    /// still has its card put away.
+    async fn put_away(self: &Arc<Self>, ask: &str, th: &str, ev: Vec<Value>, question: &str) {
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        let cmd = super::Cmd::WakeRide { id: format!("answer-{ask}"), text: super::ask::dismissed_note(question), mode: super::RideMode::Defer, epoch: None, closes: Some((ask.to_string(), ev.clone())), reply };
+        let told = self.actor(th).send(cmd).await.is_ok() && matches!(rx.await, Ok(Ok(())));
+        if told || !self.world().await.asks.contains_key(ask) { return }
+        let mut ev = ev; ev.push(self.pending_ev(th, 0, ask, now_s()).await);
+        self.commit_events(ev).await;
     }
 }
 

@@ -73,11 +73,14 @@ pub fn secret(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     let input = |n: &str| fields.get(n).map(|s| div().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()));
     let head = if name.is_empty() { crate::i18n::trs("A secret for this chat. Agents use it by name and never see the value.") } else { crate::i18n::tf("gpui.sidebox.secret", &[("name", name.as_str().into())]) };
     let drop = name.clone();
-    /* i18n-ok: button labels drawn through trs in btn */ let mut row = crate::ui::action_row().gap_2().child(btn(cx, light, "secret-save", "Save", true, move |this, cx| { super::settings::save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed.clone(), on: true }, cx); }))
+    /* i18n-ok: button labels drawn through trs in btn */ let row = crate::ui::action_row().gap_2().child(btn(cx, light, "secret-save", "Save", true, move |this, cx| { super::settings::save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed.clone(), on: true }, cx); }))
         /* i18n-ok: button labels drawn through trs in btn */ .child(btn(cx, light, "secret-shut", "Cancel", false, |this, _| { let _ = this.tx.try_send(Command::Action("secret-shut".into(), String::new())); }));
-    /* i18n-ok: button labels drawn through trs in btn */ if b["ask"] == true { row = row.child(btn(cx, light, "secret-dismiss", "Not needed", false, move |this, _| { let _ = this.tx.try_send(Command::Action("secret-dismiss".into(), drop.clone())); })); }
     Some(div().id("secret-box").flex().flex_col().gap_2().px_3().py_2().mb_1().border_1().border_color(c("accent")).bg(c("panel")).text_size(crate::scale::tpx(13.))
-        .child(div().child(head)).children((!purpose.is_empty()).then(|| div().text_color(c("dim")).child(crate::i18n::trs(&purpose))))
+        .child(div().flex().items_start().gap_2().child(div().flex_1().min_w_0().child(head))
+            // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
+            /* i18n-ok: drawn through tr by the tooltip */ .children((b["ask"] == true).then(|| crate::ui::dismiss_x(light, "secret-dismiss".into(), "ui:secret-dismiss".into(), "Not needed")
+                .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("secret-dismiss".into(), drop.clone())); cx.notify(); })))))
+        .children((!purpose.is_empty()).then(|| div().text_color(c("dim")).child(crate::i18n::trs(&purpose))))
         .children(if b["fresh"] == true { input("sname") } else { None }).children(input("sval"))
         .children((!err.is_empty()).then(|| div().text_color(c("bad")).child(crate::i18n::trs(&err)))).child(row).into_any_element())
 }

@@ -208,6 +208,23 @@ async fn a_dismissed_native_question_wakes_its_agent() {
     ag.shutdown();
 }
 
+/// A request for a secret put away: the agent that ended its turn to wait for it is woken once and goes on without.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dismissed_secret_request_wakes_its_agent() {
+    let (hub, ag, sd) = codex_start("secret-dismiss").await;
+    hub.register_rpc(Arc::new(crate::settings::secret::SecretRpc { agents: Some(ag.clone()) }));
+    let key = crate::settings::secret::ask_key("fab-key");
+    hub.commit(&json!({"$":"SettingSet","key":key,"value":crate::settings::secret::ask_body("the quote", T1, T1, now_s()),"at":now_s()})).await.unwrap();
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "secret.dismiss", json!({"name":"fab-key"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "secret.dismiss", json!({"name":"fab-key"})).await["ok"], true, "a second press changes nothing");
+    let ev = ended(&hub, from, T1).await;
+    assert_eq!(runs(&ev, T1), 1);
+    assert!(hub.setting(&key).await.unwrap_or_default().is_empty());
+    assert_eq!(given(&sd, "dismissed your request for the secret `fab-key`"), 1);
+    ag.shutdown();
+}
+
 #[tokio::test]
 async fn delete_cancels_a_waiter_after_the_provider_turn_ends() {
     let (hub, ag, _sd) = codex_start("delete-prompt").await;

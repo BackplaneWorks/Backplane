@@ -470,6 +470,13 @@ fn message_actions() -> Div { action_row().max_w_full().whitespace_nowrap().gap_
 /// Wrap between actions. A single oversize action can occupy a line of its own.
 /// Prose (including described choices) uses flex_label and can grow vertically.
 pub(crate) fn action_row() -> Div { div().min_w_0().flex().flex_wrap().items_center() }
+/// The × in a card's corner that puts it away for good; `label` says so in its tooltip.
+pub(crate) fn dismiss_x(light: bool, id: String, rect: String, label: &str) -> Stateful<Div> {
+    with_rect(div().id(SharedString::from(id)), || rect)
+        .flex_none().size(px(20.)).flex().items_center().justify_center().text_size(crate::scale::tpx(16.)).cursor_pointer()
+        .text_color(theme::color(light, "dim")).hover(move |s| s.text_color(theme::color(light, "text"))).child("×")
+        .tooltip(crate::keys::tip(label, "", light))
+}
 pub(crate) fn compact_action() -> Div { div().flex_none().min_w_0().max_w_full().truncate() }
 fn activity_label() -> Div { icon_label().max_w(relative(0.4)) }
 

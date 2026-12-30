@@ -35,7 +35,6 @@ const DECLINED: &str = "The person chose not to send the files (Not now). Ask wh
 const COPY_SENDS_NOTHING: &str = "a hub on a copied log (BACKPLANE_COPY=1) sends nothing to the order server";
 const ASKED: &str = "Asked on the person's screen. End your turn now: their answer comes as their next message, however long they take.";
 /// Order.skipped: a dismissed question, said as the person's message so its agent hears it (silence left the thread waiting).
-const SKIPPED: &str = "I skipped this question.";
 const ISSUES_KEPT: usize = 8;
 
 // ---- the tools ----
@@ -110,8 +109,8 @@ pub fn ask_choices(last: &str, options: &[String]) -> String {
     let rest = options.iter().map(|o| o.trim()).filter(|o| !o.is_empty() && *o != last).map(str::to_string);
     if last.is_empty() { rest.collect::<Vec<_>>().join("\n") } else { std::iter::once(format!("{last}{LAST_MARK}")).chain(rest).collect::<Vec<_>>().join("\n") }
 }
-/// Hub.answer.order: what the person's answer to an order question posts in its thread, as their message.
-pub fn answer_text(answer: &str) -> &str { let t = answer.trim(); if t.is_empty() { SKIPPED } else { ask_value(t) } }
+/// Hub.answer.order: what the person's answer to an order question posts in its thread, as their message (a dismissed one posts none: agents/tools.rs `put_away`).
+pub fn answer_text(answer: &str) -> &str { ask_value(answer.trim()) }
 
 async fn open_ask(ag: &Arc<Agents>, thread: &str, tool: &str, detail: &str, options: &str, first: Vec<Value>) {
     let now = now_s(); let id = hub_id("q", now, ag.seq_n());
