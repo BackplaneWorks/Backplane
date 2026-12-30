@@ -10,13 +10,33 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap};
 
 thread_local! {
     static LIVE_GRANTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static ARMED_REVOKE: RefCell<Option<String>> = const { RefCell::new(None) };
     static LIVE_CARDS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static STALE_BANNER: RefCell<bool> = const { RefCell::new(false) };
+    /// What the hub said when it refused a press, by what was pressed (`card:<id>`, `grant:<id>`, `task:<id>`, `push:<action>`; `grant:` is the list itself).
+    static REFUSED: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+/// A refusal is kept for the place that was pressed (`kind`, and the request's `key`): true when `v` is one.
+pub fn keep_refusal(kind: &str, key: &str, v: &Value) -> bool {
+    if v["ok"] != false || !v["error"].is_string() {
+        return false;
+    }
+    let words = i18n::tf("gpui.hub.refused.it", &[("why", i18n::trs(v["error"].as_str().unwrap_or("")).into())]);
+    let at = format!("{kind}:{}", v["asked"][key].as_str().unwrap_or(""));
+    REFUSED.with(|r| r.borrow_mut().insert(at, words));
+    true
+}
+/// Pressed again (or answered): what was said there before goes.
+pub fn clear_refusal(at: &str) { REFUSED.with(|r| r.borrow_mut().remove(at)); }
+fn refusal_at(at: &str) -> Option<String> { REFUSED.with(|r| r.borrow().get(at).cloned()) }
+/// The hub's refusal, under what was pressed.
+pub fn refusal_line(light: bool, at: &str) -> Option<Div> {
+    refusal_at(at).map(|w| div().text_size(scale::tpx(12.)).text_color(theme::color(light, "bad")).child(w))
 }
 
 pub fn fetch_cards_cmd() -> Command {
@@ -32,7 +52,11 @@ pub fn set_cards_data(v: &Value) {
     LIVE_CARDS.with(|c| *c.borrow_mut() = list);
 }
 
-pub fn apply_decide_reply(v: &Value) {
+/// True when the hub refused: the card stays, with its words.
+pub fn apply_decide_reply(v: &Value) -> bool {
+    if keep_refusal("card", "id", v) {
+        return true;
+    }
     if v.get("stale").and_then(Value::as_bool) == Some(true) {
         STALE_BANNER.with(|s| *s.borrow_mut() = true);
         if let Some(cards) = v.get("cards").and_then(Value::as_array) {
@@ -41,6 +65,7 @@ pub fn apply_decide_reply(v: &Value) {
     } else {
         STALE_BANNER.with(|s| *s.borrow_mut() = false);
     }
+    false
 }
 
 pub fn take_stale_banner() -> bool {
@@ -53,6 +78,11 @@ pub fn clear_stale_banner() {
 
 /// Update the live Settings › Permissions grants cache from `approval.grants.get` / `approval.grants.revoke`.
 pub fn set_grants_data(v: &Value) {
+    // refused: the list stays as it is
+    if keep_refusal("grant", "id", v) {
+        return;
+    }
+    clear_refusal("grant:");
     let list = v
         .get("grants")
         .and_then(Value::as_array)
@@ -512,7 +542,8 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
     let grants = LIVE_GRANTS.with(|g| g.borrow().clone());
     let armed = ARMED_REVOKE.with(|a| a.borrow().clone());
     let mut out: Vec<AnyElement> = Vec::new();
-    if grants.is_empty() {
+    out.extend(refusal_line(light, "grant:").map(|d| d.into_any_element()));
+    if grants.is_empty() && out.is_empty() {
         let empty = keyed_line("permissions.grants.empty", None, true).unwrap_or_else(|| {
             match i18n::tag() {
                 "es" => "No hay permisos activos.", // i18n-ok: fallback for catalog key
@@ -566,7 +597,8 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
                             .text_size(scale::tpx(11.))
                             .text_color(c("dim"))
                             .child(m.meta_line),
-                    ),
+                    )
+                    .children(refusal_line(light, &format!("grant:{}", m.id))),
             );
         if m.can_revoke {
             let gid = m.id.clone();
@@ -606,6 +638,7 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
                     let already = ARMED_REVOKE.with(|a| a.borrow().as_deref() == Some(gid.as_str()));
                     if already {
                         ARMED_REVOKE.with(|a| *a.borrow_mut() = None);
+                        clear_refusal(&format!("grant:{gid}"));
                         let _ = this.tx.try_send(Command::Rpc(
                             "approval.grants.revoke".into(),
                             Secret(json!({"id": gid})),
@@ -629,9 +662,40 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{
-        grant_row_model, i18n,
+        apply_decide_reply, clear_refusal, grant_row_model, i18n, refusal_at, set_grants_data, LIVE_GRANTS,
     };
     use serde_json::json;
+
+    #[test]
+    fn a_refused_press_is_said_where_it_was_made_and_takes_nothing_away() {
+        use crate::hub::{asked_for, refusal_of};
+        i18n::with_lang("en", || {
+            let mut x = json!({"ok": false, "error": "That approval is not yours"});
+            x["asked"] = asked_for("approval.cards.act", &json!({"id": "a1", "scope": "until_time"})).unwrap();
+            assert!(apply_decide_reply(&refusal_of(&x)));
+            assert!(refusal_at("card:a1").unwrap().ends_with("That approval is not yours"));
+            assert_eq!(refusal_at("card:a2"), None);
+            clear_refusal("card:a1");
+            assert_eq!(refusal_at("card:a1"), None, "pressed again");
+            assert!(!apply_decide_reply(&json!({"stale": false})));
+
+            set_grants_data(&json!({"grants": [{"id": "g1"}]}));
+            x["asked"] = asked_for("approval.grants.revoke", &json!({"id": "g1"})).unwrap();
+            set_grants_data(&refusal_of(&x));
+            assert_eq!(LIVE_GRANTS.with(|g| g.borrow().len()), 1, "a refused Revoke does not empty the list");
+            assert!(refusal_at("grant:g1").is_some());
+            // the list itself refused: said over it, never "no active grants"
+            set_grants_data(&refusal_of(&json!({"ok": false, "error": "no"})));
+            assert!(refusal_at("grant:").is_some());
+            set_grants_data(&json!({"grants": []}));
+            assert_eq!(refusal_at("grant:"), None);
+
+            x["asked"] = asked_for("bot.tasks.act", &json!({"bot_id": "b", "action_id": "t1", "action": "cancel"})).unwrap();
+            crate::bot_tasks_view::apply_task_act_reply(&refusal_of(&x));
+            assert!(refusal_at("task:t1").is_some());
+            assert!(crate::bot_tasks_view::live_tasks_snapshot().is_empty(), "a refusal is no task");
+        });
+    }
 
     #[test]
     fn grant_row_drops_until_revoked_once_revoked() {

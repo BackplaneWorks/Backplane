@@ -430,14 +430,14 @@ impl Backplane {
             Event::Data("thread-context", v) => screens::thread_context::got(self, v, cx),
             Event::Data("approval-grants" | "approval-grant-revoke", v) => { approval_cards_view::set_grants_data(&v); cx.notify(); }
             Event::Data("push-status", v) => { screens::notify_diag::on_status(&v); cx.notify(); }
-            Event::Data("push-act", _) => { screens::notify_diag::request_status(&self.tx); cx.notify(); }
+            Event::Data("push-act", v) => { approval_cards_view::keep_refusal("push", "action", &v); screens::notify_diag::request_status(&self.tx); cx.notify(); }
             Event::Data("push-test", v) => { screens::notify_diag::on_test(&v); screens::notify_diag::request_status(&self.tx); cx.notify(); }
             Event::Data("bot-tasks", v) => { bot_tasks_view::set_tasks_data(&v); cx.notify(); }
             Event::Data("bot-task-act", v) => { bot_tasks_view::apply_task_act_reply(&v); cx.notify(); }
             Event::Data("focus-get" | "focus-act", v) => { screens::focus::apply_reply(self, v, cx); }
             Event::Data("browser-clip", v) => { if let Some(t) = v["text"].as_str().filter(|s| !s.is_empty()) { cx.write_to_clipboard(ClipboardItem::new_string(t.to_string())); } }
             Event::Data("approval-cards", v) => { approval_cards_view::set_cards_data(&v); cx.notify(); }
-            Event::Data("approval-decide", v) => { approval_cards_view::apply_decide_reply(&v); cx.notify(); }
+            Event::Data("approval-decide", v) => { if approval_cards_view::apply_decide_reply(&v) { screens::asks::not_granted(); } cx.notify(); }
             Event::Data("layout-refusal", v) => screens::tile_menu::refused(self, &v, cx),
             Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="link-open" {self.agent_link(v["url"].as_str().unwrap_or(""),cx)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::accounts::GATEWAY_TAG {screens::accounts::gateway_got(self,v,cx)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
             Event::Voice(f)=>self.voice_frame(f,cx),
@@ -457,7 +457,7 @@ impl Backplane {
             Event::Rpc("browser-teach",ok,why)=>if !ok {
                 if let Some((_,page))=&self.screens.browser { page.read(cx).tools.clone().update(cx,|t,cx|t.error(why,cx)); }
             },
-            Event::Rpc("ctx-rpc",ok,why)=>{if !ok {self.error=why;cx.notify();}},
+            Event::Rpc("ctx-rpc"|"planmode",ok,why)=>{if !ok {self.error=why;cx.notify();}},
             Event::Rpc("mgmt",ok,why)=>{self.screens.mgmt.error=if ok{String::new()}else{why};cx.notify();},
             Event::Rpc("models-fav",ok,why)=>self.picker_fav_replied(ok,&why,cx),
             Event::Rpc("models-fav-migrate",ok,why)=>self.picker_fav_migrate_replied(ok,&why,cx),
