@@ -1252,6 +1252,19 @@ async fn pick_login_url(url: &str, org: &str, provider: &str, redirect: &str, ch
     }
 }
 
+// A browser can connect before it has a redirect to send. Keep both Cancel and
+// the overall deadline active until an actual request line arrives.
+async fn callback_line(listener: &TcpListener, idle: Duration) -> std::io::Result<(tokio::net::TcpStream, String)> {
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut line = String::new();
+        let mut reader = BufReader::new(&mut stream);
+        if let Ok(Ok(n)) = tokio::time::timeout(idle, reader.read_line(&mut line)).await {
+            if n > 0 && line.ends_with('\n') { return Ok((stream, line)) }
+        }
+    }
+}
+
 async fn finish_pkce_callback(
     listener: TcpListener,
     mut cancel_rx: oneshot::Receiver<()>,
@@ -1272,10 +1285,10 @@ async fn finish_pkce_callback(
             sh.publish(&hub).await;
             return;
         }
-        res = listener.accept() => res,
+        res = callback_line(&listener, Duration::from_secs(5)) => res,
     };
 
-    let Ok((mut stream, _)) = accept_res else {
+    let Ok((mut stream, req_line)) = accept_res else {
         {
             let mut g = sh.st.lock().unwrap();
             g.login = None;
@@ -1285,9 +1298,6 @@ async fn finish_pkce_callback(
         return;
     };
 
-    let mut req_line = String::new();
-    let mut reader = BufReader::new(&mut stream);
-    let _ = reader.read_line(&mut req_line).await;
     let target = req_line.split_whitespace().nth(1).unwrap_or("");
     let query = target.split_once('?').map_or("", |(_, q)| q);
     let mut code = None;
@@ -2709,6 +2719,18 @@ mod tests {
     #[cfg(unix)]
     use crate::plat::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn a_silent_browser_connection_does_not_take_the_callback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _idle = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut browser = tokio::net::TcpStream::connect(addr).await.unwrap();
+        browser.write_all(b"GET /callback HTTP/1.1\r\n").await.unwrap();
+        let (_, line) = tokio::time::timeout(Duration::from_secs(2),
+            callback_line(&listener, Duration::from_millis(50))).await.unwrap().unwrap();
+        assert_eq!(line, "GET /callback HTTP/1.1\r\n");
+    }
 
     fn rand_uuid() -> String {
         let bytes: [u8; 16] = urandom(16).try_into().expect("16 random bytes");
