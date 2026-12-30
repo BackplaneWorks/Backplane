@@ -92,7 +92,7 @@ Quiet rows at the bottom keep the anonymous-usage toggle, data folder choice (on
 
 Say what you want to build, or leave the box blank. Under it are three examples: an air quality sensor, a brushless motor driver and a LoRa GPS tracker. Each asks for the electronics, their simulation and the mechanical parts. Pressing one puts its prompt in the box, to use as it is or to edit, and names the project unless you already have.
 
-Then confirm the name and the folder (default `~/Backplane/first-board`). Create project makes the project on disk and in the hub before moving to step 3. Its first thread starts with your prompt, on the default agent. With a blank box the project is empty and its thread waits for you.
+Then confirm the name and the folder (default `~/Backplane/first-board`; a typed folder with no typed name gives the project its own name). Create project makes the project on disk and in the hub before moving to step 3. Its first thread starts with your prompt, on the default agent. With a blank box the project is empty and its thread waits for you.
 
 ## 3. Meet your bots
 

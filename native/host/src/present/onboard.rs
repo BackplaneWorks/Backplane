@@ -693,15 +693,20 @@ Mechanical: model a two-part weatherproof case with a gasket groove, a window fo
 Finish with clean ERC and DRC, a fit check of the board, cell and panel in the case, and a short report of the results." },
 ];
 
-/// What the project step's boxes say: the name and the folder. The folder follows the name until the person types a folder.
+/// What the project step's boxes say: the name and the folder. The folder follows the name until the person types a folder; a folder typed
+/// with no name typed gives the project its own name.
 fn project_fields(session: &Value, user_home: &str) -> (String, String) {
     let typed = |k: &str| session["drafts"][k].as_str().map(str::to_string);
-    let name = typed("@f.obname").unwrap_or_else(|| "first-board".into());
+    let name = typed("@f.obname").or_else(|| own_name(draft(session, "@f.obproject"))).unwrap_or_else(|| "first-board".into());
     let folder = typed("@f.obproject").unwrap_or_else(|| {
         let base = first_board_shown(user_home); let slug = slug(&name);
         match base.strip_suffix("first-board") { Some(b) if !slug.is_empty() => format!("{b}{slug}"), _ => base }
     });
     (name, folder)
+}
+/// The last part of a folder's path ("" and a path with none, as `~` or a drive: none).
+fn own_name(path: &str) -> Option<String> {
+    path.trim().trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().filter(|n| !matches!(*n, "" | "~" | "." | "..") && !n.ends_with(':')).map(str::to_string)
 }
 /// A project's name as a folder name: what every system takes, spaces as dashes.
 fn slug(name: &str) -> String {
@@ -1068,7 +1073,8 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             let x = EXAMPLES.iter().find(|x| x.id == value)?;
             let name = draft(session, "@f.obname").trim();
             let mut p = json!({"drafts": {"@f.obprompt": x.prompt, "@ob.project.err": ""}});
-            if name.is_empty() || name == "first-board" || EXAMPLES.iter().any(|e| e.name == name) { p["drafts"]["@f.obname"] = json!(x.name); }
+            let foldered = name.is_empty() && own_name(draft(session, "@f.obproject")).is_some();
+            if !foldered && (name.is_empty() || name == "first-board" || EXAMPLES.iter().any(|e| e.name == name)) { p["drafts"]["@f.obname"] = json!(x.name); }
             p
         }
         "ob-connect" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value}}) }
@@ -1252,6 +1258,19 @@ mod tests {
         let o = press(&with_project(cst(claude(), &[])), json!({"@ob.step": "project"}), "ob-next", "").unwrap();
         assert!(sent(&o, "project.new").is_empty(), "a home with a project goes on without another"); assert_eq!(setting_of(&o, "onboard.step").as_deref(), Some("bots"));
         assert_eq!(at(&cst(claude(), &[("onboard.skipped", "project")]), "bots", &i, &desk())["id"], "bots", "skipped");
+    }
+    #[test] fn a_typed_folder_gives_the_project_its_own_name() {
+        let i = info("linux"); let s0 = cst(claude(), &[("onboard.step", "project")]);
+        let d = |folder: &str| json!({"@ob.step": "project", "@f.obproject": folder});
+        for (folder, name) in [("~/work/lamp", "lamp"), ("/srv/boards/Motor driver/", "Motor driver"), (r"C:\Users\ann\lamp", "lamp"), ("~", "first-board"), ("", "first-board"), (r"D:\", "first-board")] {
+            assert_eq!(at_with(&s0, d(folder), &i)["project"]["fields"][0]["value"], name, "{folder}");
+        }
+        let o = press(&s0, d("~/work/lamp"), "ob-next", "").unwrap();
+        assert_eq!(sent(&o, "project.new"), [json!({"path": "~/work/lamp", "orAdd": true, "title": "lamp"})]);
+        // a typed name stays, and an example leaves the folder's own name alone
+        let mut named = d("~/work/lamp"); named["@f.obname"] = json!("Desk lamp");
+        assert_eq!(sent(&press(&s0, named, "ob-next", "").unwrap(), "project.new")[0]["title"], "Desk lamp");
+        assert!(press(&s0, d("~/work/lamp"), "ob-example", "air").unwrap().patch["drafts"].get("@f.obname").is_none());
     }
     #[test] fn an_example_fills_the_prompt_and_names_the_project_until_the_person_does() {
         let i = info("linux"); let s0 = cst(claude(), &[("onboard.step", "project")]);
