@@ -1,5 +1,5 @@
 //! Each provider's MCP config, from the one list (docs/MCP.md "How agents get them"). Pure: the servers a thread gets, how the hub is reached and
-//! the vault's values in, the config out.
+//! the vault's values in, the config out (`codex_tool_limits` alone reads files: the person's own Codex config).
 //!
 //! A stdio server is always started through the hub's own wrapper (`backplane-hub --mcp-run <id>`, run.rs): it asks the hub for the command and
 //! its env with the vault's values put in, hides the tools turned off and reports use and failure. So no secret is on a command line or in a
@@ -8,6 +8,7 @@
 //! process, named so Codex keeps it from the shell it runs), and the ACP agents' `headers` (on the agent's stdin, never a command line).
 use super::model::{Kv, Server};
 use serde_json::{json, Map, Value};
+use std::path::Path;
 
 pub const PCBPARTS: &str = "https://pcbparts.dev/mcp";
 
@@ -96,6 +97,27 @@ pub fn codex(servers: &[&Server], c: &Ctx, vault: Vault) -> (Vec<String>, Vec<(S
         set(format!("{p}.startup_timeout_sec"), "60".into());
     }
     (a, env)
+}
+
+/// How long Codex waits for one call to a server of the list. Its own default is 300 s; a server that hangs should not hold a turn for a day either.
+const CODEX_TOOL_SECS: u64 = 3600;
+/// The person's own `tool_timeout_sec` for a server in a Codex config: None when they set none, Err when the file cannot be read or understood.
+fn codex_own_limit(file: &Path, id: &str, name: &str) -> Result<Option<Value>, ()> {
+    let text = match std::fs::read_to_string(file) { Ok(t) => t, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(_) => return Err(()) };
+    let v = super::toml::parse(&text).map_err(|_| ())?;
+    let own = v["mcp_servers"].as_object().and_then(|m| m.get(id).or_else(|| m.get(name)).or_else(|| m.iter().find(|(k, _)| super::model::slug(k) == id).map(|(_, t)| t)));
+    match own.and_then(|t| t.get("tool_timeout_sec")) { None => Ok(None), Some(n) if n.is_number() => Ok(Some(n.clone())), Some(_) => Err(()) }
+}
+/// `tool_timeout_sec` for each server of the list (`from`: its id, name and source): the person's own value from Codex's config, or from the Codex config it was
+/// imported from, else [`CODEX_TOOL_SECS`]. The turn's profile outranks Codex's config.toml, so their value is written again here. Nothing where a file cannot be understood.
+pub fn codex_tool_limits(from: &[[String; 3]], codex_home: &Path) -> Vec<String> {
+    from.iter().filter_map(|[id, name, source]| {
+        let mut files = vec![codex_home.join("config.toml")];
+        if let Some(p) = source.strip_prefix("import:").filter(|p| p.ends_with(".toml")) { files.push(p.into()) }
+        let mut own = None;
+        for f in &files { if own.is_none() { own = codex_own_limit(f, id, name).ok()? } }
+        Some(["-c".to_string(), format!("mcp_servers.{id}.tool_timeout_sec={}", own.unwrap_or(json!(CODEX_TOOL_SECS)))])
+    }).flatten().collect()
 }
 
 /// Unless the thread asks before acting (approval-required), Codex runs the list's tools without asking (`default_tools_approval_mode = "approve"`): the person added them in Backplane, and a
