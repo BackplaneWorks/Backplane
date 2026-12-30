@@ -10,7 +10,13 @@ struct NeedsBar: View {
     @State private var center = SurfaceCenter.shared
     @State private var typing = false
     @State private var sheet = false
-    private var asks: [Overview.AskAt] { center.overview.asks.filter { thread.isEmpty || $0.ask.thread != thread || $0.hub != DataClient.shared.usingKey } }
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
+    private var asks: [Overview.AskAt] {
+        // beside the sidebar one of the two bars is enough: the sidebar's, without what the open thread already asks in its own page
+        if !thread.isEmpty, deck?.sidebarShown == true { return [] }
+        let open = thread.isEmpty && deck?.sidebarShown == true ? deck?.selected ?? "" : thread
+        return center.overview.asks.filter { open.isEmpty || $0.ask.thread != open || $0.hub != DataClient.shared.usingKey }
+    }
 
     var body: some View {
         VStack(spacing: 0) {

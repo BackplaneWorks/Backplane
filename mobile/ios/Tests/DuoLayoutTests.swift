@@ -10,6 +10,9 @@ for (w, h, wide) in [(466, 678, false), (678, 466, false), (626, 890, true), (89
     check(DuoLayout(size: size(w, h)).wide == wide, "wide \(w)x\(h)")
 }
 
+check(DuoLayout(size: size(890, 480), top: 24, bottom: 122).wide, "a download's strip does not fold the workspace")
+check(!DuoLayout(size: size(956, 350), top: 0, bottom: 90).wide, "a slab phone on its side stays one column with its bars counted")
+
 // compact: the thread is all there is, whatever was open
 let cover = DuoLayout(size: size(466, 600))
 check(cover.frames(shown: cover.size, sidebar: true, pane: true) == [.main: CGRect(x: 0, y: 0, width: 466, height: 600)], "cover is one column")
