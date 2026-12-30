@@ -19,7 +19,7 @@ import SwiftUI
     private var drawer = false
     @ObservationIgnored private var sessions: [String: DesignSession] = [:]
     #if DEBUG
-    /// BACKPLANE_DUO, for a check without hands: pane, sidebar or nosidebar, tabletop
+    /// BACKPLANE_DUO, for a check without hands: pane, drawer (the sidebar over both parts, with pane), sidebar or nosidebar, tabletop
     @ObservationIgnored private let asked = Set((ProcessInfo.processInfo.environment["BACKPLANE_DUO"] ?? "").split(separator: ",").map(String.init))
     #endif
 
@@ -54,7 +54,7 @@ import SwiftUI
         selected = page
         if thread, let p = pane, p.id != page { pane = DViewerRoute(id: page) }
         #if DEBUG
-        if thread, asked.contains("pane"), pane == nil { pane = DViewerRoute(id: page) }
+        if thread, asked.contains("pane"), pane == nil { pane = DViewerRoute(id: page); drawer = asked.contains("drawer") }
         #endif
     }
     /// What the thread's viewer had open (tab, board, sheet, notes), the same whether it is beside the thread or over it.
@@ -89,7 +89,7 @@ import SwiftUI
     fileprivate func measured(_ l: DuoLayout) {
         guard l != layout else { return }
         layout = l
-        if wide != l.wide { wide = l.wide; drawer = false }
+        if wide != l.wide { wide = l.wide; if !wide { drawer = false } }
     }
 }
 
