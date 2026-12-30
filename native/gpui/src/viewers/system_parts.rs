@@ -136,8 +136,11 @@ mod tests {
             assert_eq!(guard(), Err(Block::Unsafe));
             std::fs::write(&file, b"\xff").unwrap();
             assert_eq!(guard(), Err(Block::Unsafe));
-            std::fs::write(&file, multiboard::oversized(kind)).unwrap();
-            assert_eq!(guard(), Err(Block::Unsafe));
+            let padded = multiboard::oversized(kind);
+            std::fs::write(&file, &padded[..multiboard::MAX_BYTES]).unwrap();
+            assert_eq!(guard().map(|text| text.len()), Ok(multiboard::MAX_BYTES));
+            std::fs::write(&file, padded).unwrap();
+            assert!(matches!(guard(), Err(Block::Unsafe)));
             for bad in multiboard::rejected_samples(kind, child) {
                 std::fs::write(&file, &bad).unwrap();
                 assert!(guard().is_err(), "{bad}");

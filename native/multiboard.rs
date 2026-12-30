@@ -518,7 +518,11 @@ pub fn rejected_samples(kind: &str, child: &str) -> Vec<String> {
 #[cfg(test)]
 #[test]
 fn f020_tree_limits_include_words_and_lists() {
-    let text = format!("(kicad_mbsch {})", "(module x)".repeat(MAX_NODES / 3 + 1));
-    assert!(text.len() < MAX_BYTES);
-    assert!(tree(&text).is_err());
+    // Root list and tag, then three nodes per module. One extra word
+    // crosses the node limit while both inputs are below the byte limit.
+    let modules = "(module x)".repeat((MAX_NODES - 2) / 3);
+    assert!(tree(&format!("(kicad_mbsch {modules})")).is_ok());
+    let over = format!("(kicad_mbsch {modules} x)");
+    assert!(over.len() < MAX_BYTES);
+    assert!(tree(&over).is_err());
 }
