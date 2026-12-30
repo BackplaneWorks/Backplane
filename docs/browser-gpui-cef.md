@@ -67,6 +67,8 @@ Chromium's own on Windows and macOS and gpui's picker on Linux, popups as tabs, 
 - Also: `BACKPLANE_CEF_NO_GPU=1` (software only, for Xvfb), `BACKPLANE_CEF_CDP_PORT`, `BACKPLANE_CEF_PROFILE`.
 
 ## The agent and the hub
+- **Popups.** A browser-wide `Target.setAutoAttach` on this engine makes every window a page opens hang blank. Playwright sends one, so the helper answers it itself
+  and attaches each page by its target once it is a page (`tools/browser/src/bunws.ts` `LateAttach`). A popup opens as a tab and keeps its `window.opener`.
 - CEF's DevTools port is on loopback; the client sends `bots.browser {op: "attach"}` and the hub's browser helper (`tools/browser`, found beside the hub, in
   `~/.local/share/backplane`, or on PATH; dev builds ship it) attaches over CDP, so `preview_*` act on the page the person sees. The first mouse or key input takes the page over
   (`takeover`: the agent's calls wait for it); the hub hands it back 20 s after the last input, or when the person writes to the agent. Teach mode records native clicks.
@@ -95,7 +97,24 @@ and transfer controls apply once the hub has received the file.
 **Teach robot** records actions for review and saves a [browser task](teach.md).
 The recording indicator stays visible while the timeline is collapsed.
 
+## Signing in
+Google refuses its sign-in page in every embedded browser, and CEF is one (`accounts.google.com/…/signin/rejected`, "This browser or app may not be secure"). The page
+tells sites what it is (`Chromium`, `navigator.webdriver` false) and does not pretend to be Chrome. Instead the person signs in with their own browser
+(`viewers/signin.rs`):
+- On Google's sign-in page a line over the page offers **Sign in with Chrome** (or Edge, Brave, Chromium: the first one installed). The page's context menu has
+  **Sign in with your browser…** for any site, for example one that needs a passkey.
+- The site the sign-in is for opens in that browser, in a profile of Backplane's own beside the engine's (`signin-profile`, mode 0700), never the person's everyday profile.
+  It is kept, so the next site finds Google signed in there.
+- The person signs in and closes the window. The site's cookies (its registrable name and subdomains) and the local storage of its open pages go into the embedded
+  engine, and the tab opens the page they ended on. A sign-in that Google opened in a popup goes to the tab that opened it, and the popup closes.
+- Google's own session never comes over: for Google's sites the line opens the person's browser and nothing comes back. The agent works in the embedded page, so it
+  can use each site session that was brought in.
+- Not carried: IndexedDB and session storage (a site that keeps its session only there stays signed out), and sessions a site binds to one browser or device. With only Firefox
+  or Safari installed the site opens there and nothing comes back. The browser is read over a DevTools port on loopback while its window is open.
+- `BACKPLANE_SIGNIN_BROWSER` names another browser.
+
 ## Tests
+`test/cef/signin_e2e.py CLIENT HUB BROWSER` signs in to a local site with a real browser and checks that its session reaches the embedded page; `GOOGLE=1` does it from Google's real sign-in popup.
 `test/cef/agent_proof.py CLIENT HUB HELPER ASSETS OUT` runs on any desktop (Linux X11 or Wayland, macOS, Windows; e2e-macos.yml job `browser`, test/windows/rig/sess.sh on
 Windows): a hub with the stand-in agent, the Browser tab, and the agent's `preview_navigate`, `preview_click`, `preview_evaluate` and `preview_snapshot` (with its screenshot)
 against a local page, checked from the client's own report of its embedded page; it saves the window and the agent's screenshot.
@@ -107,6 +126,5 @@ and with a cef client whose runtime was taken away (it must start and fall back)
 shared `flock /tmp/bp-heavy.lock` rules.
 
 ## Known gaps
-- **Popups keep no opener:** `window.open` pages open as tabs and load, but `window.opener` is not set in them (red in the same script).
 - DevTools (F12) opens a window of Chromium's own, outside gpui. GPU rendering is untested on macOS and Windows beyond the proof runs; no video codecs.
 - Native Wayland: the client itself is X11-only (gpui's `x11` backend), so a Wayland desktop runs it, and Chromium, through XWayland.

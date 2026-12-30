@@ -53,7 +53,7 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
   the JetBrains Mono and Noto Sans CJK JP fonts embedded in the Linux client.
 
 Known limits include the following. The first click is not swallowed (it both takes over and reaches the page); no downloads/file dialogs/drag-and-drop; only `window.open` popups that CEF reports to
-`on_before_popup` become tabs (script popups lose their opener); teach-mode recording is not wired to native clicks; GPU path untested (Xvfb software).
+`on_before_popup` become tabs; teach-mode recording is not wired to native clicks; GPU path untested (Xvfb software).
 
 **Layout**: CEF reads `icudtl.dat`, the paks and the snapshot from the directory `libcef.so` was loaded from (the link's own directory, not its target's). A missing file is a
 failed CHECK inside `cef_initialize` that kills the process, so `Engine::start` links what is missing beside the executable from the runtime directory and refuses (the page

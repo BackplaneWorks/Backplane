@@ -155,7 +155,7 @@ impl BrowserPage {
             MenuAction::Save(url) => self.query_context(menu.x, menu.y, "save", &url, cx),
             MenuAction::SavePage => self.query_context(menu.x, menu.y, "page", "", cx),
             MenuAction::CopyImage(url) => self.query_context(menu.x, menu.y, "image", &url, cx),
-            MenuAction::Inspect => {}
+            MenuAction::SignIn(_) | MenuAction::Inspect => {}
         }
     }
 }
