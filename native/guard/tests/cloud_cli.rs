@@ -553,3 +553,51 @@ async fn link_and_connect_carry_a_request_end_to_end_and_unlink_cleans_up() {
     assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap(), json!({"event": "unlinked", "machineId": "", "server": false}));
 }
 
+/// The device id cannot be read: the server is asked nothing (a new id would be a second machine there), the reason is said, the file stays as
+/// it is, and once it can be read the link goes on with it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_id_that_cannot_be_read_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let (url, c) = cloud().await;
+    let home = Home::new("id-unread");
+    home.sign_in(&url);
+    let state = home.0.join("secrets").join("enterprise-autolink");
+    let file = state.join("device-id");
+    let mode = |m: u32| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(&file, "the-id-this-desktop-has-had\n").unwrap();
+    mode(0o000);
+    if std::fs::read(&file).is_ok() {
+        return; // root reads everything
+    }
+    let mut link = cmd(&home.0, &["link", "--json", "--name", "Desk", "--local-hub", &hub("hello").await]).spawn().unwrap();
+    let mut events = BufReader::new(link.stdout.take().unwrap()).lines();
+    let mut seen = vec![];
+    while seen.last().map(String::as_str) != Some("connected") {
+        let l = tokio::time::timeout(Duration::from_secs(30), events.next_line()).await.expect("link events").unwrap().expect("link still runs");
+        clean("link event", &l);
+        let v: Value = serde_json::from_str(&l).unwrap();
+        if v["event"] == "error" {
+            let why = v["reason"].as_str().unwrap();
+            assert!(why.starts_with("read ") && why.contains("device-id: "), "{why}");
+            assert!(c.seen.lock().unwrap().link_bodies.is_empty());
+            mode(0o600);
+        }
+        seen.push(v["event"].as_str().unwrap().to_string());
+    }
+    assert_eq!(seen, ["linking", "error", "linking", "linked", "connected"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the-id-this-desktop-has-had\n");
+    let s = c.seen.lock().unwrap();
+    assert_eq!(s.link_bodies.iter().map(|b| b["deviceId"].as_str().unwrap()).collect::<Vec<_>>(), ["the-id-this-desktop-has-had"]);
+    drop(s);
+    // a link that is current needs no id: started again without the right to read it, it connects and asks the server nothing
+    let _ = link.kill().await;
+    mode(0o000);
+    let mut link = cmd(&home.0, &["link", "--json", "--name", "Desk", "--local-hub", &hub("hello").await]).spawn().unwrap();
+    let mut events = BufReader::new(link.stdout.take().unwrap()).lines();
+    let l = tokio::time::timeout(Duration::from_secs(30), events.next_line()).await.expect("link events").unwrap().expect("link still runs");
+    assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["event"], "connected", "{l}");
+    assert_eq!(c.seen.lock().unwrap().link_bodies.len(), 1);
+    let _ = link.kill().await;
+}
