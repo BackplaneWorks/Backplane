@@ -655,12 +655,14 @@ object DataClient {
     private fun failover() {
         if (onHome || probing || downSince == 0L) return
         val home = homeLink ?: return; val main = links.firstOrNull()?.let { Pairing.key(it) } ?: return
-        val down = System.currentTimeMillis() - downSince
+        val outage = downSince
+        val down = System.currentTimeMillis() - outage
         if (!HubList.onHome(main, homeKey, false, down, true, false)) return
         probing = true
         scope.launch {
             try {
                 val up = answers(home)
+                if (downSince != outage || homeLink != home || links.firstOrNull()?.let { Pairing.key(it) } != main) return@launch
                 if (onHome || !HubList.onHome(main, homeKey, false, down, up, false)) return@launch
                 log("home", homeKey)
                 close(); onHome = true; reset(); loadCache(); connect()
@@ -669,7 +671,9 @@ object DataClient {
                         delay(10_000)
                         if (!onHome) return@launch
                         val m = links.firstOrNull() ?: return@launch
-                        if (!HubList.onHome(Pairing.key(m) ?: "", homeKey, true, 0, true, answers(m))) { log("back", Pairing.key(m) ?: ""); close(); leaveHome(); reset(); loadCache(); connect(); return@launch }
+                        val recovered = answers(m)
+                        if (!isActive || !onHome || homeLink != home || links.firstOrNull() != m) return@launch
+                        if (!HubList.onHome(Pairing.key(m) ?: "", homeKey, true, 0, true, recovered)) { log("back", Pairing.key(m) ?: ""); close(); leaveHome(); reset(); loadCache(); connect(); return@launch }
                     }
                 }
             } finally { probing = false }
