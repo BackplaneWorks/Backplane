@@ -129,9 +129,17 @@ export class WorkStrip {
         b.textContent = trs(r.label);
         b.addEventListener("click", () => {
           if ("open" in act) { this.onOpen(act.open); return; }
+          const thread = this.thread;
           b.disabled = true;
           this.said = "";
-          this.onAct(act).catch((e) => { this.said = e instanceof Error && e.message ? trs(e.message) : ""; this.render(); });
+          this.onAct(act).then(
+            () => { if (this.thread === thread) b.disabled = false; },
+            (e) => {
+              if (this.thread !== thread) return;
+              this.said = e instanceof Error && e.message ? trs(e.message) : "";
+              this.render();
+            },
+          );
         });
         row.appendChild(b);
       }
