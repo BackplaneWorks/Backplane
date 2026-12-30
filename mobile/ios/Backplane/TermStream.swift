@@ -1,5 +1,23 @@
 import Foundation
 
+struct TermListLoad {
+    private var request = 0
+    private(set) var problem = ""
+    private(set) var loaded = false
+
+    mutating func begin() -> Int {
+        request += 1
+        problem = ""
+        return request
+    }
+    mutating func finish(_ id: Int, error: String = "") -> Bool {
+        guard id == request else { return false }
+        problem = error
+        loaded = error.isEmpty
+        return loaded
+    }
+}
+
 // A terminal's output as the hub streams it (docs/PHONE-DATA.md, Terminals; native/host/src/term/stream.rs): each run `g` counts the bytes it printed, `o`, and every
 // live frame says where its bytes start. This is the offset rule (`merge`, the same cases as stream.rs's tests) and what a phone does with one push (`apply`).
 // Pure: no socket, no screen.

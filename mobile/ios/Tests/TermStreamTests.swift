@@ -5,6 +5,13 @@ import Foundation
 var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String, _ got: Any) { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 
+var listing = TermListLoad()
+let firstList = listing.begin()
+check(!listing.finish(firstList, error: "offline") && listing.problem == "offline", "failed list offers retry", listing)
+let nextList = listing.begin()
+check(listing.finish(nextList) && listing.loaded && listing.problem.isEmpty, "retry can return an empty list", listing)
+check(!listing.finish(firstList, error: "late") && listing.problem.isEmpty, "older answer cannot undo retry", listing)
+
 // stream.rs: frames_merge_by_offset
 check(TermStream.merge(held: 10, o: 10, len: 5) == .take(0), "merge: next frame", TermStream.merge(held: 10, o: 10, len: 5))
 check(TermStream.merge(held: 10, o: 8, len: 5) == .take(2), "merge: overlap", TermStream.merge(held: 10, o: 8, len: 5))

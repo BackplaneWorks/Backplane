@@ -187,11 +187,19 @@ struct DataTermsView: View {
     let client: DataClient
     let project: String
     @State private var rows: [DTermRow] = []
-    @State private var loaded = false
+    @State private var listing = TermListLoad()
     @State private var creating = false
     @State private var error = ""
 
-    private func load() async { if let r = await client.terms.list(project: project) { rows = r; loaded = true } }
+    private func load() async {
+        let id = listing.begin()
+        do {
+            let r = try await client.terms.list(project: project)
+            if !Task.isCancelled, listing.finish(id) { rows = r }
+        } catch {
+            if !Task.isCancelled { _ = listing.finish(id, error: error.localizedDescription) }
+        }
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -203,8 +211,14 @@ struct DataTermsView: View {
             }.padding(10)
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10) }
             DLine()
+            if !listing.problem.isEmpty {
+                HStack {
+                    Text(Tr.t(listing.problem)).dmono(12).foregroundStyle(BackplaneDesign.bad)
+                    Button(Tr.t("Retry")) { Task { await load() } }.buttonStyle(DButton(compact: true))
+                }.padding(10)
+            }
             if rows.isEmpty {
-                Text(Tr.t(loaded ? "No terminals." : "Loading…")).dmono(12).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                if listing.problem.isEmpty { Text(Tr.t(listing.loaded ? "No terminals." : "Loading…")).dmono(12).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).padding(14) }
                 Spacer(minLength: 0)
             } else {
                 List {
