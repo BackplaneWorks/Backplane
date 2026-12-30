@@ -199,6 +199,8 @@ export class ComposerView {
   private modelPickerOpen = false;
   private modelPickerLoading = false;
   private modelPickerSnap: PickerSnapshot | null = null;
+  private modelPickerContext = "";
+  private modelPickerGen = 0;
   private modelPickerQuery = "";
   private modelPickerFocusIdx = -1;
   private usageBtn: HTMLButtonElement;
@@ -899,10 +901,27 @@ export class ComposerView {
     });
   }
 
+  public setPickerContext(contextKey: string): void {
+    if (contextKey === this.modelPickerContext) return;
+    this.modelPickerContext = contextKey;
+    this.modelPickerSnap = null;
+    this.modelPickerGen++;
+  }
+
+  public invalidateModelPicker(): void {
+    this.modelPickerSnap = null;
+    this.modelPickerGen++;
+    if (this.modelPickerOpen) {
+      this.modelPickerLoading = true;
+      this.renderModelPicker(false);
+      void this.reloadModelPicker();
+    }
+  }
+
   public updateFavoriteModels(keys: string[]): void {
     if (!this.modelPickerSnap) return;
     this.modelPickerSnap = applyFavoriteKeysToSnapshot(this.modelPickerSnap, keys);
-    if (this.modelPickerOpen) this.renderModelPicker();
+    if (this.modelPickerOpen) this.renderModelPicker(true);
   }
 
   private async toggleModelPicker(): Promise<void> {
@@ -919,8 +938,8 @@ export class ComposerView {
     this.modelPickerEl.classList.remove("bp-hidden");
     this.modelBtn.classList.add("is-open");
     this.modelBtn.setAttribute("aria-expanded", "true");
-    this.modelPickerLoading = true;
-    this.renderModelPicker();
+    this.modelPickerLoading = !this.modelPickerSnap;
+    this.renderModelPicker(false);
     this.modelSearchInput.focus();
     await this.reloadModelPicker();
   }
@@ -928,18 +947,22 @@ export class ComposerView {
   private async reloadModelPicker(): Promise<void> {
     if (!this.cb.onLoadModelPicker) {
       this.modelPickerLoading = false;
-      this.renderModelPicker();
+      this.renderModelPicker(true);
       return;
     }
+    const gen = ++this.modelPickerGen;
+    const ctx = this.modelPickerContext;
     try {
       const raw = await this.cb.onLoadModelPicker();
-      if (!this.modelPickerOpen) return;
+      if (gen !== this.modelPickerGen || ctx !== this.modelPickerContext) return;
       this.modelPickerSnap = parsePickerResponse(raw, this.cb.getFavoriteModels?.() ?? []);
     } catch {
       // keep prior snapshot if reload failed
     } finally {
-      this.modelPickerLoading = false;
-      if (this.modelPickerOpen) this.renderModelPicker();
+      if (gen === this.modelPickerGen) {
+        this.modelPickerLoading = false;
+        if (this.modelPickerOpen) this.renderModelPicker(true);
+      }
     }
   }
 
@@ -1012,8 +1035,15 @@ export class ComposerView {
     return btn;
   }
 
-  private renderModelPicker(): void {
+  private renderModelPicker(preserveState = false): void {
     if (!this.modelPickerOpen) return;
+    const prevScroll = preserveState ? this.modelPickerBodyEl.scrollTop : 0;
+    let prevRowId = "";
+    if (preserveState && this.modelPickerFocusIdx >= 0) {
+      const prevItems = this.modelPickerFocusableButtons();
+      const cur = prevItems[this.modelPickerFocusIdx];
+      prevRowId = cur?.closest<HTMLElement>("[data-testid]")?.getAttribute("data-testid") ?? "";
+    }
     this.modelPickerFocusIdx = -1;
     if (!this.modelPickerSnap) {
       const empty = document.createElement("div");
@@ -1143,6 +1173,17 @@ export class ComposerView {
     }
     frag.appendChild(groupsWrap);
     this.modelPickerBodyEl.replaceChildren(frag);
+    if (preserveState) {
+      this.modelPickerBodyEl.scrollTop = prevScroll;
+      if (prevRowId) {
+        const items = this.modelPickerFocusableButtons();
+        const idx = items.findIndex((b) => b.closest<HTMLElement>("[data-testid]")?.getAttribute("data-testid") === prevRowId);
+        if (idx >= 0) {
+          this.modelPickerFocusIdx = idx;
+          items[idx].classList.add("is-kbd");
+        }
+      }
+    }
 
     if (vm.efforts.length > 0) {
       const effFrag = document.createDocumentFragment();
