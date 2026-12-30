@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 951777,
+  "totalAssetGzipBytes": 952374,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1222,7 +1222,7 @@
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "381dca3102706c5a6a87a7abdf2184a4e2ff7a384fe10d604a3320331bba97f5",
     "web/src/addproject.ts": "13c2f405c6c3a2bc5e24bfde57f4b1e0c7b4f4d8510ad9adbd615d7c23d6ed35",
-    "web/src/app.ts": "76f61dd51e09fb2dc1eb0dc04bf347508f56fffd2d684ce2da55c091303d59dd",
+    "web/src/app.ts": "a0c101d5edc56ad712dfff74562d4294a9d1dbe5b1be599fca1a8bde454d39f4",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/ask-words.ts": "19abc6a9f2754137ee860e940e37f788112b6ad9fe1d901f429e0814970db8a1",
     "web/src/bot-tasks.css": "be928c64a8b63cb4950e8010bec86d2fd0e1c9d04e6bc4d5b48e4dc9e10e084f",
@@ -1259,7 +1259,7 @@
     "web/src/focus.ts": "5579946fb185e0b49d3d8f02b6d7283e0ff22b13b0c4281ed82716053fea7c6e",
     "web/src/hub-update.ts": "2fcb8c20e44c345b3076ac9b3a295cec00ebf3beb687f738bb8b59547f15c31e",
     "web/src/i18n-format.ts": "b1b7c723edc4ee3802e5eb0dfd4277c28ed963df3e2df61bf75bd7f19aae2888",
-    "web/src/i18n.ts": "c84475c93b6d8305ba07f97d4e473a01c0e664bb4ded55a86a97ae1e333c2f68",
+    "web/src/i18n.ts": "07f3317121a5f2bc48d4329efa79075da70655f9ec2082325e300e3875e1d60f",
     "web/src/image-tokens.ts": "2943d3ef4d978d409343b6d3353a0914420fd7325f61079f3e861c736d3cc2d0",
     "web/src/image-upload.ts": "e4807ba3dec342a4ed1c96a24ff171f4f7f2c1d65bac1c396860ea036b5a211b",
     "web/src/index.html": "a661afef2f425bd880bccd134f90969b4d037cf455da827c921a99764ffd83a4",
@@ -1374,7 +1374,7 @@
     "web/src/viewers/terminal-state.ts": "bd25974e332dc7fb633e8d3baac46692c95fce411e0acc741b0c4987df3011e4",
     "web/src/viewers/terminal.ts": "2ff71ded013839e90651c18ab555e0b09a0d3bc838af5cfd3fcabeb5d2de5146",
     "web/src/viewers/viewer-lazy.ts": "4db65a5715237c7add5d638e297ae49963f1b913234523c8f4bb1f69db0f5ba3",
-    "web/src/viewers/viewer-pane.ts": "c24b160c6e03af98248abf8cf20ac01deca9ceba3a67154a6d6af99d0bb4eb71",
+    "web/src/viewers/viewer-pane.ts": "ebdb75b991b7ab3765617058ccfbc4634a258ec222a7cb65a67a506c0771c1a5",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "8b6601427506158a6cd40f233ed486aed84d1ad15b9bcd9068303643f624145a",
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
@@ -1393,7 +1393,7 @@
     "web/vendor/xterm/addon-fit.js": "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
     "web/vendor/xterm/xterm.css": "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
     "web/vendor/xterm/xterm.js": "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
-    "web/build.ts": "423e81f36c020022dd3c6571a2478368b6100b23af58ef4cb02775c851a43f34",
+    "web/build.ts": "f9c5f024ec44c03f05325f9200cf333f266871ecf516406812229542c66e29e5",
     "assets/providers/claude.svg": "2d6fda79eb18ddccca35b799eeb3cece0dfabc22520ce3b10abd25668df9fa93",
     "assets/providers/codex.svg": "71f7c8cae66142a92f69e2681dff60da996b64e1a64495a21e14c1ef40f3b277",
     "assets/providers/grok.svg": "752909b823c8d6e0262a7495b76a09950bcd11652a46c5796b47499ada6226ec",
@@ -1414,9 +1414,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1108322,
-      "gzipBytes": 328713,
-      "sha256": "58cd11176a24a773dd95053bd1400e6379dae2b425623a12a379e29fa77bfa51"
+      "bytes": 1101532,
+      "gzipBytes": 326710,
+      "sha256": "bffd05f8a125396f44b3a1b62a986eadd59ccc2598f30cdeceb1000e4837cf44"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1444,9 +1444,9 @@
       "sha256": "5b0f22a3329f59809216aabe58d8dbbedbd46d29e4a2373a727529daa2441a2c"
     },
     "assets/kicad-editor.js": {
-      "bytes": 91519,
-      "gzipBytes": 30336,
-      "sha256": "72ba9ba1b35826f8f76581ff58de8b327ad3a45be9426bbd6aa21c3d34aac447"
+      "bytes": 91580,
+      "gzipBytes": 30372,
+      "sha256": "162ffcdcb3a18fad9dff4a08c3c718154c5ca2ba19a88e818f3fb5fb223b06b9"
     },
     "assets/mesh-worker.js": {
       "bytes": 8411,
@@ -1459,9 +1459,9 @@
       "sha256": "23c849480377ea9b365a8c7bf83d83c598ab1c77410a96d2a1a371c5625e56d8"
     },
     "assets/pair.js": {
-      "bytes": 15348,
-      "gzipBytes": 5835,
-      "sha256": "bf5f7ebe0f16066898a6ef4c725e86f80227da42ad5c33bbbc39618d607abb22"
+      "bytes": 15407,
+      "gzipBytes": 5870,
+      "sha256": "81e74dfa9480a5ba8ad2ef5404a37b47ae9613b0a2ce2c197cdc85779e07f4d2"
     },
     "assets/solid3d.js": {
       "bytes": 22906,
@@ -1509,9 +1509,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 236411,
-      "gzipBytes": 79611,
-      "sha256": "ff93b375a003dcbef660cccd6280112744cfdaf2c116d1b8b62b5b54bd7459a9"
+      "bytes": 243423,
+      "gzipBytes": 82140,
+      "sha256": "e853ec9cc14cdb7d22a6bbf84b0b56b7e996f77aa4ed6dc07bac6b4604b1e56b"
     },
     "assets/wasm.css": {
       "bytes": 15137,

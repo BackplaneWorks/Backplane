@@ -105,7 +105,7 @@ import { mountViewerPane } from "./viewers/viewer-lazy";
 import { outsideLink } from "./ref-links";
 
 // What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
-export { folderSilent, onLocaleChange, refusedLine, t, trs } from "./i18n";
+export { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "./i18n";
 export { renderMarkdown } from "./md";
 export { editorButton, openEditor } from "./editor";
 export { mediaCopyButton } from "./media-copy";

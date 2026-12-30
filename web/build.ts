@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { gzipSync } from "node:zlib";
 
 const WEB_DIR = import.meta.dir;
@@ -434,7 +434,12 @@ async function buildInto(outDir: string): Promise<void> {
   // and so is the render studio, which only the KiCad editor's chunk holds
   const apart = new Set(["pair.ts", "cat-lounge.ts", "viewers/sexcrandr.ts", "viewers/studio-live.ts"].map((n) => join(SRC_DIR, n)));
   const i18nKeys = collectI18nKeys(tsFiles.filter((f) => !apart.has(f)));
-  const { source: i18nSource, fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
+  const { fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
+  // The viewer pane brings the words only it says (its browser, SolidCraft and mechanical views). Every other source must leave them alone.
+  const viewerWord = (k: string) => /^(web\.browser|solidcraft\.web|gpui\.mech)\./.test(k);
+  const early = literalI18nKeys(tsFiles.filter((f) => !f.startsWith(join(SRC_DIR, "viewers") + sep))).filter(viewerWord);
+  if (early.length) throw new Error(`the viewer pane's words are used before it is loaded: ${early.join(", ")}`);
+  const { source: i18nSource } = buildI18nBundle(i18nKeys.filter((k) => !viewerWord(k)));
 
   const i18nPlugin = (source: string): Bun.BunPlugin => ({
     name: "backplane-i18n",
@@ -530,7 +535,7 @@ async function buildInto(outDir: string): Promise<void> {
   const solid3dEntry = join(SRC_DIR, "viewers/solid3d.ts");
   const builds: Array<[readonly string[], string, Bun.BunPlugin[]?]> = [
     [entrypoints, i18nSource],
-    [[join(SRC_DIR, "viewers/viewer-pane.ts")], i18nSource, [viewerSharedPlugin]],
+    [[join(SRC_DIR, "viewers/viewer-pane.ts")], buildI18nBundle(i18nKeys.filter(viewerWord)).source, [viewerSharedPlugin]],
     [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
     // the cat lounge at the end of Settings, Agents: loaded by the first press on its paw, its words with it
     [[lounge], buildI18nBundle(literalI18nKeys([lounge])).source],
