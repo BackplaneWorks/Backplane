@@ -135,6 +135,7 @@ fn bound_says(marker: &str) -> String {
     format!("This draft is {} KB. A message can be at most 128 KB.", n.div_ceil(1024))
 }
 pub const BTW_EMPTY: &str = "Type your question after /btw.";
+pub const INTENT_UNREAD: &str = "The goal has not been read yet. Try again in a moment.";
 /// Intent.edit: what Edit puts in the composer: `/intent` and the text to change, the template for a project with none.
 pub fn intent_edit(intent: &str) -> String { format!("/intent\n{}", if intent.trim().is_empty() { "# Goal\n\n# Parts\n\n# Notes\n" } else { intent }) }
 
@@ -173,6 +174,9 @@ fn run(cx: &SendCtx, session: &Value, sel: &str, w: Word) -> ActOut {
         Word::Give => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("bots.give", json!({"thread": sel, "text": draft_of(session, sel).trim()}))] },
         Word::Secret(name) => ActOut { session_patch: json!({"drafts": {sel: "", "@sbox": if name.is_empty() { "+" } else { name.as_str() }, "@sbox.th": sel, "@sbox.err": "", "@f.sname": name}}), cmds: compose(cx.hub, sel, "") },
         // `/intent` alone has nothing to save, and saving nothing would empty the file: it opens the intent to edit
+        // (not read yet is not empty: the template, saved, would wipe the goal. A look is asked for here too: the view's own may have failed)
+        Word::Intent(body) if body.is_empty() && session["info"][format!("fab.intent:{sel}")].is_null() =>
+            ActOut { session_patch: json!({"rid": rid + 1}), cmds: [say(INTENT_UNREAD).cmds, vec![req("fab.look", json!({"thread": sel}))]].concat() },
         Word::Intent(body) if body.is_empty() => intent_borrow(cx.hub, session, sel),
         Word::Intent(body) => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("fab.intent", json!({"thread": sel, "text": body}))] },
         // `/project <repository address> [first message]`: the Add project dialog on Clone from git, at its destination step (commands/clone)
@@ -516,6 +520,17 @@ mod tests {    #[test] fn a_reply_is_a_counted_block_the_clients_take_apart() {
         let o = send(&cx(), &b).unwrap(); assert_eq!(says(&o), "This draft is 196 KB. A message can be at most 128 KB."); assert_eq!(o.session_patch, json!({}));
         let o = send(&SendCtx { bot_thread: true, ..cx() }, &session()).unwrap(); assert!(says(&o).contains("nothing was sent")); assert_eq!(o.session_patch, json!({}));
         let o = send(&cx(), &json!({"sel": "", "rid": 2, "drafts": {"": "hi"}})).unwrap(); assert!(!says(&o).is_empty());
+    }
+    #[test] fn a_bare_intent_offers_the_template_only_when_there_is_no_goal() {
+        let boxed = |o: &ActOut| o.cmds.iter().find(|c| c["type"] == "compose").map(|c| c["text"].as_str().unwrap().to_string());
+        let mut s = with("/intent"); let o = send(&cx(), &s).unwrap();
+        assert_eq!((says(&o), boxed(&o)), (INTENT_UNREAD, None)); assert_eq!(sent_method(&o).unwrap(), ("fab.look".into(), json!({"thread": T}))); assert_eq!(o.session_patch, json!({"rid": 3}), "the draft stays");
+        // the look's answer is in: pressed again, it opens the goal, or the template of a project that has none
+        for (goal, want) in [("# Goal\na lamp", "/intent\n# Goal\na lamp"), ("", "/intent\n# Goal\n\n# Parts\n\n# Notes\n")] {
+            crate::session::patch::merge(&mut s, &crate::present::ready::keep(&json!({"thread": T, "intent": goal, "goal": ""})).unwrap());
+            let o = send(&cx(), &s).unwrap(); assert_eq!((says(&o), boxed(&o).as_deref()), ("", Some(want))); assert!(sent_method(&o).is_none());
+        }
+        let o = send(&cx(), &with("/intent # Goal")).unwrap(); assert_eq!(sent_method(&o).unwrap().0, "fab.intent", "words of the person's own are saved as before");
     }
     #[test] fn give_keeps_its_text_until_the_hub_took_it() {
         let o = send(&cx(), &with("/give >x see this")).unwrap();
