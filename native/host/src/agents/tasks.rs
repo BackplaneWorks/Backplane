@@ -25,7 +25,7 @@ impl Agents {
         let (t, depth, default_task_effort, parent_pinned) = {
             let w = self.world().await;
             let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") };
-            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string(), super::review_mode::is_pinned(w.setting(&super::review_mode::review_key(thread))))
+            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string(), super::review_mode::is_pinned(&w.setting(&super::review_mode::review_key(thread))))
         };
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
         if prompt.trim().is_empty() { return fail("prompt is required") }
