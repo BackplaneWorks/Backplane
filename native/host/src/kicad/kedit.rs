@@ -724,6 +724,7 @@ fn fields_of(kind: &str, raw: &Value) -> Value {
 }
 /// The short row of one raw item: what an agent reads, and (the same keys) what `set` writes.
 pub fn row(kind: &str, raw: &Value, with_fields: bool) -> Value {
+    #[cfg(test)] tests::ROWS_MADE.with(|n| n.set(n.get() + 1));
     let id = raw["id"]["value"].as_str().unwrap_or("");
     let mut r = match kind {
         "shape" | "text" => graphics::row(kind, raw),
@@ -1541,6 +1542,23 @@ pub fn fill(msg: &mut Value, doc: &Value) {
         _ => {}
     }
 }
+fn find_page(n: usize, limit: usize, rows: impl Iterator<Item = Value>) -> Value {
+    let (mut kept, mut size) = (vec![], 0usize);
+    for mut r in rows.take(limit) {
+        let mut len = r.to_string().len();
+        if len > FIND_CHARS {
+            r = compact_raw_item(&r, FIND_CHARS);
+            len = r.to_string().len();
+        }
+        size += len;
+        if size > FIND_CHARS && !kept.is_empty() { break }
+        kept.push(r)
+    }
+    let shown = kept.len(); let mut out = json!({}); out["rows"] = Value::Array(kept);
+    if n > shown { out["total"] = json!(n); out["truncated"] = json!(n - shown); out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
+    out
+}
+
 /// Compact a single raw KiCad item if its JSON exceeds `max_chars`.
 pub fn compact_raw_item(raw: &Value, max_chars: usize) -> Value {
     let len = serde_json::to_string(raw).map(|s| s.len()).unwrap_or(0);
@@ -2738,18 +2756,25 @@ impl Run<'_> {
                 // KiCad shows a commit's changes only once it ends: a find after a change ends the commit so far, and its rows are the document as changed
                 self.settle(i).await?;
                 let wf = sel["fields"].as_bool().unwrap_or(false);
-                let rows: Vec<Value> = if kind == "pad" { let fsel = json!({"kind": "footprint", "ref": sel["ref"].clone()}); let fps = if sel["ref"].is_null() { self.items("footprint").await? } else { self.pick(&fsel).await? };
-                        fps.iter().flat_map(|(f, _)| pad_rows(f)).filter(|r| attrs::pad_matches(&sel, r)).collect() }
-                    else if sel["raw"].as_bool().unwrap_or(false) { self.pick(&sel).await?.into_iter().map(|(raw, _)| raw).collect() }
-                    else { self.pick(&sel).await?.iter().map(|(raw, _)| row(&kind, raw, wf)).collect() };
-                let n = rows.len(); let (mut kept, mut size) = (vec![], 0usize);
-                for r in rows.into_iter().take(limit) {
-                    let r = if r.to_string().len() > FIND_CHARS { compact_raw_item(&r, FIND_CHARS) } else { r };
-                    size += r.to_string().len(); if size > FIND_CHARS && !kept.is_empty() { break } kept.push(r)
+                let raw = sel["raw"].as_bool().unwrap_or(false);
+                // With only display options every item matches. The list length gives the
+                // total even when the character budget runs out before the row limit.
+                if kind != "pad" && sel.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "kind" | "fields" | "raw" | "limit"))) {
+                    let items = self.read(&kind).await?;
+                    return Ok(find_page(items.len(), limit, items.iter().map(|(item, _)| {
+                        if raw { item.clone() } else { row(&kind, item, wf) }
+                    })))
                 }
-                let shown = kept.len(); let mut out = json!({"rows": kept});
-                if n > shown { out["total"] = json!(n); out["truncated"] = json!(n - shown); out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
-                Ok(out)
+                let rows: Vec<Value> = if kind == "pad" {
+                    let picked;
+                    let fps = if sel["ref"].is_null() { self.read("footprint").await? } else {
+                        picked = self.pick(&json!({"kind":"footprint","ref":sel["ref"]})).await?;
+                        picked.as_slice()
+                    };
+                    fps.iter().flat_map(|(f, _)| pad_rows(f)).filter(|r| attrs::pad_matches(&sel, r)).collect()
+                } else if raw { self.pick(&sel).await?.into_iter().map(|(raw, _)| raw).collect() }
+                else { self.pick(&sel).await?.iter().map(|(raw, _)| row(&kind, raw, wf)).collect() };
+                Ok(find_page(rows.len(), limit, rows.into_iter()))
             }
             v @ ("move" | "set" | "flip") => {
                 // P2-5: addressable schematic/footprint field placement (`set`/`move` with `field`)
@@ -5792,6 +5817,29 @@ mod tests {
             assert!(k.run(json!([{"add": [at_pin(pin)]}, first, {"add": [at_pin(pin)]}])).unwrap_err().contains("no symbol"), "{pin}");
         }
     }
+    thread_local! { pub(super) static ROWS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+    #[test]
+    fn find_formats_only_the_page_and_counts_the_rest() {
+        let f = fake(None);
+        for options in [json!({"limit":1}), json!({"fields":true,"limit":2}), json!({"raw":true,"limit":1})] {
+            let mut all = options.clone();
+            all["kind"] = json!("footprint");
+            let mut filtered = all.clone();
+            filtered["ref"] = json!("*");
+            let expected = go(&f, json!({"ops":[{"find":filtered}]})).unwrap();
+            ROWS_MADE.with(|n| n.set(0));
+            let out = go(&f, json!({"ops":[{"find":all}]})).unwrap();
+            assert_eq!(out["results"], expected["results"]);
+            assert_eq!(out["results"][0]["total"], 3);
+            assert!(ROWS_MADE.with(|n| n.get()) <= 2);
+        }
+        COPIES.with(|n| n.set(0));
+        let pads = go(&f, json!({"ops":[{"find":"pad"}]})).unwrap();
+        assert_eq!(COPIES.with(|n| n.get()), 0);
+        assert_eq!(pads["results"], go(&f, json!({"ops":[{"find":{"kind":"pad","ref":"*"}}]})).unwrap()["results"]);
+    }
+
     #[test]
     fn clearance_checks_borrow_the_six_lists() {
         let f = Fake { board_rules: true, ..fake(None) };
