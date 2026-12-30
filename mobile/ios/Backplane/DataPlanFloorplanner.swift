@@ -385,10 +385,10 @@ struct DataPlanFloorplannerView: View {
                 Spacer(minLength: 4)
                 HStack(spacing: 0) {
                     toggleChip(Tr.k("gpui.bots.recall.on"), active: panel.on) {
-                        Task { try? await client.planEnable(pro, on: true) }
+                        planAction { try await client.planEnable(pro, on: true) }
                     }
                     toggleChip(Tr.k("gpui.bots.recall.off"), active: !panel.on) {
-                        Task { try? await client.planEnable(pro, on: false) }
+                        planAction { try await client.planEnable(pro, on: false) }
                     }
                 }
             }
@@ -402,10 +402,16 @@ struct DataPlanFloorplannerView: View {
         }
     }
 
+    private func planAction(_ send: @escaping @MainActor () async throws -> Void) {
+        Task { @MainActor in
+            if let problem = await PlanFloorplannerLogic.actionFailure(send) { errMsg = problem }
+        }
+    }
+
     private func triggerPrimaryAction(_ action: String, blockerId: String, pro: String) {
         switch action {
         case "enable":
-            Task { try? await client.planEnable(pro, on: true) }
+            planAction { try await client.planEnable(pro, on: true) }
         case "generate", "use_seed":
             Task {
                 do { try await client.planSeed(pro, redo: false) }
@@ -417,11 +423,11 @@ struct DataPlanFloorplannerView: View {
                 catch { errMsg = error.localizedDescription }
             }
         case "stop":
-            Task { try? await client.planStop(pro) }
+            planAction { try await client.planStop(pro) }
         case "resume":
-            Task { try? await client.planResume(pro) }
+            planAction { try await client.planResume(pro) }
         case "verify":
-            Task { try? await client.planVerify(pro) }
+            planAction { try await client.planVerify(pro) }
         case "redo":
             Task {
                 do { try await client.planSeed(pro, redo: true) }
@@ -593,11 +599,11 @@ struct DataPlanFloorplannerView: View {
                             Spacer(minLength: 4)
                             if hasAwait {
                                 Button(Tr.k("gpui.mgmt.plan.layer")) {
-                                    Task { try? await client.planApprove(pro, layer: l.layer, ids: [], approve: true) }
+                                    planAction { try await client.planApprove(pro, layer: l.layer, ids: [], approve: true) }
                                 }
                                 .buttonStyle(DButton(compact: true))
                                 Button(Tr.k("gpui.mgmt.plan.reject")) {
-                                    Task { try? await client.planApprove(pro, layer: l.layer, ids: [], approve: false) }
+                                    planAction { try await client.planApprove(pro, layer: l.layer, ids: [], approve: false) }
                                 }
                                 .buttonStyle(DButton(compact: true))
                             }
@@ -642,11 +648,11 @@ struct DataPlanFloorplannerView: View {
                                 HStack(spacing: 6) {
                                     if it.state == "proposed" || it.state == "edited" {
                                         Button(Tr.k("android.hub.machines.approve")) {
-                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
+                                            planAction { try await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
                                         }
                                         .buttonStyle(DButton(compact: true))
                                         Button(Tr.k("gpui.mgmt.plan.reject")) {
-                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: false) }
+                                            planAction { try await client.planApprove(pro, layer: "", ids: [it.id], approve: false) }
                                         }
                                         .buttonStyle(DButton(compact: true))
                                     } else if it.state == "blocked" {
@@ -656,12 +662,12 @@ struct DataPlanFloorplannerView: View {
                                         .buttonStyle(DButton(compact: true))
                                     } else if it.state == "failed" {
                                         Button(Tr.k("tools.retry")) {
-                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
+                                            planAction { try await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
                                         }
                                         .buttonStyle(DButton(compact: true))
                                     } else if it.state == "rejected" {
                                         Button(Tr.k("android.hub.machines.approve")) {
-                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
+                                            planAction { try await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
                                         }
                                         .buttonStyle(DButton(compact: true))
                                     }
@@ -737,11 +743,11 @@ struct DataPlanFloorplannerView: View {
                 .accessibilityIdentifier("plan.fit")
                 if hasAwaiting {
                     Button(Tr.k("android.hub.machines.approve")) {
-                        Task { try? await client.planApprove(pro, layer: curLayer, ids: [], approve: true) }
+                        planAction { try await client.planApprove(pro, layer: curLayer, ids: [], approve: true) }
                     }
                     .buttonStyle(DButton(compact: true))
                     Button(Tr.k("gpui.mgmt.plan.reject")) {
-                        Task { try? await client.planApprove(pro, layer: curLayer, ids: [], approve: false) }
+                        planAction { try await client.planApprove(pro, layer: curLayer, ids: [], approve: false) }
                     }
                     .buttonStyle(DButton(compact: true))
                 }

@@ -7,6 +7,12 @@ func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } 
 
 check(PlanNoteDraft.afterSuccess(pageError: "refused", noteError: "refused").isEmpty, "retry clears the note error behind the sheet")
 check(PlanNoteDraft.afterSuccess(pageError: "another error", noteError: "refused") == "another error", "retry preserves unrelated errors")
+let refusal = await PlanFloorplannerLogic.actionFailure {
+    throw NSError(domain: "plan", code: 1, userInfo: [NSLocalizedDescriptionKey: "not allowed"])
+}
+check(refusal == "not allowed", "a refused plan button gives the hub's reason")
+let accepted = await PlanFloorplannerLogic.actionFailure {}
+check(accepted == nil, "successful plan actions have no error")
 var note = PlanNoteDraft(text: "  keep clear ", busy: true)
 check(!note.finish(error: "refused") && note.text == "  keep clear " && !note.busy && note.problem == "refused", "refusal preserves draft for retry")
 check(note.finish(error: nil) && note.text.isEmpty && note.problem.isEmpty, "dismiss on acceptance")
