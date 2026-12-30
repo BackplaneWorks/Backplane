@@ -673,3 +673,14 @@ async fn a_kept_terminal_makes_room_the_longest_lost_first() {
     t.new_machine_shell(d, 80, 20).await.unwrap(); assert!(t.new_machine_shell(d, 80, 20).await.is_err());
     t.close_machine_shells(d).await;
 }
+
+#[tokio::test]
+async fn a_saved_screen_cannot_accept_input() {
+    let (hub, home, _work) = hub_in("closed-input").await;
+    let key = emb::key("t1", "old");
+    std::fs::write(home.join("terms").join(&*crate::plat::fs::file_name(&key)), b"80x24\tstopped\nhello").unwrap();
+    assert!(get(&hub).unwrap().read_known(&key).await);
+    let (ok, reply) = tools::call(&hub, "t1", "terminal_send", &json!({"id":"old","text":"x"})).await.unwrap();
+    assert!(!ok && reply["error"].is_string() && reply.get("sent").is_none());
+    assert_eq!(rpc(&hub, "term.input", json!({"thread":key,"b":[120]})).await["ok"], false);
+}
