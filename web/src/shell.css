@@ -1049,7 +1049,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-ask-q { font-weight: 600; white-space: pre-wrap; }
 .bp-ask-top { display: flex; align-items: flex-start; gap: 8px; }
 .bp-ask-top > :first-child { flex: 1; min-width: 0; }
-.bp-ask-dismiss { flex: none; margin: -4px -6px -4px auto; padding: 4px 6px; background: none; border: 0; color: var(--dim); font-size: 11px; }
+.bp-ask-dismiss { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -6px -4px auto; padding: 0; background: none; border: 0; color: var(--dim); font-size: 16px; line-height: 1; }
 .bp-ask-dismiss:hover { background: none; color: var(--text); }
 .bp-ask-browser { display: none; align-self: flex-start; }
 .bp-browser-offered .bp-ask-browser { display: inline-flex; }

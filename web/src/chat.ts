@@ -2327,7 +2327,9 @@ export class ChatView {
         dismiss.type = "button";
         dismiss.className = "bp-ask-dismiss";
         dismiss.setAttribute("data-testid", `ask-dismiss-${ask.id}`);
-        dismiss.textContent = trs("Dismiss");
+        dismiss.textContent = "×";
+        dismiss.title = t("approval.dismiss", "Dismiss");
+        dismiss.setAttribute("aria-label", dismiss.title);
         dismiss.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, ""));
         top.appendChild(dismiss);
         // Escape inside the card dismisses it too, but never throws typed words away: with some, it only gives the keyboard back

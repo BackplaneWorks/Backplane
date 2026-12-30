@@ -228,8 +228,14 @@ try {
   assert.deepEqual(await page.evaluate(() => window.answers), []);
   await card.locator(".bp-ask-other button.primary").click();
   assert.deepEqual(await page.evaluate(() => window.answers), [["multi", "A, G, extra"]]);
-  // Dismiss is the empty answer; Escape in the card is the same, unless something is typed there.
-  await card.getByTestId("ask-dismiss-multi").click();
+  // The × in the card's corner is the empty answer; Escape in the card is the same, unless something is typed there.
+  const x = card.getByRole("button", { name: "Dismiss", exact: true });
+  assert.equal(await x.textContent(), "×");
+  assert.deepEqual(await x.evaluate((el) => {
+    const b = el.getBoundingClientRect(), c = el.closest(".bp-ask-card").getBoundingClientRect();
+    return { square: b.width === b.height && b.width >= 24, corner: c.right - b.right < 16 && b.top - c.top < 16 };
+  }), { square: true, corner: true });
+  await x.click();
   assert.deepEqual(await page.evaluate(() => window.answers.splice(0)), [["multi", "A, G, extra"], ["multi", ""]]);
   await card.locator("input").press("Escape");
   assert.deepEqual(await page.evaluate(() => window.answers), [], "typed words are kept");
@@ -254,7 +260,9 @@ try {
     modal: document.querySelectorAll("[aria-modal], [role=dialog]").length,
     outside: [...document.querySelectorAll(".bp-ask-card")].filter((el) => !el.closest("#chat .bp-timeline-scroll") && !el.closest("#reports")).length,
     dismissed: document.querySelector('[data-testid="ask-old"] .bp-ask-answered').textContent,
-  })), { focus: true, modal: 0, outside: 0, dismissed: "Dismissed" });
+    // only an open question has the ×: a dismissed one stays dismissed, and a proposal (as an approval) is accepted or declined by name
+    crosses: [...document.querySelectorAll("#chat .bp-ask-dismiss")].map((el) => el.dataset.testid),
+  })), { focus: true, modal: 0, outside: 0, dismissed: "Dismissed", crosses: ["ask-dismiss-q2"] });
   if (process.env.SHOT) await page.locator("#chat").screenshot({ path: process.env.SHOT });
   await page.getByTestId("proposal-item-1").click();
   await page.getByTestId("proposal-accept").click();
