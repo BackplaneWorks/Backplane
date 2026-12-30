@@ -36,6 +36,8 @@ class TFrame(val g: Long?, val o: Long?, val b: ByteArray, val from: Long?, val 
 
 /** The screen a phone holds for one terminal: the emulator, the run and offset it is at, and the state the hub last said. */
 class TermScreen(cols: Int = 80, rows: Int = 24) {
+    var stopping = false
+    var stopError = ""
     var vt = Vt(cols, rows); private set
     /** the run held (0: none yet) and the bytes of it held (-1: none) */
     var g = 0L; private set

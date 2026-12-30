@@ -104,7 +104,22 @@ object Terms {
         ch.trySend(bytes)
     }
     fun resize(key: String, cols: Int, rows: Int) { scope.launch { runCatching { DataClient.call("term.resize", JSONObject().put("key", key).put("cols", cols).put("rows", rows)) } } }
-    fun stop(key: String) { scope.launch { runCatching { DataClient.call("term.stop", JSONObject().put("key", key)) } } }
+    fun stop(key: String) {
+        val sc = screen(key)
+        if (sc.stopping) return
+        sc.stopping = true
+        sc.stopError = ""
+        bump(key)
+        scope.launch {
+            try { DataClient.call("term.stop", JSONObject().put("key", key)) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { sc.stopError = e.message ?: Msg.android_failed_generic }
+            finally {
+                sc.stopping = false
+                if (screens[key] === sc) bump(key)
+            }
+        }
+    }
 
     // ---- the Terminals list
     data class Row(val key: String, val kind: String, val title: String, val state: String, val running: Boolean, val cwd: String, val at: Long)
