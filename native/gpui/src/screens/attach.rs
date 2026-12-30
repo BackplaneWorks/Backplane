@@ -163,7 +163,7 @@ impl Uploads {
         match path {
             Some(path) => {
                 self.previews.name(&id, path);
-                if is_image(path) { self.paths.lock().unwrap().push(path.to_owned()); }
+                if !thread.starts_with("room:") || is_image(path) { self.paths.lock().unwrap().push(path.to_owned()); }
                 for g in self.going.lock().unwrap().iter_mut().filter(|g| g.id == id) { g.path = Some(path.to_owned()); }
             }
             None => { self.previews.detach(&id); self.going.lock().unwrap().retain(|g| g.id != id); }
@@ -263,7 +263,7 @@ pub fn room_target(bot: &Value) -> Option<String> {
 pub fn raw_id(id: &str) -> &str { id.rsplit('|').next().unwrap_or(id) }
 
 pub fn ext_of_name(name: &str) -> String { name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default() }
-fn is_image(name: &str) -> bool { matches!(ext_of_name(name).as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") }
+pub(super) fn is_image(name: &str) -> bool { matches!(ext_of_name(name).as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp") }
 pub fn pictures(thread: &Value) -> Vec<String> {
     thread["attaching"].as_array().into_iter().flatten().filter(|a| a["image"] == true).map(|a| string(a, "path")).collect()
 }
@@ -291,7 +291,7 @@ impl Attacher {
     /// The hub will not list the uploaded file `path`: nothing waits for it any longer.
     pub fn give_up(&mut self, path: &str) {
         for b in &self.batches { b.paths.lock().unwrap().retain(|p| p != path); }
-        self.batches.retain(Batch::active);
+        self.batches.retain(Batch::pending);
         self.previews.detach(path);
     }
     /// The files of `thread` as the hub lists them, while it has not said so itself.
@@ -314,7 +314,7 @@ impl Attacher {
         let Some(t) = self.target.clone() else { return Ok(()) };
         // the hub's own id: a screen over several hubs names a thread "<hub>|<id>", and the hub (and `show`) know only the id
         let thread = raw_id(thread).to_string();
-        self.batches.retain(Batch::active);
+        self.batches.retain(Batch::pending);
         let up = Uploads { tx: tx.clone(), t, thread: thread.clone(), cap, current: self.current.clone(), paths: Default::default(), going: Default::default(), previews: self.previews.clone(), images: images.clone() };
         self.batches.push(Batch { thread, at, draft: draft.to_owned(), paths: up.paths.clone(), going: up.going.clone() });
         match ev {
@@ -657,17 +657,24 @@ mod tests {
             let (mut s, _) = l.accept().unwrap(); let mut buf = Vec::new(); let mut chunk = [0u8; 4096];
             loop { let n = s.read(&mut chunk).unwrap(); buf.extend_from_slice(&chunk[..n]); if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") { if buf.len() >= p + 4 + 5 { break; } } }
             let text = String::from_utf8_lossy(&buf).to_string(); assert!(text.ends_with("hello"), "{text}");
-            let body = "{\"attached\":\"/a/b.png\",\"thread\":\"t1\"}";
+            let body = "{\"attached\":\"/a/b.pdf\",\"thread\":\"t1\"}";
             write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let current: Current = Arc::new(Mutex::new("t1".into()));
         let up = uploads(tx, Target { addr, token: "t".into(), tls: false }, DEFAULT_CAP, current);
-        std::thread::spawn(move || up.run(vec![("b.png".into(), bytes(b"hello"))], up.images.making()));
+        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: up.paths.clone(), going: up.going.clone() };
+        let worker = std::thread::spawn(move || up.run(vec![("b.pdf".into(), bytes(b"hello"))], up.images.making()));
         let wait = |rx: &mut tokio::sync::mpsc::Receiver<Command>| { for _ in 0..200 { if let Ok(c) = rx.try_recv() { return c; } std::thread::sleep(Duration::from_millis(25)); } panic!("no command") };
         match wait(&mut rx) { Command::Action(a, v) => { assert_eq!(a, "attach-up"); assert!(v.contains("\"size\":5")); } c => panic!("{c:?}") }
-        match wait(&mut rx) { Command::Action(a, v) => { assert_eq!(a, "attach-end"); assert!(v.contains("/a/b.png")); } c => panic!("{c:?}") }
-        server.join().unwrap();
+        match wait(&mut rx) { Command::Action(a, v) => { assert_eq!(a, "attach-end"); assert!(v.contains("/a/b.pdf")); } c => panic!("{c:?}") }
+        server.join().unwrap(); worker.join().unwrap();
+        assert!(batch.pending());
+        assert!(!batch.active());
+        let mut a = Attacher::new(None);
+        a.batches.push(batch);
+        a.give_up("/a/b.pdf");
+        assert!(a.batches.is_empty());
     }
     #[test] fn over_the_cap_announces_but_never_uploads_and_a_switch_drops_the_end() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);

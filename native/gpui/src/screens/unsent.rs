@@ -677,7 +677,15 @@ mod silent_tests {
                 };
                 let kept = |list: &std::path::Path| Unsent::open(list.into()).items.into_iter().map(|i| i.text).collect::<Vec<_>>();
                 a.receive(picture(&["/a.png"], Value::Null), cx);
+                // The PDF has finished uploading but the view has not listed it yet.
+                let pdf = || crate::screens::image_tokens::Batch {
+                    thread: "t1".into(), at: 0, draft: String::new(), going: Default::default(),
+                    paths: std::sync::Arc::new(std::sync::Mutex::new(vec!["/file.pdf".into()])),
+                };
+                a.screens.attacher.batches.push(pdf());
                 press(a, "look", cx);
+                a.receive(Event::Data("attach-lost", json!("/file.pdf")), cx);
+                assert!(a.screens.attacher.batches.is_empty());
                 assert_eq!(kept(&list), ["look\n\n[attachment: /a.png]"], "words and picture are on the disk at the press"); // i18n-ok: test
                 assert_eq!(a.data["thread"]["attaching"], json!([]), "the picture went with it"); // i18n-ok: test
                 a.receive(picture(&["/a.png"], Value::Null), cx); // an answer from before the press still lists it
@@ -701,6 +709,20 @@ mod silent_tests {
                 let (mut asked, mut composed) = (0, 0);
                 while let Ok(c) = rx.try_recv() { match c { Command::Ask(m, ..) if m == "turn.start" => asked += 1, Command::Send(_) => composed += 1, _ => {} } }
                 assert_eq!((asked, composed), (1, 0), "one is on its way, and none waits for the hub to put it together"); // i18n-ok: test
+                a.status = "Connected".into();
+                a.receive(picture(&[], Value::Null), cx);
+                a.screens.attacher.batches.push(pdf());
+                let launch = "/spawn demo opus check";
+                a.input.update(cx, |i, cx| i.set(launch.into(), cx));
+                a.do_send(cx);
+                assert!(a.screens.projects.launching.is_none());
+                a.receive(Event::Picture(json!({"shown":{"thread":{"id":"t1","entries":[],
+                    "attaching":[{"path":"/file.pdf","image":false}]}}}), Default::default()), cx);
+                assert_eq!(a.input.read(cx).content.as_str(), launch);
+                a.do_send(cx);
+                assert!(a.screens.projects.launching.is_some());
+                assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|cmd| matches!(cmd,
+                    Command::Rpc(_, p, "composer-launch") if p.0["text"] == "/spawn demo opus check\n\n[attachment: /file.pdf]")));
             }).unwrap();
             println!("ALL SAID");
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();

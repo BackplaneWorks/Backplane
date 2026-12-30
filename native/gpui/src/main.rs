@@ -890,7 +890,7 @@ impl Backplane {
                 self.error=crate::i18n::trs("Not connected");
             } else if self.screens.projects.launching.is_some() {
                 self.note=crate::i18n::trs("Sending…");
-            } else if self.project_page.is_none() && self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.active()) {
+            } else if self.project_page.is_none() && self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.pending()) {
                 // a file still going up: as with a message, Send waits for it
             } else {
                 // the files above the box go with the new thread's first message
