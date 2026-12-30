@@ -273,6 +273,11 @@ pub fn project_added(result: &Value) -> Vec<(String, Vec<String>)> {
 pub fn run(spec: &Value, base: &Path) -> Result<(Value, Vec<PathBuf>), String> {
     let mut out = serde_json::Map::new();
     let mut written: Vec<PathBuf> = vec![];
+    // Check before writing any documents. Read again at insertion to keep intervening edits.
+    if let Some(pj) = spec.get("project").and_then(Value::as_str) {
+        let prj = resolve(base, pj, "PrjPcb")?;
+        project_bytes(&prj, &target_paths(spec, base))?;
+    }
     let mut fp_lib_name = String::new();
     if let Some(p) = spec.get("pcblib") {
         let path = resolve(base, s(p, "path"), "PcbLib")?;
@@ -374,10 +379,30 @@ pub fn run(spec: &Value, base: &Path) -> Result<(Value, Vec<PathBuf>), String> {
 fn r3(v: f64) -> f64 { (v * 1000.0).round() / 1000.0 }
 fn is_ground(net: &str) -> bool { let n = net.to_ascii_uppercase(); n.contains("GND") || n == "VSS" || n == "0V" || n.ends_with("_GND") }
 
+fn project_bytes(prj: &Path, docs: &[PathBuf]) -> Result<Option<Vec<u8>>, String> {
+    let raw = crate::kept::read(prj).map_err(|e| format!("Cannot read {}: {e}", prj.display()))?;
+    let dir = prj.parent().unwrap_or(Path::new(""));
+    if raw.as_ref().is_some_and(|b| std::str::from_utf8(b).is_err())
+        && docs.iter().filter(|p| p.as_path() != prj).filter_map(|p| p.strip_prefix(dir).ok()).any(|p| !p.to_string_lossy().is_ascii()) {
+        return Err(format!("{} is not UTF-8. Use an ASCII document path.", prj.display()))
+    }
+    Ok(raw)
+}
+
 /// Adds documents to a project file (made when missing), relative to its folder with Windows separators. Returns the added.
 pub fn add_to_project(prj: &Path, docs: &[PathBuf]) -> Result<Vec<String>, String> {
-    let raw = std::fs::read(prj).ok();
-    let text = raw.as_ref().map(|b| String::from_utf8_lossy(b.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(b)).into_owned()).unwrap_or_else(|| "[Design]\r\nVersion=1.0\r\nHierarchyMode=0\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n".into());
+    let raw = project_bytes(prj, docs)?;
+    let original = raw.as_deref().unwrap_or(b"\xEF\xBB\xBF[Design]\r\nVersion=1.0\r\nHierarchyMode=0\r\nChannelRoomNamingStyle=0\r\nOutputPath=Project Outputs\r\n");
+    // Parse only to locate the insertion line. Never re-encode the old parameters or line endings.
+    let wide = original.starts_with(&[0xff, 0xfe]) || original.starts_with(&[0xfe, 0xff]);
+    let little = original.first() == Some(&0xff);
+    let view = if wide {
+        let units: Vec<u16> = original.chunks_exact(2).map(|b| if little {
+            u16::from_le_bytes([b[0], b[1]])
+        } else { u16::from_be_bytes([b[0], b[1]]) }).collect();
+        std::borrow::Cow::Owned(String::from_utf16_lossy(&units))
+    } else { String::from_utf8_lossy(original) };
+    let text = view.trim_start_matches('\u{feff}');
     let have: Vec<String> = super::super::prj::documents(&text).iter().map(|d| d.to_lowercase()).collect();
     let dir = prj.parent().unwrap_or(Path::new(""));
     let mut n = text.lines().filter_map(|l| l.trim().strip_prefix("[Document").and_then(|r| r.strip_suffix(']')).and_then(|d| d.parse::<u32>().ok())).max().unwrap_or(0);
@@ -398,14 +423,21 @@ pub fn add_to_project(prj: &Path, docs: &[PathBuf]) -> Result<Vec<String>, Strin
     let is_doc = |i: usize| lines[i].trim().to_ascii_lowercase().strip_prefix("[document").map_or(false, |r| r.trim_end_matches(']').chars().all(|c| c.is_ascii_digit()) && r.len() > 1);
     let after = starts.iter().rev().find(|&&i| is_doc(i)).or(starts.first()).copied();
     let cut = match after { Some(i) => starts.iter().find(|&&j| j > i).copied().unwrap_or(lines.len()), None => lines.len() };
-    let mut head: Vec<&str> = lines[..cut].to_vec();
-    while head.last().map_or(false, |l| l.trim().is_empty()) { head.pop(); }
-    let mut body = head.join("\r\n");
-    body.push_str(&add);
-    if cut < lines.len() { body.push_str("\r\n"); body.push_str(&lines[cut..].join("\r\n")); }
-    body.push_str("\r\n");
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend(body.into_bytes());
+    let at = if cut == lines.len() { original.len() } else if wide {
+        view.split_inclusive('\n').take(cut).map(|l| l.encode_utf16().count() * 2).sum()
+    } else {
+        original.split_inclusive(|b| *b == b'\n').take(cut).map(|l| l.len()).sum()
+    };
+    let mut bytes = Vec::new();
+    if !add.is_ascii() && !original.starts_with(b"\xef\xbb\xbf") {
+        // A non-ASCII insertion already requires UTF-8. Tell Altium to use it.
+        bytes.extend_from_slice(b"\xef\xbb\xbf");
+    }
+    bytes.extend_from_slice(&original[..at]);
+    if wide {
+        bytes.extend(add.encode_utf16().flat_map(|u| if little { u.to_le_bytes() } else { u.to_be_bytes() }));
+    } else { bytes.extend_from_slice(add.as_bytes()) }
+    bytes.extend_from_slice(&original[at..]);
     super::save(&prj.to_string_lossy(), &bytes)?;
     Ok(added)
 }
@@ -414,6 +446,46 @@ pub fn add_to_project(prj: &Path, docs: &[PathBuf]) -> Result<Vec<String>, Strin
 mod tests {
     use super::*;
     fn tmp() -> crate::plat::tmp::TempDir { let d = crate::plat::tmp::dir("altw"); std::fs::create_dir_all(&d).unwrap(); d }
+    #[test] fn project_edit_inserts_without_rewriting_any_old_bytes() {
+        let t = tmp();
+        let prj = t.join("P.PrjPcb");
+        let head = b"[Design]\nName=Caf\xe9\r\n\n";
+        let tail = b"[Parameter1]\r\nName=Location\nValue=Caf\xe9";
+        let original = [head.as_slice(), tail.as_slice()].concat();
+        std::fs::write(&prj, &original).unwrap();
+        assert!(add_to_project(&prj, &[t.join("Café.SchDoc")]).is_err());
+        assert_eq!(std::fs::read(&prj).unwrap(), original);
+        assert_eq!(add_to_project(&prj, &[t.join("A.SchDoc")]).unwrap(), ["A.SchDoc"]);
+        let mut bytes = std::fs::read(&prj).unwrap();
+        assert!(bytes[head.len()..].starts_with(b"\r\n[Document1]\r\nDocumentPath=A.SchDoc\r\n"));
+        bytes.drain(head.len()..bytes.len() - tail.len());
+        assert_eq!(bytes, original);
+    }
+    #[test] fn an_accented_path_marks_an_unmarked_utf8_project() {
+        let t = tmp();
+        let prj = t.join("P.PrjPcb");
+        let old = "[Design]\nName=Café\n";
+        std::fs::write(&prj, old).unwrap();
+        add_to_project(&prj, &[t.join("A.SchDoc")]).unwrap();
+        let ascii = std::fs::read_to_string(&prj).unwrap();
+        assert!(ascii.starts_with(old));
+        add_to_project(&prj, &[t.join("Café.SchDoc")]).unwrap();
+        let text = std::fs::read_to_string(&prj).unwrap();
+        assert!(text.strip_prefix('\u{feff}').unwrap().starts_with(&ascii));
+        assert!(text.contains("DocumentPath=Café.SchDoc"));
+    }
+    #[test] fn wide_project_keeps_its_encoding() {
+        let t = tmp();
+        let prj = t.join("P.PrjPcb");
+        let wide = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>();
+        let head = wide("\u{feff}[Design]\nName=Café\n");
+        let tail = wide("[Parameter1]\nName=Location");
+        std::fs::write(&prj, [head.as_slice(), tail.as_slice()].concat()).unwrap();
+        add_to_project(&prj, &[t.join("B.SchDoc")]).unwrap();
+        let bytes = std::fs::read(&prj).unwrap();
+        assert!(bytes.starts_with(&head) && bytes.ends_with(&tail));
+        assert!(bytes[head.len()..].starts_with(&wide("\r\n[Document1]\r\nDocumentPath=B.SchDoc")));
+    }
     #[test] fn project_edit_keeps_the_rest() {
         let t = tmp();
         let base = t.path().to_path_buf();
