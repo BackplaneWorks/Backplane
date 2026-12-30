@@ -4024,6 +4024,16 @@ function mountApp(): void {
       return;
     }
     switch (p.k) {
+      // the bots or the plain rooms moved: the Crew list is read again, and the projects' rows with their rooms
+      case "bots": {
+        void hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).then((res) => {
+          bots = res.bots ?? [];
+          rooms = res.rooms ?? [];
+          sidebar.setData(projects, threads, bots, rooms);
+        }).catch(() => undefined);
+        scheduleSectionsRefresh();
+        break;
+      }
       case "project": {
         const proj = p.project as ProjectItem | undefined;
         if (!proj) break;

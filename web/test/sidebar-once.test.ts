@@ -263,6 +263,24 @@ describe("the sidebar draws once for a push", () => {
   });
 });
 
+describe("a project's swarms and rooms", () => {
+  test("they are in its tree and fold with it; a room of no one project is in Crew", () => {
+    const { sb, host } = sidebar();
+    const rooms = [{ id: "r1", name: "Layout", project: "p1" }, { id: "r2", name: "Bots", project: "" }];
+    const p = (folded: boolean) => ({ ...proj("p1", "Amp"), key: "p1", fold: "sidebar.fold.p1", folded, under: 2,
+      swarms: [{ id: "h|s1", title: "Router", kind: "swarm", state: "active", word: "running", working: 2 }], rooms: [{ id: "h|r1", name: "Layout", project: "Amp" }] });
+    const texts = (el: StubEl): string => el.textContent + el.children.map(texts).join(" ");
+    for (const folded of [false, true, false]) {
+      sb.setData([{ id: "p1", title: "Amp" }], [], [], rooms as unknown as Args[3]);
+      sb.setSections([{ id: "projects", kind: "projects", title: "Projects", rows: [p(folded)] }] as unknown as Secs, [], rooms as never, null, "");
+      expect(Boolean(host.find("project-room-r1"))).toBe(!folded);
+      expect(texts(host).includes("Router")).toBe(!folded);
+      expect(host.find("crew-room-r1")).toBeNull();
+      expect(host.find("crew-room-r2")).not.toBeNull();
+    }
+  });
+});
+
 describe("cards that wait for the person", () => {
   test("they stay through every draw, in place of \"Nothing needs you\", and go when there is none", () => {
     const { sb, host } = sidebar();
@@ -408,9 +426,9 @@ describe("what the hub sends draws only what it changes", () => {
     const { sb, host, draws } = sidebar(async (key) => { keys.push(key); return accept; });
     const page = (prefix: string) => Array.from({ length: 60 }, (_, i) => row(prefix + i, "idle"));
     const expanded = { ...proj("p1", "Amp", page("active")), nav: "desk/p1", fold: "project-fold",
-      swarms: [{ id: "s1", kind: "swarm", title: "Working", working: 1, members: 2 }],
+      swarms: [{ id: "s1", kind: "swarm", title: "Working", working: 1, members: 2 }], rooms: [{ id: "h|r1", name: "Layout", members: 2 }],
       folded: false, under: 1561, done: page("settled"), doneCount: 1500, doneOpen: true, doneToggle: "proj-done:desk/p1" };
-    const closed = { ...proj("p1", "Amp"), nav: "desk/p1", fold: "project-fold", folded: true, under: 1561, swarms: [] };
+    const closed = { ...proj("p1", "Amp"), nav: "desk/p1", fold: "project-fold", folded: true, under: 1561, swarms: [], rooms: [] };
     const rest = Array.from({ length: 8 }, (_, i) => proj("other" + i, "Other", page("other" + i)));
     const push = (p: typeof closed | typeof expanded) => sb.setSections(secs([], [], [p, ...rest]) as unknown as Secs, [], []);
     push(expanded);
@@ -506,7 +524,7 @@ describe("what the hub sends draws only what it changes", () => {
     const IDS = ["t1", "t2", "t3", "t4", "t5", "b1t"];
     const content = new Map<string, Record<string, unknown>>(IDS.map((id) => [id, row(id, "idle")]));
     const threads = new Map<string, Record<string, unknown>>(IDS.map((id) => [id, thread(id)]));
-    const shape = { needs: [] as string[], running: ["t1"], recent: ["t2"], open: true, p1: ["t1", "t2"], done: ["t3"], doneOpen: true, folder: ["t4"], folded: false, age: "3d", faded: false, swarm: { id: "s1", title: "swarm", kind: "swarm", working: 1, members: 3, need: null as unknown }, mark: null as unknown, wait: "due", tabs: null as unknown };
+    const shape = { needs: [] as string[], running: ["t1"], recent: ["t2"], open: true, p1: ["t1", "t2"], done: ["t3"], doneOpen: true, folder: ["t4"], folded: false, age: "3d", faded: false, swarm: { id: "s1", title: "swarm", kind: "swarm", working: 1, members: 3, need: null as unknown }, room: { id: "h|r1", name: "room", members: 2 }, mark: null as unknown, wait: "due", tabs: null as unknown };
     const bots = [{ id: "b1", name: "helper", thread: "b1t", mood: "", note: "" }];
     const rowsOf = (ids: string[]) => ids.map((id) => ({ ...content.get(id) }));
     const list = () => [
@@ -515,7 +533,7 @@ describe("what the hub sends draws only what it changes", () => {
       { id: "waiting", kind: "waiting", title: "Waiting", rows: [{ id: "p9", key: "p9", kind: "project", title: "Case", waitTag: "Fab", waitWhen: shape.wait }, { ...content.get("t5") }] },
       { id: "recent", kind: "threads", title: "Recent", fold: true, open: shape.open, toggle: "sec:recent", count: 5, rows: rowsOf(shape.recent) },
       { id: "active", kind: "projects", title: "Recent", rows: [
-        { ...proj("p1", "Amp", rowsOf(shape.p1)), key: "p1", mark: shape.mark, folded: shape.folded, age: shape.age, swarms: [{ ...shape.swarm }], done: rowsOf(shape.done), doneCount: shape.done.length, doneOpen: shape.doneOpen, doneToggle: "done:p1",
+        { ...proj("p1", "Amp", rowsOf(shape.p1)), key: "p1", mark: shape.mark, folded: shape.folded, age: shape.age, swarms: [{ ...shape.swarm }], rooms: [{ ...shape.room }], done: rowsOf(shape.done), doneCount: shape.done.length, doneOpen: shape.doneOpen, doneToggle: "done:p1",
           folders: [{ id: "f1", title: "Tests", project: "p1", open: true, count: 1, threads: rowsOf(shape.folder).map((r2) => ({ ...r2, faded: shape.faded })) }] }, proj("p2", "Radio")] },
     ] as unknown as Secs;
     const change = (o: Record<string, unknown>) => Object.assign(o, pick<object>({ ago: pick("now", "1m", "2m") }, { title: pick("a", "b b", "swarm x") }, { word: pick("idle", "needs", "failed", "working") }, { status: pick("active", "idle", "blocked") }, { state: pick("working", "needs", "done", "failed", "idle") }, { label: pick("Input", "Working", "") }, { detail: pick("", "runs", "asks") }, { unread: pick(true, false) }, { activity: rnd(1e6) }, { pinned: pick(true, false) }, { mark: pick(null, { short: "mini" }) }, { updatedAt: Date.now() / 1000 - pick(0, 200, 4000) }, { icon: pick("", "cpu") }, { off: pick(false, false, true) }, { waiting: pick(0, 1) }));
@@ -529,6 +547,7 @@ describe("what the hub sends draws only what it changes", () => {
       else if (kind < 11) threads.set(id, change({ ...threads.get(id)! }) as Record<string, unknown>);
       else if (kind === 11) { const l = pick(shape.needs, shape.running, shape.recent, shape.p1, shape.done, shape.folder), i = l.indexOf(id); if (i < 0) l.push(id); else l.splice(i, 1); }
       else if (kind === 12) Object.assign(shape, pick<object>({ open: !shape.open }, { doneOpen: !shape.doneOpen }, { folded: !shape.folded }, { age: pick("3d", "4d") }, { faded: !shape.faded }, { mark: pick(null, { short: "mini" }) }, { wait: pick("due", "in 3d") }));
+      else if (kind === 13 && rnd(3) === 0) Object.assign(shape.room, pick<object>({ name: pick("room", "lab") }, { members: rnd(4) }));
       else if (kind === 13) Object.assign(shape.swarm, pick<object>({ working: rnd(3) }, { state: pick("", "paused", "done") }, { title: pick("swarm", "other") }));
       else if (kind === 14) Object.assign(bots[0], pick<object>({ mood: pick("", "work", "wait", "sleep") }, { note: pick("", "busy") }));
       else if (kind === 15) { const sel = pick(...IDS, "", "t9"); both((sb) => sb.setSelected(sel)); }

@@ -650,8 +650,9 @@
   height: 28px;
   box-sizing: border-box;
 }
+/* the keyboard's focus only: a pressed chevron keeps the focus, and the folded row must still say what runs */
 .bp-proj-head:hover .bp-proj-meta,
-.bp-proj-head:focus-within .bp-proj-meta {
+.bp-proj-head:has(:focus-visible) .bp-proj-meta {
   display: none;
 }
 .bp-proj-status {
@@ -691,6 +692,13 @@
 }
 .bp-thread-row.bp-thread-nested {
   height: 26px;
+  padding: 0 10px 0 24px;
+  box-sizing: border-box;
+}
+/* a project's plain room, one step in as its threads are */
+.bp-crew-row.bp-room-under {
+  height: 26px;
+  min-height: 26px;
   padding: 0 10px 0 24px;
   box-sizing: border-box;
 }
