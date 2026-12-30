@@ -851,6 +851,7 @@ impl Backplane {
         super::settings::sync(self, cx);
         self.post_box_follows(cx);
         super::onboard::sync(self, cx);
+        super::accounts::poll(self, cx); // (Accounts or setup is back on screen)
         super::projects::sync(self, cx);
         super::plotview::report_state(self);
         super::follow::tick(self);

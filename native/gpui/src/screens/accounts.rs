@@ -81,6 +81,13 @@ pub fn wants_poll(snap: &Value) -> bool {
     snap["attempts"].as_array().map_or(false, |a| a.iter().any(is_live))
         || profiles(snap).iter().any(|p| matches!(p["state"].as_str(), Some("connecting" | "unchecked")))
 }
+/// Whether the page asks again now: something waits, and it is on show (`page`: Accounts or Usage in Settings; setup; `menu`: the model menu's
+/// accounts) or its e-mails are being masked (`masked`: an account that signs in now has one more to hide).
+fn polls(snap: &Value, page: bool, tour: &Value, menu: bool, masked: bool) -> bool { (page || tour.is_object() || menu || masked) && wants_poll(snap) }
+fn polls_now(this: &Backplane) -> bool {
+    let s = &this.screens;
+    polls(&s.acct.snap, super::usage_chart::showing(this), &this.data["tour"], s.acct.menu || s.picker_open, s.streamer.why.is_some())
+}
 /// The identity line of a profile: "Claude · a@b.com · max".
 pub fn identity(p: &Value) -> String {
     /* i18n-ok: product names */ let mut parts = vec![if p["provider"] == "codex" { "Codex".to_string() } else { "Claude".to_string() }];
@@ -325,13 +332,14 @@ pub fn moved_text(v: &Value) -> String {
     // Japanese sentences follow one another with no space
     parts.join(if is_ja() { "" } else { " " })
 }
-fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    if !wants_poll(&this.screens.acct.snap) || this.screens.acct.polling { return }
+/// Asks again every 2 s while `polls`. Called with each picture too, so it goes on by itself when the page comes back.
+pub(super) fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    if this.screens.acct.polling || !polls_now(this) { return }
     this.screens.acct.polling = true;
     cx.spawn(async move |me, cx| {
         loop {
             cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
-            let go = me.update(cx, |this, cx| { let on = wants_poll(&this.screens.acct.snap); if on { list(this) } else { this.screens.acct.polling = false } cx.notify(); on });
+            let go = me.update(cx, |this, cx| { let on = polls_now(this); if on { list(this); cx.notify() } else { this.screens.acct.polling = false } on });
             if !matches!(go, Ok(true)) { break }
         }
     }).detach();
@@ -900,6 +908,15 @@ mod tests {
 
     use super::*;
     use core::prelude::v1::test; // gpui exports its own `test`
+    #[test] fn a_waiting_sign_in_is_asked_about_only_while_it_is_on_show() {
+        let (waits, none) = (json!({"profiles": [{"id": "w", "state": "unchecked"}]}), Value::Null);
+        assert!(!polls(&waits, false, &none, false, false), "Settings shut: no request, no repaint");
+        assert!(polls(&waits, true, &none, false, false), "Accounts");
+        assert!(polls(&waits, false, &json!({"id": "setup"}), false, false), "setup");
+        assert!(polls(&waits, false, &none, true, false), "the model menu");
+        assert!(polls(&waits, false, &none, false, true), "a new e-mail to mask");
+        assert!(!polls(&json!({"profiles": [{"id": "w", "state": "connected"}]}), true, &none, true, true), "nothing waits");
+    }
     fn snap() -> Value {
         json!({"profiles":[{"id":"w","provider":"claude","label":"Work","epoch":3,"state":"connected","identity":{"email":"a@b.com","plan":"max"},"allowance":{"windows":[{"scope":"five_hour","used_percent":62.0},{"scope":"seven_day","used_percent":20.0}]}},
             {"id":"d","provider":"claude","label":"Old","epoch":1,"state":"disconnected","identity":{}}],

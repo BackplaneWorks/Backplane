@@ -153,7 +153,7 @@ fn ask(this: &mut Backplane) {
     u.asked = Some(Instant::now()); u.waiting = this.tx.try_send(Command::Rpc("accounts".into(), super::settings::Secret(p), TAG)).is_ok();
     if !u.waiting { u.stay() }
 }
-fn showing(this: &Backplane) -> bool { let ui = &this.screens.settings_ui; super::settings::is_open(this) && (ui.accounts || matches!(ui.page.as_str(), "accounts" | "usage")) }
+pub(super) fn showing(this: &Backplane) -> bool { let ui = &this.screens.settings_ui; super::settings::is_open(this) && (ui.accounts || matches!(ui.page.as_str(), "accounts" | "usage")) }
 /// The accounts arrived: while their page is up the charts are asked for, now and every minute.
 pub fn follow(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if !showing(this) { return }
