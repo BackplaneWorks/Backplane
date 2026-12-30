@@ -8,7 +8,7 @@ import {connectKeys,matchesKey,refreshKeys,shortcut} from "./keybinds";
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
-import { AccountsPanel } from "./accounts";
+import type { AccountsPanel } from "./accounts";
 import { AddProjectDialog } from "./addproject";
 import { DEV_PROFILE, devStart } from "./dev-profile";
 import { workspacePhase } from "./workspace";
@@ -63,14 +63,15 @@ import {
   type RailEntry,
 } from "./rail";
 import { needAfter, needPress } from "./swarm-need";
-import { SettingsModal, type SettingsRow } from "./settings";
+import type { SettingsRow } from "./settings";
+import { LazySettingsModal } from "./settings-lazy";
 import {
   parseLocalePref,
   parseThemePref,
   resolveTheme,
   type WebLocalePref,
   type WebThemePref,
-} from "./settings-model";
+} from "./prefs-model";
 import { ThreadContextDialog } from "./thread-context";
 import { clampWebViewerWidth, resolveWebViewerFullscreen } from "./viewers/viewer-tools";
 import {
@@ -104,15 +105,25 @@ import { isSolidCraftCad } from "./viewers/files-model";
 import { mountViewerPane } from "./viewers/viewer-lazy";
 import { outsideLink } from "./ref-links";
 
-// What the viewer pane's chunk takes from this one instead of a second copy (build.ts VIEWER_SHARED)
-export { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "./i18n";
+// What the viewer pane and lazy chunks take from this one instead of a second copy (build.ts VIEWER_SHARED / SETTINGS_SHARED)
+export { addWords, folderSilent, getLocale, onLocaleChange, refusedLine, t, trs } from "./i18n";
 export { renderMarkdown } from "./md";
-export { editorButton, openEditor, opensProgram } from "./editor";
+export { editorButton, editorTarget, openEditor, opensProgram } from "./editor";
 export { mediaCopyButton } from "./media-copy";
-export { GLYPH_PATHS } from "./sidebar";
+export { fleetLineText, fleetMachineLines, GLYPH_PATHS } from "./sidebar";
 export { mountMediaPlayer } from "./viewers/media-player";
 export { kicadLabel } from "./viewers/kicad-icons";
 export { canPopOut } from "./viewer-popout-model";
+export { keybindPage } from "./keybinds";
+export { machineToolsLine, machineToolsLines } from "./machines-tools";
+export { renderCloudCostCard } from "./cloud-cost-card";
+export { CHANGE_EVENT, isStreamerOn, setStreamer } from "./streamer";
+export { clampNotifyVolume } from "./notify-sound";
+export { formatArgValue } from "./bot-tasks";
+export { el } from "./dom";
+export { formatCloudProgress, isSafeAuthUrl, parseLocalePref, parseThemePref, resolveTheme } from "./prefs-model";
+export { makeProviderMarkSvg, makeToolLogo, providerBadge } from "./provider-mark";
+export { shieldIcon } from "./sandbox";
 
 export interface RailHas {
   board?: boolean;
@@ -1815,7 +1826,7 @@ function mountApp(): void {
   });
 
   connectKeys((method,params)=>hub.rpc(method,{...params}));
-  const settings = new SettingsModal(root, {
+  const settings = new LazySettingsModal(root, {
     onGetCats: () => ({ bots, first: (bots.find((b) => b.thread === selectedThreadId) ?? bots.find((b) => b.uber))?.id ?? null }),
     onGetRig: async (look, color, mood) => (await hub.rpc<{ parts?: import("./cat-lounge").RigPart[] }>("cat.rig", { look, color, mood })).parts ?? [],
     onGetApprovalGrants: async () => {
@@ -1925,7 +1936,18 @@ function mountApp(): void {
       hub.disconnect();
       window.location.replace("/");
     }),
-  });
+  }, hub);
+  let prefetched = false;
+  function scheduleIdlePrefetch(): void {
+    if (prefetched) return;
+    prefetched = true;
+    const run = () => { settings.prefetch(); };
+    requestAnimationFrame(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
+      if (ric) ric(run, { timeout: 1500 });
+      else window.setTimeout(run, 200);
+    });
+  }
   const onboardResumeEl = document.createElement("button");
   onboardResumeEl.type = "button";
   onboardResumeEl.className = "bp-ob-resume-banner bp-hidden";
@@ -1934,9 +1956,12 @@ function mountApp(): void {
   sidebarEl.prepend(onboardResumeEl);
 
   let onboardAccountsPanel: AccountsPanel | null = null;
+  let onboardAccountsGen = 0;
   const onboard = new OnboardOverlay({
     rpc: (method, params) => hub.rpc(method, params),
+    onOpen: () => { settings.prefetch(); },
     onClose: (land) => {
+      onboardAccountsGen++;
       onboardAccountsPanel?.dispose();
       onboardAccountsPanel = null;
       sendDeskLook();
@@ -1960,19 +1985,24 @@ function mountApp(): void {
       }
     },
     mountConnectPanel: (host) => {
+      const gen = ++onboardAccountsGen;
       onboardAccountsPanel?.dispose();
-      onboardAccountsPanel = new AccountsPanel({
-        page: () => hub.rpc("accounts.page", {}),
-        view: (profile) => hub.rpc("account.view", { profile }),
-        act: async (params) => {
-          const res = await hub.rpc("account.act", params);
-          if (onboard.isOpen()) void hub.rpc("onboard.check", {}).catch(() => {});
-          return res;
+      onboardAccountsPanel = null;
+      settings.mountAccountsPanel(
+        host,
+        {
+          page: () => hub.rpc("accounts.page", {}),
+          view: (profile) => hub.rpc("account.view", { profile }),
+          act: async (params) => {
+            const res = await hub.rpc("account.act", params);
+            if (onboard.isOpen()) void hub.rpc("onboard.check", {}).catch(() => {});
+            return res;
+          },
+          hubName: () => hostDisplayName,
         },
-        hubName: () => hostDisplayName,
-      });
-      host.append(onboardAccountsPanel.root);
-      void onboardAccountsPanel.load();
+        () => gen === onboardAccountsGen && onboard.isOpen(),
+        (panel) => { onboardAccountsPanel = panel; },
+      );
     },
   });
   (window as unknown as Record<string, unknown>).__bpRenderOnboard = renderOnboardTour;
@@ -2997,6 +3027,7 @@ function mountApp(): void {
 
     if (connection !== epoch || hub.getState() !== "connected" || hub.restarting) return;
     workspaceLoaded = true;
+    scheduleIdlePrefetch();
     window.clearTimeout(workspaceTimer);
     renderConnStatus(hub.getState());
     let targetId = selectedThreadId;

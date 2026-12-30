@@ -473,13 +473,19 @@ async function buildInto(outDir: string): Promise<void> {
   // The viewer pane (viewers/viewer-lazy.ts) is a chunk of its own. These it takes from app.js, which is always loaded before it and exports what the pane
   // uses: no second copy is sent, and the language is one for both. (An ES module is run once: importing app.js again does nothing.)
   const VIEWER_SHARED = new Set(["i18n", "md", "editor", "media-copy", "sidebar", "viewer-popout-model", "viewers/media-player", "viewers/kicad-icons"].map((n) => join(SRC_DIR, n)));
-  const viewerSharedPlugin: Bun.BunPlugin = {
-    name: "backplane-viewer-shared",
+  const SETTINGS_SHARED = new Set([
+    "i18n", "editor", "keybinds", "machines-tools", "cloud-cost-card", "streamer", "sidebar",
+    "notify-sound", "bot-tasks", "dom", "prefs-model", "provider-mark", "sandbox",
+  ].map((n) => join(SRC_DIR, n)));
+  const sharedPlugin = (name: string, set: Set<string>): Bun.BunPlugin => ({
+    name,
     setup(build) {
       build.onResolve({ filter: /^\.\.?\// }, ({ path, importer }) =>
-        VIEWER_SHARED.has(resolve(dirname(importer), path)) ? { path: "./app.js", external: true } : undefined);
+        set.has(resolve(dirname(importer), path)) ? { path: "./app.js", external: true } : undefined);
     },
-  };
+  });
+  const viewerSharedPlugin = sharedPlugin("backplane-viewer-shared", VIEWER_SHARED);
+  const settingsSharedPlugin = sharedPlugin("backplane-settings-shared", SETTINGS_SHARED);
 
   // Keep vendored @xterm/xterm@5.5.0 verbatim on disk while replacing its 3 inline-style
   // DOM calls with CSP-safe Constructable Stylesheets (`adoptedStyleSheets`) + CSSOM `setProperty`.
@@ -536,6 +542,7 @@ async function buildInto(outDir: string): Promise<void> {
   const builds: Array<[readonly string[], string, Bun.BunPlugin[]?]> = [
     [entrypoints, i18nSource],
     [[join(SRC_DIR, "viewers/viewer-pane.ts")], buildI18nBundle(i18nKeys.filter(viewerWord)).source, [viewerSharedPlugin]],
+    [[join(SRC_DIR, "settings.ts")], i18nSource, [settingsSharedPlugin]],
     [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
     // the cat lounge at the end of Settings, Agents: loaded by the first press on its paw, its words with it
     [[lounge], buildI18nBundle(literalI18nKeys([lounge])).source],
@@ -574,11 +581,13 @@ async function buildInto(outDir: string): Promise<void> {
       process.exit(1);
     }
   }
-  // a name the pane imports and app.js does not export would stop the pane from loading in the browser
+  // a name a lazy chunk imports and app.js does not export would stop it from loading in the browser
   const given = new Set([...readFileSync(join(assetsDir, "app.js"), "utf8").matchAll(/export\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim().split(/\s+as\s+/).pop())));
-  for (const m of readFileSync(join(assetsDir, "viewer-pane.js"), "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/app\.js"/g)) {
-    const missing = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((n) => !given.has(n));
-    if (missing.length) { console.error(`viewer-pane.js imports from app.js what it does not export: ${missing.join(", ")}`); process.exit(1); }
+  for (const chunk of ["viewer-pane.js", "settings.js"]) {
+    for (const m of readFileSync(join(assetsDir, chunk), "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/app\.js"/g)) {
+      const missing = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((n) => !given.has(n));
+      if (missing.length) { console.error(`${chunk} imports from app.js what it does not export: ${missing.join(", ")}`); process.exit(1); }
+    }
   }
   for (const f of walkFiles(assetsDir)) {
     if (!f.endsWith(".js")) continue;
