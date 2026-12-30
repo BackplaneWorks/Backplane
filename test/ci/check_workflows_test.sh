@@ -138,11 +138,16 @@ if yaml is not None:
                     errors.append(f"{name}: job {jname}: only ci.yml and ci-hub.yml route with scripts/ci-plan.py")
                 elif not any(re.fullmatch(r, flat) for r in ROUTED):
                     errors.append(f"{name}: job {jname}: runs-on is not one of the routed forms: {flat}")
-    # 6. A run for main is never cancelled by the next push: a workflow a push starts cancels for pull requests only (or not at all)
+    # 6. A run for main is never cancelled mid-flight by the next push, and push workflows group by ref (never per-commit/per-run keys) so queued pushes collapse
     for name, doc in docs.items():
         conc = doc.get("concurrency")
-        if "push" in events(doc) and isinstance(conc, dict) and conc.get("cancel-in-progress") is True:
-            errors.append(f"{name}: a push starts this workflow, and cancel-in-progress: true would cancel a run for main; cancel for pull requests only")
+        if "push" in events(doc) and isinstance(conc, dict):
+            if conc.get("cancel-in-progress") is True:
+                errors.append(f"{name}: a push starts this workflow, and cancel-in-progress: true would cancel a run for main; cancel for pull requests only")
+            grp = str(conc.get("group", ""))
+            for bad_key in ("github.sha", "github.run_id", "github.event.after"):
+                if bad_key in grp:
+                    errors.append(f"{name}: push workflow concurrency.group uses {bad_key} (each push gets its own group and queues unboundedly); group by github.ref instead")
     # 7. The hub's tests: GitHub's machines take the archive and the shards and are never routed; ours take the one job that builds and tests in place
     hub = (docs.get("ci-hub.yml") or {}).get("jobs") or {}
     for jname in ("build", "test"):

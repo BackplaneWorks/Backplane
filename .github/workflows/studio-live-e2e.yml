@@ -29,7 +29,7 @@ on:
       - 'test/web/rig.mjs'
       - '.github/workflows/studio-live-e2e.yml'
 concurrency:
-  group: studio-live-e2e-${{ github.event.pull_request.number || github.sha }}
+  group: studio-live-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0
