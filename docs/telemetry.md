@@ -150,14 +150,19 @@ install id are discarded.
 retry time, and survives restarts, so offline events are sent when the network
 comes back. The field names are the 0.14 state file's, so an old file still
 reads; anonymous or unanswered entries from earlier versions are dropped,
-never released.
+never released. A missing, empty or zero legacy reset marker matches the
+default only when there is no reset or consent generation. An explicit
+reset still rotates the id.
 
 The queue is de-duplicated: one install per id, one update per version, one
 heartbeat per day, one active per day. It expires after seven days and caps
 at 200 events, dropping the oldest daily events first. Only HTTP 202 or a
-permanent 400/401/403/409/413 consumes a batch. Anything else, including no
-answer, keeps it and waits at least an hour, or longer if a numeric
-`Retry-After` says so. The receiver also de-duplicates installs, updates,
+permanent 400/401/403/409/413 consumes a batch. The sender signs at dispatch
+and retries a 400 with the receiver's timestamp error after clock skew.
+It checks actual UTC dates before batching and verifies saved proofs again.
+A retryable error or no answer keeps the batch and waits at least an hour,
+or longer if a numeric `Retry-After` says so. The receiver also de-duplicates
+installs, updates,
 heartbeats and actives by id, so a resend after a crash counts once.
 
 **HTTP.** The hub runs `curl --disable` with a private config and body file
@@ -180,12 +185,19 @@ endpoint and the key in, on tag pushes and nightlies, using `option_env!`:
 
 Missing or malformed credentials fail every stable, prerelease and nightly
 build. This includes manually started nightlies and Linux-only nightlies.
-Each target runs its packaged hub to check the compiled configuration and
-version channel, then sends a signed install to a loopback receiver with
-disposable credentials. The publish job independently checks the compiled
-marker in every native archive and verifies the copies inside the legacy
-bundles against the signed manifest. A missing target or marker stops
-publication. See [the release playbook](release-playbook.md).
+Each target runs the archived hub offline to check its endpoint, version,
+channel and exact key id and key against the release inputs. The probe then
+starts a temporary home with disposable dev credentials and a loopback
+receiver. It verifies a fresh install, changes only the saved version,
+restarts and verifies the update and a successful authenticated project
+action. All three events must share the verified id. The receiver checks
+the schema, target, timestamp, nonce, HMAC and 18-bit install proof.
+
+The macOS runner repeats the checks on the separately signed disk image hub.
+Each runner records its results with the package digests. Before publication
+the workflow requires matching results for every signed archive, checks its
+compiled marker and verifies the copies inside the legacy bundles. The
+results stay in CI. See [the release playbook](release-playbook.md).
 
 Only a direct dry run of `release.yml` (`workflow_dispatch` without
 `inputs.nightly`) skips these checks. The build clears inherited telemetry

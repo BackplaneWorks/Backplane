@@ -1,13 +1,20 @@
 """Exercise release gates locally with disposable inputs. Never publish or call GitHub."""
+import datetime
+import hashlib
+import hmac
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import tarfile
 import tempfile
 import textwrap
+import time
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +26,7 @@ _verifier = importlib.util.module_from_spec(_ver_spec)
 _ver_spec.loader.exec_module(_verifier)
 SEXCRANDR_REQUIRED = _verifier.SEXCRANDR_REQUIRED
 WORKFLOW = (ROOT / ".github/workflows/release.yml").read_text()
+Probe = runpy.run_path(str(ROOT / "scripts/check-packaged-telemetry.py"))["Probe"]
 SHA = "a" * 40
 NIGHTLY = "1.2.3-nightly.20261228.1"
 ALL = ("linux-x64", "linux-arm64", "darwin-arm64", "windows-x64")
@@ -61,6 +69,11 @@ class ReleaseChecks(unittest.TestCase):
         check = step("verify signed assets and packaged telemetry before publication")
         self.assertIn(condition, check)
         self.assertIn("id: verify_release", check)
+        self.assertIn("--telemetry-receipts .", check)
+        self.assertIn("needs.build.result == 'success'", WORKFLOW)
+        self.assertIn('telemetry-${{ matrix.target }}.json', WORKFLOW)
+        self.assertIn('secrets.BACKPLANE_TELEMETRY_KEY', target)
+        self.assertIn('secrets.BACKPLANE_TELEMETRY_KID', target)
         self.assertIn("scripts/backplane-verify-release-assets.py", check)
         publishers = [s for s in WORKFLOW.split("\n      - ") if "--draft=false" in s]
         self.assertEqual(len(publishers), 2)
@@ -113,7 +126,7 @@ esac
                                         env=env, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, code, result.stderr)
 
-    def staged(self, version, platforms, missing=None):
+    def staged(self, version, platforms, missing=None, incomplete=None):
         # Use the workflow's real manifest, installer, legacy bundle and final
         # verification steps. Sign fixtures with an ephemeral test key only.
         with tempfile.TemporaryDirectory() as folder:
@@ -145,6 +158,15 @@ esac
                             entry = tarfile.TarInfo("./" + name)
                             entry.size = len(data)
                             archive.addfile(entry, io.BytesIO(data))
+                archive_file, = root.glob(prefix + target + "-native.*")
+                events = ["active", "install", "update"]
+                if incomplete and incomplete[0] == target:
+                    events.remove(incomplete[1])
+                receipt = {"target": target, "version": version, "sha256": hashlib.sha256(archive_file.read_bytes()).hexdigest(),
+                           "credentials": "matched", "events": events}
+                if target == "darwin-arm64":
+                    receipt["dmg_sha256"] = hashlib.sha256(b"disk image").hexdigest()
+                (root / f"telemetry-{target}.json").write_text(json.dumps(receipt))
             if "darwin-arm64" in targets:
                 (root / (prefix + "darwin-arm64.dmg")).write_bytes(b"disk image")
             if version != NIGHTLY:
@@ -160,6 +182,58 @@ cp native/host/src/update/release.keyid manifest.json.keyid
             return subprocess.run(["bash", "-eo", "pipefail", "-c", setup], cwd=root, env=env,
                                   capture_output=True, text=True)
 
+    def test_receipt_must_match_the_signed_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            check = _verifier.verify_receipt
+            with self.assertRaises(ValueError):
+                check(root, "linux-x64", "1.2.3", "a"*64)
+            receipt = dict(target="linux-x64", version="1.2.3", sha256="a"*64,
+                           credentials="matched", events=["active", "install", "update"])
+            for change in [dict(sha256="b"*64), dict(credentials="missing"), dict(version="1.2.4"),
+                           dict(target="linux-arm64")]:
+                (root / "telemetry-linux-x64.json").write_text(json.dumps(dict(receipt, **change)))
+                with self.assertRaises(ValueError):
+                    check(root, "linux-x64", "1.2.3", "a"*64)
+
+            receipt.update(target="darwin-arm64", dmg_sha256="c"*64)
+            (root / "telemetry-darwin-arm64.json").write_text(json.dumps(receipt))
+            with self.assertRaises(ValueError):
+                check(root, "darwin-arm64", "1.2.3", "a"*64, "d"*64)
+
+    def test_separately_signed_disk_image_hub_must_also_pass(self):
+        verify = runpy.run_path(str(ROOT / "scripts/check-packaged-telemetry.py"))["verify"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            target, version = "darwin-arm64", "1.2.3"
+            archive = root / "backplane-v1.2.3-darwin-arm64-native.tar.gz"
+            archive.write_bytes(b"archive")
+            (root / "backplane-v1.2.3-darwin-arm64.dmg").write_bytes(b"image")
+
+            def mount(args, **kwargs):
+                if args[1] == "attach":
+                    embedded = Path(args[-2]) / "Backplane.app/Contents/Resources/build/backplane-hub"
+                    embedded.parent.mkdir(parents=True)
+                    embedded.write_bytes(b"disk image hub")
+
+            hubs = mock.Mock(side_effect=[["active", "install", "update"], ValueError("bad disk image hub")])
+            with mock.patch.object(subprocess, "run", side_effect=mount), mock.patch.dict(
+                    verify.__globals__, assets={"telemetry_hub": lambda _: b"archive hub", "digest": _verifier.digest},
+                    verify_hub=hubs):
+                with self.assertRaisesRegex(ValueError, "bad disk image hub"):
+                    verify(archive, target, version)
+            self.assertEqual(hubs.call_args_list, [mock.call(b"archive hub", target, version),
+                                                  mock.call(b"disk image hub", target, version)])
+            self.assertFalse((root / "telemetry-darwin-arm64.json").exists())
+
+    def test_each_missing_event_blocks_stable_publication(self):
+        for target in ALL:
+            for kind in ("install", "update", "active"):
+                with self.subTest(target=target, kind=kind):
+                    result = self.staged("1.2.3", "all", incomplete=(target, kind))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("telemetry evidence for " + target, result.stderr)
+
     def test_missing_marker_blocks_each_channel_and_supported_nightly_subset(self):
         for version, platforms, target in [("1.2.3", "all", "linux-arm64"), ("1.2.3-beta.1", "all", "windows-x64"),
                                            (NIGHTLY, "all", "darwin-arm64"), (NIGHTLY, "linux", "linux-arm64"),
@@ -171,6 +245,64 @@ cp native/host/src/update/release.keyid manifest.json.keyid
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertIn("missing release telemetry", bad.stderr)
                 self.assertIn(target, bad.stderr)
+
+
+class ProbeChecks(unittest.TestCase):
+    def setUp(self):
+        self.probe = Probe("linux-x64", "1.2.3")
+        self.install = dict(e="install", day=datetime.datetime.now(datetime.timezone.utc).date().isoformat(),
+                            id="00000000-0000-4000-8000-000000000000", share=True, ver="1.2.3",
+                            ch="dev", os="linux", arch="x64", pow="b4b74")
+
+    def send(self, events, nonce="a"*16, age=0, key=None):
+        ts = str(int(time.time()) - age)
+        raw = json.dumps(dict(v=1, ts=int(ts), events=events, nonce=nonce)).encode()
+        sig = hmac.new(key or self.probe.key, ts.encode() + b"." + raw, hashlib.sha256)
+        headers = {"Content-Type": "application/json", "X-Backplane-Key": "dev-probe",
+                   "X-Backplane-Timestamp": ts, "X-Backplane-Signature": "sha256=" + sig.hexdigest()}
+        self.probe.receive("/api/v1/events", headers, raw)
+
+    def test_invalid_requests_do_not_register(self):
+        for overrides in [dict(pow="0"), dict(ch="release"), dict(os="darwin"), dict(ver="1.2.4"),
+                          dict(day="2026-02-30"), dict(extra="unknown"), dict(share=1)]:
+            with self.assertRaises(ValueError):
+                self.send([dict(self.install, **overrides)])
+        for options in [dict(age=301), dict(key=b"wrong"), dict(nonce="BAD")]:
+            with self.assertRaises(ValueError):
+                self.send([self.install], **options)
+        with self.assertRaises(ValueError):
+            self.send([self.install] * 51)
+        self.assertIsNone(self.probe.identity)
+
+    def test_project_usage_cannot_substitute_for_active(self):
+        self.send([self.install])
+        counts = dict.fromkeys(["threads_created", "user_messages", "assistant_messages", "bot_messages",
+                                "bot_wakes", "input_tokens", "cache_read_tokens", "cache_write_tokens",
+                                "output_tokens", "usage_turns", "boards_created", "boards_ordered"], 0)
+        usage = dict(self.install, e="usage", counts=counts)
+        del usage["pow"]
+        for invalid in (True, -1, 2**48):
+            counts["threads_created"] = invalid
+            with self.assertRaisesRegex(ValueError, "usage counts"):
+                self.send([usage], "b"*16)
+        counts["threads_created"] = 1
+        self.send([usage], "b"*16)
+        self.assertNotIn("active", self.probe.accepted)
+
+    def test_requires_registered_identity_correct_upgrade_and_fresh_nonce(self):
+        active = dict(self.install, e="active")
+        del active["pow"]
+        self.send([self.install])
+        with self.assertRaisesRegex(ValueError, "nonce"):
+            self.send([active])
+        with self.assertRaisesRegex(ValueError, "changed id"):
+            self.send([dict(active, id=active["id"][:-1]+"1")], "b"*16)
+        with self.assertRaisesRegex(ValueError, "previous version"):
+            self.send([dict(active, e="update", prev="1.2.3")], "b"*16)
+        self.send([dict(active, e="update", prev="0.0.0"), active], "b"*16)
+        self.assertEqual(self.probe.accepted, {"install", "update", "active"})
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.send([active], "c"*16)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 //! else is ever put in a body: no content, names, paths or keys.
 //!
 //! Durability: `<home>/telemetry/state.json` (0600, in a 0700 folder, written by atomic rename) is the outbox: the id, the queue of events
-//! not yet acknowledged, the retry time. It survives restarts; a queued event leaves it only on HTTP 202 or a permanent 400/401/403/409/413,
+//! not yet acknowledged, the retry time. It survives restarts; a queued event leaves it only on HTTP 202 or a permanent 400/401/403/409/413 (timestamp errors retry),
 //! anything else keeps it with an hour's backoff (or a longer Retry-After). Events are de-duplicated by kind (one install per id, one update per
 //! version, one heartbeat per day, one active per day), expire after seven days and cap at 200. `usage.json` holds the acknowledged usage snapshots, so an unchanged
 //! day is not sent again. Off, or a disclosure not yet seen (settings/telemetry.rs `may_send`), deletes all of it.
@@ -41,12 +41,13 @@ pub fn loopback(url: &str) -> bool {
 pub fn channel_of(version: &str) -> &'static str { if version.contains("-nightly.") { "nightly" } else { "release" } }
 /// Tm.config.ok: a release key (`rel-…`, 64 hex) for the canonical receiver, or in explicit test mode a loopback receiver.
 pub fn config_ok(test: bool, c: &Cfg) -> bool {
-    hex64(&c.key) && (c.kid.starts_with("dev-") || c.kid.starts_with("rel-")) && c.kid.len() <= 32
+    hex64(&c.key) && (c.kid.starts_with("dev-") || c.kid.starts_with("rel-")) && (5..=32).contains(&c.kid.len())
+        && c.kid.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && if test { loopback(&c.url) && matches!(c.channel.as_str(), "release" | "nightly" | "dev") } else { c.url == ENDPOINT && c.kid.starts_with("rel-") && matches!(c.channel.as_str(), "release" | "nightly") }
 }
 /// The packaged hub must use the production receiver and the channel of its stamped version.
 pub fn package_config_ok(c: &Cfg, version: &str) -> bool {
-    config_ok(false, c) && c.channel == channel_of(version)
+    config_ok(false, c) && version_ok(version) && c.channel == channel_of(version)
 }
 /// Tm.gate: the environment's kill switches (any one closes it).
 pub fn gate(env: &dyn Fn(&str) -> String, sandbox_arg: bool) -> bool {
@@ -106,6 +107,13 @@ pub fn day_ok(s: &str) -> bool { s.len() == 10 && s.as_bytes()[4] == b'-' && s.a
 /// UTC day of unix seconds.
 pub use crate::state::fam::day_of;
 
+/// A delayed action can be older than its queue entry. Match actual UTC dates
+/// (including month boundaries), not just the shape of the saved string.
+pub(super) fn receiver_day(day: &str, now: u64, usage: bool) -> bool {
+    (0..=7).any(|n| day_of(now.saturating_sub(n * 86400)) == day)
+        || (!usage && day_of(now.saturating_add(86400)) == day)
+}
+
 /// Tm.clean: only what the receiver's schema accepts is ever put in a body.
 pub fn clean(ev: &Ev) -> bool {
     let fields = matches!(ev.e.as_str(), "install" | "update" | "active" | "heartbeat") && day_ok(&ev.day) && version_ok(&ev.ver) && matches!(ev.ch.as_str(), "release" | "nightly" | "dev")
@@ -160,7 +168,10 @@ fn ev(e: &str, prev: &str, v: &View, id: &str, day: &str) -> Ev {
 /// goes, a fresh install registers the new one), an update when the version changed, one heartbeat per UTC day while the hub is running,
 /// and one active event for a day with a UI action.
 pub fn plan(st: &Tm, v: &View, fresh_id: &str, action_day: &str) -> Tm {
-    let rotate = !uuid_ok(&st.id) || st.reset != v.reset;
+    // A legacy file can predate the composite reset:generation marker.
+    // Only the untouched default is equivalent. An explicit reset always wins.
+    let legacy_default = matches!(st.reset.as_str(), "" | "0") && v.reset == "0:";
+    let rotate = !uuid_ok(&st.id) || (st.reset != v.reset && !legacy_default);
     let id = if rotate { fresh_id.to_string() } else { st.id.clone() };
     let mut q = if rotate { vec![] } else { st.queue.clone() };
     if rotate { q.push(ev("install", "", v, &id, &v.day)) }
@@ -174,7 +185,7 @@ pub fn plan(st: &Tm, v: &View, fresh_id: &str, action_day: &str) -> Tm {
     Tm { queue: tidy(q, &id, v.now), id, ver: v.ver.clone(), today: if fresh { action_day.into() } else { today }, heartbeat_day: if fresh_hb { v.day.clone() } else { hb_day }, share: true, reset: v.reset.clone(), next: st.next, busy: 0, seen: true }
 }
 /// The events that may go now: within the week, an install only with its proof of work.
-pub fn ready(q: &[Ev], now: u64) -> Vec<Ev> { q.iter().filter(|e| now.saturating_sub(e.made) <= WEEK && !e.held && (e.e != "install" || !e.pow.is_empty())).cloned().collect() }
+pub fn ready(q: &[Ev], now: u64) -> Vec<Ev> { q.iter().filter(|e| now.saturating_sub(e.made) <= WEEK && !e.held && receiver_day(&e.day, now, false) && (e.e != "install" || !e.pow.is_empty())).cloned().collect() }
 /// Ready core events (`install`, `update`, `active`), sent before `heartbeat` and `usage` so an older receiver's rejection of newer kinds never costs them.
 pub fn ready_core(q: &[Ev], now: u64) -> Vec<Ev> { ready(q, now).into_iter().filter(|e| e.e != "heartbeat").collect() }
 /// Ready `heartbeat` events, sent in their own batch after `install` is registered.
@@ -183,7 +194,7 @@ pub fn needs_pow(q: &[Ev]) -> bool { q.iter().any(|e| e.e == "install" && e.pow.
 /// Tm.sent: a consumed batch leaves the queue; anything else waits an hour, or longer when the receiver says so.
 pub fn sent(st: &Tm, evs: &[Ev], status: u16, retry_after: u64, now: u64) -> Tm {
     let mut s = st.clone();
-    if http_drop(status) { s.queue.retain(|e| !evs.contains(e)) } else { s.next = now + retry_after.max(3600) }
+    if http_drop(status) { s.queue.retain(|e| !evs.contains(e)) } else { s.next = now.saturating_add(retry_after.max(3600)) }
     s
 }
 /// Tm.pow.ok: SHA-256 of `bp-pow1:<id>:<pow>` starts with `bits` zero bits.
@@ -305,16 +316,33 @@ async fn snapshot(hub: &Arc<Hub>) -> (bool, String) {
 
 /// One HTTP POST through curl: the URL, headers and body go in a private config and body file, never on the command line; a user's
 /// .curlrc is ignored (`--disable` first). Answers (status, Retry-After); 0 when there was no answer.
-async fn post(home: &Path, c: &Cfg, body: &str, ts: u64) -> (u16, u64) {
+async fn post(home: &Path, c: &Cfg, events: &[Value]) -> (u16, u64) {
+    // Sign at dispatch. Proof of work, a slow disk or sleep can take longer
+    // than the receiver's five minute freshness window.
+    let ts = now_ms() / 1000;
+    let body = body(ts, &random_hex(8), events);
     let d = dir(home); let (cf, bf, hf) = (d.join("request.curl"), d.join("request.body"), d.join("response.headers"));
     let q = |p: &Path| p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
     let mut conf = format!("url = \"{}\"\nrequest = \"POST\"\n", c.url);
-    for h in headers(&c.kid, &c.key, ts, body) { conf.push_str(&format!("header = \"{h}\"\n")); }
-    conf.push_str(&format!("data-binary = \"@{}\"\noutput = \"{}\"\ndump-header = \"{}\"\nwrite-out = \"%{{http_code}}\"\n", q(&bf), if cfg!(windows) { "NUL" } else { "/dev/null" }, q(&hf)));
-    if write_private(home, "request.body", body).is_err() || write_private(home, "request.curl", &conf).is_err() { forget_request(&d); return (0, 0) }
-    let out = crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl").args(["--disable", "--silent", "--max-time", "10", "--max-filesize", "16384", "--proto", if c.url.starts_with("https://") { "=https" } else { "=http" }, "-K"]).arg(&cf)
+    for h in headers(&c.kid, &c.key, ts, &body) { conf.push_str(&format!("header = \"{h}\"\n")); }
+    conf.push_str(&format!("data-binary = \"@{}\"\ndump-header = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n", q(&bf), q(&hf)));
+    if write_private(home, "request.body", &body).is_err() || write_private(home, "request.curl", &conf).is_err() { forget_request(&d); return (0, 0) }
+    let mut curl = crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl");
+    curl.args(["--disable", "--silent", "--max-time", "10", "--max-filesize", "16384"]);
+    if loopback(&c.url) { curl.args(["--noproxy", "*"]); }
+    let out = curl.args(["--proto", if c.url.starts_with("https://") { "=https" } else { "=http" }, "-K"]).arg(&cf)
         .stdin(std::process::Stdio::null()).kill_on_drop(true).output().await;
-    let status = out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u16>().ok()).unwrap_or(0);
+    let status = out.ok().and_then(|o| {
+        let stdout = String::from_utf8_lossy(&o.stdout);
+        let (response, code) = stdout.rsplit_once('\n')?;
+        let code = code.trim().parse::<u16>().ok()?;
+        // Clock skew is transient. Preserve the outbox until the clock is
+        // corrected, but keep consuming schema errors from older receivers.
+        if code == 400 && serde_json::from_str::<Value>(response).is_ok_and(|v| v["error"] == "timestamp") {
+            return None;
+        }
+        Some(code)
+    }).unwrap_or(0);
     let ra = retry_after(&std::fs::read_to_string(&hf).unwrap_or_default());
     forget_request(&d);
     (status, ra)
@@ -324,6 +352,12 @@ fn random_hex(n: usize) -> String { let mut b = vec![0u8; n]; let _ = crate::pla
 
 /// One pass: plan, prove, save, send what is due, then the usage snapshots. `c` is the configuration (tests pass a loopback one).
 pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
+    job_with_clock(hub, c, || now_ms() / 1000).await
+}
+
+// Tests advance the outbox clock through backoff. HTTP signing always uses
+// the real dispatch time, independently of when a queued event was made.
+async fn job_with_clock(hub: &Arc<Hub>, c: &Cfg, clock: impl Fn() -> u64) {
     let home = hub.cfg.home.clone();
     crate::import014::telemetry::settle(hub).await; // nothing before the choice is settled (a 0.14 Off an older import lost is restored first)
     let epoch = *PRIVACY.lock().unwrap();
@@ -348,14 +382,22 @@ pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
         }
     };
     let Some(previous) = previous else { hub.set_info("telemetry.id", "").await; return };
-    let now = now_ms() / 1000;
+    let now = clock();
     let h = HUMAN.swap(0, Relaxed); let action_day = if h > 0 { day_of(h) } else { String::new() };
     let v = View { reset: reset.clone(), ver: hub.cfg.version.clone(), ch: c.channel.clone(), os: hub.cfg.os.clone(), arch: hub.cfg.arch.clone(), day: day_of(now), now };
+    // Usage events share the same metadata but do not pass through batch().
+    if !version_ok(&v.ver) || !matches!(v.os.as_str(), "linux" | "darwin" | "windows")
+        || !matches!(v.arch.as_str(), "x64" | "arm64") { return }
     let mut b = [0u8; 16]; if crate::plat::fs::random(&mut b).is_err() { return }
     let mut st = plan(&previous, &v, &uuid(&b), &action_day);
+    // The receiver accepts even an invalid proof with 202 but does not
+    // verify the install. Repair damaged or obsolete proofs before sending.
+    for e in st.queue.iter_mut().filter(|e| e.e == "install") {
+        if !clean(e) || !pow_ok(&e.id, &e.pow, POW_BITS) { e.pow.clear(); }
+    }
     if needs_pow(&st.queue) {
         let id = st.id.clone(); let p = tokio::task::spawn_blocking(move || pow(&id, POW_BITS)).await.unwrap_or_default();
-        if pow_ok(&st.id, &p, POW_BITS) { for e in st.queue.iter_mut().filter(|e| e.e == "install" && e.pow.is_empty()) { e.pow = p.clone() } }
+        if !p.is_empty() && pow_ok(&st.id, &p, POW_BITS) { for e in st.queue.iter_mut().filter(|e| e.e == "install" && e.pow.is_empty()) { e.pow = p.clone() } }
     }
     // Never advertise an identity until it is durable.
     if !persist(&home, &st, epoch) { return }
@@ -368,19 +410,21 @@ pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
     hub.set_info("telemetry.id", &st.id).await; hub.set_info("telemetry.channel", &c.channel).await;
     // a choice made meanwhile (Off, Reset) wins: asked again right before any request
     let still = |hub: Arc<Hub>, reset: String| async move { let (a, r) = snapshot(&hub).await; a && r == reset && *PRIVACY.lock().unwrap() == epoch };
+    if needs_pow(&st.queue) { return }
+    let now = clock();
     let evs = batch(&ready_core(&st.queue, now));
     if !evs.is_empty() && now >= st.next && still(hub.clone(), reset.clone()).await {
         let wire: Vec<Value> = evs.iter().map(ev_json).collect();
-        let (status, ra) = post(&home, c, &body(now, &random_hex(8), &wire), now).await;
+        let (status, ra) = post(&home, c, &wire).await;
         st = sent(&st, &evs, status, ra, now);
         if !persist(&home, &st, epoch) { return }
     }
     // heartbeat: its own request, after registration, so an older receiver's heartbeat rejection never costs install/update/active
-    let now = now_ms() / 1000;
+    let now = clock();
     let hb_evs = batch(&ready_heartbeat(&st.queue, now));
     if !hb_evs.is_empty() && uuid_ok(&st.id) && now >= st.next && !st.queue.iter().any(|e| e.e == "install") && still(hub.clone(), reset.clone()).await {
         let wire: Vec<Value> = hb_evs.iter().map(ev_json).collect();
-        let (status, ra) = post(&home, c, &body(now, &random_hex(8), &wire), now).await;
+        let (status, ra) = post(&home, c, &wire).await;
         st = sent(&st, &hb_evs, status, ra, now);
         if !persist(&home, &st, epoch) { return }
     }
@@ -388,9 +432,9 @@ pub async fn job(hub: &Arc<Hub>, c: &Cfg) {
     let all = crate::settings::telemetry_usage::events(&st.id, &v);
     let acked: Vec<Value> = std::fs::read_to_string(dir(&home).join("usage.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let pending: Vec<Value> = all.iter().filter(|e| !acked.contains(e)).cloned().collect();
-    let now = now_ms() / 1000;
+    let now = clock();
     if !pending.is_empty() && uuid_ok(&st.id) && now >= st.next && !st.queue.iter().any(|e| e.e == "install") && still(hub.clone(), reset.clone()).await {
-        let (status, ra) = post(&home, c, &body(now, &random_hex(8), &pending), now).await;
+        let (status, ra) = post(&home, c, &pending).await;
         if http_drop(status) { let guard = PRIVACY.lock().unwrap(); if *guard != epoch { return } let _ = write_private(&home, "usage.json", &Value::Array(all).to_string()); }
         else { st = sent(&st, &[], status, ra, now); if !persist(&home, &st, epoch) { return } }
     }

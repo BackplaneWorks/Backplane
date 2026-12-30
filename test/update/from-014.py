@@ -91,7 +91,7 @@ exec {real_curl} "$@"
 """)
 os.chmod(shim, 0o755)
 env = {k: v for k, v in os.environ.items() if not k.startswith("BACKPLANE_")}
-env.update(HOME=home_user, PATH=os.path.join(T, "shim") + ":" + env.get("PATH", "/usr/bin:/bin"), BACKPLANE_PREFIX=prefix, BACKPLANE_BIN=binp,
+env.update(BACKPLANE_TELEMETRY="off", HOME=home_user, PATH=os.path.join(T, "shim") + ":" + env.get("PATH", "/usr/bin:/bin"), BACKPLANE_PREFIX=prefix, BACKPLANE_BIN=binp,
            BACKPLANE_NO_DESKTOP_APP="1", BACKPLANE_NO_DESKTOP="1", BACKPLANE_NEW_HOME=h15, BACKPLANE_GUARD_STABLE="10")
 procs = []
 def stop():
