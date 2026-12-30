@@ -2651,8 +2651,8 @@ pub(super) fn thread_with_projects(
                     let text = e["text"].as_str().unwrap_or("");
                     let Some(refs) = try_refs(|| {
                         use crate::session::composer::mention;
-                        let mut refs = if mention::has_ref_word(text) {
-                            let stxt = mention::sigil_text(text);
+                        let stxt = mention::sigil_text(text);
+                        let mut refs = if !stxt.is_empty() {
                             let resolved = ref_idx.get_or_insert_with(|| mention::RefIndex::new(st)).refs_in(hub, &stxt);
                             if stxt.split(' ').any(|w| w.starts_with('~')) {
                                 has_machine_refs = true;
