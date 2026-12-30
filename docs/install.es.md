@@ -19,11 +19,20 @@ x64 y arm64. Despliega la publicación para el guardián (`docs/deploy.md`): la 
 
 Backplane se ejecuta en Mac con Apple silicon (M1 o posterior) y macOS 13 o posterior; los Mac con Intel no son compatibles, y el instalador lo indica si se ejecuta en uno. El Backplane KiCad que instala necesita macOS 15 o posterior; en un macOS anterior, Ajustes → CAD indica el motivo.
 
-Ejecuta el comando de una línea de arriba: la misma disposición, con la carpeta de datos por defecto en `~/Library/Application Support/Backplane/hub`, y **Backplane.app en `~/Applications`** (tu propia carpeta Aplicaciones: sin contraseña de administrador), así que Backplane aparece en Launchpad, Spotlight y el Dock. Ábrela desde ahí (o `open -a Backplane`). La aplicación no contiene ninguna compilación propia: su programa (`deploy/mac/launcher.c`) se reemplaza a sí mismo con el cliente de escritorio de la compilación que ejecuta el guardián (`~/.local/share/backplane/CURRENT`), así que las actualizaciones nunca tocan la app y el cliente es el propio proceso de la app. El hub que inicia se ejecuta como su proceso hijo. `BACKPLANE_NO_DESKTOP=1` omite la app (`backplane-app` en `~/.local/bin` sigue ejecutando el cliente desde una terminal); `BACKPLANE_NO_DESKTOP_APP=1` instala solo el hub. Con un `BACKPLANE_PREFIX` propio, el instalador lo escribe dentro de la app y vuelve a firmarla (ad hoc).
+Descarga [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest), ábrelo y arrastra **Backplane** a **Aplicaciones**. Expulsa la imagen de disco y abre **Backplane** desde Aplicaciones.
+
+Si no tienes permiso para escribir en Aplicaciones, usa `~/Applications`. Al abrirse por primera vez, la app instala la versión incluida en `~/.local/share/backplane/builds/<tag>` y añade `backplane` y `backplane-app` a `~/.local/bin`. No requiere terminal ni contraseña de administrador. Una imagen más reciente puede actualizar la instalación. Si `CURRENT` ya apunta a una versión igual o posterior, se abre esa versión. Las actualizaciones automáticas conservan la app y su identidad para los permisos de macOS. La carpeta predeterminada del hub es `~/Library/Application Support/Backplane/hub`.
+
+Para instalar desde la terminal o en un servidor, usa el [comando de Linux](#linux). En macOS, `install.sh` instala un lanzador en `~/Applications` salvo que indiques `BACKPLANE_NO_DESKTOP=1`. Usa `BACKPLANE_NO_DESKTOP_APP=1` para instalar solo el hub. El instalador y la app admiten `BACKPLANE_PREFIX` y `BACKPLANE_BIN`.
 
 **Documentos, Escritorio y Descargas.** La primera vez que Backplane abre una de ellas (un proyecto que añadas ahí, o el selector de carpetas al entrar), macOS pregunta si *Backplane* tiene permiso; el hub, el guardián y los agentes se ejecutan bajo esa respuesta. Permítelo y el proyecto se abre. Si elegiste No permitir, Backplane lo indica en el selector o en la pestaña Archivos («macOS no ha dado acceso a Backplane a Documentos: permítelo en Configuración del Sistema → Privacidad y seguridad → Archivos y carpetas»): activa Backplane ahí, bajo Carpeta Documentos, e inténtalo de nuevo. Si se inicia desde una terminal (`backplane-app`), macOS pregunta para la terminal en su lugar.
 
-**Las compilaciones de macOS aún no están notarizadas** (sin Apple Developer ID; la app y sus asistentes están firmados ad hoc). `install.sh` descarga con `curl`, que no marca nada en cuarentena, así que lo que instala se abre sin problemas. Si descomprimes a mano un archivo descargado con un navegador y macOS rechaza abrirlo, solo la primera vez: clic derecho (o Control + clic) → Abrir → Abrir; o en macOS 15+, intenta abrirlo, luego ve a Configuración del Sistema → Privacidad y seguridad → «Abrir de todos modos»; o ejecuta `xattr -dr com.apple.quarantine ~/Applications/Backplane.app ~/.local/share/backplane`. El instalador verifica el sha256 del archivo antes de instalar nada.
+<details>
+<summary>Gatekeeper</summary>
+
+Mientras Apple revisa la inscripción de la organización para Developer ID, las compilaciones llevan firma ad hoc y aún no están notarizadas. Si Gatekeeper bloquea una descarga de confianza, intenta abrir Backplane una vez y ve a **Configuración del Sistema → Privacidad y seguridad → Abrir de todos modos**.
+
+</details>
 
 ## Windows (x64, experimental)
 
@@ -56,7 +65,7 @@ El hub conserva el archivo `<home>/token` existente byte a byte, incluido un enl
 
 Un token faltante se crea de forma exclusiva con modo 0600, sin requerir enlaces duros. Una creación interrumpida deja `token.backplane-creating` y rechaza el arranque. Conserva ambos archivos y recupera la credencial original antes de resolver ese marcador; no borres un token existente para silenciar el error. El bloqueo normal de la carpeta home serializa el arranque. Los sistemas de archivos deben admitir creación exclusiva y vaciado a disco (*file flushing*); en Unix también se comprueba el vaciado de directorio. La durabilidad ante cortes de energía en Windows, el comportamiento nativo de ACL y las garantías de sistemas de archivos en red requieren validación por plataforma.
 
-Para desinstalar lo que `install.sh` instaló, detén el guardián (`backplane hub stop`) y luego:
+Para desinstalar, cierra Backplane y detén el guardián con `backplane hub stop`. En macOS, mueve **Backplane** de Aplicaciones a la Papelera. Elimina los archivos instalados con los comandos siguientes.
 
 Para una instalación personalizada, sustituye tus rutas `BACKPLANE_PREFIX`, `BACKPLANE_BIN` y `XDG_DATA_HOME` en los comandos de abajo.
 

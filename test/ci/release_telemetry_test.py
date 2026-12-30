@@ -75,7 +75,7 @@ gh() {
         with tempfile.TemporaryDirectory() as folder:
             current = "backplane-v1.2.3-windows-x64-native.zip"
             (Path(folder) / current).touch()
-            for asset in (current, "other-native.tar.gz", "old-native.zip"):
+            for asset in (current, "other-native.tar.gz", "old-native.zip", "stale.dmg"):
                 env = dict(PATH=os.environ["PATH"], GH_REPO="example/repo", TAG="v1.2.3", ASSET=asset)
                 result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake_gh + publish],
                                         cwd=folder, env=env, capture_output=True, text=True)
@@ -132,6 +132,8 @@ esac
                             entry = tarfile.TarInfo("./" + name)
                             entry.size = len(data)
                             archive.addfile(entry, io.BytesIO(data))
+            if "darwin-arm64" in targets:
+                (root / (prefix + "darwin-arm64.dmg")).write_bytes(b"disk image")
             if version != NIGHTLY:
                 for ext in ("apk", "aab"):
                     (root / (prefix + "android." + ext)).write_bytes(b"fixture")

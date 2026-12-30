@@ -13,6 +13,8 @@ A release archive (`backplane-<tag>-<target>-native.tar.gz`; the `-native` keeps
 - `backplane`: the guard, copied out of the build, so an update never replaces the program running it; linked as `~/.local/bin/backplane`;
 - `~/.local/bin/backplane-app`: the desktop app of `CURRENT`.
 
+On Apple silicon, `scripts/mac-dmg.sh pkg "$TAG"` packages a separate `backplane-<tag>-darwin-arm64.dmg` from the same staged release. Its launcher seeds the layout above from the signed app on first use and on a manual upgrade, respecting `BAD` and handing a running guard the upgrade for probation. The disk image is in `SHA256SUMS`. The signed update manifest continues to name only native archives. Run `python3 test/update/mac-dmg.py IMAGE TAG [OLDER_UNPACKED_BUILD]` on macOS to exercise a fresh installation and optionally a running guard upgrade.
+
 Nothing starts the hub directly. The desktop app finds this layout around itself (`launch::guarded_install`) and starts its home's hub with `backplane hub run --home <home> --port <port> --builds <prefix> --default`; a build tree with no such layout still starts `backplane-hub` beside it. With no desktop app (`BACKPLANE_NO_DESKTOP_APP=1`), or with `BACKPLANE_START=1`, the installer starts the guard itself for `BACKPLANE_HOME` on `BACKPLANE_PORT`. Run again while that home's guard runs, the installer asks it `backplane hub update <tag>`: the new build on probation.
 
 ## From 0.14

@@ -34,7 +34,11 @@
 
 ## Install
 
-### macOS (Apple silicon) & Linux
+### macOS (Apple silicon)
+
+Download [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest), open it, and drag **Backplane** to **Applications**. Eject the disk image and open **Backplane** from Applications.
+
+### Linux and optional macOS CLI install
 
 ```sh
 { curl -fsSL https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh 2>/dev/null || wget -qO- https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh; } | sh
@@ -49,7 +53,7 @@ Then launch Backplane:
 | Platform | Requirements | Install |
 | --- | --- | --- |
 | **Linux** (`x64`, `arm64`) | glibc Linux | One-liner above, or unpack [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) as-is |
-| **macOS** (`arm64`) | Apple silicon (M1+), macOS 13+ (KiCad: 15+) | One-liner above, or [`backplane-v*-darwin-arm64-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
+| **macOS** (`arm64`) | Apple silicon (M1+), macOS 13+ (KiCad: 15+) | [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
 | **Windows** (`x64`, experimental) | Windows 10/11 + Git for Windows | Extract [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) and run `backplane-gpui.exe` |
 | **Android** | Android device | Install [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) and pair from **Settings → Devices** |
 | **iOS** | Xcode (source build) | Build from source ([iOS guide](docs/ios-build.md)); public TestFlight pending App Store review |
@@ -60,7 +64,7 @@ Then launch Backplane:
 <summary>Platform notes: macOS Gatekeeper & permissions, Windows install, headless server, uninstall</summary>
 
 - **macOS (Apple silicon only — Intel Macs are not supported):**
-  - Builds are ad-hoc signed (not notarized yet). Installing via the one-liner opens directly without quarantine. If you downloaded an archive in a browser and macOS blocks it, right-click → **Open** → **Open** (or on macOS 15+, **System Settings → Privacy & Security → Open Anyway**).
+  - While Apple reviews our Developer ID organization enrollment, builds are ad-hoc signed and unnotarized. If Gatekeeper blocks a download you trust, try opening Backplane once, then choose **System Settings → Privacy & Security → Open Anyway**.
   - On first access to Documents, Desktop, or Downloads, macOS prompts for permission for **Backplane**. If denied, re-enable it under **System Settings → Privacy & Security → Files and Folders**.
 - **Windows:** Running `backplane-gpui.exe` (`backplane.exe` is the hub guard) offers on first launch to install into `%LOCALAPPDATA%\Backplane` with a Start menu shortcut and automatic updates. Windows SmartScreen may warn once since builds are not Authenticode-signed yet.
 - **Headless / server install (Linux & macOS):** Run the installer with `BACKPLANE_NO_DESKTOP_APP=1` to install and start the hub alone under the guard.
