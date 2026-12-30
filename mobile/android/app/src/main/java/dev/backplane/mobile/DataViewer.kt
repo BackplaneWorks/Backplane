@@ -2371,10 +2371,24 @@ private fun QuickEdit(thread: DThread, path: String, b: ByteArray, saved: (ByteA
     var note by remember(path) { mutableStateOf("") }
     var conflict by remember(path) { mutableStateOf<String?>(null) }
     var busy by remember(path) { mutableStateOf(false) }
-    LaunchedEffect(path) { loaded = DataClient.fileLoad(thread.id, path); loaded?.let { if (!it.binary) text = TextFieldValue(it.text) } }
+    var loading by remember(path) { mutableStateOf(true) }
+    suspend fun load() {
+        loading = true
+        val next = DataClient.fileLoad(thread.id, path)
+        if (next == null || next.binary || next.truncated) {
+            note = Msg.android_file_bad
+        } else {
+            loaded = next
+            text = TextFieldValue(next.text)
+            conflict = null
+            note = ""
+        }
+        loading = false
+    }
+    LaunchedEffect(path) { load() }
     val base = loaded?.text ?: String(b, Charsets.UTF_8)
     val dirty = text.text != base
-    val canSave = dirty && loaded != null && loaded?.truncated != true && !busy
+    val canSave = dirty && loaded != null && loaded?.truncated != true && !busy && !loading
     fun save(over: Boolean) {
         if (busy) return
         val l = loaded ?: return
@@ -2396,21 +2410,23 @@ private fun QuickEdit(thread: DThread, path: String, b: ByteArray, saved: (ByteA
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             ViewChip(Msg.android_files_read, !editing, "edit.read") { editing = false }
             Spacer(Modifier.width(6.dp))
-            ViewChip(Msg.android_files_edit, editing, "edit.edit") { editing = true }
+            ViewChip(Msg.android_files_edit, editing, "edit.edit") {
+                if (loaded != null) editing = true else if (!loading) scope.launch { load() }
+            }
             Spacer(Modifier.weight(1f))
             if (dirty) DMono("● " + Msg.android_files_unsaved, dcs.tertiary, 12, Modifier.padding(end = 8.dp).testTag("edit.dirty"))
             DBtn(Msg.android_files_save, true, enabled = canSave, busy = busy, modifier = Modifier.testTag("edit.save")) { save(false) }
         }
         if (conflict != null) Row(Modifier.fillMaxWidth().background(dcs.errorContainer).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             DMono(Msg.android_files_conflict, dcs.onErrorContainer, 12, Modifier.weight(1f))
-            DBtn(Msg.android_files_reload, false, small = true) { scope.launch { loaded = DataClient.fileLoad(thread.id, path); loaded?.let { text = TextFieldValue(it.text) }; conflict = null } }
+            DBtn(Msg.android_files_reload, false, !busy && !loading, small = true) { scope.launch { load() } }
             Spacer(Modifier.width(6.dp))
-            DBtn(Msg.android_files_overwrite, false, small = true, danger = true) { save(true) }
+            DBtn(Msg.android_files_overwrite, false, !busy && !loading, small = true, danger = true) { save(true) }
         }
-        if (note.isNotEmpty() && conflict == null) DMono(note, dcs.onSurfaceVariant, 11, Modifier.padding(horizontal = 12.dp).testTag("edit.note"))
+        if (note.isNotEmpty() && (conflict == null || note == Msg.android_file_bad)) DMono(note, dcs.onSurfaceVariant, 11, Modifier.padding(horizontal = 12.dp).testTag("edit.note"))
         DLine()
         if (editing) {
-            BasicTextField(text, { text = it }, Modifier.fillMaxSize().padding(12.dp).testTag("edit.field"),
+            BasicTextField(text, { text = it }, Modifier.fillMaxSize().padding(12.dp).testTag("edit.field"), readOnly = loading,
                 textStyle = androidx.compose.ui.text.TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(dcs.primary))
         } else {
