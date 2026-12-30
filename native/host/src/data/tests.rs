@@ -4053,3 +4053,59 @@ async fn a_phone_that_names_the_sidebar_it_holds_gets_what_changed_in_it() {
     let mut other = open(port, "&enc=json").await; next(&mut other).await;
     assert_eq!(text(&mut other, 902, Some(v["hash"].as_str().unwrap())).await, whole, "a new connection holds nothing");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn launched_thread_links_push_live_and_persist_across_reload() {
+    let (hub, port) = up("launched-links").await;
+    let home = hub.cfg.home.clone();
+    let mut ws = open(port, "&enc=json").await;
+    let _hello = next(&mut ws).await;
+    let sub = ask(&mut ws, 1, "subscribe", json!({"topic":"thread","thread":"t1"})).await;
+    assert_eq!(sub["ok"], true, "{sub}");
+
+    // Post an interim assistant message `say1` and then commit a launched-thread association on it.
+    hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"say1","role":"assistant","text":"Starting a worker.","at":1700000025})).await.unwrap();
+    let ev_say = loop {
+        let v = next(&mut ws).await;
+        if v["k"] == "entry" { break v }
+    };
+    assert_eq!(ev_say["entry"]["id"], "say1");
+    assert!(ev_say["entry"].get("launched").is_none());
+
+    let val = crate::present::launched::merge_record(
+        "",
+        crate::present::launched::Record {
+            thread_id: "t2".into(),
+            title: "Second".into(),
+            project_id: "p1".into(),
+            project_name: "alpha".into(),
+            machine: String::new(),
+            reply_to: "m1".into(),
+            at: 1700000026,
+        },
+    );
+    hub.commit(&json!({"$":"SettingSet","key":"launched.msg.t1/say1","value":val,"at":1700000026})).await.unwrap();
+
+    // Live WS subscriber immediately receives updated `say1` entry carrying `launched`.
+    let pushed = loop {
+        let v = next(&mut ws).await;
+        if v["k"] == "entry" { break v }
+    };
+    assert_eq!(pushed["k"], "entry", "{pushed}");
+    assert_eq!(pushed["thread"], "t1");
+    assert_eq!(pushed["entry"]["id"], "say1");
+    assert_eq!(pushed["entry"]["launched"].as_array().unwrap().len(), 1);
+    assert_eq!(pushed["entry"]["launched"][0]["threadId"], "t2");
+    assert_eq!(pushed["entry"]["launched"][0]["label"], "%alpha · Second");
+    assert_eq!(pushed["entry"]["launched"][0]["url"], "backplane://thread/t2");
+
+    // Reopen a fresh Hub from the same disk dir -> `thread.entries` still returns `launched`.
+    let cfg = Cfg { home, version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+    let hub2 = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let page = entries(&hub2, &json!({"thread": "t1"})).await.unwrap();
+    let say_reloaded = page["entries"].as_array().unwrap().iter().find(|e| e["id"] == "say1").expect("say1 in reloaded entries");
+    assert_eq!(say_reloaded["launched"].as_array().unwrap().len(), 1);
+    assert_eq!(say_reloaded["launched"][0]["threadId"], "t2");
+    assert_eq!(say_reloaded["launched"][0]["label"], "%alpha · Second");
+    assert_eq!(say_reloaded["launched"][0]["url"], "backplane://thread/t2");
+}

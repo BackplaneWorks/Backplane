@@ -134,6 +134,7 @@ pub fn lean_keeps_prefix_full(prefix: &str) -> bool {
         "project.dormant.",
         "buy.",
         "fork.",
+        "launched.",
         "usage.",
         "effort.",
         "speed.",

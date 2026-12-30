@@ -856,10 +856,22 @@ impl Backplane {
                 // a message of short lines keeps the snug flex bubble.
                 let bubble = bubble_frame(wide).id(SharedString::from(format!("bubble-{id}"))).bg(c("raise")).border_color(border_col).children(reply_to).child(body)
                     .children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row));
+                let launched_row = (!is_local)
+                    .then(|| crate::screens::launched::row(cx, light, &id, e, true))
+                    .flatten();
                 if wide {
-                    row.child(bubble).children(confirm.map(|k| bubble_column().mt_1().child(k))).into_any_element()
+                    row.child(bubble)
+                        .children(launched_row.map(|lr| bubble_column().mt_1().child(lr)))
+                        .children(confirm.map(|k| bubble_column().mt_1().child(k)))
+                        .into_any_element()
                 } else {
-                    row.child(snug_bubble_column().child(bubble).children(confirm.map(|k| div().max_w_full().mt_1().child(k)))).into_any_element()
+                    row.child(
+                        snug_bubble_column()
+                            .child(bubble)
+                            .children(launched_row.map(|lr| div().max_w_full().mt_1().child(lr)))
+                            .children(confirm.map(|k| div().max_w_full().mt_1().child(k))),
+                    )
+                    .into_any_element()
                 }
             }
             "fold" => {
@@ -903,6 +915,7 @@ impl Backplane {
                     col = col.children(crate::screens::timeline::attachments(cx, light, &Value::Array(files), &id, &self.screens.media_copy, self.screens.attacher.target.as_ref(), &self.screens.images));
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
+                if let Some(lr) = crate::screens::launched::row(cx, light, &id, e, false) { col = col.child(lr); }
                 // a reply still being written: its row under the text is laid out and not drawn, so nothing moves when the message comes
                 let partial = e["partial"] == true;
                 let del = (partial || crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false)).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));

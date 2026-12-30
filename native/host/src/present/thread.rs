@@ -391,7 +391,7 @@ impl Blocks {
     pub fn len(&self) -> usize { self.0.len() }
 }
 
-const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
+pub(super) const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
 fn api_err(x: &str) -> bool { x.starts_with("API Error") }
 fn white(s: &str) -> bool { s.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t')) }
 /// A message only the agent reads: the hub's note to a buy thread's agent about the quote it posted (or could not), which the person sees as the
@@ -2678,6 +2678,28 @@ pub(super) fn thread_with_projects(
                     };
                     if !refs.is_empty() { e["refs"] = Value::Array(refs); }
                 }
+                let kind = e["kind"].as_str().unwrap_or("");
+                if matches!(kind, "user" | "assistant") {
+                    let id = e["id"].as_str().unwrap_or("").to_string();
+                    if !id.is_empty() && !id.starts_with("@live:") && !id.starts_with("@working:") {
+                        let raw = record_setting(super::launched::key(thread, &id));
+                        if !raw.is_empty() {
+                            let text = e["text"].as_str().unwrap_or("");
+                            let push_urls = super::launched::push_urls(e.get("push"));
+                            let items = super::launched::for_entry(&raw, text, &push_urls, |tid, pid| {
+                                let t = st.threads.get(tid).map(|x| x.title.as_str()).unwrap_or("");
+                                if !t.is_empty() {
+                                    watched_titles.push((tid.to_string(), t.to_string()));
+                                }
+                                let p = st.projects.get(pid).map(|x| x.title.as_str()).unwrap_or("");
+                                (t.to_string(), p.to_string())
+                            });
+                            if !items.is_empty() {
+                                e["launched"] = Value::Array(items);
+                            }
+                        }
+                    }
+                }
             }
         };
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
@@ -4035,6 +4057,60 @@ mod tests {
             entries_w_with_blocks_deduped(&es, None, false, false, "", &|_| false, 3006_000, Some(&utc), &|m| if m == "u1" { 1 } else { 0 }, 0, &|t, _| md_blocks(t)).unwrap()
         };
         assert_eq!(cached_stopped_json, serde_json::to_string(&Value::Array(full_stopped)).unwrap(), "intra-turn stopped split must be byte-identical to full build");
+    }
+
+    #[test]
+    fn launched_pills_attach_invalidate_cache_and_refresh_title() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-chat","project":"p1","title":"Chat","provider":"claude","model":"opus","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-child","project":"p1","title":"Initial Title","provider":"claude","model":"opus","at":2})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-chat","state":"running","at":10})));
+
+        let rows = vec![
+            json!(["2", "2", "say1", "t-chat", "", "msg", "assistant", "", "Kicking off a thread now.", "12"]),
+            json!(["1", "1", "u1", "t-chat", "", "msg", "user", "", "Please investigate the rail", "10"]),
+        ];
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+        let p = json!({"page": {"thread": "t-chat", "rows": rows, "pageSize": 32}, "now": 20_000u64});
+
+        // Before launch setting is written, say1 has no `launched` array.
+        let (_, _, de0, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-chat", &p, &session, &hub_info, "", false, true).unwrap();
+        let e0 = de0.unwrap().materialize();
+        let say0 = e0.as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap();
+        assert!(say0.get("launched").is_none());
+
+        // Writing `launched.msg.t-chat/say1` invalidates `watched_settings` and attaches the pill immediately.
+        let val = crate::present::launched::merge_record(
+            "",
+            crate::present::launched::Record {
+                thread_id: "t-child".into(),
+                title: "Initial Title".into(),
+                project_id: "p1".into(),
+                project_name: "Board".into(),
+                machine: String::new(),
+                reply_to: "u1".into(),
+                at: 13,
+            },
+        );
+        assert!(st.apply(&json!({"$":"SettingSet","key":"launched.msg.t-chat/say1","value":val,"at":13})));
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-chat", &p, &session, &hub_info, "", false, true).unwrap();
+        let e1 = de1.unwrap().materialize();
+        let say1 = e1.as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap();
+        assert_eq!(say1["launched"].as_array().unwrap().len(), 1);
+        assert_eq!(say1["launched"][0]["threadId"], "t-child");
+        assert_eq!(say1["launched"][0]["label"], "%Board · Initial Title");
+        assert_eq!(say1["launched"][0]["url"], "backplane://thread/t-child");
+
+        // Renaming the launched thread refreshes the pill label via `watched_titles`.
+        assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t-child","title":"Renamed Title","at":14})));
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-chat", &p, &session, &hub_info, "", false, true).unwrap();
+        let e2 = de2.unwrap().materialize();
+        let say2 = e2.as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap();
+        assert_eq!(say2["launched"][0]["label"], "%Board · Renamed Title");
     }
 
     #[test]
