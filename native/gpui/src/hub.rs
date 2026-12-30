@@ -1575,7 +1575,7 @@ impl View {
                 };
                 let frame = |v: Value| Message::Text(v.to_string().into());
                 let greet = || frame(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1"}));
-                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); ws.send(greet()).await.unwrap();
+                let mut ws = loop { let (tcp, _) = listener.accept().await.unwrap(); if let Ok(ws) = tokio_tungstenite::accept_async(tcp).await { break ws } }; ws.send(greet()).await.unwrap(); // (else another program's look at the port)
                 let (mut listed, mut sent, mut answered) = ("", Value::Null, false);
                 while let Some(req) = next_req(&mut ws).await {
                     let action = req["p"]["action"].as_str().unwrap_or("");
@@ -1600,7 +1600,7 @@ impl View {
                     }
                 }
                 drop(ws);
-                let (tcp, _) = listener.accept().await.unwrap(); let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap(); ws.send(greet()).await.unwrap();
+                let mut ws = loop { let (tcp, _) = listener.accept().await.unwrap(); if let Ok(ws) = tokio_tungstenite::accept_async(tcp).await { break ws } }; ws.send(greet()).await.unwrap(); // (else another program's look at the port)
                 let (mut asked, mut listed) = (Vec::new(), "");
                 loop {
                     let req = next_req(&mut ws).await.unwrap(); let action = req["p"]["action"].as_str().unwrap_or("");
