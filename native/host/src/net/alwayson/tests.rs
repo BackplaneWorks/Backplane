@@ -270,3 +270,53 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
     assert!(e.contains("loopback"), "{e}");
 }
 
+
+#[test]
+fn retrying_the_same_create_reuses_its_request_key() {
+    let sh = Shared::default();
+    let mut o = Opts::default();
+    let first = sh.create_key(&o);
+    assert_eq!(sh.create_key(&o), first);
+    o.size = "larger".into();
+    let next = sh.create_key(&o);
+    assert_ne!(first, next);
+    sh.st.lock().unwrap().creating = None;
+    assert_ne!(sh.create_key(&o), next);
+}
+
+#[test]
+fn only_uncertain_creates_keep_the_request_key() {
+    let sh = Shared::default();
+    let o = Opts::default();
+    for code in ["000", "500", "503", "408", "409", "402", "422", "429"] {
+        let key = sh.create_key(&o);
+        assert!(sh.created(boat::Resp { code: code.into(), ..Default::default() }).is_err());
+        assert_eq!(key == sh.create_key(&o), !matches!(code, "402" | "422" | "429"), "{code}");
+    }
+}
+
+#[test]
+fn repeated_uncertain_create_checks_for_the_machine_before_rotating() {
+    let sh = Shared::default();
+    let o = Opts::default();
+    let key = sh.create_key(&o);
+    for expected in [false, true] {
+        assert!(sh.created(boat::Resp { code: "503".into(), ..Default::default() }).is_err());
+        assert_eq!(sh.check_create(), expected);
+    }
+    let mut list = json!({"ok":true,"type":"sandbox.list","sandboxes":[],"pageInfo":{"nextCursor":"more"}});
+    for bad in [Value::Null, json!({"ok":false}), list.clone()] {
+        assert!(sh.recover_create(&key, &o.name, &bad).is_none());
+        assert_eq!(sh.create_key(&o), key);
+    }
+    list["pageInfo"] = json!({"nextCursor":null});
+    list["sandboxes"] = json!([{"name":o.name,"id":"vm1","labels":{"bp_request":"other"}}]);
+    assert!(sh.recover_create(&key, &o.name, &list).is_none());
+    assert_eq!(sh.create_key(&o), key);
+    list["sandboxes"][0]["labels"]["bp_request"] = json!(key);
+    assert_eq!(sh.recover_create(&key, &o.name, &list).unwrap()["id"], "vm1");
+    list["sandboxes"] = json!([]);
+    assert!(sh.recover_create(&key, &o.name, &list).is_none());
+    assert_ne!(sh.create_key(&o), key);
+    assert!(!sh.check_create());
+}
