@@ -24,6 +24,14 @@ export function editorUri(target: string, location: Location): string {
   return target + "://file" + (drive ? "/" : "") + encoded + (folder ? "" : ":" + line + ":" + col);
 }
 
+let opened = -Infinity;
+/** Another program's link was just opened: the browser asks as if the page were left (`beforeunload`), but it stays, so there is nothing to ask. */
+export const opensProgram = (now = performance.now()): boolean => now - opened < 1_000;
+function openLocal(uri: string): void {
+  opened = performance.now();
+  window.location.assign(uri);
+}
+
 /** User gestures only. Paths and coordinates stay data all the way to the host. */
 export async function openEditor(hub: Pick<HubClient, "rpc">, thread: string, path: string, line?: number, col = 1): Promise<void> {
   const notice = document.createElement("div");
@@ -39,7 +47,7 @@ export async function openEditor(hub: Pick<HubClient, "rpc">, thread: string, pa
       const location = await hub.rpc<Location>("files.reveal", {
         thread, path, how: line === undefined ? "editor-uri-link" : "editor-uri", line, col,
       });
-      window.location.assign(editorUri(target, location));
+      openLocal(editorUri(target, location));
       notice.textContent = "Sent to local editor";
     } else {
       const result = await hub.rpc<{editor?:string}>("files.reveal", { thread, path, how: line === undefined ? "editor-link" : "editor", line, col });

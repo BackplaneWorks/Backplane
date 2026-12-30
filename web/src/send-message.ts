@@ -58,6 +58,8 @@ export class Outgoing {
       return entry ? [{ m, entry }] : [];
     });
   }
+  /** Whether a message with files is on its way. They are in this page only until it is sent. */
+  carries(): boolean { return this.items.some((m) => m.entry.localState !== "failed" && m.attachments.length + m.videos.length > 0); }
   /** The messages these pictures belong to. */
   with(a: PendingAttachment): OutgoingMessage[] { return this.items.filter((m) => m.attachments.includes(a)); }
 }

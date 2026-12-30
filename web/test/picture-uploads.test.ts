@@ -32,6 +32,24 @@ const bytes = (n: number) => Array.from({ length: n }, (_, i) => i % 251);
 const picture = (n: number, key = "0011223344556677") => new PictureUpload("t1", key, "a b.png", "image/png", new Blob([new Uint8Array(bytes(n))]));
 
 describe("pictures go up while the message is written", () => {
+  test("one that still goes up is said to, one that is there, refused or taken out is not", async () => {
+    const h = hub(), all = new PictureUploads(h.line), u = picture(300_000);
+    expect(all.going()).toBe(false);
+    all.add(u);
+    expect(all.going()).toBe(true);
+    await u.settled();
+    expect(all.going()).toBe(false);
+    h.hang = true;
+    const v = all.add(picture(1000, "1111111111111111"));
+    expect(all.going()).toBe(true);
+    all.drop(v);
+    expect(all.going()).toBe(false);
+    const no = hub(); no.answer = { status: 413 };
+    const w = new PictureUploads(no.line), x = w.add(picture(1000));
+    await x.settled();
+    expect([x.state, w.going()]).toEqual(["refused", false]);
+  });
+
   test("whole, in pieces of a few seconds each, whatever the line", async () => {
     for (const speed of [40_000, 200_000, 50 << 20]) {
       const h = hub(speed), u = picture(3 << 20);
