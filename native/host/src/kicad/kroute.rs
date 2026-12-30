@@ -405,7 +405,10 @@ impl Board {
 
     /// The board from KiCad's own items: enabled layers (BL_ names), footprint instances paired with their X/Y scale, tracks, arcs, vias, zones and board-level shapes;
     /// `rules` is GetBoardDesignRules' `constraints`, `classes` GetNetClassForNets' `classes`.
-    pub fn from_raw<'a>(enabled: &[String], fps: impl IntoIterator<Item=(&'a Value, P)>, tracks: &[Value], arcs: &[Value], vias: &[Value], zones: &[Value], shapes: &[Value], rules: &Value, classes: &Value) -> Board {
+    pub fn from_raw<'a>(enabled: &[String], fps: impl IntoIterator<Item=(&'a Value, P)>,
+        tracks: impl IntoIterator<Item=&'a Value>, arcs: impl IntoIterator<Item=&'a Value>,
+        vias: impl IntoIterator<Item=&'a Value>, zones: impl IntoIterator<Item=&'a Value> + Clone,
+        shapes: impl IntoIterator<Item=&'a Value>, rules: &Value, classes: &Value) -> Board {
         let mut layers: Vec<String> = enabled.iter().map(|l| super::kedit::layer_name(l)).filter(|l| l.ends_with(".Cu")).collect();
         layers.sort_by_key(|l| copper_order(l)); layers.dedup();
         let idx = |l: &str| layers.iter().position(|x| *x == super::kedit::layer_name(l));
@@ -505,7 +508,7 @@ impl Board {
         for ((a, z, ty, s, d), (n, like)) in seen { spans.entry((a, z, ty)).or_default().push((n, s as f64 / 1e6, d as f64 / 1e6, like)) }
         b.spans = spans.into_iter().map(|((from, to, ty), mut v)| { let top = v.iter().map(|x| x.0).max().unwrap_or(0); let n: usize = v.iter().map(|x| x.0).sum(); v.retain(|x| x.0 * 4 >= top); v.sort_by(|a, z| z.1.partial_cmp(&a.1).unwrap()); let (_, size, drill, like) = v.remove(0); Span { from, to, ty, size, drill, n, like } }).collect(); b.spans.sort_by_key(|s| (s.from, s.to));
         let mut zoned = 0u64;
-        for z in zones {
+        for z in zones.clone() {
             let ls = bits(&z["layers"]);
             if z["type"] == "ZT_COPPER" { zoned |= ls }
             else { keepouts(z, ls, None, &mut b.items) }
@@ -515,7 +518,7 @@ impl Board {
         // a plane layer: an inner layer with a zone and under 2% of the board's tracks
         let total = b.items.iter().filter(|i| i.kind == Kind::Track).count().max(1);
         for i in 1..layers.len().saturating_sub(1) { if zoned & 1 << i != 0 && b.items.iter().filter(|x| x.kind == Kind::Track && x.layers == 1 << i).count() * 50 < total { b.planes |= 1 << i } }
-        for z in zones.iter().filter(|z| z["type"] == "ZT_COPPER") {
+        for z in zones.into_iter().filter(|z| z["type"] == "ZT_COPPER") {
             let ls = bits(&z["layers"]);
             let outlines = z["outline"]["polygons"].as_array().map_or(&[][..], Vec::as_slice);
             for i in 0..layers.len() {
