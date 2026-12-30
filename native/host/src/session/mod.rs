@@ -533,6 +533,7 @@ fn frame_bytes_and_weight_matches_two_pass_and_is_faster() {
 
 #[test]
 fn sub_log_cache_lru_promotes_hits_and_retains_32_rows() {
+    let cache = SubLogCache::default(); // its own: other tests put entries into SUB_LOG_CACHE meanwhile
     let tmp = crate::plat::tmp::dir("sublog-lru-unique");
     let store = tmp.to_path_buf();
     // Insert 80 threads (> old cap 64)
@@ -540,19 +541,19 @@ fn sub_log_cache_lru_promotes_hits_and_retains_32_rows() {
         let th = format!("lru-th-{i:03}");
         let val = Arc::new(json!({"host": "h", "calls": {"i": i}}));
         let rows = Arc::new(vec![(i as u32 + 1, None)]);
-        sub_log_cache_put(store.clone(), th, i + 1, val, rows);
+        sub_log_cache_put(&cache, store.clone(), th, i + 1, val, rows);
         // Touch thread 0 before it falls past the 32-entry rows retention window so true LRU keeps it hot
         if i == 25 || i == 50 || i == 75 {
-            assert!(sub_log_cache_get(&store, "lru-th-000", 1).is_some());
+            assert!(sub_log_cache_get(&cache, &store, "lru-th-000", 1).is_some());
         }
     }
     // Thread 0 must still be present in the 256-entry LRU AND still retain its rows!
-    assert!(sub_log_cache_get(&store, "lru-th-000", 1).is_some(), "LRU-promoted thread must survive >64 inserts");
-    assert!(sub_log_cache_prev_rows(&store, "lru-th-000").is_some(), "LRU-promoted thread must retain rows");
+    assert!(sub_log_cache_get(&cache, &store, "lru-th-000", 1).is_some(), "LRU-promoted thread must survive >64 inserts");
+    assert!(sub_log_cache_prev_rows(&cache, &store, "lru-th-000").is_some(), "LRU-promoted thread must retain rows");
     // Most recent 32 threads must retain rows; oldest threads must have dropped rows to bound RAM.
     let mut retained = 0usize;
     for i in 0..80usize {
-        if sub_log_cache_prev_rows(&store, &format!("lru-th-{i:03}")).is_some() {
+        if sub_log_cache_prev_rows(&cache, &store, &format!("lru-th-{i:03}")).is_some() {
             retained += 1;
         }
     }
@@ -1106,7 +1107,8 @@ struct SubLogCacheEntry {
 }
 const SUB_LOG_CACHE_CAP: usize = 256;
 const SUB_LOG_ROWS_RETAIN: usize = 32;
-static SUB_LOG_CACHE: std::sync::Mutex<Vec<SubLogCacheEntry>> = std::sync::Mutex::new(Vec::new());
+type SubLogCache = std::sync::Mutex<Vec<SubLogCacheEntry>>;
+static SUB_LOG_CACHE: SubLogCache = SubLogCache::new(Vec::new());
 static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
 fn sub_log_cache_trim_rows(g: &mut [SubLogCacheEntry]) {
@@ -1116,8 +1118,8 @@ fn sub_log_cache_trim_rows(g: &mut [SubLogCacheEntry]) {
     }
 }
 
-fn sub_log_cache_get(store_path: &std::path::Path, thread: &str, count: usize) -> Option<Arc<Value>> {
-    let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+fn sub_log_cache_get(cache: &SubLogCache, store_path: &std::path::Path, thread: &str, count: usize) -> Option<Arc<Value>> {
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
     let pos = g
         .iter()
         .position(|e| e.count == count && e.thread == thread && e.store_path.as_path() == store_path)?;
@@ -1131,8 +1133,8 @@ fn sub_log_cache_get(store_path: &std::path::Path, thread: &str, count: usize) -
     Some(Arc::clone(&g.last().unwrap().value))
 }
 
-fn sub_log_cache_prev_rows(store_path: &std::path::Path, thread: &str) -> Option<Arc<Vec<SubLogCachedRow>>> {
-    let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+fn sub_log_cache_prev_rows(cache: &SubLogCache, store_path: &std::path::Path, thread: &str) -> Option<Arc<Vec<SubLogCachedRow>>> {
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
     let pos = g
         .iter()
         .position(|e| e.thread == thread && e.store_path.as_path() == store_path)?;
@@ -1149,13 +1151,14 @@ fn sub_log_cache_prev_rows(store_path: &std::path::Path, thread: &str) -> Option
 }
 
 fn sub_log_cache_put(
+    cache: &SubLogCache,
     store_path: std::path::PathBuf,
     thread: String,
     count: usize,
     value: Arc<Value>,
     rows: Arc<Vec<SubLogCachedRow>>,
 ) {
-    let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pos) = g.iter().position(|e| e.thread == thread && e.store_path == store_path) {
         g.remove(pos);
     }
@@ -1679,7 +1682,7 @@ impl Hub {
             let m = self.model().await;
             let n = m.count(&key);
             if n == 0 { return Value::Null }
-            match sub_log_cache_get(self.store.path(), thread, n) {
+            match sub_log_cache_get(&SUB_LOG_CACHE, self.store.path(), thread, n) {
                 Some(v) => (n, Some(v), None),
                 None => (n, None, Some(m.tail_ents_snap(&key, crate::present::panels::SUB_WINDOW))),
             }
@@ -1696,7 +1699,7 @@ impl Hub {
     async fn hydrate_sub_log(&self, thread: String, n: usize, snap: crate::model::TailEntsSnap) -> Arc<Value> {
         prof!("view.sub_log");
         let store = self.store.clone();
-        let prev_rows = sub_log_cache_prev_rows(self.store.path(), &thread);
+        let prev_rows = sub_log_cache_prev_rows(&SUB_LOG_CACHE, self.store.path(), &thread);
         let (v, next_rows) = tokio::task::spawn_blocking(prof_carry!(move || {
             let ents = snap.resolve();
             let cached_rows: Vec<SubLogCachedRow> = if let Some(prev) = prev_rows {
@@ -1770,7 +1773,7 @@ impl Hub {
         })).await.unwrap_or_else(|_| (Value::Null, Arc::new(Vec::new())));
         let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
         let full = Arc::new(json!({"host": host, "calls": v}));
-        sub_log_cache_put(self.store.path().to_path_buf(), thread, n, Arc::clone(&full), next_rows);
+        sub_log_cache_put(&SUB_LOG_CACHE, self.store.path().to_path_buf(), thread, n, Arc::clone(&full), next_rows);
         full
     }
 
@@ -1934,7 +1937,7 @@ impl Hub {
             let sub_n = m.count(&sub_key);
             let sub_raw = if sub_n == 0 {
                 None
-            } else if let Some(cached) = sub_log_cache_get(self.store.path(), thread, sub_n) {
+            } else if let Some(cached) = sub_log_cache_get(&SUB_LOG_CACHE, self.store.path(), thread, sub_n) {
                 Some(Err(cached))
             } else {
                 Some(Ok((thread.to_string(), sub_n, m.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW))))
