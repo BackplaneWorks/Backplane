@@ -84,7 +84,12 @@ pub fn seed_first_run(config_root: &Path, version: &str) -> Option<PathBuf> {
 
 fn run(cli: &str, tool: &str, file: &str) -> Result<String, String> {
     if cli.is_empty() { return Err("KiCad was not found: set its path in Settings, CAD".into()) }
-    if super::blood::is_cli(cli) { return Err("KiCad on this computer has no windows of its own: it runs inside Backplane. Open the design in Backplane there, or press Edit in Backplane's web app".into()) }
+    if super::blood::is_cli(cli) {
+        if let Some(bin) = super::blood::standalone_editor(cli) {
+            return launch(&bin, file).map(|_| format!("backplane-ecad {file}"));
+        }
+        return Err("KiCad on this computer has no windows of its own: it runs inside Backplane. Open the design in Backplane there, or press Edit in Backplane's web app".into())
+    }
     let Some(bin) = program(cli, tool) else { return Err(format!("KiCad has no {tool} beside {cli}")) };
     launch(&bin, file).map(|_| format!("{tool} {file}"))
 }
@@ -152,7 +157,17 @@ pub async fn open(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<String, Str
         match pick(&f) { Some((tool, file)) if !root.is_empty() => run(&cli, tool, &file), _ => Err(NOTHING.into()) }
     }).await.unwrap_or_else(|e| Err(e.to_string()));
     let now = crate::agents::now_ms();
-    let (tone, summary) = match &r { Ok(what) => ("info", format!("Opened {} in KiCad", what.split_once(' ').map_or(what.as_str(), |(_, f)| f))), Err(why) => ("warn", format!("Open in KiCad: {why}")) };
+    let (tone, summary) = match &r {
+        Ok(what) => {
+            let (app, target) = match what.split_once(' ') {
+                Some(("backplane-ecad", f)) => ("Backplane-eCAD", f),
+                Some((_, f)) => ("KiCad", f),
+                None => ("KiCad", what.as_str()),
+            };
+            ("info", format!("Opened {target} in {app}"))
+        }
+        Err(why) => ("warn", format!("Open in KiCad: {why}")),
+    };
     let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("kicad-open:{now}"),"tone":tone,"kind":"kicad","summary":summary,"at":now})).await;
     r
 }
@@ -175,5 +190,32 @@ mod tests {
         // a stock KiCad's folder: its first run is the person's
         assert!(super::seed_first_run(&d, "10.0.7").is_none() && !d.join("10.0").exists());
     }
-    
+
+    #[cfg(unix)]
+    #[test]
+    fn open_in_blood_launches_standalone_backplane_ecad_when_present() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("kopen-blood-ecad");
+        let bin = d.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let cli = bin.join("blood-kicad-cli");
+        let ecad = bin.join("backplane-ecad");
+        let marker = d.join("launched.txt");
+        let board = d.join("demo.kicad_pcb");
+        std::fs::write(&board, "(kicad_pcb)").unwrap();
+        std::fs::write(&cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&ecad, format!("#!/bin/sh\nprintf '%s' \"$1\" > {}\n", marker.display())).unwrap();
+        std::fs::set_permissions(&ecad, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let res = super::run(cli.to_str().unwrap(), "pcbnew", board.to_str().unwrap()).unwrap();
+        assert_eq!(res, format!("backplane-ecad {}", board.display()));
+        for _ in 0..40 {
+            if marker.is_file() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), board.to_string_lossy());
+    }
 }
