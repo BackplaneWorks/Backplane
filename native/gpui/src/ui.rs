@@ -1467,12 +1467,13 @@ impl Backplane {
         let thread = &self.data["thread"];
         let has_thread = thread.is_object();
         let no_rows = thread["entries"].as_array().map_or(true, |e| e.is_empty());
+        let tip = self.screens.reg.borrow().tip.clone(); // taken here: borrowed inside the chain it would be held while the asks below draw into the registry
         div().id("timeline").size_full().relative().flex().flex_col()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| { this.scroll_note(e); if this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
             .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx))).on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)))
             .children(if has_thread && self.selected.rsplit('|').next() == Some(self.screens.find.thread.as_str()) { crate::screens::find::bar(cx, light, &self.screens.find) } else { None })
-            .children(self.screens.reg.borrow().tip.clone().map(|(at, t)| skill_tip(light, at, &t)))
+            .children(tip.map(|(at, t)| skill_tip(light, at, &t)))
             .on_hover(cx.listener(|this, on: &bool, _, cx| { if !*on && this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
             .when(no_rows, |d| {
                 let loading = has_thread && thread["loading"] == true;
