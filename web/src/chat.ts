@@ -184,12 +184,12 @@ export interface EntryItem {
   attachments?: EntryAttachment[];
   attached?: EntryAttachedFile[];
   files?: MarkdownFileLink[];
-  /** Inline terminal card fields (`kind === "term"`). */
-  key?: string;
-  title?: string;
-  cols?: number;
-  rows?: number;
-  state?: string;
+  /** `kind === "term"`: the terminal card, as docs/PHONE-DATA.md has it. */
+  term?: { key: string; title?: string; cols?: number; rows?: number };
+}
+/** Not for a thread of another machine: this hub has no screen of its cards, and the row with the title stays. */
+function hasTermCard(e: EntryItem): e is EntryItem & Required<Pick<EntryItem, "term">> {
+  return e.kind === "term" && !!e.term?.key && !e.term.key.includes("~");
 }
 export interface ReviewBar { on?: boolean; text?: string; button?: string; }
 export interface UnansweredNotice {
@@ -1748,7 +1748,7 @@ export class ChatView {
       }
 
       this.displayCount++;
-      if (entry.kind === "term" && entry.key) {
+      if (hasTermCard(entry)) {
         rows.push({ kind: "entry", key: entry.id, entry });
         continue;
       }
@@ -2183,11 +2183,12 @@ export class ChatView {
       + (localState === "queued" ? " is-queued" : "");
     row.setAttribute("data-entry-id", entry.id);
 
-    if (entry.kind === "term" && entry.key && this.cb.hub) {
+    if (hasTermCard(entry) && this.cb.hub) {
+      const info = entry.term;
       const slot = document.createElement("div");
       slot.className = "bp-inline-term-slot";
       slot.setAttribute("data-testid", `term-slot-${entry.id}`);
-      slot.textContent = `Loading terminal ${entry.title || entry.key}…`;
+      slot.textContent = `Loading terminal ${info.title || info.key}…`;
       row.appendChild(slot);
 
       let disposed = false;
@@ -2204,11 +2205,10 @@ export class ChatView {
           if (disposed || !mod?.mountInlineTerminalCard) return;
           handle = mod.mountInlineTerminalCard(slot, {
             id: entry.id,
-            key: entry.key!,
-            title: entry.title || entry.label || entry.key!,
-            cols: entry.cols,
-            rows: entry.rows,
-            state: entry.state,
+            key: info.key,
+            title: info.title || info.key,
+            cols: info.cols,
+            rows: info.rows,
             hub,
             initialLight: document.documentElement.dataset.theme === "light",
             onPopOut: (k, title) => this.cb.onOpenSideTerminal?.(k, title),
