@@ -9,6 +9,10 @@ func check(_ ok: Bool, _ name: Any?, _ got: Any) { if ok { passed += 1 } else { 
 func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
 func str(_ v: Any?) -> String { v as? String ?? "" }
 
+let savedFields = ["vphrase": "first"]
+check(!VoiceEdit.finishedField("vphrase", sent: savedFields, current: ["vphrase": "later"]), "editing while saving", "")
+check(!VoiceEdit.finishedField("vterm", sent: savedFields, current: ["vterm": "new"]), "previously untouched field", "")
+check(VoiceEdit.finishedField("vphrase", sent: savedFields, current: savedFields), "unchanged field clears", "")
 // Settings, Voice: a Save sends its own box, and never one nobody touched
 for (action, box) in [("voice-jev-model", "vjevmodel"), ("voice-always-ignore", "valwign"), ("voice-phrases", "vphrase"), ("voice-term", "vterm")] {
     let full = VoiceEdit.sends(action, "", typed: [box: "typed", "tskey": "other"]), none = VoiceEdit.sends(action, "", typed: ["tskey": "other"])
