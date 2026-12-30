@@ -121,9 +121,13 @@ export interface SwarmBoardData {
   claims: SwarmClaim[];
 }
 
+const draftKey = (room: string): string => `@room:${room}`;
+
 export interface SwarmViewCallbacks {
   onLoad: (roomId: string, since?: string) => Promise<SwarmBoardData>;
   onPost: (roomId: string, text: string, attachments: PostImage[]) => Promise<void>;
+  /** Where an unsent post is kept while its room is not on show. */
+  drafts?: { get(key: string): string; set(key: string, text: string): void; clear(key: string): void };
   /** feature `delete`: the confirmed Delete of a post (the hub's `room.post.delete`); it rejects when the hub refuses */
   onDeletePost?: (roomId: string, postId: string) => Promise<void>;
   canDeletePosts?: () => boolean;
@@ -365,6 +369,8 @@ export class SwarmView {
   private cb: SwarmViewCallbacks;
 
   private roomId = "";
+  /** The rooms with a post on its way. */
+  private readonly going = new Set<string>();
   private gen = 0;
   private board: SwarmBoardData | null = null;
   private readonly deleteAsk = new DeleteAsk();
@@ -435,7 +441,10 @@ export class SwarmView {
     this.postBtn.setAttribute("data-testid", "swarm-post-btn");
     this.postBtn.disabled = true;
 
-    this.inputEl.addEventListener("input", () => this.updatePostButton());
+    this.inputEl.addEventListener("input", () => {
+      this.cb.drafts?.set(draftKey(this.roomId), this.inputEl.value);
+      this.updatePostButton();
+    });
     const pick = document.createElement("input");
     pick.type = "file";
     pick.multiple = true;
@@ -494,6 +503,9 @@ export class SwarmView {
     const g = ++this.gen;
     if (changed) {
       this.resetComposer();
+      this.inputEl.value = this.cb.drafts?.get(draftKey(roomId)) ?? "";
+      this.posting = this.inputEl.disabled = this.going.has(roomId);
+      this.updatePostButton();
       this.board = null;
       this.postEls.clear();
       this.postPictures.clear();
@@ -664,14 +676,18 @@ export class SwarmView {
     const pictures = this.pictures;
     this.posting = this.inputEl.disabled = true;
     this.updatePostButton();
+    this.going.add(id);
     try {
       await this.cb.onPost(id, text, pictures.map(({ name, mime, data }) => ({ name, mime, data })));
-      if (pictures !== this.pictures) return;
+      this.going.delete(id);
+      if (this.cb.drafts?.get(draftKey(id)).trim() === text) this.cb.drafts.clear(draftKey(id));
+      if (this.roomId !== id) return;
       this.resetComposer();
       this.follow.end();
       await this.refresh(true, this.gen);
     } catch (e) {
-      if (pictures !== this.pictures) return;
+      this.going.delete(id);
+      if (this.roomId !== id) return;
       this.posting = this.inputEl.disabled = false;
       this.updatePostButton();
       this.setError(e instanceof Error ? e.message : "Failed to post.");

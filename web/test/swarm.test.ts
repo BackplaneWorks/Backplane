@@ -103,6 +103,45 @@ describe("Swarm web model and view parity", () => {
       expect(host.querySelectorAll(".bp-swarm-picture").length).toBe(0);
     } finally { view.hide(); Object.assign(globalThis, { FileReader: reader }); }
   });
+  test("an unsent post is there again when its room is, also when it could not be posted meanwhile; a posted one is not", async () => {
+    const { DraftStore } = await import("../src/drafts");
+    const host = document.createElement("div"), drafts = new DraftStore(null), tick = () => new Promise((r) => setTimeout(r, 5));
+    let end: { ok: () => void; fail: (e: Error) => void } | null = null;
+    const posted: string[] = [];
+    const view = new SwarmView(host, {
+      onLoad: async (room) => parseSwarmBoard({ ...SAMPLE_BOARD, room: { ...SAMPLE_BOARD.room, id: room } }),
+      onPost: (room, text) => { posted.push(`${room}: ${text}`); return new Promise<void>((ok, fail) => { end = { ok, fail }; }); },
+      drafts, onAct: async () => {}, onOpenThread: () => {},
+    });
+    const box = host.querySelector('[data-testid="swarm-input"]') as HTMLTextAreaElement, button = host.querySelector('[data-testid="swarm-post-btn"]') as HTMLButtonElement;
+    const type = (text: string) => { box.value = text; box.dispatchEvent(new Event("input")); };
+    const errors = () => host.textContent!.includes("no space left");
+    view.open("r1"); await tick();
+    type("half a post");
+    view.hide(); view.open("r2"); await tick();
+    expect(box.value).toBe("");
+    type("for the other room");
+    view.open("r1"); await tick();
+    expect([box.value, button.disabled]).toEqual(["half a post", false]);
+    // refused while another room is on show: the words are not lost
+    button.dispatchEvent(new Event("click"));
+    view.open("r2"); await tick();
+    end!.fail(new Error("no space left")); await tick();
+    expect([box.value, box.disabled, errors()]).toEqual(["for the other room", false, false]);
+    view.open("r1"); await tick();
+    expect([box.value, box.disabled]).toEqual(["half a post", false]);
+    // back while it is on its way: not twice, and gone once it is posted
+    button.dispatchEvent(new Event("click"));
+    view.hide(); view.open("r1"); await tick();
+    expect([box.value, box.disabled, button.disabled]).toEqual(["half a post", true, true]);
+    end!.ok(); await tick();
+    expect([box.value, box.disabled]).toEqual(["", false]);
+    view.open("r2"); view.open("r1"); await tick();
+    expect(box.value).toBe("");
+    expect([...drafts.keys()]).toEqual(["@room:r2"]);
+    expect(posted).toEqual(["r1: half a post", "r1: half a post"]);
+    view.hide();
+  });
   test("a room picture whose ask failed is asked for again on the next connection", async () => {
     const asked: string[] = [];
     const view = new SwarmView(document.createElement("div"), {
