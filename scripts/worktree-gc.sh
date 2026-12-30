@@ -77,11 +77,15 @@ def inspect(d):
     return stamp, size, d
 
 # Also protect readers outside Cargo. Inspect only this user's processes.
-def held():
+def scan():
     busy = set()
+    # Only the private, backdated test tree has a closed set of readers.
+    # A real trim must also see workers in other sessions.
+    session = os.getsid(0) if fixture else None
     for proc in Path("/proc").glob("[0-9]*"):
         try:
             if proc.stat().st_uid != os.getuid() or int(proc.name) == os.getpid(): continue
+            if session is not None and os.getsid(int(proc.name)) != session: continue
             names = []
             for p in [proc/"cwd", proc/"exe", *(proc/"fd").iterdir()]:
                 try: names.append(os.readlink(p))
@@ -91,12 +95,35 @@ def held():
             names.extend((proc/"maps").read_text(errors="replace").splitlines())
             for name in names:
                 if str(root) in name: busy.add(name)
-        except PermissionError:
-            # Non-dumpable login services. An inaccessible worker must stop the sweep.
-            if (proc/"stat").read_text().rsplit(")", 1)[1].split()[0] == "Z": continue
-            if (proc/"comm").read_text().strip() not in ("systemd", "(sd-pam)", "ssh-agent", "apport"): raise
+        except PermissionError as denied:
+            try:
+                state = (proc/"stat").read_bytes().rsplit(b")", 1)[1].split()[0]
+                if state in (b"Z", b"X"): continue
+                # Keep the existing login exceptions narrow. A worker can set
+                # its comm, so also check the command before skipping it.
+                comm = (proc/"comm").read_text(errors="replace").rstrip("\n")
+                if comm in ("systemd", "(sd-pam)", "ssh-agent", "apport"):
+                    cmd = (proc/"cmdline").read_bytes()
+                    if os.path.basename(cmd.split(b"\0", 1)[0]) == os.fsencode(comm) and os.fsencode(root) not in cmd:
+                        continue
+            except (FileNotFoundError, ProcessLookupError):
+                pass  # Exited during diagnosis. Rescan in case it left a child.
+            raise denied
         except (FileNotFoundError, ProcessLookupError): continue
     return busy
+
+def held():
+    # Access can disappear briefly at exec or exit. Only use a complete
+    # snapshot, and never remove anything on a persistent denial.
+    deadline = time.monotonic() + 3
+    delay = 0.05
+    while True:
+        try: return scan()
+        except PermissionError as error:
+            if time.monotonic() >= deadline: raise
+            if delay == 0.05: print("main incremental retrying", error, flush=True)
+            time.sleep(delay)
+            delay = min(0.5, delay * 2)
 
 def trim():
     if sys.version_info < (3, 11) or not shutil.rmtree.avoids_symlink_attacks: return
