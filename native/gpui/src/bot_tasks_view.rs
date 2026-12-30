@@ -55,6 +55,9 @@ pub fn set_tasks_data(v: &Value) {
 }
 
 pub fn apply_task_act_reply(v: &Value) {
+    if crate::approval_cards_view::keep_refusal("task", "action_id", v) {
+        return;
+    }
     let Some(aid) = v.get("action_id").and_then(Value::as_str) else {
         return;
     };
@@ -380,6 +383,7 @@ pub fn render_task_rows(
                 }
                 btns = btns.child(btn.child(act_label.clone()).on_click(cx.listener(
                     move |this, _, _, _| {
+                        crate::approval_cards_view::clear_refusal(&format!("task:{action_id}"));
                         let _ = this.tx.try_send(task_action_cmd(&bot_id, &action_id, &act_id_cl));
                     },
                 )));
@@ -414,6 +418,7 @@ pub fn render_task_rows(
                     .child(reason),
             );
         }
+        card = card.children(crate::approval_cards_view::refusal_line(light, &format!("task:{}", m.action_id)));
         Some(card.into_any_element())
     };
 

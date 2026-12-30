@@ -322,6 +322,7 @@ pub fn ensure_loaded(tx: &tokio::sync::mpsc::Sender<Command>) {
 }
 
 pub fn send_act(tx: &tokio::sync::mpsc::Sender<Command>, action: &str, value: &str) {
+    crate::approval_cards_view::clear_refusal(&format!("push:{action}"));
     let _ = tx.try_send(Command::Rpc(
         "notify.page.act".into(),
         Secret(json!({"action": action, "value": value, "fields": {}})),
@@ -501,6 +502,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
         );
     }
 
+    out.extend(crate::approval_cards_view::refusal_line(light, "push:setting").map(|d| d.pb(px(8.)).into_any_element()));
     let empty_map = HashMap::new();
     let smap = settings.unwrap_or(&empty_map);
     let two = avail >= super::settings::PAIR_MIN * crate::scale::s();
@@ -713,6 +715,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
                 .into_any_element(),
         );
     } else {
+        out.extend(crate::approval_cards_view::refusal_line(light, "push:notify-mute").map(|d| d.pb(px(8.)).into_any_element()));
         for dev in devices {
             let has_err = dev.last_status == "error" || dev.last_status == "dead" || !dev.last_raw_code.is_empty();
             let display_name = display_device_name(&dev.name);

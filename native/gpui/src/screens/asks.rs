@@ -415,6 +415,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
                     .on_click(cx.listener(move |this, _, _, cx| {
                         LONGER_OPEN.with(|lo| *lo.borrow_mut() = None);
                         GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone(), user_msgs_now)));
+                        crate::approval_cards_view::clear_refusal(&format!("card:{ask_id}"));
                         let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
                             &ask_id,
                             "until_time",
@@ -455,6 +456,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
                     .on_click(cx.listener(move |this, _, _, cx| {
                         LONGER_OPEN.with(|lo| *lo.borrow_mut() = None);
                         GRANT_NOTICE.with(|gn| *gn.borrow_mut() = Some((th_id.clone(), notice.clone(), user_msgs_now)));
+                        crate::approval_cards_view::clear_refusal(&format!("card:{ask_id}"));
                         let _ = this.tx.try_send(crate::approval_cards_view::approval_decide_cmd(
                             &ask_id,
                             "this_project",
@@ -506,8 +508,12 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     if let Some(menu) = longer_menu_el {
         col = col.child(menu);
     }
+    col = col.children(crate::approval_cards_view::refusal_line(light, &format!("card:{}", ask.id)));
     framed(light, i, rail, col)
 }
+
+/// The hub refused what the notice under the card already says was allowed.
+pub fn not_granted() { GRANT_NOTICE.with(|gn| *gn.borrow_mut() = None); }
 
 fn framed(light: bool, i: usize, rail: &str, col: Div) -> AnyElement {
     card_frame(i).bg(theme::color(light, "panel")).border_color(theme::color(light, "line"))
