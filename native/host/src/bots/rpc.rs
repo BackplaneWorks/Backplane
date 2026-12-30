@@ -454,6 +454,9 @@ impl Bots {
                 .is_ok()
             {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
+                const BOTS_WORLD_FOLD_CHUNK_LINES: usize = 256;
+                const BOTS_PREPARSE_OFFLOAD_LINES: usize = 64;
+                const BOTS_PREPARSE_OFFLOAD_BYTES: usize = 64 * 1024;
                 loop {
                     let cur = self.world_seen.load(std::sync::atomic::Ordering::Acquire);
                     let total = self.hub.store.len();
@@ -463,21 +466,58 @@ impl Bots {
                     let end = (cur + 4096).min(total);
                     let Some(lines) = self.preload_range(cur, end).await else { break };
                     if lines.is_empty() { break; }
-                    let mut g = prof_lock!("bots.world", self.world.write().await);
-                    if g.lines_seen() >= cur && g.lines_seen() < cur + lines.len() {
-                        prof!("bots.world.sync");
-                        g.apply_preloaded(&self.hub.store, cur, &lines);
-                        let mask = g.take_dirty_mask();
-                        if mask != 0 {
-                            if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
-                            self.refresh_threads(&g, mask);
-                        }
-                        self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+                    let known_bot_threads: std::collections::HashSet<String> =
+                        self.threads.read().unwrap().keys().cloned().collect();
+                    let known_swarm_members: std::collections::HashSet<String> =
+                        self.swarm.members.read().unwrap().clone();
+                    let parseable_bytes: usize = lines
+                        .iter()
+                        .filter(|l| World::may_parse_line(l, &known_bot_threads, &known_swarm_members))
+                        .map(String::len)
+                        .sum();
+                    let items = if lines.len() > BOTS_PREPARSE_OFFLOAD_LINES || parseable_bytes > BOTS_PREPARSE_OFFLOAD_BYTES {
+                        let Ok(parsed) = tokio::task::spawn_blocking(move || {
+                            World::preparse_lines(lines, &known_bot_threads, &known_swarm_members)
+                        })
+                        .await else { break };
+                        parsed
                     } else {
-                        self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
-                        if g.lines_seen() >= total {
+                        World::preparse_lines(lines, &known_bot_threads, &known_swarm_members)
+                    };
+                    let mut off = 0usize;
+                    let mut caught_up = false;
+                    while off < items.len() {
+                        let next = (off + BOTS_WORLD_FOLD_CHUNK_LINES).min(items.len());
+                        let chunk_from = cur + off;
+                        let chunk = &items[off..next];
+                        {
+                            let mut g = prof_lock!("bots.world", self.world.write().await);
+                            if g.lines_seen() >= chunk_from && g.lines_seen() < chunk_from + chunk.len() {
+                                prof!("bots.world.sync");
+                                g.apply_preparsed(&self.hub.store, chunk_from, chunk);
+                                let mask = g.take_dirty_mask();
+                                if mask != 0 {
+                                    if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
+                                    self.refresh_threads(&g, mask);
+                                }
+                                self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+                            } else {
+                                self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+                                if g.lines_seen() >= total {
+                                    caught_up = true;
+                                }
+                            }
+                        }
+                        if caught_up {
                             break;
                         }
+                        off = next;
+                        if off < items.len() {
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    if caught_up {
+                        break;
                     }
                 }
                 return;
@@ -502,7 +542,7 @@ impl Bots {
                     return g;
                 }
             }
-            self.catch_up_off_lock().await;
+            Box::pin(self.catch_up_off_lock()).await;
         }
     }
     /// Drain pending `World::steps` for `after_steps()`.
@@ -537,7 +577,7 @@ impl Bots {
                     return WorldGuard { guard: g, _tx };
                 }
             }
-            self.catch_up_off_lock().await;
+            Box::pin(self.catch_up_off_lock()).await;
         }
     }
     /// B.Hub.id(prefix, now, seq): seq is the log's length; one request at a time makes it unique within a prefix

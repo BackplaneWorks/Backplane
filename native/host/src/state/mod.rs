@@ -2166,7 +2166,7 @@ impl State {
                                     .filter(|t| !t.is_empty())
                                     .or_else(|| e.get("id").and_then(Value::as_str))
                                     .unwrap_or("");
-                                if matches!(kind, "ThreadCreated" | "ThreadDeleted" | "ThreadOrdered" | "ThreadParentSet" | "ThreadMerged" | "RunSet" | "ThreadSnoozed" | "ThreadUnsnoozed") {
+                                if matches!(kind, "ThreadCreated" | "ThreadArchived" | "ThreadDeleted" | "ThreadOrdered" | "ThreadParentSet" | "ThreadMerged" | "RunSet" | "ThreadSnoozed" | "ThreadUnsnoozed") {
                                     self.bump_proj_sidebar_for_thread_opaque(tid);
                                 } else {
                                     self.bump_proj_sidebar_for_thread(tid);
@@ -2207,7 +2207,7 @@ impl State {
                                     self.bump_proj_sidebar_global();
                                 } else {
                                     if !parent.is_empty() { self.bump_proj_sidebar_for_thread(parent); }
-                                    if !child.is_empty() { self.bump_proj_sidebar_for_thread(child); }
+                                    if !child.is_empty() { self.bump_proj_sidebar_for_thread_opaque(child); }
                                 }
                             }
                             "TaskStateSet" => {

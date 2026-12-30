@@ -416,6 +416,256 @@ impl World {
         w.save(store);
         true
     }
+}
+
+/// A log line pre-parsed strictly off-lock so `bots.world.write()` avoids `serde_json::from_str`.
+pub struct PreparsedBotLine {
+    pub raw: String,
+    pub parsed: Option<(&'static str, Value)>,
+}
+
+impl World {
+    /// Returns the static event name if `bots::World` folds this event type.
+    #[inline]
+    pub fn world_event_name(t: &str) -> Option<&'static str> {
+        Some(match t {
+            "RecallNotedV2" => "RecallNotedV2",
+            "RecallViewV2" => "RecallViewV2",
+            "RecallNoted" => "RecallNoted",
+            "RecallView" => "RecallView",
+            "TurnUsage" => "TurnUsage",
+            "MessageFrom" => "MessageFrom",
+            "DeviceRegistered" => "DeviceRegistered",
+            "DeviceDropped" => "DeviceDropped",
+            "DevicePrefs" => "DevicePrefs",
+            "ThreadLaunched" => "ThreadLaunched",
+            "ActivityLogged" => "ActivityLogged",
+            "RunSet" => "RunSet",
+            "CharterSet" => "CharterSet",
+            "DecisionLogged" => "DecisionLogged",
+            "ModesSet" => "ModesSet",
+            "BotSet" => "BotSet",
+            "BotDeleted" => "BotDeleted",
+            "RoomSet" => "RoomSet",
+            "RoomDeleted" => "RoomDeleted",
+            "RoomPosted" => "RoomPosted",
+            "HookSet" => "HookSet",
+            "HookHit" => "HookHit",
+            "RoutineSet" => "RoutineSet",
+            "RoutineDeleted" => "RoutineDeleted",
+            "RoutineFired" => "RoutineFired",
+            "MemorySaved" => "MemorySaved",
+            "MemoryForgot" => "MemoryForgot",
+            "SpaceSet" => "SpaceSet",
+            "SpacePageSet" => "SpacePageSet",
+            "PeerSet" => "PeerSet",
+            "RoutinePlan" => "RoutinePlan",
+            "RoutineSlot" => "RoutineSlot",
+            "RoutineDone" => "RoutineDone",
+            "SettingSet" => "SettingSet",
+            "MessagePosted" => "MessagePosted",
+            "ThreadCreated" => "ThreadCreated",
+            "TaskSet" => "TaskSet",
+            "UberSet" => "UberSet",
+            "UberOp" => "UberOp",
+            "ConvSet" => "ConvSet",
+            "MailPosted" => "MailPosted",
+            "MailMarked" => "MailMarked",
+            "MailTagged" => "MailTagged",
+            "TurnChanged" => "TurnChanged",
+            "AskOpened" => "AskOpened",
+            "AskClosed" => "AskClosed",
+            "QueueTaken" => "QueueTaken",
+            "BotWoke" => "BotWoke",
+            "ProjectCreated" => "ProjectCreated",
+            "ProjectRemoved" => "ProjectRemoved",
+            "MessageDeleted" => "MessageDeleted",
+            "RoomPostDeleted" => "RoomPostDeleted",
+            "FocusPillarSet" => "FocusPillarSet",
+            "FocusDecisionSet" => "FocusDecisionSet",
+            "FocusDecisionActed" => "FocusDecisionActed",
+            "FocusCommitmentSet" => "FocusCommitmentSet",
+            "FocusCommitmentActed" => "FocusCommitmentActed",
+            "FocusBriefLogged" => "FocusBriefLogged",
+            "FocusOvernightLaunched" => "FocusOvernightLaunched",
+            "FocusCalendarBlockLogged" => "FocusCalendarBlockLogged",
+            "ProjectStateSet" => "ProjectStateSet",
+            _ => return None,
+        })
+    }
+
+    #[inline]
+    fn skip_stateless(t: &str, line: &str) -> bool {
+        if t == "SettingSet" {
+            // Most settings are irrelevant. Check the key once instead of scanning
+            // entire transcripts for every prefix. Leave unusual layouts, escapes
+            // and duplicate keys to the normal JSON decoder.
+            if let Some((key, rest)) = line.strip_prefix(r#"{"$":"SettingSet","key":""#).and_then(|s| s.split_once('"')) {
+                if !key.contains('\\') && !kept(key) && !uber_setting(key) && !rest.contains(r#""key""#) {
+                    return true;
+                }
+            }
+        }
+        if t == "ActivityLogged" && !line.contains("fallback-blocked") {
+            return true;
+        }
+        false
+    }
+
+    /// Cheap off-lock estimate of whether `preparse_lines` will parse `line`.
+    #[inline]
+    pub fn may_parse_line(
+        line: &str,
+        known_bot_threads: &HashSet<String>,
+        known_swarm_members: &HashSet<String>,
+    ) -> bool {
+        let Some(t) = crate::session::event_type(line).and_then(Self::world_event_name) else { return false };
+        if Self::skip_stateless(t, line) {
+            return false;
+        }
+        match t {
+            "MessagePosted" => {
+                if line.contains("\"role\":\"user\"") { return true }
+                let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+                known_bot_threads.contains(th)
+            }
+            "ModesSet" => {
+                let th = line.split_once("\"id\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+                known_bot_threads.contains(th)
+            }
+            "MessageFrom" => {
+                let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+                known_bot_threads.contains(th)
+            }
+            "TurnChanged" | "QueueTaken" => {
+                let end = t == "TurnChanged" && (line.contains("\"state\":\"completed\"") || line.contains("\"state\":\"failed\""));
+                if end { return true }
+                let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+                known_bot_threads.contains(th) || known_swarm_members.contains(th)
+            }
+            "TurnUsage" => {
+                let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+                known_swarm_members.contains(th)
+            }
+            _ => true,
+        }
+    }
+
+    /// Pre-parse relevant log lines strictly OFF-LOCK before acquiring `bots.world.write()`.
+    pub fn preparse_lines(
+        lines: Vec<String>,
+        known_bot_threads: &HashSet<String>,
+        known_swarm_members: &HashSet<String>,
+    ) -> Vec<PreparsedBotLine> {
+        let mut bot_threads = known_bot_threads.clone();
+        let mut out = Vec::with_capacity(lines.len());
+        for raw in lines {
+            let Some(t) = crate::session::event_type(&raw).and_then(Self::world_event_name) else {
+                out.push(PreparsedBotLine { raw, parsed: None });
+                continue;
+            };
+            if Self::skip_stateless(t, &raw) {
+                out.push(PreparsedBotLine { raw, parsed: None });
+                continue;
+            }
+            let parse_now = match t {
+                "BotSet" => true,
+                "MessagePosted" => {
+                    raw.contains("\"role\":\"user\"")
+                        || raw.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).is_some_and(|th| bot_threads.contains(th))
+                }
+                "ModesSet" => {
+                    raw.split_once("\"id\":\"").and_then(|(_, r)| r.split('"').next()).is_some_and(|th| bot_threads.contains(th))
+                }
+                "MessageFrom" => {
+                    raw.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).is_some_and(|th| bot_threads.contains(th))
+                }
+                "TurnChanged" | "QueueTaken" => {
+                    let end = t == "TurnChanged" && (raw.contains("\"state\":\"completed\"") || raw.contains("\"state\":\"failed\""));
+                    end || raw.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).is_some_and(|th| bot_threads.contains(th) || known_swarm_members.contains(th))
+                }
+                "TurnUsage" => {
+                    raw.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).is_some_and(|th| known_swarm_members.contains(th))
+                }
+                _ => true,
+            };
+            let parsed = if parse_now {
+                serde_json::from_str::<Value>(&raw).ok().map(|v| {
+                    if t == "BotSet" {
+                        let th = s(&v, "thread");
+                        if !th.is_empty() {
+                            bot_threads.insert(th.to_string());
+                        }
+                    }
+                    (t, v)
+                })
+            } else {
+                None
+            };
+            out.push(PreparsedBotLine { raw, parsed });
+        }
+        out
+    }
+
+    #[inline]
+    fn should_apply_line(&self, t: &str, line: &str) -> bool {
+        if Self::skip_stateless(t, line) {
+            return false;
+        }
+        if t == "TurnChanged" || t == "QueueTaken" {
+            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+            // Triage.thread.end & projindex::noted: any thread's end updates its project's last_state (and is the uberbot's news once there is one; rare lines); every other turn line only matters for bots and runs
+            let end = t == "TurnChanged" && (line.contains("\"state\":\"completed\"") || line.contains("\"state\":\"failed\""));
+            if !end && !self.bot_threads.contains(th) && self.mail.run_of(th).is_none() && !self.member_rooms.contains_key(th) { return false }
+        }
+        if t == "TurnUsage" {
+            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+            if !self.member_rooms.contains_key(th) { return false }
+        }
+        if t == "ModesSet" {
+            let th = line.split_once("\"id\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+            if !self.bot_threads.contains(th) { return false }
+        }
+        if t == "MessagePosted" {
+            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+            if !self.bot_threads.contains(th) && !line.contains("\"role\":\"user\"") { return false }
+        }
+        if t == "MessageFrom" {
+            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+            if !self.bot_threads.contains(th) { return false }
+        }
+        true
+    }
+
+    /// Fold pre-parsed lines starting at 0-based `from` under `bots.world.write()` without JSON parsing on pre-parsed entries.
+    pub fn apply_preparsed(&mut self, store: &Store, from: usize, items: &[PreparsedBotLine]) {
+        let end = from + items.len();
+        if self.seen < from || self.seen >= end { return }
+        let skip = self.seen - from;
+        for (i, item) in items[skip..].iter().enumerate() {
+            let at = self.seen + i;
+            self.line = at + 1;
+            let parsed = item.parsed.as_ref();
+            store.fold(at, &item.raw, |l| self.apply_preparsed_line(l, parsed));
+            if !self.room_dead.is_empty() { self.settle_rooms(store) }
+        }
+        self.seen = end;
+    }
+
+    fn apply_preparsed_line(&mut self, line: &str, parsed: Option<&(&'static str, Value)>) {
+        let Some(t) = parsed.map(|(t, _)| *t).or_else(|| crate::session::event_type(line).and_then(Self::world_event_name)) else { return };
+        if !self.should_apply_line(t, line) {
+            return;
+        }
+        if let Some((_, v)) = parsed {
+            self.apply(t, v);
+        } else if let Ok(e) = serde_json::from_str::<Value>(line) {
+            self.apply(t, &e);
+        }
+    }
+}
+
+impl World {
     pub fn sync(&mut self, store: &Store) -> anyhow::Result<()> { self.sync_to(store, store.len()) }
     /// Fold lines pre-read outside `bots.world` starting at 0-based `from`.
     pub fn apply_preloaded(&mut self, store: &Store, from: usize, lines: &[String]) {
@@ -451,54 +701,8 @@ impl World {
     /// are read back from that store by the number. Nothing there is acted on: what a step would owe is dropped.
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
-        let Some(t) = crate::session::event_type(line) else { return };
-        if !matches!(
-            t,
-            "RecallNotedV2" | "RecallViewV2" | "RecallNoted" | "RecallView" | "TurnUsage" | "MessageFrom"
-            | "DeviceRegistered" | "DeviceDropped" | "DevicePrefs" | "ThreadLaunched" | "ActivityLogged"
-            | "RunSet" | "CharterSet" | "DecisionLogged" | "ModesSet" | "BotSet" | "BotDeleted"
-            | "RoomSet" | "RoomDeleted" | "RoomPosted" | "HookSet" | "HookHit" | "RoutineSet"
-            | "RoutineDeleted" | "RoutineFired" | "MemorySaved" | "MemoryForgot" | "SpaceSet"
-            | "SpacePageSet" | "PeerSet" | "RoutinePlan" | "RoutineSlot" | "RoutineDone"
-            | "SettingSet" | "MessagePosted" | "ThreadCreated" | "TaskSet" | "UberSet" | "UberOp"
-            | "ConvSet" | "MailPosted" | "MailMarked" | "MailTagged" | "TurnChanged" | "AskOpened"
-            | "AskClosed" | "QueueTaken" | "BotWoke" | "ProjectCreated" | "ProjectRemoved"
-            | "MessageDeleted" | "RoomPostDeleted" | "FocusPillarSet" | "FocusDecisionSet"
-            | "FocusDecisionActed" | "FocusCommitmentSet" | "FocusCommitmentActed"
-            | "FocusBriefLogged" | "FocusOvernightLaunched" | "FocusCalendarBlockLogged"
-            | "ProjectStateSet"
-        ) {
-            return;
-        }
-        // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
-        if t == "SettingSet" {
-            // Most settings are irrelevant. Check the key once instead of scanning
-            // entire transcripts for every prefix. Leave unusual layouts, escapes
-            // and duplicate keys to the normal JSON decoder.
-            if let Some((key, rest)) = line.strip_prefix(r#"{"$":"SettingSet","key":""#).and_then(|s| s.split_once('"')) {
-                if !key.contains('\\') && !kept(key) && !uber_setting(key) && !rest.contains(r#""key""#) { return }
-            }
-        }
-        if t == "TurnChanged" || t == "QueueTaken" {
-            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
-            // Triage.thread.end & projindex::noted: any thread's end updates its project's last_state (and is the uberbot's news once there is one; rare lines); every other turn line only matters for bots and runs
-            let end = t == "TurnChanged" && (line.contains("\"state\":\"completed\"") || line.contains("\"state\":\"failed\""));
-            if !end && !self.bot_threads.contains(th) && self.mail.run_of(th).is_none() && !self.member_rooms.contains_key(th) { return }
-        }
-        if t == "TurnUsage" { let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or(""); if !self.member_rooms.contains_key(th) { return } }
-        if t == "ActivityLogged" && !line.contains("fallback-blocked") { return }
-        if t == "ModesSet" {
-            let th = line.split_once("\"id\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
-            if !self.bot_threads.contains(th) { return }
-        }
-        if t == "MessagePosted" {
-            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
-            if !self.bot_threads.contains(th) && !line.contains("\"role\":\"user\"") { return }
-        }
-        if t == "MessageFrom" {
-            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
-            if !self.bot_threads.contains(th) { return }
-        }
+        let Some(t) = crate::session::event_type(line).and_then(Self::world_event_name) else { return };
+        if !self.should_apply_line(t, line) { return; }
         if let Ok(e) = serde_json::from_str::<Value>(line) { self.apply(t, &e) }
     }
     fn routine_mut(&mut self, id: &str) -> &mut Routine {
@@ -857,6 +1061,102 @@ mod private_owner_tests {
         eprintln!(
             "BENCH bots::World::private_is (13,962 threads, compacted DiskMap): before={old_ms:.3} ms, after={new_ms:.4} ms ({:.1}x faster)",
             old_ms / new_ms.max(0.0001)
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn bots_world_preparsed_parity_and_bench() {
+        use std::time::Instant;
+        let tmp = crate::plat::tmp::dir("bots-world-preparse");
+        let store = Store::open(&tmp.join("log.jsonl")).unwrap();
+        let big_body = "y".repeat(32 * 1024);
+        let mut raw_lines: Vec<String> = vec![
+            json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t_bot","at":1}).to_string(),
+            json!({"$":"UberSet","bot":"b1","uid":"u1","at":2}).to_string(),
+            json!({"$":"RoomSet","id":"rm1","name":"Board","members":"bot:b1\nthread:t_sw1","kind":"swarm","state":"running","at":3}).to_string(),
+            json!({"$":"RoomPosted","room":"rm1","id":"rp1","from":"b1","text":"hello room","at":4}).to_string(),
+            json!({"$":"RoomPosted","room":"rm1","id":"rp2","from":"b1","text":"keep me","at":5}).to_string(),
+            json!({"$":"RoomPostDeleted","room":"rm1","id":"rp1","at":6}).to_string(),
+            json!({"$":"SettingSet","key":"mail.on","value":"on","at":7}).to_string(),
+            json!({"$":"SettingSet","key":"unrelated.ignored.key","value":"val","at":8}).to_string(),
+            json!({"$":"ModesSet","id":"t_bot","runtime":"full-access","interaction":"default","model":"opus","at":9}).to_string(),
+            json!({"$":"ModesSet","id":"t_other","runtime":"full-access","interaction":"default","model":"opus","at":10}).to_string(),
+            json!({"$":"MessageFrom","thread":"t_bot","kind":"room","from":"person","ref":"rm1","at":11}).to_string(),
+            json!({"$":"TurnChanged","thread":"t_bot","state":"running","at":12}).to_string(),
+            json!({"$":"TurnChanged","thread":"t_sw1","state":"completed","at":13}).to_string(),
+            json!({"$":"TurnUsage","thread":"t_sw1","input":100,"output":50,"at":14}).to_string(),
+            json!({"$":"ActivityLogged","thread":"t_bot","kind":"fallback-blocked","detail":"x","at":15}).to_string(),
+            json!({"$":"ActivityLogged","thread":"t_other","kind":"tool","detail":"ignored","at":16}).to_string(),
+            json!({"$":"MessagePosted","thread":"t_other","msg":"m_ign","role":"assistant","text":"ignored","at":17}).to_string(),
+        ];
+        for i in 0..200usize {
+            if i % 3 == 0 {
+                raw_lines.push(json!({"$":"MessagePosted","thread":"t_other","msg":format!("mu{i}"),"role":"user","text":big_body,"at":100 + i as u64}).to_string());
+            } else if i % 3 == 1 {
+                raw_lines.push(json!({"$":"MessagePosted","thread":"t_bot","msg":format!("mb{i}"),"role":"assistant","text":big_body,"at":100 + i as u64}).to_string());
+            } else {
+                raw_lines.push(json!({"$":"RoomPosted","room":"rm1","id":format!("rpb{i}"),"from":"b1","text":big_body,"at":100 + i as u64}).to_string());
+            }
+        }
+        let refs: Vec<&str> = raw_lines.iter().map(String::as_str).collect();
+        store.append_many(&refs).unwrap();
+
+        // Parity: sync_to vs preparse_lines (even with empty known sets, testing BotSet tracking + fallback!) + chunked apply_preparsed
+        let mut w_ref = World::default();
+        w_ref.sync_to(&store, store.len()).unwrap();
+
+        let lines = store.range(0, store.len()).unwrap();
+        let empty = HashSet::new();
+        let items = World::preparse_lines(lines, &empty, &empty);
+        let mut w_pre = World::default();
+        for (chunk_idx, chunk) in items.chunks(64).enumerate() {
+            w_pre.apply_preparsed(&store, chunk_idx * 64, chunk);
+        }
+        let mut v_pre = serde_json::to_value(&w_pre).unwrap();
+        let mut v_ref = serde_json::to_value(&w_ref).unwrap();
+        // Normalize HashSet/HashMap-backed arrays (`post_ids`, `bot_threads`, `msgs`, `mail.ids`) whose JSON order depends on RandomState.
+        for v in [&mut v_pre, &mut v_ref] {
+            for key in ["post_ids", "bot_threads", "msgs"] {
+                if let Some(arr) = v.get_mut(key).and_then(Value::as_array_mut) {
+                    arr.sort_by_cached_key(|x| x.to_string());
+                }
+            }
+            if let Some(arr) = v.get_mut("mail").and_then(|m| m.get_mut("ids")).and_then(Value::as_array_mut) {
+                arr.sort_by_cached_key(|x| x.to_string());
+            }
+        }
+        assert_eq!(
+            v_pre, v_ref,
+            "bots::World apply_preparsed must match sync_to exactly (including settle_rooms)"
+        );
+
+        // Microbenchmark: write-lock hold time for 200 large (32 KiB) MessagePosted/RoomPosted lines
+        let iters = 10usize;
+        let lines = store.range(0, store.len()).unwrap();
+        let t_before = Instant::now();
+        for _ in 0..iters {
+            let mut w = World::default();
+            w.apply_preloaded(&store, 0, &lines);
+            std::hint::black_box(w.lines_seen());
+        }
+        let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let mut known_bots = HashSet::new();
+        known_bots.insert("t_bot".to_string());
+        let mut known_sw = HashSet::new();
+        known_sw.insert("t_sw1".to_string());
+        let items = World::preparse_lines(lines, &known_bots, &known_sw);
+        let t_after = Instant::now();
+        for _ in 0..iters {
+            let mut w = World::default();
+            w.apply_preparsed(&store, 0, &items);
+            std::hint::black_box(w.lines_seen());
+        }
+        let after_ms = t_after.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BENCH bots.world.write hold (200x 32KiB MessagePosted/RoomPosted): before={before_ms:.3}ms -> after={after_ms:.4}ms ({:.1}x)",
+            before_ms / after_ms.max(0.0001)
         );
         let _ = std::fs::remove_dir_all(&tmp);
     }
