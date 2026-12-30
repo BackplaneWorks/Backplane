@@ -3601,7 +3601,14 @@ fn build_local_project_facts<'a>(
 }
 
 #[cfg(test)]
-static PROJ_ROW_CACHE_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+std::thread_local! {
+    static PROJ_ROW_CACHE_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn proj_row_cache_disabled() -> bool {
+    PROJ_ROW_CACHE_DISABLED.with(|c| c.get())
+}
 
 #[cfg(test)]
 static PROJ_ROW_SWARM_PATCH_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -3621,7 +3628,7 @@ pub(crate) fn proj_section_cache_hits() -> u64 {
 
 #[cfg(test)]
 pub(crate) fn set_proj_row_cache_disabled(disabled: bool) {
-    PROJ_ROW_CACHE_DISABLED.store(disabled, std::sync::atomic::Ordering::Relaxed);
+    PROJ_ROW_CACHE_DISABLED.with(|c| c.set(disabled));
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -4182,7 +4189,7 @@ fn look_up_facts<'a>(
         .map(|(_, s)| !s.snooze_until.is_empty() && s.snooze_until.values().any(|&u| u > c.now))
         .collect();
     #[cfg(test)]
-    let eligible = !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let eligible = !proj_row_cache_disabled();
     #[cfg(not(test))]
     let eligible = true;
     let key = ProjFactsScopeKey {
@@ -5804,7 +5811,7 @@ fn build_with_deferred<'a>(
     };
     let every_mode = !attention_only(st);
     #[cfg(test)]
-    let cache_eligible = c.query.is_empty() && !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed);
+    let cache_eligible = c.query.is_empty() && !proj_row_cache_disabled();
     #[cfg(not(test))]
     let cache_eligible = c.query.is_empty();
     let proj_scope_key = cache_eligible.then(|| {
@@ -6642,7 +6649,7 @@ fn build_with_deferred<'a>(
                     && !states_snooze.iter().skip(1).any(|&b| b)
                     && {
                         #[cfg(test)]
-                        { !PROJ_ROW_CACHE_DISABLED.load(std::sync::atomic::Ordering::Relaxed) }
+                        { !proj_row_cache_disabled() }
                         #[cfg(not(test))]
                         { true }
                     };
