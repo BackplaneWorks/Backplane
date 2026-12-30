@@ -7557,3 +7557,4 @@ update.do.download = Download now
 update.do.cancel = Cancel download
 update.do.install = Restart & install
 gpui.appupdate.progress = {percent}% · {done} of {total} MB
+gpui.browser.signin.ready = Signed in to {site}. You can open the page now.

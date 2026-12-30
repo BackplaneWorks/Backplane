@@ -7580,3 +7580,4 @@ update.do.download = 今すぐダウンロード
 update.do.cancel = ダウンロードをキャンセル
 update.do.install = 再起動してインストール
 gpui.appupdate.progress = {percent}% · {done} / {total} MB
+gpui.browser.signin.ready = {site} にサインインしました。ページを開けます。

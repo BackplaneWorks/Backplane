@@ -7365,6 +7365,7 @@ update.do.download	Download now	今すぐダウンロード	Descargar ahora
 update.do.cancel	Cancel download	ダウンロードをキャンセル	Cancelar descarga
 update.do.install	Restart & install	再起動してインストール	Reiniciar e instalar
 gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} / {total} MB	{percent}% · {done} de {total} MB
+gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site} にサインインしました。ページを開けます。	Has iniciado sesión en {site}. Ya puedes abrir la página.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11653,4 +11654,7 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
 
     /// gpui.appupdate.progress = {percent}% · {done} of {total} MB
     static func gpui_appupdate_progress(percent: String, done: String, total: String) -> String { f("gpui.appupdate.progress", ["percent": percent, "done": done, "total": total]) }
+
+    /// gpui.browser.signin.ready = Signed in to {site}. You can open the page now.
+    static func gpui_browser_signin_ready(site: String) -> String { f("gpui.browser.signin.ready", ["site": site]) }
 }
