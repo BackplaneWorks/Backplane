@@ -1146,6 +1146,8 @@ export class SidebarView {
   private paneOpenLocal = new Map<string, boolean>();
   private paneSizeLocal = new Map<string, number>();
   private paneScrollTop = new Map<string, number>();
+  private paneObserver?: ResizeObserver;
+  private pendingScroll = new Map<HTMLElement, string>();
   private focusObserver: MutationObserver | null = null;
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
@@ -1416,8 +1418,10 @@ export class SidebarView {
       this.paneOpenLocal.set(tab, true);
       this.cb.onSidebarAct?.("pane-fold", tab);
     }
-    this.paneScrollTop.set(tab, 0);
     this.render();
+    this.paneScrollTop.set(tab, 0);
+    const body = this.listEl.querySelector<HTMLElement>(`[data-testid="sidebar-pane-body-${tab}"]`);
+    if (body) body.scrollTop = 0;
     this.listEl.scrollTop = 0;
   }
 
@@ -3757,8 +3761,10 @@ export class SidebarView {
         }
         body.appendChild(bodyFrag);
         const savedScroll = this.paneScrollTop.get(tb.id) ?? 0;
-        if (savedScroll > 0) queueMicrotask(() => { body.scrollTop = savedScroll; });
-        body.addEventListener("scroll", () => { this.paneScrollTop.set(tb.id, body.scrollTop); }, { passive: true });
+        if (savedScroll > 0) this.pendingScroll.set(body, tb.id);
+        body.addEventListener("scroll", () => {
+          if (body.clientHeight && !this.pendingScroll.has(body) && this.listEl.contains(body)) this.paneScrollTop.set(tb.id, body.scrollTop);
+        }, { passive: true });
         pane.appendChild(body);
         if (q) {
           const countSel = tb.id === "projects"
@@ -3893,6 +3899,16 @@ export class SidebarView {
     this.rowEls.clear();
     this.foldedGroup = undefined;
     this.drawn = this.picture();
+    this.paneObserver?.disconnect();
+    // A newly visible pane can still be waiting for its first resize callback.
+    // Its initial zero must not overwrite the last position the reader saw.
+    this.listEl.querySelectorAll<HTMLElement>(".bp-side-pane").forEach((p) => {
+      const id = p.getAttribute("data-pane-id");
+      const b = p.querySelector<HTMLElement>(".bp-pane-body");
+      if (id && b?.clientHeight && !this.pendingScroll.has(b)) this.paneScrollTop.set(id, b.scrollTop);
+    });
+    this.pendingScroll.clear();
+
     if (this.workspaceStatus) {
       const el = document.createElement("div");
       el.className = "bp-side-empty";
@@ -3902,13 +3918,6 @@ export class SidebarView {
       return;
     }
     const q = this.filterText;
-
-    // Save existing pane scroll positions before replacing children
-    this.listEl.querySelectorAll<HTMLElement>(".bp-side-pane").forEach((p) => {
-      const id = p.getAttribute("data-pane-id");
-      const b = p.querySelector<HTMLElement>(".bp-pane-body");
-      if (id && b) this.paneScrollTop.set(id, b.scrollTop);
-    });
 
     this.renderCrewTop();
 
@@ -4010,5 +4019,22 @@ export class SidebarView {
 
     this.listEl.replaceChildren(frag);
     this.mountCards();
+    // Restore once connected, before another synchronous push can save the new panes at zero.
+    this.restorePaneScroll();
+    // display:none has no scroll range. Wait for the remaining panes to reopen.
+    if (this.pendingScroll.size && typeof ResizeObserver !== "undefined") {
+      this.paneObserver ??= new ResizeObserver(() => this.restorePaneScroll());
+      for (const body of this.pendingScroll.keys()) this.paneObserver.observe(body);
+    }
+  }
+
+  private restorePaneScroll(): void {
+    for (const [body, id] of this.pendingScroll) {
+      if (body.clientHeight) {
+        this.pendingScroll.delete(body);
+        this.paneObserver?.unobserve(body);
+        body.scrollTop = this.paneScrollTop.get(id) ?? 0;
+      }
+    }
   }
 }

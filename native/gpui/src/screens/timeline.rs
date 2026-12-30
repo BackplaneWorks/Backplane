@@ -2580,7 +2580,6 @@ pub const RUNWAY: f32 = 1600.;
 /// ListState overdraw buffer (px above/below the viewport): tight enough that thread open doesn't synchronously lay out 3-4 screens of heavy rows,
 /// while still giving smooth wheel scrolling and matching the top-of-list history prefetch threshold.
 pub const LIST_OVERDRAW: f32 = 640.;
-/// `y`: how far the list is scrolled from the top of the rows measured (past `max` at its end, where it is `max`); `max` its range.
 
 #[cfg(test)]
 mod tests {

@@ -215,9 +215,8 @@ pub fn resolve_anchor(anchor: &ScrollAnchor, old_range: &Range<usize>, new_count
 
 /// Decide whether to proactively prefetch the next older history page.
 /// - While `seeking` (restoring a deep thread position): always prefetch.
-/// - While following the bottom (`top_ix >= item_count`): GPUI's `ListState` only measures the
-///   viewport plus `LIST_OVERDRAW` (640 px), so `max` stays ~640 px regardless of how many unmeasured
-///   rows sit above. Only prime 1 page when `item_count < 16 && max < runway_px` (e.g. an initial page
+/// - While following the bottom (`top_ix >= item_count`): the range includes estimates for
+///   unseen rows. Only prime a page when `item_count < 16 && max < runway_px` (e.g. an initial page
 ///   of folded tool runs that doesn't even fill a screen); never dump history on initial thread open.
 /// - While scrolled up (`top_ix < item_count`): prefetch whenever within `RUNWAY_ROWS` of the top of
 ///   loaded history, OR within `runway_px` pixels when near the measured top (avoiding spurious fetches
@@ -666,7 +665,7 @@ mod tests {
         assert!(should_prefetch_older(6, 6, 300.0, 300.0, false, 1600.0));
         // Scrolled up near top within RUNWAY_ROWS (even if rows are tall and y > 1600px): prefetch!
         assert!(should_prefetch_older(25, 200, 3200.0, 15000.0, false, 1600.0));
-        // Scrolled up with 150 unmeasured rows above (y = 640px because only overdraw is measured): do NOT spuriously fetch!
+        // Scrolled up with 150 unmeasured rows above (even if y is underestimated): do NOT spuriously fetch!
         assert!(!should_prefetch_older(150, 200, 640.0, 4000.0, false, 1600.0));
         // Scrolled up at row 50 with y < 1600px (near measured top): prefetch!
         assert!(should_prefetch_older(50, 200, 1200.0, 12000.0, false, 1600.0));

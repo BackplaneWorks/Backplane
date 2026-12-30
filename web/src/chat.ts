@@ -1139,16 +1139,14 @@ export class ChatView {
   }
 
   public refreshLocale(): void {
-    const savedScroll = this.scrollEl.scrollTop;
     this.feed.localize();
     this.renderOlderStatus();
     this.renderBanners();
     for (const c of this.rowCache.values()) c.dispose?.();
     this.rowCache.clear();
     if (this.thread && this.entries.length > 0) {
-      this.renderEntries(false);
+      this.renderEntries(this.feed.pinned);
     }
-    this.scrollEl.scrollTop = savedScroll;
   }
 
   public setThread(
@@ -1207,10 +1205,9 @@ export class ChatView {
     if (this.browserOffered === on) return;
     this.browserOffered = on;
     // by a class: a card drawn anew would lose an answer being written in it
+    const anchor = this.feed.pinned ? null : this.captureViewportAnchor();
     this.listEl.classList.toggle("bp-browser-offered", on);
-    const top = this.scrollEl.scrollTop;
-    this.renderEntries(false);
-    this.scrollEl.scrollTop = top;
+    this.reconcileWindow(this.feed.pinned, -1, anchor ?? undefined);
   }
 
   public setNoProvider(noProvider: NoProviderNotice | null): void {
@@ -1228,11 +1225,12 @@ export class ChatView {
     this.loadingOlder = false;
     this.olderSlowVisible = false;
     this.olderError = "";
+    const follow = this.feed.pinned && this.isNearBottom();
     const prevScrollHeight = this.scrollEl.scrollHeight;
     const prevScrollTop = this.scrollEl.scrollTop;
     const prevRowCount = this.displayRows.length;
     const prevFirstKey = this.displayRows[0]?.key ?? "";
-    const anchor = this.captureViewportAnchor();
+    const anchor = follow ? null : this.captureViewportAnchor();
     const add = older.filter((e) => !isHiddenEntry(e) && !this.entryIndices.has(e.id));
     this.entries = [...add, ...this.entries];
     this.hasMore = hasMore;
@@ -1266,8 +1264,11 @@ export class ChatView {
     // Choose the new window before writing scrollTop. A browser would clamp
     // a large prepend against the old, shorter scrollHeight.
     const target = this.scrollEl.clientHeight > 0 ? prevScrollTop + addedPx : undefined;
-    this.reconcileWindow(false, anchorIdx, anchor ?? undefined, target);
-    if (target === undefined) {
+    // Latest may have been pressed while this page was in flight. Mount the tail
+    // and follow its real end instead of adding an estimated prefix to the old end.
+    if (follow) this.reconcileWindow(true);
+    else this.reconcileWindow(false, anchorIdx, anchor ?? undefined, target);
+    if (!follow && target === undefined) {
       const delta = this.scrollEl.scrollHeight - prevScrollHeight;
       if (delta > 0) this.scrollEl.scrollTop = prevScrollTop + delta;
     }
@@ -2131,7 +2132,9 @@ export class ChatView {
         }
       }
     }
-    if (scrollToBottom && !savedRevise) this.scrollToBottom();
+    // Restoring editor focus with preventScroll leaves a pinned reader at
+    // the old pixel offset when history or the editor changes height.
+    if (scrollToBottom && (!savedRevise || this.feed.pinned)) this.scrollToBottom();
     const observed = new Set(this.mountedBounds.map(row => row.el));
     this.mountedBounds = [];
     if (this.rowObserver && vh > 0) {

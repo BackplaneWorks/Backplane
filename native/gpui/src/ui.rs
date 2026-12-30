@@ -1732,7 +1732,7 @@ impl Render for Backplane {
             let want = crate::screens::projects::items(n);
             let st = &self.screens.home_list;
             if self.screens.home_list_key != *p { st.reset(want); self.screens.home_list_key = p.clone(); }
-            else if st.item_count() != want { let old = st.item_count(); st.splice(1..old.saturating_sub(1).max(1), n); }
+            else if st.item_count() != want { let old = st.item_count(); crate::screens::splice_keeping(st, 1..old.saturating_sub(1).max(1), n); }
             self.screens.home_anchors = crate::screens::projects::anchors(if n > 0 { &self.screens.projects.home.readme } else { &[] });
             true
         } else { self.screens.home_list_key.clear(); false };

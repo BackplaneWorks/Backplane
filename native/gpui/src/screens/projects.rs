@@ -108,9 +108,41 @@ pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<
     let (_, m, pid) = h.asks.remove(i);
     if pid != h.pid || reply["ok"] != true { return true }
     let r = reply["result"].clone();
-    if m == "project.home" { if r.get("artifacts").is_some() { h.readme = readme_untitled(r["readme"].as_array().map(|n| super::md::parse(n)).unwrap_or_default(), r["root"].as_str().unwrap_or("")); h.snap = r; } } else { h.card = r; }
+    if m == "project.home" {
+        if r.get("artifacts").is_some() {
+            let readme = readme_untitled(r["readme"].as_array().map(|n| super::md::parse(n)).unwrap_or_default(), r["root"].as_str().unwrap_or(""));
+            if this.screens.home_list_key == pid && this.screens.home_list.item_count() == items(h.readme.len()) {
+                update_readme(&this.screens.home_list, &h.readme, &readme);
+            }
+            h.readme = readme;
+            h.snap = r;
+        }
+    } else { h.card = r; }
     cx.notify(); true
 }
+fn update_readme(list: &ListState, old: &[super::md::Block], new: &[super::md::Block]) {
+    // Item zero is the project header. Keep the measurements and positions
+    // of the unchanged blocks on both sides of the edit.
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if prefix == old.len() && prefix == new.len() { return }
+    let suffix = old[prefix..].iter().rev().zip(new[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let changed = 1 + prefix..1 + old.len() - suffix;
+    let top = list.logical_scroll_top();
+    list.splice(changed.clone(), new.len() - prefix - suffix);
+    if changed.contains(&top.item_ix) && !new.is_empty() {
+        // Multiple edits can straddle the reader. Prefer the closest copy of
+        // the same block, then the nearest remaining position if it vanished.
+        let index = top.item_ix - 1;
+        let same = new[prefix..new.len() - suffix].iter().enumerate()
+            .filter(|(_, block)| **block == old[index])
+            .map(|(i, _)| prefix + i).min_by_key(|i| i.abs_diff(index));
+        list.scroll_to(ListOffset {
+            item_ix: 1 + same.unwrap_or_else(|| index.min(new.len() - 1)),
+            offset_in_item: if same.is_some() { top.offset_in_item } else { px(0.) },
+        });
+    }
+}
+
 /// The goal and notes as the person wrote them (`.backplane/intent.md`), a line each: (kind, text): "h" a heading, "li" a list item, "p" text.
 pub fn intent_lines(text: &str) -> Vec<(&'static str, String)> {
     text.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).take(60).map(|l| {
@@ -1253,6 +1285,23 @@ mod tests {
 
     use super::*; use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
+    #[test] fn scroll_stays_on_the_readme_block_when_a_refresh_adds_blocks() {
+        use crate::screens::md::Block;
+        let old: Vec<_> = (0..80).map(|i| Block::Code(i.to_string(), vec![], false)).collect();
+        let list = ListState::new(items(old.len()), ListAlignment::Top, px(100.));
+        list.scroll_to(ListOffset { item_ix: 50, offset_in_item: px(23.) });
+        let mut new = old.clone();
+        new.insert(2, Block::Rule);
+        update_readme(&list, &old, &new);
+        let top = list.logical_scroll_top();
+        assert_eq!((top.item_ix, top.offset_in_item), (51, px(23.)));
+        let mut changed = new.clone();
+        changed.drain(3..8);
+        changed[70] = Block::Rule;
+        update_readme(&list, &new, &changed);
+        let top = list.logical_scroll_top();
+        assert_eq!((top.item_ix, top.offset_in_item), (46, px(23.)));
+    }
     #[test] fn a_click_is_judged_against_the_field_when_it_lands_and_a_project_row_opens_its_page() {
         let d = j(r#"{"folders":{"text":"~/","items":[{"label":"Add ~","action":"proj-add","value":"/h","kind":"add"},{"label":"..","action":"proj-cd","value":"/","field":"/","kind":"up"},
             {"label":"alpha/","action":"proj-cd","value":"/h/alpha/","field":"~/alpha/","kind":"dir"},{"label":"mine/","action":"proj-cd","value":"/h/mine/","field":"~/mine/","kind":"dir","tag":"project","project":"p9"},

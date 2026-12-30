@@ -142,3 +142,4 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   bottom, and still follows its end. Only the client's plain room uses it.
 - `src/elements/list.rs`: the wheel handler passes each event's own movement to `scroll` (upstream: the sum since the last paint). `scroll` starts from the live place here, not from the painted
   one as upstream, so with the sum the second event of a frame counted twice and the third three times.
+- `src/elements/list.rs`: wheel and programmatic steps share the live viewport, including the bottom between paints. Unseen rows in bottom-aligned lists keep the first viewport's estimate until reset. Documents keep the default estimate so measuring one card changes only that card's contribution to the scrollbar range.

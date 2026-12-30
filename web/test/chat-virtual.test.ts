@@ -344,6 +344,71 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(latestBtn.classList.contains("bp-unread")).toBe(false);
   });
 
+  function pinToEnd(el: HTMLElement) {
+    // Model the browser's clamping, including writes after a change of height.
+    let top = el.scrollHeight - el.clientHeight;
+    Object.defineProperty(el, "scrollTop", {
+      get: () => top,
+      set: (y: number) => { top = Math.max(0, Math.min(y, el.scrollHeight - el.clientHeight)); },
+    });
+    el.dispatchEvent(new Event("scroll"));
+  }
+
+  test("a refresh that changes row heights keeps a pinned thread at the end", () => {
+    const { chat, scrollEl } = mountChat();
+    chat.setThread({ id: "t1" } as any, makeEntries(30), false, null, null);
+    pinToEnd(scrollEl);
+    Object.defineProperty(scrollEl, "scrollHeight", { value: 4600 });
+    chat.refreshLocale();
+    expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight - scrollEl.clientHeight);
+  });
+
+  test("a history page arriving after Latest follows the measured end", () => {
+    const { chat, scrollEl } = mountChat();
+    chat.setThread({ id: "t1" } as any, makeEntries(30), true, null, null);
+    pinToEnd(scrollEl);
+    chat.prependEntries(makeEntries(80, "older"), false);
+    expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight - scrollEl.clientHeight);
+  });
+
+  test("a focused plan editor does not lose Latest on prepend", () => {
+    const { chat, listEl, scrollEl } = mountChat();
+    chat.setThread({ id: "t1" } as any, makeEntries(30), true, null, null);
+    pinToEnd(scrollEl);
+    const input = document.createElement("textarea");
+    input.className = "bp-plan-revise-input";
+    listEl.lastElementChild.appendChild(input);
+    const previous = globalThis.HTMLTextAreaElement;
+    try {
+      (globalThis as any).HTMLTextAreaElement = input.constructor;
+      (document as any).activeElement = input;
+      (chat as any).planRevisingId = "draft";
+      chat.prependEntries(makeEntries(80, "older"), false);
+      expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight - scrollEl.clientHeight);
+    } finally {
+      (document as any).activeElement = null;
+      globalThis.HTMLTextAreaElement = previous;
+    }
+  });
+
+  test("showing a browser button above the viewport keeps the visible message anchored", () => {
+    const { chat, listEl, scrollEl } = mountChat();
+    chat.setThread({ id: "t1" } as any, makeEntries(30), false, null, null);
+    scrollEl.scrollTop = 500;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    scrollEl.getBoundingClientRect = () => ({ top: 0, bottom: 800, height: 800 });
+    for (const el of listEl.children) {
+      const id = el.getAttribute("data-entry-id");
+      if (!id) continue;
+      el.getBoundingClientRect = () => {
+        const top = Number(id.slice(2)) * 100 - scrollEl.scrollTop + (listEl.classList.contains("bp-browser-offered") ? 32 : 0);
+        return { top, bottom: top + 100, height: 100 };
+      };
+    }
+    chat.setBrowserOffered(true);
+    expect(scrollEl.scrollTop).toBe(532);
+  });
+
   test("0-px anchor preservation across variable-height prepends and 2,000-row scroll perf", () => {
     const { chat, scrollEl, listEl } = mountChat();
     const thread = { id: "t1", project: "p1", title: "Perf", state: "idle", updatedAt: 1 };
