@@ -229,3 +229,10 @@ fn the_bots_folder_behind_a_link_is_not_the_projects() {
     } }
     assert!(taken(&own), "a file beside it is the project's"); assert!(open_share(Who::Share, &roots, &home, &own, None).is_ok());
 }
+
+#[test]
+fn ordinary_prose_does_not_hide_paths_or_encoded_links() {
+    let mut text = "plain words é line:52 https://example.org ".repeat(300);
+    text.push_str("(/a/b:7:3), ~/c:L8 [d](file:///a%20b) FILE://%2Fx%2Fy /a/b");
+    assert_eq!(candidates(&text), ["/a b", "/a/b", "~/c", "/x/y"]);
+}

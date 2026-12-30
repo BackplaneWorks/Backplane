@@ -513,7 +513,12 @@ fn push_candidate(raw: &str, out: &mut Vec<String>) {
         let rest = rest.split('#').next().unwrap_or(rest);
         decoded = crate::present::filelink::url_path(rest);
         decoded.as_str()
-    } else { w };
+    } else {
+        // Removing punctuation and line numbers can only shorten the end.
+        // file:// is decoded above because it can introduce an absolute path.
+        if !crate::plat::fs::is_abs(w) && !w.starts_with("~/") { return }
+        w
+    };
     let w = w.trim_end_matches(['.', ':', '!', '?']);
     let w = w.split_once(":L").map_or(w, |(a, b)| if b.chars().next().map_or(false, |c| c.is_ascii_digit()) { a } else { w });
     let (w, _) = crate::data::link::split_line(w);
