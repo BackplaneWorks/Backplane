@@ -34,6 +34,10 @@ impl Rows {
         if !yes { self.gap += h; }
         yes
     }
+    /// Keep an editor mounted even when its row has scrolled away.
+    pub fn editable(&mut self, h: Pixels, editing: bool) -> bool {
+        if editing { self.keeps(h) } else { self.wants(h) }
+    }
     /// The next row (or rows) must be there also out of view: a section's head, a title being typed, a row whose height is only about `h`.
     pub fn keeps(&mut self, h: Pixels) -> bool { self.y += f32::from(h); self.view != View::Height }
     /// A row there in every view (`keeps`).
@@ -205,6 +209,79 @@ mod window_tests {
             }).detach();
         });
     }
+    #[test]
+    fn large_project_fold_only_builds_rows_in_view() {
+        let o = child("screens::rows_in_view::window_tests::project_fold_in_a_window", &crate::tmp::dir("project-rows-home")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        eprint!("{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by large_project_fold_only_builds_rows_in_view in its own home"]
+    fn project_fold_in_a_window() {
+        gpui::enable_headless_windows();
+        gpui::audit::enable();
+        let token_file = crate::tmp::dir("project-rows").join("unused");
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.)));
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, move |w, cx| cx.new(|cx| {
+                let mut a = test_app(w, cx, token_file);
+                (a.pair, a.usable, a.sidebar_open) = (None, true, true);
+                a
+            })).unwrap();
+            cx.spawn(async move |cx| {
+                // Full active and Done pages, plus other projects below the one being folded.
+                let picture = |folded| {
+                    let projects: Vec<_> = (0..6).map(|i| {
+                        let shut = i == 0 && folded;
+                        let page = |start| (start..start + if shut { 0 } else { 60 }).map(|j|
+                            json!({"id":format!("h|t{i}-{j}"),"title":format!("Thread {i}-{j}"),"status":if j < 60 {"active"} else {"done"}})
+                        ).collect::<Vec<_>>();
+                        json!({"id":format!("h|p{i}"),"title":format!("Project {i}"),"nav":format!("desk/p{i}"),
+                            "fold":"project-fold","folded":shut,"under":1560,"threads":page(0),
+                            "doneCount":1500,"doneOpen":true,"doneToggle":format!("proj-done:desk/p{i}"),"done":page(60)})
+                    }).collect();
+                    json!({"shown":{"thread":{"id":"other","entries":[]},"sections":[{"id":"active","kind":"projects","title":"Recent","rows":projects}]}})
+                };
+                let draw_projects = |cx: &mut AsyncApp, all: bool, folded: bool, at: f32| {
+                    ALL.set(all);
+                    let p = picture(folded);
+                    window.update(cx, |a, _, cx| {
+                        a.receive(hub::Event::Picture(p, Default::default()), cx);
+                        a.pane_scroll("projects").set_offset(point(px(0.), px(-at)));
+                    }).unwrap();
+                    let start = std::time::Instant::now();
+                    AnyWindowHandle::from(window).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
+                    let elapsed = start.elapsed();
+                    let frame: Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+                    let mut built = 0;
+                    let mut seen = vec![];
+                    for r in frame["recs"].as_array().unwrap() {
+                        if !r["id"].as_str().is_some_and(|id| id.starts_with("thread-pr-")) { continue }
+                        built += 1;
+                        let (b, m) = (&r["b"], &r["mask"]);
+                        let n = |v: &Value, i: usize| v[i].as_f64().unwrap();
+                        if n(b, 1) < n(m, 1) + n(m, 3) && n(b, 1) + n(b, 3) > n(m, 1) {
+                            seen.push((r["id"].clone(), b.clone()));
+                        }
+                    }
+                    eprintln!("all={all} folded={folded} built={built} draw={elapsed:?}");
+                    (seen, built)
+                };
+                draw_projects(cx, false, false, 0.);
+                for (folded, at) in [(true, 0.), (false, 0.), (false, 2100.)] {
+                    let (reference, n) = draw_projects(cx, true, folded, at);
+                    let (visible, built) = draw_projects(cx, false, folded, at);
+                    assert!(n >= 600 && built < 60, "built {built} of {n}");
+                    assert!(!visible.is_empty());
+                    assert_eq!(visible, reference);
+                }
+                let _ = cx.update(|cx| cx.quit());
+            }).detach();
+        });
+    }
+
     #[test] fn a_thread_renamed_in_running_or_waiting_has_its_title_box() {
         let o = child("screens::rows_in_view::window_tests::title_box_in_a_window", &crate::tmp::dir("title-box-home")).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));

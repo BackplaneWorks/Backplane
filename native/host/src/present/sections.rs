@@ -2702,6 +2702,7 @@ struct CachedProjRow {
     row_ver: u64,
     proj_rev: u64,
     last_activity: u64,
+    fold_requested: bool,
     done_open_req: bool,
     sw_sig: (u64, u64),
     selected: String,
@@ -6207,6 +6208,7 @@ fn build_with_deferred<'a>(
                         };
                         if let Some(entry) = sc.rows.get_mut(it.p.key.as_ref()) {
                             if entry.proj_rev == meta.proj_rev
+                                && entry.fold_requested == (lookups.folded_at(&it.p.key) > 0)
                                 && entry.done_open_req == meta.done_open_req
                                 && entry.selected == meta.selected
                                 && entry.machines_sig == meta.machines_sig
@@ -6347,6 +6349,7 @@ fn build_with_deferred<'a>(
                     row_ver: ver,
                     proj_rev: meta.proj_rev,
                     last_activity: it.p.last_activity,
+                    fold_requested: lookups.folded_at(&it.p.key) > 0,
                     done_open_req: meta.done_open_req,
                     sw_sig: meta.sw_sig,
                     selected: meta.selected.clone(),
@@ -7775,6 +7778,17 @@ impl JumpPending {
 
 /// What a sidebar action of the sections does to the session and which settings it writes (`setting.set` sends). None: not one of these.
 pub struct Act { pub open_toggle: Option<String>, pub page: Option<String>, pub sets: Vec<(String, String)>, pub clear: Vec<String>, pub drafts: Vec<(String, String)> }
+fn fold_action(st: &State, key: &str, now: u64) -> Act {
+    let value = if folded_at(st, key) > 0 { String::new() } else { now.max(1).to_string() };
+    Act { sets: vec![(format!("sidebar.fold.{key}"), value)], open_toggle: None, page: None, clear: vec![], drafts: vec![] }
+}
+
+/// A chevron only needs key membership. Reuse the same merged names as the picture
+/// without visiting any threads or probing the project roots again.
+pub fn cached_project_fold(st: &State, cm: &super::merged::CachedMerged, key: &str, now: u64) -> Option<Act> {
+    cm.projects.iter().any(|p| p.key == key).then(|| fold_action(st, key, now))
+}
+
 pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts: &Value, now: u64) -> Option<Act> {
     let none = || Act { open_toggle: None, page: None, sets: vec![], clear: vec![], drafts: vec![] };
     let known = |key: &str| rows.iter().any(|p| p.key == key);
@@ -7798,7 +7812,7 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             Some(Act { sets: vec![(format!("sidebar.swarm.settled.{room}"), now.max(r.last).to_string())], ..none() })
         }
         // a project row's chevron: fold its threads away, or unfold them (kept per project in the hub, so every client and restart agrees)
-        "project-fold" => { if !known(value) { return None } let on = folded_at(st, value) > 0; Some(Act { sets: vec![(format!("sidebar.fold.{value}"), if on { String::new() } else { now.max(1).to_string() })], ..none() }) }
+        "project-fold" => known(value).then(|| fold_action(st, value, now)),
         // (pinning an archived project brings it back: a pin is the opposite of putting it away)
         "project-pin" => { if !known(value) { return None } let on = pinned_at(st, value) > 0;
             let mut sets = vec![(format!("sidebar.pin.{value}"), if on { String::new() } else { now.to_string() })];

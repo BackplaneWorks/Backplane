@@ -1582,7 +1582,17 @@ async fn side_act(hub: &Arc<Hub>, c: &mut Conn, a: &str, v: &str, no: &str) -> R
     let Some(pol) = crate::statehost::policy_for(hub) else { return Err(err("state is starting")) };
     let now = crate::hub::now_ms() / 1000;
     let m = hub.mirrors();
-    let sets = m.shown(|far| pol.with_state(|st| crate::present::merged::merged_of(st, far, m, |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now).map(|x| x.sets)))).flatten().ok_or_else(|| err(no))?;
+    let sets = m.shown(|far| pol.with_state(|st| {
+        if a == "project-fold" {
+            // Match sidebar.sections even if a root is offline or its metadata is still warming.
+            let _roots = crate::mirror::NonblockingRootsGuard::enter();
+            let reg = crate::net::registry::cached_arc();
+            let (_, cm, _) = crate::present::screen::shared_join_and_merged(st, far, m, &reg);
+            crate::present::sections::cached_project_fold(st, &cm, v, now)
+        } else {
+            crate::present::merged::merged_of(st, far, m, |rows| crate::present::sections::act(st, &rows, a, v, &json!({}), now))
+        }
+    })).flatten().ok_or_else(|| err(no))?.sets;
     for (k, val) in sets { rpc(hub, c, "setting.set", json!({"key":k,"value":val})).await?; }
     Ok(())
 }

@@ -1721,12 +1721,15 @@ impl State {
                     if !v.is_empty() {
                         self.bump_proj_sidebar_for_thread(v);
                     }
+                } else if let Some(key) = k.strip_prefix("sidebar.fold.") {
+                    // Merged keys (origin, machine/id, linked group) need not be local ids.
+                    // The row cache checks the fold bit by merged key. No thread facts changed.
+                    if self.projects.contains_key(key) { self.bump_proj_sidebar(key); }
                 } else if let Some(pid) = k.strip_prefix("project.pick.")
                     .or_else(|| k.strip_prefix("project.icon."))
                     .or_else(|| k.strip_prefix("project.color."))
                     .or_else(|| k.strip_prefix("sidebar.visit."))
                     .or_else(|| k.strip_prefix("sidebar.pin."))
-                    .or_else(|| k.strip_prefix("sidebar.fold."))
                     .or_else(|| k.strip_prefix("sidebar.wait."))
                     .or_else(|| k.strip_prefix("sidebar.archived."))
                     .or_else(|| k.strip_prefix("sidebar.group."))

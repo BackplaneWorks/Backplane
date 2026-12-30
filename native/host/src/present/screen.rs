@@ -2992,18 +2992,24 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         "side-machine" => { session["drafts"]["@machine"]=json!(value); },
         // the sidebar's sections (present/sections.rs): a fold, a project's page, a project pin, a group's name, a project moved to a group, task folders
         "side-section" | "project-page" | "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-rename-start" | "group-move" | "group-new-start" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "recent-read-all" | "tabs-order" | "pane-fold" | "pane-size" | "folder-new" | "folder-new-start" | "folder-rename" | "folder-rename-start" | "folder-delete" | "folder-fold" | "thread-file" => {
-            let owned_rows;
-            let rows=match pre_merged {
-                Some(r)=>r,
-                None=>{
-                    owned_rows=match (env.mirrors, env.reg_keep) {
-                        (Some(m), Some(reg)) => merged_list_with_reg(st, far, m, reg),
-                        _ => merged_here(st, far, un),
-                    };
-                    &owned_rows
-                }
+            let now = p["now"].as_u64().unwrap_or(0) / 1000;
+            let act = if let ("project-fold", Some(cm)) = (action, env.cached_merged) {
+                super::sections::cached_project_fold(st, cm, value, now)
+            } else {
+                let owned_rows;
+                let rows = match pre_merged {
+                    Some(r) => r,
+                    None => {
+                        owned_rows = match (env.mirrors, env.reg_keep) {
+                            (Some(m), Some(reg)) => merged_list_with_reg(st, far, m, reg),
+                            _ => merged_here(st, far, un),
+                        };
+                        &owned_rows
+                    }
+                };
+                super::sections::act(st, rows, action, value, &session["drafts"], now)
             };
-            let Some(a)=super::sections::act(st,rows,action,value,&session["drafts"],p["now"].as_u64().unwrap_or(0)/1000) else { return refused("action.sidebar-section") };
+            let Some(a) = act else { return refused("action.sidebar-section") };
             if let Some(k)=a.open_toggle { if !session["open"].is_object() { session["open"]=json!({}); } let was=flag(&session,&k); session["open"][k]=json!(!was); }
             for k in a.clear { session["drafts"][k]=json!(""); }
             for (k,v) in a.drafts { session["drafts"][k]=json!(v); }
