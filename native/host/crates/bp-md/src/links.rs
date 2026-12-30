@@ -860,7 +860,7 @@ fn bare_flush(b: &mut Bw) {
 }
 
 fn bare_text(s: &str) -> Vec<Piece> {
-    if !(s.contains('/') || s.contains('-') || s.contains('@') || s.split_whitespace().any(|w| w.contains('.') && is_design(w.trim_matches(|c: char| wrap(c) || after(c))))) { return vec![Piece::Text(s.to_string())] }
+    if !(s.contains('/') || s.contains('-') || s.contains('@') || s.contains('.') && s.split_whitespace().any(|w| w.contains('.') && is_design(w.trim_matches(|c: char| wrap(c) || after(c))))) { return vec![Piece::Text(s.to_string())] }
     let mut b = Bw { txt: vec![], word: vec![], out: vec![], image: 0, bang: false };
     for c in s.chars() {
         if c.is_ascii_whitespace() || c == '\u{b}' {
@@ -875,6 +875,10 @@ fn bare_text(s: &str) -> Vec<Piece> {
 
 /// Link.pieces: text as runs of plain text and links, in order
 pub fn pieces(s: &str) -> Vec<Piece> {
+    // scan leaves a single text run unless it can start a label or a URL.
+    // Bare paths, design names and IDs still go through their own recognizer.
+    if s.is_empty() { return vec![] }
+    if !s.contains('[') && !s.contains("://") { return bare_text(s) }
     let mut out = Vec::new();
     for p in scan(&sv(s)) { match p { Piece::Text(t) => out.extend(bare_text(&t)), o => out.push(o) } }
     out
@@ -894,6 +898,18 @@ mod tests {
         filter_file_links(&mut n, &|_| false);
         let s = serde_json::to_string(&n).unwrap();
         assert!(s.contains(r#""href":"mailto:person@example.com?subject=Hi","file":false"#) && s.contains(r#""href":"mailto:sam@example.com","file":false"#), "{s}");
+    }
+    #[test] fn plain_runs_match_the_full_link_scan() {
+        for text in ["", "one é\n二", "x.pcb and main.kicad_sch", "t1234567890-1", "/a/b",
+                     "[label](https://example.org)", "https://example.org", "backplane://settings/cad",
+                     "main.kicad_pcb.", "a [broken", "see ~/a.txt", "![x](a.png)",
+                     "write person@example.com, or", "mailto:person@example.com", "<mailto:person@example.com>", "bun install left-pad@1.2.3"] {
+            let mut expected = Vec::new();
+            for piece in scan(&sv(text)) {
+                match piece { Piece::Text(t) => expected.extend(bare_text(&t)), other => expected.push(other) }
+            }
+            assert_eq!(pieces(text), expected, "{text}");
+        }
     }
     #[test] fn design_files_named_alone_and_file_addresses_are_links() {
         assert_eq!(t("see main.kicad_sch now"), vec![Piece::Text("see ".into()), Piece::Link("main.kicad_sch".into(), "main.kicad_sch".into()), Piece::Text(" now".into())]);
