@@ -150,7 +150,12 @@ impl<'a> Ctx<'a> {
     pub fn run_escalate_topic(&mut self, keyed: bool, bot: &str, conv: &str, to: &str, text: &str, key: &str) -> Step {
         if !keyed { return self.run_escalate(bot, conv, to, text) }
         let Some(r) = self.run_of(&self.live(bot, conv)) else { return Step::none() };
-        let input = self.disposition_current(&r); let topic = pair_key("triage.event.", bot, &take_chars(key, 200));
+        let input = self.disposition_current(&r);
+        // Keep existing short keys. A version at the end of a long path must still distinguish two reports.
+        let topic = if key.chars().nth(200).is_none() { pair_key("triage.event.", bot, key) } else {
+            use sha2::{Digest, Sha256};
+            pair_key("triage.event.sha256.", bot, &hex::encode(Sha256::digest(key.as_bytes())))
+        };
         if self.setting(&topic, "").is_empty() {
             let cs = vec![set(topic, &input, self.now)]; self.replay(&cs);
             let rest = self.escalate_k(true, bot, conv, to, text); return Step { cs, outs: vec![] }.cat(rest)
@@ -370,5 +375,21 @@ impl<'a> Ctx<'a> {
         let filed = RouteOut::File { o: Origin::new("backplane", "system", &format!("system:{}", r.bot)), addr: format!("bot:{}", r.bot), text: format!("run {} was cut off by a restart", r.thread), msg, want: String::new(), after: vec![], conv: String::new() };
         let st = Step { cs, outs: vec![filed] };
         if carry { let rest = self.unresolved(r); st.cat(rest) } else { st }
+    }
+}
+
+#[test]
+fn a_version_after_a_long_prefix_still_reaches_the_coordinator() {
+    let mut w = crate::bots::world::World::default();
+    w.apply("BotSet", &json!({"id":"ub","name":"Coordinator","thread":"front"}));
+    let mut f = super::route::Facts::default();
+    f.set.insert("uber.bot".into(), "ub".into());
+    let mut c = Ctx::new(&w, &f, 100, 0);
+    for (input, version, rides) in [("a", 1, 1), ("b", 2, 1), ("c", 2, 0)] {
+        c.replay(&[json!({"$":"RunSet","thread":input,"bot":"ub","conv":"conv","mail":input}),
+            set(format!("run.bound.{input}"), input, 100)]);
+        let key = format!("{}-{version}", "板".repeat(200));
+        let step = c.run_escalate_topic(true, "ub", "conv", "bot", "ready", &key);
+        assert_eq!(step.outs.len(), rides, "{input}");
     }
 }
