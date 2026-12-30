@@ -1,4 +1,5 @@
 import { sidebarDesign, designFiles, type DesignFiles, type DesignPaths } from "./sidebar-design";
+import { PressOnce } from "./press-once";
 import { closeOutside } from "./backdrop";
 import type { Params, Plain, Sent } from "./methods";
 import { pathIcon } from "./dom";
@@ -3557,7 +3558,9 @@ function mountApp(): void {
     }
   }
 
-  async function createThread(projectId: string, select?: (id: string) => Promise<void>): Promise<void> {
+  const newThreads = new PressOnce();
+  function createThread(projectId: string, select?: (id: string) => Promise<void>): Promise<void> { return newThreads.run(projectId, () => makeThread(projectId, select)); }
+  async function makeThread(projectId: string, select?: (id: string) => Promise<void>): Promise<void> {
     try {
       const res = await hub.rpc<{ thread?: ThreadItem }>("thread.create", { project: projectId });
       if (res.thread) {
