@@ -28,6 +28,10 @@ let tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
 let files = [DFileLink(path: "/home/user/p/mfg/gerbers.zip", name: "gerbers.zip", size: 123, open: "download"), DFileLink(path: "~/p/board.kicad_pcb", name: "board.kicad_pcb", size: 9, open: "view"), DFileLink(path: "/home/user/p/docs/My Doc.pdf", name: "My Doc.pdf", size: 456, open: "view")]
 func kinds(_ t: String) -> [String] { dLinkRuns(t).compactMap { run in run.url.map { u in (dPathFrom(u).map { "path:" + $0 } ?? u.absoluteString) + "|" + run.text } } }
 
+let pendingSave = FileSubmission(text: "first")
+check(!pendingSave.isCurrent("first plus more") && pendingSave.text == "first", "typing during save stays unsaved")
+check(pendingSave.isCurrent("first"), "unchanged buffer is saved")
+
 // shares
 check(FileFetch.shareRoute("/s/\(tok)/gerbers.zip") == "/s/\(tok)/gerbers.zip", "share")
 check(FileFetch.shareRoute("/s/\(tok)/POWER_TEST.md?inline=1#top") == "/s/\(tok)/POWER_TEST.md", "share strips query and fragment")
