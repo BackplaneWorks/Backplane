@@ -1502,6 +1502,26 @@ async fn owner_legacy_reads_hub_store_emits_zero_commits_when_pending_restores_c
 pub(crate) async fn start_recording(hub: Arc<Hub>) -> Arc<Bots> {
     Bots::start_with(hub, Arc::new(Arc::new(Rec::default()))).await
 }
+/// Members that are not woken while `shut`: (thread, the message's id) of each that was.
+#[derive(Default)] pub(crate) struct Shut { pub(crate) shut: std::sync::atomic::AtomicBool, pub(crate) heard: StdMutex<Vec<(String, String)>> }
+impl Shut {
+    async fn hear(&self, th: &str, id: &str) -> Result<(), String> {
+        while self.shut.load(std::sync::atomic::Ordering::SeqCst) { tokio::time::sleep(std::time::Duration::from_millis(5)).await }
+        self.heard.lock().unwrap().push((th.into(), id.into())); Ok(())
+    }
+}
+impl Inbox for Arc<Shut> {
+    fn deliver<'a>(&'a self, th: &'a str, id: &'a str, _: &'a str, _: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(self.hear(th, id)) }
+    // a swarm's member threads hear a post this way, those the inbox knows
+    fn ride<'a>(&'a self, th: &'a str, id: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(self.hear(th, id)) }
+    fn info<'a>(&'a self, _: &'a str) -> Fut<'a, Option<crate::bots::swarm::ThreadInfo>> { Box::pin(async { Some(Default::default()) }) }
+    fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    fn stop<'a>(&'a self, _: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+}
+pub(crate) async fn start_shut(hub: Arc<Hub>) -> (Arc<Bots>, Arc<Shut>) {
+    let door = Arc::new(Shut::default()); door.shut.store(true, std::sync::atomic::Ordering::SeqCst);
+    (Bots::start_with(hub, Arc::new(door.clone())).await, door)
+}
 
 /// A bot that takes a routine's message only when it is let go.
 #[derive(Default)] struct SlowInbox { asked: tokio::sync::Notify, go: tokio::sync::Notify, got: StdMutex<Vec<String>> }

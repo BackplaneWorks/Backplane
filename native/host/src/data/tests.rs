@@ -2863,6 +2863,49 @@ async fn a_slow_sheet_cannot_replace_a_later_board_watch_or_its_resync() {
     assert_eq!(got[4]["result"]["subscribed"], true);
 }
 
+/// The swarm `r1` with the member thread t1, which is not woken yet; t2 is no member.
+const SWARM: &str = "{\"$\":\"RoomSet\",\"id\":\"r1\",\"name\":\"lab\",\"members\":\"thread:t1\",\"kind\":\"swarm\",\"project\":\"p1\",\"goal\":\"g\",\"by\":\"\",\"state\":\"\",\"reason\":\"\",\"at\":1700000040}\n";
+fn room_post(text: &str) -> Value { json!({"room":"r1","text":text,"clientId":format!("c-{text}"),"attachments":[]}) }
+/// The posts, and the messages of a person, in the log's order.
+fn said(hub: &Hub) -> Vec<String> { hub.store.all().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["$"] == "RoomPosted" || e["$"] == "MessagePosted" && e["at"].as_u64() > Some(1700000100)).map(|e| s(&e, "text").to_string()).collect() }
+async fn until(what: &str, f: impl Fn() -> bool) { for _ in 0..800 { if f() { return } tokio::time::sleep(Duration::from_millis(10)).await } panic!("{what}") }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_a_post_wakes_its_members_and_what_must_follow_the_post_does() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (hub, port) = up_with("post-beside", SWARM).await; let (_bots, door) = crate::bots::start_shut(hub.hub.clone()).await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    say(&mut ws, 1, "swarm.post", room_post("one")).await; say(&mut ws, 2, "room.post", room_post("two")).await;
+    // the first answers that come are not the posts': a thread, the board with the post on it, a message to a thread that does not hear the room
+    say(&mut ws, 3, "thread.entries", json!({"thread":"t1"})).await; say(&mut ws, 4, "message.send", json!({"thread":"t2","text":"elsewhere","clientId":"c-else"})).await;
+    let r = replies(&mut ws, 2).await; assert_eq!(r.iter().map(|r| (r["id"].as_u64(), r["ok"].as_bool())).collect::<Vec<_>>(), [(Some(3), Some(true)), (Some(4), Some(true))], "{r:?}");
+    until("the first post is on the board", || said(&hub).contains(&"one".to_string())).await;
+    let board = ask(&mut ws, 5, "swarm.get", json!({"room":"r1"})).await; assert_eq!(board["result"]["posts"].as_array().map(Vec::len), Some(1), "{board}");
+    assert!(door.heard.lock().unwrap().is_empty());
+    // a message to a member, and the swarm's Stop, come after both posts
+    say(&mut ws, 6, "message.send", json!({"thread":"t1","text":"to a member","clientId":"c-member"})).await; say(&mut ws, 7, "swarm.act", json!({"room":"r1","action":"stop"})).await;
+    assert!(tokio::time::timeout(Duration::from_millis(400), replies(&mut ws, 1)).await.is_err(), "they wait");
+    assert!(!said(&hub).contains(&"to a member".to_string()));
+    door.shut.store(false, SeqCst);
+    let r = replies(&mut ws, 4).await; assert!(r.iter().all(|r| r["ok"] == true), "{r:?}");
+    let ids: Vec<_> = r.iter().filter_map(|r| r["id"].as_u64()).collect();
+    let at = |id: u64| ids.iter().position(|i| *i == id).unwrap(); assert!(at(1) < at(2) && at(6) < at(7), "{ids:?}");
+    let all: Vec<_> = said(&hub).into_iter().filter(|t| t != "elsewhere").collect(); assert_eq!(all[..3], ["one", "two", "to a member"], "{all:?}");
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn the_posts_of_a_page_that_left_are_all_made_once_and_in_order() {
+    let (hub, port) = up_with("post-left", SWARM).await; let (_bots, door) = crate::bots::start_shut(hub.hub.clone()).await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (i, t) in ["a", "b", "c"].iter().enumerate() { say(&mut ws, i as u64 + 1, "swarm.post", room_post(t)).await }
+    ask(&mut ws, 9, "thread.entries", json!({"thread":"t1"})).await; // all three are with the hub
+    drop(ws);
+    // the page is back before they are through, and sends the one again whose answer it did not get
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let again = ask(&mut ws, 1, "swarm.post", room_post("a")).await; assert_eq!(again["ok"], true, "{again}");
+    door.shut.store(false, std::sync::atomic::Ordering::SeqCst);
+    until("every post is heard", || door.heard.lock().unwrap().len() == 3).await;
+    assert_eq!(ask(&mut ws, 2, "swarm.post", room_post("c")).await["ok"], true);
+    assert_eq!(said(&hub), ["a", "b", "c"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_opens_while_a_press_waits_for_the_disk() {
     let (hub, port, disk) = slow_up("press-read").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     disk.hold(true);

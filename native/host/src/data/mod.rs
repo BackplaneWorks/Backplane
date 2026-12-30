@@ -3805,7 +3805,25 @@ fn is_press(m: &str) -> bool { matches!(m, "notify.page.act" | "voice.page.act" 
 /// A box ticked meanwhile (`is_tick`) goes behind the checks of its thread, beside the loop too: a run that has read the checklist would show the tick gone.
 fn is_checks(m: &str, p: &Value) -> bool { m == "review.page" && s(p, "page") == "checks" && !machines::is_far(s(p, "thread")) }
 fn is_tick(m: &str, p: &Value) -> bool { m == "review.tick" && !machines::is_far(s(p, "thread")) }
-/// The checks and ticks of a connection that are not finished, each with its thread; one ends when its `watch::Sender` is dropped, however that happens.
+/// A post to a room is answered when every member has been woken: seconds. It runs beside the loop, so a thread opened behind it does not wait; the posts of one
+/// connection go one after the other in the order they came, and those still queued when the phone or page leaves are posted.
+fn is_post(m: &str) -> bool { matches!(m, "swarm.post" | "room.post") }
+/// What must not overtake a post, as for the window (wire/beside.rs `of_rooms`): a stop, a room or a post that goes, words to a bot. The loop waits for the posts first.
+fn behind_posts(m: &str) -> bool { matches!(m, "swarm.act" | "swarm.create" | "room.keep" | "room.delete" | "room.post.delete" | "bot.say" | "bot.create" | "bot.delete") }
+/// The unfinished posts that request `m` goes behind; words to a thread wait for the posts it hears: it reads them in the order they were sent.
+async fn posts_before(hub: &Arc<Hub>, posts: &mut Reviews, m: &str, thread: &str) -> After {
+    posts.0.retain(|(_, e)| e.has_changed().is_ok());
+    let words = matches!(m, "message.send" | "queue.act") && !thread.is_empty();
+    let mut before = vec![];
+    if !posts.0.is_empty() && (words || behind_posts(m)) {
+        let bots = hub.rpc_for("bots.post");
+        for (room, e) in &posts.0 {
+            if behind_posts(m) || match &bots { Some(b) => b.hears(room, thread).await, None => false } { before.push(e.clone()) }
+        }
+    }
+    After { before, _end: None }
+}
+/// The checks and ticks (or the posts, by room) of a connection that are not finished, each with its thread; one ends when its `watch::Sender` is dropped, however that happens.
 #[derive(Default)] struct Reviews(Vec<(String, tokio::sync::watch::Receiver<()>)>);
 impl Reviews {
     /// What a request about `thread` asked now waits for, and what to drop when it has ended.
@@ -4011,7 +4029,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut watch_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut checks_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
-    let mut reviews = Reviews::default();
+    let mut post_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
+    let (mut reviews, mut posts) = (Reviews::default(), Reviews::default());
     let mut sizes = Sizes::default();
     let mut subs = Subs::default(); subs.live.seen = seen;
     let mut grew = hub.paras.grew.subscribe();
@@ -4082,15 +4101,17 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
                 let watch = matches!(method, "viewer.watch" | "viewer.resync" | "viewer.compare");
                 let checks = is_checks(method, params);
-                if watch || checks || is_press(method) {
-                    let lane = if watch { &mut watch_tx } else if checks { &mut checks_tx } else { &mut press_tx };
+                let post = is_post(method);
+                if watch || checks || post || is_press(method) {
+                    let lane = if watch { &mut watch_tx } else if checks { &mut checks_tx } else if post { &mut post_tx } else { &mut press_tx };
                     let q = lane.get_or_insert_with(|| {
                         let (q, rx) = tokio::sync::mpsc::channel(PRESSES);
                         tokio::spawn(ordered_calls(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
                     });
-                    let after = if checks { reviews.next(s(params, "thread")) } else { After::default() };
+                    let after = if checks { reviews.next(s(params, "thread")) } else if post { posts.next(s(params, "room")) } else { After::default() };
                     if q.send((v["id"].clone(), method.to_string(), params.clone(), after)).await.is_ok() { continue }
                 }
+                posts_before(&hub, &mut posts, method, s(params, "thread")).await.turn().await;
                 if is_tick(method, params) {
                     let after = reviews.next(s(params, "thread"));
                     if !after.before.is_empty() {
