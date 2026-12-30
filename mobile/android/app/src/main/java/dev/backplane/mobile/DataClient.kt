@@ -974,7 +974,7 @@ object DataClient {
     private fun why(e: Exception) = if (conn == Conn.ONLINE) e.message ?: "" else Msg.android_link_offline
     /** [sidebarAct] for a press in a row's menu, on its buttons or by a swipe: a refusal is shown. */
     fun rowAct(action: String, value: String) { scope.launch {
-        try { call("sidebar.act", JSONObject().put("action", action).put("value", value)) }
+        try { call("sidebar.act", JSONObject().put("action", action).put("value", value)); if (action == "mark-all-read") syncPush() }
         catch (e: Exception) { refused(e) }
         loadSections()
     } }
@@ -1519,8 +1519,13 @@ object DataClient {
                 if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
                 if (o.has("notifySoundVolume")) notifySoundVolume = o.optInt("notifySoundVolume", 100).coerceIn(0, 100)
             }
-            "notify" -> notify(o)
-            "clear" -> cleared(o.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
+            "notify" -> { notify(o); sectionsMoved() }
+            "clear" -> {
+                cleared(o.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList())
+                // Mark all as read: what the hub still counts is asked for, so everything else leaves this phone, named or not
+                if (o.optBoolean("all")) scope.launch { syncPush() }
+                sectionsMoved()
+            }
             "turn" -> { flushTextDeltas(); val tid = o.optString("thread"); val s = o.optString("state"); threads = threads.map { if (it.id == tid) it.copy(state = s) else it } }
         }
     }

@@ -3236,6 +3236,12 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             }
             session["rid"]=json!(rid);
         },
+        // Unread's Mark all as read (present/sections.rs): one method, one commit
+        super::sections::MARK_ALL_READ => {
+            let rid=session["rid"].as_u64().unwrap_or(0);
+            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"push.mark_all_read","p":{}}).to_string()}));
+            session["rid"]=json!(rid+1);
+        },
         "push-ack-all" if !value.is_empty() => {
             let rid=session["rid"].as_u64().unwrap_or(0);
             let k=super::mailpush::ack_all_key(value);

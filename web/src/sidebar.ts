@@ -5,7 +5,7 @@
 // - Projects tab: Pinned, Recent, Groups, All projects (All/Boards/Code filter), Quiet, Chats
 // - Crew tab: Uberbot (Bub), full Bots list with status words, Rooms list with `+` in each small head
 // - Foot Crew dock: 1-row Bub cat + name + status word + named/worded crew summary above Connected footer
-import { t } from "./i18n";
+import { t, trs } from "./i18n";
 import { MachineSwitch } from "./machine-switch";
 import { needPress, parseNeed, type NeedAction } from "./swarm-need";
 import type { FleetInfo, HomeInfo, PresenceArg, PresenceInfo } from "./ws";
@@ -2048,8 +2048,8 @@ export class SidebarView {
       const actBtn = document.createElement("button");
       actBtn.type = "button";
       actBtn.className = "bp-side-head-act";
-      actBtn.textContent = headAction.label;
-      if (headAction.hint) actBtn.title = headAction.hint;
+      actBtn.textContent = trs(headAction.label);
+      if (headAction.hint) actBtn.title = trs(headAction.hint);
       actBtn.setAttribute("data-testid", `section-head-act-${headAction.action}`);
       actBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -2119,8 +2119,8 @@ export class SidebarView {
         const actBtn = document.createElement("button");
         actBtn.type = "button";
         actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
-        actBtn.textContent = sec.headAction.icon === "undo" ? sec.headAction.label : `✓ ${sec.headAction.label}`;
-        const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
+        actBtn.textContent = sec.headAction.icon === "undo" ? trs(sec.headAction.label) : `✓ ${trs(sec.headAction.label)}`;
+        const tipParts = [trs(sec.headAction.hint ?? ""), sec.headAction.names].filter(Boolean);
         if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
         actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
         actBtn.addEventListener("click", (e) => {
@@ -2903,8 +2903,8 @@ export class SidebarView {
       const actBtn = document.createElement("button");
       actBtn.type = "button";
       actBtn.className = "bp-side-head-act" + (sec.headAction.icon === "undo" ? " bp-side-head-undo" : "");
-      actBtn.textContent = sec.headAction.icon === "undo" ? sec.headAction.label : `✓ ${sec.headAction.label}`;
-      const tipParts = [sec.headAction.hint, sec.headAction.names].filter(Boolean);
+      actBtn.textContent = sec.headAction.icon === "undo" ? trs(sec.headAction.label) : `✓ ${trs(sec.headAction.label)}`;
+      const tipParts = [trs(sec.headAction.hint ?? ""), sec.headAction.names].filter(Boolean);
       if (tipParts.length > 0) actBtn.title = tipParts.join(" — ");
       actBtn.setAttribute("data-testid", `section-head-act-${sec.id}`);
       actBtn.addEventListener("click", (e) => {

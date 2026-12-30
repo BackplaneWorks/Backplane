@@ -234,7 +234,14 @@ export class WebNotifier {
   }
 
   public clearAll(): void {
-    for (const key of this.shown.keys()) this.onClear(key);
+    for (const key of [...this.shown.keys()]) this.onClear(key);
+  }
+
+  /** What a clear frame of the hub says: every notification (`all`, Mark all as read), or the ones it names (`keys`, `key`). */
+  public onClearFrame(f: Record<string, unknown>): void {
+    if (f.all === true) { this.clearAll(); return; }
+    for (const k of Array.isArray(f.keys) ? f.keys : []) if (typeof k === "string") this.onClear(k);
+    if (typeof f.key === "string") this.onClear(f.key);
   }
 
   /** Dismiss a previously shown browser notification when the hub sends `notify.clear`. */

@@ -10,6 +10,9 @@ use std::{io::Write, path::Path, sync::{atomic::{AtomicBool, AtomicU64, Ordering
 /// Apple accepts a token for an hour, and refuses one refreshed too often: this is in between.
 const TOKEN_S: u64 = 40 * 60;
 
+/// The bytes of a clear's keys: 4096 for the payload, less what goes around them (the badge, `dismissing`, Android's hub key and its second quoting).
+const CLEAR_MAX: usize = 2800;
+
 /// The bundled custom notification sound filename in the iOS app bundle.
 pub const SOUND_FILE: &str = "backplane_notify.caf";
 
@@ -47,7 +50,14 @@ impl Frame {
         self
     }
     /// A silent clear: the badge, and the notifications to take away. It shows nothing.
-    pub fn clear(keys: &[String], badge: u64) -> Frame { Frame { push_type: "background", priority: 5, collapse: String::new(), payload: json!({"aps":{"content-available":1,"badge":badge},"clear":keys}) } }
+    /// Apple and Google refuse a payload over 4 KB, badge and all (the Enterprise gateway answered a clear of 157 keys with 422), so it names as many keys as fit (`CLEAR_MAX`); the phone drops the others when it next reads `push.state`.
+    pub fn clear(keys: &[String], badge: u64) -> Frame {
+        let mut room = CLEAR_MAX;
+        let named: Vec<&String> = keys.iter().take_while(|k| { let n = json!(k).to_string().len() + 1; let fits = n <= room; room = room.saturating_sub(n); fits }).collect();
+        Frame { push_type: "background", priority: 5, collapse: String::new(), payload: json!({"aps":{"content-available":1,"badge":badge},"clear":named}) }
+    }
+    /// The clear of Mark all as read: everything this hub put on the phone goes, named or not.
+    pub fn all(mut self) -> Frame { self.payload["all"] = json!(true); self.payload["hub"] = json!(super::hub_url()); self }
     /// The clear, saying what was dealt with: a phone takes away what it shows for that ask or thread even when it never kept the key.
     pub fn dismissing(mut self, d: &super::Dealt) -> Frame {
         if !d.ask.is_empty() { self.payload["dismiss_ask"] = json!(d.ask); }

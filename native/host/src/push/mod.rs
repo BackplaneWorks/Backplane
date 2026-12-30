@@ -353,7 +353,10 @@ pub struct Item { pub id: String, pub reason: String, pub thread: String, pub as
     #[serde(default)] pub once_deferred: bool }
 /// What is waiting: `open` was shown, `held` waits for its time. `last` is when a push last went. `seen_ids` is a bounded persisted dedup window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Book { pub open: Vec<Item>, pub held: Vec<Item>, pub last: u64, #[serde(default)] pub seen_ids: Vec<DedupEntry> }
+pub struct Book { pub open: Vec<Item>, pub held: Vec<Item>, pub last: u64, #[serde(default)] pub seen_ids: Vec<DedupEntry>,
+    /// Mark all as read: the open asks (by ask id) and secret requests (by item id) the person marked read while they still wait. They stay in Needs you and in
+    /// the book until they are answered, but no badge counts them and no phone lists them. Each press writes it anew, so it holds only what was open then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub read: Vec<String> }
 impl Book {
     pub fn next(&self) -> Option<u64> { self.held.iter().map(|i| i.due).min() }
     /// True if `item` (or its open `ask`) was already delivered, is already queued, or is within the persisted dedup window.
@@ -394,6 +397,22 @@ impl Book {
         keys.sort(); keys.dedup();
         (keys, self.open.len() + self.held.len() != n)
     }
+    /// Marked read and still waiting (`read`).
+    pub fn is_read(&self, i: &Item) -> bool { !self.read.is_empty() && self.read.iter().any(|r| *r == i.id || !i.ask.is_empty() && *r == i.ask) }
+    /// Mark all as read, with `asks` the asks open now: every notification leaves the book but what still waits on an answer, which stays and is `read`.
+    /// A held alert about an open ask, and a secret's reminder, are still to come: no phone has said them yet. Answers the keys the phones may show and how
+    /// many notifications were not read.
+    pub fn read_all(&mut self, asks: &[String], now: u64) -> (Vec<String>, u64) {
+        let unread = self.open.iter().chain(&self.held).filter(|i| !self.is_read(i) && !i.id.ends_with("-again")).count() as u64;
+        let mut keys: Vec<String> = self.open.iter().filter(|i| !i.key.is_empty() && !self.is_read(i)).map(|i| i.key.clone()).collect();
+        keys.sort(); keys.dedup();
+        let waits = |i: &Item| if i.ask.is_empty() { secret_item(&i.id) } else { asks.contains(&i.ask) };
+        let gone: Vec<String> = self.held.iter().filter(|i| !waits(i)).map(|i| i.id.clone()).collect();
+        self.open.retain(waits); self.held.retain(waits);
+        for id in &gone { self.remember(id, now); }
+        self.read = asks.iter().cloned().chain(self.open.iter().filter(|i| i.ask.is_empty()).map(|i| i.id.clone())).collect();
+        (keys, unread)
+    }
     pub fn trim(&mut self, now: u64) {
         self.open.retain(|i| i.at + KEEP_S > now);
         let n = self.open.len();
@@ -401,17 +420,34 @@ impl Book {
         self.trim_dedup(now);
     }
     /// Authoritative badge count: every unique open ask, plus every unique non-ask undismissed item
-    /// (excluding secret reminders waiting for their hour and items currently deferred for an active desktop/web session).
+    /// (excluding secret reminders waiting for their hour, items currently deferred for an active desktop/web session and what was marked read).
+    /// `asks`: the open asks not marked read (`unread_asks`).
     pub fn badge(&self, asks: u64) -> u64 {
         let mut ids: HashSet<&str> = HashSet::new();
         let mut extra = 0u64;
-        for i in self.open.iter().filter(|i| i.ask.is_empty())
+        for i in self.open.iter().filter(|i| i.ask.is_empty() && !self.is_read(i))
             .chain(self.held.iter().filter(|i| i.ask.is_empty() && !i.deferred && !i.id.ends_with("-again")))
         {
             if i.id.is_empty() || ids.insert(i.id.as_str()) { extra += 1; }
         }
         asks + extra
     }
+}
+/// The open asks of this hub that Mark all as read has not covered.
+pub fn unread_asks(hub: &Hub, book: &Book) -> u64 {
+    if book.read.is_empty() { return crate::data::open_ask_total(hub) }
+    crate::data::open_ask_index(hub).iter().filter(|(ask, ..)| !book.read.contains(ask)).count() as u64
+}
+/// The finished threads the sidebar lists as unread, each with the reply that is then read (`autosettle.read.<thread>`): the same ones, by the same rule
+/// (present/sections.rs `recent-read-all`). A reply that comes after this is not covered: the mark names the one there now.
+fn thread_marks(hub: &Arc<Hub>, now: u64) -> Vec<(String, String)> {
+    use crate::present::{merged, sections};
+    let Some(pol) = crate::statehost::policy_of(hub) else { return vec![] };
+    let m = hub.mirrors();
+    m.shown(|far| pol.with_state(|st| {
+        if !st.pebble.has_any_autosettle_unread() { return None }
+        merged::merged_of(st, far, m, |rows| sections::act(st, &rows, "recent-read-all", "*", &json!({}), now))
+    })).flatten().map(|a| a.sets).unwrap_or_default()
 }
 /// What one push says. Several items collapse into one, whose link is their thread when they share one, else the uberbot's.
 #[derive(Clone, Debug, PartialEq)]
@@ -544,13 +580,20 @@ async fn persist_diag(hub: &Arc<Hub>, diag: &Arc<Mutex<Diagnostics>>, now: u64) 
     }
 }
 
-enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, TimeoutChanged, SignIn(String, String), Secret(String, String), Widget(String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
+enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, MarkAllRead(tokio::sync::oneshot::Sender<anyhow::Result<Value>>), Prefs, TimeoutChanged, SignIn(String, String), Secret(String, String), Widget(String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
 pub struct Push { tx: mpsc::UnboundedSender<Msg>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, diag: Arc<Mutex<Diagnostics>>, live: Arc<glance::Live> }
 impl Push {
     /// `push.seen`: a device opened the thread.
     pub fn seen(&self, thread: &str) { let _ = self.tx.send(Msg::Seen(thread.into())); }
     /// `push.clear`: everything waiting that is not an open ask leaves the book (the person cleared the badge; once, Nov 10, the backlog the desktop never marked seen).
     pub fn clear(&self) { let _ = self.tx.send(Msg::Clear); }
+    /// `push.mark_all_read`: nothing is unread any more, on any device. The book, the thread marks and the clear every client hears are one commit, so it is all
+    /// of it or none. Nothing is answered: an open approval keeps its place in Needs you. `{badge: 0, before, notifications, threads}`; again, it writes nothing.
+    pub async fn mark_all_read(&self) -> anyhow::Result<Value> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.tx.send(Msg::MarkAllRead(tx)).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
+        rx.await?
+    }
     /// Structured push status for `push.status` RPC and Settings → Notifications diagnostics.
     pub async fn status(&self, hub: &Arc<Hub>) -> Value {
         let now = now_s();
@@ -707,7 +750,7 @@ impl Push {
             room: String::new(),
         };
         let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-        let badge = book.badge(crate::data::open_ask_total(hub));
+        let badge = book.badge(unread_asks(hub, &book));
         let sound = sound_audible(hub.setting(SOUND).await.as_deref(), hub.setting(SOUND_VOLUME).await.as_deref());
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
         if let Some((url, token)) = gate {
@@ -853,13 +896,16 @@ impl crate::api::Observer for Watch {
     }
 }
 
-/// `push.seen {thread}`, `push.clear`, `push.state`, `push.status`, `push.test`, `push.mute {thread, seconds}` (0 ends it), `glance.get`.
+/// `push.seen {thread}`, `push.clear`, `push.mark_all_read`, `push.state`, `push.status`, `push.test`, `push.mute {thread, seconds}` (0 ends it), `glance.get`.
 struct PushRpc(Arc<Push>);
 impl crate::api::RpcHandler for PushRpc {
-    fn methods(&self) -> &'static [&'static str] { &["push.seen", "push.state", "push.clear", "push.status", "push.test", "push.mute", "glance.get"] }
+    fn methods(&self) -> &'static [&'static str] { &["push.seen", "push.state", "push.clear", "push.mark_all_read", "push.status", "push.test", "push.mute", "glance.get"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a crate::api::Caller, id: &'a Value, method: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if method == "push.clear" { self.0.clear(); return vec![json!({"t":"reply","id":id,"ok":true})] }
+            if method == "push.mark_all_read" {
+                return vec![match self.0.mark_all_read().await { Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}), Err(e) => json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")}) }]
+            }
             if method == "push.seen" { self.0.seen(p["thread"].as_str().unwrap_or("")); return vec![json!({"t":"reply","id":id,"ok":true})] }
             if method == "glance.get" { return vec![json!({"t":"reply","id":id,"ok":true,"result":glance::snapshot(hub, &self.0.bots, &self.0.live, p["private"] == true).await})] }
             if method == "push.mute" {
@@ -876,7 +922,7 @@ impl crate::api::RpcHandler for PushRpc {
                 return vec![json!({"t":"reply","id":id,"ok":true,"result":self.0.test_push(hub, force).await})];
             }
             let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
-            let mut keys: Vec<String> = book.open.iter().map(|i| i.key.clone()).collect(); keys.sort(); keys.dedup();
+            let mut keys: Vec<String> = book.open.iter().filter(|i| !book.is_read(i)).map(|i| i.key.clone()).collect(); keys.sort(); keys.dedup();
             let quiet = hub.setting(QUIET).await.unwrap_or_default();
             let mut pending = Vec::new();
             if p["pending"] == true {
@@ -909,7 +955,7 @@ impl crate::api::RpcHandler for PushRpc {
                     pending.push(json!({"quick":quick,"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }
-            vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"mutes":mutes(hub.setting(MUTES).await.as_deref(), now_s()),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(unread_asks(hub, &book)),"mutes":mutes(hub.setting(MUTES).await.as_deref(), now_s()),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
         })
     }
 }
@@ -965,6 +1011,7 @@ impl Worker {
             // and so does a secret request: it leaves when the secret is set or dismissed (`Msg::Secret`)
             Msg::Spoke(t) | Msg::Seen(t) => self.deal(Dealt { thread: t.clone(), ..Default::default() }, move |i| i.thread == t && i.ask.is_empty() && !secret_item(&i.id)).await,
             Msg::Clear => self.deal(Dealt::default(), |i| i.ask.is_empty() && !secret_item(&i.id)).await,
+            Msg::MarkAllRead(done) => self.mark_all_read(done).await,
             Msg::Secret(name, v) => self.secret(&name, &v).await,
             Msg::Widget(id) => { self.widgets.changed(&id, now_s()); self.tell_widgets().await }
             #[cfg(test)] Msg::Drained(done) => { let _ = done.send(()); }
@@ -1154,6 +1201,8 @@ impl Worker {
         // a thread's newer news replaces its older on the phone (same collapse id), so the book holds one
         self.book.open.retain(|o| !(thread_news(o) && items.iter().any(|i| thread_news(i) && i.thread == o.thread)));
         for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
+        // an alert held past Mark all as read is news again now that a phone says it
+        self.book.read.retain(|r| !items.iter().any(|i| i.ask == *r));
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
         let through = self.through_quiet(&say.reason).await;
         let badge = self.book.badge(self.asks());
@@ -1229,15 +1278,50 @@ impl Worker {
         let badge = self.book.badge(asks);
         // If only deferred (never-delivered) items were cancelled and the phone badge did not change, no silent clear push is needed.
         if keys.is_empty() && badge == old_badge { return }
-        let devices = { let w = self.bots.world_read().await; w.devices.values().cloned().collect::<Vec<_>>() };
         let frame = apns::Frame::clear(&keys, badge).dismissing(&what);
-        let _ = self.send(devices.iter().filter(|d| android::registered(d)), &frame).await;
-        // recorded first: a socket (Android, the desktop) hears the clear no later than an iOS phone does
+        // recorded first: a socket (Android, the desktop) hears the clear no later than a phone does
         let _ = self.hub.commit(&json!({"$":"PushCleared","keys":keys,"badge":badge,"at":now})).await;
-        if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() {
-            if let Some((url, token)) = enterprise::credentials(&self.hub).await { let _ = enterprise::send(&self.hub, &url, &token, &frame, false).await; return }
+        self.tell_cleared(&frame).await
+    }
+    /// `push.mark_all_read`. The worker owns the book, so nothing moves in it between what is read here and what is written; `done` hears it before the phones
+    /// do, which may take their time.
+    async fn mark_all_read(&mut self, done: tokio::sync::oneshot::Sender<anyhow::Result<Value>>) {
+        let now = now_s();
+        let before = self.book.badge(self.asks());
+        let asks: Vec<String> = crate::data::open_ask_index(&self.hub).into_iter().map(|a| a.0).collect();
+        let mut book = self.book.clone();
+        let (keys, notifications) = book.read_all(&asks, now);
+        let set = |k: &str, v: &str| json!({"$":"SettingSet","key":k,"value":v,"at":now});
+        let mut evs = vec![];
+        if book != self.book { match serde_json::to_string(&book) { Ok(v) => evs.push(set(BOOK, &v)), Err(e) => { let _ = done.send(Err(e.into())); return } } }
+        let marks = thread_marks(&self.hub, now);
+        evs.extend(marks.iter().map(|(k, v)| set(k, v)));
+        // the mailroom's cards in the uberbot's conversation (its own Mark all read), when something was said there since the last time
+        let home = self.bots.world_read().await.triage_thread();
+        if !home.is_empty() {
+            let key = crate::present::mailpush::ack_all_key(&home);
+            let read_to = self.hub.setting(&key).await.and_then(|v| v.parse().ok()).unwrap_or(0u64);
+            let said = self.hub.model().await.threads.get(&home).map_or(0, |t| t.activity);
+            if said > read_to { evs.push(set(&key, &now.max(said).to_string())) }
         }
-        let _ = self.send(devices.iter().filter(|d| d.kind == "alert" && d.platform == "ios"), &frame).await;
+        // what the clients were last told: an ask answered with no alert of its own moves the count and tells nobody
+        let told = crate::statehost::with_state_of(&self.hub, |st| st.push_badge).unwrap_or(0);
+        let result = json!({"badge":0,"before":before,"notifications":notifications,"threads":marks.len()});
+        if evs.is_empty() && told == 0 { let _ = done.send(Ok(result)); return }
+        evs.push(json!({"$":"PushCleared","keys":keys,"badge":0,"all":true,"at":now}));
+        if let Err(e) = self.hub.commit_many(&evs).await { let _ = done.send(Err(e)); return }
+        self.book = book;
+        let _ = done.send(Ok(result));
+        if before > 0 || told > 0 || !keys.is_empty() { self.tell_cleared(&apns::Frame::clear(&keys, 0).all()).await }
+    }
+    /// A silent clear to every phone that hears one.
+    async fn tell_cleared(&self, frame: &apns::Frame) {
+        let devices = { let w = self.bots.world_read().await; w.devices.values().cloned().collect::<Vec<_>>() };
+        let _ = self.send(devices.iter().filter(|d| android::registered(d)), frame).await;
+        if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() {
+            if let Some((url, token)) = enterprise::credentials(&self.hub).await { let _ = enterprise::send(&self.hub, &url, &token, frame, false).await; return }
+        }
+        let _ = self.send(devices.iter().filter(|d| d.kind == "alert" && d.platform == "ios"), frame).await;
     }
     /// Tell the phones which widgets changed, at most once a minute: an agent may push data far more often than a phone will redraw.
     async fn tell_widgets(&mut self) {
@@ -1250,7 +1334,7 @@ impl Worker {
         let devices: Vec<Device> = { let w = self.bots.world_read().await; w.devices.values().filter(|d| d.kind == "alert" && d.platform == "ios").cloned().collect() };
         let _ = self.send(devices.iter(), &frame).await;
     }
-    fn asks(&self) -> u64 { crate::data::open_ask_total(&self.hub) }
+    fn asks(&self) -> u64 { unread_asks(&self.hub, &self.book) }
     /// How many phones it reached, how many failed, and why the last failure occurred (never swallows Dead/BadDeviceToken).
     async fn send(&self, devices: impl Iterator<Item = &Device>, frame: &apns::Frame) -> (u64, u64, Option<String>) {
         let now = now_s();

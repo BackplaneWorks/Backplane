@@ -151,11 +151,12 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         let keys = info["clear"] as? [String] ?? []
         let badge = (info["aps"] as? [String: Any])?["badge"] as? Int
         let ask = info["dismiss_ask"] as? String ?? "", thread = info["dismiss_thread"] as? String ?? "", widgets = !(info["widgets"] as? [String] ?? []).isEmpty
+        let all = info["all"] as? Bool ?? false, hub = info["hub"] as? String ?? ""
         guard !keys.isEmpty || badge != nil || !ask.isEmpty || !thread.isEmpty || widgets else { done(.noData); return }
         nonisolated(unsafe) let finish = done   // UIKit's closure, called once, on the main actor below
         Task { @MainActor in
             if widgets { WidgetCenter.shared.reloadAllTimelines() }
-            if !keys.isEmpty || badge != nil || !ask.isEmpty || !thread.isEmpty { await DataClient.shared.cleared(keys, badge: badge, ask: ask, thread: thread) }
+            if !keys.isEmpty || badge != nil || !ask.isEmpty || !thread.isEmpty { await DataClient.shared.cleared(keys, badge: badge, ask: ask, thread: thread, all: all, hub: hub) }
             finish(.newData)
         }
     }

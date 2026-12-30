@@ -1295,6 +1295,8 @@ native.plane.waiting = Nada esperando
 native.plane.more = {count} más
 native.plane.card = {name}, {counts}
 native.plane.unread = Sin leer
+native.plane.readall = Marcar todo como leído
+native.plane.readall.hint = Marcar todos los resultados y notificaciones como leídos
 
 # Native hub-settings loading and notification channels
 native.settings.placeholder.name = Nombre del ajuste

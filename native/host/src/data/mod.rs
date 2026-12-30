@@ -2656,6 +2656,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                 rpc(hub, c, "thread.snooze", json!({"thread":th,"for":span})).await?;
                 return Ok(json!({}))
             }
+            // Unread's Mark all as read
+            if a == crate::present::sections::MARK_ALL_READ { return rpc(hub, c, "push.mark_all_read", json!({})).await.map(|r| r["result"].clone()) }
             if a == "row-move-project" {
                 let (raw_th, proj) = v.split_once('\u{1f}').unwrap_or(("", ""));
                 let th = raw_th.rsplit('|').next().unwrap_or(raw_th);
@@ -3270,7 +3272,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "AskOpened" if subs.watches(&th) => entry = Some(ask_entry_for(hub, &e, None).await),
             // the only alert a phone hears on its socket: what the uberbot's gate let through (push), and its clear
             "PushSent" => { for &sub in &lists { out.push(d(sub, "notify", ext::notify_of(&e))) } }
-            "PushCleared" => { for &sub in &lists { out.push(d(sub, "clear", json!({"keys":e["keys"],"badge":e["badge"]}))) } }
+            "PushCleared" => { for &sub in &lists { out.push(d(sub, "clear", ext::clear_of(&e))) } }
             // the whole ask again, answered (an AskClosed names only the ask: its thread and question come from its AskOpened)
             "AskClosed" if subs.watches(&th) => { let id = s(&e, "id"); entry = Some(match &opened { Some(o) => ask_entry(o, Some(s(&e, "answer"))), None => json!({"id":format!("ask:{id}"),"kind":"ask","text":"","at":ms(e["at"].as_u64().unwrap_or(0)),"ask":{"id":id,"state":"answered","question":"","options":[],"answered":s(&e,"answer")}}) }); }
             // an agent asked for a secret, or the ask ended: the phone reads the list again (`secret.asks`). Only a name and a thread: no value ever passes here
@@ -3815,7 +3817,8 @@ fn waits_far(v: &Value) -> bool {
 /// A press on Settings' Notifications or Voice page is answered when it is on the disk, and a busy disk takes seconds: it runs beside the socket's loop, so a thread
 /// opened meanwhile does not wait for it. The presses of one connection run one after the other in the order they came (two quick ones on a switch: the last one
 /// stands; the key's Save and its Remove too), and the queued ones run to their end when the phone leaves, as they did in the loop.
-fn is_press(m: &str) -> bool { matches!(m, "notify.page.act" | "voice.page.act" | "voice.key") }
+/// Mark all as read is one too, on its own or as Unread's press.
+fn is_press(m: &str, p: &Value) -> bool { matches!(m, "notify.page.act" | "voice.page.act" | "voice.key" | "push.mark_all_read") || m == "sidebar.act" && s(p, "action") == crate::present::sections::MARK_ALL_READ }
 /// Review's Checks page runs KiCad's checks, and the project's own, each time it is opened: seconds. It runs beside the loop as well, one after the other on a
 /// connection, so another thread opens meanwhile; those still queued when the phone leaves are dropped. (Another machine's: `waits_far`.)
 /// A box ticked meanwhile (`is_tick`) goes behind the checks of its thread, beside the loop too: a run that has read the checklist would show the tick gone.
@@ -4126,7 +4129,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 let watch = matches!(method, "viewer.watch" | "viewer.resync" | "viewer.compare");
                 let checks = is_checks(method, params);
                 let post = is_post(method);
-                if watch || checks || post || is_press(method) {
+                if watch || checks || post || is_press(method, params) {
                     let lane = if watch { &mut watch_tx } else if checks { &mut checks_tx } else if post { &mut post_tx } else { &mut press_tx };
                     let q = lane.get_or_insert_with(|| {
                         let (q, rx) = tokio::sync::mpsc::channel(PRESSES);

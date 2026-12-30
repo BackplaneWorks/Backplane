@@ -2009,6 +2009,8 @@ native.plane.waiting	Nothing waiting	対応待ちなし	Nada esperando
 native.plane.more	{count} more	他{count}件	{count} más
 native.plane.card	{name}, {counts}	{name}、{counts}	{name}, {counts}
 native.plane.unread	Unread	未読	Sin leer
+native.plane.readall	Mark all as read	すべて既読にする	Marcar todo como leído
+native.plane.readall.hint	Mark all results and notifications as read	すべての結果と通知を既読にする	Marcar todos los resultados y notificaciones como leídos
 native.settings.placeholder.name	Setting name	設定名	Nombre del ajuste
 native.settings.placeholder.hint	A line of what the setting does for this hub.	このハブでの設定の説明。	Una línea de lo que hace el ajuste para este hub.
 native.settings.placeholder.option	Option	選択肢	Opción

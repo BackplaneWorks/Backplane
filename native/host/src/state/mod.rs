@@ -216,6 +216,8 @@ pub struct State {
     pub rooms_nav: HashMap<String, RoomNav>,
     /// a swarm's member thread -> its room (the sidebar shows the swarm once, not its threads)
     #[serde(default)] pub swarm_of: HashMap<String, String>,
+    /// PushSent/PushCleared: the badge the phones were last told (open asks and notifications not read yet). Unread offers Mark all as read while it is not 0
+    #[serde(default)] pub push_badge: u64,
     /// ThreadSnoozed: the time a thread's snooze ends (Nav.until); 0 / absent: never snoozed
     pub snooze_until: HashMap<String, u64>,
     /// ModesSet: a thread's permission mode when it is not the default ("approval-required", "auto-accept-edits", "auto"); absent: full access
@@ -2920,6 +2922,12 @@ impl State {
                 if !p.is_empty() { let on = self.pebble.has_active_task(&p); self.set_thread_bit(&p, PB_ACTIVE_TASK, on); }
                 if !c.is_empty() { let on = self.pebble.is_task_child(&c); self.set_thread_bit(&c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&c, self); self.set_thread_bit(&c, PB_NON_BOT_TASK_CHILD, nb); self.sync_settle_cand(&c); }
                 fam::ext::task_index(self, task, before); }
+            // (a test push says the badge as it is)
+            "PushSent" | "PushCleared" => { let n = e.get("badge").and_then(Value::as_u64).unwrap_or(0);
+                if n != self.push_badge {
+                    self.push_badge = n;
+                    self.sidebar_rev = self.sidebar_rev.wrapping_add(1); self.non_swarm_sidebar_rev = self.non_swarm_sidebar_rev.wrapping_add(1);
+                } }
             "AskOpened" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); self.asks.insert(id.into(), (th.into(), true));
                 if let Some(old_th) = self.pebble.on_ask_opened(id, th) {
                     let on = self.pebble.has_open_ask(&old_th); self.set_thread_bit(&old_th, PB_OPEN_ASK, on);
