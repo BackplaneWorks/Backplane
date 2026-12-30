@@ -141,6 +141,9 @@ check(HomeActions.route("talk") == .talk(hub: "", thread: "") && HomeActions.rou
 check(HomeActions.route("resume", menu[1].info) == .project(hub: "h1", id: "p2", title: "Firmware") && HomeActions.route("resume") == nil && HomeActions.route("x") == nil, "resume needs a project")
 
 // MARK: share
+let switchedProject = ShareTarget(kind: .project, hub: "h1", hubName: "Studio", ref: "p2", title: "Second")
+check(switchedProject.acceptsModels(from: "h1") && !switchedProject.acceptsModels(from: "h2"), "same hub can finish listing models across projects")
+check(!ShareTarget(kind: .thread, hub: "h1", hubName: "Studio", ref: "t", title: "Chat").acceptsModels(from: "h1"), "existing threads need no picker")
 let groups = ShareTarget.groups(o)
 check(groups.count == 3 && groups[0].rows.map(\.ref) == ["tb"] && groups.flatMap(\.rows).allSatisfy { $0.hub == "h1" && $0.hubName == "Studio" }, "Bub, threads, projects; only of a hub that answers, each with its computer", groups.map(\.rows.count))
 var hush = g; hush.streamer = true
