@@ -89,6 +89,12 @@ impl Msp {
     fn reply(&mut self, t: &MspTurn, o: &Value) -> Out {
         let id = o.get("id").and_then(|v| match v { Value::Number(n) => n.as_u64(), Value::String(s) => s.parse().ok(), _ => None }).unwrap_or(0);
         let ok = o.get("error").map_or(true, Value::is_null);
+        // An error need not mean the request is still live (it may have expired).
+        // Only a new approval/request can open another card.
+        if !ok && gs(o, "id").starts_with("decide-") {
+            let message = format!("Muse did not accept the approval answer: {}", error(o));
+            return Out { emit: vec![event("notice", json!({"message":message}))], ..Default::default() }
+        }
         match (id, ok) {
             (1, true) => Out { send: vec![note("initialized", json!({})), open(t)], ..Default::default() },
             (2, true) => { let sid = o.get("result").and_then(|r| r.get("session")).and_then(|s| s.get("sessionId")).and_then(Value::as_str).unwrap_or(&t.session).to_string();
@@ -230,6 +236,17 @@ mod tests {
         let mut f = a.clone(); assert_eq!(n(&mut f, r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"error":{"kind":"authRequired","message":"Not authenticated"},"sessionId":"S1","terminal":"failed"}}"#),
             r#"{"type":"turn.failed","message":"Not authenticated (sign in once with `muse login`)"}"#); assert!(f.done);
         let mut g = a.clone(); assert_eq!(n(&mut g, r#"{"jsonrpc":"2.0","method":"turn/completed","params":{"sessionId":"S1","terminal":"cancelled"}}"#), r#"{"type":"turn.failed","message":"muse turn cancelled"}"#);
+    }
+    #[test] fn rejected_decision_is_visible_without_reissuing_an_expired_request() {
+        let t = turn("");
+        let (mut s, _) = opened("S1", &t);
+        let bad = s.line(&t, &json!({"id":"decide-A","error":{"message":"expired"}}));
+        assert_eq!(bad.emit[0]["type"], "notice");
+        assert!(emits(&bad).contains("expired"));
+        assert!(bad.asks.is_empty() && bad.send.is_empty() && !s.done);
+        assert!(s.line(&t, &json!({"id":"decide-B","result":{}})).emit.is_empty());
+        let next = s.line(&t, &json!({"id":3,"method":"approval/request","params":{"approvalId":"C"}}));
+        assert_eq!(next.asks.len(), 1);
     }
     #[test] fn msp_errors_and_approvals() {
         let t = turn(""); let mut a = Msp::new();
