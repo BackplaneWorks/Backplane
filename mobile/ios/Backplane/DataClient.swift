@@ -1396,7 +1396,7 @@ final class DataClient {
         var q: [String: Any] = ["limit": 200]; if split { q["settled"] = false }
         let r: DThreadsPage = try await call("threads.list", machineQ(q)); guard g == gen else { return }; takeChips(r.machines)
         flushLists()
-        threads = r.threads.sorted { $0.updatedAt > $1.updatedAt } + (split ? threads.filter { old in old.settled && !r.threads.contains(where: { $0.id == old.id }) } : [])
+        threads = r.threads.sorted { $0.updatedAt > $1.updatedAt } + (split ? ThreadGroups.retained(threads, live: r.threads) : [])
         listsLoaded = true; scheduleSave()
         if split { for p in settledOpen { await loadSettled(p, g: g) } }
         await parentsOf(g)

@@ -51,4 +51,6 @@ check(nrows(ng.active, []) == ["a:0:2", "b:0:0", "lost:0:0", "c1:0:0", "c2:0:0"]
 check(nrows(ng.active, ["a", "a1"]) == ["a:0:2", "a1:1:1", "a11:2:0", "a2:1:0", "b:0:0", "lost:0:0", "c1:0:0", "c2:0:0"], "open parents show them, depth first", nrows(ng.active, ["a", "a1"]))
 check(nrows(ng.settled, ["s"]) == ["s:0:1", "s1:1:0"], "an active child of a settled parent is under it", nrows(ng.settled, ["s"]))
 
+check(ids(ThreadGroups.retained(rows, live: [T(id: "s1"), T(id: "s1")])) == ["s2"], "a revived thread leaves the settled shelf", "")
+check(ids(ThreadGroups.retained(rows, live: [])) == ["s1", "s2"], "keep only settled rows in order", "")
 print("thread groups: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

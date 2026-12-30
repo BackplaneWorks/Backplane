@@ -18,6 +18,12 @@ protocol ShelvedThread {
 protocol NestedThread: ShelvedThread { var parent: String { get } }
 
 enum ThreadGroups {
+    /// A live thread can be a formerly settled one. Keep only the other settled rows, in their original order.
+    static func retained<T: ShelvedThread>(_ existing: [T], live: [T]) -> [T] {
+        let ids = Set(live.map(\.id))
+        return existing.filter { $0.settled && !ids.contains($0.id) }
+    }
+
     /// A project's threads, `hidden` (bots' threads) left out: active ones first (pinned in the hub's pin order, then newest activity), settled ones newest settle first.
     static func split<T: ShelvedThread>(_ all: [T], project: String, hidden: Set<String> = []) -> (active: [T], settled: [T]) {
         let mine = all.filter { $0.project == project && !$0.archived && !hidden.contains($0.id) }
