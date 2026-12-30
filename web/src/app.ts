@@ -1350,7 +1350,7 @@ function mountApp(): void {
       if (selectedThreadId) draftStore.set(selectedThreadId, text);
     },
     onInterrupt: () => {
-      if (selectedThreadId) void hub.rpc("turn.interrupt", { thread: selectedThreadId }).catch(() => {});
+      stopTurn(selectedThreadId);
     },
     onComplete: (text, caret) => hub.rpc<Completion>("composer.complete", {text, caret, thread: selectedThreadId}),
     onQueryMentions: async (q, kind, before) => {
@@ -2016,6 +2016,10 @@ function mountApp(): void {
   }
   function openAccounts(): void {
     void settings.openToAccounts();
+  }
+  /** Stop. The agent goes on when that did not reach the hub, so it is said. */
+  function stopTurn(thread: string): void {
+    if (thread) void hub.rpc("turn.interrupt", { thread }).catch((e) => { if (thread === selectedThreadId) showSendError(e, "Not connected to hub"); });
   }
   function showSendError(err: unknown, fallback: string): void {
     const rawMsg = err instanceof Error ? err.message : fallback;
@@ -4132,7 +4136,7 @@ function mountApp(): void {
       if(matchesKey(e,"models","")){e.preventDefault();composer.openModelPicker();return}
       if(matchesKey(e,"search","")){e.preventDefault();palette.open();return}
       if(matchesKey(e,"stop","")&&selectedThreadId){
-        e.preventDefault();void hub.rpc("turn.interrupt",{thread:selectedThreadId}).catch(()=>{});return
+        e.preventDefault();stopTurn(selectedThreadId);return
       }
       if(matchesKey(e,"settle","")&&selectedThreadId){
         e.preventDefault();void runThreadAct(selectedThreadId,threads.find(t=>t.id===selectedThreadId)?.settled?"unsettle":"settle");return
