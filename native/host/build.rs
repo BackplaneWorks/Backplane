@@ -43,7 +43,7 @@ fn web_assets() {
     use std::io::Write;
     let (dist, out) = (Path::new("../../web/dist/assets"), Path::new(&env::var("OUT_DIR").unwrap()).join("web/assets"));
     fs::create_dir_all(&out).unwrap();
-    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "cat-lounge.js", "viewer-pane.js", "settings.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg",
+    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "cat-lounge.js", "viewer-pane.js", "settings.js", "mgmt.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg",
         "tool-kicad.svg", "tool-kicad-blood.svg", "tool-tscircuit.svg", "tool-solidcraft.svg", "tool-freecad.svg", "notify.mp3"] {
         println!("cargo:rerun-if-changed=../../web/dist/assets/{name}");
         let plain = fs::read(dist.join(name)).unwrap_or_else(|e| panic!("web/dist/assets/{name}: {e}"));

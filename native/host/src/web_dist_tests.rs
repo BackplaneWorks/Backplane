@@ -217,13 +217,15 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
     let lounge = manifest["outputs"]["assets/cat-lounge.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let viewer = manifest["outputs"]["assets/viewer-pane.js"]["gzipBytes"].as_u64().expect("the lazy viewer pane chunk");
     let settings = manifest["outputs"]["assets/settings.js"]["gzipBytes"].as_u64().expect("the lazy settings chunk");
+    let mgmt = manifest["outputs"]["assets/mgmt.js"]["gzipBytes"].as_u64().expect("the lazy mgmt chunk");
     assert!(
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - settings <= 428 * 1024,
-        "web bundle exceeds the 428 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, settings {settings})",
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - settings
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - settings - mgmt <= 396 * 1024,
+        "web bundle exceeds the 396 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, settings {settings}, mgmt {mgmt})",
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - settings - mgmt
     );
     assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
     assert!(settings <= 52 * 1024, "the lazy settings chunk exceeds its 52 KB gz budget: {settings} bytes");
+    assert!(mgmt <= 38 * 1024, "the lazy mgmt chunk exceeds its 38 KB gz budget: {mgmt} bytes");
     assert!(lounge <= 15 * 1024, "the lazy cat lounge chunk exceeds its 15 KB gz budget: {lounge} bytes");
     assert!(charts <= 8 * 1024, "the lazy usage charts chunk exceeds its 8 KB gz budget: {charts} bytes");
     assert!(editor <= 320 * 1024, "the lazy Files editor chunk exceeds its 320 KB gz budget: {editor} bytes");

@@ -56,7 +56,7 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/settings.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/settings.js", "/assets/mgmt.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
@@ -107,7 +107,7 @@ mod tests {
         const BROWSER: &str = "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 
         let (mut first, mut again) = (0, 0);
-        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/settings.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
+        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/settings.js", "/assets/mgmt.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
             let plain = static_asset(path, true).unwrap().plain;
             let (head, body) = get("GET", path, format!("{cookie}{BROWSER}")).await;
             assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
@@ -1494,6 +1494,8 @@ fn static_asset_built(path: &str, paired: bool) -> Option<Asset> {
         "/assets/viewer-pane.js" if paired => asset!("application/javascript", "assets/viewer-pane.js"),
         // Settings modal and its sub-pages, prefetched on idle or loaded on first press
         "/assets/settings.js" if paired => asset!("application/javascript", "assets/settings.js"),
+        // Management strip and Plan floorplanner canvas, prefetched on idle or loaded when needed
+        "/assets/mgmt.js" if paired => asset!("application/javascript", "assets/mgmt.js"),
         "/assets/xterm.css" if paired => asset!("text/css", "assets/xterm.css"),
         "/assets/style.css" => asset!("text/css", "assets/style.css"),
         "/assets/favicon.svg" => asset!("image/svg+xml", "assets/favicon.svg"),
