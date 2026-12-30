@@ -436,9 +436,16 @@
   margin-top: 3px;
   padding-left: 13px;
 }
+/* The row grows for its detail, which stays on one line: at 28px the two lines lay over the rows above and below */
+.bp-thread-row.bp-run-compact:hover,
+.bp-thread-row.bp-run-compact.active {
+  height: auto;
+}
 .bp-thread-row.bp-run-compact:hover .bp-run-detail,
 .bp-thread-row.bp-run-compact.active .bp-run-detail {
   display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .bp-wait-clock {
