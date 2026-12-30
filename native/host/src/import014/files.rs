@@ -27,6 +27,64 @@ pub fn copy_counted(old: &Path, home: &Path, bots: &[(String, String)], hooks: &
     HEARS.with(|h| *h.borrow_mut() = None); r
 }
 
+/// A stopped copy must not leave a final name that the next import skips.
+/// Link the finished file into place without replacing a file created during the copy.
+fn stage_copy(dst: &Path, copy: impl FnOnce(&Path) -> std::io::Result<u64>) -> std::io::Result<bool> {
+    let tmp = dst.with_file_name(format!(".bp-import-{}", crate::settings::accounts_io::new_id()));
+    std::fs::File::create_new(&tmp)?;
+    let result = copy(&tmp).and_then(|_| publish_copy(&tmp, dst, std::fs::hard_link(&tmp, dst)));
+    let _ = std::fs::remove_file(tmp);
+    result
+}
+
+fn publish_copy(tmp: &Path, dst: &Path, linked: std::io::Result<()>) -> std::io::Result<bool> {
+    match linked {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        // exFAT and some network drives cannot make hard links.
+        Err(_) => match std::fs::symlink_metadata(dst) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => crate::plat::fs::rename(tmp, dst).map(|_| true),
+            Err(e) => Err(e),
+        },
+    }
+}
+
+#[test]
+fn a_disk_without_links_can_import_without_replacing_an_existing_file() {
+    let d = crate::plat::tmp::dir("import-no-links");
+    let (tmp, dst) = (d.join("tmp"), d.join("photo"));
+    let publish = || publish_copy(&tmp, &dst, Err(std::io::ErrorKind::Unsupported.into())).unwrap();
+    std::fs::write(&tmp, "first").unwrap();
+    assert!(publish());
+    assert!(!tmp.exists());
+    std::fs::write(&tmp, "second").unwrap();
+    assert!(!publish());
+    assert_eq!(std::fs::read_to_string(dst).unwrap(), "first");
+}
+
+#[test]
+fn a_partial_attachment_can_be_retried_and_a_newer_copy_wins() {
+    let dir = crate::plat::tmp::dir("import-attachment");
+    let dst = dir.join("photo");
+    assert!(stage_copy(&dst, |tmp| {
+        std::fs::write(tmp, "part")?;
+        Err(std::io::Error::other("interrupted"))
+    }).is_err());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let src = dir.join("old");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("photo"), "complete").unwrap();
+    assert_eq!(copy_tree(&src, &dir, &[]).unwrap(), 1);
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "complete");
+    std::fs::remove_file(&dst).unwrap();
+    assert!(!stage_copy(&dst, |tmp| {
+        std::fs::write(&dst, "new")?;
+        std::fs::copy(src.join("photo"), tmp)
+    }).unwrap());
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "new");
+}
+
 /// Copies `src` into `dst`: folders and files (links are skipped), never over a file that is there. `skip` names files left out. Returns files copied.
 pub fn copy_tree(src: &Path, dst: &Path, skip: &[&str]) -> std::io::Result<usize> {
     let mut n = 0; std::fs::create_dir_all(dst)?;
@@ -35,7 +93,7 @@ pub fn copy_tree(src: &Path, dst: &Path, skip: &[&str]) -> std::io::Result<usize
         if ty.is_symlink() || skip.iter().any(|k| name.to_str() == Some(*k)) { continue }
         if ty.is_dir() { n += copy_tree(&s, &d, skip)?; continue }
         if d.exists() { continue }
-        std::fs::copy(&s, &d)?; n += 1; copied_one();
+        if stage_copy(&d, |tmp| std::fs::copy(&s, tmp))? { n += 1; copied_one(); }
     }
     Ok(n)
 }
