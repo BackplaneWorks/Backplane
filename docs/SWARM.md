@@ -232,7 +232,10 @@ of that the hub adds:
   paused), newest first. Each row is
   `{id: "<hub>|<room>", name, state: "active"|"paused", members, working, ago, nav: "@room:<room>"}`.
   The members' threads are left out of the project's shelves, and swarms are left out of the Rooms
-  list.
+  list. The rows are in the project's tree and fold with it: a folded project lists no swarm, and its
+  own row keeps the count of what runs and what asks. A swarm that runs or asks also has its row in
+  Focus. A plain room of one project is in that project's tree too; the Crew list has the rooms of no
+  one project.
 - **Room page (desktop).** `roomPage.swarm` is present when the room is a swarm, and gives:
   - `room`: `{id, name, kind, project, goal, state: active|paused|stopped|done, reason, by, budget:{posts,turns,tokens}, used:{posts,turns,tokens}}`.
   - `members`: one per member,

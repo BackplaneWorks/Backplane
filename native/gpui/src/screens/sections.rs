@@ -363,6 +363,11 @@ impl ProjectFold {
     }
 }
 
+/// The plain rooms a project's row lists: none while it is folded.
+pub fn rooms_under(p: &Value) -> impl Iterator<Item = &Value> { p["rooms"].as_array().filter(|_| p["folded"] != true).into_iter().flatten() }
+/// A row's id without the hub it came through.
+fn raw_id(r: &Value) -> String { let id = string(r, "id"); id.rsplit('|').next().unwrap_or(&id).to_string() }
+
 impl Backplane {
     pub(crate) fn press_project_fold(&mut self, key: String, cx: &mut Context<Self>) {
         if self.tx.try_send(crate::whose::now("project-fold", &key)).is_err() { return }
@@ -492,7 +497,12 @@ impl Backplane {
                         if self.screens.parts.project_fold.closed(p) { continue }
                         let p = self.screens.parts.project_fold.contents(p);
                         // its live swarms, above its threads (their members have no rows: the swarm stands for them)
-                        for r in super::swarm::project_side_rows(cx, light, p, &open_room, ctl) { rows.add(two, || r); }
+                        for t in crate::screens::swarm::under_project(p) { if rows.keeps(two) { for r in crate::screens::swarm::side_rows(cx, light, &serde_json::json!({"swarms": [t]}), &open_room, ctl) { rows.put(r); } } }
+                        // and its plain rooms, a line each (the hub sends none while it is folded; those of no one project are in the Crew pane)
+                        for r in rooms_under(p) {
+                            ctl.push(crate::screens::sidetabs::room_ctl(r));
+                            if rows.wants(line) { rows.put(crate::screens::sidetabs::room_row(cx, light, r, raw_id(r) == open_room, 22.)); }
+                        }
                         let pid = p["id"].as_str().unwrap_or("").rsplit('|').next().unwrap_or("");
                         for t in p["threads"].as_array().into_iter().flatten() {
                             self.project_thread(cx, light, rows, ctl, t, pid, faded, false);
@@ -645,6 +655,12 @@ pub fn page_lists(cx: &mut Context<Backplane>, light: bool, data: &Value, pid: &
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))) }).into_any_element());
         }
     }
+    // the project's plain rooms, whatever the sidebar's row of it lists (one that waits, or is in a shut section, lists none)
+    let rooms: Vec<&Value> = pg["rooms"].as_array().into_iter().flatten().collect();
+    if !rooms.is_empty() {
+        out.push(div().pt_5().pb_1().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Rooms").to_uppercase()).into_any_element());
+        for r in rooms { ctl.push(crate::screens::sidetabs::room_ctl(r)); out.push(crate::screens::sidetabs::room_row(cx, light, r, false, 0.)); }
+    }
     Some(out)
 }
 /// A fold of the page's lists as a driver presses it: `page-section:<id>` toggles; `page-section:<id>:open` is there only while it is folded
@@ -662,7 +678,8 @@ mod tests {
         let data = |closed: bool| json!({"sections":[{"kind":"projects","rows":[{
             "id":"h|p","nav":"desk/p","fold":"project-fold","folded":closed,"under":2,
             "threads":if closed {json!([])} else {json!([{"id":"h|active"}])},
-            "done":if closed {json!([])} else {json!([{"id":"h|settled"}])}
+            "done":if closed {json!([])} else {json!([{"id":"h|settled"}])},
+            "rooms":if closed {json!([])} else {json!([{"id":"h|room"}])}
         }]}]});
         let mut state = ProjectFold::default();
         let mut open = data(false);
@@ -682,10 +699,19 @@ mod tests {
         assert!(!state.closed(row));
         assert_eq!(state.contents(row)["threads"][0]["id"], "h|active");
         assert_eq!(state.contents(row)["done"][0]["id"], "h|settled");
+        assert_eq!(rooms_under(state.contents(row)).map(raw_id).collect::<Vec<_>>(), ["room"]);
         state.picture(&mut closed, &data(false));
         assert!(state.pending.is_none() && state.last.is_null());
     }
 
+    #[test] fn a_folded_project_lists_no_swarm_and_no_room() {
+        let mut p = serde_json::json!({"folded": false, "running": 1, "swarms": [{"name": "Placement", "state": "active", "working": 2}, {"name": "Old", "state": "done"}, {"name": "Away", "state": "active", "settled": true}], "rooms": [{"id": "h|r1", "name": "amp-review"}]});
+        let under = |p: &Value| (crate::screens::swarm::under_project(p).map(|x| string(x, "name")).collect::<Vec<_>>(), rooms_under(p).map(raw_id).collect::<Vec<_>>());
+        assert_eq!(under(&p), (vec!["Placement".to_string()], vec!["r1".to_string()]));
+        p["folded"] = true.into();
+        assert_eq!(under(&p), (vec![], vec![]), "a working swarm folds away too: the project's row says it runs");
+        assert_eq!(under(&serde_json::json!({})), (vec![], vec![]), "an older hub sends no rooms");
+    }
     #[test] fn folder_drop_predicates_gate_same_project_and_unfile_targets() {
         assert!(can_drop_into_folder("k1", "", "k1", "f1"));
         assert!(can_drop_into_folder("k1", "f2", "k1", "f1"));

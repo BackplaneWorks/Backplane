@@ -3029,6 +3029,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "TurnChanged" => { for sub in subs.threads(&th) { out.push(d(sub, "turn", json!({"thread":th,"state":turn_word(s(&e, "state"))}))) }
                 if let Some(r) = swarm_of(&th) { if !swarms.contains(&r) { swarms.push(r) } } },
             // a swarm's board or members moved (docs/SWARM.md): the phone reads `swarm.get {since}` again
+            // a plain room made, changed or deleted: the lists read bots.list again (its row is under its project or in the Crew list)
+            "RoomDeleted" => bots_moved = true,
+            "RoomSet" if !is_swarm(s(&e, "id")) => bots_moved = true,
             "RoomSet" | "RoomPosted" => { let r = if s(&e, "$") == "RoomSet" { s(&e, "id") } else { s(&e, "room") }.to_string(); if is_swarm(&r) && !swarms.contains(&r) { swarms.push(r) } },
             _ => {}
         }

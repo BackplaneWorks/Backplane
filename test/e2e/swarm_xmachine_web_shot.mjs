@@ -58,7 +58,7 @@ try {
   await page.getByTestId('sidebar-list').waitFor({ timeout: 20000 });
   await page.waitForTimeout(1500);
   const list = page.getByTestId('sidebar-list');
-  // A swarm that needs the person has a row in the sidebar; a quiet one has none, and is opened the way a press on its notification opens it:
+  // A live swarm has a row in the sidebar (under its project while that is open); one with none (it ended, its project is folded) is opened the way a press on its notification opens it:
   // the hub's notify frame for the room comes down the socket and the notification it raises is pressed.
   const row = list.getByText(name, { exact: true }).first();
   let via = 'sidebar';

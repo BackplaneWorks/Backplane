@@ -68,6 +68,10 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var folders: [DSecFolder]
     /// none under a folded project (the hub sends none then)
     var shownFolders: [DSecFolder] { folded ? [] : folders }
+    /// the project's plain rooms, above its threads with its swarms (an older hub sends none and lists them all in Crew)
+    var rooms: [DRoom]
+    /// none under a folded project (the hub sends none then)
+    var shownRooms: [DRoom] { folded ? [] : rooms }
     /// a settled thread in a folder: it stays there, dimmed
     var faded: Bool
     /// high-signal Inbox fields: concrete detail line, PR/commit refs, check status, next decision, model, swarm counts, agenda schedule/status
@@ -78,7 +82,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
     var age: String; var waitTag: String; var waitWhen: String; var waitOver: Bool; var settleReady: Bool; var settleAction: String
     /// the hub's status glyph (present/sections.rs `glyph`: asks, works, finished, failed, waits), what a finished row did (`tip`), and whether it is a project-free chat
     var glyph: String; var tip: String; var chat: Bool
-    enum CodingKeys: String, CodingKey { case glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, folders, faded, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
+    enum CodingKeys: String, CodingKey { case rooms, glyph, tip, chat, id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav, pinned, hide, kind, key, running, needsCount, threads, icon, css, dots, more, rest, menu, fold, folded, under, need, label, badgeTone = "tone", snooze, settle, wake, hasBoard, provider, doneCount, doneOpen, doneToggle, done, folders, faded, detail, refs, checks, next, model, members, working, when, status, unread, page, actions, age, waitTag, waitWhen, waitOver, settleReady, settleAction }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); title = c.str(.title); word = c.str(.word); say = c.str(.say); want = c.str(.want); ago = c.str(.ago); machine = c.str(.machine)
@@ -91,7 +95,7 @@ struct DSecRow: Codable, Identifiable, Equatable {
         label = c.str(.label); badgeTone = c.str(.badgeTone); snooze = (try? c.decode([DSnoozeOpt].self, forKey: .snooze)) ?? []; settle = c.str(.settle); wake = c.str(.wake)
         hasBoard = c.bool(.hasBoard); provider = c.str(.provider)
         doneCount = c.int(.doneCount); doneOpen = c.bool(.doneOpen); doneToggle = c.str(.doneToggle); done = (try? c.decode([DSecRow].self, forKey: .done)) ?? []
-        folders = (try? c.decode([DSecFolder].self, forKey: .folders)) ?? []; faded = c.bool(.faded)
+        folders = (try? c.decode([DSecFolder].self, forKey: .folders)) ?? []; faded = c.bool(.faded); rooms = (try? c.decode([DRoom].self, forKey: .rooms)) ?? []
         detail = c.str(.detail); refs = (try? c.decode([DSecRef].self, forKey: .refs)) ?? []; checks = c.str(.checks); next = c.str(.next); model = c.str(.model)
         members = c.int(.members); working = c.int(.working); when = c.str(.when); status = c.str(.status)
         unread = c.bool(.unread); page = c.str(.page); actions = (try? c.decode([DSecAction].self, forKey: .actions)) ?? []
@@ -137,9 +141,9 @@ func dHeadTone(_ id: String) -> String { switch id { case "needs": "bad"; case "
 struct DGroupTo: Codable, Equatable { var value: String; var label: String
     enum CodingKeys: String, CodingKey { case value, label }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label) } }
-struct DProjectPage: Decodable, Equatable { var key: String; var sections: [DSection]
-    enum CodingKeys: String, CodingKey { case key, sections }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); key = c.str(.key); sections = (try? c.decode([DSection].self, forKey: .sections)) ?? [] } }
+struct DProjectPage: Decodable, Equatable { var key: String; var sections: [DSection]; var rooms: [DRoom]
+    enum CodingKeys: String, CodingKey { case key, sections, rooms }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); key = c.str(.key); sections = (try? c.decode([DSection].self, forKey: .sections)) ?? []; rooms = (try? c.decode([DRoom].self, forKey: .rooms)) ?? [] } }
 struct DSections: Decodable { var sections: [DSection]; var groupsTo: [DGroupTo]; var tabs: [DSideTab]; var page: DProjectPage?; var machines: [DChip]?
     enum CodingKeys: String, CodingKey { case sections, groupsTo, tabs, sideTabs, page, machines }
     init(from d: Decoder) throws {
@@ -669,6 +673,20 @@ struct DataSectionProject: View {
 }
 
 /// A project's page: running, then needs you, then recent, then Done (n) folded; every machine's threads.
+/// A plain room under its project (its page has the same row): `#` and its name. It has no state of its own; its threads count on the project's row.
+struct DataRoomRow: View {
+    let room: DRoom; var indent: CGFloat = 14; let open: () -> Void
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 8) {
+                Text(verbatim: "#").dmono(13).foregroundStyle(BackplaneDesign.dim).frame(width: 16)
+                Text(streamed(room.name)).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer(minLength: 0)
+                if let m = room.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+            }.padding(.leading, indent).padding(.trailing, 12).frame(minHeight: 40).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("data.section.room." + room.id)
+    }
+}
+
 struct DataProjectPageView: View {
     let client: DataClient; let route: DProjectRoute
     @Binding var path: NavigationPath
@@ -777,6 +795,10 @@ struct DataProjectPageView: View {
             }
             if !buyFailed.isEmpty { Text(buyFailed).dui(13).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 14).padding(.vertical, 6).dataRow(BackplaneDesign.background) }
             if let page {
+                if !page.rooms.isEmpty {
+                    DHeading(text: Tr.t("Rooms")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow(BackplaneDesign.background)
+                    ForEach(page.rooms) { r in DataRoomRow(room: r) { path.append(r) }.dataRow(BackplaneDesign.background) }
+                }
                 ForEach(page.sections.filter { !$0.rows.isEmpty || ($0.fold && $0.count > 0) }) { s in
                     DataSectionHead(s: s) { if s.toggle == "page-older" { older.toggle() } else { done.toggle() }; Task { await load() } }.dataRow(BackplaneDesign.background)
                     ForEach(s.rows) { r in

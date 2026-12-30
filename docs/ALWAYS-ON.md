@@ -175,7 +175,7 @@ Setup's sub-step shows each row as Signed in / Sign in there / Not on that machi
   tall; the person: "left bar doesn't seem any better". The sidebar is now three worded tabs right under the search row, each with its
   count (`sideTabs`; `present/sections.rs` `tab_of`, `tabs`): **Focus** (Needs you, Running, Waiting, New results, Reminders, and
   **Idle**: the projects a week without a move, named on one line with Settle n, from their ages alone, no tagging), **Projects**
-  (Pinned, Recent, the groups, All projects, Quiet, Chats) and **Crew** (Bub, every bot on a line with its status in words, the rooms;
+  (Pinned, Recent, the groups, All projects, Quiet, Chats) and **Crew** (Bub, every bot on a line with its status in words, the rooms of no one project (a project's are in its tree);
   New bot and New room in their heads). The crew band is gone: a one-row dock at the sidebar's foot keeps Bub (name and status word)
   and whoever asks or works in sight. A search lists every section whatever the tab. Which tab is on show is each client's own.
   Rows: no boxed status words anywhere; a dot and a plain word in its colour ("Approve · ecc83-preamp · 22m", "Fab · in 4d"), one

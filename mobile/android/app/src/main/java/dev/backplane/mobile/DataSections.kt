@@ -148,7 +148,11 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
     /** the project's folders, between its threads and Done */
     val folders: List<DSecFolder> = emptyList(),
     /** a settled thread in a folder: it stays there, dimmed */
-    val faded: Boolean = false) {
+    val faded: Boolean = false,
+    /** the project's plain rooms, above its threads with its swarms (an older hub sends none and lists them all in Crew) */
+    val rooms: List<DataClient.Room> = emptyList()) {
+    /** none under a folded project (the hub sends none then) */
+    val shownRooms: List<DataClient.Room> get() = if (folded) emptyList() else rooms
     /** none under a folded project (the hub sends none then) */
     val shownFolders: List<DSecFolder> get() = if (folded) emptyList() else folders
     companion object {
@@ -164,7 +168,7 @@ data class DSecRow(val id: String, val title: String, val word: String, val say:
             o.optBoolean("unread"), o.optString("page"), DSecAction.list(o.optJSONArray("actions")),
             o.optString("age"), o.optString("waitTag"), o.optString("waitWhen"), o.optBoolean("waitOver"),
             o.optBoolean("settleReady"), o.optString("settleAction"), o.optString("glyph"), o.optString("tip"), o.optString("projectKey"), o.optBoolean("chat"),
-            DSecFolder.list(o.optJSONArray("folders")), o.optBoolean("faded"))
+            DSecFolder.list(o.optJSONArray("folders")), o.optBoolean("faded"), DataClient.Room.list(o.optJSONArray("rooms")))
         fun list(a: JSONArray?): List<DSecRow> = (0 until (a?.length() ?: 0)).map { of(a!!.getJSONObject(it)) }
     }
     /** a chevron on the row: something is under it, or it is folded (an older hub sends no fold) */
@@ -1146,7 +1150,7 @@ fun InboxAllClearRow(bub: DataClient.Bot?, openBub: (String) -> Unit) {
 fun benchShows(bench: List<DSection>): Boolean = bench.any { it.rows.isNotEmpty() || (it.fold && it.count > 0) }
 
 /** Bench tab items: Pinned, Recent (`active`, ≤8), Groups, All projects, Quiet. */
-fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page: (DSecRow) -> Unit, menu: (DSecRow) -> Unit, rename: (DSection) -> Unit, openSwarm: (String) -> Unit = {}) {
+fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page: (DSecRow) -> Unit, menu: (DSecRow) -> Unit, rename: (DSection) -> Unit, openSwarm: (String) -> Unit = {}, roomMenu: (DataClient.Room) -> Unit = {}, openRoom: (DataClient.Room) -> Unit = {}) {
     val asking = DataClient.sections.firstOrNull { it.id == "needs" }?.rows?.mapNotNull { it.swarmRoom }?.toSet() ?: emptySet()
     for (s in bench) {
         if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
@@ -1154,6 +1158,8 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
         for (p in s.rows) {
             item("sp:${s.id}:${p.key}") { SectionProject(p, s.id == "quiet" || s.id == "archived" || (p.off && p.key.isNotEmpty()), { page(p) }, { menu(p) }) }
             if (Swarms.on() && !p.folded) items(SwarmUi.live(Swarms.all, p.id).filter { it.id !in asking }, key = { "ss:${s.id}:${it.id}" }) { x -> SwarmRow(x) { openSwarm(x.id) } }
+            // its plain rooms, as its swarms: gone while it is folded
+            items(p.shownRooms, key = { "sr:${s.id}:${it.id}" }) { r -> SectionRoom(r, 28, if (r.delete) ({ roomMenu(r) }) else null) { openRoom(r) } }
             items(p.threads, key = { "st:${s.id}:${it.id}" }) { t -> SectionThread(t, indent = 28, open = open) }
             for (f in p.shownFolders) {
                 // open or shut for every device, as a project's own fold
@@ -1188,6 +1194,18 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
                 }
             }
         }
+    }
+}
+
+/** A plain room under its project (its page has the same row): `#` and its name. It has no state of its own; its threads count on the project's row. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun SectionRoom(r: DataClient.Room, indent: Int = 12, onLong: (() -> Unit)? = null, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = onLong).heightIn(min = 40.dp).padding(start = indent.dp, end = 12.dp).testTag("home.section.room.${r.id}"),
+        verticalAlignment = Alignment.CenterVertically) {
+        DMono("#", dcs.onSurfaceVariant, 13); Spacer(Modifier.width(8.dp))
+        DText(r.name, dcs.onSurface, 14, Modifier.weight(1f), lines = 1)
+        if (r.mark.isNotEmpty()) DMono(r.mark, dfaint, 11)
     }
 }
 
@@ -1314,7 +1332,7 @@ private val pageFolds = androidx.compose.runtime.mutableStateMapOf<String, Boole
 
 /** A project's page: running, then needs you, then recent, then Done (n) folded; every machine's threads. */
 @Composable
-fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit = {}, openViewer: (String, String) -> Unit = { _, _ -> }, back: () -> Unit) {
+fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit = {}, openViewer: (String, String) -> Unit = { _, _ -> }, openRoom: (DataClient.Room) -> Unit = {}, back: () -> Unit) {
     val done = pageFolds[p.key + "/done"] == true
     // a long Done list: its newest rows, the rest behind the hub's "Older (m)" (`page-older`)
     val older = pageFolds[p.key + "/older"] == true
@@ -1455,7 +1473,12 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
         var readme by remember(notesOf?.id) { mutableStateOf<String?>(null) }
         LaunchedEffect(notesOf?.id, DataClient.conn) { if (notesOf != null && DataClient.conn == DataClient.Conn.ONLINE) readme = DataClient.fileBytes("project-home-" + notesOf.id, "README.md")?.toString(Charsets.UTF_8) }
         if (ls == null) { DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(16.dp)); return@Column }
+        val rooms = DataClient.pageRooms[p.key].orEmpty()
         LazyColumn(Modifier.fillMaxSize().testTag("project.page")) {
+            if (rooms.isNotEmpty()) {
+                item("pg:rooms") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
+                items(rooms, key = { "pgr:${it.id}" }) { r -> SectionRoom(r) { openRoom(r) } }
+            }
             for (s in ls) {
                 if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
                 item("pg:${s.id}") {

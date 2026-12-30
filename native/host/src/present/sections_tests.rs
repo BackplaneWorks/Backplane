@@ -2504,6 +2504,7 @@ fn proj_facts_incremental_patch_parity_and_bench() {
 
 #[test]
 fn lazy_query_and_task_folders_parity_and_bench() {
+    let _guard = proj_row_cache_test_lock();
     use std::time::Instant;
     let now = 1_770_000_000u64;
     let mut st = State::new();
@@ -2750,4 +2751,105 @@ fn renaming_a_thread_to_a_tied_title_preserves_jump_order() {
     assert_eq!(draw(&s), jump(&s, &rows_of(&s), &c));
     assert!(s.apply(&json!({"$":"ThreadRenamed","id":"b","title":"T a","at":NOW})));
     assert_eq!(draw(&s), jump(&s, &rows_of(&s), &c));
+}
+
+// ---- swarms and rooms under their project -----------------------------------------------------------------------------------------------------
+fn room_set(id: &str, name: &str, members: &str) -> Value { json!({"$":"RoomSet","id":id,"name":name,"members":members,"at":NOW - 300}) }
+fn swarm_set(id: &str, name: &str, project: &str, members: &str) -> Value { json!({"$":"RoomSet","id":id,"name":name,"kind":"swarm","project":project,"state":"active","members":members,"at":NOW - 300}) }
+/// A running swarm (its member `m`) and rooms of every kind: p1's by its threads, p2's by name, and those of no one project.
+fn swarm_and_rooms() -> State {
+    st(&[pc("p1", "Amp", "/w/amp", NOW - DAY), pc("p2", "Bench", "/w/bench", NOW - DAY), tc("t1", "p1", NOW - 900), tc("t2", "p1", NOW - 900), tc("t3", "p2", NOW - 900), tc("m", "p1", NOW - 400), turn("m", "running", NOW - 60),
+        swarm_set("s1", "Placement", "p1", "thread:m"), room_set("r1", "amp-review", "b1\nthread:t1\nthread:t2"), json!({"$":"RoomSet","id":"r2","name":"bench-log","members":"b1","project":"p2","at":NOW - 300}),
+        room_set("r3", "bots", "b1\nb2"), room_set("r4", "both", "thread:t1\nthread:t3"), json!({"$":"RoomSet","id":"r5","name":"exchange","members":"thread:t1","ephemeral":true,"at":NOW - 300}), room_set("dm:a:b", "direct", "thread:t1")])
+}
+fn proj_row(v: &Value, title: &str) -> Value { v.as_array().unwrap().iter().filter(|s| s["kind"] == "projects").flat_map(|s| s["rows"].as_array().cloned().unwrap_or_default()).find(|r| r["title"] == title).unwrap_or(Value::Null) }
+fn names(r: &Value, k: &str) -> Vec<String> { r[k].as_array().unwrap_or_else(|| panic!("no {k}: {r}")).iter().map(|x| x["name"].as_str().unwrap().to_string()).collect() }
+
+#[test] fn a_room_belongs_to_the_one_project_of_its_threads_or_the_one_it_names() {
+    let mut s = swarm_and_rooms();
+    let of = |s: &State, id: &str| s.room_project(&s.rooms_nav[id]).map(str::to_string);
+    assert_eq!(of(&s, "r1").as_deref(), Some("p1"), "all its threads are the project's; the bot beside them has none");
+    assert_eq!(of(&s, "r2").as_deref(), Some("p2"), "the project it names");
+    assert_eq!((of(&s, "r3"), of(&s, "r4")), (None, None), "bots alone, and two projects: no one owner");
+    s.apply(&room_set("r6", "far", "thread:t1\nthread:link~t9"));
+    assert_eq!(of(&s, "r6"), None, "a member this hub does not know may be another project's");
+    // a thread that moves takes the room's owner with it, and the room lists are built again
+    let rev = s.rooms_rev;
+    s.apply(&json!({"$":"ThreadProjectSet","id":"t2","project":"p2","at":NOW}));
+    assert_eq!(of(&s, "r1"), None); assert!(s.rooms_rev > rev);
+    s.apply(&json!({"$":"ThreadProjectSet","id":"t1","project":"p2","at":NOW}));
+    assert_eq!(of(&s, "r1").as_deref(), Some("p2"));
+    // (a thread in no room moves nothing of theirs)
+    let rev = s.rooms_rev; s.apply(&json!({"$":"ThreadProjectSet","id":"m","project":"p2","at":NOW})); assert_eq!(s.rooms_rev, rev);
+    s.apply(&json!({"$":"ProjectRemoved","id":"p2","at":NOW}));
+    assert_eq!((of(&s, "r1"), of(&s, "r2")), (None, None), "a project that is gone lists nothing: its rooms are in the Crew list again");
+}
+#[test] fn a_projects_swarms_and_rooms_are_under_it_in_both_views_and_fold_with_it() {
+    let _guard = proj_row_cache_test_lock();
+    let none = HashSet::new();
+    for attention in ["on", "off"] {
+        let mut s = swarm_and_rooms(); s.apply(&set("sidebar.attention", attention, NOW - 50));
+        let v = view_at(&s, &none, NOW); let r = proj_row(&v, "Amp");
+        assert_eq!((names(&r, "swarms"), names(&r, "rooms")), (vec!["Placement".to_string()], vec!["amp-review".to_string()]), "{attention}");
+        assert_eq!((r["fold"].as_str(), r["folded"].as_bool(), r["running"].as_u64()), (Some("project-fold"), Some(false), Some(2)), "{attention}: the swarm and its member at work");
+        assert!(r["under"].as_u64().unwrap() >= 2, "{attention}: both count for its chevron");
+        let room = &r["rooms"][0];
+        assert_eq!((room["kind"].as_str(), room["nav"].as_str(), room["members"].as_u64(), room["delete"].as_bool()), (Some("room"), Some("@room:r1"), Some(3), Some(true)));
+        assert!(room.get("cat").is_none() && room.get("look").is_none(), "cats are bots only");
+        // folded: none of its rows, and its row still says what runs
+        s.apply(&set(&format!("sidebar.fold.{}", r["nav"].as_str().unwrap()), &NOW.to_string(), NOW));
+        let f = proj_row(&view_at(&s, &none, NOW), "Amp");
+        assert_eq!((f["folded"].as_bool(), names(&f, "swarms").len(), names(&f, "rooms").len(), f["threads"].as_array().unwrap().len()), (Some(true), 0, 0, 0), "{attention}");
+        assert_eq!((f["running"].as_u64(), f["under"].as_u64()), (Some(2), r["under"].as_u64()), "{attention}: the badge stays, and so does what the chevron opens");
+        // and one that asks: in Needs you, and said by the folded row
+        s.apply(&turn("m", "failed", NOW - 5));
+        let v = view_at(&s, &none, NOW); let f = proj_row(&v, "Amp");
+        assert_eq!(f["running"].as_u64(), Some(0), "{attention}"); assert!(f["needsCount"].as_u64() >= Some(1), "{attention}: {f}");
+        assert_eq!(names(sec(&v, "needs"), "rows"), ["Placement"], "{attention}");
+    }
+}
+#[test] fn a_search_and_the_project_page_find_a_projects_rooms() {
+    let _guard = proj_row_cache_test_lock();
+    let s = swarm_and_rooms(); let open = HashSet::new();
+    let v = build(&s, &rows_of(&s), &Value::Null, &Ctx { hub: "h", now: NOW, query: "review", open: &open, selected: "" });
+    assert_eq!((names(&proj_row(&v, "Amp"), "rooms"), proj_row(&v, "Bench")), (vec!["amp-review".to_string()], Value::Null));
+    let rows = rows_of(&s); let key = rows.iter().find(|p| p.name == "Bench").unwrap().key.to_string();
+    assert_eq!(names(&page(&s, &rows, &key, &Ctx { now: NOW, ..ctx(&open) }, false), "rooms"), ["bench-log"]);
+}
+/// The row cache sees a room made, renamed, moved and deleted, and a swarm starting and ending, in both views, open and folded: always what a cold build says.
+#[test] fn cached_project_rows_follow_their_rooms() {
+    let _guard = proj_row_cache_test_lock();
+    let far: Vec<(String, &State)> = vec![]; let open = HashSet::new();
+    for (attention, folded) in [("on", false), ("on", true), ("off", false), ("off", true)] {
+        let mut s = swarm_and_rooms(); s.apply(&set("sidebar.attention", attention, NOW - 50));
+        if folded { let key = rows_of(&s).iter().find(|p| p.name == "Amp").unwrap().key.to_string(); s.apply(&set(&format!("sidebar.fold.{key}"), &NOW.to_string(), NOW)); }
+        s.rebuild_pebble_index();
+        clear_proj_row_cache(); set_proj_row_cache_disabled(false);
+        let look = |s: &State, now: u64| {
+            let merged = crate::present::merged::merged_projects_in(s, &far, &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &|_| String::new(), &|_| String::new());
+            let cm = crate::present::merged::CachedMerged::from_merged(&merged, s, &far); let c = Ctx { hub: "h1", now, query: "", open: &open, selected: "" };
+            let (mut rows, def) = cm.hydrate_lazy(s, &far);
+            let (warm, ..) = build_and_jump_cached_with_page_lazy_far(s, &far, &mut rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, None, None, None, None);
+            set_proj_row_cache_disabled(true);
+            let (cold, ..) = build_and_jump_cached_with_page(s, &cm.hydrate(s, &far), &Value::Null, &c, None, None, None, None);
+            set_proj_row_cache_disabled(false);
+            assert_eq!(warm, cold, "{attention} folded={folded} at {now}"); warm
+        };
+        for _ in 0..3 { look(&s, NOW); }
+        let shown = |v: &Value| (names(&proj_row(v, "Amp"), "swarms"), names(&proj_row(v, "Amp"), "rooms"));
+        let steps: [(Value, &[&str], &[&str]); 6] = [
+            (room_set("r7", "layout", "thread:t1"), &["Placement"], &["amp-review", "layout"]),
+            (room_set("r7", "routing", "thread:t1"), &["Placement"], &["amp-review", "routing"]),
+            (json!({"$":"ThreadProjectSet","id":"t2","project":"p2","at":NOW + 3}), &["Placement"], &["routing"]),
+            (json!({"$":"RoomDeleted","id":"r7","at":NOW + 4}), &["Placement"], &[]),
+            (turn("m", "completed", NOW + 5), &["Placement"], &[]),
+            (json!({"$":"RoomSet","id":"s1","name":"Placement","members":"thread:m","state":"done","at":NOW + 6}), &[], &[]),
+        ];
+        for (i, (ev, sw, rm)) in steps.into_iter().enumerate() {
+            assert!(s.apply(&ev)); let v = look(&s, NOW + 10 + i as u64);
+            let want = |l: &[&str]| if folded { vec![] } else { l.iter().map(|x| x.to_string()).collect::<Vec<_>>() };
+            assert_eq!(shown(&v), (want(sw), want(rm)), "{attention} folded={folded} step {i}");
+        }
+    }
+    clear_proj_row_cache();
 }

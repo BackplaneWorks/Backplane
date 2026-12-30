@@ -410,7 +410,7 @@ class SnapshotCache(private val rootDir: File) {
         } ?: emptyList()
         val rooms = j.optJSONArray("rooms")?.let { a ->
             (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
-                DataClient.Room(it.optString("id"), it.optString("name"), it.optString("markShort"), it.optBoolean("delete"))
+                DataClient.Room(it.optString("id"), it.optString("name"), it.optString("markShort"), it.optBoolean("delete"), it.optString("project"))
             }
         } ?: emptyList()
         val shellHashes = HashMap<String, String>()
@@ -477,7 +477,7 @@ class SnapshotCache(private val rootDir: File) {
                     .put("ask", JSONObject().put("title", it.ask.title).put("body", it.ask.body).put("yes", it.ask.yes))
             }))
             .put("rooms", JSONArray(s.rooms.map {
-                JSONObject().put("id", it.id).put("name", it.name).put("markShort", it.mark).put("delete", it.delete)
+                JSONObject().put("id", it.id).put("name", it.name).put("markShort", it.mark).put("delete", it.delete).put("project", it.project)
             }))
             .put("shellHashes", JSONObject().also { o -> s.shellHashes.forEach { (k, v) -> o.put(k, v) } })
             .put("activeRoute", JSONObject().put("kind", s.activeRoute.kind).put("threadId", s.activeRoute.threadId).put("homeTab", s.activeRoute.homeTab))

@@ -126,6 +126,8 @@ impl RoomNav {
     pub fn swarm(&self) -> bool { self.kind == "swarm" }
     /// a swarm the sidebar lists (active or paused; one over leaves it, as a settled thread does)
     pub fn swarm_live(&self) -> bool { self.swarm() && self.state != "stopped" && self.state != "done" }
+    /// a plain room the lists show, under `id`: no bots' exchange, swarm or direct line
+    pub fn listed(&self, id: &str) -> bool { !self.ephemeral && !self.swarm() && !id.split_once('~').map_or(id, |(_, own)| own).starts_with("dm:") }
 }
 /// Per-thread bitfield synced with `PebbleIndex`, `queue` (`fallback:held:`), `swarm_of`, `runs`, and `snooze_until`
 /// for zero-hash-lookup status & sidebar classification on the ~99.5% of idle/completed threads.
@@ -268,7 +270,8 @@ pub struct State {
     /// (`@bot`, `>thread`, `%project`, `#room`, `$skill`, `summary.*`) change.
     #[serde(skip)]
     pub ref_rev: u64,
-    /// Fine-grained monotonic counter bumped only when `rooms_nav` changes (`RoomSet` / `RoomDeleted`).
+    /// Fine-grained monotonic counter bumped only when `rooms_nav` changes (`RoomSet` / `RoomDeleted`) or a listed room's
+    /// project may have (`room_project`: a member thread moved, came or went, or the projects did).
     #[serde(skip)]
     pub rooms_rev: u64,
     /// Fine-grained monotonic counter bumped when Quick Chats (`project == "chats"`) or the project list
@@ -1957,6 +1960,22 @@ impl State {
         !t.archived || (t.pebble_bits & PB_WANTS_PERSON) != 0
     }
 
+    /// The one project a plain room belongs to, whose sidebar row lists it: the one it names, else the one all its member threads are in. None for
+    /// a room of bots alone, one whose threads are of several projects or of one this hub does not know, and one of a project that is gone: those
+    /// stay in the Crew list, so every room is in exactly one place.
+    pub fn room_project<'a>(&'a self, r: &'a RoomNav) -> Option<&'a str> {
+        let mut own = (!r.project.is_empty()).then_some(r.project.as_str());
+        if own.is_none() {
+            for t in &r.threads {
+                let t = self.threads.get(t)?;
+                if t.deleted { continue }
+                if own.is_some_and(|p| p != t.project) { return None }
+                own = Some(t.project.as_str());
+            }
+        }
+        own.filter(|p| !is_hidden_join_project(p) && self.projects.get(*p).is_some_and(|x| !x.removed))
+    }
+
     /// One event line. Returns false when decoder would refuse it (it then counts nowhere).
     pub fn apply_line(&mut self, line: &str) -> bool {
         match serde_json::from_str::<Value>(line) { Ok(v) => self.apply(&v), Err(_) => false }
@@ -2077,7 +2096,10 @@ impl State {
                         }
                     }
                 }
-                if matches!(kind, "RoomSet" | "RoomDeleted") {
+                if matches!(kind, "RoomSet" | "RoomDeleted" | "ProjectCreated" | "ProjectRemoved")
+                    || matches!(kind, "ThreadCreated" | "ThreadDeleted" | "ThreadProjectSet")
+                        && s(e, "id").or_else(|| s(e, "thread")).is_some_and(|t| self.rooms_nav.values().any(|r| !r.swarm() && r.threads.iter().any(|x| x == t)))
+                {
                     self.rooms_rev = self.rooms_rev.wrapping_add(1);
                 }
                 let touches_tree = match kind {
