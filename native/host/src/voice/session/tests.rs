@@ -542,6 +542,18 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
     assert!(!fs_off.iter().any(|f| f["ev"] == "command" && f["cmd"] == "send"), "no auto-send command when disabled: {fs_off:?}");
     assert_eq!(fs_off.last().unwrap()["view"]["auto_send"], false);
 
+    // limits.set changes the setting outside page_act. The same session hears both changes.
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    r.until(|v| v["ev"] == "edit").await;
+    for (value, on) in [("", true), ("off", false)] {
+        commit(&r.hub, &[(crate::voice::AUTO_SEND.into(), value.into())]).await.unwrap();
+        assert_eq!(auto_send_now(&r.hub).await, on);
+        r.hub.voice_service.get().unwrap().auto_send_changed();
+        r.until(|v| v["ev"] == "view" && v["view"]["on"] == true && v["view"]["auto_send"] == on).await;
+    }
+    r.rpc(json!({"op":"stop"})).await;
+    r.until(|v| off(v) && v["thread"] == "t1").await;
+
     // Re-enable via Settings page-act: On is lit again.
     let res = r.rpc(json!({"op":"page-act","action":"setting","value":"voice.auto_send="})).await;
     assert_eq!(res["ok"], true, "{res}");

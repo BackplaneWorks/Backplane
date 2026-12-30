@@ -59,6 +59,8 @@ pub fn engine_of(want: &str, ready: bool) -> &'static str { if ready { if want =
 pub async fn prefs(hub: &Hub) -> Prefs {
     hub.settings_with_prefix("voice.").await.into_iter().filter(|(_, v)| !v.is_empty()).collect()
 }
+// While listening, only this switch is needed. Do not rebuild the dictionary settings each second.
+async fn auto_send_now(hub: &Hub) -> bool { hub.setting(super::AUTO_SEND).await.as_deref() != Some("off") }
 /// The dictionary as it stands: the entries, the learned fixes, and dictionary.txt's terms.
 pub fn dict_of(p: &Prefs, home: &Path) -> VDict {
     let lines: Vec<&str> = p.iter().filter(|(k, _)| k.starts_with(vdict::E_PRE)).map(|(_, v)| v.as_str()).collect();
@@ -98,7 +100,7 @@ struct Live { browser_owner: Option<String>, chunk_window: Instant, chunks: u32,
 /// How much of an upload the helper was given, when the last of it came, and whether the client says where each request's sound begins.
 struct Got { bytes: u64, /** when the last byte came, also of a piece sent again */ at: Instant, /** when the first byte of the last request came */ began: Instant, resumes: bool }
 /// To a live session's reader: a client's send while dictating (cut, seq), Keep talking in an end-of-turn countdown, Jev's answer about a pause.
-enum Ctl { Cut(u64, u64), Hold, AutoSend(bool), Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String), /** another start took its place: end now, and say so */ End(tokio::sync::oneshot::Sender<()>) }
+enum Ctl { Cut(u64, u64), Hold, AutoSend, Jev(u64, Option<f64>), /** always on: the open thread changed (between messages only) */ Target(String), /** another start took its place: end now, and say so */ End(tokio::sync::oneshot::Sender<()>) }
 /// Always-on (always.rs): who turned it on and how to start it again; why it is paused ("" listening); muted by the person; the window's focus.
 struct Always { client: u64, params: Value, /** the draft and the caret of the start that waits for the first look: that one start only */ typed: Option<(Value, Value)>, paused: String, off: bool, focused: bool, watching: bool }
 #[derive(Default)]
@@ -249,18 +251,18 @@ impl Voice {
                 Some(c) = ctl.recv() => {
                     let outs = match c { Ctl::End(gone) => { let _ = child.start_kill(); let _ = child.wait().await; let _ = gone.send(()); return }
                         Ctl::Cut(n, seq) => self.with(&thread, |d| r.cut(n, seq, d)), Ctl::Hold => r.eot_hold(),
-                        Ctl::AutoSend(on) => { self.with(&thread, |d| d.auto_send = on); self.tell(&hub, client, &thread); r.set_auto_send(on) }
+                        Ctl::AutoSend => { let on = auto_send_now(&hub).await; self.with(&thread, |d| d.auto_send = on); self.tell(&hub, client, &thread); r.set_auto_send(on) }
                         Ctl::Jev(gen, p) => r.eot_answer(gen, p),
                         Ctl::Target(t) => { if !r.started() && !t.is_empty() && t != thread { self.retarget(&hub, client, id, &mut thread, &t); } vec![] } };
                     self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                 }
                 _ = async { match at { Some(t) => tokio::time::sleep_until(t).await, None => std::future::pending().await } } => {
                     let gen = due.take().map_or(0, |d| d.1);
-                    let outs = if super::auto_send_enabled(&prefs(&hub).await) { r.eot_fire(gen) } else { self.with(&thread, |d| d.auto_send = false); r.set_auto_send(false) };
+                    let outs = if auto_send_now(&hub).await { r.eot_fire(gen) } else { self.with(&thread, |d| d.auto_send = false); r.set_auto_send(false) };
                     self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
                 }
                 _ = tick.tick() => {
-                    let auto_now = super::auto_send_enabled(&prefs(&hub).await);
+                    let auto_now = auto_send_now(&hub).await;
                     let mut outs = if !auto_now { r.set_auto_send(false) } else { vec![] };
                     outs.extend(self.with(&thread, |d| { d.auto_send = auto_now; r.idle(Instant::now()) }));
                     self.out(&hub, client, &thread, &r, outs, &me, &mut due).await;
@@ -273,7 +275,7 @@ impl Voice {
         let code = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.ok().and_then(|r| r.ok()).and_then(|s| s.code());
         { let mut g = self.st.lock().unwrap(); let Some(l) = g.live.take_if(|l| l.id == id) else { return }; if l.upload { g.past = Some((l.key, l.got)) } }
         self.freed.notify_waiters();
-        let auto_now = super::auto_send_enabled(&prefs(&hub).await);
+        let auto_now = auto_send_now(&hub).await;
         self.with(&thread, |d| { d.auto_send = auto_now; d.idle(); if code != Some(0) && d.err.is_empty() { d.err = "the voice helper stopped".into() } });
         self.tell(&hub, client, &thread);
         // always on: it listens again unless the person muted it, it is paused (the watcher starts it when that ends) or nobody is there
@@ -500,16 +502,16 @@ impl Voice {
         let pr = prefs(hub).await; let on = super::always::Cfg::of(&pr).on; let had = self.st.lock().unwrap().always.as_ref().map(|a| a.client);
         for c in std::iter::once(client).chain(had.filter(|c| *c != client)) { hub.push(c, always_frame(&pr, on, true)); }
     }
+    /// Both the Voice page and limits.set can change an active session. Read the latest value on receipt.
+    pub(crate) fn auto_send_changed(&self) {
+        if let Some(live) = &self.st.lock().unwrap().live { let _ = live.ctl.send(Ctl::AutoSend); }
+    }
     /// A button of the Voice page (`voice-op`), or a line typed to the dictionary (`voice-term`), or a `setting`.
     pub async fn page_act(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, action: &str, value: &str) -> Result<(), String> {
         match action {
             "setting" => {
                 let (k, v) = value.split_once('=').unwrap_or((value, "")); if !k.starts_with("voice.") { return Err("not a voice setting".into()) } commit(hub, &[(k.to_string(), v.to_string())]).await?; if let Some(r) = resident::of(&hub.cfg.home) { r.kick() }
-                if k == super::AUTO_SEND {
-                    let on = v != "off";
-                    let live_ctl = self.st.lock().unwrap().live.as_ref().map(|l| l.ctl.clone());
-                    if let Some(ctl) = live_ctl { let _ = ctl.send(Ctl::AutoSend(on)); }
-                }
+                if k == super::AUTO_SEND { self.auto_send_changed(); }
                 if k == super::always::SPEAKER && v == "on" { if let Some(r) = resident::of(&hub.cfg.home) { r.may_fetch() } }
                 if [super::always::PAUSE_LOCK, super::always::PAUSE_CALL, super::always::PAUSE_AWAY].contains(&k) { self.pauses(hub, client).await }
                 // always on turned on: this client starts it in its open thread; off: it stops
