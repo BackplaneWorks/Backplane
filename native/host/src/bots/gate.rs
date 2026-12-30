@@ -178,20 +178,31 @@ pub fn pause_text(why: &str, lim: &Limits) -> String {
 /// mention of the member) is at once.
 pub fn due(last: u64, now: u64, urgent: bool, lim: &Limits) -> u64 { if urgent || last == 0 { now } else { now.max(last + lim.batch) } }
 
-/// Mentions: the members a text names with `@name` (any case, the name followed by a non-name character), from `names` (member, name).
+/// Mentions: the members a text names with `@name` (any case, whole names, including beside unspaced CJK text), from `names` (member, name).
 pub fn mentions(text: &str, names: &[(String, String)]) -> Vec<String> {
     let l = text.to_lowercase(); let mut out: Vec<String> = vec![];
     for (m, n) in names {
-        let pat = format!("@{}", n.to_lowercase()); let mut from = 0;
-        while let Some(i) = l[from..].find(&pat) {
-            let at = from + i; let end = at + pat.len();
-            let before_ok = at == 0 || !l[..at].chars().next_back().map_or(false, |c| c.is_alphanumeric());
-            let after_ok = l[end..].chars().next().map_or(true, |c| !(c.is_alphanumeric() || c == '-' || c == '_'));
-            if before_ok && after_ok { if !out.contains(m) { out.push(m.clone()) } break }
-            from = end;
-        }
+        if mentions_name(&l, &n.to_lowercase()) && !out.contains(m) { out.push(m.clone()) }
     }
     out
+}
+
+/// Room mail uses the same word boundaries but preserves the case of both strings.
+pub(super) fn mentions_name(text: &str, name: &str) -> bool {
+    // Adjacent kana, Han or Hangul can be prose around a Latin name, or part of a longer CJK name.
+    fn cjk(c: char) -> bool {
+        matches!(c as u32, 0x1100..=0x11ff | 0x3040..=0x30ff | 0x3130..=0x318f | 0x31f0..=0x31ff |
+            0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xa960..=0xa97f | 0xac00..=0xd7ff | 0xf900..=0xfaff |
+            0xff66..=0xffdc | 0x1aff0..=0x1b16f | 0x20000..=0x2a6df | 0x2a700..=0x2ee5f |
+            0x2f800..=0x2fa1f | 0x30000..=0x3347f)
+    }
+    let joins = |c: char, edge: Option<char>| c.is_alphanumeric() && (!cjk(c) || edge.is_some_and(cjk));
+    let pat = format!("@{name}");
+    text.match_indices(pat.as_str()).any(|(at, _)| {
+        let before_ok = !text[..at].chars().next_back().is_some_and(|c| joins(c, name.chars().next()));
+        let after_ok = !text[at + pat.len()..].chars().next().is_some_and(|c| joins(c, name.chars().next_back()) || c == '-' || c == '_');
+        before_ok && after_ok
+    })
 }
 
 /// A member's short name from a role hint or its model and provider (`opus`, `gemini`, `codex`), unique among `taken` (`-2`, `-3`... added).
@@ -240,6 +251,16 @@ mod tests {
         assert_eq!(mentions("@Opus what do you think? cc @codex-2.", &names), vec!["thread:1", "thread:3"]);
         assert_eq!(mentions("mail me at x@opusmail.com", &names), Vec::<String>::new());
         assert_eq!(mentions("@codex, @codex", &names), vec!["thread:2"]);
+    }
+    #[test] fn mentions_beside_unspaced_text_check_the_near_end_of_the_name() {
+        let names = vec![("k".into(), "Kai".into()), ("s".into(), "Sol".into()), ("b".into(), "板".into())];
+        for text in ["@Kaiさん見て", "見て@Kai", "看@kai这边", "カイ@Kaiサン", "봐@Kai님"] {
+            assert_eq!(mentions(text, &names), ["k"], "{text}");
+        }
+        assert!(mentions("@Solé @Kai-2 @板倉 見て@板", &names).is_empty());
+        assert_eq!(mentions("@板!", &names), ["b"]);
+        assert!(mentions_name("見て@Kai板", "Kai板"));
+        assert!(!mentions_name("@Kai板倉", "Kai板"));
     }
     #[test] fn budget_patch_preserves_omitted_fields_and_allows_explicit_zero_unlimited() {
         let p = SWARM_BUDGET.apply_patch(Some(&serde_json::json!({"posts": 0, "turns": 50})));

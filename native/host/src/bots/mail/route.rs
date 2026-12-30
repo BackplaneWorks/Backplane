@@ -382,7 +382,7 @@ impl<'a> Ctx<'a> {
     fn route_part(&mut self, body: &Body, part: &str, words: &str) -> Step {
         let Some((k, bot)) = of_addr(part).filter(|(k, _)| k == "bot") else { return Step::none() };
         let _ = k;
-        let act = self.runs_on(&bot) && body.mail.from != format!("bot:{bot}") && (self.triage_owner(&bot) || body.mail.want == "act" || words.contains(&format!("@{}", self.bot_name(&bot))));
+        let act = self.runs_on(&bot) && body.mail.from != format!("bot:{bot}") && (self.triage_owner(&bot) || body.mail.want == "act" || crate::bots::gate::mentions_name(words, &self.bot_name(&bot)));
         self.route_bot_want(act, body, &bot)
     }
     /// Mail.route_bot (the mailroom on, mail to a bot)
@@ -540,12 +540,12 @@ impl<'a> Ctx<'a> {
         mail: Hdr { id: "p".into(), conv: "room:r".into(), from: "person".into(), to: "room:r".into(), kind: "room".into(), want: "fyi".into(), ..Default::default() },
         text: String::new(),
     };
-    for post in [text, reply, forwarded, format!("{label} ask @Sol!"), crate::bots::reply::wrap("m", "@Sol", label)] {
+    for post in [text, reply, forwarded, "見て@Solさん".to_string(), "@Kai-2 ask @Sol_2 then @Sol!".to_string(), format!("{label} ask @Sol!"), crate::bots::reply::wrap("m", "@Sol", label)] {
         body.text = post;
         let step = c.route(&body);
         assert!(matches!(step.outs.as_slice(), [RouteOut::Deliver { thread, text: delivered, .. }] if thread == "live-s" && delivered.ends_with(&body.text)), "{step:?}");
     }
-    for post in [label.to_string(), format!("{label} ask @sol!")] {
+    for post in [label.to_string(), format!("{label} ask @sol!"), "@Kai2 @Solé x@Kai.test".to_string()] {
         body.text = post;
         assert!(c.route(&body).outs.is_empty());
     }
