@@ -1958,6 +1958,14 @@ final class DataClient {
         let files = pendingFiles.removeValue(forKey: tid) ?? []
         return (imgs, files)
     }
+    /// These went with a command: what was attached since stays.
+    func dropPending(_ tid: String, images: [Data], files: [DAttachedFile]) {
+        var left = pendingImages[tid] ?? []
+        for d in images { if let i = left.firstIndex(of: d) { left.remove(at: i) } }
+        if !images.isEmpty { pendingImages[tid] = left.isEmpty ? nil : left }
+        let kept = (pendingFiles[tid] ?? []).filter { !files.contains($0) }
+        if !files.isEmpty { pendingFiles[tid] = kept.isEmpty ? nil : kept }
+    }
     func restorePendingAttachments(_ tid: String, images: [Data], files: [DAttachedFile]) {
         if !images.isEmpty {
             pendingImages[tid] = Array(((pendingImages[tid] ?? []) + images).prefix(4))
@@ -2118,7 +2126,7 @@ final class DataClient {
             var p: [String: Any] = ["thread": tid, "text": text, "clientId": cid]
             if let voice { p["voice"] = voice }
             if let reply { p["replyTo"] = reply }
-            if let keys { p["attachments"] = keys.map { ["key": $0.key, "name": $0.name, "mime": $0.mime, "bytes": $0.bytes.count] as [String: Any] } }
+            if let keys { p["attachments"] = Self.keysParam(keys) }
             else if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
             let r: DEntryReply = try await call("message.send", p)
             if !images.isEmpty { sentPhotos.drop(cid) } else { going.remove(cid); if hubKey == hub, outbox.remove(cid) != nil { saveOutbox() } }
@@ -2465,12 +2473,34 @@ final class DataClient {
         }
     }
     /// Runs it; throws the hub's plain words when it cannot. `kind` says what became of it.
-    func runCommand(_ tid: String, _ text: String) async throws -> CommandResult {
+    func runCommand(_ tid: String, _ text: String, images: [Data] = [], files: [DAttachedFile] = []) async throws -> CommandResult {
         // `exists`: this app offers Add existing on a folder /project found not empty (the answer's kind "exists")
-        let r: CommandResult = try await call("composer.run", ["thread": tid, "text": text, "exists": true])
+        let p: [String: Any] = ["thread": tid, "text": DAttachedFile.join(text, files), "exists": true]
+        let r: CommandResult = images.isEmpty ? try await call("composer.run", p) : try await runWithPictures(tid, p, images)
         if r.kind == "btw" { btw[tid] = Btw(q: r.q ?? "", a: (r.a?.isEmpty == false ? r.a! : "Thinking…")) }
         return r
     }
+    /// Whether this command takes what is attached along: `/spawn`, on a hub that knows it.
+    func takesFiles(_ draft: String) -> Bool { commandOf(draft)?.word == "/spawn" && has("spawnAttachments") }
+    /// The draft's pictures by the keys they went up under, else inside the request. Refused, they are the draft's again.
+    private func runWithPictures(_ tid: String, _ params: [String: Any], _ images: [Data]) async throws -> CommandResult {
+        let up = conn == .online ? takeUploads(tid, images) : nil
+        var p = params, again = false
+        while true {
+            for u in up ?? [] { await u.settled() }
+            let keyed = up.flatMap { us in us.allSatisfy { $0.state == .there } ? us : nil }
+            if let keyed { p["attachments"] = Self.keysParam(keyed) } else { p["attachments"] = Self.attachmentsParam(images) }
+            do {
+                let r: CommandResult = try await call("composer.run", p)
+                if let up { uploads.release(up) }
+                return r
+            } catch {
+                guard !again, let keyed, (error as? DError)?.code == "attachment.gone" else { uploads.giveBack(up ?? []); throw error }
+                again = true; keyed.forEach(uploads.again)
+            }
+        }
+    }
+    private static func keysParam(_ keys: [PictureUpload]) -> [[String: Any]] { keys.map { ["key": $0.key, "name": $0.name, "mime": $0.mime, "bytes": $0.bytes.count] } }
     func closeBtw(_ tid: String) { btw[tid] = nil }
     func saveSecret(_ tid: String, name: String, value: String, purpose: String) async throws {
         let _: DEmpty = try await call("secret.set", ["name": name, "value": value, "purpose": purpose, "thread": tid])

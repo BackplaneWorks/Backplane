@@ -164,7 +164,12 @@ fn run(cx: &SendCtx, session: &Value, sel: &str, w: Word) -> ActOut {
         }
         // settles the thread (its turn, work, tasks and locks stop with it); the composer is emptied at once
         Word::Settle => { let mut drafts = Map::new(); drafts.insert(sel.to_string(), json!("")); let mut cmds = compose(cx.hub, sel, ""); cmds.push(req("thread.settle", json!({"thread": sel}))); ActOut { session_patch: json!({"rid": rid + 1, "drafts": drafts}), cmds } }
-        Word::Spawn => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("composer.spawn", json!({"text": draft_of(session, sel)}))] },
+        // its files go along as the lines a message carries them in (data/positional.rs)
+        Word::Spawn => {
+            let files: String = att_paths(s(&session["drafts"], &format!("@att:{sel}"))).iter().map(|p| format!("\n[attachment: {p}]")).collect();
+            let text = if files.is_empty() { draft_of(session, sel).to_string() } else { format!("{}\n{files}", draft_of(session, sel).trim_end()) };
+            ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("composer.spawn", json!({"thread": sel, "text": text}))] }
+        }
         Word::Give => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("bots.give", json!({"thread": sel, "text": draft_of(session, sel).trim()}))] },
         Word::Secret(name) => ActOut { session_patch: json!({"drafts": {sel: "", "@sbox": if name.is_empty() { "+" } else { name.as_str() }, "@sbox.th": sel, "@sbox.err": "", "@f.sname": name}}), cmds: compose(cx.hub, sel, "") },
         // `/intent` alone has nothing to save, and saving nothing would empty the file: it opens the intent to edit
@@ -543,6 +548,14 @@ mod tests {    #[test] fn a_reply_is_a_counted_block_the_clients_take_apart() {
     #[test] fn command_words_are_the_drafts_first_word_alone() {
         assert!(command_is("/btw", "/btw") && command_is("  /btw  \n", "/btw") && command_is("/btw why", "/btw") && command_is("/btw\nwhy", "/btw"));
         assert!(!command_is("/btwx", "/btw") && !command_is("hi /btw", "/btw") && command_is("/btw\twhy", "/btw") && !command_is("", "/btw"));
+    }
+    #[test] fn spawn_takes_the_files_above_the_box() {
+        let cx = SendCtx { hub: "h", cid: "c", now_s: 1, bot_thread: false, bot: None, binding: None };
+        let mut s = session(); s["drafts"]["t1700000002-3"] = json!("/spawn p opus look");
+        assert_eq!(sent_method(&send(&cx, &s).unwrap()).unwrap().1["text"], "/spawn p opus look");
+        s["drafts"]["@att:t1700000002-3"] = json!("/a/k-p.png\n/a/k-q.pdf");
+        let (m, p) = sent_method(&send(&cx, &s).unwrap()).unwrap();
+        assert_eq!((m.as_str(), &p), ("composer.spawn", &json!({"thread": "t1700000002-3", "text": "/spawn p opus look\n\n[attachment: /a/k-p.png]\n[attachment: /a/k-q.pdf]"})));
     }
     #[test] fn send_always_answers() {
         let cx = SendCtx { hub: "h", cid: "c", now_s: 1, bot_thread: false, bot: None, binding: None };

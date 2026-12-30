@@ -267,6 +267,14 @@ fn is_image(name: &str) -> bool { matches!(ext_of_name(name).as_str(), "png" | "
 pub fn pictures(thread: &Value) -> Vec<String> {
     thread["attaching"].as_array().into_iter().flatten().filter(|a| a["image"] == true).map(|a| string(a, "path")).collect()
 }
+/// Every file above the box, by its path at the hub.
+pub fn paths(thread: &Value) -> Vec<String> { thread["attaching"].as_array().into_iter().flatten().map(|a| string(a, "path")).filter(|p| !p.is_empty()).collect() }
+/// The words, then the line that names each file, as the hub writes a message with files.
+pub fn with_files(text: &str, files: &[String]) -> String {
+    if files.is_empty() { return text.into() }
+    /* i18n-ok: the line that names a file */ let lines: Vec<String> = files.iter().map(|p| format!("[attachment: {p}]")).collect();
+    [text.trim_end(), &lines.join("\n")].join("\n\n")
+}
 pub fn is_video_ext(ext: &str) -> bool { matches!(ext, "mp4" | "mov" | "m4v" | "webm" | "3gp" | "mkv") }
 
 /// Everything attaching needs; one call from main.rs per composer event.
@@ -472,6 +480,11 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_launch_names_every_file_above_the_box() {
+        let files = paths(&serde_json::json!({"attaching": [{"path": "/a/k-p.png", "image": true}, {"path": "/a/k-d.pdf", "image": false}]}));
+        assert_eq!(with_files("/spawn p opus look ", &files), "/spawn p opus look\n\n[attachment: /a/k-p.png]\n[attachment: /a/k-d.pdf]"); // i18n-ok: test
+        assert_eq!(with_files("/spawn p opus look ", &paths(&Value::Null)), "/spawn p opus look ", "no files: the words as they are"); // i18n-ok: test
+    }
     #[test] fn only_the_hubs_own_word_says_that_a_file_is_gone() {
         for (status, body, is) in [("404 Not Found", "not found", true), ("404 Not Found", "not an image", false), ("206 Partial Content", "x", false), ("500 Internal Server Error", "not found", false)] { // i18n-ok: test
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();

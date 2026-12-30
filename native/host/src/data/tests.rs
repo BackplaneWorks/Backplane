@@ -87,10 +87,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -1618,6 +1618,55 @@ async fn positional_completion_and_spawn_over_data_socket() {
     assert_eq!((&*made.project,&*made.provider,&*made.model),("p4","claude","opus"));
 }
 
+/// /spawn takes what is attached: pictures inside the request or gone up before it, and uploaded files, all in the new thread's own folder.
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn spawn_takes_pictures_and_files_to_the_new_thread() {
+    use base64::Engine;
+    let (h,port)=up_with("spawn-att","{\"$\":\"ProjectCreated\",\"id\":\"p4\",\"title\":\"Scanner\",\"root\":\"/work/test\",\"at\":1}\n").await;
+    let mut ws=open(port,"&enc=json").await; next(&mut ws).await;
+    let home=h.cfg.home.clone(); let att=|t:&str|crate::files::attach::dir(&home,t);
+    let png=[0x89,b'P',b'N',b'G',13,10,26,10,1,2,3]; let key="00112233445566aa";
+    let inside=json!({"name":"p.png","mime":"image/png","data":base64::engine::general_purpose::STANDARD.encode(png)});
+    let named=json!({"key":key,"name":"q.png","mime":"image/png","bytes":png.len()});
+    let before=h.store.len();
+    // refused before there is a thread: a picture that is not here, a kind that is none, no model
+    for (text,a,code) in [("/spawn p4 opus look",json!([named]),"attachment.gone"),("/spawn p4 opus look",json!([{"name":"x","mime":"text/html","data":"eA=="}]),""),("/spawn p4",json!([inside]),"")] {
+        let r=ask(&mut ws,1,"composer.run",json!({"thread":"t1","text":text,"attachments":a})).await;
+        assert_eq!((r["ok"].as_bool(),s(&r,"errorCode")),(Some(false),code),"{r}");
+    }
+    assert_eq!(h.store.len(),before);
+    let q=|k:&str|match k {"thread"=>"t1","key"=>key,"name"=>"q.png","mime"=>"image/png","of"=>"11","at"=>"0",_=>""}.to_string();
+    assert_eq!(crate::files::waiting::receive(&home,q,11,&mut &png[..]).await.1["have"],11);
+    std::fs::create_dir_all(att("t1")).unwrap();
+    let (doc,pic,other)=(att("t1").join("k1-spec.pdf"),att("t1").join("k2-shot.png"),home.join("other.txt"));
+    for f in [&doc,&pic,&other] {std::fs::write(f,png).unwrap()}
+    let text=format!("/spawn p4 opus look at these\n\n[attachment: {}]\n[attachment: {}]",doc.display(),other.display());
+    let r=ask(&mut ws,2,"composer.run",json!({"thread":"t1","text":text,"attachments":[inside,named]})).await;
+    assert_eq!(r["result"]["kind"],"made","{r}"); assert!(r["result"].get("unsent").is_none(),"{r}");
+    assert_eq!(r["result"]["took"],json!([doc.to_string_lossy(),other.to_string_lossy()]));
+    let th=s(&r["result"],"thread").to_string();
+    let e=ask(&mut ws,3,"thread.entries",json!({"thread":th})).await; let e=&e["result"]["entries"][0];
+    assert_eq!(e["text"],"look at these","{e}");
+    assert_eq!(e["attachments"].as_array().map(Vec::len),Some(2),"{e}");
+    for a in e["attachments"].as_array().unwrap() {
+        let id=s(a,"id"); let file=id.strip_prefix(&format!("{th}~")).expect(id);
+        assert_eq!(std::fs::read(att(&th).join(file)).unwrap(),png);
+    }
+    assert_eq!(e["attached"][0],json!({"name":"spec.pdf","path":att(&th).join("k1-spec.pdf").to_string_lossy()}),"{e}");
+    assert_eq!(e["attached"][1]["path"],json!(other.to_string_lossy()),"a file that is no upload stays where it is");
+    assert_eq!(std::fs::read(att(&th).join("k1-spec.pdf")).unwrap(),png);
+    assert_eq!(crate::files::waiting::sweep(&home,Duration::ZERO),0,"none left waiting");
+    // pictures alone are a request
+    let r=ask(&mut ws,4,"composer.run",json!({"thread":"t1","text":"/spawn p4 opus","attachments":[inside]})).await;
+    let e=ask(&mut ws,5,"thread.entries",json!({"thread":r["result"]["thread"]})).await;
+    assert_eq!(e["result"]["entries"][0]["attachments"].as_array().map(Vec::len),Some(1),"{r} {e}");
+    // the desktop names its pictures by path: the new thread shows them as its own
+    let text=format!("/spawn p4 opus\n\n[attachment: {}]",pic.display());
+    let r=ask(&mut ws,6,"composer.run",json!({"thread":"t1","text":text})).await; let th=s(&r["result"],"thread");
+    let e=ask(&mut ws,7,"thread.entries",json!({"thread":th})).await;
+    assert_eq!(e["result"]["entries"][0]["attachments"][0]["id"],format!("{th}~k2-shot.png"),"{r} {e}");
+}
+
 #[tokio::test(flavor="multi_thread",worker_threads=2)]
 async fn positional_remote_catalog_and_desktop_launch() {
     struct Remote(std::sync::Mutex<Vec<(String,Value)>>);
@@ -1656,8 +1705,10 @@ async fn positional_remote_catalog_and_desktop_launch() {
     let r=ask(&mut ws,8,"composer.run",params).await;
     assert_eq!(r["result"]["thread"],"peer~made","{r:?}");
     assert_eq!(r["result"]["unsent"],"try again","{r:?}");
+    let r=ask(&mut ws,9,"composer.run",json!({"thread":"t1","text":"/spawn Lab~Sensor astra look","attachments":[{"name":"p.png","mime":"image/png","data":"eA=="}]})).await;
+    assert_eq!(r["error"],"Images go to threads on this machine only.","{r}");
     let calls=remote.0.lock().unwrap();
-    assert_eq!(calls.len(),5);
+    assert_eq!(calls.len(),5,"nothing is made on the peer for a request it cannot take");
     assert_eq!(calls[3],("thread.modes".into(),json!({"thread":"peer~made","runtime":"approval-required"})));
     assert_eq!(calls[4].0,"turn.start");
     assert_eq!(calls[0],("thread.create".into(),json!({"project":"peer~p3","provider":"codex","model":"gpt-6.3-astra","preflightSend":true})));

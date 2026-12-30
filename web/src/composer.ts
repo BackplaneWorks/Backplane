@@ -102,7 +102,13 @@ export interface ComposerCallbacks {
   ) => void;
   /** A picture is in the box, or was taken out of it. */
   onPicture?: (picture: PendingAttachment, here: boolean) => void;
-  onRunCommand: (text: string) => void;
+  onRunCommand: (
+    text: string,
+    attachments: PendingAttachment[],
+    videos: Array<{ name: string; mime: string; file: File; previewUrl: string }>,
+  ) => void;
+  /** Whether this command takes what is attached along (`/spawn`, on a hub that knows it). */
+  commandTakesFiles?: (word: string) => boolean;
   onInterrupt: () => void;
   onComplete?: (text: string, caret: number) => Promise<Completion>;
   onQueryMentions: (q: string, kind?: string, before?: string) => Promise<MentionItem[]>;
@@ -1778,14 +1784,11 @@ export class ComposerView {
     this.closePopup();
     this.clearError();
 
-    if (text.startsWith("/")) {
-      if (this.commands.includes(text.split(/\s+/, 1)[0].toLowerCase())) {
-        if (this.attachments.length) { this.showError(t("composer.command.attachments", "Remove attachments before running a command.")); return; }
-        this.textarea.value = "";
-        this.autoGrow();
-        this.cb.onRunCommand(text);
-        return;
-      }
+    const word = text.split(/\s+/, 1)[0].toLowerCase();
+    const command = text.startsWith("/") && this.commands.includes(word);
+    if (command && this.attachments.length && !this.cb.commandTakesFiles?.(word)) {
+      this.showError(t("composer.command.attachments", "Remove attachments before running a command."));
+      return;
     }
 
     if (this.attachments.some((a) => a.failed)) {
@@ -1800,6 +1803,16 @@ export class ComposerView {
     const outVideos = this.attachments
       .filter((a): a is PendingAttachment & { file: File } => Boolean(a.file))
       .map(({ name, mime, file, previewUrl }) => ({ name, mime, file, previewUrl }));
+    if (command) {
+      if (this.attachments.length) {
+        this.attachments = [];
+        this.renderAttachments();
+      }
+      this.textarea.value = "";
+      this.autoGrow();
+      this.cb.onRunCommand(text, outAtts, outVideos);
+      return;
+    }
     this.attachments = [];
     this.renderAttachments();
     this.suggestion.messageSent();

@@ -1491,7 +1491,7 @@ pub fn wants_value(v: &Value, sheets: bool) -> bool {
     matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus"))
 }
 
-/// `composer.run {thread, text}`: the draft is one of `hello.commands`, run the way the desktop runs it (session/composer.rs). The answer's `kind` says what became of it: `btw` (a side
+/// `composer.run {thread, text, attachments?}` (`attachments`: /spawn's pictures, positional.rs): the draft is one of `hello.commands`, run the way the desktop runs it (session/composer.rs). The answer's `kind` says what became of it: `btw` (a side
 /// question, its answer comes as a push `{t:"d",k:"btw",thread,q,a}` to this socket only), `give`, `secret` (the app opens its masked box for `name`; `secret.set` saves), `intent`, or
 /// `edit` (the composer takes `text`). A refusal is `error`, in plain words: the app keeps the draft and shows them.
 async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, Value> {
@@ -1529,7 +1529,7 @@ async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, 
             });
             Ok(json!({"kind":"btw","q":q}))
         }
-        Some(Word::Spawn) => super::positional::run(hub, c, text, Some("approval-required")).await,
+        Some(Word::Spawn) => super::positional::run(hub, c, p, Some("approval-required")).await,
         Some(Word::Give) => rpc(hub, c, "bots.give", json!({"thread":th,"text":text.trim()})).await.map(|_| json!({"kind":"give"})),
         Some(Word::Secret(name)) => Ok(json!({"kind":"secret","name":name})),
         Some(Word::Settle) => rpc(hub, c, "thread.settle", json!({"thread":th})).await.map(|_| json!({"kind":"settle"})),

@@ -24,6 +24,16 @@ pub fn safe(s: &str) -> String {
 pub fn stored(key: &str, name: &str) -> String { format!("{}-{}", safe(key), safe(name)) }
 /// Att.dir
 pub fn dir(home: &std::path::Path, thread: &str) -> std::path::PathBuf { home.join("attachments").join(safe(thread)) }
+/// An upload of `from`'s composer that goes with another thread's first message: in that thread's folder too, under the same name, so it is shown there and
+/// stays when `from` is deleted. Any other path, and one that cannot be put there, stays as it is.
+pub fn rehome(home: &std::path::Path, from: &str, to: &str, path: &str) -> String {
+    let (p, d) = (std::path::Path::new(path), dir(home, to));
+    let own = p.parent() == Some(dir(home, from).as_path()) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let Some(name) = p.file_name().filter(|_| own) else { return path.into() };
+    let new = d.join(name);
+    let there = std::fs::create_dir_all(&d).and_then(|()| std::fs::hard_link(p, &new).or_else(|_| std::fs::copy(p, &new).map(|_| ())));
+    if there.is_ok() { new.to_string_lossy().into_owned() } else { path.into() }
+}
 /// Att.mb: the limit in MB for the setting's text ("" or anything not a count: the default; 0 -> 1; over the ceiling -> the ceiling).
 pub fn mb(v: &str) -> u64 {
     let t = v.trim();

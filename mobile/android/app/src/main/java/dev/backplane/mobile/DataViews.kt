@@ -1754,14 +1754,15 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     var runningCommand by remember(id) { mutableStateOf(false) }
     fun runCommand() {
         if (runningCommand || uploading.isNotEmpty()) return
-        if (pending.isNotEmpty() || pendingFiles.isNotEmpty()) {
+        if ((pending.isNotEmpty() || pendingFiles.isNotEmpty()) && !DataClient.takesFiles(word)) {
             notice = Msg.composer_command_attachments
             return
         }
         runningCommand = true
         notice = ""; existing = null
+        val images = pending.toList(); val files = pendingFiles.toList()
         scope.launch { try {
-            val r = DataClient.runCommand(id, draft.trim())
+            val r = DataClient.runCommand(id, draft.trim(), images, files)
             when (r.optString("kind")) {
                 "edit" -> put(r.optString("text"))
                 "secret" -> { box = r.optString("name"); put("") }
@@ -1772,10 +1773,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
                 "made" -> {
                     if (DataClient.field(id).text == draft) put("")
+                    pending.removeAll { p -> images.any { it === p } }; pendingFiles.removeAll(files)
                     notice = r.optString("note")
                     r.optString("thread").takeIf { it.isNotEmpty() }?.let { thread ->
                         val prompt = r.optString("unsent")
                         if (prompt.isNotEmpty()) DataClient.setField(thread, TextFieldValue(prompt, TextRange(prompt.length)), typed = false)
+                        if (r.has("unsent")) DataClient.restorePendingAttachments(thread, images, files)
                         DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, thread)
                     }
                 }
