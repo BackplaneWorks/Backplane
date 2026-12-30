@@ -282,3 +282,16 @@ async fn external_calendar_invites_always_require_explicit_click_even_with_focus
     assert!(audits.iter().any(|s| s.contains("calendar_create declined") && s.contains("guest@example.com")), "{audits:?}");
     assert!(audits.iter().any(|s| s.contains("calendar_update approved & applied") && s.contains("4kq2v7e1sd0m8b3o1jq5rbl1ag")), "{audits:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_cancel_stays_with_the_selected_profile() {
+    let r = rig("phone-cancel").await;
+    let id = sign_in(&r).await;
+    let add = r.g.begin("", "").await.unwrap();
+    let again = r.g.begin("", &id).await.unwrap();
+    assert_eq!(r.g.phone_view(phone::NEW).await.unwrap()["signin"]["attempt"], add.id);
+    r.g.phone_act(&json!({"profile":phone::NEW,"action":"cancel"})).await.unwrap();
+    assert_eq!(r.g.phone_view(phone::NEW).await.unwrap()["signin"]["state"], "failed");
+    assert_eq!(r.g.newest().unwrap().id, again.id);
+    assert_eq!(r.g.newest().unwrap().status, "waiting");
+}
