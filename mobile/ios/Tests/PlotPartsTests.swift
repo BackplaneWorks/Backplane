@@ -360,4 +360,14 @@ MainActor.assumeIsolated {
     check(PlotStore.keys(kind: "schematic", root: winRoot, path: "sch/sub.kicad_sch") == ["1|\(winRoot)|\(winRoot)/sch/sub.kicad_sch"], "keys joins relative path onto root")
 }
 
+
+do {
+    var kept = KeptPieces<String>(most: 3)
+    let keys = ["a", "b", "c", "d", "e"]
+    _ = kept.take([("a", "A"), ("b", "B"), ("c", "C")], named: [])
+    let prior = kept.take([("a", "1"), ("d", "D"), ("b", "2"), ("a", "3")], named: keys)
+    check(prior == ["a": "A", "b": "B", "c": "C"], "resolve against the preceding picture")
+    check(kept.take([("e", "E")], named: keys) == ["a": "3", "b": "2", "d": "D"], "last value wins")
+    check(kept.take([], named: keys) == ["a": "3", "b": "2", "e": "E"], "last occurrence sets eviction order")
+}
 print("plot parts: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

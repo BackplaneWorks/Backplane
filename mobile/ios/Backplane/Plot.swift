@@ -641,10 +641,20 @@ struct KeptPieces<T> {
     mutating func take(_ fresh: [(String, T)], named: [String]) -> [String: T] {
         var found: [String: T] = [:]
         for h in named { found[h] = all[h] ?? offered[h] }
-        for (h, piece) in fresh {
-            if all[h] != nil { order.removeAll { $0 == h } }
-            all[h] = piece; order.append(h)
-            while order.count > most { all[order.removeFirst()] = nil }
+        guard !fresh.isEmpty else { return found }
+        // A full picture can refresh every hash. Move them to the back in one pass,
+        // keeping the last occurrence of each (both its value and its position).
+        var touched = Set<String>(), newest: [String] = []
+        for (h, piece) in fresh.reversed() where touched.insert(h).inserted {
+            all[h] = piece
+            newest.append(h)
+        }
+        order.removeAll { touched.contains($0) }
+        order.append(contentsOf: newest.reversed())
+        if order.count > most {
+            let excess = order.count - most
+            for h in order.prefix(excess) { all[h] = nil }
+            order.removeFirst(excess)
         }
         return found
     }
