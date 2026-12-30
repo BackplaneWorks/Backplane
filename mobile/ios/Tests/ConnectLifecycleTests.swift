@@ -148,6 +148,9 @@ check(ConnectLifecycle.foregroundAction(
     hasTask: true, hasSyncedLists: true, secondsSinceConnectStart: 30.0, secondsSinceHeard: 25.0, dictating: true
 ) == .ping, "a dictation's silent socket is asked first")
 
+check(!ConnectLifecycle.acceptsSearch("a", current: "ab", cancelled: false), "different query")
+check(!ConnectLifecycle.acceptsSearch("a", current: "a", cancelled: true), "old search after returning to a")
+check(ConnectLifecycle.acceptsSearch("a", current: "a", cancelled: false), "latest result")
 check(ConnectLifecycle.callWait("review.page", page: "checks") == 180, "the checks may take three minutes", ConnectLifecycle.callWait("review.page", page: "checks"))
 for (m, page) in [("review.page", "bom"), ("review.page", "release"), ("review.tick", ""), ("thread.open", ""), ("viewer.watch", "checks")] {
     check(ConnectLifecycle.callWait(m, page: page) == 25, "\(m) \(page) keeps its limit", ConnectLifecycle.callWait(m, page: page))

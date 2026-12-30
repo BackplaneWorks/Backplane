@@ -83,9 +83,10 @@ struct DataSearchResults: View {
     let open: (String) -> Void
     var openAt: (DThreadAt) -> Void = { _ in }
     @State private var result: DSearch?
+    @State private var answeredQuery: String?
     var body: some View {
         List {
-            if let r = result {
+            if answeredQuery == query, let r = result {
                 if r.threads.isEmpty && r.projects.isEmpty && r.messages.isEmpty { Text(Tr.ios_search_none(query: query)).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(12).dataRow() }
                 ForEach(r.projects) { p in Label { Text(p.title).dmono(13) } icon: { Image(systemName: "folder").foregroundStyle(BackplaneDesign.ok) }.padding(.horizontal, 12).frame(minHeight: 40).dataRow().accessibilityIdentifier("data.search.project." + p.id) }
                 ForEach(r.threads.filter { !$0.history }) { t in Button { open(t.id) } label: { DataThreadRow(thread: t) }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.search.thread." + t.id) }
@@ -104,7 +105,11 @@ struct DataSearchResults: View {
         .task(id: query) {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            result = await client.search(query)
+            let requested = query
+            let page = await client.search(requested)
+            guard ConnectLifecycle.acceptsSearch(requested, current: query, cancelled: Task.isCancelled) else { return }
+            answeredQuery = requested
+            result = page
         }
     }
 }
@@ -524,13 +529,14 @@ struct DataFindInThread: View {
     let go: (String) -> Void
     @State private var q = ""
     @State private var hits: [DHit]?
+    @State private var answeredQuery: String?
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
                 TextField(Tr.t("Words said in this thread"), text: $q).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
                     .padding(.horizontal, 10).frame(height: 40).dbox().padding(12).accessibilityIdentifier("data.find.field")
-                if let h = hits {
+                if answeredQuery == q, let h = hits {
                     if h.isEmpty { Text(Tr.ios_find_none(query: q.trimmingCharacters(in: .whitespaces))).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(14) }
                     List(h) { x in
                         Button { go(x.msg) } label: {
@@ -547,10 +553,13 @@ struct DataFindInThread: View {
             .navigationTitle(Tr.t("Search in thread")).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Tr.t("Done")) { dismiss() } } }
             .task(id: q) {
-                let w = q.trimmingCharacters(in: .whitespaces)
+                let requested = q, w = q.trimmingCharacters(in: .whitespaces)
                 if w.isEmpty { hits = nil; return }
                 try? await Task.sleep(for: .milliseconds(250)); if Task.isCancelled { return }
-                hits = await client.searchIn(thread, w)
+                let page = await client.searchIn(thread, w)
+                guard ConnectLifecycle.acceptsSearch(requested, current: q, cancelled: Task.isCancelled) else { return }
+                answeredQuery = requested
+                hits = page
             }
         }
     }
