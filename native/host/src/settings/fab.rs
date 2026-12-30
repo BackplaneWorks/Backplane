@@ -670,13 +670,19 @@ fn look_kept_racy(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, s
     (card, false)
 }
 
+/// Which goal an edit began from, as `fab.intent`'s `base` names it.
+pub fn intent_base(intent: &str) -> String { crate::commands::home::hash(intent.trim().as_bytes()) }
+const INTENT_CHANGED: &str = "The goal was changed while you were editing it, so your text was not saved. It is still in the box. Save again to replace the goal with it, or look at .backplane/intent.md first.";
 /// Writes the goal and notes of the project in `cwd`. A file that is there and cannot be read (no right to, or not UTF-8) looked like no goal to the person, so it is not
-/// written over: the error is what they are told.
-fn write_intent(cwd: &Path, text: &str) -> Result<(), &'static str> {
+/// written over: the error is what they are told. Nor is one that is no longer the goal the edit began from (`base`; "": the client named none): the error then also
+/// has the present goal's base, and a save that names that one goes through.
+fn write_intent(cwd: &Path, text: &str, base: &str) -> Result<(), (&'static str, Option<String>)> {
     let d = cwd.join(".backplane"); let f = d.join("intent.md");
-    if crate::kept::text(&f).is_err() { return Err("The goal was not saved: the file .backplane/intent.md already there cannot be read. Check that you may open it and that it is saved as UTF-8 text, then save again.") }
+    let Ok(now) = crate::kept::text(&f) else { return Err(("The goal was not saved: the file .backplane/intent.md already there cannot be read. Check that you may open it and that it is saved as UTF-8 text, then save again.", None)) };
+    let now = now.unwrap_or_default(); let is = intent_base(&now);
+    if !base.is_empty() && base != is && now.trim() != text { return Err((INTENT_CHANGED, Some(is))) }
     let w = || -> std::io::Result<()> { std::fs::create_dir_all(&d)?; std::fs::write(&f, format!("{text}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)) };
-    w().map_err(|_| "the intent could not be written")
+    w().map_err(|_| ("the intent could not be written", None))
 }
 
 /// The answer to `fab.look` / `fab.intent` (the hub calls this for `fab.look` itself, to keep the read for the view's policy, and the handler below for `fab.intent`).
@@ -695,9 +701,10 @@ pub async fn reply(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value
         let Some(cwd) = crate::files::root_of(hub, thread).await else { return json!({"t":"reply","id":id,"ok":false,"error":"This thread has no project folder to keep an intent in."}) };
         {
             let text = p.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let base = p.get("base").and_then(Value::as_str).unwrap_or("").to_string();
             let c2 = cwd.clone();
-            let w = tokio::task::spawn_blocking(move || write_intent(&c2, &text)).await.unwrap_or(Err("the intent could not be written"));
-            if let Err(e) = w { return json!({"t":"reply","id":id,"ok":false,"error":e}) }
+            let w = tokio::task::spawn_blocking(move || write_intent(&c2, &text, &base)).await.unwrap_or(Err(("the intent could not be written", None)));
+            if let Err((e, now)) = w { return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"thread":thread,"base":now}}) }
         }
     }
     json!({"t":"reply","id":id,"ok":true,"result":look(hub, thread).await})
@@ -727,18 +734,31 @@ mod tests {
     }
     #[test] fn a_goal_file_that_cannot_be_read_is_not_written_over() {
         let d = tmp("intent-unread"); let f = d.join(".backplane/intent.md");
-        write_intent(&d, "# Goal\na lamp").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na lamp\n", "no file yet: made");
-        write_intent(&d, "# Goal\na fan").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na fan\n");
+        write_intent(&d, "# Goal\na lamp", "").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na lamp\n", "no file yet: made");
+        write_intent(&d, "# Goal\na fan", "").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na fan\n");
         // as an editor saves it in Latin-1
         let latin = b"# Goal\nein Verst\xe4rker\n"; std::fs::write(&f, latin).unwrap();
-        assert!(write_intent(&d, "# Goal\nx").unwrap_err().contains(".backplane/intent.md")); assert_eq!(std::fs::read(&f).unwrap(), latin);
+        assert!(write_intent(&d, "# Goal\nx", "").unwrap_err().0.contains(".backplane/intent.md")); assert_eq!(std::fs::read(&f).unwrap(), latin);
         #[cfg(unix)] {
             // may be written, not read
             std::fs::write(&f, "# Goal\nmine\n").unwrap(); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o200)).unwrap();
             if std::fs::read(&f).is_err() { // (root reads everything)
-                assert!(write_intent(&d, "# Goal\nx").is_err()); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\nmine\n");
+                assert!(write_intent(&d, "# Goal\nx", "").is_err()); std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\nmine\n");
             }
         }
+    }
+    #[test] fn a_goal_changed_since_the_edit_began_is_written_over_only_by_a_second_save() {
+        let d = tmp("intent-changed"); let f = d.join(".backplane/intent.md"); let on_disk = || std::fs::read_to_string(&f).unwrap();
+        write_intent(&d, "# Goal\na lamp", &intent_base("")).unwrap(); let base = intent_base("# Goal\na lamp");
+        write_intent(&d, "# Goal\na red lamp", &base).unwrap(); assert_eq!(on_disk(), "# Goal\na red lamp\n", "nobody else wrote");
+        write_intent(&d, "# Goal\na red lamp", &base).unwrap(); // sent twice: it is what is there
+        std::fs::write(&f, "# Goal\na lamp\n# Parts\na shade\n").unwrap();
+        let (why, now) = write_intent(&d, "# Goal\na blue lamp", &base).unwrap_err(); assert_eq!(why, INTENT_CHANGED); assert!(on_disk().contains("a shade"));
+        // changed once more before the second save: told once more
+        std::fs::write(&f, "# Goal\na lamp\n# Parts\na shade, a bulb\n").unwrap();
+        let (_, now) = write_intent(&d, "# Goal\na blue lamp", &now.unwrap()).unwrap_err(); assert!(on_disk().contains("a bulb"));
+        write_intent(&d, "# Goal\na blue lamp", &now.unwrap()).unwrap(); assert_eq!(on_disk(), "# Goal\na blue lamp\n");
+        std::fs::write(&f, "# Goal\nanother\n").unwrap(); write_intent(&d, "# Goal\nx", "").unwrap(); assert_eq!(on_disk(), "# Goal\nx\n", "a client that names no base saves as before");
     }
     static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
     #[test] fn only_https_or_loopback_order_servers_are_accepted() {

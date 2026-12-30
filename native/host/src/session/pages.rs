@@ -391,10 +391,11 @@ pub fn apply_reads(f: &dyn select::Facts, hub: &str, session: &mut Value, reads:
         }
         // the intent written (Intent.saved.got, Intent.return): the card is the answer's, the conversation gets its composer back; a refusal is the client's to show, and the text stays
         if r["kind"] == "fab.intent" {
-            if !ok { continue }
+            // (refused because the goal was changed meanwhile: the next save names the goal that is there now, so it goes through)
+            if !ok { if let Some(b) = res["base"].as_str() { patch::merge(session, &json!({"drafts": {format!("@intent.base:{}", s(res, "thread")): b}})); } continue }
             if let Some(k) = crate::present::ready::keep(res) { patch::merge(session, &k); }
             let th = s(res, "thread").to_string(); let back = draft(session, &format!("@intent.draft:{th}")).to_string();
-            patch::merge(session, &json!({"drafts": {th.clone(): back, format!("@intent.draft:{th}"): "", format!("@intent.edit:{th}"): ""}}));
+            patch::merge(session, &json!({"drafts": {th.clone(): back, format!("@intent.draft:{th}"): "", format!("@intent.edit:{th}"): "", format!("@intent.base:{th}"): ""}}));
             cmds.push(json!({"type": "keep", "thread": format!("{hub}|{th}"), "text": back})); cmds.push(json!({"type": "compose", "thread": th, "text": back}));
             cmds.push(json!({"type": "say", "tone": "note", "text": "Intent saved"}));
             continue

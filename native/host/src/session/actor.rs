@@ -119,7 +119,7 @@ impl ViewActor {
         if first {
             let mut d = safe;
             for (k, t) in sheets { d.insert(k, json!(t)); }
-            for k in [format!("@intent.edit:{th}"), format!("@intent.draft:{th}")] { if let Some(t) = cd.get(&k).and_then(|v| within(v, 131072)) { d.insert(k, json!(t)); } }
+            for k in [format!("@intent.edit:{th}"), format!("@intent.draft:{th}"), format!("@intent.base:{th}")] { if let Some(t) = cd.get(&k).and_then(|v| within(v, 131072)) { d.insert(k, json!(t)); } }
             let mut i = Map::new();
             for (k, v) in ci { if pref(k) || *k == format!("panel:{th}") { i.insert(k.clone(), v.clone()); } }
             for (k, v) in seed_info(ci) { i.insert(k, v); }
