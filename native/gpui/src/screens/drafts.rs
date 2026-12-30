@@ -396,6 +396,24 @@ mod tests {
                 a.receive(picture("none"), cx);
                 if a.drafts.contains_key("u-blank") { lost.push("the list's words under the refused thread"); } // i18n-ok: test
                 assert!(lost.is_empty(), "edited list text, wrong: {}", lost.join(", "));
+                let made = |id: &str| Event::Data("composer-launch", serde_json::json!({"ok":true,"result":{"thread":id}}));
+                for draft in ["sent", "edited"] {
+                    a.select_id("source".into(), cx);
+                    a.screens.projects.launching = Some(("source".into(), None, "sent".into()));
+                    a.input.update(cx, |i,cx| i.set(draft.into(),cx));
+                    a.select_id("other".into(), cx);
+                    a.receive(made("new"),cx);
+                    assert_eq!(a.selected, "other");
+                    assert_eq!(a.drafts.get("source").map(String::as_str), (draft != "sent").then_some(draft));
+                }
+                a.screens.projects.launching = Some(("other".into(), None, "sent".into()));
+                a.receive(made("link~new"),cx);
+                assert!(a.screens.projects.made.is_some());
+                a.open_project("p1".into(), cx);
+                a.data["projects"] = serde_json::json!([{"threads":[{"id":"link~new"}]}]);
+                a.adopt_new(cx);
+                assert_eq!(a.project_page.as_deref(), Some("p1"));
+                assert!(a.screens.projects.made.is_none());
             }).unwrap();
             std::process::exit(0);
         });
