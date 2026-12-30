@@ -332,7 +332,7 @@ pub fn observed(get: &dyn Fn(&str) -> String, provider: &str, now: u64) -> Value
     let l = if seen["at"].as_u64().unwrap_or(0) >= hold["at"].as_u64().unwrap_or(0) { seen } else { hold };
     if !s(&l, "scope").is_empty() || !s(&l, "reason").is_empty() {
         let end = super::fallback::hold_end(&l);
-        o["limit"] = json!({"reason":s(&l, "reason").chars().take(200).collect::<String>(),"at":l["at"],"until":end,"active":end == 0 || end > now});
+        o["limit"] = json!({"scope":s(&l, "scope"),"reason":s(&l, "reason").chars().take(200).collect::<String>(),"at":l["at"],"until":end,"active":end == 0 || end > now});
     }
     o
 }
@@ -385,7 +385,16 @@ pub fn remaining(al: &Value, model: &str, now: u64) -> Option<f64> {
 pub fn account_row(o: &Value, model: &str, current: bool, now: u64) -> Value {
     let (p, al, ob) = (s(o, "provider"), &o["allowance"], &o["observed"]);
     let windows: Vec<Value> = al["windows"].as_array().into_iter().flatten().map(|w| json!({"scope":w["scope"],"label":w["label"],"usedPercent":w["used_percent"],"resetsAt":w["resets_at"],"models":w["models"]})).collect();
-    let lim = &ob["limit"]; let held = lim["active"] == true;
+    let lim = &ob["limit"];
+    let lim_scope = s(lim, "scope");
+    let lim_applies = if lim_scope.is_empty() || lim_scope == p {
+        true
+    } else if let Some(scoped_model) = lim_scope.strip_prefix(&format!("{p}/")) {
+        model.is_empty() || scoped_model.eq_ignore_ascii_case(model)
+    } else {
+        true
+    };
+    let held = lim["active"] == true && lim_applies;
     let reported = s(al, "state") == "ok" && !windows.is_empty();
     let mut row = json!({"id":"","label":"Default account","provider":p,"email":null,"plan":if s(al, "plan").is_empty() { Value::Null } else { json!(s(al, "plan")) },"state":"connected",
         "remainingPercent":remaining(al, model, now),"held":held,"heldUntil":if held { lim["until"].as_u64().unwrap_or(0) } else { 0 },"windows":windows,"current":current,"default":true,"sameAsDefault":false,
@@ -474,5 +483,24 @@ mod tests {
         assert_eq!(entries[0]["logins"][0]["hold"], "");
         assert_eq!(entries[0]["logins"][0]["out"], false);
         assert!(!entries[0]["logins"][0]["note"].as_str().unwrap().contains("rate limit"), "{}", entries[0]);
+    }
+
+    #[test] fn account_row_respects_model_scoped_limit() {
+        let now = 1_000u64;
+        let seen_k = seen_key("antigravity");
+        let lim = super::super::fallback::Limit {
+            scope: "antigravity/gemini-neon".into(),
+            reason: "model quota reached".into(),
+            reset: now + 600,
+            auth: false,
+            start: false,
+        }.json(now);
+        let get = |k: &str| if k == seen_k { lim.clone() } else { String::new() };
+        let ob = observed(&get, "antigravity", now);
+        assert_eq!(ob["limit"]["scope"], "antigravity/gemini-neon");
+        let entry = json!({"provider":"antigravity","allowance":{"state":"unreported"},"observed":ob});
+        assert_eq!(account_row(&entry, "gemini-neon", false, now)["held"], true);
+        assert_eq!(account_row(&entry, "gemini-carbon", false, now)["held"], false);
+        assert_eq!(account_row(&entry, "", false, now)["held"], true);
     }
 }
