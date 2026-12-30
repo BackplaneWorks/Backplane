@@ -3825,8 +3825,11 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     let (hub, late, id, m, p) = (hub.clone(), late_tx.clone(), v["id"].clone(), v["m"].as_str().unwrap_or("").to_string(), v.get("p").cloned().unwrap_or(Value::Null));
                     let mut c2 = Conn { local_view_socket: false, sent: vec![], client: conn.client, gen: conn.gen.clone(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
                     tokio::spawn(async move {
-                        let res = match term::far_wait(&m, &p) { true => term::far_call(&hub, c2.client, &m, &p).await, false => call(&hub, &mut c2, &m, &p, is_browser).await };
-                        let _ = late.send(rpc_reply(id, res));
+                        let out = wire::beside::answered(id.clone(), async {
+                            let res = match term::far_wait(&m, &p) { true => term::far_call(&hub, c2.client, &m, &p).await, false => call(&hub, &mut c2, &m, &p, is_browser).await };
+                            vec![rpc_reply(id, res)]
+                        }).await;
+                        for r in out { let _ = late.send(r); }
                     });
                     continue
                 }

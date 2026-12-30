@@ -373,12 +373,17 @@ pub(crate) fn desktop(hub: Arc<Hub>, who: &crate::api::Caller, id: Value, p: Val
         cbor: false,
         lastrev: 0,
     };
+    let who = c.client;
     tokio::spawn(async move {
-        let reply = match run(&hub, &mut c, &p, None).await {
-            Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}),
-            Err(e) => super::err_reply(id, e),
-        };
-        hub.push(c.client, reply);
+        let out = crate::wire::beside::answered(id.clone(), async {
+            vec![match run(&hub, &mut c, &p, None).await {
+                Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}),
+                Err(e) => super::err_reply(id, e),
+            }]
+        });
+        for reply in out.await {
+            hub.push(who, reply);
+        }
     });
 }
 

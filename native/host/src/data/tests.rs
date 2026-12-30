@@ -1715,6 +1715,7 @@ async fn positional_remote_catalog_and_desktop_launch() {
             Box::pin(async move{
                 assert!(self.wants(m,p));
                 self.0.lock().unwrap().push((m.into(),p.clone()));
+                if p["text"]=="break" {panic!("a request that breaks")}
                 if p["text"]=="try again" {return Some(json!({"ok":false,"error":"peer refused"}))}
                 Some(json!({"ok":true,"thread":"peer~made"}))
             })
@@ -1736,8 +1737,15 @@ async fn positional_remote_catalog_and_desktop_launch() {
     assert!(r.is_empty(), "the desktop socket must not wait for a peer");
     let Some(crate::hub::Out::Value(r))=tokio::time::timeout(std::time::Duration::from_secs(5),out.recv()).await.unwrap() else {panic!()};
     assert_eq!(r["result"]["thread"],"peer~made","{r:?}");
+    // one that breaks on the way is answered too, on the window's socket and on a phone's, and the socket goes on
+    let r=h.request(&mut c,&json!({"m":"composer.spawn","id":8,"p":{"text":"/spawn Lab~Sensor astra break"}})).await; assert!(r.is_empty());
+    let Some(crate::hub::Out::Value(r))=tokio::time::timeout(std::time::Duration::from_secs(5),out.recv()).await.expect("no answer") else {panic!()};
+    assert_eq!((&r["id"],&r["ok"]),(&json!(8),&json!(false)),"{r:?}");
     let mut ws=open(port,"&enc=json").await;
     next(&mut ws).await;
+    let r=ask(&mut ws,7,"composer.run",json!({"thread":"t1","text":"/spawn Lab~Sensor astra break"})).await;
+    assert_eq!(r["ok"],false,"{r}"); assert!(s(&r,"error").starts_with("Something went wrong inside Backplane"),"{r}");
+    remote.0.lock().unwrap().drain(2..);
     let params=json!({"thread":"t1","text":"/spawn Lab~Sensor astra try again"});
     assert!(waits_far(&json!({"m":"composer.run","p":params})));
     let r=ask(&mut ws,8,"composer.run",params).await;
