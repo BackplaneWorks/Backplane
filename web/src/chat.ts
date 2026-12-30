@@ -232,8 +232,8 @@ export interface ChatCallbacks {
   /** A pill's Open: goes to a thread, project, bot or room by its id (`canOpenRef` says whether this page can). */
   canOpenRef?: (kind: string, id: string) => boolean;
   onOpenRef?: (kind: string, id: string) => void;
-  onAckPush?: (id: string, acked: boolean) => void;
-  onAckAllPush?: (threadId: string) => void;
+  onAckPush?: (id: string, acked: boolean) => void | Promise<void>;
+  onAckAllPush?: (threadId: string) => void | Promise<void>;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
   /** Hub client for live inline terminal cards (`kind === "term"`). */
   hub?: import("./ws").HubClient;
@@ -3120,11 +3120,25 @@ export class ChatView {
     ackAll.setAttribute("data-testid", "push-ack-all");
     ackAll.textContent = t("push.card.markallread", "Mark all read");
     ackAll.addEventListener("click", () => {
+      const tid = this.thread?.id ?? "";
+      const changed: string[] = [];
       for (const e of this.entries) {
-        if (e.push) e.push.acked = true;
+        if (e.push && !e.push.acked) {
+          e.push.acked = true;
+          changed.push(e.id);
+        }
       }
-      if (this.thread) this.cb.onAckAllPush?.(this.thread.id);
       this.renderEntries(false);
+      if (!tid) return;
+      Promise.resolve(this.cb.onAckAllPush?.(tid)).catch(() => {
+        if (this.thread?.id !== tid) return;
+        let any = false;
+        for (const id of changed) {
+          const cur = this.entries.find((x) => x.id === id)?.push;
+          if (cur && cur.acked) { cur.acked = false; any = true; }
+        }
+        if (any) this.renderEntries(false);
+      });
     });
     row.append(jump, ackAll);
     this.pushBannerEl.replaceChildren(row);
@@ -3234,11 +3248,21 @@ export class ChatView {
       else { btn.title = t("push.card.markread", "Mark read"); btn.setAttribute("aria-label", btn.title); btn.appendChild(makeTinyIcon(["M20 6 9 17l-5-5"])); }
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        const prev = acked;
         const next = !acked;
+        const tid = this.thread?.id ?? "";
+        const wasExpanded = this.expandedPush.has(ackKey);
         push.acked = next;
         if (next) this.expandedPush.delete(ackKey);
-        this.cb.onAckPush?.(entry.id, next);
         this.renderEntries(false);
+        Promise.resolve(this.cb.onAckPush?.(entry.id, next)).catch(() => {
+          if (this.thread?.id !== tid) return;
+          const cur = this.entries.find((x) => x.id === entry.id)?.push;
+          if (!cur || cur.acked !== next) return;
+          cur.acked = prev;
+          if (wasExpanded) this.expandedPush.add(ackKey);
+          this.renderEntries(false);
+        });
       });
       return btn;
     };

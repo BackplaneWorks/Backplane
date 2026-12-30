@@ -1086,8 +1086,14 @@ function mountApp(): void {
       else if (kind === "project") openProjectHome(rawProjectId(id));
       else if (kind === "bot") { const b = bots.find((x) => x.id === id); if (b) void openThread(b.thread); }
     },
-    onAckPush: (id, acked) => { void hub.rpc("push.ack", { id, acked }).catch(() => {}); },
-    onAckAllPush: (threadId) => { void hub.rpc("push.ack_all", { thread: threadId }).catch(() => {}); },
+    onAckPush: (id, acked) => hub.rpc("push.ack", { id, acked }).then(() => undefined).catch((e) => {
+      composer.showError(e instanceof Error && e.message ? e.message : "Could not update notification");
+      throw e;
+    }),
+    onAckAllPush: (threadId) => hub.rpc("push.ack_all", { thread: threadId }).then(() => undefined).catch((e) => {
+      composer.showError(e instanceof Error && e.message ? e.message : "Could not mark notifications read");
+      throw e;
+    }),
     onOpenAccounts: () => { openAccounts(); },
     onOpenBrowser: () => { if (selectedThreadId) openViewer("browser", selectedThreadId); },
     onAnswerAsk: (askId, answer) => {
