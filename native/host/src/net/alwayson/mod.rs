@@ -35,10 +35,41 @@ impl Default for Opts { fn default() -> Opts { Opts { size: String::new(), dicta
 struct St {
     account: Value, account_err: String, account_at: u64,
     login: Value, login_err: String,
+    login_gen: u64, unused_key: String,
     opts: Opts, steps: Vec<Value>, running: bool,
     saved: Value,
     status: Value, down_since: u64, alerted: bool, cost: Value, cost_at: u64, busy: String, note: String, move_err: String,
 }
+impl St {
+    fn replace_login(&mut self) -> u64 {
+        self.login_gen += 1;
+        self.login = Value::Null;
+        self.login_err.clear();
+        self.login_gen
+    }
+
+    fn finish_login(&mut self, attempt: u64, made: Option<&str>, save: impl FnOnce() -> String) -> bool {
+        if self.login_gen != attempt {
+            if let Some(name) = made {
+                self.unused_key = format!("The hosting provider created {name} during an earlier sign-in. Backplane did not save it. Remove that unused key on the hosting dashboard.");
+            }
+            return false
+        }
+        self.login_gen += 1;
+        self.login = Value::Null;
+        self.login_err = save();
+        true
+    }
+}
+
+pub fn edit_hosting_key<T>(name: &str, edit: impl FnOnce() -> T) -> T {
+    if name != boat::KEY { return edit() }
+    let sh = shared();
+    let mut g = sh.st.lock().unwrap();
+    g.replace_login();
+    edit()
+}
+
 /// What the run, the RPC and the ticker share.
 #[derive(Default)]
 pub struct Shared { st: Mutex<St> }
@@ -61,7 +92,7 @@ impl Shared {
         let tailnet = on_tailnet(hub_info);
         let network = if g.opts.network.is_empty() { if tailnet { "tailnet" } else { "public" } } else { g.opts.network.as_str() };
         json!({
-            "key": has_key, "account": g.account, "account_err": g.account_err, "login": g.login, "login_err": g.login_err,
+            "key": has_key, "account": g.account, "account_err": g.account_err, "login": g.login, "login_err": g.login_err, "unused_key": g.unused_key,
             "sizes": sizes::list(rate, g.opts.dictation, 2, &types, &g.opts.size), "need": sizes::need_line(g.opts.dictation, 2),
             "dictation": g.opts.dictation, "network": network, "tailnet": tailnet,
             "ts_key": crate::settings::vault::person_get(TS_KEY).map_or(false, |k| !k.trim().is_empty()),
@@ -118,9 +149,11 @@ pub async fn adopt(hub: &Arc<Hub>, sh: &Shared) {
 
 /// The account, read again (on connect, and at most every 10 minutes for the row).
 async fn refresh_account(hub: &Arc<Hub>, sh: &Shared) {
-    let Some(b) = Boat::from_vault(&hub.cfg.home) else { let mut g = sh.st.lock().unwrap(); g.account = Value::Null; g.account_err.clear(); return };
+    let generation = sh.st.lock().unwrap().login_gen;
+    let Some(b) = Boat::from_vault(&hub.cfg.home) else { let mut g = sh.st.lock().unwrap(); if generation == g.login_gen { g.account = Value::Null; g.account_err.clear(); } return };
     let r = b.account().await;
     let mut g = sh.st.lock().unwrap();
+    if generation != g.login_gen { return }
     g.account_at = crate::hub::now_ms() / 1000;
     match r { Ok(a) => { g.account = a; g.account_err.clear(); } Err(e) => { g.account_err = e; } }
 }
@@ -226,18 +259,22 @@ fn forget_keeps_the_account_on_vault_failure() {
 /// What a press does (the setup's step 4 and Settings, Machines send the same actions).
 pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fields: &Value) -> Result<Value, String> {
     let home = hub.cfg.home.clone();
+    if action == "alwayson-forget" { sh.st.lock().unwrap().replace_login(); }
     match action {
         // the account: Boat's browser sign-in (best-effort), or the key pasted into the masked box (the client saves it to the vault itself)
         "alwayson-login" => {
             let provider = if value == "google" { "google" } else { "github" };
-            match boat::login_start(&home, provider).await {
-                Ok(l) => { { let mut g = sh.st.lock().unwrap(); g.login = l.clone(); g.login_err.clear(); }
-                    let (h, s) = (hub.clone(), sh.clone()); tokio::spawn(async move { login_wait(h, s).await });
-                    Ok(json!({"url": l["url"], "code": l["code"]})) }
-                Err(e) => { sh.st.lock().unwrap().login_err = e.clone(); Err(e) }
-            }
+            let attempt = sh.st.lock().unwrap().replace_login();
+            let result = boat::login_start(&home, provider).await;
+            let mut g = sh.st.lock().unwrap();
+            if attempt != g.login_gen { return Ok(json!({})) }
+            let l = result.map_err(|e| { g.login_err = e.clone(); e })?;
+            g.login = l.clone();
+            let poll = l["poll"].as_str().unwrap_or("").to_string();
+            tokio::spawn(login_wait(hub.clone(), sh.clone(), attempt, poll));
+            Ok(json!({"url": l["url"], "code": l["code"]}))
         }
-        "alwayson-login-cancel" => { let mut g = sh.st.lock().unwrap(); g.login = Value::Null; g.login_err.clear(); Ok(json!({})) }
+        "alwayson-login-cancel" => { sh.st.lock().unwrap().replace_login(); Ok(json!({})) }
         "alwayson-account" => { refresh_account(hub, sh).await; let g = sh.st.lock().unwrap(); if g.account_err.is_empty() { Ok(json!({"account": g.account})) } else { Err(g.account_err.clone()) } }
         "alwayson-forget" => {
             let result = crate::settings::vault::del(boat::KEY);
@@ -340,30 +377,48 @@ pub async fn move_there_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Resul
 }
 
 /// The browser sign-in, polled every 2 s for ten minutes; the token goes to the vault and the account is read.
-async fn login_wait(hub: Arc<Hub>, sh: Arc<Shared>) {
-    let poll = sh.st.lock().unwrap().login["poll"].as_str().unwrap_or("").to_string();
+async fn login_wait(hub: Arc<Hub>, sh: Arc<Shared>, attempt: u64, poll: String) {
     for _ in 0..300 {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        if sh.st.lock().unwrap().login["poll"].as_str() != Some(poll.as_str()) { return } // cancelled or started again
+        if sh.st.lock().unwrap().login_gen != attempt { return } // cancelled or started again
         match boat::login_poll(&hub.cfg.home, &poll).await {
             Ok(None) => continue,
             Ok(Some(tok)) => {
                 // the sign-in may do everything: it makes a key of only what the Boat needs, keeps that, and ends the sign-in's session
                 let session = Boat::with_key(&hub.cfg.home, &tok);
-                let name = format!("backplane-always-on-{}", crate::net::botnet::name().await.replace(' ', "-"));
-                let (keep, note) = match session.make_key(&name).await {
-                    Ok(k) => { let _ = session.logout().await; (k, String::new()) }
-                    Err(e) => (tok.clone(), format!("Signed in, but the hosting provider would not make a narrower key: {e}. This sign-in is kept as it is, and it can do everything on your account.")),
+                let name = format!("backplane-always-on-{}-{}", crate::net::botnet::name().await.replace(' ', "-"), hex::encode(crate::net::pairing::urandom(4)));
+                if sh.st.lock().unwrap().login_gen != attempt { let _ = session.logout().await; return }
+                let (keep, note, made) = match session.make_key(&name).await {
+                    Ok(k) => { let _ = session.logout().await; (k, String::new(), Some(name.as_str())) }
+                    Err(e) => (tok.clone(), format!("Signed in, but the hosting provider would not make a narrower key: {e}. This sign-in is kept as it is, and it can do everything on your account."), None),
                 };
-                let r = crate::settings::vault::put(boat::KEY, &keep, "Hosting account for the always-on Cloud VM", "hub");
-                { let mut g = sh.st.lock().unwrap(); g.login = Value::Null; g.login_err = if !r.starts_with("ok") { format!("signed in, but the key could not be kept: {r}") } else { note }; }
-                refresh_account(&hub, &sh).await; sh.publish(&hub).await; return
+                let current = sh.st.lock().unwrap().finish_login(attempt, made, || {
+                    let r = crate::settings::vault::put(boat::KEY, &keep, "Hosting account for the always-on Cloud VM", "hub");
+                    if !crate::settings::secret::saved_is(&r) { format!("signed in, but the key could not be kept: {r}") } else { note }
+                });
+                if current { refresh_account(&hub, &sh).await }
+                sh.publish(&hub).await; return
             }
-            Err(e) => { { let mut g = sh.st.lock().unwrap(); g.login = Value::Null; g.login_err = e; } sh.publish(&hub).await; return }
+            Err(e) => { sh.st.lock().unwrap().finish_login(attempt, None, || e); sh.publish(&hub).await; return }
         }
     }
-    { let mut g = sh.st.lock().unwrap(); g.login = Value::Null; g.login_err = "The sign-in link expired. Try again, or paste an API key.".into(); }
+    sh.st.lock().unwrap().finish_login(attempt, None, || "The sign-in link expired. Try again, or paste an API key.".into());
     sh.publish(&hub).await;
+}
+
+#[test]
+fn cancelled_hosting_login_never_writes_and_names_an_unused_key() {
+    let mut g = St::default();
+    let old = g.replace_login();
+    g.replace_login();
+    assert!(!g.finish_login(old, None, || panic!("cancelled write")));
+    let next = g.replace_login();
+    g.login = json!({"url":"new"});
+    assert!(!g.finish_login(old, Some("key-one"), || panic!("late write")));
+    assert!(g.unused_key.contains("key-one"));
+    assert_eq!(g.login["url"], "new");
+    assert!(g.finish_login(next, None, String::new));
+    assert!(g.login.is_null());
 }
 
 
