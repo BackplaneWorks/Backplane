@@ -918,6 +918,11 @@ struct DataThreadsView: View {
                 projectRow(r, faded: s.id == "quiet" || s.id == "archived", tall: s.id == "pinned" || s.id == "active")
                 // its live swarms (the client's own rows, feature swarm), above its threads; their members have no rows
                 if client.has("swarm") && !r.folded { ForEach(Swarm.listed(client.swarms, project: r.id).filter { x in !(client.sections.first { $0.id == "needs" }?.rows.contains { $0.swarmRoom == x.id } ?? false) }) { x in DataSwarmRow(row: x) { path.append(DSwarmRoute(id: x.id, name: x.name)) }.dataRow(BackplaneDesign.background) } }
+                // its plain rooms, as its swarms: gone while it is folded
+                ForEach(r.shownRooms) { x in
+                    DataRoomRow(room: x, indent: 36) { path.append(x) }.dataRow(BackplaneDesign.background)
+                        .contextMenu { if x.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = x } } }
+                }
                 ForEach(r.threads) { t in DataSectionThread(r: t, indent: 36) { path.append($0) }.farHide(t, client).rowSwipes(t, client).dataRow(BackplaneDesign.background) }
                 folderRows(r)
                 if !r.folded && (r.doneCount > 0 || r.doneOpen) && !r.doneToggle.isEmpty {
@@ -1031,9 +1036,10 @@ struct DataThreadsView: View {
     @ViewBuilder private var crewRows: some View {
         let bots = client.bots.filter { !$0.uber && !$0.thread.isEmpty }
         if !bots.isEmpty { DHeading(text: Tr.t("Bots")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow(); ForEach(bots) { botRow($0) } }
-        if !client.rooms.isEmpty {
+        let rooms = DRoom.crew(client.rooms)
+        if !rooms.isEmpty {
             DHeading(text: Tr.t("Rooms")).padding(.leading, 12).padding(.top, 12).padding(.bottom, 4).dataRow()
-            ForEach(client.rooms) { r in
+            ForEach(rooms) { r in
                 Button { path.append(r) } label: { sideRow("#", r.name, "", r.mark) }.buttonStyle(.plain).dataRow().accessibilityIdentifier("data.room." + r.id)
                     // Delete room (a long press on a room the hub offers it for): asked first, then `room.delete`
                     .contextMenu { if r.delete { Button(Tr.t("Delete room"), systemImage: "trash", role: .destructive) { roomDelete = r } } }

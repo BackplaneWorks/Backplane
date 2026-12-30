@@ -66,8 +66,8 @@ pub fn add_value(add: &Value, role: &str) -> String { format!("add|{}|{}|{}", st
 
 // ---- the sidebar ----
 
-/// Whether a swarm row should show under a project row in the sidebar: never under a
-/// folded project, working or not (an older hub still sends those), and never once settled or finished.
+/// Whether a swarm row should show under a project row in the sidebar: it folds with its project as the threads do (the project's own row keeps
+/// the count of what runs, or that something asks), and settled or finished swarms never show.
 pub fn visible_under_project(r: &Value, folded: bool) -> bool {
     !folded && r["settled"] != true && !matches!(r["state"].as_str(), Some("done" | "stopped"))
 }
@@ -94,10 +94,10 @@ pub fn side_rows(cx: &mut Context<Backplane>, light: bool, project: &Value, open
     render_side_rows(cx, light, arr(project, "swarms"), open_room, ctl)
 }
 
-/// A project's swarm rows under its sidebar entry, none while the project is folded.
-pub fn project_side_rows(cx: &mut Context<Backplane>, light: bool, project: &Value, open_room: &str, ctl: &mut Vec<CtlEntry>) -> Vec<AnyElement> {
+/// The swarms a project's sidebar entry lists (`visible_under_project`): one row each, `side_rows`.
+pub fn under_project(project: &Value) -> impl Iterator<Item = &Value> {
     let folded = project["folded"] == true;
-    render_side_rows(cx, light, arr(project, "swarms").filter(|r| visible_under_project(r, folded)), open_room, ctl)
+    arr(project, "swarms").filter(move |r| visible_under_project(r, folded))
 }
 
 fn render_side_rows<'a>(cx: &mut Context<Backplane>, light: bool, rows: impl Iterator<Item = &'a Value>, open_room: &str, ctl: &mut Vec<CtlEntry>) -> Vec<AnyElement> {

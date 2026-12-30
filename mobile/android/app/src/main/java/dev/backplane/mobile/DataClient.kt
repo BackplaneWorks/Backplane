@@ -968,8 +968,11 @@ object DataClient {
         val open = openArr(); if (older) open.put("page-older")
         val r = runCatching { call("sidebar.sections", JSONObject().put("open", open).put("page", key).put("pageDone", done)) }.getOrNull() ?: return null
         DProjectUsage.of(r.optJSONObject("page")?.optJSONObject("project")?.optJSONObject("usage"))?.let { pageUsage[key] = it } ?: pageUsage.remove(key)
+        pageRooms[key] = Room.list(r.optJSONObject("page")?.optJSONArray("rooms"))
         return DSection.list(r.optJSONObject("page")?.optJSONArray("sections"))
     }
+    /** Each project page's plain rooms as its last read said them, by the page's key. */
+    val pageRooms = androidx.compose.runtime.mutableStateMapOf<String, List<Room>>()
     /** Each project page's spend as its last read said it (the page head's `usage`, host present/tokstats.rs `project`), by the page's key. */
     val pageUsage = androidx.compose.runtime.mutableStateMapOf<String, DProjectUsage>()
     private var sectionsDue = false
@@ -2261,7 +2264,17 @@ object DataClient {
         return now.firstOrNull { local(it.id) == local(b.id) && local(it.thread) == local(open) }?.thread
     }
     /** `delete`: the hub offers Delete room for it (a room of this hub). */
-    data class Room(val id: String, val name: String, val mark: String = "", val delete: Boolean = false)
+    data class Room(val id: String, val name: String, val mark: String = "", val delete: Boolean = false,
+        /** the one project it belongs to, whose row lists it; "" for a room of no one project (an older hub sends none) */
+        val project: String = "") {
+        companion object {
+            /** A row of `bots.list`, or of a project's `rooms` in the sections (its id there is `<hub>|<room>`). */
+            fun of(o: JSONObject) = Room(o.optString("id").substringAfterLast('|'), o.optString("name"), o.optJSONObject("mark")?.optString("short") ?: "", o.optBoolean("delete"), o.optString("project"))
+            fun list(a: JSONArray?): List<Room> = (0 until (a?.length() ?: 0)).mapNotNull { a!!.optJSONObject(it) }.map(::of)
+            /** The Crew list's rooms: those of no one project. A project's are under its row ([DSecRow.shownRooms]). */
+            fun crew(rooms: List<Room>): List<Room> = rooms.filter { it.project.isEmpty() }
+        }
+    }
     /** Just paired: once the hub's bots are in, its uberbot's chat opens (phones have no setup; docs/ALWAYS-ON.md, D9). */
     private var uberAfterPair = false
     var bots by mutableStateOf<List<Bot>>(emptyList()); private set
@@ -2279,7 +2292,7 @@ object DataClient {
             if (here != null) openBot = here
             else followed(o, openBot, bots)?.let { openBot = null; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) }
         }
-        val nextRooms = r.optJSONArray("rooms")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Room(it.optString("id"), it.optString("name"), it.optJSONObject("mark")?.optString("short") ?: "", it.optBoolean("delete")) } } ?: emptyList()
+        val nextRooms = Room.list(r.optJSONArray("rooms"))
         if (nextRooms != rooms) { rooms = nextRooms; changed = true }
         if (uberAfterPair) bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.let { uberAfterPair = false; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it.thread) }
         if (changed) save()
@@ -2925,7 +2938,7 @@ object DataClient {
                 }
             }
             c.optJSONArray("rooms")?.let { a ->
-                rooms = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Room(it.optString("id"), it.optString("name"), it.optString("markShort"), it.optBoolean("delete")) }
+                rooms = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Room(it.optString("id"), it.optString("name"), it.optString("markShort"), it.optBoolean("delete"), it.optString("project")) }
             }
             c.optJSONArray("swarms")?.let { Swarms.restore(it) }
             c.optJSONObject("shellHashes")?.let { h ->

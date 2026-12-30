@@ -346,4 +346,12 @@ do {
     expect(cur.seq == 420 && !cur.epochChanged, "seq-less crew repair rows leave shellSeq untouched")
 }
 
+// A project's rooms are under its row, the rest in Crew; an older hub names no project and every room stays in Crew.
+do {
+    let json = #"[{"id":"r1","name":"Layout","project":"p1"},{"id":"hub1|r2","name":"Bots","project":""},{"id":"r3","name":"Old hub"}]"#
+    let rooms = try! JSONDecoder().decode([DRoom].self, from: Data(json.utf8))
+    expect(rooms.map(\.id) == ["r1", "r2", "r3"], "a sections row's id drops its hub")
+    expect(DRoom.crew(rooms).map(\.id) == ["r2", "r3"], "Crew has the rooms of no one project")
+}
+
 print(String(format: "SnapshotStoreTests: PASS (cold split load=%.2f ms)", loadMs))

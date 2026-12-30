@@ -197,6 +197,24 @@ pub(crate) fn bot_cat(
     }
 }
 
+/// The Crew list's rooms: those of no one project (the hub's `project` on a room; that project's own row lists the others).
+pub fn crew_rooms(data: &Value) -> Vec<&Value> { data["rooms"].as_array().into_iter().flatten().filter(|r| string(r, "project").is_empty()).collect() }
+/// A room as a driver presses it, wherever its row is.
+pub fn room_ctl(r: &Value) -> CtlEntry { CtlEntry { id: format!("room:{}", string(r, "name")), label: string(r, "name"), ctl: Ctl::Node("room".into(), string(r, "id")) } }
+/// A plain room's line: # (a cat is a bot's alone), its name, its members, its machine; `left`: how far in it stands (under its project, or in the Crew list).
+pub fn room_row(cx: &mut Context<Backplane>, light: bool, r: &Value, sel: bool, left: f32) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let (rid, rname, menu) = (string(r, "id"), string(r, "name"), r["menu"].clone());
+    let (rid2, rname2) = (rid.clone(), rname.clone());
+    with_rect(div().id(SharedString::from(format!("room-{rid}"))), move || format!("room:{rname2}")).flex().items_center().gap(px(8.)).pl(px(left)).pr(px(GUTTER)).h(crate::scale::tpx(ROW))
+        .border_l_2().border_color(if sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
+        .on_click(cx.listener(move |this, _, _, cx| this.go("room", rid2.clone(), cx)))
+        .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
+        .child(div().flex_none().w(crate::scale::tpx(22.)).flex().justify_center().text_color(c("faint")).child("#"))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(13.)).child(rname))
+        .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::tf("room.members.count", &[("n", r["members"].as_u64().unwrap_or(0).into())])))
+        .children(crate::screens::badge::machine_mark(light, &r["mark"], false, &rid)).into_any_element()
+}
 /// A small head of the crew's lists: its title and count, and a worded + at its end.
 fn crew_head(cx: &mut Context<Backplane>, light: bool, title: &str, n: usize, add_id: &'static str, add: &str, action: &'static str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -324,7 +342,7 @@ impl Backplane {
         let no_uber = needs_uber(&self.data);
         /* i18n-ok: ui: ids the drivers press */ if no_uber { ctl.push(CtlEntry { id: "ui:Create Uberbot".into(), label: "Create Uberbot".into(), ctl: Ctl::Node("bot-new".into(), "uber".into()) }); }
         /* i18n-ok: ui: ids the drivers press */ ctl.push(CtlEntry { id: "ui:New room".into(), label: "New room".into(), ctl: Ctl::Node("room-new".into(), String::new()) });
-        for r in self.data["rooms"].as_array().into_iter().flatten() { ctl.push(CtlEntry { id: format!("room:{}", string(r, "name")), label: string(r, "name"), ctl: Ctl::Node("room".into(), string(r, "id")) }); }
+        for r in crew_rooms(&self.data) { ctl.push(room_ctl(r)); }
         // the Crew pane lists them while it is open
         let in_crew = panes_of(&self.data).iter().any(|p| p.id == "crew" && p.open);
         let mut bounce_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -364,20 +382,9 @@ impl Backplane {
                     .child(crate::ui::icon_label().max_w(relative(0.4)).text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)))
                     .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
             }
-            let rooms: Vec<Value> = self.data["rooms"].as_array().cloned().unwrap_or_default();
+            let rooms = crew_rooms(&self.data);
             /* i18n-ok: words drawn through trs */ rows.push(crew_head(cx, light, "Rooms", rooms.len(), "ui:New room", "New room", "room-new"));
-            for r in &rooms {
-                let (rid, rname, sel, menu) = (string(r, "id"), string(r, "name"), r["sel"] == true, r["menu"].clone());
-                let (rid2, rname2) = (rid.clone(), rname.clone());
-                rows.push(with_rect(div().id(SharedString::from(format!("room-{rid}"))), move || format!("room:{rname2}")).flex().items_center().gap(px(8.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(crate::scale::tpx(ROW))
-                    .border_l_2().border_color(if sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-                    .on_click(cx.listener(move |this, _, _, cx| this.go("room", rid2.clone(), cx)))
-                    .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(div().flex_none().w(crate::scale::tpx(22.)).flex().justify_center().text_color(c("faint")).child("#"))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(13.)).child(rname))
-                    .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::tf("room.members.count", &[("n", r["members"].as_u64().unwrap_or(0).into())])))
-                    .children(crate::screens::badge::machine_mark(light, &r["mark"], false, &rid)).into_any_element());
-            }
+            for r in rooms { rows.push(room_row(cx, light, r, r["sel"] == true, GUTTER - 2.)); }
         }
         // Stop and drop any BounceCat entities whose bot no longer needs attention (0% idle CPU, zero timers)
         self.screens.crew_bounces.retain(|k, ent| {
@@ -394,6 +401,10 @@ mod tests {
         assert!(!needs_uber(&Value::Null), "nothing heard from the hub yet");
         assert!(needs_uber(&json!({"bots":[]})) && needs_uber(&json!({"bots":[{"name":"Ada"}]})));
         assert!(!needs_uber(&json!({"bots":[{"name":"Ada"},{"name":"Bub","uber":true}]})));
+    }
+    #[test] fn the_crew_list_has_the_rooms_of_no_one_project() {
+        let d = json!({"rooms":[{"name":"amp-review","project":"p1"},{"name":"bots","project":""},{"name":"older hub"}]});
+        assert_eq!(crew_rooms(&d).iter().map(|r| string(r, "name")).collect::<Vec<_>>(), ["bots", "older hub"]);
     }
     #[test] fn a_section_is_under_the_hubs_tab_and_an_older_hubs_by_its_id() {
         assert_eq!(tab_of(&json!({"id":"all","tab":"focus"})), "focus", "the hub says");

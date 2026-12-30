@@ -239,7 +239,8 @@ mod window_tests {
                             json!({"id":format!("h|t{i}-{j}"),"title":format!("Thread {i}-{j}"),"status":if j < 60 {"active"} else {"done"}})
                         ).collect::<Vec<_>>();
                         json!({"id":format!("h|p{i}"),"title":format!("Project {i}"),"nav":format!("desk/p{i}"),
-                            "fold":"project-fold","folded":shut,"under":1560,"threads":page(0),
+                            "fold":"project-fold","folded":shut,"under":1580,"threads":page(0),
+                            "rooms":(0..if shut { 0 } else { 20 }).map(|j| json!({"id":format!("h|room{i}-{j}"),"name":format!("Room {i}-{j}"),"members":2})).collect::<Vec<_>>(),
                             "doneCount":1500,"doneOpen":true,"doneToggle":format!("proj-done:desk/p{i}"),"done":page(60)})
                     }).collect();
                     json!({"shown":{"thread":{"id":"other","entries":[]},"sections":[{"id":"active","kind":"projects","title":"Recent","rows":projects}]}})
@@ -255,17 +256,20 @@ mod window_tests {
                     AnyWindowHandle::from(window).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
                     let elapsed = start.elapsed();
                     let frame: Value = serde_json::from_str(&gpui::audit::take()).unwrap();
-                    let mut built = 0;
+                    let (mut built, mut rooms) = (0, 0);
                     let mut seen = vec![];
                     for r in frame["recs"].as_array().unwrap() {
-                        if !r["id"].as_str().is_some_and(|id| id.starts_with("thread-pr-")) { continue }
-                        built += 1;
+                        let id = r["id"].as_str().unwrap_or("");
+                        if !id.starts_with("thread-pr-") && !id.starts_with("room-h|") { continue }
+                        built += 1; rooms += id.starts_with("room-h|") as usize;
                         let (b, m) = (&r["b"], &r["mask"]);
                         let n = |v: &Value, i: usize| v[i].as_f64().unwrap();
                         if n(b, 1) < n(m, 1) + n(m, 3) && n(b, 1) + n(b, 3) > n(m, 1) {
                             seen.push((r["id"].clone(), b.clone()));
                         }
                     }
+                    // six projects of 20 rooms; the folded one draws none of its own
+                    if all { assert_eq!(rooms, if folded { 100 } else { 120 }); }
                     eprintln!("all={all} folded={folded} built={built} draw={elapsed:?}");
                     (seen, built)
                 };

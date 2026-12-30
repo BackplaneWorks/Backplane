@@ -778,7 +778,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     var secMenu by remember { mutableStateOf<DSecRow?>(null) }
     var secRename by remember { mutableStateOf<DSection?>(null) }
     var secNewSwarm by remember { mutableStateOf<String?>(null) }   // New swarm from a section project's menu (a project id)
-    secPage?.let { p -> androidx.activity.compose.BackHandler { showSec(null) }; ProjectPageScreen(p, open, newThread, openSwarm, openViewer) { showSec(null) }; return }
+    secPage?.let { p -> androidx.activity.compose.BackHandler { showSec(null) }; ProjectPageScreen(p, open, newThread, openSwarm, openViewer, openRoom) { showSec(null) }; return }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("data.ui", android.content.Context.MODE_PRIVATE) }
     var shut by remember { mutableStateOf(prefs.getStringSet("projects.shut", emptySet())!!.toSet()) }
@@ -935,7 +935,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                     DataClient.rowAct("pane-fold", id)
                 }
                 val bots = DataClient.bots.filter { !it.uber && it.thread.isNotEmpty() }
-                val rooms = DataClient.rooms
+                val rooms = DataClient.Room.crew(DataClient.rooms)
                 val hist = DataClient.history
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -1116,7 +1116,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                             }
                                         }
                                     } else {
-                                        benchItems(partition.bench, open, { showSec(it) }, { secMenu = it }, { secRename = it }, openSwarm)
+                                        benchItems(partition.bench, open, { showSec(it) }, { secMenu = it }, { secRename = it }, openSwarm, { roomDelete = it }, openRoom)
                                     }
                                     if (hist.count > 0) {
                                         item("history") {

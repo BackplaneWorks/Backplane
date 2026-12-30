@@ -2392,7 +2392,7 @@ pub fn shows_thread(p: &Value) -> bool { matches!(text(&p["target"],"kind"),"thr
 pub fn shows_swarm_models(p: &Value) -> bool { (text(&p["target"],"kind")=="room" && p["roomPage"]["swarm"].is_object()) || !text(&p["session"]["drafts"],"@snew").is_empty() || text(p,"action")=="swarm-new" }
 /// The uberbot a state names, when it is one of its bots ("" for none)
 /// A room the person may rename or delete from its row: this machine's, listed in the sidebar (no bots' exchange, swarm or direct line)
-fn room_mine(st: &State, id: &str) -> bool { !id.is_empty() && !id.contains('~') && !id.starts_with("dm:") && st.rooms_nav.get(id).map_or(false,|r|!r.ephemeral && !r.swarm()) }
+fn room_mine(st: &State, id: &str) -> bool { !id.is_empty() && !id.contains('~') && !id.starts_with("dm:") && st.rooms_nav.get(id).map_or(false,|r|r.listed(id)) }
 fn uber_in(st: &State) -> String { let u=setting(st,"uber.bot"); if !u.is_empty() && st.bots_nav.contains_key(u) { u.to_string() } else { String::new() } }
 /// The uberbot's row while its home machine does not answer, `(mood, note)`: asleep on a computer (most likely asleep or off), unreachable on a cloud machine: the presence line's word for each (net/presence.rs).
 pub fn away_word(cloud: bool) -> (&'static str, &'static str) { if cloud { ("away", "unreachable") } else { ("sleep", "asleep") } }
@@ -2446,15 +2446,17 @@ fn rooms(st: &State, far: &[(String,&State)], un: &Unified, hub: &str) -> Vec<Va
     for (m,f) in far { rows.extend(room_rows(f,hub,&un.mark(m),&|id| st.rooms_nav.contains_key(&crate::net::far::local(id)))); }
     rows
 }
+/// A room's name in a list; `dup`: another there has it, so its id tells them apart
+pub(super) fn room_name(id: &str, r: &crate::state::RoomNav, dup: bool) -> String { if dup { format!("{} · {}",r.name,crate::net::far::local(id)) } else { r.name.clone() } }
+/// `project`: the one project a room belongs to (`State::room_project`): its row lists it (present/sections.rs), so the clients' Crew list leaves it out; "" for the rest.
 fn room_rows(st: &State, hub: &str, mark: &Value, here: &dyn Fn(&str)->bool) -> Vec<Value> {
     let far=!mark.is_null();
-    let mut rooms: Vec<_>=st.rooms_nav.iter().filter(|(id,r)|!r.ephemeral && !r.swarm() && !crate::net::far::local(id).starts_with("dm:") && id.contains('~')==far && !here(id)).collect(); rooms.sort_by_key(|(id,_)|*id);
+    let mut rooms: Vec<_>=st.rooms_nav.iter().filter(|(id,r)|r.listed(id) && id.contains('~')==far && !here(id)).collect(); rooms.sort_by_key(|(id,_)|*id);
     let mut name_counts: HashMap<String, usize> = HashMap::with_capacity(rooms.len());
     let lowers: Vec<String> = rooms.iter().map(|(_, r)| { let l = r.name.to_ascii_lowercase(); *name_counts.entry(l.clone()).or_insert(0) += 1; l }).collect();
     rooms.iter().zip(&lowers).map(|((id,r), low)| {
         let dup = name_counts.get(low).copied().unwrap_or(0) > 1;
-        let name=if dup { format!("{} · {}",r.name,crate::net::far::local(id)) }else{r.name.clone()};
-        json!({"id":format!("{hub}|{id}"),"name":name,"members":r.members,"sel":false,"nav":format!("@room:{id}"),"mark":mark,"menu":room_menu(id,!far)})
+        json!({"id":format!("{hub}|{id}"),"name":room_name(id,r,dup),"members":r.members,"project":st.room_project(r).unwrap_or(""),"sel":false,"nav":format!("@room:{id}"),"mark":mark,"menu":room_menu(id,!far)})
     }).collect()
 }
 /// A bot row's right-click menu (the clients draw it as it is): Delete bot for this machine's bots but the uberbot (`side-bot-delete`, asked
@@ -2464,7 +2466,7 @@ fn bot_menu(id: &str, name: &str, mine: bool) -> Value {
     json!([{"id":"delete","label":"Delete bot","action":"side-bot-delete","value":id,"confirm":true,"note":crate::bots::api::delete_ask(name)["body"]}])
 }
 /// A room row's right-click menu: this machine's rooms can be renamed and deleted (`room-rename`, `room-delete`, asked twice); a linked machine's room is that machine's.
-fn room_menu(id: &str, mine: bool) -> Value {
+pub(super) fn room_menu(id: &str, mine: bool) -> Value {
     if !mine { return json!([]) }
     json!([{"id":"rename","label":"Rename","action":"room-rename","value":id},{"id":"delete","label":"Delete room","action":"room-delete","value":id,"confirm":true}])
 }
@@ -5936,6 +5938,7 @@ mod selected_thread_tests {
     #[test]
     #[ignore]
     fn bench_live_scale_sections_projects_hydrate_jump() {
+        let _guard = super::super::sections::proj_row_cache_test_lock();
         use std::time::Instant;
         let now_s: u64 = 1_780_000_000;
         let mut st = State::new();
@@ -6308,6 +6311,7 @@ mod selected_thread_tests {
     #[test]
     #[ignore]
     fn bench_sidebar_sections_jump_projects_far_scale() {
+        let _guard = super::super::sections::proj_row_cache_test_lock();
         use std::time::Instant;
         let now_s: u64 = 1_780_000_000;
         let mut st = State::new();

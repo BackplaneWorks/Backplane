@@ -28,6 +28,16 @@ class MobileSectionsTest {
         assertEquals("", r.settle)
     }
 
+    @Test fun aProjectsRoomsAreUnderItAndFoldWithItAndTheRestAreInCrew() {
+        val rooms = """"rooms":[{"id":"hub1|r1","kind":"room","name":"Layout","project":"Amp","delete":true,"mark":{"short":"mini"}}]"""
+        val p = row("""{"id":"p1","key":"k1","kind":"project","title":"Amp",$rooms}""")
+        assertEquals(listOf(DataClient.Room("r1", "Layout", "mini", true, "Amp")), p.shownRooms)
+        assertTrue(p.copy(folded = true).shownRooms.isEmpty())
+        // bots.list says each room's project; an older hub says none and every room stays in Crew
+        val all = DataClient.Room.list(JSONArray("""[{"id":"r1","name":"Layout","project":"p1"},{"id":"r2","name":"Bots","project":""},{"id":"r3","name":"Old hub"}]"""))
+        assertEquals(listOf("r2", "r3"), DataClient.Room.crew(all).map { it.id })
+    }
+
     @Test fun partitionsInboxAndBenchAndComputesQuickJump() {
         val raw = JSONArray(
             """[

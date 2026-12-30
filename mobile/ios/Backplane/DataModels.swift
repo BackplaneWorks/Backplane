@@ -577,8 +577,12 @@ struct DRoom: Codable, Equatable, Hashable, Identifiable {
     var id: String; var name: String
     var mark: DMark?     // a room of a linked machine: where it is
     var delete: Bool = false // the hub offers Delete room for it (a room of this hub)
-    enum CodingKeys: String, CodingKey { case id, name, mark, delete }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); name = c.str(.name); mark = try? c.decode(DMark.self, forKey: .mark); delete = c.bool(.delete) }
+    var project: String = "" // the one project it belongs to, whose row lists it; "" for a room of no one project (an older hub sends none)
+    enum CodingKeys: String, CodingKey { case id, name, mark, delete, project }
+    // (a sections row's id is "<hub>|<room>": the room's own id is what its page opens with)
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id).split(separator: "|").last.map(String.init) ?? ""; name = c.str(.name); mark = try? c.decode(DMark.self, forKey: .mark); delete = c.bool(.delete); project = c.str(.project) }
+    /// The Crew list's rooms: those of no one project. A project's are under its row (`DSecRow.shownRooms`).
+    static func crew(_ rooms: [DRoom]) -> [DRoom] { rooms.filter(\.project.isEmpty) }
 }
 struct DDirectory: Decodable { var bots: [DBot]; var rooms: [DRoom]
     enum CodingKeys: String, CodingKey { case bots, rooms }

@@ -543,7 +543,20 @@ pub async fn directory(hub: &Arc<Hub>) -> serde_json::Value {
         let (mood, note) = crate::present::screen::away_word(crate::present::screen::home_is_cloud(&hub.setting("home.at").await.unwrap_or_default(), &hub.setting(crate::net::alwayson::SETTING).await.unwrap_or_default()));
         b["mood"] = serde_json::json!(mood); b["note"] = serde_json::json!(note);
     }
+    room_projects(hub, &mut rooms);
     serde_json::json!({"bots":bots,"rooms":rooms})
+}
+/// Each room's `project`: the one project it belongs to (`State::room_project`), whose sidebar row lists it, "" for a room of no one project.
+/// This hub's state says it of this hub's rooms, a linked machine's mirror of that machine's (the presenter's Crew list reads the same: present/screen.rs `room_rows`).
+fn room_projects(hub: &Arc<Hub>, rooms: &mut [Value]) {
+    if rooms.is_empty() { return }
+    let Some(pol) = crate::statehost::policy_for(hub) else { return };
+    hub.mirrors().shown(|far| pol.with_state(|st| for r in rooms.iter_mut() {
+        let id = r["id"].as_str().unwrap_or("");
+        let of = |s: &crate::state::State| s.rooms_nav.get(id).map(|n| s.room_project(n).unwrap_or("").to_string());
+        let p = of(st).or_else(|| far.iter().find_map(|(_, f)| of(f))).unwrap_or_default();
+        r["project"] = json!(p);
+    }));
 }
 /// A linked machine's rooms as listed here: a room shared across machines is kept on each under the same id, and this machine's copy is the one listed
 pub fn far_rooms(rows: Vec<Value>, here: &std::collections::HashSet<String>) -> Vec<Value> { rows.into_iter().filter(|r| !here.contains(&crate::net::far::local(r["id"].as_str().unwrap_or("")))).collect() }
