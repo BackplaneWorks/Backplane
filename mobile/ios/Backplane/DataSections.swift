@@ -814,7 +814,7 @@ struct DataProjectPageView: View {
                 // under the threads, as the desktop's project page: its README (when it has one) and its goal and notes, folded, read-only
                 if let p = project {
                     if let r = readme { DataProjectNote(title: Tr.k("gpui.readme").uppercased(), tag: "readme", empty: "", project: p.id) { r }.dataRow(BackplaneDesign.background) }
-                    if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an"), project: p.id) { await client.projectIntent(p.id) }.dataRow(BackplaneDesign.background) }
+                    if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an"), project: p.id, online: client.conn == .online) { try await client.projectIntent(p.id) }.id(p.id).dataRow(BackplaneDesign.background) }
                 }
             } else if !read.failed { DLoading(text: Tr.t("Loading…")).dataRow(BackplaneDesign.background) }
         }
@@ -872,9 +872,10 @@ struct DataProjectNote: View {
     let tag: String
     let empty: String
     var project = ""
-    let load: () async -> String
+    var online = true
+    let load: () async throws -> String
     @State private var open = false
-    @State private var text: String?
+    @State private var result = ProjectNoteRead.loading
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { open.toggle() } label: {
@@ -885,12 +886,25 @@ struct DataProjectNote: View {
                 }.frame(minHeight: 40).contentShape(Rectangle())
             }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.project.page.\(tag)")
             if open {
-                if let t = text {
+                switch result {
+                case .ready(let t):
                     if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(verbatim: streamed(empty)).dui(13).foregroundStyle(BackplaneDesign.faint) }
                     else { DataMarkdown(text: t, thread: project.isEmpty ? "" : "project-home-\(project)", project: project).accessibilityIdentifier("data.project.page.\(tag).text") }
-                } else { Text(Tr.t("Loading…")).dui(13).foregroundStyle(BackplaneDesign.faint) }
+                case .loading: Text(Tr.t("Loading…")).dui(13).foregroundStyle(BackplaneDesign.faint)
+                case .failed(let problem): Text(Tr.t(problem)).dui(13).foregroundStyle(BackplaneDesign.bad)
+                }
             }
         }.padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 2)
-        .task(id: open) { if open && text == nil { text = await load() } }
+        .task(id: [open, online]) {
+            guard open, result.needsRead else { return }
+            guard online else { result = .failed("Not connected to the hub."); return }
+            result = .loading
+            do {
+                let value = try await load()
+                if !Task.isCancelled { result = .ready(value) }
+            } catch {
+                if !Task.isCancelled { result = .failed(error.localizedDescription) }
+            }
+        }
     }
 }

@@ -2590,8 +2590,8 @@ final class DataClient {
     func buyOf(_ thread: String) async -> DBuy? { guard has("buy") else { return nil }; return (try? await call("thread.buy", ["thread": thread], as: DBuyReply.self))?.buy }
     /// Buy it on a project's page: the hub's button for the project, naming the thread it buys from (`thread.buy {project}`); nil when there is nothing to buy.
     /// A project's goal and notes as written (`.backplane/intent.md`, feature `projecthome`'s `project.home`); "" when there are none.
-    func projectIntent(_ project: String) async -> String {
-        guard has("projecthome"), let r = try? await call("project.home", ["project": project], as: DProjectHome.self) else { return "" }
+    func projectIntent(_ project: String) async throws -> String {
+        let r: DProjectHome = try await call("project.home", ["project": project])
         return r.intent
     }
     /// A project's board files (paths from its root, the project's own first; `project.home`), as the desktop's project page lists them.
