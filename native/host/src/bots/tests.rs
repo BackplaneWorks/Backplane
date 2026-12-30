@@ -830,13 +830,14 @@ async fn call_hook(hub: &Arc<Hub>, hid: &str, hs: Vec<(String, String)>, body: &
 
 // ---- bots across linked machines (bots/far.rs): two hubs, each with its Bots, wired to each other through an OwnerLink that calls the other's `far_received`
 // (the route's own gate, "only a link that is one of the owner's own", is net/rpc/tests.rs)
-struct Wire { to: std::sync::OnceLock<Arc<Bots>>, as_link: String, peer_name: String, up: std::sync::atomic::AtomicBool, seen: StdMutex<Vec<String>>, hold: Hold }
+struct Wire { to: std::sync::OnceLock<Arc<Bots>>, as_link: String, peer_name: String, up: std::sync::atomic::AtomicBool, seen: StdMutex<Vec<String>>, hold: Hold,
+    /** the machine finder has taken the other one from its list */ unlisted: std::sync::atomic::AtomicBool }
 /// `bots.hello` held while `on` (a slow machine, made exact): `waiting` counts the ones that arrived
 #[derive(Default)] struct Hold { on: std::sync::atomic::AtomicBool, waiting: std::sync::atomic::AtomicUsize }
 impl mail::owner::OwnerLink for Wire {
     fn post<'a>(&'a self, link: &'a str, body: String) -> Fut<'a, Option<(u16, String)>> {
         Box::pin(async move {
-            if link != "L1" || !self.up.load(std::sync::atomic::Ordering::SeqCst) { return None }
+            if link != "L1" || !self.up.load(std::sync::atomic::Ordering::SeqCst) || self.unlisted.load(std::sync::atomic::Ordering::SeqCst) { return None }
             let o: Value = serde_json::from_str(&body).unwrap(); let (m, p) = (o["m"].as_str().unwrap().to_string(), o["p"].clone());
             self.seen.lock().unwrap().push(m.clone());
             if m == "bots.hello" && self.hold.on.load(std::sync::atomic::Ordering::SeqCst) {
@@ -851,17 +852,17 @@ impl mail::owner::OwnerLink for Wire {
             Some(to.far_received(&self.as_link, &m, &p).await)
         })
     }
-    fn machines(&self) -> Vec<(String, String, String)> { vec![("L1".into(), self.peer_name.clone(), "http://x".into())] }
+    fn machines(&self) -> Vec<(String, String, String)> { if self.unlisted.load(std::sync::atomic::Ordering::SeqCst) { return vec![] } vec![("L1".into(), self.peer_name.clone(), "http://x".into())] }
 }
-struct Two { ba: Arc<Bots>, ra: Arc<Rec>, bb: Arc<Bots>, rb: Arc<Rec>, ada: String, bob: String, wa: Arc<Wire>, ha: crate::hub::TestHub, hb: crate::hub::TestHub }
+struct Two { ba: Arc<Bots>, ra: Arc<Rec>, bb: Arc<Bots>, rb: Arc<Rec>, ada: String, bob: String, wa: Arc<Wire>, wb: Arc<Wire>, ha: crate::hub::TestHub, hb: crate::hub::TestHub }
 async fn two(tag: &str) -> Two {
     let (ha, ba, ra) = start(&format!("far{tag}A"), "").await; let (hb, bb, rb) = start(&format!("far{tag}B"), "").await;
-    let wa = Arc::new(Wire { to: Default::default(), as_link: "L1".into(), peer_name: "deskB".into(), up: true.into(), seen: Default::default(), hold: Default::default() });
-    let wb = Arc::new(Wire { to: Default::default(), as_link: "L1".into(), peer_name: "deskA".into(), up: true.into(), seen: Default::default(), hold: Default::default() });
+    let wa = Arc::new(Wire { to: Default::default(), as_link: "L1".into(), peer_name: "deskB".into(), up: true.into(), seen: Default::default(), hold: Default::default(), unlisted: false.into() });
+    let wb = Arc::new(Wire { to: Default::default(), as_link: "L1".into(), peer_name: "deskA".into(), up: true.into(), seen: Default::default(), hold: Default::default(), unlisted: false.into() });
     wa.to.set(bb.clone()).ok(); wb.to.set(ba.clone()).ok();
-    ba.set_owner_link(wa.clone()); bb.set_owner_link(wb); ba.far_start(); bb.far_start();
+    ba.set_owner_link(wa.clone()); bb.set_owner_link(wb.clone()); ba.far_start(); bb.far_start();
     let (ada, bob) = (bot(&ha, "ada").await, bot(&hb, "bob").await);
-    Two { ha, ba, ra, hb, bb, rb, ada, bob, wa }
+    Two { ha, ba, ra, hb, bb, rb, ada, bob, wa, wb }
 }
 fn thread_of(hub: &Arc<Hub>, bot: &str) -> String { log(hub).iter().find(|e| e["$"] == "BotSet" && e["id"] == bot).unwrap()["thread"].as_str().unwrap().to_string() }
 fn posts(hub: &Arc<Hub>, room: &str) -> Vec<(String, String)> { log(hub).iter().filter(|e| e["$"] == "RoomPosted" && e["room"] == room).map(|e| (e["from"].as_str().unwrap().to_string(), e["text"].as_str().unwrap().to_string())).collect() }
@@ -914,6 +915,114 @@ async fn room_images_reach_remote_bots_in_plain_rooms() {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     panic!("remote bot did not receive image");
+}
+/// The room `lab` of ada on A and bob on B, on both; and what B has of it
+async fn lab(t: &Two) -> String {
+    assert!(t.ba.tool_call(&thread_of(&t.ha, &t.ada), "room_create", &json!({"name":"lab","members":"bob@deskB"})).await.0);
+    until(&t.hb, |l| l.iter().any(|e| e["$"] == "RoomSet")).await;
+    log(&t.ha).iter().find(|e| e["$"] == "RoomSet").unwrap()["id"].as_str().unwrap().to_string()
+}
+fn texts(hub: &Arc<Hub>, room: &str) -> Vec<String> { posts(hub, room).into_iter().map(|p| p.1).collect() }
+fn up(t: &Two, on: bool) { t.wa.up.store(on, std::sync::atomic::Ordering::SeqCst) }
+/// What A noted of posts that B misses: the notes in the log, the newest last ("" once B has all)
+fn missing(hub: &Arc<Hub>) -> Vec<String> { log(hub).iter().filter(|e| e["$"] == "SettingSet" && e["key"].as_str().unwrap().starts_with("room.xout.L1.")).map(|e| e["value"].as_str().unwrap().to_string()).collect() }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn posts_for_a_machine_that_is_away_reach_it_in_order_when_it_is_back() {
+    let t = two("kept").await; let room = lab(&t).await; let th = thread_of(&t.ha, &t.ada);
+    let say = |x: &'static str| { let (b, th) = (t.ba.clone(), th.clone()); async move { let (ok, r) = b.tool_call(&th, "room_post", &json!({"room":"lab","text":x})).await; assert!(ok, "{r}") } };
+    say("one").await; until(&t.hb, |l| l.iter().any(|e| e["text"] == "one")).await;
+    up(&t, false); say("two").await; until(&t.ha, |_| missing(&t.ha).len() == 1).await; say("three").await;
+    // still away: nothing is lost by asking
+    t.ba.far_behind_tick().await; assert_eq!(missing(&t.ha).len(), 1);
+    // back, and a newer post comes before the tick: it does not go ahead of the two
+    up(&t, true); say("four").await; tokio::time::sleep(std::time::Duration::from_millis(300)).await; assert_eq!(texts(&t.hb, &room), ["one"]);
+    t.ba.far_behind_tick().await;
+    until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.is_empty())).await;
+    assert_eq!(texts(&t.hb, &room), ["one", "two", "three", "four"]); assert_eq!(missing(&t.ha).len(), 2, "one note when it began, one at its end");
+    say("five").await; until(&t.hb, |l| l.iter().any(|e| e["text"] == "five")).await;
+    let th_b = thread_of(&t.hb, &t.bob);
+    for _ in 0..200 { if t.rb.got.lock().unwrap().iter().filter(|g| g.0 == th_b).count() >= 5 { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    let heard: Vec<String> = t.rb.got.lock().unwrap().iter().filter(|g| g.0 == th_b).map(|g| g.2.clone()).collect(); assert_eq!(heard.len(), 5, "bob hears each once: {heard:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_room_made_while_the_other_machine_is_away_is_there_with_its_posts_when_it_is_back() {
+    let t = two("kept-new").await; up(&t, false);
+    let (ok, r) = t.ba.tool_call(&thread_of(&t.ha, &t.ada), "bot_send", &json!({"to":"bob@deskB","text":"build the board","topic":"board"})).await; assert!(ok, "{r}");
+    until(&t.ha, |_| missing(&t.ha).iter().any(|x| x.starts_with('+'))).await; assert!(!log(&t.hb).iter().any(|e| e["$"] == "RoomSet"));
+    up(&t, true); t.ba.far_behind_tick().await;
+    until(&t.hb, |l| l.iter().any(|e| e["$"] == "RoomPosted" && e["text"] == "build the board")).await;
+    until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.is_empty())).await;
+    let th_b = thread_of(&t.hb, &t.bob);
+    for _ in 0..200 { if t.rb.got.lock().unwrap().iter().any(|g| g.0 == th_b) { return } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    panic!("bob was not woken");
+}
+
+/// A machine that is off leaves the machine finder's list at its next pass, long before most posts: they are kept all the same, with a room made then. Not
+/// for a link that is not the owner's own machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn posts_are_kept_for_a_machine_the_finder_no_longer_lists() {
+    let t = two("kept-off").await; let room = lab(&t).await; let th = thread_of(&t.ha, &t.ada); let off = |on: bool| { up(&t, !on); t.wa.unlisted.store(on, std::sync::atomic::Ordering::SeqCst) };
+    let say = |x: &'static str| { let (b, th) = (t.ba.clone(), th.clone()); async move { let (ok, r) = b.tool_call(&th, "room_post", &json!({"room":"lab","text":x})).await; assert!(ok, "{r}") } };
+    t.ha.commit(&json!({"$":"PeerSet","id":"L1","name":"deskB","url":"http://x","revoked":false,"at":1})).await.unwrap();
+    off(true); say("a stranger's link").await; tokio::time::sleep(std::time::Duration::from_millis(1100)).await; assert!(missing(&t.ha).is_empty()); // (since when is kept in whole seconds: the next one is said in another)
+    t.ha.commit(&json!({"$":"SettingSet","key":"peer.own.L1","value":"approved","at":1})).await.unwrap();
+    say("one").await; until(&t.ha, |_| missing(&t.ha).len() == 1).await; say("two").await;
+    let r = rpc(&t.ha, "bots.room", json!({"room":"new","name":"new","members":format!("{}\nbob@deskB", t.ada)})).await; assert_eq!(r["ok"], true, "{r}");
+    until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.starts_with('+'))).await;
+    let r = rpc(&t.ha, "bots.post", json!({"room":"new","text":"first"})).await; assert_eq!(r["ok"], true, "{r}");
+    t.ba.far_behind_tick().await; assert_eq!(missing(&t.ha).len(), 2, "nothing is given up while it is away");
+    off(false); t.ba.far_behind_tick().await;
+    until(&t.hb, |_| texts(&t.hb, &room).len() == 2 && texts(&t.hb, "new").len() == 1).await; assert_eq!(texts(&t.hb, &room), ["one", "two"]);
+    until(&t.ha, |_| missing(&t.ha).iter().filter(|x| x.is_empty()).count() == 2).await;
+}
+
+/// A hub that has just started does not know its owner's machines for some seconds and refuses the room (403): the posts wait, and are not taken for refused.
+/// One that goes on refusing means it: it is not asked every minute for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn posts_wait_for_a_machine_that_has_just_started() {
+    let t = two("kept-new-start").await; let room = lab(&t).await; let th = thread_of(&t.ha, &t.ada); let knows = |on: bool| t.wb.unlisted.store(!on, std::sync::atomic::Ordering::SeqCst);
+    let say = |x: &'static str| { let (b, th) = (t.ba.clone(), th.clone()); async move { let (ok, r) = b.tool_call(&th, "room_post", &json!({"room":"lab","text":x})).await; assert!(ok, "{r}") } };
+    knows(false); say("one").await; until(&t.ha, |_| missing(&t.ha).len() == 1).await; say("two").await;
+    let asked = || t.wa.seen.lock().unwrap().iter().filter(|m| *m == "bots.room_post").count();
+    let n = asked(); t.ba.far_behind_tick().await; for _ in 0..200 { if asked() > n { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await; assert_eq!((asked(), missing(&t.ha).len()), (n + 1, 1), "asked once, still noted, nothing written again");
+    knows(true); t.ba.far_behind_tick().await; until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.is_empty())).await;
+    assert_eq!(texts(&t.hb, &room), ["one", "two"]);
+    knows(false); say("three").await; until(&t.ha, |_| missing(&t.ha).len() == 3).await;
+    for _ in 0..10 { let n = asked(); t.ba.far_behind_tick().await; for _ in 0..200 { if asked() > n { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
+    until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.is_empty())).await; let n = asked();
+    t.ba.far_behind_tick().await; tokio::time::sleep(std::time::Duration::from_millis(200)).await; assert_eq!(asked(), n, "no more after that");
+}
+
+/// Hours later the talk is over: what was said is in the room, and nobody is woken for it. Of a long absence the newest posts come, and none that is days old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn old_posts_come_as_history_and_only_so_many() {
+    let t = two("kept-old").await; let room = lab(&t).await; let now = now_s(); up(&t, false);
+    let old = |id: String, ago: u64| json!({"$":"RoomPosted","id":id,"room":room,"from":"ada","text":id,"hop":0,"at":now - ago});
+    t.ha.commit(&old("days".into(), 4 * 86_400)).await.unwrap(); until(&t.ha, |_| missing(&t.ha).len() == 1).await;
+    for i in 0..3 { t.ha.commit(&old(format!("p{i}"), 7200)).await.unwrap(); }
+    up(&t, true); t.ba.far_behind_tick().await; until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.is_empty())).await;
+    assert_eq!(texts(&t.hb, &room), ["p0", "p1", "p2"]);
+    up(&t, false); t.ha.commit(&old("q0".into(), 7200)).await.unwrap(); until(&t.ha, |_| missing(&t.ha).len() == 3).await;
+    for i in 1..60 { t.ha.commit(&old(format!("q{i}"), 7200)).await.unwrap(); }
+    up(&t, true); t.ba.far_behind_tick().await; until(&t.ha, |_| missing(&t.ha).last().is_some_and(|x| x.is_empty())).await;
+    let has = texts(&t.hb, &room); assert_eq!((has.len(), has[3].as_str(), has.last().unwrap().as_str()), (53, "q10", "q59"));
+    // a machine from before this one sends them with their own hop: the time says it, and no mail is made of it either
+    t.hb.commit(&json!({"$":"SettingSet","key":"mail.on","value":"on","at":now})).await.unwrap();
+    let p = json!({"room":room,"msg":"late","from":"ada","text":"late","hop":0,"at":now - 7200});
+    for _ in 0..2 { assert_eq!(t.bb.far_received("L1", "bots.room_post", &p).await.0, 200) }
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let l = log(&t.hb); assert_eq!(l.iter().filter(|e| e["$"] == "RoomPosted" && e["text"] == "late").count(), 1, "sent twice, there once");
+    assert!(l.iter().all(|e| e["$"] != "RoomPosted" || (e["held"] == "backstop" && e["wakes"].is_null()))); assert!(!l.iter().any(|e| e["$"] == "MailPosted" || e["$"] == "BotWoke"));
+    assert!(t.rb.got.lock().unwrap().is_empty(), "nobody is woken");
+}
+
+/// Two transfers of one picture at once: both are answered well, and the picture is whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn one_picture_sent_twice_at_once_arrives() {
+    use base64::{engine::general_purpose::STANDARD, Engine}; use sha2::Digest;
+    let t = two("pic-twice").await; let room = lab(&t).await;
+    let mut png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=").unwrap(); png.resize(200 << 10, 7);
+    let id = format!("{}.png", hex::encode(sha2::Sha256::digest(&png))); let half = 144 << 10;
+    let part = |n: usize| { let (from, data) = if n == 0 { (0, &png[..half]) } else { (half, &png[half..]) }; json!({"room":room,"mirror":false,"id":id,"offset":from,"last":n == 1,"data":STANDARD.encode(data)}) };
+    for (who, n) in [("first", 0), ("second", 0), ("first", 1), ("second", 1), ("a third", 0), ("a third", 1)] { let r = t.bb.far_received("L1", "bots.swarm_image", &part(n)).await; assert_eq!(r.0, 200, "{who}, part {n}: {}", r.1) }
+    assert_eq!(crate::files::room_images::read(&t.hb.cfg.home, &room, &id).unwrap(), png);
 }
 fn sorted(s: &str) -> Vec<String> { let mut v: Vec<String> = s.lines().map(str::to_string).collect(); v.sort(); v }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn bot_send_to_name_at_machine_opens_a_shared_room_and_the_plane_of_the_other_machine_reads() {

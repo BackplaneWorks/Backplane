@@ -1278,6 +1278,11 @@ queued for it.
   machine naming its id (409), nor takes a post for one it does not share (403).
 - **Posts.** A post here (a bot's or the person's) is sent as `bots.room_post {room, msg, from, text, hop}`; the other hub logs it as
   from `name@<machine>`, wakes its own members, and never sends it back. The depth bound counts as for local posts.
+- **A machine that is away.** The hub notes since when a machine misses a room (`room.xout.<link>.<room>`), and the minute tick
+  sends it what it missed once it answers, oldest first and before anything newer: the newest 50 posts, none older than 3 days. A
+  post that arrives more than an hour late is history: it is in the room and wakes nobody. It shows at the time it arrived.
+  This also holds for an approved machine that the machine finder has taken off its list. A machine that refuses the room is asked
+  again for ten minutes: a hub that has just started does not know its owner's machines yet.
 - **Joining and leaving.** `room_join` and `room_leave` change the caller's own membership; with `machine` they ask the machine the
   room lives on (`bots.room_join`, `bots.room_leave`), and the room is copied back. `bot_list` shows the bots of linked machines as
   `name@machine`.

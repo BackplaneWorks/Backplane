@@ -10,6 +10,8 @@ pub struct Pending { wakes: Vec<Wake>, filing: Option<(Vec<String>, String)>, no
     /// the member threads that hear it (batched: `swarm::give`), and those among them it is urgent for (the person's post, a mention)
     pub(super) threads: Vec<String>, pub(super) urgent: Vec<String> }
 impl Pending {
+    /// History (a post that came hours late): no mail is made of it, which would wake a bot after all.
+    pub(super) fn unfiled(&mut self) { self.filing = None }
     /// Only derived deliveries receive instructions, never the person's RoomPosted text.
     pub(super) fn add_person_hint(&mut self, hint: &str) {
         if hint.is_empty() { return }

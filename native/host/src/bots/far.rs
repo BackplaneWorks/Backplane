@@ -7,6 +7,8 @@
 //! "wire" members name bots as the other machine reads them: a bot of the sender is `name@<link>`, a bot of the receiver is its bare name, a bot of a third machine is
 //! `name@<mid>` (the machine id, `mesh.rs`: a link id is made per pair, so a third machine cannot be named by one). Every machine with members in a room is sent its changes and
 //! posts directly by the machine they happen on (a full mesh, no relay); a state a machine already holds is not applied again, so nothing loops. A post is logged on the receiving machine as from `name@<machine>` and heard by that machine's members; it is never sent back (a post from `x@y` is not forwarded).
+//! A machine that is away when something is posted gets it later: the room's posts are in the log, so only since when it misses some is kept
+//! (`behind_key`), and the minute tick sends them once that machine answers (`far_catch_up`), before any newer post.
 //! Nothing here is accepted from a link that is not the owner's own (the route refuses it first).
 use super::{post::RoomRef, rpc::{now_s, Bots}};
 use crate::api::Observer;
@@ -20,9 +22,26 @@ pub(super) fn gs<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value
 /// commit that stored it has seen it (so that change is not sent back: several can be waiting, one per sync); and each room's changes still to forward, in commit order.
 #[derive(Default)]
 pub struct FarState { sent: Mutex<HashMap<(String, String), String>>, applied: Mutex<HashMap<(String, String), Vec<String>>>,
+    /// how many times in a row a machine that answers said a room is not shared with it, by (room, link)
+    refused: Mutex<HashMap<(String, String), u32>>,
     queue: Mutex<HashMap<String, std::collections::VecDeque<Value>>>, pub(super) mesh: super::mesh::MeshState }
 /// The most applied changes from one machine to one room kept waiting for their forward (a commit that failed leaves its entry; these go first)
 const APPLIED_MAX: usize = 16;
+/// What a machine that was away is sent of a room: at most so many of its newest posts, none older than this (s)
+const KEPT: usize = 50;
+const KEPT_AGE: u64 = 3 * 86_400;
+/// A post that arrives later than this (s) is history: it is in the room there, and wakes nobody (`missed.rs` has the same hour). Two linked
+/// clocks are never further apart than net/sign.rs `WINDOW`, or nothing passes between them.
+const LATE: u64 = 3600;
+/// Since when (s) the machine at `link` misses what was posted in `room`, "" for nothing; "+" before it: it was not sent the room's last change either.
+fn behind_key(link: &str, room: &str) -> String { format!("{BEHIND}{link}.{room}") }
+const BEHIND: &str = "room.xout.";
+/// What became of a post sent to another machine
+enum Sent { Taken, Refused(u16), /** not taken now: its answer, if any */ Away(Option<u16>) }
+/// (403, 409: a hub that has just started does not know its owner's machines yet, and says for some seconds that the room is not shared with this one)
+fn away(code: Option<u16>) -> bool { code.is_none_or(|c| matches!(c, 403 | 408 | 409 | 429) || c >= 500) }
+/// So many minutes in a row a machine may refuse a room that way; then it means it
+const REFUSED_MAX: u32 = 10;
 
 /// Registered on the hub once the bots and the transport exist: a committed room change or post goes to the machine that has members in it.
 pub struct FarOut(pub Weak<Bots>);
@@ -31,17 +50,20 @@ impl Observer for FarOut {
         let ev: Vec<Value> = events.iter().filter(|e| matches!(e["$"].as_str(), Some("RoomSet" | "RoomDeleted" | "RoomPosted"))).cloned().collect();
         if ev.is_empty() { return }
         let Some(b) = self.0.upgrade() else { return };
-        // one room's changes go out in the order they were committed (a forward reads the room as it is then, so a later one never overtakes an earlier one
-        // with newer state); rooms do not wait for each other. A room with no drain running starts one; it ends when the room's queue is empty.
-        let mut start: Vec<String> = vec![];
-        { let mut q = b.far.queue.lock().unwrap();
-          for e in ev { let room = if gs(&e, "$") == "RoomPosted" { gs(&e, "room") } else { gs(&e, "id") }.to_string();
-              let d = q.entry(room.clone()).or_default(); if d.is_empty() && !start.contains(&room) { start.push(room) } d.push_back(e) } }
-        for room in start { let b = b.clone(); tokio::spawn(async move { b.far_drain(&room).await }); }
+        b.far_queue(ev);
     }
 }
 
 impl Bots {
+    fn far_queue(self: &Arc<Self>, ev: Vec<Value>) {
+        // one room's changes go out in the order they were committed (a forward reads the room as it is then, so a later one never overtakes an earlier one
+        // with newer state); rooms do not wait for each other. A room with no drain running starts one; it ends when the room's queue is empty.
+        let mut start: Vec<String> = vec![];
+        { let mut q = self.far.queue.lock().unwrap();
+          for e in ev { let room = if gs(&e, "$") == "RoomPosted" { gs(&e, "room") } else { gs(&e, "id") }.to_string();
+              let d = q.entry(room.clone()).or_default(); if d.is_empty() && !start.contains(&room) { start.push(room) } d.push_back(e) } }
+        for room in start { let b = self.clone(); tokio::spawn(async move { b.far_drain(&room).await }); }
+    }
     /// Start forwarding rooms (called by the net lane after `set_owner_link`)
     pub fn far_start(self: &Arc<Self>) { self.hub.register_observer(Arc::new(FarOut(Arc::downgrade(self)))); }
     /// The owner's machines linked to this one: (link id, name, address)
@@ -61,6 +83,25 @@ impl Bots {
     pub fn remote_link(&self, members: &[String]) -> Vec<String> {
         let mut v: Vec<String> = vec![];
         for m in members { if let Some((_, mach)) = m.rsplit_once('@') { if let Some(l) = self.machine_link(mach) { if !v.contains(&l) { v.push(l) } } } }
+        v
+    }
+    /// The links of `name@machine` members on machines of the owner's that are linked but not listed now: the machine finder takes one that is off from
+    /// its list at its next pass. Known by the links in the log (approved, not revoked, sync not set off).
+    async fn unlisted_link(&self, members: &[String]) -> Vec<String> {
+        let mut v: Vec<String> = vec![];
+        for mach in members.iter().filter_map(|m| m.rsplit_once('@')).map(|(_, mach)| mach) {
+            if self.machine_link(mach).is_some() { continue }
+            let (word, was) = (super::mesh::word(mach), self.x_link_away(mach));
+            let hits: Vec<(String, String)> = { let w = self.world_read().await; w.peers.values().filter(|p| !p.revoked && (p.id == mach || was.as_deref() == Some(p.id.as_str())
+                || p.name.eq_ignore_ascii_case(mach) || (!word.is_empty() && super::mesh::word(&p.name) == word))).map(|p| (p.id.clone(), p.name.clone())).collect() };
+            for (id, name) in hits {
+                // (the hub's settings: the bots' world keeps neither of these)
+                let own = self.hub.setting(&format!("peer.own.{id}")).await.unwrap_or_default();
+                if !matches!(own.as_str(), "approved" | "owner" | "pair" | "tailnet") || self.hub.setting(&crate::net::machines::sync_key(&name)).await.as_deref() == Some("off") { continue }
+                if !v.contains(&id) { v.push(id) }
+                break
+            }
+        }
         v
     }
     /// The members as machine `link` reads them (see `mesh::member_out`). A member on a third machine whose id is not known is left out.
@@ -101,9 +142,10 @@ impl Bots {
         }
     }
     pub async fn far_forward(self: &Arc<Self>, events: Vec<Value>) {
-        if self.machines().is_empty() { return }
+        if self.machines().is_empty() && self.world_read().await.peers.values().all(|p| p.revoked) { return }
         for e in events {
             let (kind, room) = (gs(&e, "$").to_string(), if gs(&e, "$") == "RoomPosted" { gs(&e, "room").to_string() } else { gs(&e, "id").to_string() });
+            if kind == "FarBehind" { self.far_catch_up(&room, gs(&e, "link")).await; continue }
             let (members, name, life) = { let w = self.world_read().await; match w.rooms.get(&room) { Some(r) => (r.members.clone(), r.name.clone(), (r.ephemeral, r.closed)), None => continue } };
             let had: Vec<String> = self.far.sent.lock().unwrap().keys().filter(|(r, _)| *r == room).map(|(_, l)| l.clone()).collect();
             let now_links = if kind == "RoomDeleted" { vec![] } else { self.remote_link(&members) };
@@ -111,17 +153,11 @@ impl Bots {
                 "RoomPosted" => {
                     if gs(&e, "from").contains('@') || room.starts_with("dm:") { continue }
                     for l in now_links {
-                        let mut post = json!({"room":room,"msg":gs(&e, "id"),"from":gs(&e, "from"),"text":gs(&e, "text"),"hop":e["hop"],"at":e["at"]});
-                        if let Some(images) = e.get("attachments") {
-                            if let Err((_, why)) = self.send_room_images(&l, &room, images).await {
-                                eprintln!("bots: images for room {room} were not taken by {l}: {why}");
-                                continue
-                            }
-                            post["attachments"] = images.clone();
-                        }
-                        let r = self.far_send(&l, "bots.room_post", post).await;
-                        if !matches!(r, Some((200, _))) { eprintln!("bots: a post in room {room} was not taken by {l}: {r:?}") }
+                        // it misses earlier ones: this one goes after them
+                        if !self.far_behind(&l, &room).await.is_empty() { continue }
+                        if let Sent::Away(_) = self.far_post(&l, &room, &e).await { self.far_set_behind(&l, &room, e["at"].as_u64().unwrap_or_else(now_s).to_string()).await }
                     }
+                    for l in self.unlisted_link(&members).await { if self.far_behind(&l, &room).await.is_empty() { self.far_set_behind(&l, &room, e["at"].as_u64().unwrap_or_else(now_s).to_string()).await } }
                 }
                 _ => {
                     let live: Vec<String> = if kind == "RoomDeleted" { vec![] } else { now_links.clone() };
@@ -147,11 +183,106 @@ impl Bots {
                         if gone && kind != "RoomDeleted" && !self.far.sent.lock().unwrap().contains_key(&key) { continue }
                         let r = self.far_send(&l, "bots.room_sync", json!({"room":room,"name":name,"members":wire,"deleted":gone,"ephemeral":life.0,"closed":life.1})).await;
                         if matches!(r, Some((200, _))) { if gone { self.far.sent.lock().unwrap().remove(&key); } else { self.far.sent.lock().unwrap().insert(key, sig); } }
-                        else { eprintln!("bots: room {room} was not taken by {l}: {r:?}") }
+                        else {
+                            eprintln!("bots: room {room} was not taken by {l}: {r:?}");
+                            if !gone && away(r.map(|r| r.0)) { self.far_behind_room(&l, &room, &e).await }
+                        }
                     }
+                    if kind != "RoomDeleted" { for l in self.unlisted_link(&members).await { self.far_behind_room(&l, &room, &e).await } }
                 }
             }
         }
+    }
+
+    /// A post of this machine's sent to `link`, its pictures first. One that is history by now goes with a hop past the backstop, which every
+    /// version there puts in the room without waking anyone.
+    async fn far_post(&self, link: &str, room: &str, e: &Value) -> Sent {
+        let late = e["at"].as_u64().is_some_and(|at| at + LATE < now_s());
+        let hop = if late { json!(super::gate::LIMITS.backstop + 1) } else { e["hop"].clone() };
+        let mut post = json!({"room":room,"msg":gs(e, "id"),"from":gs(e, "from"),"text":gs(e, "text"),"hop":hop,"at":e["at"]});
+        if let Some(images) = e.get("attachments") {
+            if let Err((away, why)) = self.send_room_images(link, room, images).await {
+                eprintln!("bots: images for room {room} were not taken by {link}: {why}");
+                // (the two answers of a machine that does not know its owner's machines yet: xswarm.rs `x_received`, the route)
+                let yet = why.contains("Not a linked swarm") || why.contains("the owner's own machines");
+                return if away { Sent::Away(None) } else if yet { Sent::Away(Some(403)) } else { Sent::Refused(400) }
+            }
+            post["attachments"] = images.clone();
+        }
+        let r = self.far_send(link, "bots.room_post", post).await;
+        if matches!(r, Some((200, _))) { return Sent::Taken }
+        eprintln!("bots: a post in room {room} was not taken by {link}: {r:?}");
+        match r.map(|r| r.0) { Some(c) if !away(Some(c)) => Sent::Refused(c), c => Sent::Away(c) }
+    }
+    async fn far_behind(&self, link: &str, room: &str) -> String { self.world_read().await.setting(&behind_key(link, room), "") }
+    /// (written by the room's own drain only, one at a time)
+    async fn far_set_behind(&self, link: &str, room: &str, since: String) {
+        if let Err(e) = self.hub.commit(&json!({"$":"SettingSet","key":behind_key(link, room),"value":since,"at":now_s()})).await { eprintln!("bots: room {room}: what {link} misses was not kept: {e:#}") }
+    }
+    /// The machine misses a change of the room too
+    async fn far_behind_room(&self, link: &str, room: &str, e: &Value) {
+        let was = self.far_behind(link, room).await; let since = was.trim_start_matches('+');
+        let next = format!("+{}", if since.is_empty() { e["at"].as_u64().unwrap_or_else(now_s).to_string() } else { since.to_string() });
+        if next != was { self.far_set_behind(link, room, next).await }
+    }
+    /// A machine that answers said (403, 409) the room is not shared with it: whether to ask again at the next tick
+    fn far_ask_again(&self, room: &str, link: &str, code: Option<u16>) -> bool {
+        let mut m = self.far.refused.lock().unwrap(); let key = (room.to_string(), link.to_string());
+        if !matches!(code, Some(403 | 409)) { return true }
+        let n = m.entry(key.clone()).or_default(); *n += 1; let again = *n < REFUSED_MAX;
+        if !again { m.remove(&key); }
+        again
+    }
+    /// The minute tick: each machine that misses posts is asked whether it is there, and if so the rooms' drains send them.
+    pub async fn far_behind_tick(self: &Arc<Self>) {
+        let mut rooms: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        { let w = self.world_read().await;
+          for (k, v) in w.settings.entries_with_prefix(BEHIND) { if let Some((l, r)) = k[BEHIND.len()..].split_once('.').filter(|_| !v.is_empty()) { rooms.entry(l.into()).or_default().push(r.into()) } } }
+        if rooms.is_empty() { return }
+        let here = self.machines();
+        futures_util::future::join_all(rooms.into_iter().filter(|(l, _)| here.iter().any(|m| m.0 == *l)).map(|(l, rooms)| async move {
+            if !matches!(self.far_send(&l, "bots.list", json!({})).await, Some((200, _))) { return }
+            self.far_queue(rooms.into_iter().map(|r| json!({"$":"FarBehind","id":r,"link":l})).collect());
+        })).await;
+    }
+    /// What `link` misses of a room, oldest first (in the room's drain, so nothing newer goes before it). A post it has already is not taken twice there.
+    async fn far_catch_up(&self, room: &str, link: &str) {
+        let behind = self.far_behind(link, room).await; if behind.is_empty() { return }
+        let (fresh, since) = (behind.starts_with('+'), behind.trim_start_matches('+').parse::<u64>().unwrap_or(0));
+        let (r, lines) = { let w = self.world_read().await; (w.room(room).cloned(), w.room_lines.get(room).cloned().unwrap_or_default()) };
+        let Some(r) = r else { return self.far_set_behind(link, room, String::new()).await };
+        if !self.remote_link(&r.members).iter().any(|l| l == link) {
+            if !self.unlisted_link(&r.members).await.iter().any(|l| l == link) { self.far_set_behind(link, room, String::new()).await }
+            return
+        }
+        if fresh {
+            let wire = self.to_wire(link, &r.members).await; let sig = format!("{}\n{}\n{:?}", r.name, wire.join("\n"), (r.ephemeral, r.closed));
+            match self.far_send(link, "bots.room_sync", json!({"room":room,"name":r.name,"members":wire,"deleted":false,"ephemeral":r.ephemeral,"closed":r.closed})).await {
+                Some((200, _)) => { self.far.sent.lock().unwrap().insert((room.into(), link.into()), sig); }
+                x if away(x.as_ref().map(|x| x.0)) && self.far_ask_again(room, link, x.as_ref().map(|x| x.0)) => return,
+                x => { eprintln!("bots: room {room} was not taken by {link}: {x:?}"); return self.far_set_behind(link, room, String::new()).await }
+            }
+        }
+        let now = now_s();
+        let posts = self.read_room_events_async(&lines, KEPT, "").await;
+        if lines.len() > posts.len() && posts.first().is_some_and(|(_, e)| e["at"].as_u64().unwrap_or(0) > since) { eprintln!("bots: room {room}: {link} was away for more than {KEPT} posts and gets the newest") }
+        for (_, e) in posts {
+            let at = e["at"].as_u64().unwrap_or(0);
+            if at < since || at + KEPT_AGE < now || gs(&e, "from").contains('@') { continue }
+            match self.far_post(link, room, &e).await {
+                Sent::Taken => {}
+                // its copy of the room is gone: deleted there meanwhile, not made again
+                Sent::Refused(404) => break,
+                Sent::Refused(_) => {}
+                Sent::Away(c) => {
+                    if !self.far_ask_again(room, link, c) { break }
+                    let next = at.to_string(); if next != behind { self.far_set_behind(link, room, next).await }
+                    return
+                }
+            }
+        }
+        self.far.refused.lock().unwrap().remove(&(room.to_string(), link.to_string()));
+        self.far_set_behind(link, room, String::new()).await
     }
 
     /// A change from `link` about to be stored: its forward knows it by this state (`members`, or "\0deleted")
@@ -245,8 +376,9 @@ impl Bots {
         let (room, from, text, now) = (gs(p, "room"), gs(p, "from"), gs(p, "text"), now_s());
         if from.is_empty() || (text.is_empty() && !p["attachments"].as_array().is_some_and(|a| !a.is_empty())) { return (400, "empty post".into()) }
         let hop = p["hop"].as_u64().unwrap_or(0);
+        let late = p["at"].as_u64().is_some_and(|at| at > 0 && at + LATE < now);
         let _tx = self.tx_lock().await;
-        let (ev, pending) = {
+        let (ev, mut pending) = {
             let w = self.world_read().await;
             let Some(r) = w.room(room).cloned() else { return (404, "no such room".into()) };
             if !self.remote_link(&r.members).contains(&link.to_string()) { return (403, "that room is not shared with you".into()) }
@@ -255,7 +387,7 @@ impl Bots {
             let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
             let shown = format!("{from}@{}", self.machine_name(link));
             // a linked machine's post: its guards ran there; here a paused room or a hop past the backstop holds it
-            let mut heard = if w.room(&rr.id).map_or(false, |r| r.paused()) { super::post::Heard::held("paused") } else if hop > super::gate::LIMITS.backstop { super::post::Heard::held("backstop") } else { super::post::Heard::live() };
+            let mut heard = if w.room(&rr.id).map_or(false, |r| r.paused()) { super::post::Heard::held("paused") } else if late || hop > super::gate::LIMITS.backstop { super::post::Heard::held("backstop") } else { super::post::Heard::live() };
             let w = if let Some(list) = p.get("attachments") {
                 let (home, rid, entry, list) = (self.hub.cfg.home.clone(), room.to_owned(), mid.clone(), list.clone());
                 drop(w);
@@ -273,6 +405,7 @@ impl Bots {
         };
         if let Err(e) = self.hub.commit_many(&ev).await { return (503, format!("{e:#}")) }
         drop(_tx);
+        if late { pending.unfiled() }
         self.post_finish(pending, hop).await;
         (200, "ok".into())
     }

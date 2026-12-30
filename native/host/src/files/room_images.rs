@@ -178,8 +178,10 @@ pub fn posted_chunk(home: &Path, room: &str, p: &Value) -> Option<Value> {
     Some(json!({"data":STANDARD.encode(&bytes[offset..end]),"last":end == bytes.len()}))
 }
 
-// The paired route accepts 256 KiB. Stage a bounded file per transfer and
-// verify its full digest and image header before publishing the ID.
+// The paired route accepts 256 KiB. Stage a bounded file and verify its full
+// digest and image header before publishing the ID. A chunk does not say which
+// transfer it is of, but two transfers of one ID carry the same bytes: they
+// write one file together, and the first to end publishes it for both.
 pub fn receive(home: &Path, room: &str, p: &Value) -> Result<(), &'static str> {
     let id = p["id"].as_str().ok_or(BAD)?;
     let path = file(home, room, id)?;
@@ -190,19 +192,26 @@ pub fn receive(home: &Path, room: &str, p: &Value) -> Result<(), &'static str> {
     if bytes.is_empty() || bytes.len() > CHUNK || offset > MAX - bytes.len() {
         return Err(BAD);
     }
+    let there = || fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+    if there() {
+        return Ok(());
+    }
     create_dir(home, room)?;
     let tmp = path.with_extension("part");
-    if offset == 0 {
-        let _ = fs::remove_file(&tmp);
-    }
-    let mut f = fs::OpenOptions::new()
-        .create_new(offset == 0)
+    let opened = fs::OpenOptions::new()
+        .create(offset == 0)
+        .read(true)
         .write(true)
         .custom_flags(crate::plat::fs::O_NOFOLLOW | crate::plat::fs::O_NONBLOCK)
         .mode(0o600)
-        .open(&tmp)
-        .map_err(|_| IO)?;
-    use std::io::{Seek, SeekFrom};
+        .open(&tmp);
+    let mut f = match opened {
+        Ok(f) => f,
+        // published between the two looks
+        Err(_) if there() => return Ok(()),
+        Err(_) => return Err(IO),
+    };
+    use std::io::{Read, Seek, SeekFrom};
     if !f
         .metadata()
         .is_ok_and(|m| m.is_file() && m.len() >= offset as u64)
@@ -212,14 +221,18 @@ pub fn receive(home: &Path, room: &str, p: &Value) -> Result<(), &'static str> {
     f.seek(SeekFrom::Start(offset as u64))
         .and_then(|_| f.write_all(&bytes))
         .map_err(|_| IO)?;
-    drop(f);
     if p["last"] == true {
-        let bytes = mimg::read_image(&tmp)?;
+        // (one given up earlier may have left more)
+        let end = (offset + bytes.len()) as u64;
+        let mut bytes = Vec::new();
+        f.set_len(end)
+            .and_then(|_| f.seek(SeekFrom::Start(0)))
+            .and_then(|_| f.take(MAX as u64).read_to_end(&mut bytes))
+            .map_err(|_| IO)?;
+        let good = describe(&bytes).is_ok_and(|m| m["id"] == id);
+        let stored = if good { store(home, room, &bytes).map(|_| ()) } else { Err(BAD) };
         let _ = fs::remove_file(&tmp);
-        if describe(&bytes)?["id"] != id {
-            return Err(BAD);
-        }
-        store(home, room, &bytes)?;
+        stored?;
     }
     Ok(())
 }
