@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 954073,
+  "totalAssetGzipBytes": 954117,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1304,7 +1304,7 @@
     "web/src/qr.ts": "04b634557884b8f512a7b03ad9638c1c15a299ffaea0103d1bdeec6338d9b9d3",
     "web/src/queue-strip.ts": "ba08a0efa27b4ff50e1ffd97e7e2275c364dd98ffd3fdbd7067ae515c47d39ba",
     "web/src/rail.ts": "148fe4faf71cb7c1a83ab24367164cc4880447d00c524ef9492958e42712bee6",
-    "web/src/ref-links.ts": "df68c209866e6615bc949e54c49c7f562f6397f0a0ff9d8624b088f19c57a5ba",
+    "web/src/ref-links.ts": "65f9c0362e756e0ba92d21e279b451cc43a2266faf840ae395734fb144549d47",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/sandbox-folds.ts": "46aa05237147a01fc7d917c30fd47f845ddb45b4513a0c25cd188f64236fd787",
     "web/src/sandbox.css": "2a6925ae37365aa635cd05ccbe0e9a3946923ff75a922f51d36da2d925ac9a08",
@@ -1414,9 +1414,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1106994,
-      "gzipBytes": 328266,
-      "sha256": "7eeeb2e754ed7eb06f7cb21fe102c40a5cd3eafbfd28fb1984a538ab4398b0b4"
+      "bytes": 1107081,
+      "gzipBytes": 328310,
+      "sha256": "81a964f55758ed2c443b3982c6538754f037faec116b4c5bd75ebf79754ed0c9"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,

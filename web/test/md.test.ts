@@ -115,7 +115,7 @@ function makeFakeDom() {
     clearTimeout: (id: number) => {
       timers.delete(id);
     },
-    getSelection: () => ({ toString: () => selection }),
+    getSelection: () => ({ toString: () => selection, removeAllRanges: () => { selection = ""; } }),
   };
   (globalThis as any).navigator = {
     clipboard: {
@@ -285,6 +285,22 @@ describe("web md in-place copy", () => {
     expect(hrefs("**https://example.com/** and - https://example.com/b")).toHaveLength(2);
     for (const no of ["pkg left-pad@1.2.3", "git@example.com:o/r.git", "@types/node", "https://good.example@evil.example/x", "https://", "`person@example.com`"]) expect(hrefs(no)).toEqual([]);
     expect(findAll(linkedText("write person@example.com, see https://example.com") as any, (el) => el.tagName === "A")).toHaveLength(2);
+  });
+
+  test("a press on a link opens it though it selects the link's words; a drag over the text around it opens nothing", () => {
+    const dom = makeFakeDom();
+    const opened: string[] = [];
+    const frag = renderMarkdown("See [%motor](backplane://project/p1) and [Open](backplane://thread/t1796871676-94).", { onOpenLink: (href) => opened.push(href) });
+    const links = findAll(frag, (el) => el.tagName === "A");
+    // as the browser says it: the sigil and the word stand in lines of their own
+    for (const [i, words] of ["%\nmotor", "Open"].entries()) {
+      dom.setSelection(words);
+      links[i].click();
+      expect([opened.pop(), window.getSelection()!.toString()]).toEqual([["backplane://project/p1", "backplane://thread/t1796871676-94"][i], ""]);
+      dom.setSelection(`See ${words}`);
+      links[i].click();
+      expect([opened, window.getSelection()!.toString()]).toEqual([[], `See ${words}`]);
+    }
   });
 
   test("auto-links bare and inline-code thread/room IDs while leaving fenced code and non-IDs untouched", () => {
