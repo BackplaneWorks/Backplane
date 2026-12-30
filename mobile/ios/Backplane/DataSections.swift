@@ -200,12 +200,12 @@ struct DataSectionHead: View {
                     if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail) }
                     Spacer(minLength: 4)
                     if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }
-                }.frame(minHeight: s.fold ? 40 : 32).contentShape(Rectangle())
+                }.frame(minHeight: s.fold ? 44 : 32).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
                 Button(streamed(Tr.t(act.label))) { onHeadAct(act) }
-                    .dui(12, weight: .medium).foregroundStyle(BackplaneDesign.accent)
-                    .padding(.horizontal, 4).frame(minHeight: 32)
+                    .dui(13, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                     .buttonStyle(.plain).accessibilityIdentifier("data.section.headact." + s.id)
             }
@@ -251,7 +251,7 @@ struct DataSecondPromptCard: View {
                 }.accessibilityElement(children: .combine).accessibilityIdentifier("data.prompt.second.text")
                 HStack(spacing: 6) {
                     ForEach(card.buttons) { b in
-                        Button(streamed(b.label)) { press(b.id) }.buttonStyle(DButton(primary: b.primary, compact: true)).disabled(busy)
+                        Button(streamed(b.label)) { press(b.id) }.buttonStyle(DButton(primary: b.primary)).disabled(busy)
                             .accessibilityIdentifier(b.primary ? "data.prompt.second.allow" : "data.prompt.second.skip")
                     }
                     Spacer(minLength: 0)
@@ -296,7 +296,7 @@ struct DataMemoryConflictCard: View {
                             Text(version.preview).dui(14).foregroundStyle(BackplaneDesign.dim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Button(streamed(label)) { keep(choice.rn) }.buttonStyle(DButton(compact: true)).disabled(busy)
+                        Button(streamed(label)) { keep(choice.rn) }.buttonStyle(DButton()).disabled(busy)
                             .accessibilityIdentifier("data.memory.conflict.keep.\(index)")
                     }
                 }
@@ -335,8 +335,8 @@ struct DataNoteSection: View {
             Spacer(minLength: 6)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
                 Button(streamed(Tr.t(act.label))) { onHeadAct(act) }
-                    .dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.accent)
-                    .padding(.horizontal, 4).frame(minHeight: 36)
+                    .dui(13, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
                     .buttonStyle(.plain).accessibilityIdentifier("data.section.headact." + s.id)
             }
@@ -429,7 +429,7 @@ struct DataSectionThread: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
                 let showProjLink = showProject && r.kind != "wait" && !r.project.isEmpty && onOpenProject != nil
-                if displayPill != nil || showProjLink || !meta.isEmpty || (r.kind == "wait" && !r.actions.isEmpty) || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
+                if displayPill != nil || showProjLink || !meta.isEmpty || (dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty) {
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         if let p = displayPill { DStatusPill(pill: p, dot: !hasLeadingMark).accessibilityIdentifier("data.section.pill." + r.id) }
                         if showProjLink, let onOpenProject {
@@ -444,22 +444,20 @@ struct DataSectionThread: View {
                             Text("· " + timeText).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
                         }
                         Spacer(minLength: 4)
-                        if r.kind == "wait" && !r.actions.isEmpty, let onAct {
-                            HStack(spacing: 10) {
-                                ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
-                                    Button(streamed(Tr.t(a.label))) { onAct(a.action, a.value) }
-                                        .dui(12, weight: idx == 0 || a.label == "Resume" ? .semibold : .regular)
-                                        .foregroundStyle(idx == 0 || a.label == "Resume" ? BackplaneDesign.accent : BackplaneDesign.dim)
-                                        .buttonStyle(.plain).fixedSize()
-                                        .accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
-                                }
-                            }
-                        }
                     }.dChromeCap()
                 }
                 if showDetail {
                     Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
                         .accessibilityIdentifier("data.section.detail." + r.id)
+                }
+                if r.kind == "wait" && !r.actions.isEmpty, let onAct {
+                    FlowRow(spacing: 8) {
+                        ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
+                            Button(streamed(Tr.t(a.label))) { onAct(a.action, a.value) }
+                                .buttonStyle(DButton(primary: idx == 0))
+                                .accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
+                        }
+                    }.padding(.top, 6).padding(.bottom, 2).dChromeCap()
                 }
                 if !r.refs.isEmpty {
                     HStack(spacing: 8) {
@@ -544,19 +542,20 @@ struct DataSwarmNeedRow: View {
     let openRoom: () -> Void; let openThread: (String) -> Void; var after: () async -> Void = {}
     @State private var busy = false
     @State private var error = ""
+    /// under the row's title: past its badge (14 + 22 + 10) or its glyph (14 + 18 + 10), as DataSectionThread draws them
+    private var inset: CGFloat { !r.icon.isEmpty || !r.css.isEmpty ? 46 : !r.glyph.isEmpty || !r.wake.isEmpty || r.kind == "wait" ? 42 : 14 }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             DataSectionThread(r: r) { _ in openRoom() }
             Text(Tr.t(need.line)).dmono(11).foregroundStyle(BackplaneDesign.bad).lineLimit(1).truncationMode(.tail)
-                .padding(.leading, 14).padding(.trailing, 12).padding(.top, -2).accessibilityIdentifier("data.section.need." + r.id)
-            HStack(spacing: 6) {
+                .padding(.leading, inset).padding(.trailing, 12).accessibilityIdentifier("data.section.need." + r.id)
+            FlowRow(spacing: 8) {
                 ForEach(Swarm.buttons(need, rowRoom: room)) { a in
-                    Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(DButton(primary: false, compact: true)).disabled(busy)
+                    Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(DButton()).disabled(busy)
                         .accessibilityIdentifier("data.section.need." + a.act + "." + r.id)
                 }
-                Spacer(minLength: 0)
-            }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 6).padding(.bottom, error.isEmpty ? 8 : 4)
-            if !error.isEmpty { Text(error).dmono(11).foregroundStyle(BackplaneDesign.bad).lineLimit(2).padding(.leading, 14).padding(.trailing, 12).padding(.bottom, 8).accessibilityIdentifier("data.section.need.error." + r.id) }
+            }.padding(.leading, inset).padding(.trailing, 12).padding(.top, 6).padding(.bottom, error.isEmpty ? 8 : 4)
+            if !error.isEmpty { Text(error).dmono(11).foregroundStyle(BackplaneDesign.bad).lineLimit(2).padding(.leading, inset).padding(.trailing, 12).padding(.bottom, 8).accessibilityIdentifier("data.section.need.error." + r.id) }
         }
     }
     private func press(_ a: DSwarmNeedAct) {
@@ -641,34 +640,40 @@ extension View {
 /// opens its page. `tall` is a row of the bench (Pinned, Recent): the ones a thumb goes for.
 struct DataSectionProject: View {
     let r: DSecRow; var faded = false; var tall = false; var toggleFold: () -> Void = {}
+    private var hasMeta: Bool { r.needsCount > 0 || r.running > 0 || r.dots.count > 1 || r.mark != nil }
+    private func state(_ word: String, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(word).dui(12, weight: .medium).foregroundStyle(color).lineLimit(1)
+        }.fixedSize().accessibilityElement(children: .combine)
+    }
     var body: some View {
         HStack(spacing: 8) {
             // the fold: a tap on the chevron folds its threads away or back (the hub keeps it); a tap elsewhere opens the page
             if r.canFold {
-                Button(action: toggleFold) { Image(systemName: r.folded ? "chevron.right" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).frame(width: 30, height: 44).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).accessibilityLabel(streamed(Tr.t(r.folded ? "Show" : "Hide"))).accessibilityIdentifier("data.section.fold." + r.key).padding(.trailing, -8)
+                Button(action: toggleFold) { Image(systemName: r.folded ? "chevron.right" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityLabel(streamed(Tr.t(r.folded ? "Show" : "Hide"))).accessibilityIdentifier("data.section.fold." + r.key).padding(.leading, -8).padding(.trailing, -14)
             } else { Color.clear.frame(width: 6, height: 44) }
             if r.icon == "backplane" { BrandMark(size: tall ? 16 : 14) } else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: tall ? 16 : 14)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok).frame(width: 20) }
-            Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-            if r.dots.count > 1 { HStack(spacing: 3) { ForEach(Array(r.dots.enumerated()), id: \.offset) { _, d in Circle().fill(d.dim ? BackplaneDesign.faint : (d.here ? BackplaneDesign.accent : BackplaneDesign.dim)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
-            Spacer(minLength: 0)
-            // the other machine it lives on, by the hub's mark (none when its threads below say it)
-            if let m = r.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().accessibilityIdentifier("data.section.machine." + r.key) }
-            if r.needsCount > 0 {
-                HStack(spacing: 4) {
-                    Circle().fill(BackplaneDesign.bad).frame(width: 6, height: 6)
-                    Text(Tr.t("Needs you")).dui(11, weight: .semibold).foregroundStyle(BackplaneDesign.bad).lineLimit(1)
-                }.fixedSize().accessibilityIdentifier("data.section.needs." + r.key)
-            } else if r.running > 0 {
-                HStack(spacing: 4) {
-                    Circle().fill(BackplaneDesign.accent).frame(width: 6, height: 6)
-                    Text(Tr.ios_sections_running(n: r.running)).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
-                }.fixedSize()
-            }
-            if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize() }
-            if r.pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim) }
+            // the name has the first line to itself; what is known of it goes under, so a long name and a busy project never squeeze each other
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                    if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint) }
+                }
+                if hasMeta {
+                    HStack(spacing: 8) {
+                        if r.needsCount > 0 { state(Tr.t("Needs you"), BackplaneDesign.bad).accessibilityIdentifier("data.section.needs." + r.key) }
+                        else if r.running > 0 { state(Tr.ios_sections_running(n: r.running), BackplaneDesign.accent) }
+                        if r.dots.count > 1 { HStack(spacing: 3) { ForEach(Array(r.dots.enumerated()), id: \.offset) { _, d in Circle().fill(d.dim ? BackplaneDesign.faint : (d.here ? BackplaneDesign.accent : BackplaneDesign.dim)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
+                        // the other machine it lives on, by the hub's mark (none when its threads below say it)
+                        if let m = r.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).truncationMode(.tail).accessibilityIdentifier("data.section.machine." + r.key) }
+                    }.dChromeCap()
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().dChromeCap() }
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)
-        }.padding(.leading, 8).padding(.trailing, 12).frame(minHeight: tall ? 52 : 46).contentShape(Rectangle()).opacity(faded || r.off ? 0.55 : 1)
+        }.padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 4).frame(minHeight: tall ? 52 : 48).contentShape(Rectangle()).opacity(faded || r.off ? 0.55 : 1)
     }
 }
 
@@ -759,7 +764,7 @@ struct DataProjectPageView: View {
                                             DViewerRailBadgeView(badge: badge)
                                         }
                                     }
-                                    .padding(.horizontal, 12).frame(minHeight: 36)
+                                    .padding(.horizontal, 14).frame(minHeight: 44)
                                     .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
                                     .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
                                 }
@@ -778,7 +783,7 @@ struct DataProjectPageView: View {
                                     Text(verbatim: streamed(b)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
                                     Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
-                                }.frame(minHeight: 36).contentShape(Rectangle())
+                                }.frame(minHeight: 44).contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityIdentifier("data.project.page.board")
                         }
                     }
@@ -883,7 +888,7 @@ struct DataProjectNote: View {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading)
                     Text(verbatim: streamed(title)).dmono(11).foregroundStyle(BackplaneDesign.dim)
                     Spacer()
-                }.frame(minHeight: 40).contentShape(Rectangle())
+                }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.project.page.\(tag)")
             if open {
                 switch result {

@@ -93,9 +93,10 @@ struct DataHubBanner: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 8) {
                         DDot(color: client.notice.warn ? BackplaneDesign.warn : BackplaneDesign.faint, size: 8)
-                        Text(Tr.t(client.notice.text)).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                        Text(Tr.t(client.notice.text)).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.raised)
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)
+                    }.padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 44).background(BackplaneDesign.raised)
                     DLine()
                 }
             }.buttonStyle(.plain).accessibilityIdentifier("hub.banner")
@@ -117,11 +118,11 @@ struct DataAlertsBanner: View {
                     Text(Tr.t("Bub can alert you when a thread needs you.")).dui(14).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 4)
                     Button { client.alertsLater() } label: {
-                        Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(Tr.t("Not now")).accessibilityIdentifier("alerts.later")
+                        Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.top, -12).padding(.trailing, -12).accessibilityLabel(Tr.t("Not now")).accessibilityIdentifier("alerts.later")
                 }
                 Button(Tr.t("Allow alerts")) { Task { await client.enablePush(ask: true) } }
-                    .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("alerts.allow")
+                    .buttonStyle(DButton(primary: true)).accessibilityIdentifier("alerts.allow")
             }
             .padding(12)
             .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card))
@@ -139,16 +140,19 @@ struct DataTelemetryBanner: View {
     var body: some View {
         if let n = client.telemetryNotice {
             VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text(Tr.t(n.text)).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(3)
-                    Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(Tr.t(n.text)).dui(14).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                        Button { client.telemetryAct("close") } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                            .buttonStyle(.plain).padding(.top, -8).padding(.trailing, -12).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("telemetry.close")
+                    }
+                    FlowRow(spacing: 8) {
                     Button(streamed(n.off.isEmpty ? Tr.t("Turn off") : Tr.t(n.off))) { client.telemetryAct("off") }
-                        .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("telemetry.off")
+                        .buttonStyle(DButton(primary: true)).accessibilityIdentifier("telemetry.off")
                     Button(streamed(n.settings.isEmpty ? Tr.t("Settings") : Tr.t(n.settings))) { client.openSettings = true }
-                        .dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("telemetry.settings")
-                    Button { client.telemetryAct("close") } label: { Image(systemName: "xmark").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
-                        .accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("telemetry.close")
-                }.padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.raised)
+                        .buttonStyle(DButton()).accessibilityIdentifier("telemetry.settings")
+                    }
+                }.padding(.horizontal, 14).padding(.vertical, 8).background(BackplaneDesign.raised)
                 DLine()
             }
             .task(id: "\(n.token)|\(phase == .active)") { if phase == .active { client.telemetryShown(n.token) } }
@@ -166,14 +170,13 @@ struct DataStarBanner: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "star.fill").font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent)
-                    Text(Tr.t(s.text)).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    Text(Tr.t(s.text)).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: 8) {
+                FlowRow(spacing: 8) {
                     Button(streamed(Tr.t(s.label.isEmpty ? "Star on GitHub" : s.label))) { if let u = URL(string: s.url) { openURL(u) }; client.starDecide("open") }
-                        .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("star.open")
-                    Button(Tr.t("Later")) { client.starDecide("later") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("star.later")
-                    Spacer(minLength: 4)
-                    Button(Tr.t("Don't ask again")) { client.starDecide("dismiss") }.buttonStyle(.plain).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).frame(minHeight: 30).accessibilityIdentifier("star.dismiss")
+                        .buttonStyle(DButton(primary: true)).accessibilityIdentifier("star.open")
+                    Button(Tr.t("Later")) { client.starDecide("later") }.buttonStyle(DButton()).accessibilityIdentifier("star.later")
+                    Button(Tr.t("Don't ask again")) { client.starDecide("dismiss") }.buttonStyle(.plain).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).padding(.horizontal, 4).frame(minHeight: 44).contentShape(Rectangle()).accessibilityIdentifier("star.dismiss")
                 }
             }.padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.accent, lineWidth: 1)).padding(8)
         }
@@ -218,7 +221,7 @@ struct DataMigrationCard: View {
                         ForEach(Array(c.lines.enumerated()), id: \.offset) { _, l in Text(Tr.t(l)).dmono(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
                     }
                     if !c.buttons.isEmpty {
-                        HStack(spacing: 8) {
+                        FlowRow(spacing: 8) {
                             ForEach(Array(c.buttons.enumerated()), id: \.offset) { _, b in
                                 Button(streamed(Tr.t(b.label))) { client.migrationAct(b) }.buttonStyle(DButton(primary: b.on)).disabled(client.migrationBusy)
                                     .accessibilityIdentifier("migration.button.\(b.value)")

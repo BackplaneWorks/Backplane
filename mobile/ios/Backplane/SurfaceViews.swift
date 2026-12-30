@@ -38,7 +38,7 @@ private struct NeedsStrip: View {
             AskText(a: a, lines: 2)
             AskButtons(a: a)
             if more > 0 {
-                Button(action: all) { HStack(spacing: 4) { Text(Tr.surface_more(n: more)); Image(systemName: "chevron.up").font(.caption2) }.dui(13, weight: .medium).foregroundStyle(BackplaneDesign.accentText).frame(minHeight: 32) }.buttonStyle(.plain).accessibilityIdentifier("surface.needs.all")
+                Button(action: all) { HStack(spacing: 4) { Text(Tr.surface_more(n: more)); Image(systemName: "chevron.up").font(.caption2) }.dui(13, weight: .medium).foregroundStyle(BackplaneDesign.accentText).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityIdentifier("surface.needs.all")
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.warn.opacity(0.6), lineWidth: 1))
@@ -204,7 +204,7 @@ struct ToastCard: View {
                     Text(verbatim: t.title).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                     Text(verbatim: t.quick.isEmpty ? t.body : t.quick).dui(13).foregroundStyle(BackplaneDesign.secondaryText).lineLimit(3)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Button { gone() } label: { Image(systemName: "xmark").dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close"))
+                Button { gone() } label: { Image(systemName: "xmark").dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }.buttonStyle(.plain).padding(.top, -10).padding(.trailing, -10).accessibilityLabel(Tr.t("Close"))
             }.accessibilityElement(children: .contain)
             if t.reply.writing {
                 HStack(spacing: 8) {

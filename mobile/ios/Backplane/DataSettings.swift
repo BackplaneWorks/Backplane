@@ -210,7 +210,7 @@ struct DSettingsAdvancedCard<Content: View>: View {
                     Spacer()
                 }
                 .padding(.horizontal, 14)
-                .frame(minHeight: 46)
+                .frame(minHeight: 48)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -332,13 +332,15 @@ struct DataSettingsView: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: min(searchIconSize, 22)))
                         .foregroundStyle(BackplaneDesign.faint)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
+                .buttonStyle(.plain).padding(.vertical, -8).padding(.trailing, -10)
                 .accessibilityLabel(Tr.t("Clear"))
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .frame(minHeight: 42)
+        .frame(minHeight: 48)
         .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
         .overlay(
             RoundedRectangle(cornerRadius: DRadius.card)
@@ -662,7 +664,7 @@ struct DataSettingsPageView: View {
                 FlowRow(spacing: 8) {
                     ForEach([(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")], id: \.value) { opt in
                         Button(streamed(opt.label)) { settings.appearance = opt.value }
-                            .buttonStyle(DButton(primary: settings.appearance == opt.value, compact: true))
+                            .buttonStyle(DButton(primary: settings.appearance == opt.value))
                             .accessibilityAddTraits(settings.appearance == opt.value ? .isSelected : [])
                     }
                 }
@@ -679,7 +681,7 @@ struct DataSettingsPageView: View {
                         (label: Tr.k("settings.lang.es"), value: "es")
                     ], id: \.value) { opt in
                         Button(streamed(opt.label)) { settings.lang = opt.value }
-                            .buttonStyle(DButton(primary: settings.lang == opt.value, compact: true))
+                            .buttonStyle(DButton(primary: settings.lang == opt.value))
                             .accessibilityAddTraits(settings.lang == opt.value ? .isSelected : [])
                     }
                 }
@@ -716,7 +718,7 @@ struct DataSettingsPageView: View {
             FlowRow(spacing: 8) {
                 ForEach(presets, id: \.value) { opt in
                     Button(streamed(opt.label)) { settings.textSize = opt.value }
-                        .buttonStyle(DButton(primary: settings.textSize == opt.value, compact: true))
+                        .buttonStyle(DButton(primary: settings.textSize == opt.value))
                         .accessibilityAddTraits(settings.textSize == opt.value ? .isSelected : [])
                 }
             }
@@ -755,7 +757,7 @@ struct DataSettingsPageView: View {
                                 .accessibilityIdentifier("settings.hub.state.\(k)")
                             } else if i > 0 {
                                 Button(Tr.t("Use")) { client.useHub(k) }
-                                    .buttonStyle(DButton(compact: true))
+                                    .buttonStyle(DButton())
                                     .accessibilityIdentifier("settings.hub.use.\(k)")
                             }
                         }
@@ -774,7 +776,7 @@ struct DataSettingsPageView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     Button(Tr.t("Reconnect")) { client.connect() }
-                        .buttonStyle(DButton(compact: true))
+                        .buttonStyle(DButton())
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -783,7 +785,7 @@ struct DataSettingsPageView: View {
             DLine()
             FlowRow(spacing: 8) {
                 Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }
-                    .buttonStyle(DButton(primary: true, compact: true))
+                    .buttonStyle(DButton(primary: true))
                     .accessibilityIdentifier("settings.hub.add")
             }
             .padding(.horizontal, 14)
@@ -802,7 +804,7 @@ struct DataSettingsPageView: View {
                 NavigationLink(value: DPage(name: "hub")) {
                     Text(Tr.k("mobile.plan.details"))
                 }
-                .buttonStyle(DButton(compact: true))
+                .buttonStyle(DButton())
                 .accessibilityIdentifier("settings.hub")
             }
             .id("diagnostics")
@@ -820,7 +822,7 @@ struct DataSettingsPageView: View {
                     let name = k == client.usingKey ? client.hubDisplayName : client.hubLabel(k)
                     DSettingsRow(title: name, highlighted: isLit("forget") && i == 0) {
                         Button(Tr.t("Forget"), role: .destructive) { forgetKey = k }
-                            .buttonStyle(DButton(danger: true, compact: true))
+                            .buttonStyle(DButton(danger: true))
                             .accessibilityIdentifier("settings.hub.forget.\(k)")
                     }
                     .id(i == 0 ? "forget" : "forget.\(k)")
@@ -1037,7 +1039,7 @@ struct DataSettingsPageView: View {
                             Button(streamed(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here"))) {
                                 Task { await client.moveHomeHere() }
                             }
-                            .buttonStyle(DButton(primary: true, compact: true))
+                            .buttonStyle(DButton(primary: true))
                             .accessibilityIdentifier("settings.home.move")
                         }
                     }
@@ -1339,7 +1341,7 @@ struct DataSettingsPageView: View {
                     highlighted: isLit("unpair")
                 ) {
                     Button(Tr.k("native.pair.unpair"), role: .destructive) { forgetKey = key }
-                        .buttonStyle(DButton(danger: true, compact: true))
+                        .buttonStyle(DButton(danger: true))
                         .accessibilityIdentifier("settings.unpair")
                 }
                 .id("unpair")
@@ -1358,10 +1360,10 @@ struct DataBotsSection: View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(bots) { b in
                 HStack(spacing: 8) {
-                    Text(b.name).dmono(13).lineLimit(1)
+                    Text(b.name).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2)
                     Spacer()
                     Button(Tr.t("Delete bot"), role: .destructive) { ask = b }
-                        .buttonStyle(DButton(danger: true, compact: true))
+                        .buttonStyle(DButton(danger: true))
                         .accessibilityIdentifier("settings.bot.delete.\(b.id)")
                 }
                 if b.id != bots.last?.id { DLine() }
@@ -1474,7 +1476,7 @@ private struct DataPermissionsSection: View {
                 Text(failureMessage).dui(13).foregroundStyle(BackplaneDesign.bad)
                 if grants == nil {
                     Button(Tr.k("gpui.c.kicad.try.again")) { Task { await update() } }
-                        .buttonStyle(DButton(compact: true)).disabled(busy || client.conn != .online)
+                        .buttonStyle(DButton()).disabled(busy || client.conn != .online)
                 }
             }
             if let grants {
@@ -1493,10 +1495,10 @@ private struct DataPermissionsSection: View {
                                 Button(streamed(Tr.k(confirming == grant.id ? "approval.grants.confirm" : "approval.grants.revoke"))) {
                                     if confirming == grant.id { Task { await update(revoke: grant.id) } }
                                     else { confirming = grant.id }
-                                }.buttonStyle(DButton(danger: true, compact: true)).disabled(busy || client.conn != .online)
+                                }.buttonStyle(DButton(danger: true)).disabled(busy || client.conn != .online)
                                 if confirming == grant.id {
                                     Button(Tr.k("common.cancel")) { confirming = nil }
-                                        .buttonStyle(DButton(compact: true)).disabled(busy)
+                                        .buttonStyle(DButton()).disabled(busy)
                                 }
                             }
                         }
