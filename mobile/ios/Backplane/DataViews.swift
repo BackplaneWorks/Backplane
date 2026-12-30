@@ -2194,12 +2194,10 @@ struct DataThreadView: View {
         guard !hintsDismissed, text.drop(while: { $0.isWhitespace }).first == "/", (mentionSelection?.length ?? 0) == 0 else { return "" }
         return "\(id)|\(mentionSelection?.location ?? text.utf16.count)|\(text)"
     }
-    private var currentMenu: CommandMenu? {
-        guard let completion, completion.0 == commandKey else { return nil }
-        return completion.1
-    }
+    /// The last answer stays up, not picked from, until the one for this text replaces it: the menu never goes away and comes back at each key.
+    private var currentMenu: CommandMenu? { commandKey.isEmpty ? nil : completion?.1 }
     private func pickCommand(_ index: Int) {
-        guard let (next, at) = currentMenu?.pick(text, index) else { return }
+        guard completion?.0 == commandKey, let (next, at) = currentMenu?.pick(text, index) else { return }
         text = next
         client.setDraft(id, next)
         mentionSelection = NSRange(location: at, length: 0)
@@ -2538,10 +2536,10 @@ struct DataThreadView: View {
             let key = commandKey
             guard !key.isEmpty else { completion = nil; return }
             let params: [String: Any] = ["thread": id, "text": text, "caret": mentionSelection?.location ?? text.utf16.count]
-            if let menu: CommandMenu = try? await client.call("composer.complete", params), !Task.isCancelled {
-                commandIndex = 0
-                completion = (key, menu)
-            }
+            let menu: CommandMenu? = try? await client.call("composer.complete", params)
+            guard !Task.isCancelled else { return }
+            if menu?.items != completion?.1.items { commandIndex = 0 }
+            completion = menu.map { (key, $0) }
         }
         .onChange(of: text) { _, _ in hintsDismissed = false }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in hintsDismissed = true }

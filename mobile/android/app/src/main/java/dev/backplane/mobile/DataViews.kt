@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectIndexed
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -1783,14 +1784,19 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             }
         } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } finally { runningCommand = false } }
     }
-    var commandMenu by remember(id, field) { mutableStateOf<CommandMenu?>(null) }
-    var selectedCommand by remember(id, field) { mutableIntStateOf(0) }
+    // the last answer stays up, not picked from, until the one for this text replaces it: the menu never goes away and comes back at each key
+    var commandAnswer by remember(id) { mutableStateOf<Pair<TextFieldValue, CommandMenu>?>(null) }
+    var selectedCommand by remember(id) { mutableIntStateOf(0) }
     val slash = field.text.trimStart().startsWith("/") && field.selection.collapsed
     LaunchedEffect(id, field, slash) {
-        if (slash) commandMenu = runCatching { CommandMenu.load(id, field) }.getOrNull()
+        val menu = if (slash) runCatching { CommandMenu.load(id, field) }.getOrNull() else null
+        ensureActive() // runCatching also catches the cancel of a newer key
+        if (menu?.items != commandAnswer?.second?.items) selectedCommand = 0
+        commandAnswer = menu?.let { field to it }
     }
+    val commandMenu = commandAnswer?.second?.takeIf { slash }
     fun pickCommand(index: Int) {
-        commandMenu?.pick(field.text, index)?.let { DataClient.setField(id, it, typed = false) }
+        if (commandAnswer?.first == field) commandMenu?.pick(field.text, index)?.let { DataClient.setField(id, it, typed = false) }
     }
     val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, imeUp)
     var hintsDismissed by remember(id, field.text, field.selection) { mutableStateOf(false) }
