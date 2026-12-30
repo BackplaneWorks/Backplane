@@ -1124,17 +1124,18 @@ private fun PlotTab(
     root: String = "",
     onSheet: (String, String) -> Unit = { _, _ -> },
 ) {
-    val scope = rememberCoroutineScope()
+    // Menu and layer replies belong to the drawing that requested them.
+    val scope = key(thread.id, kind, path) { rememberCoroutineScope() }
     val three = kind == "3d"
     val head = if (three) "2|" else if (kind == "schematic") "1|" else "0|"
-    var error by remember { mutableStateOf("") }
-    var info by remember { mutableStateOf("") }
-    var picked by remember { mutableStateOf("") }
-    var lit by remember { mutableStateOf(emptyList<String>()) } // the tapped piece's part and net, lit (the cross-probe)
-    var layers by remember { mutableStateOf<DataClient.Layers?>(null) }
-    var refs by remember { mutableStateOf<List<DataClient.Ref>?>(null) }
-    var comparing by remember { mutableStateOf("") }
-    var menu by remember { mutableStateOf(false) }
+    var error by remember(thread.id, kind, path) { mutableStateOf("") }
+    var info by remember(thread.id, kind, path) { mutableStateOf("") }
+    var picked by remember(thread.id, kind, path) { mutableStateOf("") }
+    var lit by remember(thread.id, kind, path) { mutableStateOf(emptyList<String>()) } // the tapped piece's part and net, lit (the cross-probe)
+    var layers by remember(thread.id, kind, path) { mutableStateOf<DataClient.Layers?>(null) }
+    var refs by remember(thread.id, kind, path) { mutableStateOf<List<DataClient.Ref>?>(null) }
+    var comparing by remember(thread.id, kind, path) { mutableStateOf("") }
+    var menu by remember(thread.id, kind, path) { mutableStateOf(false) }
     LaunchedEffect(thread.id, kind, path, has, DataClient.conn == DataClient.Conn.ONLINE) {
         if (!has) return@LaunchedEffect
         error = ""; layers = null; refs = null; comparing = ""; info = ""; picked = ""; lit = emptyList()
@@ -1156,7 +1157,7 @@ private fun PlotTab(
         if (moved && comparing.isNotEmpty()) runCatching { DataClient.compare(thread.id, layerKind, comparing, r.bits, path) }
         Unit
     }; Unit }
-    LaunchedEffect(kind, path, bits) { if (!three && bits != 0 && DataClient.has("layers")) act("", "") }
+    LaunchedEffect(thread.id, kind, path, bits) { if (!three && bits != 0 && DataClient.has("layers")) act("", "") }
     // a management row (a BOM line, a finding) lights its parts here, through the hub's probe of the plot on show
     val asked = DataClient.lightRefs
     var goTo by remember { mutableStateOf(DataClient.goToRefs to emptyList<String>()) }   // a BOM row's tap (its count) and its parts: the view centres on them
