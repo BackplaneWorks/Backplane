@@ -524,6 +524,15 @@ fn op(this: &mut Backplane, p: Value) {
     let _ = this.tx.try_send(Command::Rpc("files.op".into(), Secret(p), "files-op"));
 }
 
+/// Whether an answer (`hub::answer_text`) is to another thread's request than the one on show.
+fn elsewhere(v: &Value, here: &str) -> bool { v["asked"]["thread"].as_str().is_some_and(|t| t != here) }
+/// A refused file operation's words, and whether the page on show is the one they are for; for another thread's they name the file. (`why` is no
+/// answer of the hub's, but plain words, when the press never got there.)
+fn op_refused(v: &Value, why: &str, here: &str) -> (bool, String) {
+    let words = match v["error"].as_str().unwrap_or(why) { "" => trs("The hub refused"), w => trs(w) };
+    if !elsewhere(v, here) { return (true, words) }
+    (false, format!("{}: {words}", v["asked"]["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or(""))) // i18n-ok: a file name and translated words
+}
 /// A reply to one of our requests: `files-op` (ok: reload the folder; else say why).
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     match tag {
@@ -545,7 +554,8 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
         }
         "files-git" => {
             let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
-            this.screens.files.git = if ok { v["badges"].as_object().map(|m| m.iter().filter_map(|(k, b)| Some((k.clone(), b.as_str()?.to_string()))).collect()).unwrap_or_default() } else { HashMap::new() };
+            if elsewhere(&v, &thread_id(this)) { return }
+            this.screens.files.git = if ok { v["result"]["badges"].as_object().map(|m| m.iter().filter_map(|(k, b)| Some((k.clone(), b.as_str()?.to_string()))).collect()).unwrap_or_default() } else { HashMap::new() };
             cx.notify();
         }
         "files-editor" => {
@@ -576,9 +586,10 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
         "files-open" => { if !ok { say(this, trs(why), cx) } }
         "files-reveal" => { if ok { say(this, trs("Shown in the file manager"), cx) } else { say(this, trs(why), cx) } }
         "files-op" => {
-            if ok { let v: Value = serde_json::from_str(why).unwrap_or(Value::Null); let o = v["op"].as_str().unwrap_or("");
+            let (v, here): (Value, _) = (serde_json::from_str(why).unwrap_or(Value::Null), thread_id(this));
+            if ok { if elsewhere(&v, &here) { return } let o = v["result"]["op"].as_str().unwrap_or("");
                 say(this, match o { "mkdir" => trs("Folder created"), "rename" => trs("Renamed"), "delete" => trs("Deleted"), "trash" => trs("Moved to the Trash"), "duplicate" => trs("Duplicated"), _ => trs("Uploaded") }, cx); refresh(this); }
-            else { say(this, if why.is_empty() { trs("The hub refused") } else { trs(why) }, cx); }
+            else { match op_refused(&v, why, &here) { (true, w) => say(this, w, cx), (false, w) => { this.error = w; cx.notify(); } } }
         }
         _ => {}
     }
@@ -1179,6 +1190,22 @@ pub fn image_meta_line(dims: Option<(u32, u32)>, bytes: u64) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn an_answer_for_another_threads_files_changes_nothing_here_but_a_refusal_is_said() {
+        let asked = crate::hub::asked_for("files.op", &json!({"thread": "t1", "op": "rename", "path": "sub/a.txt", "to": "b.txt"}));
+        // (the hub's refusal of a thread whose folder is gone names no thread)
+        let text = crate::hub::answer_text(&json!({"ok": false, "error": "That name is taken", "asked": asked}));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert!(elsewhere(&v, "t2") && !elsewhere(&v, "t1"));
+        assert!(op_refused(&v, &text, "t1").0, "on its own page");
+        let (here, words) = op_refused(&v, &text, "t2");
+        assert!(!here && words.starts_with("a.txt: ") && !words.contains('{'), "{words}");
+        // a press that never reached the hub has plain words, and no thread
+        assert!(op_refused(&Value::Null, "Not done: away", "t2").0);
+        let git = json!({"ok": true, "result": {"badges": {"a": "M"}}, "asked": crate::hub::asked_for("files.git", &json!({"thread": "t1"}))});
+        let git: Value = serde_json::from_str(&crate::hub::answer_text(&git)).unwrap();
+        assert!(elsewhere(&git, "t2") && git["result"]["badges"]["a"] == "M");
+    }
     #[test]
     fn a_file_past_the_projects_list_is_found_through_the_hub() {
         let row = |p: &str| json!({"label": p.rsplit('/').next().unwrap(), "value": p, "kind": "text", "action": "fm-open"});
