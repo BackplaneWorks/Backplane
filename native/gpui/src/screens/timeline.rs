@@ -2993,8 +2993,13 @@ mod copy_tests {
     #[test]
     #[ignore = "run by a_row_not_drawn_copies_what_it_shows in a home of its own"]
     fn one_window() {
-        alone(|a, _, cx| {
-            a.data["thread"]["entries"] = json!(thread()); a.data["bot"] = Value::Null;
+        alone(|a, w, cx| {
+            // a question in a thread with no message yet is drawn in the timeline's own chain (it crashed: the registry was still borrowed)
+            a.data["bot"] = Value::Null; a.data["thread"] = json!({"id": "t", "entries": [], "asks": [{"id": "q", "kind": "input", "head": "The agent asks", "detail": "Which port?", "buttons": [], "skip": {"label": "Dismiss", "value": "q|"}}]});
+            drop(a.timeline_part(w, cx));
+            assert_eq!(a.screens.reg.borrow().texts().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["The agent asks", "Which port?"]);
+            a.data["thread"] = json!({}); a.screens.reg.borrow_mut().begin_asks(&Default::default());
+            a.data["thread"]["entries"] = json!(thread());
             every_row(a, cx, "a thread");
             every_copy(a, cx, "a thread");
             // in one screen (what `press` does once it knows the letter): a double click takes the word, a triple one the line; a press and a shift
