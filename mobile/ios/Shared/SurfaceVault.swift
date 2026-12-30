@@ -58,6 +58,11 @@ enum SurfaceVault {
 
 /// Reading and acting on any paired hub, from the app or the extension, on hubs handed over in the vault.
 enum SurfaceHubs {
+    static func widgetThread(_ explicit: String, fallback: () async -> String) async -> String {
+        if !explicit.isEmpty { return explicit }
+        return await fallback()
+    }
+
     static func glance(_ h: SurfaceHub, hidden: Bool = false, seconds: Double = 6) async -> HubGlance {
         // the hub does the hiding, whether Streamer Mode is on there or a Focus is on here
         if let d = try? await HubWire.call(h.socket, "glance.get", SurfaceVault.focus.hide ? ["private": true] : [:], seconds: seconds), let g = try? JSONDecoder().decode(Glance.self, from: d) {

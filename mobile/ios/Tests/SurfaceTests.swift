@@ -140,6 +140,10 @@ check(HomeActions.dynamic(home, last: lastOne, hidden: true).allSatisfy { $0.sub
 check(HomeActions.route("talk") == .talk(hub: "", thread: "") && HomeActions.route("needs") == .needs && HomeActions.route("new") == .compose, "the fixed ones")
 check(HomeActions.route("resume", menu[1].info) == .project(hub: "h1", id: "p2", title: "Firmware") && HomeActions.route("resume") == nil && HomeActions.route("x") == nil, "resume needs a project")
 
+let directWidget = await SurfaceHubs.widgetThread("maker") { fatalError("explicit widget thread fetched glance") }
+let defaultWidget = await SurfaceHubs.widgetThread("") { "bub" }
+check(directWidget == "maker" && defaultWidget == "bub", "only untargeted widget actions need Bub")
+
 // MARK: share
 let switchedProject = ShareTarget(kind: .project, hub: "h1", hubName: "Studio", ref: "p2", title: "Second")
 check(switchedProject.acceptsModels(from: "h1") && !switchedProject.acceptsModels(from: "h2"), "same hub can finish listing models across projects")
