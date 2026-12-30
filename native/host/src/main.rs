@@ -325,6 +325,7 @@ async fn run(a: Args) -> Result<()> {
     status_api::start(&hub);
     session::start(&hub);
     present::fleet::install_rpcs(&hub);
+    present::sections::begin_unread(&hub).await; // before the next line's mark
     present::fleet::prompts::grandfather_existing_pairs(&hub).await;
     startup::mark("session started");
     // pairing and the /auth routes, before the listener accepts (net lane)

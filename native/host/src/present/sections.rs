@@ -1229,6 +1229,16 @@ fn swept(st: &State, now: u64) -> Option<Vec<String>> {
 }
 /// The names of the projects of these keys, by name, apart by ", " (what a sweep takes, in its button's tip).
 fn names_of(rows: &[MergedProject], keys: &[String]) -> String { let mut n: Vec<&str> = rows.iter().filter(|p| keys.iter().any(|k| k.as_str() == p.key.as_ref())).map(|p| p.name.as_ref()).collect(); n.sort_by_key(|x| x.to_lowercase()); n.join(", ") }
+/// When the list of unread results began in this home, for one that comes from a version without it (`begin_unread`): what finished before was on no such
+/// list, so it is not on this one. Not a read mark for each thread: those also decide what settles by itself (state/autosettle.rs), and a home has thousands.
+pub const UNREAD_SINCE: &str = "sidebar.unread.since";
+/// At a start, before `prompts::grandfather_existing_pairs`: its mark came in the same release as the list (0.17.0) and every start since writes it, so a home
+/// without it has never run a version that had the list. A home with it keeps its list as it is.
+pub async fn begin_unread(hub: &std::sync::Arc<crate::hub::Hub>) {
+    if !hub.setting(super::fleet::prompts::BOT_TOOLS_GATE_KEY).await.unwrap_or_default().is_empty() || !hub.setting(UNREAD_SINCE).await.unwrap_or_default().is_empty() { return }
+    let at = crate::hub::now_ms() / 1000;
+    if let Err(e) = hub.commit(&serde_json::json!({"$":"SettingSet","key":UNREAD_SINCE,"value":at.to_string(),"at":at})).await { eprintln!("sidebar: the unread list's start was not written: {e:#}"); }
+}
 /// Whether the person has not read a finished thread's newest reply (the settle clock's own mark, state/autosettle.rs `read`): a thread of
 /// this machine that is theirs. Recently finished lists these first and keeps them past its two days.
 fn unread(f: &Th) -> bool {
@@ -1246,6 +1256,7 @@ fn unread_fast(f: &Th, uber: Option<&str>, _kbuf: &mut String) -> bool {
     if !st.pebble.is_autosettle_unread(id) {
         return false;
     }
+    if f.t.activity < num(st, UNREAD_SINCE) { return false }
     if st.pebble.is_bot_thread(id) || (!st.runs.is_empty() && st.runs.contains_key(id)) || st.run_hidden(id)
         || id.starts_with("run") || id.starts_with("mailcoord-")
         || (!st.swarm_of.is_empty() && st.swarm_of.contains_key(id)) || st.pebble.is_task_child(id)
