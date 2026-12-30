@@ -1,12 +1,14 @@
-/* the cat lounge: adopted by its chunk (cat-lounge.ts) when it first opens, so the page pays nothing for it at its start */
-.bp-cat-lounge { outline: none; position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
-.bp-cat-lounge-head { flex: none; display: flex; align-items: center; gap: 12px; height: 44px; padding: 0 14px; border-bottom: 1px solid var(--line); font-size: 12px; white-space: nowrap; }
-.bp-cat-lounge-head strong { font-size: 13px; }
-.bp-cat-lounge-head button { padding: 4px 9px; }
-.bp-cat-lounge-head > span { color: var(--dim); }
-.bp-cat-lounge-says { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.bp-cat-lounge-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
-.bp-cat-lounge-stage:active { cursor: grabbing; }
-.bp-cat-lounge-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.bp-cat-lounge-name { position: absolute; left: 0; top: 0; max-width: 130px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; line-height: 16px; color: var(--text); background: color-mix(in srgb, var(--panel) 62%, transparent); opacity: .8; pointer-events: none; }
-.bp-cat-lounge-name.bp-on { background: var(--panel); opacity: 1; }
+.bp-cat-lounge{outline:none;position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;background:var(--bg);color:var(--text)}
+.bp-cat-lounge-head{flex:none;display:flex;align-items:center;gap:10px;min-height:44px;padding:4px 14px;border-bottom:1px solid var(--line);font-size:12px;white-space:nowrap;flex-wrap:wrap}
+.bp-cat-lounge-head strong{font-size:13px}
+.bp-cat-lounge-head button{padding:4px 9px}
+.bp-cat-lounge-tools{display:flex;align-items:center;gap:4px}
+.bp-cat-lounge-tools button{font-size:11px;padding:3px 8px}
+.bp-cat-lounge-tools button.bp-on{background:var(--accent);color:var(--on-accent,#111);border-color:var(--accent)}
+.bp-cat-lounge-head>span{color:var(--dim)}
+.bp-cat-lounge-says{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bp-cat-lounge-stage{position:relative;flex:1;min-height:0;overflow:hidden;cursor:grab;touch-action:none;user-select:none}
+.bp-cat-lounge-stage:active{cursor:grabbing}
+.bp-cat-lounge-stage canvas{position:absolute;inset:0;width:100%;height:100%}
+.bp-cat-lounge-name{position:absolute;left:0;top:0;max-width:130px;padding:0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:16px;color:var(--text);background:color-mix(in srgb,var(--panel) 62%,transparent);opacity:.8;pointer-events:none}
+.bp-cat-lounge-name.bp-on{background:var(--panel);opacity:1}

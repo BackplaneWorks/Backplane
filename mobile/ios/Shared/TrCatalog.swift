@@ -7302,9 +7302,21 @@ onboard.step.fact.yes	Yes	はい	Sí
 onboard.step.fact.no	No	いいえ	No
 cat.lounge.title	Cat lounge	猫の部屋	Salón de gatos
 cat.lounge.hint	Pet a cat with your cursor.	カーソルで猫をなでてください。	Acaricia a un gato con el cursor.
+cat.lounge.hint.treat	Click anywhere to toss a treat.	クリックでおやつを投げます。	Haz clic para lanzar un premio.
+cat.lounge.hint.yarn	Click or drag the ball of yarn.	毛糸玉をクリックかドラッグで転がします。	Haz clic o arrastra el ovillo de lana.
 cat.lounge.likes	{name} likes that	{name}がよろこんでいます	A {name} le gusta
 cat.lounge.purrs	{name} is purring	{name}がゴロゴロいっています	{name} ronronea
+cat.lounge.ate.treat	{name} crunched a treat	{name}がおやつを食べました	{name} se comió un premio
+cat.lounge.ate.fish	{name} loved the fish	{name}がおさかなを気に入りました	A {name} le encantó el pez
+cat.lounge.zoomies	{name} has the zoomies	{name}が走り回っています	{name} está como loco
+cat.lounge.yarn	{name} batted the yarn	{name}が毛糸玉をころがしました	{name} golpeó el ovillo
 cat.lounge.pets	{n, plural, one {# pet} other {# pets}}	{n, plural, other {#なで}}	{n, plural, one {# caricia} other {# caricias}}
+cat.lounge.treats	{n, plural, one {# treat} other {# treats}}	{n, plural, other {#おやつ}}	{n, plural, one {# premio} other {# premios}}
+cat.lounge.tool.pet	Pet	なでる	Acariciar
+cat.lounge.tool.treat	Treat	おやつ	Premio
+cat.lounge.tool.fish	Fish	おさかな	Pez
+cat.lounge.tool.catnip	Catnip	またたび	Hierba
+cat.lounge.tool.yarn	Yarn	毛糸玉	Ovillo
 cat.lounge.call	pspsps	にゃ？	psps psps
 gpui.press.elsewhere	Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.	何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。	No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.
 gpui.press.away	The hub was away, so something you pressed was not done. Press it again.	ハブに接続できなかったため、押した操作の一部が実行されませんでした。もう一度押してください。	El hub no estaba disponible y algo que pulsaste no se hizo. Vuelve a pulsarlo.
@@ -11547,8 +11559,23 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
     /// cat.lounge.purrs = {name} is purring
     static func cat_lounge_purrs(name: String) -> String { f("cat.lounge.purrs", ["name": name]) }
 
+    /// cat.lounge.ate.treat = {name} crunched a treat
+    static func cat_lounge_ate_treat(name: String) -> String { f("cat.lounge.ate.treat", ["name": name]) }
+
+    /// cat.lounge.ate.fish = {name} loved the fish
+    static func cat_lounge_ate_fish(name: String) -> String { f("cat.lounge.ate.fish", ["name": name]) }
+
+    /// cat.lounge.zoomies = {name} has the zoomies
+    static func cat_lounge_zoomies(name: String) -> String { f("cat.lounge.zoomies", ["name": name]) }
+
+    /// cat.lounge.yarn = {name} batted the yarn
+    static func cat_lounge_yarn(name: String) -> String { f("cat.lounge.yarn", ["name": name]) }
+
     /// cat.lounge.pets = {n, plural, one {# pet} other {# pets}}
     static func cat_lounge_pets(n: Int) -> String { f("cat.lounge.pets", ["n": String(n)]) }
+
+    /// cat.lounge.treats = {n, plural, one {# treat} other {# treats}}
+    static func cat_lounge_treats(n: Int) -> String { f("cat.lounge.treats", ["n": String(n)]) }
 
     /// update.line.available = {version} is available. Its download was cancelled.
     static func update_line_available(version: String) -> String { f("update.line.available", ["version": version]) }

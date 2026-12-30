@@ -7491,9 +7491,21 @@ onboard.step.fact.no = No
 # ---- cat lounge: the secret room under a bot's settings (GPUI, web) ----
 cat.lounge.title = Cat lounge
 cat.lounge.hint = Pet a cat with your cursor.
+cat.lounge.hint.treat = Click anywhere to toss a treat.
+cat.lounge.hint.yarn = Click or drag the ball of yarn.
 cat.lounge.likes = {name} likes that
 cat.lounge.purrs = {name} is purring
+cat.lounge.ate.treat = {name} crunched a treat
+cat.lounge.ate.fish = {name} loved the fish
+cat.lounge.zoomies = {name} has the zoomies
+cat.lounge.yarn = {name} batted the yarn
 cat.lounge.pets = {n, plural, one {# pet} other {# pets}}
+cat.lounge.treats = {n, plural, one {# treat} other {# treats}}
+cat.lounge.tool.pet = Pet
+cat.lounge.tool.treat = Treat
+cat.lounge.tool.fish = Fish
+cat.lounge.tool.catnip = Catnip
+cat.lounge.tool.yarn = Yarn
 cat.lounge.call = pspsps
 # ---- a button pressed in one thread, read after the view went to another ----
 gpui.press.elsewhere = Nothing was changed: that button was for a thread that is no longer open here. Open it and press again.

@@ -7514,9 +7514,21 @@ onboard.step.fact.no = いいえ
 # ---- cat lounge: the secret room under a bot's settings (GPUI, web) ----
 cat.lounge.title = 猫の部屋
 cat.lounge.hint = カーソルで猫をなでてください。
+cat.lounge.hint.treat = クリックでおやつを投げます。
+cat.lounge.hint.yarn = 毛糸玉をクリックかドラッグで転がします。
 cat.lounge.likes = {name}がよろこんでいます
 cat.lounge.purrs = {name}がゴロゴロいっています
+cat.lounge.ate.treat = {name}がおやつを食べました
+cat.lounge.ate.fish = {name}がおさかなを気に入りました
+cat.lounge.zoomies = {name}が走り回っています
+cat.lounge.yarn = {name}が毛糸玉をころがしました
 cat.lounge.pets = {n, plural, other {#なで}}
+cat.lounge.treats = {n, plural, other {#おやつ}}
+cat.lounge.tool.pet = なでる
+cat.lounge.tool.treat = おやつ
+cat.lounge.tool.fish = おさかな
+cat.lounge.tool.catnip = またたび
+cat.lounge.tool.yarn = 毛糸玉
 cat.lounge.call = にゃ？
 # ---- a button pressed in one thread, read after the view went to another ----
 gpui.press.elsewhere = 何も変更していません。そのボタンは、ここではもう開いていないスレッドのものでした。そのスレッドを開いて、もう一度押してください。

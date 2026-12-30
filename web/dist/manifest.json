@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 940766,
+  "totalAssetGzipBytes": 944794,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1290,9 +1290,9 @@
     "web/src/browser-mode/wasm.css": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44",
     "web/src/browser-reveal.ts": "cbe02bb897fe82bf810c6a5ce79005df7a6f4aaa667f3a24e10b67236cf872f1",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
-    "web/src/cat-lounge-model.ts": "d143bf144b016c02b4bc5de79e92c7db79a5bfcdb50af1857bbdad8103eb79f1",
-    "web/src/cat-lounge.css": "119c9fe152b350bfe980dcba5cdde92c90d4e5e979b3fdd6be620042e2933e80",
-    "web/src/cat-lounge.ts": "915bea2021a30b81a05bb19108675a17524729f4d3fed767218e5da2d88a2d3e",
+    "web/src/cat-lounge-model.ts": "a28a99ced13f96e2d656f45e3bd31319eae1cc02505979cf445d3477040a3350",
+    "web/src/cat-lounge.css": "dd55600ebf805932471f76d2014f0c3d42cf9ae4a6a8b98919a4e78c3022743e",
+    "web/src/cat-lounge.ts": "31e34b31cd7c0c33253e41b4db36291fb7ac8232546b0f1af256ba05e42926eb",
     "web/src/cat-picker.ts": "7b8b304af4c6f961427463c99a0aa786600d3ec5d210c789a6f8f796a9f40aaf",
     "web/src/chat-feed.ts": "750e4e95e0d42004dad6f52776a3c4b5dab9595bf1b63f0c77ec1fc0f362f4b0",
     "web/src/chat.ts": "ad3e1624b46ccbc85bc92715ee9d6619aa87b0de1ce4a7c34af6664b55fd2048",
@@ -1474,9 +1474,9 @@
       "sha256": "fcaaf1f23486bf78827e9963ece04a8a313444f4aa8875846c50dff53c989df0"
     },
     "assets/cat-lounge.js": {
-      "bytes": 18437,
-      "gzipBytes": 8292,
-      "sha256": "79ee4843518edcbe43438a1a59af574ed1603a1e8be8cf21827b6c114f6258f6"
+      "bytes": 28562,
+      "gzipBytes": 12320,
+      "sha256": "6f00d6684f13970a9dcd9e66f34b0163cd49e74cfb5cde662c18e9feb34f0276"
     },
     "assets/editor.js": {
       "bytes": 866698,

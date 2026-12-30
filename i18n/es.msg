@@ -7491,9 +7491,21 @@ onboard.step.fact.no = No
 # ---- cat lounge: the secret room under a bot's settings (GPUI, web) ----
 cat.lounge.title = Salón de gatos
 cat.lounge.hint = Acaricia a un gato con el cursor.
+cat.lounge.hint.treat = Haz clic para lanzar un premio.
+cat.lounge.hint.yarn = Haz clic o arrastra el ovillo de lana.
 cat.lounge.likes = A {name} le gusta
 cat.lounge.purrs = {name} ronronea
+cat.lounge.ate.treat = {name} se comió un premio
+cat.lounge.ate.fish = A {name} le encantó el pez
+cat.lounge.zoomies = {name} está como loco
+cat.lounge.yarn = {name} golpeó el ovillo
 cat.lounge.pets = {n, plural, one {# caricia} other {# caricias}}
+cat.lounge.treats = {n, plural, one {# premio} other {# premios}}
+cat.lounge.tool.pet = Acariciar
+cat.lounge.tool.treat = Premio
+cat.lounge.tool.fish = Pez
+cat.lounge.tool.catnip = Hierba
+cat.lounge.tool.yarn = Ovillo
 cat.lounge.call = psps psps
 # ---- a button pressed in one thread, read after the view went to another ----
 gpui.press.elsewhere = No se cambió nada: ese botón era de un hilo que ya no está abierto aquí. Ábrelo y vuelve a pulsarlo.
