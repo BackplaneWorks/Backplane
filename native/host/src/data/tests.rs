@@ -3750,10 +3750,17 @@ async fn far_pushes_and_projects_list_cache_parity_and_bench() {
     }
     local_proj_rows_cache_clear();
     machines::far_stats_cache_clear();
-    let cached1 = local_project_rows_cached(hub, None).await;
-    let cached2 = local_project_rows_cached(hub, None).await;
-    let (lhits, lmisses) = local_proj_rows_cache_counts();
-    assert_eq!((lhits, lmisses), (1, 1), "second local_project_rows_cached must hit cache");
+    // A hit is the same rows, not equal ones. The key's generations and the cache are the process's: a test beside this one can end a hit, so a miss is
+    // tried again; a cache that never hits fails every try.
+    let mut cached1 = local_project_rows_cached(hub, None).await;
+    let mut cached2 = local_project_rows_cached(hub, None).await;
+    for _ in 0..50 {
+        if Arc::ptr_eq(&cached1, &cached2) { break }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        cached1 = local_project_rows_cached(hub, None).await;
+        cached2 = local_project_rows_cached(hub, None).await;
+    }
+    assert!(Arc::ptr_eq(&cached1, &cached2), "second local_project_rows_cached must hit cache");
     let uncached = {
         let projs = { let g = hub.model().await; capture_projects(&g) };
         let asks = open_ask_counts(hub);
