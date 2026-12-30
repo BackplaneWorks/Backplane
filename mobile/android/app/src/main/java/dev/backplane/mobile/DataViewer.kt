@@ -1446,6 +1446,7 @@ private fun MechTab(thread: DThread, open: String?) {
 }
 
 private class SolidCraftBridge(
+    private val onBootFailure: () -> Unit,
     private val onReady: () -> Unit,
     private val onSaving: () -> Unit,
     private val onSaved: (String) -> Unit,
@@ -1458,7 +1459,10 @@ private class SolidCraftBridge(
             "bp:solidcraft:ready" -> onReady()
             "bp:solidcraft:saving" -> onSaving()
             "bp:solidcraft:saved" -> onSaved(obj.optString("path"))
-            "bp:solidcraft:error" -> onError(obj.optString("error"))
+            "bp:solidcraft:error" -> {
+                if (obj.optString("op") == "boot") onBootFailure()
+                onError(obj.optString("error"))
+            }
         }
     }
 }
@@ -1533,8 +1537,10 @@ private fun SolidCraftWebModal(title: String, launch: Triple<String, String, Str
                             settings.loadWithOverviewMode = true
                             settings.allowFileAccess = false
                             settings.allowContentAccess = false
+                            val served = java.util.concurrent.atomic.AtomicReference<SolidEngine.Engine>()
                             addJavascriptInterface(
                                 SolidCraftBridge(
+                                    onBootFailure = { served.getAndSet(null)?.bootFailed() },
                                     onReady = { mainHandler.post { loading = false } },
                                     onSaving = { mainHandler.post { saving = true; statusIsError = false } },
                                     onSaved = { p ->
@@ -1556,6 +1562,18 @@ private fun SolidCraftWebModal(title: String, launch: Triple<String, String, Str
                                 "BackplaneBridge",
                             )
                             webViewClient = object : android.webkit.WebViewClient() {
+                                override fun shouldInterceptRequest(
+                                    view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?,
+                                ): android.webkit.WebResourceResponse? {
+                                    if (request == null || request.method != "GET" || request.isForMainFrame ||
+                                        request.requestHeaders.keys.any { it.equals("Range", ignoreCase = true) }) return null
+                                    val engine = SolidEngine.open(ctx.cacheDir, expectedOrigin, request.url.toString(), token)
+                                        ?: return null
+                                    served.set(engine)
+                                    val headers = mapOf("X-Uncompressed-Length" to engine.length.toString(), "Content-Length" to engine.length.toString())
+                                    return android.webkit.WebResourceResponse("application/wasm", null, 200, "OK", headers, engine.stream)
+                                }
+
                                 override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
                                     val u = request?.url ?: return true
                                     val o = "${u.scheme}://${u.authority}"
