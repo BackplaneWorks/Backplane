@@ -67,7 +67,9 @@ pub fn walk(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, bool
                 if !name.starts_with('.') && !crate::plat::tcc_protected_dir(&path) { stack.push((path, rel)) }
             } else if what.is_file() && (kind.takes)(&rel) {
                 let path = ent.path();
-                if let Some(meta) = known(std::fs::symlink_metadata(&path), &mut whole) { if meta.is_file() && meta.len() <= kind.max_file { out.push((rel, path, meta)) } }
+                if let Some(meta) = known(std::fs::symlink_metadata(&path), &mut whole) { if meta.is_file() {
+                    if meta.len() > kind.max_file { whole = false } else { out.push((rel, path, meta)) }
+                } }
             }
         }
     }
@@ -82,7 +84,10 @@ pub fn found(root: &Path, kind: &Kind, rel: &str) -> Result<Option<(String, Path
     while let Some(part) = dirs.next() {
         path.push(part); if skipped(part) { return Ok(None) }
         let meta = match std::fs::symlink_metadata(&path) { Ok(m) => m, Err(e) if unread(&e) => return Err(()), Err(_) => return Ok(None) };
-        if dirs.peek().is_none() { return Ok((meta.is_file() && meta.len() <= kind.max_file).then(|| (rel.to_string(), path, meta))) }
+        if dirs.peek().is_none() {
+            if meta.is_file() && meta.len() > kind.max_file { return Err(()) }
+            return Ok(meta.is_file().then(|| (rel.to_string(), path, meta)))
+        }
         if part.starts_with('.') || !meta.is_dir() { return Ok(None) }
     }
     Ok(None)
@@ -227,6 +232,18 @@ async fn one(hub: &Arc<Hub>, link: &str, project: &str, kind: &Kind, rel: &str) 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[test]
+    fn too_large_to_transfer_is_not_a_deletion() {
+        let root = crate::plat::tmp::dir("mirror-limit");
+        let kind = Kind { max_file: 4, ..crate::files::kicad::remote::LIST };
+        std::fs::write(root.join("a.kicad_pcb"), "12345").unwrap();
+        std::fs::write(root.join("b.kicad_pcb"), "1234").unwrap();
+        let first = answer(&root, &kind, &json!({})).unwrap();
+        assert_eq!(first["cut"], true);
+        assert_eq!(first["files"][0]["rel"], "b.kicad_pcb");
+        let names = answer(&root, &kind, &json!({"names":["a.kicad_pcb","gone.kicad_pcb"]})).unwrap();
+        assert_eq!(names["unsure"], json!(["a.kicad_pcb"]));
+    }
     /// Project folders whose hub answers as one of before: the last named folders first, cut without a word, and it does not know `names`.
     static BEFORE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     pub fn is_before(root: &Path) -> bool {
