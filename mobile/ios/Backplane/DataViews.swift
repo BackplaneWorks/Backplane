@@ -3821,15 +3821,18 @@ struct DataEntryRow: View {
     var reply: (DReplyRef) -> Void = { _ in }   // Reply on this message (feature `reply`): the composer's strip
     @State private var restoring: DRestore?   // Restore to before this, pressed: its confirm is up
     @State private var deleting = false   // Delete message, pressed: its confirm is up
+    @State private var selecting = false   // Select text, pressed: the words stand selectable (SelectText.swift)
+    @ScaledMetric(relativeTo: .footnote) private var said: CGFloat = 15   // DLinkText's size
     @State private var noteOpen = false   // a long hub note (the worktree, uncommitted design files) opened whole by a tap
     private var noteLong: Bool { entry.text.count > 90 || entry.text.contains("\n") }
 
     /// The message a Reply here answers, when the hub takes replies
     private var replyRef: DReplyRef? { client.has("reply") ? ReplyDraft.of(id: entry.id, kind: entry.kind, text: entry.text, live: entry.live) : nil }
-    // long-press: Reply and Copy (the desktop's two under a message)
-    @ViewBuilder private var replyMenu: some View {
+    // long-press: Reply, Copy and Select text; none while its words are being selected (the handles need the touch)
+    @ViewBuilder private func menu(select: Bool = true) -> some View {
         if let r = replyRef { Button(Tr.t("Reply"), systemImage: "arrowshape.turn.up.left") { reply(r) }.accessibilityIdentifier("data.entry.reply.menu") }
         if !entry.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text } }
+        if select, !entry.live, !entry.text.isEmpty { DSelectButton(on: $selecting) }
         // Delete message (feature `delete`): asked first; the hub deletes it everywhere
         if canDelete { Button(Tr.t("Delete message"), systemImage: "trash", role: .destructive) { deleting = true }.accessibilityIdentifier("data.entry.delete") }
     }
@@ -3862,7 +3865,8 @@ struct DataEntryRow: View {
                                 DFileActions(file: f, thread: thread)
                             }
                         }
-                        if !entry.text.isEmpty {
+                        if selecting { DSelectText(text: DSelectable.plain(streamed(entry.text), size: said, color: BackplaneDesign.text), on: $selecting, fill: false) }
+                        else if !entry.text.isEmpty {
                             // its reference words as pills in the words' place (feature skillrefs); a message without one is drawn as before
                             let refs = client.has("skillrefs") ? entry.pills : [:]
                             if refs.isEmpty || streamed(entry.text) != entry.text { DLinkText(text: entry.text, thread: thread, links: entry.links).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
@@ -3870,7 +3874,7 @@ struct DataEntryRow: View {
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 8).dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
                     // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started
-                    .contextMenu { replyMenu; if let r = entry.restore { Button(Tr.t("Restore to before this"), systemImage: "clock.arrow.circlepath") { restoring = r }.accessibilityIdentifier("data.entry.restore") } }
+                    .contextMenu { if !selecting { menu(); if let r = entry.restore { Button(Tr.t("Restore to before this"), systemImage: "clock.arrow.circlepath") { restoring = r }.accessibilityIdentifier("data.entry.restore") } } }
                     .confirmationDialog(Tr.t("Restore the project to before this message?"), isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), titleVisibility: .visible, presenting: restoring) { r in
                         Button(Tr.t("Restore"), role: .destructive) { Task { await client.restore(thread, r) } }
                         Button(Tr.t("Cancel"), role: .cancel) {}
@@ -3894,15 +3898,15 @@ struct DataEntryRow: View {
                         else { Text(dStamp(entry.at)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
                     }.dChromeCap()
                 }
-            }.padding(.vertical, 4).modifier(DReplySwipe(ref: replyRef, reply: reply)).accessibilityIdentifier("data.entry.user")
+            }.padding(.vertical, 4).modifier(DReplySwipe(ref: replyRef, on: !selecting, reply: reply)).accessibilityIdentifier("data.entry.user")
         case "assistant":
             if let push = entry.push, !push.items.isEmpty {
                 DataPushCard(client: client, thread: thread, entry: entry, push: push)
-                    .contentShape(Rectangle()).contextMenu { replyMenu }.modifier(DReplySwipe(ref: replyRef, reply: reply))
+                    .contentShape(Rectangle()).contextMenu { menu(select: false) }.modifier(DReplySwipe(ref: replyRef, reply: reply))
                     .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.push")
             } else {
             VStack(alignment: .leading, spacing: 4) {
-                DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links)
+                DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links, selecting: $selecting)
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
                 ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) }
                 ForEach(entry.files.filter { $0.open == "download" || VideoMedia.isVideo(name: $0.name) }, id: \.path) { f in
@@ -3915,7 +3919,7 @@ struct DataEntryRow: View {
                     }
                 }
                 if !entry.live { HStack(spacing: 8) { Text(dStamp(entry.at)).dmono(12).foregroundStyle(BackplaneDesign.faint) }.dChromeCap() }
-            }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { replyMenu }.modifier(DReplySwipe(ref: replyRef, reply: reply))
+            }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { if !selecting { menu() } }.modifier(DReplySwipe(ref: replyRef, on: !selecting, reply: reply))
             .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.assistant")
             }
         case "tool", "step":
@@ -4033,6 +4037,7 @@ private struct DReplyPanGesture: UIGestureRecognizerRepresentable {
 /// On iOS 18+, uses a velocity-gated UIKit UIPanGestureRecognizer so vertical ScrollView drags fail immediately and never fight or stall scrolling.
 struct DReplySwipe: ViewModifier {
     let ref: DReplyRef?
+    var on = true   // off while the message's words are being selected
     let reply: (DReplyRef) -> Void
     @State private var pull: CGFloat = 0
     @ViewBuilder func body(content: Content) -> some View {
@@ -4042,7 +4047,7 @@ struct DReplySwipe: ViewModifier {
             }
             if #available(iOS 18, *) {
                 base.gesture(DReplyPanGesture(
-                    hasRef: true,
+                    hasRef: on,
                     onChanged: { dx in pull = dx },
                     onEnded: { t in
                         if ReplyDraft.swipe(dx: t.width, dy: t.height) {
@@ -4057,10 +4062,10 @@ struct DReplySwipe: ViewModifier {
                 ))
             } else {
                 base.simultaneousGesture(DragGesture(minimumDistance: 30).onChanged { g in
-                    guard g.translation.width > 24, abs(g.translation.height) < g.translation.width / 2.5 else { if pull != 0 { pull = 0 }; return }
+                    guard on, g.translation.width > 24, abs(g.translation.height) < g.translation.width / 2.5 else { if pull != 0 { pull = 0 }; return }
                     pull = min(80, g.translation.width)
                 }.onEnded { g in
-                    if ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(ref) }
+                    if on, ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(ref) }
                     withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
                 })
             }

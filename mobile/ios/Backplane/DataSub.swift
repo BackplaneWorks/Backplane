@@ -45,15 +45,25 @@ private struct DataSubEntry: View {
     let thread: String
     let entry: DEntry
     @State private var open = false
+    @State private var selecting = false   // Select text, pressed (SelectText.swift)
+    @ScaledMetric(relativeTo: .footnote) private var said: CGFloat = 15   // DLinkText's size
+    // long-press: Copy and Select text; none while its words are being selected
+    @ViewBuilder private var menu: some View {
+        if !selecting, !entry.text.isEmpty {
+            Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = entry.text }
+            if !entry.live { DSelectButton(on: $selecting) }
+        }
+    }
     var body: some View {
         switch entry.kind {
         case "user":
             VStack(alignment: .leading, spacing: 4) {
                 Text(Tr.k("ios.ask.asked")).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                DLinkText(text: entry.text, thread: thread, links: entry.links).foregroundStyle(BackplaneDesign.text)
-            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).dbox(fill: BackplaneDesign.raised, radius: DRadius.card).padding(.vertical, 4).accessibilityIdentifier("data.sub.asked")
+                if selecting { DSelectText(text: DSelectable.plain(streamed(entry.text), size: said, color: BackplaneDesign.text), on: $selecting) }
+                else { DLinkText(text: entry.text, thread: thread, links: entry.links).foregroundStyle(BackplaneDesign.text) }
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).dbox(fill: BackplaneDesign.raised, radius: DRadius.card).contentShape(Rectangle()).contextMenu { menu }.padding(.vertical, 4).accessibilityIdentifier("data.sub.asked")
         case "assistant":
-            DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: entry.copy, links: entry.links).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
+            DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: entry.copy, links: entry.links, selecting: $selecting).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { menu }
         case "tool":
             let st = entry.tool?.state ?? "done"
             let (res, cut) = dSubResultLines(entry.tool?.result ?? "", open: open)

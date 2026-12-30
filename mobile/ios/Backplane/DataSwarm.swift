@@ -200,6 +200,14 @@ struct DataSwarmPost: View {
     var hubHasCopy = false   // feature copy: the post's `copy` is the hub's whole list
     var allowRelativePaths = false
     var project = ""
+    @State private var selecting = false   // Select text, pressed on this post
+    // long-press: Copy and Select text; none while its words are being selected
+    @ViewBuilder private var menu: some View {
+        if !selecting, !post.text.isEmpty {
+            Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = post.text }
+            DSelectButton(on: $selecting)
+        }
+    }
     var body: some View {
         let look = Swarm.look(post)
         let mine = Swarm.isUserBubble(post)
@@ -209,14 +217,12 @@ struct DataSwarmPost: View {
                     Spacer(minLength: 32)
                     VStack(alignment: .trailing, spacing: 3) {
                         VStack(alignment: .leading, spacing: 6) {
-                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, fillWidth: false, project: project, links: post.links)
+                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, fillWidth: false, project: project, links: post.links, selecting: $selecting)
                             if !post.files.isEmpty { files }
                         }
                         .padding(.horizontal, 10).padding(.vertical, 8)
                         .dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
-                        .contextMenu {
-                            if !post.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = post.text } }
-                        }
+                        .contextMenu { menu }
                         HStack(spacing: 6) {
                             ForEach(Swarm.labels(post), id: \.self) { t in Text(Tr.t(t)).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 4).frame(height: 16).dbox(fill: BackplaneDesign.raised) }
                             if !post.held.isEmpty { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
@@ -232,8 +238,8 @@ struct DataSwarmPost: View {
                 case .synthesis:
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)); DSwarmMachineBadge(machine: post.machine, off: authorOff) }
-                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links)
-                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).padding(.vertical, 8)
+                        DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links, selecting: $selecting)
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).contentShape(Rectangle()).contextMenu { menu }.padding(.vertical, 8)
                 default:
                     HStack(alignment: .top, spacing: 8) {
                         Rectangle().fill(dSwarmColor(post.color)).frame(width: 3)
@@ -245,12 +251,12 @@ struct DataSwarmPost: View {
                                 Spacer(minLength: 0)
                                 Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
                             }
-                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links)
+                            DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links, selecting: $selecting)
                             if !post.files.isEmpty { files }
                             if !post.held.isEmpty { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                             if post.pending && !post.pendingSay.isEmpty { Text(post.pendingSay).dmono(10).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.swarm.post.pending." + post.id) }
                         }
-                    }.fixedSize(horizontal: false, vertical: true).opacity(look == .held ? 0.5 : 1)
+                    }.fixedSize(horizontal: false, vertical: true).contentShape(Rectangle()).contextMenu { menu }.opacity(look == .held ? 0.5 : 1)
                 }
             }
         }.accessibilityIdentifier("data.swarm.post." + post.id)
