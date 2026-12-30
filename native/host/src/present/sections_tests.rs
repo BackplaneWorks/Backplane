@@ -332,6 +332,28 @@ fn rows_of(s: &State) -> Vec<MergedProject<'_>> { merged_projects(s, &[], &|_| f
 fn sets_of(s: &State, action: &str, value: &str, now: u64) -> Option<Vec<(String, String)>> { act(s, &rows_of(s), action, value, &json!({}), now).map(|a| a.sets) }
 fn view_at(s: &State, open: &HashSet<String>, now: u64) -> Value { build(s, &rows_of(s), &Value::Null, &Ctx { now, ..ctx(open) }) }
 fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { assert!(s.apply(&set(k, v, NOW))); } }
+/// A home that comes from a version without the list of unread results starts it empty; one that had the list keeps it.
+#[tokio::test] async fn the_unread_list_starts_at_the_update_and_a_list_there_was_stays() {
+    let now = crate::hub::now_ms() / 1000;
+    let gate = || set(crate::present::fleet::prompts::BOT_TOOLS_GATE_KEY, "1", now - 9 * DAY);
+    // what the home says of itself before the start, and the unread results it shows after it
+    for (what, had, shown) in [("0.16.5", vec![], vec!["T new"]), ("0.17.0 or later", vec![gate()], vec!["T new", "T old"])] {
+        let n = crate::net::peering::tests::node_extra("unread-since", false, false, None).await; let hub = n.hub.clone();
+        let mut log = vec![pc("p1", "Proj", "/w/p", now - 30 * DAY), tc("old", "p1", now - 5 * DAY), turn("old", "completed", now - 5 * DAY), set("autosettle.output.old", "m1", now - 5 * DAY)];
+        log.extend(had); hub.commit_many(&log).await.unwrap();
+        begin_unread(&hub).await; crate::present::fleet::prompts::grandfather_existing_pairs(&hub).await;
+        let since = hub.setting(UNREAD_SINCE).await;
+        // the next start, and one after an answer: the list's start does not move
+        begin_unread(&hub).await; assert_eq!(hub.setting(UNREAD_SINCE).await, since, "{what}: written once");
+        hub.commit_many(&[tc("new", "p1", now + 60), turn("new", "completed", now + 60), set("autosettle.output.new", "m2", now + 60)]).await.unwrap();
+        let s = st(&hub.store.all().iter().filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<Value>>());
+        let open: HashSet<String> = ["sec:recent".to_string()].into(); let v = view_at(&s, &open, now + 120); let r = sec(&v, "recent");
+        let mut un: Vec<&str> = r["rows"].as_array().unwrap().iter().filter(|x| x["unread"] == true).map(|x| x["title"].as_str().unwrap()).collect(); un.sort();
+        assert_eq!(un, shown, "{what}");
+        assert!(s.pebble.is_autosettle_unread("old"), "{what}: what settles by itself is as it was");
+    }
+    assert!(crate::state::fam::policy::lean_keeps(UNREAD_SINCE), "the sidebar is drawn from the lean state");
+}
 #[test] fn an_unread_result_is_listed_first_and_shows_through_the_fold() {
     let out = |id: &str, v: &str| set(&format!("autosettle.output.{id}"), v, NOW - 50);
     let s = st(&[pc("p1", "Proj", "/w/p", NOW - 30 * DAY), tc("t1", "p1", NOW - 5 * DAY), turn("t1", "completed", NOW - 5 * DAY), out("t1", "m1"),
