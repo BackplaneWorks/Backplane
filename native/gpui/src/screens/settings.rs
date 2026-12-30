@@ -1273,6 +1273,7 @@ pub fn signin_rpc_outcome(tag: &str, ok: bool, why: &str, refused: &mut Option<S
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     if tag == "browser" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.open_failed(why, cx)); } } return; }
     if tag == "cef" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.cef_attach_failed(why, cx)); } } return; }
+    if tag == "botedit" { super::bots::persona_answered(ok, why, &string(&this.data["bot"], "id")); return cx.notify(); }
     if tag.starts_with("hook") { return super::bots::hook_done(this, tag, ok, why, cx); }
     if tag == "signin" || tag == "signin-code" {
         this.screens.settings_ui.in_flight.finish_rpc(tag);

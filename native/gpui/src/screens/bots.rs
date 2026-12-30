@@ -503,6 +503,7 @@ fn settings_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         .child(div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Persona"))).children(field_box_h(light, fields, &field, 96.)))
         .child(div().flex().gap_2().child(div().id("bot-save").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Save"))
             .on_click(cx.listener(move |this, _, _, cx| save_persona(this, &id, cx)))))
+        .children(crate::approval_cards_view::refusal_line(light, &format!("persona:{}", string(bot, "id"))))
         .children(bot["recall"].is_object().then(|| recall_row(cx, light, &bot["recall"]))) // only with the flag on (Settings > Agents)
         .child(row(&trs("Created"), string(bot, "created")))
         .children(delete_button(cx, light, bot))
@@ -590,7 +591,16 @@ pub fn persona_field(bot: &str) -> String { format!("bp.{bot}") }
 pub fn save_persona(this: &mut Backplane, bot: &str, cx: &mut Context<Backplane>) {
     let Some(input) = this.screens.fields.get(&persona_field(bot)).map(|s| s.input.clone()) else { return };
     let text = input.read(cx).content.to_string();
+    crate::approval_cards_view::clear_refusal(&format!("persona:{bot}")); cx.notify();
     let _ = this.tx.try_send(Command::Rpc("bots.edit".into(), super::settings::Secret(serde_json::json!({"bot": bot, "persona": text})), "botedit"));
+}
+/// The answer to that Save (`hub::answer_text`): a refusal is kept for the page of the bot it was for. One that never reached the hub has plain words and
+/// names no bot: it is the one on show (`shown`).
+pub fn persona_answered(ok: bool, answer: &str, shown: &str) {
+    if ok { return }
+    let v: Value = serde_json::from_str(answer).unwrap_or(Value::Null);
+    let (bot, why) = (v["asked"]["bot"].as_str().unwrap_or(shown), v["error"].as_str().unwrap_or(answer));
+    crate::approval_cards_view::keep_refusal("persona", "bot", &json!({"ok": false, "error": why, "asked": {"bot": bot}}));
 }
 
 /// What the last webhook request answered, shown on the Hooks tab until the next one: a new hook's secret (once), or a token and where to post.
@@ -876,6 +886,15 @@ mod hook_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_refused_persona_is_said_on_the_page_of_its_bot() {
+        use crate::{approval_cards_view::{clear_refusal, refusal_at}, hub::{answer_text, asked_for}, i18n}; use serde_json::json;
+        i18n::with_lang("en", || {
+            let mut x = json!({"ok": false, "error": "no such bot"}); x["asked"] = asked_for("bots.edit", &json!({"bot": "b1", "persona": "kind"})).unwrap();
+            super::persona_answered(false, &answer_text(&x), "b2"); assert!(refusal_at("persona:b1").unwrap().ends_with("no such bot")); assert_eq!(refusal_at("persona:b2"), None);
+            super::persona_answered(false, "the hub is away", "b2"); assert!(refusal_at("persona:b2").unwrap().ends_with("the hub is away")); // i18n-ok: test
+            clear_refusal("persona:b1"); super::persona_answered(true, "{}", "b1"); assert_eq!(refusal_at("persona:b1"), None);
+        });
+    }
     #[test] fn a_rooms_row_is_found_by_its_posts_id_and_one_without_by_its_place() {
         let posts = [serde_json::json!({"id": "a"}), serde_json::json!({"text": "from an older machine"}), serde_json::json!({"id": "c"})];
         for (i, p) in posts.iter().enumerate() { assert_eq!(super::super::timeline::row_at(&posts, &super::post_key(p, i)), Some(i)); }
