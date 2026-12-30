@@ -1,3 +1,4 @@
+import { closeOutside } from "./backdrop";
 import { editorTarget } from "./editor";
 import { SandboxSettings } from "./sandbox-settings";
 import type { SandboxAct, SandboxPage } from "./sandbox";
@@ -569,9 +570,7 @@ export class SettingsModal {
     panel.append(head, body);
     this.backdrop.append(panel);
 
-    this.backdrop.addEventListener("click", (e) => {
-      if (e.target === this.backdrop) this.close();
-    });
+    closeOutside(this.backdrop, () => this.close());
 
     this.searchInput.addEventListener("input", () => {
       this.query = this.searchInput.value;

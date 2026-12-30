@@ -1,6 +1,7 @@
 // Settings modal and its sub-pages (Accounts, Sandbox settings, Machine setup, Fleet update, Notifications,
 // Permissions grants, Timezone dropdown) live in their own lazy chunk (/assets/settings.js), prefetched after
 // the first picture is up and idle so opening Settings waits for nothing while keeping cold start lean.
+import { closeOutside } from "./backdrop";
 import type { SettingsCallbacks, SettingsModal } from "./settings";
 import type { AccountsPanel } from "./accounts";
 import type { FleetUpdateSnapshot } from "./fleet-update";
@@ -120,9 +121,7 @@ export class LazySettingsModal {
     panel.replaceChildren(bar, msg);
     backdrop.replaceChildren(panel);
     if (!this.backdrop) {
-      backdrop.addEventListener("click", (e) => {
-        if (e.target === backdrop) this.close();
-      });
+      closeOutside(backdrop, () => this.close());
       this.backdrop = backdrop;
       this.root.append(backdrop);
     }
