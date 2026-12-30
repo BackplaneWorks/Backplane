@@ -153,6 +153,9 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
             a.font = Font(UIFont(descriptor: ui.fontDescriptor.withMatrix(CGAffineTransform(a: 1, b: 0, c: 0.21, d: 1, tx: 0, ty: 0)), size: sz))
         } else { a.font = Font.mono(size: sz, weight: f.bold ? .bold : .regular) }
         if f.strike { a.strikethroughStyle = .single }
+        var run: DRunStyle = []   // the same again for Select text (SelectText.swift)
+        if f.bold { run.insert(.bold) }; if f.italic { run.insert(.italic) }; if code { run.insert(.code) }; if f.strike { run.insert(.strike) }; if f.link != nil, f.showLink { run.insert(.link) }
+        a[DRunStyleKey.self] = run
         if code { a.backgroundColor = BackplaneDesign.raised }
         if let u = f.link {
             if f.showLink, !dRefKind(u.absoluteString).isEmpty { a.foregroundColor = BackplaneDesign.accent; a.backgroundColor = BackplaneDesign.accent.opacity(0.14) } // a thread, project, room or bot is a pill
@@ -327,6 +330,9 @@ struct DataMarkdown: View {
     var basePath = ""
     /// what the hub calls the Backplane references of the text (data/1 `links`): shown in the id's place
     var links: [DNamedLink] = []
+    /// Select text (SelectText.swift): while true the words stand as one selectable text
+    var selecting: Binding<Bool> = .constant(false)
+    @ScaledMetric(relativeTo: .footnote) private var body13: CGFloat = 13
     @State private var viewer: DReplyOpen?
     @Environment(\.runInTerminal) private var runInTerminal
     var body: some View {
@@ -337,7 +343,13 @@ struct DataMarkdown: View {
         let show: (String) -> Void = { viewer = DReplyOpen(entry: entry, all: all, start: ReplyImages.start($0, in: all)) }
         let pics = images.isEmpty ? nil : DMdPicPlan(blocks: blocks, entry: entry, layout: layout, open: show)
         let resolvedThread = thread.isEmpty && !project.isEmpty ? "project-home-\(project)" : thread
-        DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths, fillWidth: fillWidth)
+        Group {
+            if selecting.wrappedValue {
+                DSelectText(text: DSelectable.markdown(blocks, slots: layout.slots.count, size: body13 * baseSize / 13 + (mono ? 0 : 1), color: textColor, mono: mono, paths: allowRelativePaths), on: selecting, fill: fillWidth)
+            } else {
+                DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths, fillWidth: fillWidth)
+            }
+        }
             .environment(\.openURL, OpenURLAction { url in
                 if let copyText = Copyable.copyFrom(url) {
                     UIPasteboard.general.string = Copyable.exact(copyText)
@@ -575,7 +587,17 @@ struct DMdPreview: View {
         return out
     }
     var body: some View {
-        ScrollView { DataMarkdown(text: String(full.prefix(stream ? n : full.count)), entry: "preview", images: pics).padding(14) }
+        ScrollView {
+            // BACKPLANE_MDPREVIEW_ROWS=1: as a conversation's rows, the person's message (its first line) over the reply
+            if ProcessInfo.processInfo.environment["BACKPLANE_MDPREVIEW_ROWS"] == "1" {
+                VStack(alignment: .leading, spacing: 8) {
+                    DataEntryRow(client: DataClient.shared, thread: "preview", entry: DEntry(id: "u1", kind: "user", text: full.components(separatedBy: "\n").first ?? "", at: 0))
+                    DataEntryRow(client: DataClient.shared, thread: "preview", entry: DEntry(id: "a1", kind: "assistant", text: full.components(separatedBy: "\n").dropFirst().joined(separator: "\n"), at: 0))
+                }.padding(14)
+            } else {
+                DataMarkdown(text: String(full.prefix(stream ? n : full.count)), entry: "preview", images: pics).padding(14)
+            }
+        }
             .background(BackplaneDesign.view)
             .task { while stream, n < full.count { try? await Task.sleep(nanoseconds: 60_000_000); n += 7 } }
     }

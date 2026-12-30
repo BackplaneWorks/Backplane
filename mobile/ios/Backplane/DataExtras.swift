@@ -388,7 +388,9 @@ struct DataRoomView: View {
     let room: DRoom
     @Environment(\.scenePhase) private var phase
     @State private var posts: [DPost] = []
+    @State private var selecting: String?   // Select text, pressed on this post
     @State private var deleting: DPost?   // Delete post (feature `delete`), pressed: its confirm is up
+    private func selects(_ id: String) -> Binding<Bool> { Binding(get: { selecting == id }, set: { if $0 { selecting = id } else if selecting == id { selecting = nil } }) }
     private var refresh: RoomRefresh? {
         RoomRefresh.token(
             room: room.id,
@@ -408,7 +410,7 @@ struct DataRoomView: View {
                                 HStack {
                                     Spacer(minLength: 32)
                                     VStack(alignment: .trailing, spacing: 3) {
-                                        DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false, links: p.links)
+                                        DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false, links: p.links, selecting: selects(p.id))
                                             .padding(.horizontal, 10).padding(.vertical, 8)
                                             .dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
                                         if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint).dChromeCap() }
@@ -421,15 +423,15 @@ struct DataRoomView: View {
                                         Spacer(minLength: 0)
                                         if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                                     }
-                                    DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, links: p.links)
+                                    DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, links: p.links, selecting: selects(p.id))
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }.contentShape(Rectangle())
-                        // long-press: Copy, and Delete on the person's and the bots' posts of this hub's rooms
-                        .contextMenu {
-                            if !p.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = p.text } }
+                        // long-press: Copy, Select text, and Delete on the person's and the bots' posts of this hub's rooms
+                        .contextMenu { if selecting != p.id {
+                            if !p.text.isEmpty { Button(Tr.t("Copy"), systemImage: "doc.on.doc") { UIPasteboard.general.string = p.text }; DSelectButton(on: selects(p.id)) }
                             if client.has("delete"), MessageDelete.post(room: room.id, id: p.id, from: p.from) { Button(Tr.t("Delete"), systemImage: "trash", role: .destructive) { deleting = p }.accessibilityIdentifier("data.room.post.delete") }
-                        }
+                        } }
                         .accessibilityElement(children: .contain).accessibilityIdentifier("data.room.post")
                     }
                 }.padding()

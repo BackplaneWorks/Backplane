@@ -1537,3 +1537,49 @@ extension Journeys {
         _ = posted("seven")
     }
 }
+
+/// Select text on a message, as in Messages (mobile/ios/Backplane/SelectText.swift). No hub: the app draws SELECT_MD as a conversation's two rows.
+/// env (TEST_RUNNER_*): SELECT_MD=<a Markdown file>, OUT=<folder for the pictures>.
+final class SelectText: XCTestCase {
+    func testSelectText() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        guard let md = env["SELECT_MD"], let out = env["OUT"] else { throw XCTSkip("SELECT_MD and OUT are not set") }
+        let app = XCUIApplication(bundleIdentifier: env["APP_ID"] ?? "dev.backplane.gpui")
+        app.launchEnvironment = ["BACKPLANE_MDPREVIEW": md, "BACKPLANE_MDPREVIEW_ROWS": "1"]
+        app.launch()
+        func shot(_ n: String) { try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(out)/select-\(n).png")) }
+        let words = app.textViews.firstMatch   // the only one on this screen (the row's own identifier covers the view's)
+        func select(_ text: String) {
+            let t = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssertTrue(t.waitForExistence(timeout: 15), "the message shows")
+            t.press(forDuration: 1.0)
+            let b = app.buttons["data.entry.select"]
+            XCTAssertTrue(b.waitForExistence(timeout: 5), "the menu has Select text"); shot("menu")
+            b.tap(); sleep(1); shot("pressed")
+            XCTAssertTrue(words.waitForExistence(timeout: 5), "its words stand selectable")
+        }
+        func menu(_ name: String) -> XCUIElement { app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ AND (elementType == %d OR elementType == %d)", name, XCUIElement.ElementType.menuItem.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch }
+
+        // the reply: every block's words, in one selection, without the Markdown's marks
+        select("each rail"); shot("reply")
+        XCTAssertTrue(menu("Copy").waitForExistence(timeout: 5), "the system's menu comes with the selection")
+        let all = words.value as? String ?? ""
+        for w in ["The divider", "R1", "10k", "kicad-cli", "Check the"] { XCTAssertTrue(all.contains(w), "\(w) in \(all)") }
+        for w in ["**", "```", "|", "## "] { XCTAssertFalse(all.contains(w), "\(w) in \(all)") }
+        // one word of it: a double tap, then Copy; the message is back after it
+        words.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 30, dy: 22)).doubleTap(); sleep(1); shot("word")
+        XCTAssertTrue(words.exists, "a double tap selects a word and stays")
+        // drag the end handle to the end of the line: the selection grows to "The divider" (run with SELECT_MD's heading; the caller reads the pasteboard)
+        let at = words.frame, zero = app.coordinate(withNormalizedOffset: .zero)
+        zero.withOffset(CGVector(dx: at.minX + 40.5, dy: at.minY + 37)).press(forDuration: 0.2, thenDragTo: zero.withOffset(CGVector(dx: at.minX + 110, dy: at.minY + 30))); sleep(1); shot("drag")
+        XCTAssertTrue(menu("Copy").waitForExistence(timeout: 5), "the system's Copy")
+        menu("Copy").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: 5), "Copy ends it"); shot("after-copy")
+
+        // the person's message; a tap elsewhere puts it back
+        select("Which"); sleep(1); shot("user")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.93)).tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: 5), "a tap outside ends it"); shot("after-tap")
+    }
+}
