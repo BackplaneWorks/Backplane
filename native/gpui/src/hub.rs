@@ -1184,7 +1184,19 @@ impl View {
             }
             let mut cfg = test_config(); cfg.hub = format!("ws://{at}"); cfg.token_file = tok.0.clone();
             let (tx, rx) = connect(cfg);
-            let told = tokio::spawn(async move { let mut said = vec![]; while let Ok(e) = rx.recv().await { match e { Event::Refused(t) | Event::Note(t) => said.push(t), Event::Data("press-lost", t) => said.push(t.as_str().unwrap().into()), _ => {} } } said });
+            let (down_tx, down_rx) = async_channel::bounded(1);
+            let told = tokio::spawn(async move {
+                let mut said = vec![];
+                while let Ok(e) = rx.recv().await {
+                    match e {
+                        Event::Error(_) => { let _ = down_tx.try_send(()); }
+                        Event::Refused(t) | Event::Note(t) => said.push(t),
+                        Event::Data("press-lost", t) => said.push(t.as_str().unwrap().into()),
+                        _ => {}
+                    }
+                }
+                said
+            });
             tx.send(Command::Select("t1".into())).await.unwrap();
             let mut ws = greet(&listener).await;
             loop {
@@ -1192,7 +1204,10 @@ impl View {
                 ws.send(view_reply(&req, &srv_hub, json!({"thread": {"id": req["p"]["target"]["id"]}}))).await.unwrap();
                 if req["p"]["target"]["id"] == "t1" { break }
             }
-            drop(ws); drop(listener); tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(ws); drop(listener);
+            // The client can still be sending on the old socket after the server
+            // has dropped it. Issue the offline presses only once it reports the break.
+            tokio::time::timeout(Duration::from_secs(5), down_rx.recv()).await.unwrap().unwrap();
             for p in presses { tx.try_send(p).expect("the window's own channel is full"); tokio::time::sleep(Duration::from_millis(1)).await; } // i18n-ok: test
             let listener = tokio::net::TcpListener::bind(at).await.unwrap(); let mut all = vec![];
             for end in lines {
