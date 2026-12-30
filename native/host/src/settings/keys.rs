@@ -72,7 +72,8 @@ pub fn values(t: &str) -> Vec<String> {
 
 pub fn path(home: &Path) -> PathBuf { home.join("secrets").join("api.env") }
 
-fn read(home: &Path) -> String { std::fs::read_to_string(path(home)).unwrap_or_default() }
+/// The file as it is, "" when there is none. One that is there and cannot be read is an error: written back as if empty, every other key would be gone.
+fn read(home: &Path) -> Result<String, String> { crate::kept::text(&path(home)).map(Option::unwrap_or_default).map_err(|_| "error: the keys file could not be read, so nothing was changed".into()) }
 
 /// Ak.write: the secrets folder (0700) and the file (0600), written through a temporary file and renamed.
 fn write(home: &Path, text: &str) -> Result<(), String> {
@@ -92,15 +93,15 @@ fn write(home: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Ak.names: the names kept, one a line.
-pub fn names_kept(home: &Path) -> String { names(&read(home)).join("\n") }
+pub fn names_kept(home: &Path) -> String { names(&read(home).unwrap_or_default()).join("\n") }
 /// Ak.add: keep a key under its name; Err("error: why") when it cannot be kept.
 pub fn add(home: &Path, n: &str, v: &str) -> Result<(), String> {
     let b = bad(n, v);
     if !b.is_empty() { return Err(format!("error: {b}")) }
-    write(home, &set(&read(home), n, v))
+    write(home, &set(&read(home)?, n, v))
 }
 /// Ak.del: forget the key of that name.
-pub fn del(home: &Path, n: &str) -> Result<(), String> { write(home, &drop_key(&read(home), n)) }
+pub fn del(home: &Path, n: &str) -> Result<(), String> { write(home, &drop_key(&read(home)?, n)) }
 
 #[cfg(test)]
 mod tests {
@@ -119,5 +120,10 @@ mod tests {
         del(&h, "TOKEN_B").unwrap(); assert_eq!(names_kept(&h), "TOKEN_A");
         assert!(add(&h, "bad name", "v").is_err());
         let _ = std::fs::remove_dir_all(&h);
+    }
+    #[test] fn keys_that_cannot_be_read_are_never_written_over() {
+        let h = crate::plat::tmp::dir("keys-shut"); std::fs::create_dir_all(h.join("secrets")).unwrap(); let bytes = b"TOKEN_A='made-up'\nTOKEN_B='\xff\xfe'\n"; std::fs::write(path(&h), bytes).unwrap();
+        assert!(add(&h, "TOKEN_C", "other-made-up").unwrap_err().contains("could not be read")); assert!(del(&h, "TOKEN_A").is_err());
+        assert_eq!(std::fs::read(path(&h)).unwrap(), bytes);
     }
 }
