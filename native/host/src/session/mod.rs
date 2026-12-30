@@ -337,6 +337,18 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
     Some(Picture::Previous(Box::new(Archive { bytes, frozen })))
 }
 
+/// Parts of `shown` that are only there on some pages. A difference can change a key but not add or remove one, so without
+/// them every step between a page that has one and a page that has not was the whole picture.
+const SOME_PAGES: [&str; 10] = ["projectPage", "search", "folders", "usage", "tokChip", "memory", "newSwarm", "tour", "setup", "migrate"];
+
+/// The same keys in the same order on every page: a part that is not there is null, which the window reads like a missing one.
+fn even_keys(shown: &mut Map<String, Value>) {
+    for k in SOME_PAGES {
+        let v = shown.shift_remove(k).unwrap_or(Value::Null);
+        shown.insert(k.into(), v);
+    }
+}
+
 fn target_key(target: &Value) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -458,6 +470,31 @@ fn the_way_back_to_a_thread_is_small_after_many_updates_elsewhere() {
     assert_eq!(back["viewDelta"]["ops"], json!([["s", ["shown", "note"], "second"]]));
     let bytes: usize = conn.sent.iter().map(|s| match &s.picture { Picture::Previous(d) => d.bytes, Picture::Shell(_, c) => *c, Picture::Current(_) => 0 }).sum();
     assert!(bytes <= COLD_BODY_BYTES);
+}
+
+#[test]
+fn a_step_to_a_page_with_other_parts_is_a_difference() {
+    let mut conn = Conn {
+        local_view_socket: false, sent: Vec::new(), client: 0, gen: "1".into(),
+        view_id: String::new(), target: Value::Null, cbor: true, lastrev: 0,
+    };
+    let reply = |c: &mut Conn, rev: u64, token: &str, shown: Value, usage: Option<Value>| {
+        let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
+        let result = json!({"remoteReady":true,"shown":shown,"window":{"older":"cursor"}});
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None, usage.map(|u| (rev, Arc::new(u))), None, None, None, None)
+    };
+    let rows = "r".repeat(100_000);
+    let whole = reply(&mut conn, 1, "", json!({"rows":rows,"fleet":null}), None);
+    assert_eq!(whole["shown"]["rows"], rows);
+    assert!(whole["shown"]["usage"].is_null() && whole["shown"]["projectPage"].is_null());
+    // to a thread (its usage comes beside the body), to a project's page, and back to a page with neither
+    let thread = reply(&mut conn, 2, "1", json!({"rows":rows,"fleet":null,"usage":null,"tokChip":"2k"}), Some(json!({"ctx":7})));
+    assert_eq!(thread["viewDelta"]["base"], "1");
+    assert_eq!(thread["viewDelta"]["ops"], json!([["s", ["shown", "usage"], {"ctx":7}], ["s", ["shown", "tokChip"], "2k"]]));
+    let page = reply(&mut conn, 3, "2", json!({"rows":rows,"projectPage":{"key":"p"},"fleet":null,"usage":null,"tokChip":"2k"}), Some(json!({"ctx":7})));
+    assert_eq!(page["viewDelta"]["ops"], json!([["s", ["shown", "projectPage"], {"key":"p"}]]));
+    let plain = reply(&mut conn, 4, "3", json!({"rows":rows,"fleet":null}), None);
+    assert_eq!(plain["viewDelta"]["ops"], json!([["s", ["shown", "projectPage"], null], ["s", ["shown", "usage"], null], ["s", ["shown", "tokChip"], null]]));
 }
 
 #[test]
@@ -2331,6 +2368,7 @@ impl Hub {
                 if let Some(v) = obj.remove(k) { body.insert(k.into(), v); }
             }
         }
+        if let Some(Value::Object(shown)) = body.get_mut("shown") { even_keys(shown); }
         let body = Value::Object(body);
         let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("");
         let mut decoded = None;
