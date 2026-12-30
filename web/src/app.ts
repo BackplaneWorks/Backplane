@@ -73,6 +73,7 @@ import type { SettingsRow } from "./settings";
 import { LazySettingsModal } from "./settings-lazy";
 import { assetUrl } from "./asset-url";
 import { beginEarlyOpen, EarlyPushBuffer, pickEarlyOpenThread, settleEarlyOpen, type EarlyThreadOpen } from "./reload-open";
+import { ParallelReview } from "./review-together";
 import {
   parseLocalePref,
   parseThemePref,
@@ -3000,6 +3001,12 @@ function mountApp(): void {
       }, earlyPushes);
     };
 
+    const earlyReview: Promise<{ review?: ReviewBar | null }> | null =
+      earlyId && hub.hasFeature("reviewmode")
+        ? hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: earlyId })
+        : null;
+    earlyReview?.catch(() => {});
+
     const botsPromise = hub.hasFeature("bots")
       ? hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).catch(() => null)
       : Promise.resolve(null);
@@ -3171,7 +3178,7 @@ function mountApp(): void {
 
     if (canOpenTarget) {
       // a reconnect while a project's home or a swarm is on show: the thread under it is opened again, the page stays
-      await openThread(targetId, homeProjectId !== "" || selectedSwarmId !== "", preloadedOpen);
+      await openThread(targetId, homeProjectId !== "" || selectedSwarmId !== "", preloadedOpen, undefined, preloadedOpen ? earlyReview : null);
     } else {
       selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
       composer.setPickerContext("");
@@ -3214,7 +3221,13 @@ function mountApp(): void {
   /** Finished paragraphs of a reply being written, from a hub that has them (live-paras.ts). */
   const askParas = () => (hub.hasFeature("paras") ? { paras: 1 } : {});
 
-  async function openThread(threadId: string, keepPage = false, preloadedOpen: Promise<ThreadOpenReply> | null = null, showDesign?: (files?: DesignFiles) => void): Promise<void> {
+  async function openThread(
+    threadId: string,
+    keepPage = false,
+    preloadedOpen: Promise<ThreadOpenReply> | null = null,
+    showDesign?: (files?: DesignFiles) => void,
+    preloadedReview: Promise<{ review?: ReviewBar | null }> | null = null,
+  ): Promise<void> {
     if (!keepPage) { closeProjectHome(); closeSwarm(); }
     const matchedBot = bots.find((b) => b.thread === threadId);
     const taskGen = threadGen + 1;
@@ -3313,6 +3326,18 @@ function mountApp(): void {
     }
     composer.setState(true, th?.state === "working");
 
+    const reviewReq = hub.hasFeature("reviewmode")
+      ? new ParallelReview<ReviewBar>(
+          preloadedReview ?? hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }),
+          () => gen === threadGen,
+          (nextReview) => {
+            const cur = threadCache.get(threadId);
+            if (cur) cur.review = nextReview;
+            chat.setReview(nextReview);
+          },
+        )
+      : null;
+
     if (hub.hasFeature("open")) {
       const have = haveForThread(threadId);
       let res: ThreadOpenReply;
@@ -3375,7 +3400,7 @@ function mountApp(): void {
       rail.setItems(nextRail);
       viewerController?.refreshHeader?.();
 
-      const review: ReviewBar | null = cached?.review ?? null;
+      const review: ReviewBar | null = reviewReq ? reviewReq.resolveForThread(cached?.review ?? null) : (cached?.review ?? null);
       const unanswered = "unanswered" in res ? (res.unanswered ?? null) : (cached?.unanswered ?? null);
       const hashes = res.h ?? cached?.hashes ?? {};
       // sent only when it differs from what this tab holds (its hash is among `hashes`)
@@ -3393,15 +3418,6 @@ function mountApp(): void {
         }
       }
 
-      if (hub.hasFeature("reviewmode")) {
-        void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
-          if (gen !== threadGen) return;
-          const nextReview = r.review ?? null;
-          const cur = threadCache.get(threadId);
-          if (cur) cur.review = nextReview;
-          chat.setReview(nextReview);
-        }).catch(() => {});
-      }
       void watchMgmtForThread(threadId, gen, files);
       if (!keepPage) {
         viewerController?.refreshHeader?.();
@@ -3442,7 +3458,7 @@ function mountApp(): void {
     composer.setPauseNotices(res.budget ?? null, res.quota ?? null);
     olderCursor = res.next ?? null;
 
-    const review: ReviewBar | null = cached?.review ?? null;
+    const review: ReviewBar | null = reviewReq ? reviewReq.resolveForThread(cached?.review ?? null) : (cached?.review ?? null);
     const entries = res.entries ?? [];
     seenByHub(threadId, entries);
     const unanswered = res.unanswered ?? null;
@@ -3457,16 +3473,6 @@ function mountApp(): void {
     });
     chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
     wordsBack(entries);
-
-    if (hub.hasFeature("reviewmode")) {
-      void hub.rpc<{ review?: ReviewBar | null }>("thread.review", { thread: threadId }).then((r) => {
-        if (gen !== threadGen) return;
-        const nextReview = r.review ?? null;
-        const cur = threadCache.get(threadId);
-        if (cur) cur.review = nextReview;
-        chat.setReview(nextReview);
-      }).catch(() => {});
-    }
 
     try {
       const sub = await hub.rpc<{ sub?: SubId; paras?: unknown }>("subscribe", { topic: "thread", thread: threadId, ...askParas() });
