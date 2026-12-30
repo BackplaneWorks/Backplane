@@ -379,7 +379,7 @@ pub fn build_transcript(entries: &[Line], max_chars: usize) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut used = 0usize;
     for p in parts.iter().rev() {
-        let add = p.len() + if kept.is_empty() { 0 } else { 2 };
+        let add = p.chars().count() + if kept.is_empty() { 0 } else { 2 };
         if !kept.is_empty() && used + add > max_chars {
             break;
         }
@@ -1299,5 +1299,16 @@ mod tests {
         let out2 = apply_or_save_patch(&dir_b, &home_b, "t-new-2", &snap).await;
         assert_eq!(out2.status_word(), "saved_patch", "{out2:?}");
         assert!(Path::new(out2.patch_path()).exists());
+    }
+
+    #[test]
+    fn transcript_budget_counts_characters_including_speaker_and_separator() {
+        let line = |text: &str| Line {
+            id: String::new(), msg: true, role: "user".into(), kind: String::new(), text: text.into(),
+        };
+        let entries = [line("設計"), line("回路")];
+        assert_eq!(build_transcript(&entries, 18), "User: 回路\n\nUser: 設計");
+        assert_eq!(build_transcript(&entries, 17), "User: 設計");
+        assert_eq!(build_transcript(&entries, 7), "User: 設");
     }
 }
