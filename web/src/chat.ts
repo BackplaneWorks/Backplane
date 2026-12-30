@@ -625,6 +625,9 @@ export class ChatView {
   private scrollEl: HTMLElement;
   private listEl: HTMLElement;
   private taskHost: HTMLElement;
+  private taskRows: TaskRowView[] = [];
+  private taskPreDispatch: PreDispatchView | null = null;
+  private busyTaskActionId: string | null = null;
   private grantNoticeHost: HTMLElement;
   private live = new LiveParas((text) => renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
   private grantNotice: { threadId: string; text: string; stale?: boolean } | null = null;
@@ -807,15 +810,37 @@ export class ChatView {
 
   /** Render remote bot task rows + optional pre-dispatch sentence inside the conversation timeline. */
   setBotTasks(rows: TaskRowView[], preDispatch?: PreDispatchView | null): void {
+    this.taskRows = rows;
+    this.taskPreDispatch = preDispatch ?? null;
+    this.renderBotTasks();
+  }
+
+  private renderBotTasks(): void {
     this.taskHost.innerHTML = "";
-    if (rows.length === 0 && !preDispatch) return;
+    if (this.taskRows.length === 0 && !this.taskPreDispatch) return;
     this.taskHost.appendChild(
       renderTaskList(
-        rows,
+        this.taskRows,
         {
-          onAction: (row, actionId) => this.cb.onBotTaskAction?.(row, actionId),
+          busyActionId: this.busyTaskActionId,
+          onAction: async (row, actionId) => {
+            if (this.busyTaskActionId === row.action_id) return;
+            const tid = this.thread?.id ?? "";
+            this.busyTaskActionId = row.action_id;
+            this.renderBotTasks();
+            try {
+              await this.cb.onBotTaskAction?.(row, actionId);
+            } catch {
+              // caller handles/displays errors
+            } finally {
+              if (this.busyTaskActionId === row.action_id) {
+                this.busyTaskActionId = null;
+                if ((this.thread?.id ?? "") === tid) this.renderBotTasks();
+              }
+            }
+          },
         },
-        preDispatch,
+        this.taskPreDispatch,
       ),
     );
   }
@@ -1168,6 +1193,7 @@ export class ChatView {
       this.openFolds.clear();
       this.planExpanded.clear();
       this.planRevisingId = "";
+      this.busyTaskActionId = null;
     }
     const opened = switching || this.entries.length === 0;
     this.thread = thread;
