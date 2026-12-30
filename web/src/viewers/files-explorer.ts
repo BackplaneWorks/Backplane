@@ -827,8 +827,14 @@ export function mountFilesExplorer(
       return;
     }
     const textual = isTextKind(d.kind) || d.mode === "edit";
+    const wantsEditor = d.mode === "edit" || d.kind === "code";
+    let editorP: Promise<EditorModule> | null = null;
     if (textual && !d.loaded) {
       body.append(el("div", "bp-fx-empty", "Loading…"));
+      if (wantsEditor) {
+        editorP = editorLoader();
+        editorP.catch(() => { /* handled below if this file still needs the editor */ });
+      }
       try { await loadDoc(d); } catch (e) { if (gen === bodyGen) { body.replaceChildren(el("div", "bp-fx-empty is-bad", e instanceof Error ? e.message : String(e))); } return; }
       if (gen !== bodyGen) return;
       body.replaceChildren();
@@ -840,12 +846,12 @@ export function mountFilesExplorer(
       rich = mountHexView(body, bytes(), hooks);
       return;
     }
-    if (d.mode === "edit" || d.kind === "code") {
+    if (wantsEditor) {
       body.classList.add("is-editor");
       const host = el("div", "bp-fx-cm");
       body.append(host);
       let mod: EditorModule;
-      try { mod = await editorLoader(); } catch { if (gen === bodyGen) host.replaceChildren(el("div", "bp-fx-empty is-bad", "The editor could not load")); return; }
+      try { mod = await (editorP ?? editorLoader()); } catch { if (gen === bodyGen) host.replaceChildren(el("div", "bp-fx-empty is-bad", "The editor could not load")); return; }
       if (gen !== bodyGen) return;
       editorDoc = d;
       editor = mod.mountCodeEditor(host, {
