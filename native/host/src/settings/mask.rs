@@ -33,12 +33,25 @@ pub fn forms_of(v: &str) -> Vec<String> {
     out
 }
 
+/// A line of a value of several lines is masked on its own from this length: shorter ones ("contexts:") are ordinary text.
+const LINE_MIN: usize = 16;
+/// A value and, when it has several lines (a private key, a JSON key file), its longer lines: output is read a line at a time. A `\n` written
+/// out ends a line too (the key inside a JSON key file). A PEM's own BEGIN and END lines are no secret.
+pub fn pieces(v: &str) -> Vec<String> {
+    let mut out = vec![v.to_string()];
+    if !v.contains('\n') && !v.contains("\\n") { return out }
+    for l in v.split('\n').flat_map(|l| std::iter::once(l).chain(l.split("\\n").filter(move |x| x.len() < l.len()))).map(str::trim) {
+        if l.chars().count() >= LINE_MIN && ok(l) && !l.starts_with("-----") && !out.iter().any(|o| o == l) { out.push(l.to_string()) }
+    }
+    out
+}
+
 /// The merged set (vault + api.env, 8+ characters, no line break in an api.env value, JSON forms added), built when either changes.
 pub fn merge(vault: &[String], api: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for v in vault.iter().chain(api.iter().filter(|v| !v.contains('\n') && !v.contains('\r'))) {
         if v.chars().count() < MIN || !ok(v) { continue }
-        for f in forms_of(v) { if !out.contains(&f) { out.push(f) } }
+        for f in pieces(v).iter().flat_map(|p| forms_of(p)) { if !out.contains(&f) { out.push(f) } }
     }
     out
 }
@@ -196,6 +209,17 @@ mod tests {
             let m = mask_owned(line); assert!(!m.contains(&esc[1]) && !m.contains("ab\\\"cd"), "{m}");
             assert!(serde_json::from_str::<Value>(&m).is_ok(), "still JSON: {m}");
         });
+    }
+
+    #[test] fn a_value_of_several_lines_is_masked_line_by_line() {
+        let (a, b) = ("QUJDREVGR0hJSktMTU5PUA", "UVJTVFVWV1hZWmFiY2RlZg");
+        let vals = merge(&v(&[&format!("-----BEGIN PRIVATE KEY-----\n{a}\n{b}\nkind: x\n-----END PRIVATE KEY-----")]), &[]);
+        for l in [a, b] { assert_eq!(mask_with(&vals, l), "\u{2022}".repeat(l.len())) }
+        for l in ["-----BEGIN PRIVATE KEY-----", "kind: x"] { assert_eq!(mask_with(&vals, l), l, "ordinary text stays") }
+        let vals = merge(&v(&[&format!("{{\n  \"private_key\": \"-----BEGIN PRIVATE KEY-----\\n{a}\\n{b}\\n\"\n}}")]), &[]);
+        for l in [a, b] { assert!(!mask_with(&vals, &format!("key {l}")).contains(l), "the key taken out of its JSON file") }
+        let vals = merge(&v(&["correct horse battery"]), &[]);
+        assert_eq!(mask_with(&vals, "horse battery"), "horse battery"); assert!(!mask_with(&vals, "x correct horse battery").contains("horse"));
     }
 
     /// The leak the end-to-end test found: a key saved right after the api.env cache was read stayed unmasked until the cache expired.

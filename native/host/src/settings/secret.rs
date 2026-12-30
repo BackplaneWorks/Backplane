@@ -11,16 +11,40 @@ pub fn name(raw: &str) -> String {
     raw.trim().chars().take(64).map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.' { c } else if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { '-' }).collect()
 }
 
-/// Sec.bad.value: why a value cannot be stored ("" when it can): 1 to 4096 printable ASCII characters with no space, quote or backslash.
+/// A value as it is kept: without the space or line break a paste leaves around it, its lines ended by `\n`, a flattened PEM key in lines again.
+pub fn clean(v: &str) -> String { let v = v.replace("\r\n", "\n").replace('\r', "\n"); let v = v.trim(); unflatten(v).unwrap_or_else(|| v.to_string()) }
+
+/// A PEM key or certificate that went through a one-line field, its line breaks lost or made spaces: every block with its lines back. None for
+/// anything else, also a block that holds more than base64 (an old encrypted key's headers).
+fn unflatten(v: &str) -> Option<String> {
+    if v.contains('\n') { return None }
+    let (mut rest, mut out) = (v, vec![]);
+    while !rest.is_empty() {
+        let (label, tail) = rest.strip_prefix("-----BEGIN ")?.split_once("-----")?;
+        let end = format!("-----END {label}-----");
+        let (body, tail) = tail.split_once(end.as_str())?;
+        let body: String = body.split_whitespace().collect();
+        if body.is_empty() || !body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return None }
+        out.push(format!("-----BEGIN {label}-----"));
+        out.extend(body.as_bytes().chunks(64).map(|c| String::from_utf8_lossy(c).into_owned()));
+        out.push(end);
+        rest = tail.trim_start();
+    }
+    (!out.is_empty()).then(|| out.join("\n"))
+}
+
+/// Sec.bad.value: why a value (`clean`) cannot be stored ("" when it can): 1 to 4096 characters of any text, spaces, quotes, accents and line
+/// breaks too (a passphrase, a private key, a JSON key file). Not a control character, nor text that starts with the mask's own bullet.
 /// No longer a minimum of 8 (Dec 6): a card's CVV, an expiry or a bank's one-time code is shorter.
 pub fn bad_value(v: &str) -> String {
     let n = v.chars().count();
     if n == 0 { "Type the secret's value".into() }
     else if n > 4096 { "A secret is at most 4096 characters".into() }
-    else if v.chars().all(|c| ('!'..='~').contains(&c) && c != '"' && c != '\\') { String::new() }
-    else { "Only letters, digits and punctuation: no spaces, quotes or backslashes".into() }
+    else if !mask::ok(v) { "That is the hidden form of a secret: paste the secret itself".into() }
+    else if v.chars().any(|c| c.is_control() && c != '\n' && c != '\t') { "A secret is text: this holds a control character".into() }
+    else { String::new() }
 }
-pub fn bad(name_raw: &str, value: &str) -> String { if name(name_raw).is_empty() { "Give the secret a name".into() } else if vault::reserved(&name(name_raw)) { RESERVED.into() } else { bad_value(value.trim()) } }
+pub fn bad(name_raw: &str, value: &str) -> String { if name(name_raw).is_empty() { "Give the secret a name".into() } else if vault::reserved(&name(name_raw)) { RESERVED.into() } else { bad_value(&clean(value)) } }
 pub const RESERVED: &str = "Names starting hub. are Backplane's own: choose another name";
 
 /// Sec.handle: what an agent gets for a secret, its name and whether it is set, never more (law sec_handle_shape).
@@ -80,7 +104,7 @@ impl RpcHandler for SecretRpc {
                 "secret.set" => {
                     let b = bad(sv(p, "name"), sv(p, "value"));
                     if !b.is_empty() { return vec![err(id, &b)] }
-                    let (value, purpose) = (sv(p, "value").trim().to_string(), sv(p, "purpose").chars().take(400).collect::<String>());
+                    let (value, purpose) = (clean(sv(p, "value")), sv(p, "purpose").chars().take(400).collect::<String>());
                     let n2 = nm.clone();
                     let r = tokio::task::spawn_blocking(move || vault::put(&n2, &value, &purpose, "person")).await.unwrap_or_else(|_| "fail the vault did not answer".into());
                     if !saved_is(&r) { return vec![err(id, r.strip_prefix("fail ").unwrap_or(&r))] }
@@ -138,8 +162,18 @@ mod tests {
     use super::*;
     #[test] fn values_follow_sec_bad() {
         assert_eq!(bad_value(""), "Type the secret's value"); assert_eq!(bad_value("228"), ""); assert_eq!(bad_value("11/29"), ""); assert_eq!(bad_value("483920"), ""); assert_eq!(bad_value(&"a".repeat(4097)), "A secret is at most 4096 characters");
-        assert!(bad_value("has space1").starts_with("Only letters")); assert!(bad_value("quo\"te1234").starts_with("Only letters")); assert!(bad_value("back\\slash1").starts_with("Only letters"));
+        for v in ["correct horse battery", "quo\"te'1234", "back\\slash1", "contraseña segura", "two\nlines\tand a tab"] { assert_eq!(bad_value(v), "", "{v:?}") }
+        for v in ["nul\0inside", "esc\u{1b}[0m"] { assert!(bad_value(v).starts_with("A secret is text"), "{v:?}") }
+        assert!(bad_value("\u{2022}\u{2022}\u{2022}").starts_with("That is the hidden form"));
         assert_eq!(bad_value("tskey-auth-ABC123"), ""); assert_eq!(bad("  ", "abcdefgh"), "Give the secret a name");
+    }
+    #[test] fn a_value_is_kept_as_typed_but_for_its_edges() {
+        assert_eq!(clean("  my pass  phrase \r\n"), "my pass  phrase"); assert_eq!(clean("a\r\nb\rc"), "a\nb\nc");
+        let line = "QUJD".repeat(16); let pem = format!("-----BEGIN PRIVATE KEY-----\n{line}\nQUJDRA==\n-----END PRIVATE KEY-----");
+        assert_eq!(clean(&format!("{pem}\n")), pem);
+        for gap in [" ", ""] { assert_eq!(clean(&pem.replace('\n', gap)), pem, "a one-line field's paste") }
+        assert_eq!(clean(&format!("{pem} {pem}").replace('\n', " ")), format!("{pem}\n{pem}"), "a chain");
+        for v in ["-----BEGIN X----- Proc-Type: 4,ENCRYPTED QUJD -----END X-----", "-----BEGIN X----- QUJD", "{ \"a\": 1 }"] { assert_eq!(clean(v), v) }
     }
     #[test] fn the_prompt_names_the_secrets_and_never_a_value() {
         let p = prompt(); assert!(p.starts_with("<secrets>Backplane keeps secrets") && p.ends_with("</secrets>") && p.contains("`env {VAR: name}`") && p.contains("secret_request {name, purpose}"));
