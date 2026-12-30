@@ -747,7 +747,11 @@ struct DPageRows: View {
             errors[r.id] = err.isEmpty ? nil : err
             // a refusal under a folded row opens the fold, where the person is looking
             if !err.isEmpty, r.adv { advOpen = true }
-            if err.isEmpty { for f in r.fields where spent == nil || spent?(b.action, b.value) == f.name { typed[f.name] = nil } }
+            if err.isEmpty {
+                for f in r.fields where spent == nil || spent?(b.action, b.value) == f.name {
+                    if VoiceEdit.finishedField(f.name, sent: fields, current: typed) { typed[f.name] = nil }
+                }
+            }
         }
     }
 }
