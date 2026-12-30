@@ -31,17 +31,18 @@ pub struct Part { pub refdes: String, pub value: String, pub footprint: String, 
 
 /// The sheet's records (index 0 is the sheet record) and the `Additional` stream's; None when the bytes are no schematic.
 struct Recs { main: Vec<Props>, more: Vec<Props> }
-fn text_records(b: &[u8]) -> Vec<Props> {
+fn text_records(records: Vec<SchRec>) -> Vec<Props> {
     // the first record is the header; a binary record keeps its place as an empty one, so indices stay right
-    sch_records(b).into_iter().skip(1).map(|r| match r { SchRec::Text(p) => p, SchRec::Bin(_) => Props::default() }).collect()
+    records.into_iter().skip(1).map(|r| match r { SchRec::Text(p) => p, SchRec::Bin(_) => Props::default() }).collect()
 }
-fn load(bytes: &[u8]) -> Option<Recs> {
+fn load(bytes: &[u8]) -> Option<Recs> { load_with(bytes, sch_records) }
+fn load_with(bytes: &[u8], mut parse: impl FnMut(&[u8]) -> Vec<SchRec>) -> Option<Recs> {
     let mut d = Doc::open(bytes.to_vec())?;
     let fh = d.stream("FileHeader")?;
-    let head = sch_records(&fh);
+    let head = parse(&fh);
     match head.first() { Some(SchRec::Text(p)) if p.get("HEADER").contains("Schematic") => {} _ => return None }
-    let mut main = text_records(&fh);
-    let mut more = d.stream("Additional").map(|b| text_records(&b)).unwrap_or_default();
+    let mut main = text_records(head);
+    let mut more = d.stream("Additional").map(|b| text_records(parse(&b))).unwrap_or_default();
     // the 8-bit strings in the sheet's code page (GBK from a Chinese Windows), decided over both streams
     let cp = super::code_page(main.iter().chain(more.iter()));
     super::recode(&mut main, cp);
@@ -1210,6 +1211,19 @@ mod tests {
             "|RECORD=29|LOCATION.X=50|LOCATION.Y=480",                                                                                             // 19
         ])
     }
+    #[test] fn the_header_and_sheet_share_one_decode() {
+        let mut decoded = vec![];
+        let sheet = load_with(&sample(), |bytes| {
+            let records = sch_records(bytes);
+            decoded.push(records.len());
+            records
+        }).unwrap();
+        assert_eq!(decoded, [21]); // FileHeader includes the header and 20 records, no Additional stream
+        assert_eq!(sheet.main.len(), 20);
+        assert_eq!(sheet.main[5].get("TEXT"), "R1");
+        assert_eq!(sheet.main[5].get("OWNERINDEX"), "1");
+    }
+
     fn find<'a>(its: &'a [Item], key: &str) -> &'a Item { its.iter().find(|i| i.key == key).unwrap_or_else(|| panic!("no {key}")) }
 
     /// A sheet as Altium on a Chinese Windows writes it (issue #1380): a part whose description and comment are GBK with no
