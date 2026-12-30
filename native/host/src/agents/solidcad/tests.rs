@@ -63,6 +63,12 @@ while IFS= read -r line; do
     execute) case "$cmd" in
         document.revision) n=0; [ -f "$S/rev" ] && n=$(wc -l < "$S/rev" | tr -d ' '); d=0; [ -f "$S/dirty" ] && d=$(wc -c < "$S/dirty" | tr -d ' ')
           ok "$id" "{\\\"document_id\\\":\\\"$doc\\\",\\\"revision\\\":$((n * 100 + d))}";;
+        file.export_parts)
+          folder=$(printf '%s' "$line" | sed -n 's/.*"folder":"\([^"]*\)".*/\1/p')
+          case "$line" in
+            *'"dry_run":true'*) ok "$id" "{\\\"dry_run\\\":true,\\\"files\\\":[{\\\"path\\\":\\\"$folder/a.step\\\"},{\\\"path\\\":\\\"$folder/b.step\\\"}]}";;
+            *) echo exported >> "$S/log"; ok "$id" "{}";;
+          esac;;
         file.revert_saved) rm -f "$S/dirty"; ok "$id" "{}";;
         hang) exec sleep 600;;
         slow) sleep 1; bump; : > "$S/dirty"; ok "$id" "{}";;
@@ -119,6 +125,25 @@ impl Rig {
 }
 /// The harness's own block of an answer.
 fn bp(v: &Value) -> Value { v["$content"].as_array().unwrap().iter().rev().find_map(|b| b["text"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|j| j.get("backplane").cloned())).unwrap_or(Value::Null) }
+
+#[tokio::test]
+async fn assembly_export_guards_every_planned_output_before_writing() {
+    let r = rig();
+    r.opened().await;
+    let step = json!({"command":"file.export_parts","params":{"folder":"parts","overwrite":true}});
+    let dir = r.root.join("parts");
+    let (ok, err) = r.s.call(&r.seam, "execute", &step, &move |files| {
+        assert_eq!(files, ["a.step", "b.step"].map(|name| dir.join(name).to_string_lossy().into_owned()));
+        Box::pin(async { Err("review blocked".into()) })
+    }).await;
+    assert!(!ok && err["error"] == "review blocked", "{err}");
+    assert!(!r.log().contains("exported"));
+    let (ok, err) = r.call("batch", json!({"commands":[step]})).await;
+    assert!(!ok && err["error"].as_str().unwrap().contains("separately"), "{err}");
+    let (ok, reply) = r.call("execute", step).await;
+    assert!(ok && r.log().contains("exported"), "{reply}");
+    assert!(!r.log().contains("call save "));
+}
 
 #[tokio::test]
 async fn an_edit_is_checkpointed_saved_and_digested() {

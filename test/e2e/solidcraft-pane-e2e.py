@@ -159,7 +159,7 @@ def main():
         {"name": "solidcraft_summary", "arguments": {}},
         {"name": "solidcraft_run_script", "arguments": {
             "source": "console.log('pane-read'); inspect.measure({}).body_count",
-            "dry_run": True, "timeout_ms": 30000}},
+            "dry_run": True, "steps": False, "timeout_ms": 30000}},
         {"name": "solidcraft_find_commands", "arguments": {"query": "solid.box", "fields": ["id"], "limit": 1}},
         {"name": "solidcraft_session_checkpoint", "arguments": {"name": "before_width"}},
         {"name": "solidcraft_call", "arguments": {"tool": "set_parameter", "arguments": {"name": "w", "expression": "90 mm"}}},
@@ -172,7 +172,7 @@ def main():
         {"name": "files_read", "arguments": {"path": "mech/box.sc"}},
         {"name": "files_show", "arguments": {"path": "mech"}},
         {"name": "viewer_render", "arguments": {"path": "mech/case.step", "view": "iso"}},
-        {"name": "viewer_show", "arguments": {"kind": "mech", "path": "mech/case.step"}},
+        {"name": "viewer_show", "arguments": {"kind": "mech", "path": "mech/case.step", "asked": True}},
     ]
     with open(P("mcp_calls.json"), "w") as fh:
         json.dump(mcp_batch_1 if SC_DIR else mcp_batch_2, fh)
@@ -391,7 +391,7 @@ def main():
             sc_lines = [l for l in fake_log.splitlines() if "CALL solidcraft_" in l]
             status_line = next((l for l in sc_lines if "CALL solidcraft_status ok" in l), "")
             summary_line = next((l for l in sc_lines if "CALL solidcraft_summary ok" in l), "")
-            log("script_dry_run", any("CALL solidcraft_run_script ok" in line and "pane-read" in line for line in sc_lines), "read-only script with timeout_ms")
+            log("script_dry_run", any("CALL solidcraft_run_script ok" in line and "pane-read" in line for line in sc_lines), "read-only script with steps:false and timeout_ms")
             log("filtered_commands", any("CALL solidcraft_find_commands ok" in line and '"id":"solid.box"' in line and '"label":' not in line for line in sc_lines), "find_commands returns only requested fields")
             log("session_checkpoint", any("CALL solidcraft_session_checkpoint ok" in line and '"name":"before_width"' in line for line in sc_lines), "named engine checkpoint")
             mcp_live_ok = (

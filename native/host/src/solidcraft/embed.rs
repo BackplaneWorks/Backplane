@@ -528,8 +528,8 @@ pub async fn command(root: &str, cmd: &str, params: Value, limit: Duration) -> R
     command_on(root, cmd, params, None, limit).await
 }
 
-/// The target belongs to engine.execute, outside the command's own parameters. In
-/// 0.77 a discard with multiple tabs open must identify the design losing its edits.
+/// The target belongs to engine.execute, outside the command's own parameters.
+/// A discard with multiple tabs open must identify the design losing its edits.
 async fn command_on(root: &str, cmd: &str, params: Value, document: Option<&str>, limit: Duration) -> Result<Value, String> {
     let c = control(root).ok_or("SolidCraft is not open for this project")?;
     let (m, mut p) = execute(cmd, params);
