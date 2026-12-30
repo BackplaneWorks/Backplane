@@ -31,7 +31,7 @@ def arg(args, name, default=None):
 
 
 def is_blood_version(v):
-    """True for KiCad Blood runtimes (10.99.0-bp.18.0+ or +blood), which ship bin/blood-kicad-cli."""
+    """True for Backplane-eCAD runtimes (10.99.0-bp.18.0+ or +blood), which ship bin/blood-kicad-cli."""
     if "+blood" in v:
         return True
     m = re.search(r"-bp\.(\d+)(?:\.|$)", v.split("+", 1)[0])

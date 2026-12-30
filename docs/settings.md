@@ -81,9 +81,9 @@ links also open Agents.
 
 Settings → General → Resume after a memory stop (`halt.resume`, off by default) lets a thread resume when shared agent memory has room again. This uses agent allowance and requires Continue after a restart.
 
-Settings → Labs offers **Install** for experimental KiCad Blood. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use KiCad Blood** switch between them without downloading again. The `kicad.engine` options are `auto` (use Blood when installed), `blood` and `legacy` (regular KiCad).
+Settings → Labs offers **Install** for experimental Backplane-eCAD. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use Backplane-eCAD** switch between them without downloading again. The `kicad.engine` options are `auto` (use Backplane-eCAD when installed), `blood` and `legacy` (regular KiCad).
 
-Blood 18.2 packages target Linux x86_64, Apple Silicon and Windows x86_64. The install prompt lists missing features, including Simulator, GerbView, routing plans and KiCad 10 export.
+Backplane-eCAD 18.2 packages target Linux x86_64, Apple Silicon and Windows x86_64. The install prompt lists missing features, including Simulator, GerbView, routing plans and KiCad 10 export.
 
 ## Suggest the next prompt
 

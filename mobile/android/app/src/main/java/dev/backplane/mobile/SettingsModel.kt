@@ -219,7 +219,7 @@ object SettingsCatalog {
         }
         if (cap.editors) {
             list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-code", "KiCad Code Mode", "Sandboxed scripts for KiCad", listOf("labs", "beta", "experimental"))
-            list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-blood", "KiCad Blood (Experimental)", "Experimental native KiCad runtime", listOf("labs", "experimental", "kicad blood", "blood", "kicad"))
+            list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-blood", "Backplane-eCAD (Experimental)", "Experimental KiCad-compatible editor", listOf("labs", "experimental", "backplane-ecad", "ecad", "blood", "kicad"))
         }
         // About
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "updates", "Updates", "Hub version and release channel", listOf("updates", "version", "stable", "beta", "check now", "upgrade"))
@@ -296,7 +296,7 @@ sealed class BloodAction {
     data class Engine(val label: String, val engine: String) : BloodAction()
 }
 
-/** Pure decision for the Settings -> Labs KiCad Blood button; never installs without explicit confirmation. */
+/** Pure decision for the Settings -> Labs Backplane-eCAD button; never installs without explicit confirmation. */
 fun bloodAction(offer: BloodOffer?): BloodAction? {
     if (offer == null || offer.running) return null
     val btn = offer.buttons.firstOrNull() ?: return null
@@ -339,7 +339,7 @@ fun bloodNeedsPoll(offer: BloodOffer?): Boolean =
     offer != null && (offer.running || (!offer.active && offer.buttons.isEmpty()))
 
 /**
- * Pure keep / wait / drop decision for the Settings -> Labs KiCad Blood row.
+ * Pure keep / wait / drop decision for the Settings -> Labs Backplane-eCAD row.
  * `elapsedMs` is time spent in a non-running gap while waiting for `pending` to settle.
  */
 fun reconcileBloodOffer(

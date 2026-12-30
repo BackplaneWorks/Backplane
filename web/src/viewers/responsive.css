@@ -1432,7 +1432,7 @@ html.light .bp-v-overlay {
 .bp-studio-menu:popover-open { display: grid; gap: 4px; max-height: 60vh; overflow: auto; }
 .bp-studio-menu .bp-v-btn { text-align: left; }
 
-/* ---- KiCad Blood Web Editor & EDA Icons ---- */
+/* ---- Backplane-eCAD Web Editor & EDA Icons ---- */
 .kicad-icon { display: inline-block; vertical-align: middle; flex-shrink: 0; }
 .bp-mgmt-tab, .bp-mgmt-btn { display: inline-flex; align-items: center; gap: 5px; }
 

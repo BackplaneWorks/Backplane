@@ -109,7 +109,7 @@ def main():
         eng = "blood" if m.get("engine") == "blood" else "regular"
         engines.add(eng)
         if len(engines) > 1:
-            die(f"{asset}: refusing to mix regular KiCad and KiCad Blood assets in one pin run")
+            die(f"{asset}: refusing to mix regular KiCad and Backplane-eCAD assets in one pin run")
         if eng == "blood":
             if p not in BLOOD_CONST: die(f"{asset}: no Blood pin constant for platform {p}")
             const, fmt = BLOOD_CONST[p]

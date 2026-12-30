@@ -25,7 +25,7 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
     let mut tool = if blood {
         item(
             "kicad-blood",
-            "KiCad Blood",
+            "Backplane-eCAD",
             "Experimental editor",
             "missing",
             "Experimental",
@@ -150,7 +150,7 @@ fn kicad(f: &Facts, scan: &Value, session: &Value, blood: bool) -> Value {
             ])
         }
     } else if blood {
-        json!([link("Download", "https://github.com/BackplaneWorks/kicad-blood/releases")])
+        json!([link("Download", "https://github.com/BackplaneWorks/Backplane-eCAD/releases")])
     } else {
         json!([
             link("Download", KICAD_STOCK),

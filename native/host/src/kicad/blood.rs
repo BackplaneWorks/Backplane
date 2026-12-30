@@ -8,9 +8,12 @@ use std::{
     sync::Arc,
 };
 
-fn runtime_dirs() -> Option<Vec<PathBuf>> {
-    let root = std::env::var_os("BACKPLANE_KICAD_BLOOD").map(PathBuf::from);
-    let exe = std::env::current_exe().ok()?.parent()?.to_owned();
+fn runtime_dirs_from(
+    ecad: Option<std::ffi::OsString>,
+    legacy: Option<std::ffi::OsString>,
+    exe: PathBuf,
+) -> Vec<PathBuf> {
+    let root = ecad.or(legacy).map(PathBuf::from);
     let mut dirs = vec![exe.join("kicad-blood"), exe];
     if let Some(root) = root.filter(|r| r.is_absolute()) {
         dirs.splice(
@@ -18,7 +21,16 @@ fn runtime_dirs() -> Option<Vec<PathBuf>> {
             [root.join("build"), root.join("bin"), root.join("lib"), root],
         );
     }
-    Some(dirs)
+    dirs
+}
+
+fn runtime_dirs() -> Option<Vec<PathBuf>> {
+    let exe = std::env::current_exe().ok()?.parent()?.to_owned();
+    Some(runtime_dirs_from(
+        std::env::var_os("BACKPLANE_ECAD"),
+        std::env::var_os("BACKPLANE_KICAD_BLOOD"),
+        exe,
+    ))
 }
 
 /// The program as this system names it (`blood-kicad-cli.exe` on Windows).
@@ -1224,8 +1236,11 @@ mod scene {
     fn load() -> Result<Api, String> {
         // Match Desktop's explicit override, including its error on an
         // invalid path. Never dlopen a library from an executable PATH entry.
-        let file = if let Some(path) = std::env::var_os("KICAD_BLOOD_LIB") {
-            std::fs::canonicalize(&path).map_err(|e| format!("KICAD_BLOOD_LIB {path:?}: {e}"))?
+        let file = if let Some((var, path)) = std::env::var_os("BACKPLANE_ECAD_LIB")
+            .map(|p| ("BACKPLANE_ECAD_LIB", p))
+            .or_else(|| std::env::var_os("KICAD_BLOOD_LIB").map(|p| ("KICAD_BLOOD_LIB", p)))
+        {
+            std::fs::canonicalize(&path).map_err(|e| format!("{var} {path:?}: {e}"))?
         } else {
             // kicad_blood.dll, libkicad_blood.dylib or libkicad_blood.so, as the Desktop loads it.
             let name = format!(
@@ -1243,7 +1258,7 @@ mod scene {
             dirs.into_iter()
                 .map(|dir| dir.join(&name))
                 .find(|p| p.is_file())
-                .ok_or("Install the KiCad Blood library or set KICAD_BLOOD_LIB or BACKPLANE_KICAD_BLOOD")?
+                .ok_or("Install the Backplane-eCAD library or set BACKPLANE_ECAD_LIB or BACKPLANE_ECAD")?
         };
         // SAFETY: only the installed or host-configured library is loaded. All
         // signatures and repr(C) layouts correspond to kicad_blood.h ABI 1.
@@ -1261,7 +1276,7 @@ mod scene {
                 }};
             }
             if sym!("kb_abi_version", unsafe extern "C" fn() -> u32)() != 1 {
-                return Err("Unsupported KiCad Blood ABI".into());
+                return Err("Unsupported Backplane-eCAD ABI".into());
             }
             Ok(Api {
                 open: sym!(
@@ -2014,4 +2029,19 @@ fn managed_bin_dirs_orders_newest_first_and_skips_hidden() {
     }
     let got = managed_bin_dirs(&[t.path().to_path_buf()]);
     assert_eq!(got, vec![t.join("10.99.0-bp.18.0/bin"), t.join("10.99.0-bp.17.4/bin")]);
+}
+
+#[test]
+fn runtime_dirs_prefers_ecad_and_falls_back_to_legacy() {
+    let exe = PathBuf::from("/opt/backplane/bin");
+    let ecad = PathBuf::from("/opt/ecad");
+    let legacy = PathBuf::from("/opt/kicad-blood");
+    let both = runtime_dirs_from(Some(ecad.as_os_str().to_os_string()), Some(legacy.as_os_str().to_os_string()), exe.clone());
+    assert_eq!(both[0], ecad.join("build"));
+    assert_eq!(both[3], ecad);
+    let fallback = runtime_dirs_from(None, Some(legacy.as_os_str().to_os_string()), exe.clone());
+    assert_eq!(fallback[0], legacy.join("build"));
+    assert_eq!(fallback[3], legacy);
+    let none = runtime_dirs_from(None, None, exe.clone());
+    assert_eq!(none, vec![exe.join("kicad-blood"), exe]);
 }

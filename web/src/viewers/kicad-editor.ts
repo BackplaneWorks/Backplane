@@ -1,4 +1,4 @@
-// Interactive KiCad Blood Web Editor chrome & controller.
+// Interactive Backplane-eCAD Web Editor chrome & controller.
 // Provides EDA tool palette, top action bar, co-edit lease / human takeover bar,
 // dockable Layers / Inspector / Checks (DRC/ERC) / Sheets panel, keyboard shortcuts,
 // and pointer tool state machine speaking `kicad.blood.scene` and `kicad.blood.edit`.

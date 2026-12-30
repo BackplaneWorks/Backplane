@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/package-kicad-blood.sh: build a downloadable Backplane KiCad Blood runtime archive
+# scripts/package-kicad-blood.sh: build a downloadable Backplane-eCAD runtime archive
 # matching native/host/src/kicad/install.rs and scripts/kicad-pin.py:
 #   backplane-kicad-<platform>-<version>.<tar.gz|zip> + SHA256SUMS
 #
@@ -338,7 +338,7 @@ manifest = {
     "fileFormats": file_formats,
     "license": "GPL-3.0-or-later",
     "sourceCommit": rev,
-    "sourceRepository": "https://github.com/BackplaneWorks/kicad-blood",
+    "sourceRepository": "https://github.com/BackplaneWorks/Backplane-eCAD",
 }
 if backplane_library:
     manifest["backplaneLibrary"] = backplane_library

@@ -14,8 +14,8 @@ describe("Web Settings model", () => {
     expect(hits[0].item.rowId).toBe("voice-auto-send");
   });
 
-  test("KiCad Blood resolves to Labs by name and experimental status", () => {
-    for (const term of ["Labs", "Experimental", "KiCad Blood", "Blood"]) {
+  test("Backplane-eCAD resolves to Labs by name and experimental status", () => {
+    for (const term of ["Labs", "Experimental", "Backplane-eCAD", "eCAD", "Blood"]) {
       expect(filterSettingsNav(SETTINGS_PAGES, [], term).map(m => m.page.id)).toContain("labs");
     }
   });
@@ -122,7 +122,7 @@ test("Blood discovery keeps a disabled row through gaps and stops on success or 
   expect(bloodRefresh(previous, back, 9000).delay).toBe(1500);
   const switching = { ...previous, active: false, note: "Switching to Backplane KiCad 10.99.0-bp.17.4…" };
   expect(bloodRefresh(switching, back, 10000)).toEqual({ view: switching, pending: back, delay: 1500 });
-  const use = { ...switching, note: "Installed", buttons: [{ action: "setting", label: "Use KiCad Blood", value: "kicad.engine=auto" }] };
+  const use = { ...switching, note: "Installed", buttons: [{ action: "setting", label: "Use Backplane-eCAD", value: "kicad.engine=auto" }] };
   expect(bloodRefresh(use, back, 11000).pending).toBeUndefined();
   expect(bloodRefresh(null, back, 60000)).toEqual({ view: null, delay: 0, pending: undefined });
   const install = bloodRefresh({ ...previous, active: false, running: true }, undefined, 70000);
@@ -139,7 +139,7 @@ test("opening Labs mid-switch starts one bounded wait for regular KiCad", () => 
   const later = bloodRefresh(row, first.pending, 7000);
   expect(later.delay).toBe(1500);
   expect(bloodRefresh(null, later.pending, 8000).view).toBe(row);
-  const ready = { ...row, buttons: [{ action: "setting", label: "Use KiCad Blood", value: "kicad.engine=auto" }] };
+  const ready = { ...row, buttons: [{ action: "setting", label: "Use Backplane-eCAD", value: "kicad.engine=auto" }] };
   expect(bloodRefresh(ready, later.pending, 9000)).toEqual({ view: ready, pending: undefined, delay: 0 });
   expect(bloodRefresh(row, later.pending, 61000).delay).toBe(0);
   expect(bloodRefresh({ ...row, active: true }, undefined, 1000).delay).toBe(0);

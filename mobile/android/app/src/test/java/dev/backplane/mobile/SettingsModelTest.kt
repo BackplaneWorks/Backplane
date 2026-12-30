@@ -30,37 +30,37 @@ class SettingsModelTest {
     fun bloodActionResolvesInstallEngineAndMissingOffer() {
         assertNull(bloodAction(null))
         val ask = BloodOffer(
-            label = "KiCad Blood (Experimental)",
+            label = "Backplane-eCAD (Experimental)",
             note = "An experimental version...",
             active = false,
             running = false,
             buttons = listOf(BloodButton("Install", "kicad-blood-ask", "")),
-            confirmNote = "Downloads experimental KiCad Blood 10.99.0-bp.18.0...",
+            confirmNote = "Downloads experimental Backplane-eCAD 10.99.0-bp.18.0...",
             confirmVersion = "10.99.0-bp.18.0",
             confirmLabel = "Install",
         )
         assertEquals(
-            BloodAction.Install("Install", "10.99.0-bp.18.0", "Downloads experimental KiCad Blood 10.99.0-bp.18.0...", "Install"),
+            BloodAction.Install("Install", "10.99.0-bp.18.0", "Downloads experimental Backplane-eCAD 10.99.0-bp.18.0...", "Install"),
             bloodAction(ask),
         )
         assertNull(bloodAction(ask.copy(confirmVersion = "")))
         val back = BloodOffer(
-            label = "KiCad Blood (Experimental)",
-            note = "Using experimental KiCad Blood 10.99.0-bp.18.0.",
+            label = "Backplane-eCAD (Experimental)",
+            note = "Using experimental Backplane-eCAD 10.99.0-bp.18.0.",
             active = true,
             running = false,
             buttons = listOf(BloodButton("Go back to 10.99.0-bp.17.3", "setting", "kicad.engine=legacy")),
         )
         assertEquals(BloodAction.Engine("Go back to 10.99.0-bp.17.3", "legacy"), bloodAction(back))
-        val use = back.copy(active = false, buttons = listOf(BloodButton("Use KiCad Blood", "setting", "kicad.engine=auto")))
-        assertEquals(BloodAction.Engine("Use KiCad Blood", "auto"), bloodAction(use))
+        val use = back.copy(active = false, buttons = listOf(BloodButton("Use Backplane-eCAD", "setting", "kicad.engine=auto")))
+        assertEquals(BloodAction.Engine("Use Backplane-eCAD", "auto"), bloodAction(use))
         assertNull(bloodAction(back.copy(running = true, buttons = emptyList())))
     }
 
     @Test
     fun labsSearchFindsKicadBlood() {
         val entries = SettingsCatalog.searchEntries(SettingsCapabilities(editors = true))
-        val hits = SettingsCatalog.search("KiCad Blood", entries)
+        val hits = SettingsCatalog.search("Backplane-eCAD", entries)
         assertEquals("kicad-blood", hits.firstOrNull()?.entry?.rowId)
         assertEquals(SettingsSectionId.LABS, hits.firstOrNull()?.entry?.section)
     }
@@ -68,15 +68,15 @@ class SettingsModelTest {
     @Test
     fun reconcileBloodOfferHandlesOlderHubSwitchAndInstallGaps() {
         val prevBlood = BloodOffer(
-            label = "KiCad Blood (Experimental)",
-            note = "Using experimental KiCad Blood 10.99.0-bp.18.0.",
+            label = "Backplane-eCAD (Experimental)",
+            note = "Using experimental Backplane-eCAD 10.99.0-bp.18.0.",
             active = true,
             running = false,
             buttons = listOf(BloodButton("Go back to 10.99.0-bp.17.3", "setting", "kicad.engine=legacy")),
         )
         val legacyReady = prevBlood.copy(
             active = false,
-            buttons = listOf(BloodButton("Use KiCad Blood", "setting", "kicad.engine=auto")),
+            buttons = listOf(BloodButton("Use Backplane-eCAD", "setting", "kicad.engine=auto")),
         )
         val running = prevBlood.copy(active = false, running = true, buttons = emptyList())
 
@@ -86,7 +86,7 @@ class SettingsModelTest {
             reconcileBloodOffer(previous = null, incoming = null, pending = BloodPending.NONE, elapsedMs = 0L),
         )
 
-        // 2. Nil row after a switch ("Go back"): keeps previous at 400ms then 1500ms, drops at 60s, settles on Use KiCad Blood.
+        // 2. Nil row after a switch ("Go back"): keeps previous at 400ms then 1500ms, drops at 60s, settles on Use Backplane-eCAD.
         assertEquals(
             BloodRowState(shown = prevBlood, keepPolling = true, settled = false, nextDelayMs = BLOOD_POLL_FAST_MS),
             reconcileBloodOffer(prevBlood, incoming = null, pending = BloodPending.SWITCH_TO_LEGACY, elapsedMs = 1_000L),

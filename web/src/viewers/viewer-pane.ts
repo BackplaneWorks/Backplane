@@ -1334,7 +1334,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       editBtn.type = "button";
       editBtn.className = "bp-v-btn" + (kicadEditMode ? " is-on" : "");
       kicadLabel(editBtn, "select", t("viewer.edit", "Edit"));
-      editBtn.title = "Toggle KiCad Blood interactive editor";
+      editBtn.title = "Toggle Backplane-eCAD interactive editor";
       editBtn.setAttribute("aria-pressed", String(kicadEditMode));
       editBtn.setAttribute("data-testid", "viewer-kicad-edit-btn");
       editBtn.addEventListener("click", () => {

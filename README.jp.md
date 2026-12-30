@@ -89,7 +89,7 @@
 エージェントの編集に合わせてビューアがリアルタイムに更新されます。
 
 - **Board・Schematic・3D。** 階層回路図、KiCadと同じ順序・名前のレイヤー操作、Splitビューでのクロスプロービング、設計履歴をまたいだネットカラー追跡。
-- **KiCad Blood.** 標準では通常版の Backplane KiCad を使います。実験版の内蔵エディターを試すには、**Settings → Labs → KiCad Blood → Install** を選んで確認します。通常版と並べてインストールされます。同じ画面で **Go back to** を選ぶと通常版に戻せます。
+- **Backplane-eCAD.** 標準では通常版の Backplane KiCad を使います。実験版の内蔵エディター（KiCad の基板・回路図エンジンを Blood に移植した KiCad ファイル互換エディター）を試すには、**Settings → Labs → Backplane-eCAD → Install** を選んで確認します。通常版と並べてインストールされます。同じ画面で **Go back to** を選ぶと通常版に戻せます。
 - **Mech（SolidCraft・FreeCAD）。** デスクトップに埋め込まれた**SolidCraft**パラメトリックCAD（オンボーディングまたは **Settings → CAD** から固定版 `v0.77.0` をワンクリック導入）と、`backplane-step2glb` によるデスクトップ・Web・スマートフォンでのSTEP/GLB表示。エージェントは `solidcraft_*` MCPツールで `.sc`/`.solidcraft` 部品を編集します（`.FCStd` 向けにFreeCADも併用可能）。機械設計のみのフォルダではKiCadプロジェクト不要です（[機械設計クイックスタート](docs/mechanical.md)）。
 - **履歴とレビュー。** シート・レイヤーごとの版比較、基板や回路図上へのコメント固定、**Review**タブでのBOM・ERC・DRCチェックとガーバー対ネットリスト検証。
 - **スキル。** 回路図、レイアウト、フットプリント、BOM、製造出力向けの[KiStack](https://github.com/BackplaneWorks/kistack) KiCadスキルを同梱。
@@ -190,11 +190,11 @@ IssueとPull Requestを歓迎します。
 - **ビルド要件：** **Rust**（`native/host`、`native/gpui`、`native/guard`、`native/voice`）、**Bun**（Webクライアント `web/` と `tools/browser`）、必要に応じて **C++ / OpenCascade**（`native/step2glb`）および **Xcode / Android SDK**（`mobile/`）。
 - **はじめの一歩：** リポジトリ構成・ビルド/テスト手順・規約は [`AGENTS.md`](AGENTS.md) をご覧ください。ローカル開発ワークフローは [side-by-side開発](docs/SIDE-BY-SIDE.md)、[開発リロード](docs/DEV-RELOAD.md)、[モバイルガイド](mobile/README.md) にまとまっています。
 
-- 実験版の KiCad エディター **KiCad Blood** は Cargo の [Git 依存関係](https://github.com/BackplaneWorks/kicad-blood)です。リポジトリにアクセスできない場合は、`native/gpui` で `../../scripts/cargo-q build --locked --no-default-features --config no-blood/config.toml` を実行してクライアントをビルドします。
+- 実験版の KiCad 互換エディター **Backplane-eCAD** は Cargo の [Git 依存関係](https://github.com/BackplaneWorks/Backplane-eCAD)です。リポジトリにアクセスできない場合は、`native/gpui` で `../../scripts/cargo-q build --locked --no-default-features --config no-blood/config.toml` を実行してクライアントをビルドします。
 
 ## ライセンス
 
-MIT。[LICENSE](LICENSE)をご覧ください。[KiCadフォーク](https://github.com/BackplaneWorks/Backplane_KiCad)にはKiCadのライセンスが引き続き適用されます。KiCad Blood のライセンスは [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE) です。STEPコンバーター（`native/step2glb`）はOpen CASCADE Technology（LGPL-2.1、Open CASCADEの例外付き）をリンクしています。[サードパーティーのライセンス](deploy/licenses/step2glb/NOTICE.md)をご覧ください。
+MIT。[LICENSE](LICENSE)をご覧ください。[KiCadフォーク](https://github.com/BackplaneWorks/Backplane_KiCad)にはKiCadのライセンスが引き続き適用されます。Backplane-eCAD のライセンスは [GPL-3.0-or-later](deploy/licenses/kicad-blood/LICENSE) です。STEPコンバーター（`native/step2glb`）はOpen CASCADE Technology（LGPL-2.1、Open CASCADEの例外付き）をリンクしています。[サードパーティーのライセンス](deploy/licenses/step2glb/NOTICE.md)をご覧ください。
 
 <p align="center">
   <img src="docs/media/readme/cad/cats-footer-200.png" alt="Backplaneの猫たち" width="216" height="72">

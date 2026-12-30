@@ -28,7 +28,7 @@ export const gated: OnboardTour = page(0, {
   ...head,
   gate: { ok: false, text: "Set up at least one agent to continue." },
   tools: [
-    { id: "electronics", title: "Electronics", items: [tool("kicad", "KiCad", "Schematics and boards"), tool("tscircuit", "tscircuit", "Circuits written in TypeScript"), tool("kicad-blood", "KiCad Blood", "Backplane's own faster KiCad")] },
+    { id: "electronics", title: "Electronics", items: [tool("kicad", "KiCad", "Schematics and boards"), tool("tscircuit", "tscircuit", "Circuits written in TypeScript"), tool("kicad-blood", "Backplane-eCAD", "Experimental editor")] },
     { id: "mechanical", title: "Mechanical CAD", items: [tool("solidcraft", "SolidCraft", "Parametric 3D parts"), tool("freecad", "FreeCAD", "Open source 3D CAD")] },
   ],
   agents: [
@@ -43,7 +43,7 @@ export const configured: OnboardTour = page(0, {
     { id: "electronics", title: "Electronics", items: [
       tool("kicad", "KiCad", "Schematics and boards", { version: "10.0.1", path: "/usr/bin/kicad" }),
       tool("tscircuit", "tscircuit", "Circuits written in TypeScript"),
-      { ...tool("kicad-blood", "KiCad Blood", "Backplane's own faster KiCad"), state: "installing", progress: 0.42, note: "Downloading, 42%", buttons: [] },
+      { ...tool("kicad-blood", "Backplane-eCAD", "Experimental editor"), state: "installing", progress: 0.42, note: "Downloading, 42%", buttons: [] },
     ] },
     { id: "mechanical", title: "Mechanical CAD", items: [
       tool("solidcraft", "SolidCraft", "Parametric 3D parts", { version: "0.9.2", path: "~/.local/share/solidcraft/bin/solidcraft" }),

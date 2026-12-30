@@ -887,7 +887,7 @@ export class SettingsModal {
     const si = (pageId: SettingsPageId, pageTitle: string, groupLabel: string, rowTitle: string, rowDetail: string, rowId: string, kw: string): SettingsSearchItem =>
       ({ pageId, pageTitle, groupLabel, rowTitle, rowDetail, rowId, keywords: kw.split(",") });
     const items: SettingsSearchItem[] = [
-      si("labs", pageTitle("labs", "Labs"), systemLbl, t("settings.kicad.blood.label", "KiCad Blood (Experimental)"), t("settings.kicad.blood.losses"), "kicad-blood", "kicad,blood,experimental,labs"),
+      si("labs", pageTitle("labs", "Labs"), systemLbl, t("settings.kicad.blood.label", "Backplane-eCAD (Experimental)"), t("settings.kicad.blood.losses"), "kicad-blood", "backplane-ecad,ecad,kicad,blood,experimental,labs"),
       si("general", generalTitle, generalLbl, t("settings.theme", "Theme"), "Auto, Dark, or Light for this browser.", "general-theme", "theme,dark,light,dark mode,light mode,auto,appearance,colors,colours"),
       si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
       si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
@@ -1958,7 +1958,7 @@ export class SettingsModal {
     const row = mkEl("div", "bp-settings-row");
     this.applyRowHighlight(row, "kicad-blood");
     const view = this.hubLimits.blood;
-    const title = t("settings.kicad.blood.label", "KiCad Blood (Experimental)");
+    const title = t("settings.kicad.blood.label", "Backplane-eCAD (Experimental)");
     const detail = (text: string) => text.replace(
       /Not yet included: .+$/, trs,
     );

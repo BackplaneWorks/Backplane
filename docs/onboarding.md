@@ -66,7 +66,7 @@ Setup does not open by itself on a home that already has projects and never ran 
 Step 1 scans your computer for hardware toolchains and coding agents in one view.
 
 **Hardware toolchains** are grouped side by side:
-- **Electronics:** **KiCad**, **tscircuit**, and **KiCad Blood** (under KiCad).
+- **Electronics:** **KiCad**, **tscircuit**, and **Backplane-eCAD** (under KiCad).
 - **Mechanical CAD:** **SolidCraft** (first) and **FreeCAD**.
 
 Each tool has its own logo and shows whether it is installed (with its detected version or path) or missing, with a **Download / Install** action wired to Backplane's managed installer or official download flow.
