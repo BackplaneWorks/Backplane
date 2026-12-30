@@ -5,7 +5,7 @@ const FIRST = 256 << 10, LEAST = 64 << 10, MOST = 2 << 20;
 const PIECE_MS = 4_000;
 const LONGEST_PAUSE = 15_000;
 
-export interface PieceAnswer { status: number; have?: number }
+export interface PieceAnswer { status: number; have?: number; attached?: string; text?: string }
 export interface UploadLine {
   post(query: string, body: Blob | null, signal: AbortSignal, moved: (bytes: number) => void): Promise<PieceAnswer>;
   /** After a failure: `ms`, or less when the line is back. */
@@ -128,8 +128,11 @@ export class PictureUploads {
   }
 }
 
+/** A question how much is there, or that a picture is dropped, is a few bytes: without an answer for so long it went over a line that is gone. */
+const ASK_MS = 10_000;
+
 /** The browser's line. XMLHttpRequest, because fetch does not tell how far a body has gone. `back` calls its argument when the hub is there again. */
-export function browserLine(back: (fn: () => void) => () => void): UploadLine {
+export function browserLine(back: (fn: () => void) => () => void, limit: (body: Blob | null) => number = (body) => body ? 60_000 : ASK_MS): UploadLine {
   return {
     now: () => performance.now(),
     post: (query, body, signal, moved) => new Promise((ok, fail) => {
@@ -137,12 +140,13 @@ export function browserLine(back: (fn: () => void) => () => void): UploadLine {
       const stop = () => x.abort();
       const end = (run: () => void) => () => { signal.removeEventListener("abort", stop); run(); };
       x.open("POST", query);
-      x.timeout = 60_000;
+      x.timeout = limit(body);
       x.upload.onprogress = (e) => moved(e.loaded);
       x.onload = end(() => {
-        let have: unknown;
-        try { have = (JSON.parse(x.responseText) as { have?: unknown }).have; } catch { /* the status says it */ }
-        ok({ status: x.status, ...(typeof have === "number" ? { have } : {}) });
+        let j: { have?: unknown; attached?: unknown; text?: unknown } = {};
+        try { j = JSON.parse(x.responseText) ?? {}; } catch { /* the status says it */ }
+        const { have, attached, text } = j;
+        ok({ status: x.status, ...(typeof have === "number" ? { have } : {}), ...(typeof attached === "string" ? { attached } : {}), ...(typeof text === "string" ? { text } : {}) });
       });
       x.onerror = x.ontimeout = x.onabort = end(() => fail(new Error("upload: the line")));
       if (signal.aborted) { fail(new Error("upload: stopped")); return; }

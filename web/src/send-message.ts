@@ -29,6 +29,10 @@ export interface OutgoingMessage {
   readonly videos: SendVideoAttachment[];
   /** Its bubble; `localState` says how far it is: "uploading" can be taken back, "sending" is with the hub, "failed" waits for the person. */
   readonly entry: EntryItem;
+  /** Bytes on their way or there, for each of `videos`. */
+  went?: number[];
+  /** The share its bubble shows, in percent: what has to go again does not count down. */
+  shown?: number;
   stop: AbortController;
   /** Settles when it is sent, has failed or is taken back: the next message with pictures of its thread goes after it. */
   over: Promise<void>;
@@ -88,7 +92,10 @@ export interface SendMessageContext {
   }): void;
   upsertEntry(entry: EntryItem): void;
   removeEntry(id: string): void;
-  uploadAttachedFile(threadId: string, file: File, name?: string, signal?: AbortSignal): Promise<{ name: string; path: string }>;
+  /** With `signal` a broken line is tried again until that is aborted. */
+  uploadAttachedFile(threadId: string, file: File, name?: string, signal?: AbortSignal, moved?: (bytes: number) => void): Promise<{ name: string; path: string }>;
+  /** More of the message's files is on its way: its bubble says how far. */
+  progress?(m: OutgoingMessage): void;
   /** The pictures of a message, once they are ready to be named or carried. `gone`: the hub said it does not have them. */
   pictures(m: OutgoingMessage, gone: boolean): WirePicture[] | Promise<WirePicture[]>;
   /** Waits until there is a connection to try again on. False: this hub is not asked twice, the error is the person's. */
@@ -180,14 +187,17 @@ function show(ctx: SendMessageContext, m: OutgoingMessage, state: EntryItem["loc
 
 async function deliver(ctx: SendMessageContext, m: OutgoingMessage, before?: Promise<void>): Promise<void> {
   const gen = ctx.getThreadGen(), { signal } = m.stop;
+  const went = m.went = m.videos.map(() => 0);
+  m.shown = 0;
   const ready = !m.videos.length && !before ? ctx.pictures(m, false) : null;
   show(ctx, m, Array.isArray(ready) ? "sending" : "uploading");
   try {
     if (before) await before;
     const uploaded: Array<{ name: string; path: string }> = [];
-    for (const v of m.videos) {
+    for (const [i, v] of m.videos.entries()) {
       if (signal.aborted) return;
-      uploaded.push(await ctx.uploadAttachedFile(m.thread, v.file, v.name, signal));
+      uploaded.push(await ctx.uploadAttachedFile(m.thread, v.file, v.name, signal, (n) => { went[i] = Math.min(n, v.file.size); ctx.progress?.(m); }));
+      went[i] = v.file.size;
     }
     const params: Record<string, unknown> = {
       thread: m.thread,

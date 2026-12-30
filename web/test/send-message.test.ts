@@ -59,7 +59,7 @@ function createHarness() {
   const refreshedQueues: string[] = [];
   const revokedUrls: string[] = [];
   const rpcCalls: Array<{ method: string; params: Record<string, unknown>; defer: Deferred<{ entry?: EntryItem }> }> = [];
-  const uploadCalls: Array<{ threadId: string; file: File; name?: string; defer: Deferred<{ name: string; path: string }> }> = [];
+  const uploadCalls: Array<{ threadId: string; file: File; name?: string; signal?: AbortSignal; moved?: (n: number) => void; defer: Deferred<{ name: string; path: string }> }> = [];
   const pendingSends: Promise<void>[] = [];
 
   const textarea = {
@@ -110,9 +110,9 @@ function createHarness() {
             queuePlainText: () => {},
             upsertEntry: (entry) => upserted.push(entry),
             removeEntry: (id) => removed.push(id),
-            uploadAttachedFile: (threadId, file, name) => {
+            uploadAttachedFile: (threadId, file, name, signal, moved) => {
               const d = deferred<{ name: string; path: string }>();
-              uploadCalls.push({ threadId, file, name, defer: d });
+              uploadCalls.push({ threadId, file, name, signal, moved, defer: d });
               return d.promise;
             },
             rpc: <T>(method: string, params: Record<string, unknown>) => {
@@ -447,6 +447,25 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     await Promise.all(h.pendingSends);
     expect(h.errors).toHaveLength(0);
   });
+});
+
+test("a message with files: how much of each is on its way, and taken back it goes nowhere", async () => {
+  const h = createHarness(), two = [10, 30].map((n, i) => new File([new Uint8Array(n)], `${i}.pdf`, { type: "application/pdf" }));
+  (h.composer as unknown as { addFiles: (f: File[]) => void }).addFiles(two);
+  h.composer.setDraft("Both");
+  h.submit();
+  const m = h.outgoing.get("cid-1")!;
+  h.uploadCalls[0].moved!(4);
+  expect(m.went).toEqual([4, 0]);
+  h.uploadCalls[0].defer.resolve({ name: "0.pdf", path: "/a/0.pdf" });
+  await new Promise((r) => setTimeout(r, 0));
+  h.uploadCalls[1].moved!(90); // the browser counts what goes around the file too
+  expect(m.went).toEqual([10, 30]);
+  expect(takeBack(h.ctx, m)).toBe(true);
+  expect(h.uploadCalls[1].signal!.aborted).toBe(true);
+  h.uploadCalls[1].defer.reject(new Error("upload: stopped"));
+  await Promise.all(h.pendingSends);
+  expect([h.rpcCalls.length, h.errors.length, h.composer.getDraft(), h.composer.getAttachments().map((x) => x.file)]).toEqual([0, 0, "Both", two]);
 });
 
 describe("a message is never posted twice", () => {

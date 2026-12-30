@@ -34,7 +34,8 @@ import {
   type OutgoingMessage, type SendMessageContext, type SendVideoAttachment, type WirePicture,
 } from "./send-message";
 import { base64Of } from "./image-upload";
-import { browserLine, PictureUpload, PictureUploads } from "./picture-uploads";
+import { FileUploads } from "./file-uploads";
+import { browserLine, pictureKey, PictureUpload, PictureUploads } from "./picture-uploads";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
 import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueRefreshGate, QueueStrip, restoreQueueEdit } from "./queue-strip";
@@ -3463,22 +3464,10 @@ function mountApp(): void {
     );
   }
 
-  async function uploadAttachedFile(threadId: string, file: File, shown?: string, signal?: AbortSignal): Promise<{ name: string; path: string }> {
-    const key = Math.random().toString(16).slice(2, 10);
+  async function uploadAttachedFile(threadId: string, file: File, shown?: string, signal?: AbortSignal, moved?: (bytes: number) => void): Promise<{ name: string; path: string }> {
     // the composer's chip name (an unnamed pasted file has one of its own, e.g. document-1.pdf): the hub's chip and its kind come from it
     const name = shown || file.name || "video.mp4";
-    const url = `/attach?thread=${encodeURIComponent(threadId)}&key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`;
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: file,
-      signal,
-    });
-    const j = await resp.json().catch(() => ({})) as { attached?: string; text?: string };
-    if (!resp.ok || !j.attached) {
-      throw new Error(j.text || "Upload failed");
-    }
-    return { name, path: j.attached };
+    return { name, path: await files.send(threadId, file, name, signal, moved) };
   }
 
   const outbox = new WebOutbox(typeof window !== "undefined" ? window.localStorage : null);
@@ -3497,13 +3486,21 @@ function mountApp(): void {
   const outgoing = new Outgoing();
   const pictureOf = new WeakMap<PictureUpload, PendingAttachment>();
   const takenOut = new WeakSet<PendingAttachment>();
-  const uploads = new PictureUploads(browserLine((fn) => hub.onState((state) => { if (state === "connected") fn(); })), (u) => {
+  const whenBack = (fn: () => void) => hub.onState((state) => { if (state === "connected") fn(); });
+  const uploads = new PictureUploads(browserLine(whenBack), (u) => {
     const a = pictureOf.get(u);
     if (!a) return;
     composer.showProgress(a);
     for (const m of outgoing.with(a)) noteOutgoing(m);
   });
-  hub.onState((state) => { if (state === "connected") uploads.lineIsNew(); });
+  const files = new FileUploads({
+    ...browserLine(whenBack, () => 0),
+    online,
+    asks: (signal) => fetch("/", { cache: "no-store", credentials: "same-origin", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) })
+      .then(async (r) => { await r.text(); return r.ok; }).catch(() => false),
+    key: pictureKey,
+  }, () => t("upload.network", "the upload did not reach the hub"));
+  hub.onState((state) => { if (state === "connected") { uploads.lineIsNew(); files.lineIsNew(); } });
 
   /** On its way to the hub, once; null for a hub that takes pictures inside the message only. */
   function sendUp(thread: string, a: PendingAttachment): PictureUpload | null {
@@ -3543,9 +3540,11 @@ function mountApp(): void {
   function noteOutgoing(m: OutgoingMessage): void {
     if (m.entry.localState !== "uploading") return;
     const ups = m.attachments.flatMap((a) => a.up ?? []);
-    const size = ups.reduce((n, u) => n + u.blob.size, 0), sent = ups.reduce((n, u) => n + u.sent, 0);
+    const size = ups.reduce((n, u) => n + u.blob.size, 0) + m.videos.reduce((n, v) => n + v.file.size, 0);
+    const sent = ups.reduce((n, u) => n + u.sent, 0) + (m.went ?? []).reduce((n, b) => n + b, 0);
+    if (sent < size) m.shown = Math.max(m.shown ?? 0, Math.floor(100 * sent / size));
     m.entry.localNote = !isOutboxOnline() ? t("send.waiting.line", "Waiting for the connection…")
-      : sent < size ? t("send.uploading", "Uploading… {pct}%", { pct: Math.floor(100 * sent / size) })
+      : sent < size ? t("send.uploading", "Uploading… {pct}%", { pct: m.shown ?? 0 })
       : t("native.thread.sending", "Sending…");
     if (m.thread === selectedThreadId) chat.setLocalNote(m.entry.id, m.entry.localNote);
   }
@@ -3554,14 +3553,18 @@ function mountApp(): void {
   async function tryAgain(signal: AbortSignal): Promise<boolean> {
     if (!hub.hasFeature("attachPictures")) return false;
     await new Promise((ok) => window.setTimeout(ok, 1_000));
-    if (!isOutboxOnline() && !signal.aborted) {
-      await new Promise<void>((ok) => {
-        const done = () => { off(); signal.removeEventListener("abort", done); ok(); };
-        const off = hub.onState(() => { if (isOutboxOnline()) window.setTimeout(done, 0); });
-        signal.addEventListener("abort", done);
-      });
-    }
+    await online(signal);
     return !signal.aborted;
+  }
+
+  /** Until the page has its connection, or `signal`. */
+  async function online(signal: AbortSignal): Promise<void> {
+    if (isOutboxOnline() || signal.aborted) return;
+    await new Promise<void>((ok) => {
+      const done = () => { off(); signal.removeEventListener("abort", done); ok(); };
+      const off = hub.onState(() => { if (isOutboxOnline()) window.setTimeout(done, 0); });
+      signal.addEventListener("abort", done);
+    });
   }
 
   /** The last pictures this page sent are shown from here and not brought back from the hub. */
@@ -3684,6 +3687,7 @@ function mountApp(): void {
     },
     removeEntry: (id) => chat.removeEntry(id),
     uploadAttachedFile,
+    progress: noteOutgoing,
     pictures: picturesFor,
     tryAgain,
     delivered: (m, entry) => {
