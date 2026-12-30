@@ -846,6 +846,8 @@ impl Backplane {
                     }).detach();
                 } else {
                     /* i18n-ok: scripted e2e input and its metrics, not drawn */ let mut r = match self.screens.kicad.clone() { Some(p) => p.read(cx).report(), None => json!({"ok": false, "error": "not editing"}) };
+                    r["window"] = json!(crate::screens::detach::main_top());
+                    r["parts"] = json!(self.screens.kicad_parts.iter().map(|p| { let mut v = p.pane.read(cx).report(); v["part"] = json!(p.kind); v["window"] = json!(p.top); v }).collect::<Vec<_>>());
                     if let Some(tg) = tag { r["tag"] = json!(tg); }
                     self.m("kicad", r);
                     self.pump(cx);
@@ -1299,6 +1301,10 @@ impl Backplane {
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::KicadAct(a) => { match a.as_str() {
                 "popin" => { let h = self.screens.kicad_window; self.kicad_popin(cx); if let Some(h) = h { let _ = h.update(cx, |_, w, _| w.remove_window()); } }
                 "full" | "screen" | "popout" | "checks" => self.kicad_strip_act(a, cx),
+                a if a.starts_with("part:") || a.starts_with("unpart:") || a.starts_with("part-close:") => {
+                    let (what, kind) = a.split_once(':').unwrap_or_default();
+                    if let Some(kind) = crate::viewers::kicad_parts::part_kind(kind) { match what { "part" => self.kicad_part_out(kind, cx), "unpart" => self.kicad_part_in(kind, cx), _ => self.kicad_part_wm_close(kind, cx) } }
+                }
                 "retry" => { if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| { p.reattach(); cx.notify(); }); } }
                 "simulation" => self.open_simulation(cx),
                 "gerbview" => { let files: Vec<String> = self.data["thread"]["viewer"]["gerberFiles"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default(); self.open_in_gerbview(files, cx) }

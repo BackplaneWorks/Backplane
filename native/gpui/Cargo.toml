@@ -28,6 +28,11 @@ kicad-blood = ["dep:kicad-blood-gpui", "dep:kicad-blood-sys"]
 # nightly or release: release.yml/nightly.yml refuse a binary carrying bp_prof::MARKER. Without it bp-prof is not compiled in and every hook is empty.
 dev-profile = ["dep:bp-prof", "gpui/dev-profile"]
 
+# The commit the packages of the KiCad engine are built from. The editor below can be ahead of it, by changes in its gpui-app/src alone
+# (scripts/pin-kicad-blood.sh checks that).
+[package.metadata.kicad-blood]
+runtime = "e668ecac7a4797d290696c4b49f0efb694c9aef5"
+
 [dependencies]
 tempfile = "3"
 time = "0.3"
@@ -35,8 +40,8 @@ cef = { version = "=154.5.0", default-features = false, optional = true }
 # the client window's native handle, the parent of the Browser tab's windowed Chromium (viewers/cef_native.rs); the version gpui implements
 raw-window-handle = "0.6"
 # The KiCad editor (GPL-3.0-or-later) has a repository of its own; scripts/pin-kicad-blood.sh moves the commit. Without access to it: no-blood/config.toml.
-kicad-blood-gpui = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "e668ecac7a4797d290696c4b49f0efb694c9aef5", optional = true }
-kicad-blood-sys = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "e668ecac7a4797d290696c4b49f0efb694c9aef5", optional = true }
+kicad-blood-gpui = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "9d1a175061332e5f0ad5cd2d970053072b595508", optional = true }
+kicad-blood-sys = { git = "https://github.com/BackplaneWorks/kicad-blood", rev = "9d1a175061332e5f0ad5cd2d970053072b595508", optional = true }
 bp-prof = { path = "../host/crates/bp-prof", optional = true }
 bp-plat = { path = "../host/crates/bp-plat" }
 anyhow = "1"

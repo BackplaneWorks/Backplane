@@ -255,7 +255,7 @@ start_xvfb_and_wm() {
   while [ -e "/tmp/.X11-unix/X$d" ] || [ -e "/tmp/.X$d-lock" ]; do d=$((d + 1)); done
   DISP=":$d"
 
-  own env LD_LIBRARY_PATH="$xld" "$xvb" "$DISP" -screen 0 1800x1050x24 -nolisten tcp -xkbdir /usr/share/X11/xkb >"$OUT/xvfb.log" 2>&1
+  own env LD_LIBRARY_PATH="$xld" "$xvb" "$DISP" -screen 0 "${KEMBED_SCREEN:-1800x1050}x24" -nolisten tcp -xkbdir /usr/share/X11/xkb >"$OUT/xvfb.log" 2>&1
   for _ in $(seq 30); do [ -e "/tmp/.X11-unix/X$d" ] && break; sleep 0.1; done
   export DISPLAY="$DISP"
   fi

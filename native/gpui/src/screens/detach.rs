@@ -24,6 +24,8 @@ pub fn main_top() -> Option<u64> { Some(MAIN_TOP.load(Ordering::Relaxed)).filter
 pub fn is_detached() -> bool { DETACHED.load(Ordering::Relaxed) }
 /// The shortcut's keys as drawn in tips (the main window's render keeps it current: it may be rebound).
 pub static HINT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The same for the shortcut of an editor's own window (viewers/kicad_parts.rs).
+pub static EDITOR_HINT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// The default size of the viewer's window, and the least it may be restored at.
 pub const DEFAULT_W: f32 = 1280.;

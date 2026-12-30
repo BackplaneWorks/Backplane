@@ -283,7 +283,7 @@ const ASKS: &[&str] = &[
 /// Those that look for the files as well but come while a person works in the pane (its place on the screen, a button held down) or leaves it: no check is
 /// started for them, they only go no further while one is waited for.
 const HEEDS: &[&str] = &[
-    "editor.kicad.host", "editor.kicad.touched", "editor.kicad.frames", "editor.kicad.dialogs", "editor.kicad.theme", "editor.kicad.chose", "editor.kicad.leave",
+    "editor.kicad.host", "editor.kicad.touched", "editor.kicad.frames", "editor.kicad.dialogs", "editor.kicad.theme", "editor.kicad.chose", "editor.kicad.leave", "editor.kicad.apart",
     "editor.kicad.detach", "editor.kicad.notice.dismiss",
 ];
 /// Asked before a request's handler: that its folder does not answer (files/reach.rs). A watch says it on its page (watch.rs `away`).

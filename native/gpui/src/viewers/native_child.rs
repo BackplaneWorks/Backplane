@@ -590,6 +590,44 @@ mod imp {
         for k in kids { let _ = c.reparent_window(k, new, 0, 0); }
         let _ = c.flush();
     }
+    /// KiCad's frames that are out of its holder, each in the container of a window of its own (kicad_pane.rs `part`), and the holder it
+    /// goes back into.
+    static PARTS: Mutex<Vec<(u32, u32, u32)>> = Mutex::new(Vec::new());
+    fn parent_of(c: &RustConnection, w: u32) -> Option<u32> { c.query_tree(w).ok().and_then(|q| q.reply().ok()).map(|t| t.parent) }
+    /// KiCad's `frame` moved out of its `holder` into `container`, unmapped (`place` maps it). It is in our save-set meanwhile, as the
+    /// holder is: a client that dies leaves it on the root and KiCad with it. True when it had to be moved.
+    pub fn take_frame(frame: u64, holder: u64, container: u64) -> bool {
+        let (f, h, to) = (frame as u32, holder as u32, container as u32);
+        {
+            let Some(g) = conn() else { return false }; let c = g.as_ref().unwrap();
+            if parent_of(c, f).is_none_or(|p| p == to) { return false }
+            let _ = c.unmap_window(f); let _ = c.reparent_window(f, to, 0, 0); let _ = c.flush();
+        }
+        save_set(f, true);
+        let mut parts = PARTS.lock().unwrap(); parts.retain(|p| p.0 != f); parts.push((f, to, h));
+        true
+    }
+    /// KiCad's `frame` back in its `holder`, unmapped, when it is anywhere else.
+    pub fn give_frame(frame: u64, holder: u64) -> bool {
+        let (f, h) = (frame as u32, holder as u32);
+        PARTS.lock().unwrap().retain(|p| p.0 != f);
+        if h == 0 { return false }
+        {
+            let Some(g) = conn() else { return false }; let c = g.as_ref().unwrap();
+            if parent_of(c, f).is_none_or(|p| p == h) || parent_of(c, h).is_none() { return false }
+            let _ = c.unmap_window(f); let _ = c.reparent_window(f, h, 0, 0); let _ = c.flush();
+        }
+        save_set(f, false);
+        true
+    }
+    /// The container a message about `frame` is for: KiCad sends them all to the one its holder is in.
+    fn container_of(frame: u32, sent_to: u32) -> u64 { PARTS.lock().unwrap().iter().find(|p| p.0 == frame).map_or(sent_to, |p| p.1).into() }
+    /// The keyboard is in a frame of KiCad's in another window of ours than `container`.
+    pub fn focus_in_other_part(container: u64) -> bool {
+        let Some(g) = conn() else { return false }; let c = g.as_ref().unwrap();
+        let all: Vec<u32> = containers().lock().unwrap().iter().copied().filter(|x| u64::from(*x) != container).collect();
+        all.into_iter().any(|x| focus_in(c, x))
+    }
     /// Every container this client made for an editor (container / container_for), until it is destroyed: `release_holders(None)` at quit.
     fn containers() -> &'static std::sync::Mutex<std::collections::HashSet<u32>> { static C: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u32>>> = std::sync::OnceLock::new(); C.get_or_init(Default::default) }
     /// KiCad's holder (every child) out of `container` (None: every container of this client) before anything can destroy it: unmapped,
@@ -598,6 +636,9 @@ mod imp {
     /// thread under gdb, Nov 16). The fork sees the reparent to the root, parks its frames and says ET_DETACHED: no round trip to KiCad
     /// (a hung KiCad is covered too). Nothing of KiCad's is destroyed or closed: only its parent changes.
     pub fn release_holders(container: Option<u64>) {
+        // a frame in a window of its own goes with its holder
+        let parts: Vec<_> = PARTS.lock().unwrap().iter().copied().filter(|p| container.is_none_or(|x| u64::from(p.1) == x)).collect();
+        for (f, _, h) in parts { give_frame(f.into(), h.into()); }
         let Some(g) = conn() else { return }; let c = g.as_ref().unwrap();
         let Some(r) = root(c) else { return };
         let list: Vec<u32> = match container { Some(x) => vec![x as u32], None => containers().lock().unwrap().iter().copied().collect() };
@@ -859,11 +900,12 @@ mod imp {
     /// The fork's holder in our save-set: if the client dies, the X server moves it to the root instead of destroying KiCad's windows with ours.
     /// XFixes' form (to the root, unmapped): with a reparenting window manager the core save-set would put the holder in the manager's frame,
     /// which it then destroys, and KiCad with it (bp.8, BACKPLANE_EMBED.md).
-    pub fn keep(holder: u64) {
+    pub fn keep(holder: u64) { save_set(holder as u32, true) }
+    fn save_set(w: u32, on: bool) {
         use x11rb::protocol::xfixes::{self, ConnectionExt as _};
         let Some(g) = conn() else { return }; let c = g.as_ref().unwrap();
         let _ = c.xfixes_query_version(5, 0).ok().and_then(|r| r.reply().ok());
-        let _ = c.xfixes_change_save_set(xfixes::SaveSetMode::INSERT, xfixes::SaveSetTarget::ROOT, xfixes::SaveSetMapping::UNMAP, holder as u32);
+        let _ = c.xfixes_change_save_set(if on { xfixes::SaveSetMode::INSERT } else { xfixes::SaveSetMode::DELETE }, xfixes::SaveSetTarget::ROOT, xfixes::SaveSetMapping::UNMAP, w);
         let _ = c.flush();
     }
 
@@ -1339,8 +1381,8 @@ mod imp {
                 }
                 x11rb::protocol::Event::ClientMessage(m) if m.format == 32 => {
                     let d = m.data.as_data32();
-                    if m.type_ == key { if let Some(k) = super::chord(d[1], d[2]) { out.push((m.window as u64, if k == "ctrl-`" { super::Ev::Escape } else { super::Ev::Key(k) })); } }
-                    else if m.type_ == focus { out.push((m.window as u64, super::Ev::Focus(d[0] as u64))); }
+                    if m.type_ == key { if let Some(k) = super::chord(d[1], d[2]) { out.push((container_of(d[0], m.window), if k == "ctrl-`" { super::Ev::Escape } else { super::Ev::Key(k) })); } }
+                    else if m.type_ == focus { out.push((container_of(d[0], m.window), super::Ev::Focus(d[0] as u64))); }
                 }
                 _ => {}
             }
@@ -1871,6 +1913,8 @@ mod imp {
     static HOTKEY_HWND: AtomicU64 = AtomicU64::new(0);
     static ATTACHED_TID: AtomicU64 = AtomicU64::new(0);
     static CLICK_GRACE_UNTIL: AtomicU64 = AtomicU64::new(0);
+    /// The container of the click that the grace is for: another one never takes it as its own.
+    static CLICK_GRACE_IN: AtomicU64 = AtomicU64::new(0);
     static FOCUS_ESCAPED: AtomicBool = AtomicBool::new(false);
     static CHILD_FOCUSED: AtomicBool = AtomicBool::new(false);
     static DPI_GEN: AtomicU64 = AtomicU64::new(0);
@@ -1953,6 +1997,7 @@ mod imp {
         let now = mono_ms();
         if now >= CLICK_GRACE_UNTIL.load(Ordering::SeqCst) {
             CLICK_GRACE_UNTIL.store(now + 500, Ordering::SeqCst);
+            CLICK_GRACE_IN.store(id_of(container), Ordering::SeqCst);
             if let Ok(mut q) = events_q().lock() { q.push((id_of(container), Ev::Click)); }
         }
     }
@@ -1991,7 +2036,7 @@ mod imp {
                         unsafe { AttachThreadInput(cur, ctid, 1); }
                     }
                 }
-                if let Ok(mut q) = events_q().lock() { q.push((id_of(h), Ev::Focus(fw))); }
+                if let Ok(mut q) = events_q().lock() { q.push((container_of(fw, id_of(h)), Ev::Focus(fw))); }
                 0
             }
             WM_MOUSEACTIVATE => {
@@ -2013,7 +2058,7 @@ mod imp {
                     CHILD_FOCUSED.store(false, Ordering::SeqCst);
                     CLICK_GRACE_UNTIL.store(0, Ordering::SeqCst);
                     if let Ok(mut q) = events_q().lock() {
-                        q.push((id_of(h), if k == "ctrl-`" { Ev::Escape } else { Ev::Key(k.to_string()) })); // i18n-ok: gpui keystroke
+                        q.push((container_of((lparam as u32) as u64, id_of(h)), if k == "ctrl-`" { Ev::Escape } else { Ev::Key(k.to_string()) })); // i18n-ok: gpui keystroke
                     }
                 }
                 0
@@ -2154,6 +2199,66 @@ mod imp {
         }
     }
 
+    /// KiCad's frames that are out of its holder, each in the container of a window of its own (kicad_pane.rs `part`), and the holder it
+    /// goes back into.
+    static PARTS: Mutex<Vec<(u64, u64, u64)>> = Mutex::new(Vec::new());
+    /// The container that `w` is in, or 0.
+    fn container_above(w: HWND) -> u64 {
+        let all = all_containers().lock().map(|s| s.clone()).unwrap_or_default();
+        let mut at = w;
+        for _ in 0..32 {
+            if at.is_null() || all.contains(&id_of(at)) { break }
+            at = unsafe { GetAncestor(at, GA_PARENT) };
+        }
+        if all.contains(&id_of(at)) { id_of(at) } else { 0 }
+    }
+    fn put_frame(frame: u64, to: u64) -> bool {
+        let (f, t) = (hwnd(frame), hwnd(to));
+        unsafe {
+            if f.is_null() || t.is_null() || IsWindow(f) == 0 || IsWindow(t) == 0 || GetAncestor(f, GA_PARENT) == t { return false }
+            placer::cancel(frame);
+            SetParent(f, t);
+        }
+        true
+    }
+    /// KiCad's `frame` moved out of its `holder` into `container`. True when it had to be moved.
+    pub fn take_frame(frame: u64, holder: u64, container: u64) -> bool {
+        if !put_frame(frame, container) { return false }
+        if let Ok(mut parts) = PARTS.lock() { parts.retain(|p| p.0 != frame); parts.push((frame, container, holder)); }
+        true
+    }
+    /// KiCad's `frame` back in its `holder`, when it is anywhere else.
+    pub fn give_frame(frame: u64, holder: u64) -> bool {
+        if let Ok(mut parts) = PARTS.lock() { parts.retain(|p| p.0 != frame); }
+        put_frame(frame, holder)
+    }
+    /// The container a message about `frame` is for: KiCad sends them all to the one its holder is in.
+    fn container_of(frame: u64, sent_to: u64) -> u64 { PARTS.lock().ok().and_then(|p| p.iter().find(|p| p.0 == frame).map(|p| p.1)).unwrap_or(sent_to) }
+    /// The keyboard is in a frame of KiCad's in another window of ours than `container`.
+    pub fn focus_in_other_part(container: u64) -> bool {
+        let all: Vec<u64> = all_containers().lock().map(|s| s.iter().copied().filter(|x| *x != container).collect()).unwrap_or_default();
+        all.into_iter().any(|x| unsafe { in_child_focus(hwnd(x)) })
+    }
+    /// The one container that the input shield covers and the escape key is registered for: the last one placed, or the one the pointer
+    /// went to since. True when that is `container`.
+    fn made_active(container: u64) -> bool {
+        let active = ACTIVE_CONTAINER.load(Ordering::SeqCst);
+        if active == container { return true }
+        let c = hwnd(container);
+        let mut pt = POINT::default();
+        let mut rc = RECT::default();
+        let over = unsafe {
+            GetCursorPos(&mut pt) != 0 && IsWindowVisible(c) != 0 && GetWindowRect(c, &mut rc) != 0
+                && (rc.left..rc.right).contains(&pt.x) && (rc.top..rc.bottom).contains(&pt.y)
+                && GetAncestor(WindowFromPoint(pt), GA_ROOT) == GetAncestor(c, GA_ROOT)
+        };
+        // a press that waits for its frame stays with the container it was made in
+        if !over || replay_q().lock().is_ok_and(|q| q.is_some()) { return false }
+        shield(active, false);
+        ACTIVE_CONTAINER.store(container, Ordering::SeqCst);
+        true
+    }
+
     /// Every container this client made (`container_for`), parked ones included: what `release_holders(None)` walks.
     fn all_containers() -> &'static Mutex<HashSet<u64>> { static S: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new(); S.get_or_init(Default::default) }
 
@@ -2163,6 +2268,9 @@ mod imp {
     /// next attach puts the holder under its new container. Lane B's one rule for both platforms: release_holders runs first in destroy,
     /// in the window's close (before_exit) and in the app's quit hook.
     pub fn release_holders(container: Option<u64>) {
+        // a frame in a window of its own goes with its holder
+        let parts: Vec<_> = PARTS.lock().map(|p| p.iter().copied().filter(|p| container.is_none_or(|c| p.1 == c)).collect()).unwrap_or_default();
+        for (frame, _, holder) in parts { give_frame(frame, holder); }
         let list: Vec<u64> = match container {
             Some(c) => vec![c],
             None => all_containers().lock().map(|s| s.iter().copied().collect()).unwrap_or_default(),
@@ -2710,6 +2818,7 @@ mod imp {
                 FOCUS_ESCAPED.store(false, Ordering::SeqCst);
                 CHILD_FOCUSED.store(true, Ordering::SeqCst);
                 CLICK_GRACE_UNTIL.store(mono_ms() + 500, Ordering::SeqCst);
+                CLICK_GRACE_IN.store(container_above(h), Ordering::SeqCst);
                 ATTACHED_TID.store(target_tid as u64, Ordering::SeqCst);
                 AttachThreadInput(cur, target_tid, 1);
                 PostMessageW(target, WM_ACTIVATE, 1, 0);
@@ -2797,7 +2906,7 @@ mod imp {
                 }
                 return true;
             }
-            if CHILD_FOCUSED.load(Ordering::SeqCst) && mono_ms() < CLICK_GRACE_UNTIL.load(Ordering::SeqCst) {
+            if CHILD_FOCUSED.load(Ordering::SeqCst) && mono_ms() < CLICK_GRACE_UNTIL.load(Ordering::SeqCst) && CLICK_GRACE_IN.load(Ordering::SeqCst) == container {
                 return true;
             }
             let mut gti = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..std::mem::zeroed() };
@@ -3091,6 +3200,7 @@ mod imp {
         }
     }
     pub fn shield_tick(container: u64, shown: Option<u64>) {
+        if !made_active(container) { return }
         replay_tick();
         let c = hwnd(container);
         if c.is_null() || unsafe { IsWindow(c) } == 0 { return }
@@ -3139,12 +3249,18 @@ mod imp {
     }
 
     /// Register `Ctrl+`` on the active container while KiCad holds keyboard focus so `WM_HOTKEY` rescues focus even if KiCad's UI thread is hung.
-    pub fn grab_escape(_top: u64, on: bool) {
+    pub fn grab_escape(top: u64, on: bool) {
+        let in_top = |c: u64| unsafe { id_of(GetAncestor(hwnd(c), GA_ROOT)) == top };
         if !on {
-            unregister_escape();
+            // not the key of another window, where KiCad has the keyboard now
+            let at = HOTKEY_HWND.load(Ordering::SeqCst);
+            if at == 0 || in_top(at) || !unsafe { in_child_focus(hwnd(at)) } { unregister_escape(); }
             return;
         }
-        let c = ACTIVE_CONTAINER.load(Ordering::SeqCst);
+        let active = ACTIVE_CONTAINER.load(Ordering::SeqCst);
+        let c = if in_top(active) { active } else {
+            all_containers().lock().ok().and_then(|s| s.iter().copied().find(|c| in_top(*c) && unsafe { IsWindowVisible(hwnd(*c)) } != 0)).unwrap_or(active)
+        };
         if c == 0 { return }
         let cur = HOTKEY_HWND.load(Ordering::SeqCst);
         if cur == c { return }
@@ -3294,6 +3410,9 @@ mod imp;
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod imp {
     use super::{Frame, R};
+    pub fn take_frame(_frame: u64, _holder: u64, _container: u64) -> bool { false }
+    pub fn give_frame(_frame: u64, _holder: u64) -> bool { false }
+    pub fn focus_in_other_part(_container: u64) -> bool { false }
     pub fn container_for(_parent: u64, _key: &str) -> Option<u64> { None }
     pub fn move_frames(_old: u64, _new: u64) {}
     pub fn destroy(_container: u64) {}

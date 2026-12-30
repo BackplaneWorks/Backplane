@@ -4388,6 +4388,27 @@ pub fn first_show_outcome(active: &str, ms: u64, r: &Result<Option<Vec<Frame>>, 
 /// (a frame shown only by the client's ShowWindowAsync kept its canvas unpainted, so the hub's ShowFrame switches it there) and so does
 /// macOS (not local-map: KiCad places its own frames). Pure.
 pub fn hides_others(local_map: bool, windows: bool, macos: bool) -> bool { !(local_map && !windows && !macos) }
+/// The editors of each project that the client has in windows of their own (`editor.kicad.apart`), beside the one in its pane.
+fn aparts() -> &'static std::sync::Mutex<HashMap<String, Vec<String>>> {
+    static A: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<String>>>> = std::sync::OnceLock::new();
+    A.get_or_init(Default::default)
+}
+fn set_apart(pro: &str, frames: &Value) {
+    let kinds: Vec<String> = frames.as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(canon_frame).map(String::from).collect();
+    let mut all = aparts().lock().unwrap();
+    if kinds.is_empty() { all.remove(pro); } else { all.insert(pro.to_string(), kinds); }
+}
+fn apart_of(sock: &str) -> Vec<String> {
+    let all = aparts().lock().unwrap().clone();
+    all.into_iter().find(|(pro, _)| gui_route(pro).is_some_and(|g| g.sock == sock)).map(|(_, kinds)| kinds).unwrap_or_default()
+}
+/// The frames to hide as `target` is shown: the others of the client's pane. An editor in a window of its own stays on screen, and its own
+/// show hides nothing. Pure.
+pub fn to_hide(frames: &[Frame], target_win: Option<u64>, target_kind: &str, apart: &[String]) -> Vec<u64> {
+    let out = |kind: &str| apart.iter().any(|a| a == kind);
+    if out(target_kind) { return Vec::new() }
+    frames.iter().filter(|f| f.shown && f.xid > 0 && !out(&f.kind) && match target_win { Some(w) => f.xid != w, None => f.kind != target_kind }).map(|f| f.xid).collect()
+}
 pub fn inline_switch_frames(msg: &Value, need_hide: bool) -> Option<Vec<Frame>> {
     if need_hide { return None }
     let frames = parse_frames_array(&msg["frames"]);
@@ -4430,10 +4451,7 @@ async fn switch_fork_frame_n(
     let gf = raw_on(me, sock, desc, "kiapi.backplane.embed.GetFrames", json!({}), 10000).await;
     if !gf["ok"].as_bool().unwrap_or(false) { return Ok(None) }
     let (mut holder, mut events_sock, mut frames) = parse_get_frames(&gf["message"]);
-    let others: Vec<u64> = if !need_hide { Vec::new() } else { frames.iter()
-        .filter(|f| f.shown && f.xid > 0 && match target_win { Some(w) => f.xid != w, None => f.kind != target_kind })
-        .map(|f| f.xid)
-        .collect() };
+    let others: Vec<u64> = if need_hide { to_hide(&frames, target_win, target_kind, &apart_of(sock)) } else { Vec::new() };
     if !others.is_empty() {
         for win in others {
             let hr = raw_gated(me, sock, desc, "kiapi.backplane.embed.HideFrame", json!({ "window": win }), 5000, "", seq).await;
@@ -5236,6 +5254,7 @@ const METHODS: &[&str] = &[
     "editor.kicad.show",
     "editor.kicad.detach",
     "editor.kicad.leave",
+    "editor.kicad.apart",
     "editor.kicad.close",
     "editor.kicad.restart",
     "editor.kicad.frames",
@@ -5455,6 +5474,11 @@ impl RpcHandler for EmbedRpc {
                 let _ = actor_tx.send(Msg::LockAnswer { pro: resolved.pro, open });
                 return ok_reply(id, json!({}))
             }
+            if method == "editor.kicad.apart" {
+                set_apart(&resolved.pro, &p["frames"]);
+                return ok_reply(id, json!({}))
+            }
+            if method == "editor.kicad.attach" { set_apart(&resolved.pro, &p["apart"]); }
             if method == "editor.kicad.chose" {
                 let Some(frame) = p["frame"].as_str().filter(|f| !f.is_empty()) else { return err_reply(id, "frame is the frame the person chose") };
                 let _ = actor_tx.send(Msg::PersonChose { pro: resolved.pro, frame: frame.to_string() });
@@ -5601,6 +5625,16 @@ pub fn register_stand_in_route(pro: &str) -> (StandInRouteGuard, mpsc::Unbounded
 
 #[cfg(test)]
 mod tests {
+    #[test] fn an_editor_in_its_own_window_is_never_hidden() {
+        let fr = |kind: &str, xid: u64, shown: bool| super::Frame { kind: kind.into(), doc: String::new(), title: String::new(), modified: false, shown, realized: true, xid, min_w: 0, min_h: 0 };
+        let all = [fr("SCH", 1, true), fr("PCB", 2, true), fr("3D", 3, true), fr("CVPCB", 4, false)];
+        let out = |kinds: &[&str]| kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::to_hide(&all, Some(2), "PCB", &[]), [1, 3]);
+        assert_eq!(super::to_hide(&all, None, "PCB", &[]), [1, 3], "a frame with no window yet goes by its kind");
+        assert_eq!(super::to_hide(&all, Some(2), "PCB", &out(&["SCH"])), [3], "the schematic stays in its own window");
+        assert!(super::to_hide(&all, Some(1), "SCH", &out(&["SCH"])).is_empty(), "and its show hides nothing in the project's pane");
+        assert!(super::to_hide(&all, Some(2), "PCB", &out(&["SCH", "PCB"])).is_empty());
+    }
     #[cfg(unix)]
     #[test] fn a_restart_sweep_removes_only_this_hosts_unheld_locks() {
         use std::os::unix::io::AsRawFd;

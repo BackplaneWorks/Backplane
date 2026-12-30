@@ -785,6 +785,7 @@ impl crate::Backplane {
                 let title = crate::viewers::kicad_pane::window_title(&p.read(cx).project);
                 let _ = h.update(cx, |_, w, _| w.set_window_title(&title));
             }
+            self.kicad_part_titles(cx);
             if let (Some(h), Some(p)) = (self.screens.solidcraft_window, self.screens.solidcraft.clone()) {
                 let title = crate::viewers::solidcraft_pane::window_title(&p.read(cx).root);
                 let _ = h.update(cx, |_, w, _| w.set_window_title(&title));
