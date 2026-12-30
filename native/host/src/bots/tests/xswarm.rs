@@ -4,7 +4,7 @@ use super::*;
 use super::swarm::{hub_of, post, rides_to, Peers};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
-struct XWire { to: std::sync::OnceLock<Arc<Bots>>, peer: String, up: AtomicBool, twice: AtomicBool, lose: AtomicUsize, sent: StdMutex<Vec<String>>, unlisted: AtomicBool, /** a post with this text is lost from every sync that carries it, until one carries a later post too */ drop: StdMutex<String> }
+pub(super) struct XWire { /** answers as a machine from before `bots.swarm_adopt` */ pub(super) older: AtomicBool, to: std::sync::OnceLock<Arc<Bots>>, peer: String, up: AtomicBool, twice: AtomicBool, lose: AtomicUsize, sent: StdMutex<Vec<String>>, unlisted: AtomicBool, /** a post with this text is lost from every sync that carries it, until one carries a later post too */ drop: StdMutex<String> }
 impl mail::owner::OwnerLink for XWire {
     fn post<'a>(&'a self, link: &'a str, body: String) -> Fut<'a, Option<(u16, String)>> {
         Box::pin(async move {
@@ -15,6 +15,7 @@ impl mail::owner::OwnerLink for XWire {
                     // (lost for good once a later post went along with it: the copy's last post is then the home's, with a gap before it)
                     let later = i + 1 < a.len(); a.remove(i); if later { self.drop.lock().unwrap().clear() } } } } }
             self.sent.lock().unwrap().push(m.clone());
+            if m == crate::bots::xswarm::ADOPT && self.older.load(SeqCst) { return Some((404, "unknown request".into())) }
             let to = self.to.get().unwrap();
             let r = to.far_received("L1", &m, &p).await;
             // the same request again (a retry whose first try got there): what the first answer was is what counts
@@ -26,14 +27,14 @@ impl mail::owner::OwnerLink for XWire {
     }
     fn machines(&self) -> Vec<(String, String, String)> { if self.unlisted.load(SeqCst) { vec![] } else { vec![("L1".into(), self.peer.clone(), "http://x".into())] } }
 }
-struct Pair { ha: crate::hub::TestHub, a: Arc<Bots>, pa: Arc<Peers>, wa: Arc<XWire>, hb: crate::hub::TestHub, b: Arc<Bots>, pb: Arc<Peers>, wb: Arc<XWire> }
+pub(super) struct Pair { pub(super) ha: crate::hub::TestHub, pub(super) a: Arc<Bots>, pub(super) pa: Arc<Peers>, pub(super) wa: Arc<XWire>, pub(super) hb: crate::hub::TestHub, pub(super) b: Arc<Bots>, pub(super) pb: Arc<Peers>, wb: Arc<XWire> }
 impl Pair {
-    fn down(&self) { self.wa.up.store(false, SeqCst); self.wb.up.store(false, SeqCst) }
+    pub(super) fn down(&self) { self.wa.up.store(false, SeqCst); self.wb.up.store(false, SeqCst) }
     fn up(&self) { self.wa.up.store(true, SeqCst); self.wb.up.store(true, SeqCst) }
 }
-async fn pair(tag: &str) -> Pair {
+pub(super) async fn pair(tag: &str) -> Pair {
     let (ha, a, pa) = hub_of(&format!("x{tag}A")).await; let (hb, b, pb) = hub_of(&format!("x{tag}B")).await;
-    let w = |peer: &str| Arc::new(XWire { to: Default::default(), peer: peer.into(), up: true.into(), twice: false.into(), lose: 0.into(), sent: Default::default(), unlisted: false.into(), drop: Default::default() });
+    let w = |peer: &str| Arc::new(XWire { older: false.into(), to: Default::default(), peer: peer.into(), up: true.into(), twice: false.into(), lose: 0.into(), sent: Default::default(), unlisted: false.into(), drop: Default::default() });
     let (wa, wb) = (w("Desk"), w("Bench"));
     wa.to.set(b.clone()).ok(); wb.to.set(a.clone()).ok();
     a.set_owner_link(wa.clone()); b.set_owner_link(wb.clone());
@@ -41,7 +42,7 @@ async fn pair(tag: &str) -> Pair {
     Pair { ha, a, pa, wa, hb, b, pb, wb }
 }
 /// A swarm started on A ("Bench") by its thread t-boss: `designer` on A, `critic` on B ("Desk"). (room, designer's thread on A, critic's thread on B)
-async fn swarm(p: &Pair) -> (String, String, String) {
+pub(super) async fn swarm(p: &Pair) -> (String, String, String) {
     let (ok, r) = p.a.tool_call("t-boss", "swarm_create", &json!({"topic":"debounce","goal":"pick a debounce","seed":"The encoder bounces.",
         "members":[{"provider":"claude","role":"designer"},{"provider":"codex","role":"critic","machine":"Desk"}]})).await;
     assert!(ok, "{r}");
@@ -58,10 +59,10 @@ fn ids(hub: &Arc<Hub>, room: &str) -> Vec<String> {
     l.iter().filter(|e| e["$"] == "RoomPosted" && e["room"] == room).filter_map(|e| e["id"].as_str()).filter(|i| !dead.contains(i)).map(str::to_string).collect()
 }
 /// both machines hold the same posts in the same order
-async fn level(p: &Pair, room: &str) { for _ in 0..400 { if ids(&p.ha, room) == ids(&p.hb, room) { return } tokio::time::sleep(std::time::Duration::from_millis(25)).await } assert_eq!(ids(&p.ha, room), ids(&p.hb, room), "the two machines hold the same board") }
+pub(super) async fn level(p: &Pair, room: &str) { for _ in 0..400 { if ids(&p.ha, room) == ids(&p.hb, room) { return } tokio::time::sleep(std::time::Duration::from_millis(25)).await } assert_eq!(ids(&p.ha, room), ids(&p.hb, room), "the two machines hold the same board") }
 async fn board(hub: &Arc<Hub>, room: &str) -> Value { rpc(hub, "swarm.get", json!({"room":room})).await["result"].clone() }
 fn member<'a>(b: &'a Value, name: &str) -> &'a Value { b["members"].as_array().unwrap().iter().find(|m| m["name"] == name).unwrap_or(&Value::Null) }
-async fn wait_for(what: &str, f: impl Fn() -> bool) { for _ in 0..400 { if f() { return } tokio::time::sleep(std::time::Duration::from_millis(25)).await } panic!("timed out waiting for {what}") }
+pub(super) async fn wait_for(what: &str, f: impl Fn() -> bool) { for _ in 0..400 { if f() { return } tokio::time::sleep(std::time::Duration::from_millis(25)).await } panic!("timed out waiting for {what}") }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_swarm_with_a_member_on_another_machine_is_one_board_on_both_and_posts_travel_both_ways_once() {
     let p = pair("board").await; let (room, des, crit) = swarm(&p).await;

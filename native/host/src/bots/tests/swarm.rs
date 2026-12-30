@@ -11,10 +11,16 @@ pub(super) struct Peers {
     pub(super) fifo: std::sync::atomic::AtomicBool, pub(super) queue: StdMutex<HashMap<String, Vec<String>>>,
     pub(super) launched: StdMutex<Vec<Value>>, pub(super) rides: StdMutex<Vec<(String, String, String)>>, pub(super) notes: StdMutex<Vec<(String, String, String)>>, pub(super) got: StdMutex<Vec<(String, String)>>,
     pub(super) turn: StdMutex<HashMap<String, String>>, pub(super) locks: StdMutex<HashMap<String, String>>, pub(super) why: StdMutex<HashMap<String, String>>, pub(super) busy: StdMutex<HashMap<String, u64>>,
+    /// threads that were there before any swarm (bots/adopt.rs): what each is, those a thread of another project cannot write to, those whose brief cannot be
+    /// handed over, and a gate a brief waits at (one permit each)
+    pub(super) old: StdMutex<HashMap<String, ThreadInfo>>, pub(super) walled: StdMutex<Vec<String>>, pub(super) deaf: StdMutex<Vec<String>>, pub(super) gate: StdMutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub(super) info_calls: std::sync::atomic::AtomicUsize,
     pub(super) info_many_calls: std::sync::atomic::AtomicUsize,
     /// the bots, so `unclaim` takes their world lock as the real one does (a freed lock is granted to its waiter, and that delivery takes it)
     bots: std::sync::OnceLock<std::sync::Weak<Bots>> }
+impl Peers {
+    fn old_info(&self, th: &str) -> Option<ThreadInfo> { let i = self.old.lock().unwrap().get(th).cloned()?; let turn = self.turn.lock().unwrap().get(th).cloned().unwrap_or(i.turn.clone()); Some(ThreadInfo { turn, ..i }) }
+}
 impl Inbox for Arc<Peers> {
     fn deliver<'a>(&'a self, th: &'a str, _msg: &'a str, text: &'a str, _o: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.got.lock().unwrap().push((th.into(), text.into())); Ok(()) }) }
     fn stop<'a>(&'a self, _th: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
@@ -22,8 +28,14 @@ impl Inbox for Arc<Peers> {
     fn ride<'a>(&'a self, th: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.rides.lock().unwrap().push((th.into(), id.into(), text.into()));
         if let Some(b) = self.ride_barrier.get() { b.wait().await; }
         Ok(()) }) }
+    fn defer<'a>(&'a self, th: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move {
+        if self.deaf.lock().unwrap().iter().any(|t| t == th) { return Err("its mailbox is shut".into()) }
+        let gate = self.gate.lock().unwrap().clone(); if let Some(g) = gate { g.acquire().await.unwrap().forget() }
+        self.note(th, id, text).await }) }
+    fn reaches<'a>(&'a self, _by: &'a str, th: &'a str) -> Fut<'a, bool> { Box::pin(async move { !self.walled.lock().unwrap().iter().any(|t| t == th) }) }
     fn info<'a>(&'a self, th: &'a str) -> Fut<'a, Option<ThreadInfo>> { Box::pin(async move {
         self.info_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Some(i) = self.old_info(th) { return Some(i) }
         let known = th == "t-boss" || th == "t-bot" || self.launched.lock().unwrap().iter().any(|a| a["_id"] == th);
         if !known { return None }
         let provider = self.launched.lock().unwrap().iter().find(|a| a["_id"] == th).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
@@ -31,12 +43,14 @@ impl Inbox for Arc<Peers> {
     }) }
     fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, HashMap<String, ThreadInfo>> { Box::pin(async move {
         self.info_many_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let old = self.old.lock().unwrap();
         let launched = self.launched.lock().unwrap();
         let turn = self.turn.lock().unwrap();
         let why = self.why.lock().unwrap();
         let busy = self.busy.lock().unwrap();
         let mut out = HashMap::with_capacity(threads.len());
         for th in threads {
+            if let Some(i) = old.get(th) { out.insert(th.clone(), ThreadInfo { turn: turn.get(th).cloned().unwrap_or_else(|| i.turn.clone()), ..i.clone() }); continue }
             let known = th == "t-boss" || th == "t-bot" || launched.iter().any(|a| a["_id"] == th.as_str());
             if !known { continue }
             let provider = launched.iter().find(|a| a["_id"] == th.as_str()).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
@@ -90,9 +104,9 @@ pub(super) async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b
     assert!(l[2]["prompt"].as_str().unwrap().contains("one of 3 peers") && l[2]["prompt"].as_str().unwrap().contains("There is no boss") && l[2]["prompt"].as_str().unwrap().contains("The encoder bounces"), "standard peer brief: {}", l[2]["prompt"]);
     let (opus, gem, codex) = (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string(), l[2]["_id"].as_str().unwrap().to_string());
     { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert!(rm.swarm() && !rm.ephemeral && rm.by == "t-boss" && rm.threads() == vec![opus.clone(), gem.clone(), codex.clone()]); }
-    // a member thread lists the room tools; a thread in no room does not
+    // every thread lists the room tools: an agent reads its list once, when it starts, and may join a swarm later (bots/adopt.rs)
     { use crate::agents::mcp::ToolSet; let set = tools::BotToolSet(bots.clone()); let has = |t: &str| set.list(t).iter().any(|d| d["name"] == "room_post");
-      assert!(has(&opus) && !has("t-boss")); }
+      assert!(has(&opus) && has("t-boss")); }
 
     // a post wakes every other member at once the first time
     let (ok, p1) = post(&bots, &opus, json!({"room":room,"text":"Idea: a 5 ms integrator.","tags":["idea"]})).await; assert!(ok, "{p1}");

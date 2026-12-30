@@ -133,6 +133,13 @@ pub fn settled(st: &State, id: &str) -> bool { st.threads.get(id).map_or(false, 
 #[inline]
 pub fn settled_of_thread(t: &crate::state::Thread) -> bool { shelf_of(t) == Shelf::Settled || t.archived }
 
+/// Whether a member record is an existing thread's that joined (0: a thread started for the swarm), and when.
+pub fn adopted_at(meta: &str) -> u64 { if !meta.contains("\"adopted\"") { return 0 } serde_json::from_str::<serde_json::Value>(meta).ok().and_then(|v| v["adopted"].as_u64()).unwrap_or(0) }
+/// When an existing thread joined the live swarm it is in (bots/adopt.rs), 0 for a thread in none or one started for its swarm.
+pub fn joined_at(st: &State, id: &str) -> u64 {
+    let Some(r) = st.swarm_of.get(id).filter(|_| swarm_member(st, id)) else { return 0 };
+    st.settings.get(&format!("room.member.{r}.thread:{id}")).map_or(0, |m| adopted_at(m))
+}
 /// A member of a live swarm (active or paused): its swarm's row stands for it. A member of one that is over is a thread like any other again, so an ask it
 /// still has open is never hidden.
 pub fn swarm_member(st: &State, id: &str) -> bool { st.swarm_of.get(id).and_then(|r| st.rooms_nav.get(r)).map_or(false, |r| r.swarm_live()) }

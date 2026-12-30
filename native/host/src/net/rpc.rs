@@ -782,7 +782,7 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
 /// The bots lane's requests between machines: a room's members, a post in it
 const FAR_BOTS: &[&str] = &["bots.room_sync", "bots.room_post", "bots.list", "bots.room_join", "bots.room_leave", "bots.hello",
     // a swarm across machines (bots/xswarm.rs)
-    "bots.swarm_join", "bots.swarm_image", "bots.room_image_get", "bots.swarm_sync", "bots.swarm_post", "bots.swarm_state", "bots.swarm_act", "bots.swarm_tell"];
+    "bots.swarm_join", "bots.swarm_adopt", "bots.swarm_image", "bots.room_image_get", "bots.swarm_sync", "bots.swarm_post", "bots.swarm_state", "bots.swarm_act", "bots.swarm_tell"];
 /// `Fm.names` the owner's machines may call here (Fm.remote)
 const MCP_REMOTE: &[&str] = &["thread_send", "thread_wait_now", "thread_interrupt", "thread_update", "thread_list", "thread_launch", "machine_list", "thread_read", "thread_handoff", "plane_read", "launch_report", "thread_settle", "lock_acquire", "lock_release"];
 fn status(code: u16) -> &'static str { match code { 200 => "200 OK", 400 => "400 Bad Request", 403 => "403 Forbidden", 409 => "409 Conflict", 503 => "503 Service Unavailable", _ => "500 Internal Server Error" } }

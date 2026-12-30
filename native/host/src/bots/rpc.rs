@@ -42,6 +42,8 @@ pub trait Inbox: Send + Sync {
             out
         })
     }
+    /// Whether `by` may write to `thread` (thread_send's rule): the threads it may put in a swarm (bots/adopt.rs)
+    fn reaches<'a>(&'a self, _by: &'a str, _thread: &'a str) -> Fut<'a, bool> { Box::pin(async { true }) }
     /// thread_launch as `by` ("" for the person): the new thread's id
     fn launch<'a>(&'a self, _by: &'a str, _args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async { Err(json!({"error":"no threads here"})) }) }
     /// a claim's locks: one per file (a KiCad document's own design lock, else `file-<hash>`), taken as `thread`: (lock, file, held, holder)
@@ -83,7 +85,7 @@ impl Inbox for Arc<Agents> {
         let asks = w.asks.values().any(|a| a.thread == thread);
         // what it still owns between turns: background work, watched work (work_run), and the wakes it set (wake_on, the state lane's index)
         let busy = (w.work(thread).0 + wakes) as u64;
-        Some(super::swarm::ThreadInfo { busy, provider: t.provider.clone(), model: t.model.clone(), title: t.title.clone(), turn: t.turn.clone(), asking: asks, gone: t.archived || t.deleted, project: t.project.clone(), root: w.roots.get(&t.project).cloned().unwrap_or_default(), why: t.why.clone() })
+        Some(super::swarm::ThreadInfo { busy, provider: t.provider.clone(), model: t.model.clone(), title: t.title.clone(), turn: t.turn.clone(), asking: asks, gone: t.archived || t.deleted, settled: t.settled, project: t.project.clone(), root: w.roots.get(&t.project).cloned().unwrap_or_default(), why: t.why.clone() })
     }) }
     fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, std::collections::HashMap<String, super::swarm::ThreadInfo>> { Box::pin(async move {
         if threads.is_empty() { return std::collections::HashMap::new() }
@@ -110,6 +112,7 @@ impl Inbox for Arc<Agents> {
                 turn: t.turn.clone(),
                 asking: asks,
                 gone: t.archived || t.deleted,
+                settled: t.settled,
                 project: t.project.clone(),
                 root: w.roots.get(&t.project).cloned().unwrap_or_default(),
                 why: t.why.clone(),
@@ -117,6 +120,7 @@ impl Inbox for Arc<Agents> {
         }
         out
     }) }
+    fn reaches<'a>(&'a self, by: &'a str, thread: &'a str) -> Fut<'a, bool> { Box::pin(async move { self.same_project(by, thread).await }) }
     fn launch<'a>(&'a self, by: &'a str, args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move {
         let (ok, r) = self.tool_launch(by, &args).await;
         if ok { Ok(r["threadId"].as_str().unwrap_or("").to_string()) } else { Err(r) }

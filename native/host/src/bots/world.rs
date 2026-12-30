@@ -371,8 +371,9 @@ impl World {
     pub fn is_bot_thread(&self, thread: &str) -> bool { self.bot_threads.contains(thread) }
     /// A peer reports on the board. Keep counting it after synthesis or stop, since
     /// the room can close before the peer that posted its last message ends its turn.
+    /// An existing thread that joined (bots/adopt.rs) is its own again once the swarm is over.
     pub fn swarm_member(&self, thread: &str) -> bool {
-        self.member_rooms.get(thread).is_some_and(|rooms| rooms.iter().any(|id| self.room(id).is_some_and(Room::swarm)))
+        self.member_rooms.get(thread).is_some_and(|rooms| rooms.iter().any(|id| self.room(id).is_some_and(|r| r.swarm() && (!r.ended() || crate::state::visible::adopted_at(&self.setting(&format!("room.member.{id}.{THREAD}{thread}"), "")) == 0))))
     }
 
     fn ckpt_path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("bots.json") }

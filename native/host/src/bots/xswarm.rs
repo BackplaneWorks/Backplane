@@ -8,11 +8,13 @@
 //!
 //! What travels (signed `/far/rpc` between the owner's own machines, `Bots::far_received`):
 //!   `bots.swarm_join`  home -> replica   make the replica (or add to it) and start one member thread there; started once per `lk`
+//!   `bots.swarm_adopt` home -> replica   the same for a thread that is there already (bots/adopt.rs): `look` asks what it is, else it joins with its
+//!                                        brief. A request of its own, so a machine that does not know it refuses instead of starting a new thread
 //!   `bots.swarm_sync`  home -> replica   the room as it is (state, members, claims, need) and the posts after the one the replica said it has;
 //!                                        the answer says what the replica has now (`have`, `n`, `digest`) and its members' live states and usage
 //!   `bots.swarm_post`  replica -> home   a member's (or the person's) post, with the id it keeps on every try (`msg`): logged once
 //!   `bots.swarm_state` replica -> home   its members' live states and usage, when a turn starts or ends
-//!   `bots.swarm_act`   replica -> home   the person's pause, resume, stop, add or remove, done on the home
+//!   `bots.swarm_act`   replica -> home   the person's pause, resume, stop, add (`adopt` with an existing thread) or remove, done on the home
 //!   `bots.swarm_tell`  home -> replica   a note for one member thread (a retry, a claim that lapsed)
 //!
 //! **Idempotent, in order.** A sync carries `after`, the post the home believes the replica has; a replica that has something else answers with what
@@ -34,13 +36,14 @@ use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}};
 
 pub const JOIN: &str = "bots.swarm_join";
+pub const ADOPT: &str = "bots.swarm_adopt";
 pub const SYNC: &str = "bots.swarm_sync";
 pub const POST: &str = "bots.swarm_post";
 pub const STATE: &str = "bots.swarm_state";
 pub const ACT: &str = "bots.swarm_act";
 pub const TELL: &str = "bots.swarm_tell";
 const IMAGE: &str = "bots.swarm_image";
-pub const METHODS: [&str; 7] = [IMAGE, JOIN, SYNC, POST, STATE, ACT, TELL];
+pub const METHODS: [&str; 8] = [IMAGE, JOIN, ADOPT, SYNC, POST, STATE, ACT, TELL];
 
 /// In a forwarded `add`: the member is to run on the machine that asks.
 pub const CALLER: &str = "=caller";
@@ -211,9 +214,9 @@ impl XState {
     pub fn used_of(&self, room: &str) -> Option<Budget> { self.used.lock().unwrap().get(room).copied() }
 }
 
-fn info_json(th: &str, i: &ThreadInfo) -> Value { json!({"thread":th,"turn":i.turn,"asking":i.asking,"busy":i.busy,"gone":i.gone,"provider":i.provider,"model":i.model,"title":i.title,"why":i.why}) }
+fn info_json(th: &str, i: &ThreadInfo) -> Value { json!({"thread":th,"turn":i.turn,"asking":i.asking,"busy":i.busy,"gone":i.gone,"settled":i.settled,"provider":i.provider,"model":i.model,"title":i.title,"why":i.why}) }
 fn info_of(v: &Value) -> ThreadInfo {
-    ThreadInfo { provider: gs(v, "provider").into(), model: gs(v, "model").into(), title: gs(v, "title").into(), turn: gs(v, "turn").into(), asking: v["asking"] == true, gone: v["gone"] == true,
+    ThreadInfo { provider: gs(v, "provider").into(), model: gs(v, "model").into(), title: gs(v, "title").into(), turn: gs(v, "turn").into(), asking: v["asking"] == true, gone: v["gone"] == true, settled: v["settled"] == true,
         why: gs(v, "why").into(), busy: v["busy"].as_u64().unwrap_or(0), ..Default::default() }
 }
 /// The links a room's member threads are on, in the room's order.
@@ -489,16 +492,29 @@ impl Bots {
             if let Some(ev) = ev { let _ = self.hub.commit(&ev).await; }
         }
     }
-    /// Start one member on the machine at `link` (its replica is made or grown there first): the thread's id there.
+    /// What a thread on the machine at `link` is, and whether it may join a swarm (that machine's word).
+    pub(super) async fn x_look(&self, link: &str, thread: &str, room: &str) -> Result<ThreadInfo, String> {
+        match self.x_send(link, ADOPT, json!({"look":true,"thread":thread,"room":room})).await {
+            Ok(v) if v["ok"] == true => Ok(info_of(&v["info"])),
+            Ok(v) => Err(if gs(&v, "error").is_empty() { "that machine did not say what it is".into() } else { gs(&v, "error").to_string() }),
+            Err((true, why)) => Err(format!("{why}: a thread joins from a machine that answers")),
+            Err((false, why)) => Err(self.x_older(link, why, "adding existing threads to a swarm")),
+        }
+    }
+    /// A refusal that means the other machine does not know the request
+    fn x_older(&self, link: &str, why: String, what: &str) -> String { if why.contains("unknown request") || why.contains("not something this machine shares") { format!("{} runs an older Backplane with no {what}: update it", self.x_machine(link)) } else { why } }
+    /// Start one member on the machine at `link` (its replica is made or grown there first), or have the thread `m` names there join: the thread's id there.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn x_join(&self, link: &str, room: &str, topic: &str, goal: &str, budget: &Budget, project: &str, meta: &Value, m: &Value, prompt: &str, title: &str, after: &str, lk: &str) -> Result<String, String> {
         let (ptitle, pkey) = { let w = self.world_read().await; (w.projects.get(project).map(|p| p.0.clone()).unwrap_or_default(), crate::net::registry::key_of_local(&self.hub, project).unwrap_or_default()) };
-        let p = json!({"room":room,"name":topic,"goal":goal,"budget":budget,"project":{"title":ptitle,"key":pkey,"word":gs(m, "project")},"meta":meta,"account":m.get("account").cloned().unwrap_or(Value::Null),"prompt":prompt,"title":title,"after":after,"lk":lk});
-        match self.x_send(link, JOIN, p).await {
+        let there = if gs(m, "thread").is_empty() { String::new() } else { far::local(gs(m, "thread")) };
+        let mut p = json!({"room":room,"name":topic,"goal":goal,"budget":budget,"project":{"title":ptitle,"key":pkey,"word":gs(m, "project")},"meta":meta,"account":m.get("account").cloned().unwrap_or(Value::Null),"prompt":prompt,"title":title,"after":after,"lk":lk});
+        if !there.is_empty() { p["thread"] = json!(there) }
+        match self.x_send(link, if there.is_empty() { JOIN } else { ADOPT }, p).await {
             Ok(v) if v["ok"] == true && !gs(&v, "thread").is_empty() => Ok(gs(&v, "thread").to_string()),
             Ok(v) => Err(if gs(&v, "error").is_empty() { "that machine did not start it".to_string() } else { gs(&v, "error").to_string() }),
             Err((true, why)) => Err(format!("{why}: a member is started on a machine that answers (it is not held)")),
-            Err((false, why)) => Err(if why.contains("unknown request") { format!("{} runs an older Backplane with no swarms across machines: update it", self.x_machine(link)) } else { why }),
+            Err((false, why)) => Err(self.x_older(link, why, "swarms across machines")),
         }
     }
     /// A machine is remembered as told about a room (so it is told when its last member leaves)
@@ -559,6 +575,7 @@ impl Bots {
         let mut a = p["args"].clone(); a["room"] = json!(room);
         // a member named by its thread there is `<link>~<id>` here; one named as that machine sees ours (`<link>~<id>`) is ours
         if let Some(t) = a.get("thread").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string) { a["thread"] = json!(thread_in(&t, link, |m| self.link_of_mid(m))) }
+        if let Some(t) = a["member"].get("thread").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string) { a["member"]["thread"] = json!(thread_in(&t, link, |m| self.link_of_mid(m))) }
         // a member "on the machine that asks" is one on that link
         if a["machine"] == CALLER { a["machine"] = json!(link) }
         if a["member"]["machine"] == CALLER { a["member"]["machine"] = json!(link) }
@@ -618,7 +635,15 @@ impl Bots {
 
     // ================= a replica's side =================
 
-    /// The home asks for a member thread here: the replica (made, or grown), then the thread with its brief. Started once per `lk`.
+    /// The home asks what a thread here is before its swarm takes it (`look`), or has it join (`x_join_recv`).
+    async fn x_adopt_recv(self: &Arc<Self>, link: &str, p: &Value) -> (u16, String) {
+        let th = gs(p, "thread"); if th.is_empty() || far::is(th) { return (400, "which thread?".into()) }
+        if p["look"] != true { return self.x_join_recv(link, p).await }
+        let r = match self.adopt_local("", th).await { Ok(a) => { let w = self.world_read().await; super::adopt::may_join(&w, &a, gs(p, "room")).map(|_| a) } Err(e) => Err(e) };
+        (200, match r { Ok(a) => json!({"ok":true,"info":info_json(th, &a.info)}), Err(e) => json!({"ok":false,"error":e}) }.to_string())
+    }
+    /// The home asks for a member thread here: the replica (made, or grown), then the thread with its brief. Started once per `lk`. With `thread` it is
+    /// that thread, which joins as it is (bots/adopt.rs).
     async fn x_join_recv(self: &Arc<Self>, link: &str, p: &Value) -> (u16, String) {
         let fail = |e: String| (200, json!({"ok":false,"error":e}).to_string());
         if crate::copy::on() { return fail("a copy run starts no swarm member".into()) }
@@ -626,9 +651,10 @@ impl Bots {
         if room.is_empty() || !room.starts_with('r') || far::is(&room) || lk.is_empty() || lk.len() > 64 { return (400, "which room?".into()) }
         let meta = p["meta"].clone(); let (prov, model) = (gs(&meta, "provider").to_string(), gs(&meta, "model").to_string());
         let mach = self.x_machine(link);
-        let (tid, key, project) = {
+        let adopt = if gs(p, "thread").is_empty() { None } else { match self.adopt_local("", gs(p, "thread")).await { Ok(a) => Some(a), Err(e) => return fail(e) } };
+        let (tid, key, project, joining) = {
             let _tx = self.tx_lock().await;
-            let (evs, tid, key, project) = {
+            let (evs, tid, key, project, joining) = {
                 let w = self.world_read().await;
                 let old = w.rooms.get(&room).filter(|r| !r.deleted).cloned();
                 if old.is_some() && home_of(&w, &room).as_deref() != Some(link) { return (409, "a room here already has that id".into()) }
@@ -638,22 +664,30 @@ impl Bots {
                 let word = gs(&p["project"], "word"); let find = |x: &str| if x.is_empty() { None } else { w.projects.iter().find(|(id, pr)| !pr.2 && (id.as_str() == x || pr.0.eq_ignore_ascii_case(x))).map(|(id, _)| id.clone()).or_else(|| crate::net::registry::local_id(x).filter(|id| w.projects.get(id).map_or(false, |pr| !pr.2))) };
                 let project = if !word.is_empty() { find(word) } else { old.as_ref().map(|r| r.project.clone()).filter(|x| !x.is_empty()).or_else(|| find(gs(&p["project"], "key"))).or_else(|| find(gs(&p["project"], "title"))) };
                 let Some(project) = project else { return fail(if word.is_empty() { format!("this machine has no project \"{}\": name one of its projects for that member (machine_list shows them)", gs(&p["project"], "title")) } else { format!("this machine has no project \"{word}\" (machine_list shows them)") }) };
-                let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
+                if let Some(a) = &adopt {
+                    // (in this swarm here already: an answer that was lost)
+                    if old.as_ref().is_some_and(|r| !r.ended() && r.members.contains(&format!("{THREAD}{}", a.thread))) { return (200, json!({"ok":true,"thread":a.thread,"again":true}).to_string()) }
+                    if let Err(e) = super::adopt::may_join(&w, a, &room).and_then(|_| super::adopt::same_project(&w, a, &project)) { return fail(e) }
+                }
+                let tid = adopt.as_ref().map_or_else(|| self.id("t", now), |a| a.thread.clone()); let key = format!("{THREAD}{tid}");
+                let joining = adopt.as_ref().map(|_| self.joining(&room, &tid));
                 let mut members = old.as_ref().map(|r| r.members.clone()).unwrap_or_default(); members.push(key.clone());
                 let budget: Budget = serde_json::from_value(p["budget"].clone()).unwrap_or_default();
                 let (state, reason) = old.as_ref().map_or((String::new(), String::new()), |r| (r.state.clone(), r.reason.clone()));
                 let mut evs = vec![json!({"$":"RoomSet","id":room,"name":gs(p, "name"),"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":gs(p, "goal"),"by":"","state":state,"reason":reason,"budget":budget,"at":now}),
                     set(&home_key(&room), link, now), set(&format!("room.member.{room}.{key}"), &meta.to_string(), now), set(&format!("room.xjoin.{room}.{lk}"), &tid, now)];
                 if !gs(p, "after").is_empty() { evs.push(set(&format!("room.joined.{room}.{key}"), gs(p, "after"), now)) }
-                (w.also(now, evs), tid, key, project)
+                if let Some(a) = &adopt { evs.push(set(&format!("room.heard.{room}.{key}"), "", now)); evs.extend(a.wake_ev(now)) }
+                (w.also(now, evs), tid, key, project, joining)
             };
             if let Err(e) = self.hub.commit_many(&evs).await { return (503, format!("{e:#}")) }
-            (tid, key, project)
+            (tid, key, project, joining)
         };
         { let _w = self.world_read().await; } // the member cache sees the room before the agent lists its tools
         let mut args = json!({"project":project,"prompt":gs(p, "prompt"),"provider":prov,"model":model,"title":gs(p, "title"),"subthread":false,"report":false,"_id":tid});
         if p["account"].as_str().map_or(false, |a| !a.is_empty()) { args["account"] = p["account"].clone() }
-        match self.inbox.launch("", args).await {
+        let started = match joining { Some(j) => self.onboard(j, gs(p, "prompt")).await.map(|_| tid.clone()).map_err(|e| json!({"error":e})), None => self.inbox.launch("", args).await };
+        match started {
             Ok(t) if t == tid => { self.x_heard(link, now); (200, json!({"ok":true,"thread":tid}).to_string()) }
             r => {
                 let why = match r { Ok(t) => format!("started as {t}, not the id the room lists"), Err(e) => gs(&e, "error").to_string() };
@@ -881,6 +915,8 @@ impl Bots {
         let mut args = a.clone(); if let Some(o) = args.as_object_mut() { o.remove("room"); }
         match self.x_send(link, ACT, json!({"room":room,"args":args})).await {
             Ok(v) if v["ok"] == true => (true, v["body"].clone()),
+            // (a home that does not know `adopt` lists the actions it has)
+            Ok(v) if gs(a, "action") == "adopt" && gs(&v, "error").starts_with("action:") => (false, json!({"error":self.x_older(link, "unknown request".into(), "adding existing threads to a swarm")})),
             Ok(v) => (false, json!({"error":gs(&v, "error")})),
             Err((_, why)) => (false, json!({"error":format!("{why}: this swarm runs there, and is paused, resumed or changed there. Try again when it is back.")})),
         }
@@ -957,6 +993,7 @@ impl Bots {
                 }
             }
             JOIN => self.x_join_recv(link, p).await,
+            ADOPT => self.x_adopt_recv(link, p).await,
             SYNC => self.x_sync_recv(link, p).await,
             POST => self.x_post_recv(link, p).await,
             STATE => self.x_state_recv(link, p).await,

@@ -33,6 +33,8 @@ Two things grow out of that and apply to **every** room, the bots' rooms include
 - **Equal members.** Member threads are top-level threads of the project: no `ThreadParentSet`, and
   `ThreadLaunched` with `report: false`, so a member reports to nobody. The person and Bub see the
   board.
+- **An existing thread can be a member** (below). It stays the thread it was, and its member record
+  also has `adopted`, when it joined (seconds).
 
 ## Posts
 
@@ -52,8 +54,9 @@ Two things grow out of that and apply to **every** room, the bots' rooms include
 
 ## Tools
 
-Room tools are now listed to **any thread that is a member of a live room**, not only bots' threads.
-They are the same tools, extended:
+Room tools are listed to **every thread**, not only bots' threads and members: an agent reads its tool
+list once, when it starts, and may join a swarm later. In no room, a call says so. They are the same
+tools, extended:
 
 - `room_post {room, text, tags?, reply?, files?}`: also the board's post. A `claim` with `files`
   takes a named hub lock per file (below). A `done` releases the poster's claims that it answers, or
@@ -61,15 +64,17 @@ They are the same tools, extended:
 - `room_read {room, since?, limit?}`: `since` is a post id, and the result gives only newer posts.
   For a swarm it also gives the members with their live state, the open claims and the room's state
   and budget.
-- `swarm_create {project?, topic, goal?, members:[{provider, model?, role?, account?}], seed?}`:
+- `swarm_create {project?, topic, goal?, members:[{provider, model?, role?, account?} | {thread, role?}], seed?}`:
   - What it does: makes the room (kind swarm, permanent), then launches each member with the shared
-    brief and the seed message as its first message.
-  - Who has it: every thread. A thread's project is the default, and a bot (Bub) names the
-    project.
+    brief and the seed message as its first message. A member with `thread` is an existing thread
+    that joins instead of a new one, in any mix with new ones.
+  - Who has it: every thread. The project named, else the existing threads' own, else the
+    calling thread's; a bot (Bub) with only new members names it.
   - Limits: from 2 to 128 members. Launches run concurrently and results follow the requested order.
 - `swarm_control {room, action: pause|resume|stop|add|remove, member?, thread?}`: for the person (the
   clients) and the swarm's starter (`by`, usually Bub acting for the person). Members can't pause,
-  stop or remove each other.
+  stop or remove each other. `add` takes a new member's `member: {provider, model?, role?, …}`, or an
+  existing thread as `thread` with an optional `role`, or as `member: {thread, role?}`.
 
 **The brief** (`swarm::brief`), which every member gets first:
 
@@ -80,6 +85,32 @@ They are the same tools, extended:
 > `@name` gets one peer's attention. The person may post too, and their word steers everyone. When
 > the goal is met, any of you may post a `synthesis` of the outcome and the decisions. End your
 > turn when you're waiting on others: new posts wake you.
+
+## Existing threads (bots/adopt.rs)
+
+A thread that already knows the work joins a swarm as it is: `{thread: "<id>", role?}`. `"self"` is
+the calling thread; `<link>~<id>` (or `machine` with an id) is one on a linked machine. It answers
+`{thread, name, adopted: true, provider, model}`.
+
+- **It keeps** its conversation, provider session, model, account, folder and title. No thread is
+  made. `provider` may be left out; one that is not its own is refused.
+- **Its name** on the board is its `role`, else its model's short name, made unique as for any member.
+- **Its brief** is the one every member gets, with a line that its own work stays, the seed (on
+  create) or the board so far (on add: how it started, the open claims, the last 8 posts). An idle
+  thread starts a turn with it. A running Claude turn takes it in place. Any other running turn is
+  not cut short: it has the brief with its next Backplane tool result, or at its end. The board gives
+  the thread nothing until the brief is handed over, then what was said meanwhile.
+- **After that** it is a member like any other: posts, claims, batched wakes, guards, the budget. If
+  a thread launched it, the turns it begins in the swarm are not reported there, but what it asks is.
+- **Who may join:** a thread of the swarm's project, not archived or deleted, not a bot's, and in no
+  other live swarm (active or paused). A thread can add only threads it could `thread_send` to. A
+  settled thread is active again. Everything is checked before anything is made, so a refusal
+  starts nothing.
+- **Asked twice:** adding a thread that is in this swarm already answers its place as it is, with
+  `already: true`. Listed twice in one `swarm_create`, it is refused.
+- **Leaving:** `remove` takes it out of the room, lets its claims go and tells it to carry on with its
+  own work. Nothing of the thread is deleted and no turn is stopped. Removed, or once the swarm is
+  over, it is in its project's list again and may join another swarm (or this one, with a new brief).
 
 ## Delivery: wake-ups and batching (all rooms)
 
@@ -219,11 +250,11 @@ of that the hub adds:
   `swarm-row-model <i>\u001f<model>`, the fields `stopic`, `sgoal`, `sseed`, `srole.<i>` (`bfield`), `swarm-start` (`swarm.create`) and `form-close @snew`.
   The screen's `newSwarm` is `{project, title, topic, goal, seed, members:[{provider, model, role, providers, models}], canAdd, canRemove, ok}`.
 - **Hub requests**:
-  - `swarm.create {project, topic, goal?, members:[{provider, model?, role?, account?}], seed?, budget?}` → `{room, members, failed}`.
+  - `swarm.create {project, topic, goal?, members:[{provider, model?, role?, account?} | {thread, role?}], seed?, budget?}` → `{room, members, failed}`.
   - `swarm.get {room, since?, limit?}` → the same shape as `roomPage.swarm`, without `ago`, `mine` and `actions`.
   - `swarm.list {project?}` → `{swarms:[{id, name, project, goal, state, reason, members, last}]}`.
   - `swarm.post {room, text, attachments?, tags?, msg?}` → `{}`, posted as the person.
-  - `swarm.act {room, action: pause|resume|stop|add|remove|budget, thread?, member?, provider?, model?, role?, budget?}` → `{}`.
+  - `swarm.act {room, action: pause|resume|stop|add|remove|budget, thread?, member?, provider?, model?, role?, budget?}` → `{}`. `add` with `thread` is an existing thread.
   - People can post pictures with or without text. A desktop upload to POST /attach?room=… returns a room-scoped image ID. Send each ID in an attachment object with an id field. The event records the IDs and metadata. Each machine resolves paths locally for the board, message snapshots and member wakes.
 - **data/1** (feature `swarm`): the same five methods (`swarm.post` takes `clientId`), with times in unix
   ms (`posts[].at`, `swarms[].last`), as everywhere in data/1. The hub's own requests answer seconds.
@@ -254,6 +285,7 @@ the home. So two machines cannot both hold one file, and no guard counts a post 
 | request | from → to | what |
 |---|---|---|
 | `bots.swarm_join` | home → replica | make the replica and start one member thread; once per key |
+| `bots.swarm_adopt` | home → replica | the same for a thread that is there already: `look` asks what it is and whether it may join, else it joins. A machine that does not know the request refuses, so no new thread is started in its place |
 | `bots.swarm_sync` | home → replica | the room (kind, goal, state, reason, budget, members' meta, claims, need) and the posts after the replica's cursor; the answer is the replica's cursor, count, digest, and its members' states and usage |
 | `bots.swarm_image` | both ways | bounded chunks of an attached picture before its post or sync, verified against its SHA-256 ID on receipt |
 | `bots.swarm_post` | replica → home | a post with the id it keeps on every try; logged once as `p<link>.<msg>` |
