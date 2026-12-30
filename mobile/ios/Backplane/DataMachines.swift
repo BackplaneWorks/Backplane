@@ -74,7 +74,14 @@ struct DataMachinesSection: View {
         }
     }
     var body: some View {
-        if client.machines.openingTerminal { ProgressView(Tr.t("Connecting")).padding(.vertical, 6) }
+        if client.machines.openingTerminal {
+            HStack(spacing: 8) {
+                ProgressView()
+                Text(Tr.t("Connecting")).dmono(12).foregroundStyle(BackplaneDesign.dim)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+        }
         DPageRows(title: Tr.t("Machines"), idPrefix: "machines", rows: filteredRows, empty: Tr.t("Not connected"), highlighted: highlighted) { _, b, fields in
             await client.machines.act(action: b.action, value: b.value, fields: fields)
         }

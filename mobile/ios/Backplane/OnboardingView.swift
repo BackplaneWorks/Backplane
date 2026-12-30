@@ -220,7 +220,8 @@ struct OnboardingView: View {
                             .dui(14, weight: .medium)
                     }
                     .foregroundStyle(BackplaneDesign.dim)
-                    .padding(.vertical, 6)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("onboard.back")
@@ -380,7 +381,7 @@ struct OnboardingView: View {
             Button(action: action) {
                 Text(cta)
                     .dui(15, weight: .semibold)
-                    .frame(maxWidth: .infinity, minHeight: 42)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .foregroundStyle(BackplaneDesign.text)
                     .dbox(BackplaneDesign.line, fill: BackplaneDesign.raised, radius: DRadius.control)
             }
@@ -439,7 +440,7 @@ struct OnboardingView: View {
                 .dui(14)
                 .foregroundStyle(BackplaneDesign.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
+            McpFlow(spacing: 10, align: .leading) {
                 Button(Tr.k("onboard.enterprise.waiting.open")) {
                     startBrowserSignIn(provider: lastProvider)
                 }
@@ -546,12 +547,14 @@ struct OnboardingView: View {
                 .accessibilityIdentifier("enterprise.signin.sso")
             }
 
-            HStack(spacing: 16) {
+            McpFlow(spacing: 16, align: .leading) {
                 Button(streamed(Tr.k(tokenShown ? "onboard.enterprise.token.hide" : "onboard.enterprise.token.toggle"))) {
                     tokenShown.toggle()
                 }
                 .dui(13, weight: .medium)
                 .foregroundStyle(BackplaneDesign.dim)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("enterprise.token.toggle")
 
@@ -560,10 +563,11 @@ struct OnboardingView: View {
                 }
                 .dui(13, weight: .medium)
                 .foregroundStyle(BackplaneDesign.dim)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("enterprise.server.toggle")
             }
-            .padding(.top, 2)
 
             if serverShown {
                 VStack(alignment: .leading, spacing: 6) {
@@ -729,9 +733,10 @@ struct OnboardingView: View {
                     }
                     .dui(13, weight: .semibold)
                     .foregroundStyle(BackplaneDesign.accent)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 34)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 38)
                     .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                    .fixedSize()
                     .accessibilityIdentifier("pair.paste")
                 }
                 .padding(.leading, 12)
@@ -763,6 +768,8 @@ struct OnboardingView: View {
                     }
                     .dui(14, weight: .medium)
                     .foregroundStyle(BackplaneDesign.dim)
+                    .frame(minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("pair.shortcode.toggle")
 
@@ -978,6 +985,8 @@ struct OnboardingView: View {
                 }
                 .dui(13, weight: .medium)
                 .foregroundStyle(BackplaneDesign.dim)
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("onboard.switch.local")
 
@@ -993,10 +1002,11 @@ struct OnboardingView: View {
                 }
                 .dui(13, weight: .medium)
                 .foregroundStyle(BackplaneDesign.dim)
+                .frame(minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("onboard.enterprise.signout")
             }
-            .padding(.top, 4)
         }
     }
 
@@ -1024,7 +1034,8 @@ struct OnboardingView: View {
                     }
                 }
             }
-            Spacer()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            .layoutPriority(1)
             if isPrimaryTarget {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 16))
@@ -1034,6 +1045,7 @@ struct OnboardingView: View {
                     client.connectCloud(h.id)
                 }
                 .buttonStyle(DButton())
+                .fixedSize()
                 .accessibilityIdentifier("enterprise.hub.connect.\(h.id)")
             } else if ep.waking.contains(h.id) || status == .starting {
                 ProgressView()
@@ -1042,6 +1054,7 @@ struct OnboardingView: View {
                     Task { await ep.wake(h.id) }
                 }
                 .buttonStyle(DButton())
+                .fixedSize()
                 .accessibilityIdentifier("enterprise.hub.wake.\(h.id)")
             }
         }

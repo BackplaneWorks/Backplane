@@ -195,9 +195,17 @@ struct McpRowView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(12).foregroundStyle(dim).fixedSize(horizontal: false, vertical: true) }
                 if !r.buttons.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
-                            McpChipButton(b: b, primary: i == r.primary, wide: true) { model.press(b, row: r) }
+                    if r.buttons.count <= 2 {
+                        HStack(spacing: 8) {
+                            ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
+                                McpChipButton(b: b, primary: i == r.primary, wide: true) { model.press(b, row: r) }
+                            }
+                        }
+                    } else {
+                        McpFlow(spacing: 8, align: .leading) {
+                            ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
+                                McpChipButton(b: b, primary: i == r.primary) { model.press(b, row: r) }
+                            }
                         }
                     }
                 }
@@ -232,7 +240,7 @@ struct McpRowView: View {
                 }
             }
             .padding(.horizontal, 20).padding(.vertical, 26).frame(maxWidth: .infinity)
-            .overlay(Rectangle().strokeBorder(BackplaneDesign.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+            .overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
             .padding(.vertical, 6)
         case .panel:
             VStack(alignment: .leading, spacing: 10) {
@@ -276,8 +284,8 @@ struct McpRowView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if let t = r.toggle { McpSwitch(toggle: t) { model.press(t.press, row: r) } }
             }
-            .padding(.vertical, 7).padding(.leading, inCard ? 48 : 0)
-            .overlay(alignment: .bottom) { Rectangle().fill(BackplaneDesign.line).frame(height: 1).padding(.leading, inCard ? 48 : 0) }
+            .padding(.vertical, 8).padding(.leading, inCard ? 12 : 0)
+            .overlay(alignment: .bottom) { Rectangle().fill(BackplaneDesign.line).frame(height: 1).padding(.leading, inCard ? 12 : 0) }
         case .card:
             McpCard(model: model, row: r, inner: [])
         case .plain:
@@ -318,13 +326,13 @@ struct McpCard: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(r.fields, id: \.name) { f in McpBox(model: model, field: f) }
                     if !r.cardButtons.isEmpty {
-                        HStack(spacing: 6) {
-                            Spacer(minLength: 0)
+                        McpFlow(spacing: 6, align: .trailing) {
                             ForEach(Array(r.cardButtons.enumerated()), id: \.offset) { _, b in McpChipButton(b: b, primary: b.on, small: true) { model.press(b, row: r) } }
                         }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
-                .padding(.horizontal, 12).padding(.bottom, 10).padding(.leading, r.fields.isEmpty ? 0 : tile + 12)
+                .padding(.horizontal, 12).padding(.bottom, 10)
             }
             if !inner.isEmpty {
                 Rectangle().fill(BackplaneDesign.line).frame(height: 1)
@@ -443,15 +451,24 @@ struct McpNotice: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let c = mcpTone(tone)
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Tr.t(label)).dmono(12).foregroundStyle(tone == "ok" || tone == "busy" ? BackplaneDesign.text : c).fixedSize(horizontal: false, vertical: true)
-                if !note.isEmpty { Text(Tr.t(note)).dmono(10.5).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Tr.t(label)).dmono(12).foregroundStyle(tone == "ok" || tone == "busy" ? BackplaneDesign.text : c).fixedSize(horizontal: false, vertical: true)
+                    if !note.isEmpty { Text(Tr.t(note)).dmono(10.5).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if buttons.count == 1 && note.isEmpty, let b = buttons.first {
+                    McpChipButton(b: b, small: true) { press(b) }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in McpChipButton(b: b, small: true) { press(b) } }
+            if buttons.count > 1 || (buttons.count == 1 && !note.isEmpty) {
+                McpFlow(spacing: 6, align: .leading) {
+                    ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in McpChipButton(b: b, small: true) { press(b) } }
+                }
+            }
         }
-        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 8)
+        .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 10)
         .background(c.opacity(scheme == .dark ? 0.09 : 0.07))
         .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 2) }
     }
@@ -467,7 +484,8 @@ struct McpSegments: View {
                 Button { press(b) } label: {
                     Text(Tr.t(b.label)).dmono(12, bold: true).lineLimit(1).minimumScaleFactor(0.8)
                         .foregroundStyle(b.on ? BackplaneDesign.onAccent : BackplaneDesign.text)
-                        .frame(maxWidth: .infinity, minHeight: 36)
+                        .padding(.horizontal, 6)
+                        .frame(maxWidth: .infinity, minHeight: 42)
                         .background(b.on ? BackplaneDesign.accent : BackplaneDesign.raised)
                         .overlay(Rectangle().strokeBorder(b.on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
                         .contentShape(Rectangle())
@@ -493,7 +511,7 @@ struct McpChipButton: View {
         Button(action: action) {
             Text(Tr.t(b.label)).dui(small ? 12 : 13, weight: .semibold).lineLimit(1)
                 .foregroundStyle(primary || danger ? BackplaneDesign.onAccent : lit ? BackplaneDesign.accentText : BackplaneDesign.text)
-                .padding(.horizontal, small ? 10 : 14).frame(maxWidth: wide ? .infinity : nil, minHeight: small ? 30 : 36)
+                .padding(.horizontal, small ? 12 : 14).frame(maxWidth: wide ? .infinity : nil, minHeight: small ? 36 : 44)
                 .background(danger ? BackplaneDesign.bad : primary ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
                 .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(danger ? BackplaneDesign.bad : primary || lit ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
                 .contentShape(Rectangle())
@@ -521,16 +539,23 @@ struct McpFlow: Layout {
         var y = bounds.minY
         for l in lines(bounds.width, subviews) {
             var x = bounds.minX + (align == .trailing ? bounds.width - l.w : align == .center ? (bounds.width - l.w) / 2 : 0)
-            for i in l.items { let z = subviews[i].sizeThatFits(.unspecified); subviews[i].place(at: CGPoint(x: x, y: y + (l.h - z.height) / 2), proposal: ProposedViewSize(z)); x += z.width + spacing }
+            for i in l.items {
+                let raw = subviews[i].sizeThatFits(.unspecified)
+                let w = min(raw.width, bounds.width)
+                let z = CGSize(width: w, height: raw.height)
+                subviews[i].place(at: CGPoint(x: x, y: y + (l.h - z.height) / 2), proposal: ProposedViewSize(z))
+                x += z.width + spacing
+            }
             y += l.h + spacing
         }
     }
     private func lines(_ width: CGFloat, _ subviews: Subviews) -> [(items: [Int], w: CGFloat, h: CGFloat)] {
         var out: [(items: [Int], w: CGFloat, h: CGFloat)] = []; var cur: [Int] = []; var w: CGFloat = 0, h: CGFloat = 0
         for (i, s) in subviews.enumerated() {
-            let z = s.sizeThatFits(.unspecified)
-            if !cur.isEmpty, w + spacing + z.width > width { out.append((cur, w, h)); cur = []; w = 0; h = 0 }
-            w += (cur.isEmpty ? 0 : spacing) + z.width; h = max(h, z.height); cur.append(i)
+            let raw = s.sizeThatFits(.unspecified)
+            let sw = min(raw.width, width)
+            if !cur.isEmpty, w + spacing + sw > width { out.append((cur, w, h)); cur = []; w = 0; h = 0 }
+            w += (cur.isEmpty ? 0 : spacing) + sw; h = max(h, raw.height); cur.append(i)
         }
         if !cur.isEmpty { out.append((cur, w, h)) }
         return out

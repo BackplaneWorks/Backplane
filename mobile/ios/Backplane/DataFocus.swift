@@ -84,27 +84,37 @@ struct DataFocusView: View {
                 }
 
                 // Header & Guardrail summary (single brief selector lives inside briefCard — no duplicate pills)
-                HStack(spacing: 8) {
-                    Text(Tr.t("Chief of Staff"))
-                        .dmono(11, bold: true)
-                        .foregroundStyle(BackplaneDesign.accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 6))
-                    Text(Tr.t(soloCalendar
-                              ? "Guardrails: emails & external invites staged · solo blocks on"
-                              : "Guardrails: emails & external invites staged"))
-                        .dui(12)
-                        .foregroundStyle(BackplaneDesign.dim)
-                        .lineLimit(2)
-                    Spacer()
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(Tr.t("Chief of Staff"))
+                            .dmono(11, bold: true)
+                            .foregroundStyle(BackplaneDesign.accent)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.pill))
+                        Text(Tr.t(soloCalendar
+                                  ? "Guardrails: emails & external invites staged · solo blocks on"
+                                  : "Guardrails: emails & external invites staged"))
+                            .dui(12)
+                            .foregroundStyle(BackplaneDesign.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
                         Task { await reload() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(BackplaneDesign.dim)
+                            .frame(width: 44, height: 44)
+                            .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Tr.t("Refresh"))
                 }
 
                 // Brief & Overnight Handoff strip
@@ -125,8 +135,8 @@ struct DataFocusView: View {
             }
             .padding(16)
         }
-        .background(BackplaneDesign.background.ignoresSafeArea())
-        .navigationTitle(Tr.t("Executive Focus"))
+        .background(BackplaneDesign.background)
+        .dataBar(Tr.t("Executive Focus"))
         .task {
             #if DEBUG
             let mode = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
@@ -159,7 +169,7 @@ struct DataFocusView: View {
             }
         }
         .padding(14)
-        .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 14))
+        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
     }
 
     @ViewBuilder private var morningBriefSection: some View {
@@ -246,31 +256,37 @@ struct DataFocusView: View {
         let launched = pr["launchedThreadId"] as? String ?? ""
         let titleStr = pr["title"] as? String ?? ""
         let promptStr = pr["prompt"] as? String ?? ""
-        HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(titleStr)
                     .dui(14, weight: .medium)
                     .foregroundStyle(BackplaneDesign.text)
-                Text(promptStr)
-                    .dui(12)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .lineLimit(2)
-            }
-            Spacer()
-            if !launched.isEmpty {
-                Text(Tr.t("Running overnight"))
-                    .dmono(11, bold: true)
-                    .foregroundStyle(BackplaneDesign.ok)
-            } else {
-                Button(Tr.t("Run overnight")) {
-                    Task { await callAndApply("focus.overnight.launch", ["briefId": briefId, "proposalId": pid]) }
+                    .fixedSize(horizontal: false, vertical: true)
+                if !promptStr.isEmpty {
+                    Text(promptStr)
+                        .dui(12)
+                        .foregroundStyle(BackplaneDesign.dim)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+            }
+            HStack {
+                if !launched.isEmpty {
+                    Text(Tr.t("Running overnight"))
+                        .dmono(11, bold: true)
+                        .foregroundStyle(BackplaneDesign.ok)
+                } else {
+                    Button(Tr.t("Run overnight")) {
+                        Task { await callAndApply("focus.overnight.launch", ["briefId": briefId, "proposalId": pid]) }
+                    }
+                    .buttonStyle(DButton(primary: true, compact: true))
+                }
+                Spacer(minLength: 0)
             }
         }
         .padding(10)
-        .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dbox(BackplaneDesign.line, fill: BackplaneDesign.background, radius: DRadius.control)
     }
 
     @ViewBuilder private var pillarsSection: some View {
@@ -290,7 +306,7 @@ struct DataFocusView: View {
                     .foregroundStyle(BackplaneDesign.dim)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
             } else {
                 ForEach(Array(pillars.enumerated()), id: \.offset) { idx, p in
                     VStack(alignment: .leading, spacing: 4) {
@@ -315,7 +331,7 @@ struct DataFocusView: View {
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
                 }
             }
         }
@@ -375,7 +391,7 @@ struct DataFocusView: View {
                     .foregroundStyle(BackplaneDesign.dim)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
             } else {
                 ForEach(Array(decisions.enumerated()), id: \.offset) { _, d in
                     let did = d["id"] as? String ?? ""
@@ -422,32 +438,28 @@ struct DataFocusView: View {
                         Text(d["guardrailNote"] as? String ?? "")
                             .dmono(10)
                             .foregroundStyle(BackplaneDesign.faint)
-                        HStack(spacing: 8) {
+                        McpFlow(spacing: 8, align: .leading) {
                             Button(Tr.t("Approve")) {
                                 Task { await callAndApply("focus.decision.act", ["id": did, "action": "approve"]) }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(DButton(primary: true, compact: true))
                             Button(Tr.t("Delegate")) {
                                 Task { await callAndApply("focus.decision.act", ["id": did, "action": "delegate"]) }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(DButton(compact: true))
                             Button(Tr.t("Snooze")) {
                                 Task { await callAndApply("focus.decision.act", ["id": did, "action": "snooze"]) }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(DButton(compact: true))
                             Button(Tr.t("Drop")) {
                                 Task { await callAndApply("focus.decision.act", ["id": did, "action": "drop"]) }
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            .buttonStyle(DButton(danger: true, compact: true))
                         }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
                 }
             }
         }
@@ -470,7 +482,7 @@ struct DataFocusView: View {
                     .foregroundStyle(BackplaneDesign.dim)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
             } else {
                 ForEach(Array(radar.enumerated()), id: \.offset) { _, r in
                     let rid = r["id"] as? String ?? ""
@@ -492,33 +504,33 @@ struct DataFocusView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         let reasonStr = r["reason"] as? String ?? ""
                         let isIdle = reasonStr.hasPrefix("Idle")
-                        HStack(spacing: 8) {
+                        McpFlow(spacing: 8, align: .leading) {
                             if isIdle {
                                 Button(Tr.t("Delegate")) {
                                     Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
-                                }.buttonStyle(.borderedProminent).controlSize(.small)
+                                }.buttonStyle(DButton(primary: true, compact: true))
                                 Button(Tr.t("Resume")) {
                                     Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
-                                }.buttonStyle(.borderless).controlSize(.small)
+                                }.buttonStyle(DButton(compact: true))
                             } else {
                                 Button(Tr.t("Resume")) {
                                     Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
-                                }.buttonStyle(.borderedProminent).controlSize(.small)
+                                }.buttonStyle(DButton(primary: true, compact: true))
                                 Button(Tr.t("Delegate")) {
                                     Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
-                                }.buttonStyle(.borderless).controlSize(.small)
+                                }.buttonStyle(DButton(compact: true))
                             }
                             Button(Tr.t("Park")) {
                                 Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "park"]) }
-                            }.buttonStyle(.borderless).controlSize(.small)
+                            }.buttonStyle(DButton(compact: true))
                             Button(Tr.t("Archive")) {
                                 Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "archive"]) }
-                            }.buttonStyle(.borderless).controlSize(.small)
+                            }.buttonStyle(DButton(compact: true))
                         }
                     }
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
                 }
             }
         }
@@ -577,7 +589,7 @@ struct DataFocusSettingsCard: View {
 
                 if settings.enabled {
                     Divider()
-                    HStack {
+                    VStack(alignment: .leading, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(Tr.t("Brief & sweep rhythm"))
                                 .dui(14, weight: .medium)
@@ -585,8 +597,8 @@ struct DataFocusSettingsCard: View {
                             Text(Tr.t("Adaptive follows your activity. Manual runs when asked."))
                                 .dui(12)
                                 .foregroundStyle(BackplaneDesign.dim)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer()
                         Picker("", selection: Binding(
                             get: { settings.rhythm },
                             set: { v in change("focus.rhythm", v) }
@@ -595,7 +607,6 @@ struct DataFocusSettingsCard: View {
                             Text(Tr.t("Manual")).tag("manual")
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 160)
                     }
                     Divider()
                     Toggle(isOn: Binding(
