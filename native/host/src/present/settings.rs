@@ -2801,14 +2801,14 @@ mod tests {
         assert_eq!(o_back.cmds[0]["text"].as_str().unwrap(), r#"{"id":5,"m":"setting.set","p":{"key":"kicad.engine","value":"legacy"}}"#);
         let o_fwd = act("h", &json!({"rid": 6, "drafts": {}}), "setting", "kicad.engine=auto").unwrap();
         assert_eq!(o_fwd.cmds[0]["text"].as_str().unwrap(), r#"{"id":6,"m":"setting.set","p":{"key":"kicad.engine","value":"auto"}}"#);
-        // Legacy with 17.4 active and 18.0 on disk: no update strip in the pane under either default, no install_row, only "Use Backplane-eCAD"
-        let info174 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.17.4/bin/kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.17.4"});
-        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", "10.99.0-bp.17.4", &[], "linux").is_none());
-        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX_BLOOD), "ok", "10.99.0-bp.17.4", &[], "linux").is_none());
-        assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX)).is_none());
-        assert!(install_row(&json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none());
-        let leg174_row = blood_try_row(&s_leg, &json!({}), &info174, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.4"), Some("10.99.0-bp.18.0"), false).expect("Use Backplane-eCAD on legacy 17.4");
-        assert_eq!(leg174_row["buttons"][0]["label"], "Use Backplane-eCAD");
+        // The previous legacy runtime gets the update. The pinned one has no update strip under either default.
+        let offer = crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", "10.99.0-bp.17.4", &[], "linux").unwrap();
+        assert_eq!(offer["to"], reg_ver);
+        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", reg_ver, &[], "linux").is_none());
+        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
+        assert!(install_row(&json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none());
+        let legacy_row = blood_try_row(&s_leg, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some(reg_ver), Some("10.99.0-bp.18.0"), false).expect("Use Backplane-eCAD on pinned legacy");
+        assert_eq!(legacy_row["buttons"][0]["label"], "Use Backplane-eCAD");
         // Running install rows expose a Cancel button that sends kicad.install.cancel.
         assert_eq!(run_row["buttons"][0], btn("Cancel", "kicad-install-stop", "", false));
         let o_stop = act("h", &json!({"rid": 7, "drafts": {"@kinstall": "ask"}}), "kicad-install-stop", "").unwrap();
