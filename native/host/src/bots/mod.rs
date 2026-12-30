@@ -57,4 +57,4 @@ use std::sync::Arc;
 
 /// Start the lane: registers the `bots.*` requests. Called once after `Agents::start` (main.rs seam, asked of core).
 pub async fn start(hub: Arc<Hub>, agents: Arc<Agents>) -> Arc<Bots> { Bots::start(hub, agents).await }
-#[cfg(test)] pub(crate) use tests::start_recording;
+#[cfg(test)] pub(crate) use tests::{start_recording, start_shut};
