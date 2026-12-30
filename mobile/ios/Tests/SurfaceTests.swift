@@ -175,7 +175,9 @@ let fake = FakeHub(), job = ShareJob(fake.wire)
 let into = ShareTarget(kind: .project, hub: "h1", hubName: "Studio", ref: "p1", title: "Watch"), to2 = ShareTarget(kind: .thread, hub: "h1", hubName: "Studio", ref: "t2", title: "Bootloader")
 fake.failUploads = 1; fake.failSends = 1
 for (i, ok) in [false, false, true].enumerated() {
-    do { let t = try await job.send(into, words: "Check this", items: [pdf, link], model: ["model": "opus"]); check(ok && t == "new1", "sent on try \(i + 1)") } catch { if i == 1 { check(!job.differs(into, words: "Check this") && job.differs(into, words: "Other"), "a send with no answer: the same again is safe, other words are a second message") }; check(!ok, "try \(i + 1) fails", error) }
+    do { let t = try await job.send(into, words: "Check this", items: [pdf, link], model: ["model": "opus"]); check(ok && t == "new1", "sent on try \(i + 1)") } catch { if i == 1 {
+        check(job.differs(into, words: "Check this", model: ["model": "another"]) && job.differs(into, words: "Check this"), "changing or clearing the model starts another thread")
+        check(!job.differs(into, words: "Check this", model: ["model": "opus"]) && job.differs(into, words: "Other", model: ["model": "opus"]), "a send with no answer: the same again is safe, other words are a second message") }; check(!ok, "try \(i + 1) fails", error) }
 }
 check(!job.differs(into, words: "Check this") && !job.differs(into, words: "Other"), "once it is there, nothing is in doubt")
 check(fake.sent("thread.create").count == 1 && fake.sent("thread.create")[0]["model"] as? String == "opus", "one new thread for all tries")

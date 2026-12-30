@@ -130,7 +130,7 @@ final class ShareModel {
         guard target?.acceptsModels(from: t.hub) == true, let l = try? JSONDecoder().decode(List.self, from: d) else { return }
         models = l.models.sorted { $0.key < $1.key }.flatMap { p, rows in rows.filter { $0.ok != false && !$0.value.isEmpty }.map { (p, $0.value, $0.label ?? $0.value) } }
     }
-    var second: Bool { target.map { job.differs($0, words: words) } ?? false }
+    var second: Bool { target.map { job.differs($0, words: words, model: model) } ?? false }
     func send() async {
         guard canSend, let t = target else { return }
         phase = .sending(0)

@@ -63,10 +63,13 @@ final class ShareJob {
     private var starts: [String: String] = [:] // the id each new thread was asked for with: a try whose answer was lost is the same thread
     private var paths: [String: String] = [:]
     private var last = ""
-    /// The hub did not say whether it has the last message: sending the same again is safe, sending other words is a second message.
-    private(set) var unsure = ""
+    /// The hub did not say whether it has the last message: changing words or the destination (including a new thread’s model) can send a second message.
+    private var unsure: (target: String, words: String, model: [String: String])?
     /// Whether pressing Send now would send something else than what may already have arrived.
-    func differs(_ to: ShareTarget, words: String) -> Bool { !unsure.isEmpty && unsure != to.id + "|" + words }
+    func differs(_ to: ShareTarget, words: String, model: [String: String] = [:]) -> Bool {
+        guard let unsure else { return false }
+        return unsure.target != to.id || unsure.words != words || (to.kind == .project && unsure.model != model)
+    }
     let wire: Wire
     init(_ w: Wire) { wire = w }
 
@@ -107,10 +110,10 @@ final class ShareJob {
         let this = to.hub + "|" + thread + "|" + text
         if !last.isEmpty, last != this { clientId = UUID().uuidString }
         last = this
-        unsure = to.id + "|" + words
+        unsure = (to.id, words, model)
         do { _ = try await wire.call(to.hub, "message.send", ["thread": thread, "text": text, "clientId": clientId]) }
-        catch let e as HubWire.Refused { unsure = ""; throw e } // it said no: nothing arrived
-        unsure = ""
+        catch let e as HubWire.Refused { unsure = nil; throw e } // it said no: nothing arrived
+        unsure = nil
         return thread
     }
 }
