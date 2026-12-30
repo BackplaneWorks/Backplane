@@ -226,7 +226,7 @@ pub fn row_el(
                 .on_click(cx.listener(move |this, _, _, cx| {
                     match bid.as_str() {
                         "edit" => {
-                            let _ = this.tx.try_send(Command::Action("o-edit".into(), ev.clone()));
+                            super::queue::edit(this, &crate::whose::drawn(), "o-edit", &ev, cx);
                         }
                         "remove" | "cancel" => {
                             let _ = this.tx.try_send(Command::Action("o-remove".into(), rv.clone()));

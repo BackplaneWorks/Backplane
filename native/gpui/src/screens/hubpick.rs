@@ -113,6 +113,7 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
     }
     // (its line is gone, and a save is never sent to the other hub)
     super::codeedit::cut(this); super::codeedit::put_away(this, cx);
+    this.screens.queue_backs.clear(); // the drafts are the other hub's from here on
     this.thread_cache = Default::default();
     // what the box holds right now, also when its last letter is not in the drafts yet
     if this.project_page.is_none() && !this.selected.is_empty() {
