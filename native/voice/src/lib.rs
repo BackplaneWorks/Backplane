@@ -1,6 +1,7 @@
 //! backplane-voice: speech to text for Backplane, by OpenAI or on this
 //! machine. NDJSON events on stdout, diagnostics on stderr. See ../README.md.
 
+#[macro_use] #[path = "../../logline.rs"] mod logline;
 pub mod args;
 pub mod audio;
 pub mod cmd;

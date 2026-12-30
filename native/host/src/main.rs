@@ -1,5 +1,6 @@
 //! backplane-hub: the Backplane hub for native clients (GPUI, SwiftUI, Compose).
 //! HTTP + authenticated WebSocket; renderer `mobile`; the picture comes from the presenter.
+#[macro_use] #[path = "../../logline.rs"] mod logline;
 #[path = "../../build_version.rs"] mod build_version;
 #[path = "../../json_budget.rs"] mod json_budget;
 mod retained; mod kept;

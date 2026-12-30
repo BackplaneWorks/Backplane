@@ -1,3 +1,4 @@
+#[macro_use] #[path = "../../../../logline.rs"] mod logline;
 pub mod ask;
 pub mod copy;
 pub mod pause;

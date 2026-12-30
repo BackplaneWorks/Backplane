@@ -55,7 +55,7 @@ pub fn start_from_env(hub: &Arc<Hub>) {
     let hub = hub.clone();
     tokio::spawn(async move {
         let l = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await { Ok(l) => l, Err(e) => { eprintln!("backplane-hub: the public door on 127.0.0.1:{port}: {e}"); return } };
-        println!("Backplane's public door on 127.0.0.1:{port} (every request but pairing, hooks and signed machines needs a credential)");
+        { use std::io::Write; let _ = writeln!(std::io::stdout(), "Backplane's public door on 127.0.0.1:{port} (every request but pairing, hooks and signed machines needs a credential)"); }
         accept(hub, l).await
     });
 }
