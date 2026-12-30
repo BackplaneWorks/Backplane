@@ -979,7 +979,7 @@ struct DataThreadsView: View {
             .dataRow(BackplaneDesign.background)
             .accessibilityIdentifier("crew.empty")
         } else {
-            bubRows
+            if !(role == .sidebar && sidebarHasBub) { bubRows }
             crewRows
             historyRows
         }
@@ -1060,6 +1060,8 @@ struct DataThreadsView: View {
             }.padding(14).dataRow(BackplaneDesign.background)
         }
     }
+    /// Bub is a row of the sidebar's actions already; with nobody else in the crew he keeps his place there too, so the section is not empty.
+    private var sidebarHasBub: Bool { sectioned && bub != nil && (!client.rooms.isEmpty || client.bots.contains { !$0.uber && !$0.thread.isEmpty }) }
     @ViewBuilder private var bubRows: some View { ForEach(client.bots.filter { $0.uber && !$0.thread.isEmpty }) { b in botRow(b) } }
     @ViewBuilder private var awayRow: some View {
         if let away = client.presence != nil ? client.presence?.line() : client.home?.awayLine() {
@@ -2773,28 +2775,38 @@ struct DataThreadView: View {
             Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
                 .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail)
             if let t = thread {
-                HStack(spacing: 5) {
-                    if let route = projectRoute, let openProj = onOpenProject {
-                        Button { openProj(route) } label: {
-                            HStack(spacing: 2) {
-                                Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
-                                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
-                            }.dTapArea(height: 14)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
-                        .accessibilityIdentifier("data.thread.project")
-                        Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
-                    }
-                    DStatusDot(thread: t, size: 6)
-                    Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).layoutPriority(1)
-                        .accessibilityIdentifier("data.thread.state")
-                    threadConnStatus
-                    if let pm = DPlanMode.effective(for: t), pm.isActive {
-                        Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
-                            .accessibilityIdentifier("data.thread.planmode")
-                    }
+                // the whole line; else a shorter project name; else the state alone: half a screen never cuts every word to "…"
+                ViewThatFits(in: .horizontal) {
+                    threadStatusLine(t, project: .infinity)
+                    threadStatusLine(t, project: 64)
+                    threadStatusLine(t, project: 0)
                 }
+            }
+        }
+    }
+    /// Under the title: the project (at least `project` wide, 0 without it), the state, the connection and the plan.
+    private func threadStatusLine(_ t: DThread, project: CGFloat) -> some View {
+        HStack(spacing: 5) {
+            if project > 0, let route = projectRoute, let openProj = onOpenProject {
+                Button { openProj(route) } label: {
+                    HStack(spacing: 2) {
+                        Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
+                            .frame(idealWidth: project.isFinite ? project : nil)
+                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
+                    }.dTapArea(height: 14)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
+                .accessibilityIdentifier("data.thread.project")
+                Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
+            }
+            DStatusDot(thread: t, size: 6)
+            Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).layoutPriority(1)
+                .accessibilityIdentifier("data.thread.state")
+            threadConnStatus.layoutPriority(1)
+            if let pm = DPlanMode.effective(for: t), pm.isActive {
+                Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
+                    .accessibilityIdentifier("data.thread.planmode")
             }
         }
     }
