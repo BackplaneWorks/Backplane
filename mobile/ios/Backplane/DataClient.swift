@@ -978,13 +978,14 @@ final class DataClient {
         guard conn != .offline, let task else { throw DError(code: "OFFLINE", message: "Offline") }
         let id = nextId; nextId += 1
         guard let msg = WireJSON.data(["id": id, "m": m, "p": p]) else { throw DError(code: "BAD_PARAMS", message: "Not JSON: \(m)") }
+        let page = p["page"] as? String ?? ""
         return try await withCheckedThrowingContinuation { k in
             calls[id] = k
             task.send(.string(String(decoding: msg, as: UTF8.self))) { [weak self] e in
                 if let e { Task { @MainActor in self?.calls.removeValue(forKey: id)?.resume(throwing: e) } }
             }
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(25))
+                try? await Task.sleep(for: .seconds(ConnectLifecycle.callWait(m, page: page)))
                 self?.calls.removeValue(forKey: id)?.resume(throwing: DError(code: "TIMEOUT", message: "The hub did not answer"))
             }
         }

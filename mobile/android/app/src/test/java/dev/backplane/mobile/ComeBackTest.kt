@@ -20,4 +20,8 @@ class ComeBackTest {
     }
     @Test fun aHubThatIsGoneIsNoticedWhileDictating() { val (ok, after) = back(null, 60_000); assertEquals(false, ok); assertEquals(true, after in 5000L..5200L) }
     @Test fun theShortWaitCountsAgainOnceTheLastWordsAreGone() { val (ok, after) = back(null, 3000); assertEquals(false, ok); assertEquals(true, after in 3000L..3200L) }
+    @Test fun onlyTheChecksPageMayTakeThreeMinutes() {
+        assertEquals(180_000L, ComeBack.callWaitMs("review.page", "checks"))
+        for ((m, page) in listOf("review.page" to "bom", "review.page" to "release", "review.tick" to "", "thread.open" to "", "viewer.watch" to "checks")) assertEquals("$m $page", 25_000L, ComeBack.callWaitMs(m, page))
+    }
 }

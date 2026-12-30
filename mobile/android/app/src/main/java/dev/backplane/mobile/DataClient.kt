@@ -690,7 +690,7 @@ object DataClient {
         val id = nextId++
         val d = CompletableDeferred<JSONObject>(); calls[id] = d
         w.send(JSONObject().put("id", id).put("m", m).put("p", p).toString())
-        return try { withTimeout(25_000) { d.await() } } catch (e: TimeoutCancellationException) { calls.remove(id); throw Exception(Msg.android_hub_noanswer) }
+        return try { withTimeout(ComeBack.callWaitMs(m, p.optString("page"))) { d.await() } } catch (e: TimeoutCancellationException) { calls.remove(id); throw Exception(Msg.android_hub_noanswer) }
     }
 
     // ---- sync

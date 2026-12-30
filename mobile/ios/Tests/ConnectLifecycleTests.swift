@@ -141,5 +141,10 @@ check(ConnectLifecycle.foregroundAction(
     hasTask: true, hasSyncedLists: true, secondsSinceConnectStart: 30.0, secondsSinceHeard: 25.0, dictating: true
 ) == .ping, "a dictation's silent socket is asked first")
 
+check(ConnectLifecycle.callWait("review.page", page: "checks") == 180, "the checks may take three minutes", ConnectLifecycle.callWait("review.page", page: "checks"))
+for (m, page) in [("review.page", "bom"), ("review.page", "release"), ("review.tick", ""), ("thread.open", ""), ("viewer.watch", "checks")] {
+    check(ConnectLifecycle.callWait(m, page: page) == 25, "\(m) \(page) keeps its limit", ConnectLifecycle.callWait(m, page: page))
+}
+
 print("ConnectLifecycleTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

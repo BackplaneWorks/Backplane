@@ -151,4 +151,8 @@ enum ConnectLifecycle {
         guard !closingId.isEmpty, let current = currentOpenId else { return false }
         return closingId == current
     }
+
+    /// Seconds a call waits for its answer. Review's Checks page runs KiCad's checks, over a minute on a large board. A line that is lost ends every
+    /// call at once, whatever is left of this.
+    static func callWait(_ m: String, page: String) -> Double { m == "review.page" && page == "checks" ? 180 : 25 }
 }
