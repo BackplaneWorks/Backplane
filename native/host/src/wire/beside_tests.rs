@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "review.bom", "review.code", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "editor.kicad.select", "kicad.checks.focus", "editor.kicad.show", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -65,10 +65,10 @@ impl T {
     assert_eq!(of(Side), "onboard.connect");
     assert_eq!(of(Check), "review.checks review.tick review.release");
     assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
-    assert_eq!(of(Read), "files.tree files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
+    assert_eq!(of(Read), "files.tree review.released files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
     assert_eq!(of(Files), "files.op");
     assert_eq!(of(Post), "bots.post");
-    assert_eq!(of(Line), "turn.interrupt turn.start");
+    assert_eq!(of(Line), "turn.interrupt turn.start review.code");
     assert_eq!(of(Show), "editor.kicad.select kicad.checks.focus");
     assert!(!LIST.iter().any(|l| always(l.0)));
 }
@@ -98,7 +98,7 @@ impl T {
 #[tokio::test] async fn nothing_the_loop_runs_waits_for_the_checks() {
     let mut t = t("beside-checks").await; let th = || json!({"thread":"t1"});
     t.ask(1, "review.checks", json!({"thread":"t1","gate":true})).await; assert!(t.got.is_empty());
-    let asks = [("review.released", th()), ("boards.list", th()), ("mech.list", th()), ("kicad.watch", json!({"kind":"3d","root":"/p"})), ("turn.start", th()), ("files.save", th()), ("setting.set", json!({"key":"k"})), ("thread.new", json!({"project":"p1"})), ("files.save", json!({}))];
+    let asks = [("review.bom", th()), ("boards.list", th()), ("mech.list", th()), ("kicad.watch", json!({"kind":"3d","root":"/p"})), ("turn.start", th()), ("files.save", th()), ("setting.set", json!({"key":"k"})), ("thread.new", json!({"project":"p1"})), ("files.save", json!({}))];
     for (i, (m, p)) in asks.iter().enumerate() {
         let id = i as u64 + 2; tokio::time::timeout(Duration::from_secs(10), t.ask(id, m, p.clone())).await.unwrap_or_else(|_| panic!("{m} {p} waits for the checks"));
         assert_eq!(t.got.last(), Some(&(id, true)), "{m} {p}");
@@ -540,4 +540,54 @@ impl Served {
     t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
     for _ in 0..3000 { if t.f.log().contains("2-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
     assert_eq!(t.f.log(), "1+ 1- 2+ 2-");
+}
+
+/// A review handed to an agent that is still being started is a message: the window goes on, that thread too, and what would change the thread waits for the answer.
+#[tokio::test] async fn behind_a_review_that_is_sent_the_window_goes_on() {
+    let mut t = t("review-waits").await; let a = json!({"thread":"a"});
+    t.ask(1, "review.code", json!({"thread":"a","op":"send","line":true,"gate":true})).await;
+    t.ask(2, "turn.start", json!({"thread":"b"})).await; t.ask(3, "setting.set", json!({})).await; t.ask(4, "git.status", a.clone()).await; t.ask(5, "turn.interrupt", a.clone()).await; t.ask(6, "review.code", a.clone()).await;
+    let mut got = t.answers(5).await; got.sort(); assert_eq!(got, (2..=6).collect::<Vec<_>>(), "{}", t.f.log());
+    t.held_by(1, 7, "setting.set", a).await; t.answers(7).await;
+}
+/// The loop has no moment left to wait, and a comment is slow to be written (its lines' diff is read): the comments after it, the review they go in, a message and a Stop come after it.
+#[tokio::test] async fn comments_messages_and_a_stop_keep_their_order() {
+    let mut t = t("review-order").await;
+    t.ask(1, "review.checks", json!({"thread":"c","gate":true})).await; t.b.left = Duration::ZERO;
+    for (id, m) in [(2, "review.code"), (3, "review.code"), (4, "turn.start"), (5, "review.code"), (6, "turn.interrupt")] { t.ask(id, m, json!({"thread":"a","first_ms":40})).await }
+    t.ask(7, "turn.start", json!({"thread":"b"})).await; assert!(!t.f.log().contains("2-"), "another thread's waits for nothing: {}", t.f.log());
+    t.f.open(1); t.answers(7).await; for i in 2..6 { assert!(t.f.at(&format!("{i}-")) < t.f.at(&format!("{}+", i + 1)), "{}", t.f.log()) }
+}
+/// The releases already made are read in a folder that may not answer for 15 seconds.
+#[tokio::test] async fn behind_the_releases_the_window_goes_on() {
+    let mut t = t("beside-released").await; let a = json!({"thread":"a"});
+    t.ask(1, "review.released", json!({"thread":"a","gate":true})).await;
+    for (id, m, p) in [(2, "turn.start", a.clone()), (3, "files.save", a.clone()), (4, "setting.set", json!({}))] { tokio::time::timeout(Duration::from_secs(10), t.ask(id, m, p)).await.unwrap_or_else(|_| panic!("{m} waits for the releases")); }
+    let mut got = t.answers(3).await; got.sort(); assert_eq!(got, [2, 3, 4]); t.f.open(1); t.answers(4).await;
+}
+/// The real review: it is written on a thread for the folder's work and in a task of its own, and says from there that it stands in the queue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_real_review_says_when_it_stands_in_the_queue() {
+    let d = crate::plat::tmp::dir("review-queue");
+    let held = json!({"$":"ActivityLogged","thread":"t1","act":"c1","tone":"review","kind":"add","at":3,"summary":json!({"id":"c1","a":{"file":"a.txt","kind":"code","side":"new","l0":1,"l1":1},"text":"wider","by":"person","parent":"","held":true}).to_string()});
+    let log = format!("{}\n{}\n{held}\n", json!({"$":"ProjectCreated","id":"p1","title":"x","root":&*d.to_string_lossy(),"at":1}), json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+    let (hub, _) = crate::wire::tests::test_hub("review-queue-hub", &log).await; let f = Arc::<Fake>::default(); hub.register_rpc(Arc::new(crate::files::rv::Rv)); hub.register_rpc(Arc::new(Turn(f.clone())));
+    let (mut c, _) = hub.connect(true); let _out = hub.attach(c.client); let mut b = Beside::on(true, None).unwrap();
+    let first = b.request(&hub, &mut c, &json!({"id":1,"m":"review.code","p":{"thread":"t1","op":"send"}})).await; assert!(first.is_empty(), "{first:?}");
+    // the agent has not taken it yet, and the next message is let through
+    let _ = b.request(&hub, &mut c, &json!({"id":2,"m":"turn.start","p":{"thread":"t1","text":"next"}})).await;
+    for _ in 0..1500 { if f.log().contains("next+") { break } tokio::time::sleep(Duration::from_millis(5)).await }
+    let log = f.log(); assert!(log.contains("wider+") && f.at("wider+") < f.at("next+") && !log.contains("wider-"), "{log}");
+    f.open(1); f.open(2); let mut got = vec![]; for _ in 0..3000 { got.extend(b.came()); if got.len() == 2 { break } tokio::time::sleep(Duration::from_millis(5)).await }
+    assert!(got.len() == 2 && got.iter().all(|r| r["ok"] == true), "{got:?}"); assert_eq!(got.iter().find(|r| r["id"] == 1).unwrap()["result"]["sent"], json!(["c1"]));
+}
+/// Stand-in for the thread's agent: it takes a message into the queue at once and answers when `open` says so.
+struct Turn(Arc<Fake>);
+impl crate::api::RpcHandler for Turn {
+    fn methods(&self) -> &'static [&'static str] { &["turn.start"] }
+    fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let text = p["text"].as_str().unwrap(); let name = if text.contains("wider") { "wider" } else { text };
+            in_line(); self.0.note(format!("{name}+")); self.0.gate(id.as_u64().unwrap()).await; self.0.note(format!("{name}-")); vec![json!({"t":"reply","id":id,"ok":true})]
+        })
+    }
 }
