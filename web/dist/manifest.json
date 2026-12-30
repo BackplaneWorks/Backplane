@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 967233,
+  "totalAssetGzipBytes": 967268,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1226,7 +1226,7 @@
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "0956ed6ce66a65a832db2597430f748590c3e39bf0cb421c349a7a6960c79bf1",
     "web/src/addproject.ts": "13c2f405c6c3a2bc5e24bfde57f4b1e0c7b4f4d8510ad9adbd615d7c23d6ed35",
-    "web/src/app.ts": "80c63a331b3450558985cb63a22664c12ffd0ca208f7ff70cc4628e54b10cc40",
+    "web/src/app.ts": "1c4e8c2c928acaa1e59e35d3291bd6f7f986bf83bcd8b9ec638ce780bef9337d",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/ask-words.ts": "19abc6a9f2754137ee860e940e37f788112b6ad9fe1d901f429e0814970db8a1",
     "web/src/asset-url.ts": "63b71a39758993bd02bbf1c69114468eb3e698b412c9246ec15972e6a21c760c",
@@ -1431,9 +1431,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 862047,
-      "gzipBytes": 260860,
-      "sha256": "914c39fe2f560db2cc802b2bc4dda370092a07d451c0d6e454b9291a04a20474"
+      "bytes": 862202,
+      "gzipBytes": 260895,
+      "sha256": "c2ed5c8b3a07060a2ca9c980bb8d1ebf047e105cfdd3e11431a294f35209541f"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
