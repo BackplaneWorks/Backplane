@@ -222,7 +222,7 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
         gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer
     );
     assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
-    assert!(lounge <= 10 * 1024, "the lazy cat lounge chunk exceeds its 10 KB gz budget: {lounge} bytes");
+    assert!(lounge <= 15 * 1024, "the lazy cat lounge chunk exceeds its 15 KB gz budget: {lounge} bytes");
     assert!(charts <= 8 * 1024, "the lazy usage charts chunk exceeds its 8 KB gz budget: {charts} bytes");
     assert!(editor <= 320 * 1024, "the lazy Files editor chunk exceeds its 320 KB gz budget: {editor} bytes");
     assert!(kicad_editor <= 64 * 1024, "the lazy KiCad editor chunk exceeds its 64 KB gz budget: {kicad_editor} bytes");

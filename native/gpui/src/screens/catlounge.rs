@@ -1,7 +1,8 @@
-//! The cat lounge: a secret room under a bot's Settings (a faint paw at the page's very end, `paw`) where every bot is a cat and the cursor pets them.
+//! The cat lounge: a secret room under a bot's Settings (a faint paw at the page's very end, `paw`) where every bot is a cat and the cursor pets them,
+//! tosses treats, fish and catnip, and rolls a ball of yarn they chase and bat.
 //!
-//! `Room` is the whole simulation and is pure: where each cat sits, strolls and naps, and what a stroke does. The web client has the same one
-//! (web/src/cat-lounge-model.ts): a number changed here is changed there. Room units are 960 x 540, a cat's `y` its feet.
+//! `Room` is the whole simulation and is pure: where each cat sits, strolls and naps, what a stroke, a treat or the ball of yarn does. The web client has
+//! the same one (web/src/cat-lounge-model.ts): a number changed here is changed there. Room units are 960 x 540, a cat's `y` its feet.
 //! `Lounge` is the view: its own entity, so a step of it notifies only itself. It asks for a frame only while it is drawn, and `keep` lets it
 //! go the moment its page is not on show, so a closed lounge costs nothing.
 use crate::{art, i18n::{t, tf, trs}, string, theme, Backplane};
@@ -14,6 +15,10 @@ pub const ROOM_W: f32 = 960.; pub const ROOM_H: f32 = 540.;
 const HORIZON: f32 = 300.;
 /// The cushion a cat may nap in, and the light on the floor under the window.
 const BED: (f32, f32) = (770., 420.); const SUN: (f32, f32) = (300., 420.);
+/// The floor band where dropped treats and the ball of yarn roll, and the ball's resting spot.
+const FLOOR_Y0: f32 = 328.; const FLOOR_Y1: f32 = 524.;
+const YARN_R: f32 = 12.; const YARN_HOME: (f32, f32) = (348., 512.);
+const MAX_GOODIES: usize = 24; const NIP_LIFE: f32 = 7.0; const CRUMB_S: f32 = 0.65;
 
 /// Joy (0..1) from which a cat's eyes smile, and from which it purrs.
 pub const HAPPY: f32 = 0.12; pub const PURR: f32 = 0.7;
@@ -27,17 +32,51 @@ const HEART_S: f32 = 1.5; const HEARTS: usize = 48;
 pub struct Who { pub id: String, pub name: String, pub look: u64, pub color: String }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Act { Sit, Walk(f32, f32), Nap }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool { Pet, Treat, Fish, Catnip, Yarn }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoodieKind { Treat, Fish, Catnip }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastAct { Pet, Treat, Fish, Catnip, Yarn }
+#[derive(Clone, Debug)]
+pub struct Goodie { pub kind: GoodieKind, pub x: f32, pub y: f32, pub z: f32, pub vz: f32, pub born: f32, /** 0 until a cat starts munching, 1 when gone */ pub eat: f32, pub by: Option<usize> }
+#[derive(Clone, Copy, Debug)]
+pub struct Crumb { pub x: f32, pub y: f32, pub vx: f32, pub vy: f32, pub born: f32, pub kind: GoodieKind }
+#[derive(Clone, Debug)]
+pub struct Yarn { pub x: f32, pub y: f32, pub z: f32, pub vx: f32, pub vy: f32, pub vz: f32, pub angle: f32, pub held: bool, pub active_at: f32, pub bat_cd: f32, pub trail: Vec<(f32, f32)> }
+impl Yarn {
+    fn at_home() -> Yarn {
+        let trail = (0..10).map(|k| (YARN_HOME.0 + k as f32 * 6.5, YARN_HOME.1 + 4. + (k as f32 * 0.45).sin() * 3.5)).collect();
+        Yarn { x: YARN_HOME.0, y: YARN_HOME.1, z: 0., vx: 0., vy: 0., vz: 0., angle: 0., held: false, active_at: -99., bat_cd: -9., trail }
+    }
+    fn pull_trail(&mut self) {
+        if self.trail.is_empty() { return; }
+        self.trail[0] = (self.x, (self.y + 4. - self.z * 0.35).clamp(FLOOR_Y0 - 6., ROOM_H - 4.));
+        const SEG: f32 = 8.5;
+        for k in 1..self.trail.len() {
+            let (px, py) = self.trail[k - 1];
+            let (dx, dy) = (self.trail[k].0 - px, self.trail[k].1 - py);
+            let d = dx.hypot(dy);
+            if d > SEG { self.trail[k] = (px + dx / d * SEG, (py + dy / d * SEG).clamp(FLOOR_Y0 - 6., ROOM_H - 4.)); }
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Cat {
-    pub who: Who, pub x: f32, pub y: f32, pub act: Act,
+    pub who: Who, pub x: f32, pub y: f32, pub home: (f32, f32), pub act: Act, pub fast: bool,
     /** when what it does now is over (s) */ until: f32,
-    /** 0..1: raised by strokes, faded by time */ pub joy: f32,
-    /** how far it was stroked since its last heart */ stroked: f32, pub pets: u32, last: f32,
+    /** 0..1: raised by strokes/treats, faded by time */ pub joy: f32,
+    /** how far it was stroked since its last heart */ stroked: f32, pub pets: u32, pub treats: u32, pub last: f32, pub last_act: LastAct,
+    /** remaining seconds of munching, catnip zoomies, and yarn pounce hop */ pub eat: f32, pub nip: f32, pub pounce: f32,
     /** eased: degrees toward the hand, 0..1 how much it has noticed the hand, and where its pupils look */ pub lean: f32, pub perk: f32, pub gaze: (f32, f32), /** eased: 0 sitting up, 1 flopped down for a nap */ pub loaf: f32, phase: f32,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Heart { pub x: f32, pub y: f32, pub born: f32, pub sway: f32, pub spark: bool }
-pub struct Room { pub cats: Vec<Cat>, pub hearts: Vec<Heart>, /** a cat's side at the front of the room */ pub size: f32, pub t: f32, pub pets: u32, hand: Option<(f32, f32)>, hand_at: f32, rng: u32, /** the system asks for less motion */ still: bool }
+pub struct Room {
+    pub cats: Vec<Cat>, pub hearts: Vec<Heart>, pub goodies: Vec<Goodie>, pub crumbs: Vec<Crumb>, pub yarn: Yarn, pub tool: Tool,
+    /** a cat's side at the front of the room */ pub size: f32, pub t: f32, pub pets: u32, pub treats: u32, pub bats: u32,
+    hand: Option<(f32, f32)>, hand_at: f32, drag_vel: (f32, f32), rng: u32, /** the system asks for less motion */ still: bool,
+}
 
 /// Where `n` cats sit and how big they are, the first spot the one on the rug. Up to eight have a place of their own in the room; more sit in rows.
 pub fn spots(n: usize) -> (f32, Vec<(f32, f32)>) {
@@ -56,16 +95,25 @@ pub fn spots(n: usize) -> (f32, Vec<(f32, f32)>) {
 }
 /// The hand's pull on one axis: 0 at rest, 1 at `reach` and past it.
 fn pull(d: f32, reach: f32) -> f32 { (d / reach).clamp(-1., 1.) }
+fn floor_xy(x: f32, y: f32) -> (f32, f32) { (x.clamp(44., ROOM_W - 44.), y.clamp(FLOOR_Y0, FLOOR_Y1)) }
+fn cat_xy(x: f32, y: f32) -> (f32, f32) { (x.clamp(62., ROOM_W - 62.), y.clamp(352., 526.)) }
 
 impl Room {
     /// The room with these cats, the first one (the bot whose Settings this is) on the rug.
     pub fn new(who: Vec<Who>, still: bool) -> Room {
         let (size, spots) = spots(who.len());
-        let mut r = Room { cats: vec![], hearts: vec![], size, t: 0., pets: 0, hand: None, hand_at: -9., rng: 0x2545_f491, still };
+        let mut r = Room {
+            cats: vec![], hearts: vec![], goodies: vec![], crumbs: vec![], yarn: Yarn::at_home(), tool: Tool::Pet,
+            size, t: 0., pets: 0, treats: 0, bats: 0, hand: None, hand_at: -9., drag_vel: (0., 0.), rng: 0x2545_f491, still,
+        };
         for (i, w) in who.into_iter().enumerate() {
             let (x, y) = spots[i]; let until = 5. + 9. * r.random();
             let nap = i > 0 && (spots[i] == BED || r.random() < 0.1);
-            r.cats.push(Cat { who: w, x, y, act: if nap { Act::Nap } else { Act::Sit }, until: if nap { until + 12. } else { until }, joy: 0., stroked: 0., pets: 0, last: -9., lean: 0., perk: 0., gaze: (0., 0.), loaf: nap as u8 as f32, phase: i as f32 * 1.7 });
+            r.cats.push(Cat {
+                who: w, x, y, home: (x, y), act: if nap { Act::Nap } else { Act::Sit }, fast: false, until: if nap { until + 12. } else { until },
+                joy: 0., stroked: 0., pets: 0, treats: 0, last: -9., last_act: LastAct::Pet, eat: 0., nip: 0., pounce: 0.,
+                lean: 0., perk: 0., gaze: (0., 0.), loaf: nap as u8 as f32, phase: i as f32 * 1.7,
+            });
         }
         r
     }
@@ -78,6 +126,36 @@ impl Room {
         self.cats.iter().enumerate().filter(|(_, c)| { let s = self.size_at(c.y); (x - c.x).abs() <= s * 0.4 && y <= c.y + s * 0.03 && y >= c.y - s * 0.9 })
             .max_by(|a, b| a.1.y.total_cmp(&b.1.y)).map(|(i, _)| i)
     }
+    /// Whether `(x, y)` hits the ball of yarn.
+    pub fn hit_yarn(&self, x: f32, y: f32) -> bool { (x - self.yarn.x).hypot(y - (self.yarn.y - self.yarn.z - 6.)) <= YARN_R + 12. }
+    /// Select a tool; clicking Yarn while already on Yarn gives the ball a playful bounce onto the rug.
+    pub fn set_tool(&mut self, tool: Tool) {
+        if tool == Tool::Yarn && self.tool == Tool::Yarn { self.summon_yarn(); }
+        self.tool = tool;
+    }
+    /// Toss a treat, fish or catnip onto the floor at `(x, y)`.
+    pub fn drop_goodie(&mut self, kind: GoodieKind, x: f32, y: f32) {
+        let (gx, gy) = floor_xy(x, y);
+        let (z, vz) = if self.still { (0., 0.) } else if y < FLOOR_Y0 { ((gy - y).max(52.), 45.) } else { (38., 145.) };
+        if self.goodies.len() >= MAX_GOODIES { self.goodies.remove(0); }
+        self.goodies.push(Goodie { kind, x: gx, y: gy, z, vz, born: self.t, eat: 0., by: None });
+    }
+    /// Kick/roll the yarn ball toward `(x, y)`.
+    pub fn kick_yarn_toward(&mut self, x: f32, y: f32) {
+        let (tx, ty) = floor_xy(x, y);
+        self.yarn.held = false; self.yarn.active_at = self.t;
+        if self.still { self.yarn.x = tx; self.yarn.y = ty; self.yarn.z = 0.; self.yarn.vx = 0.; self.yarn.vy = 0.; self.yarn.vz = 0.; self.yarn.pull_trail(); return; }
+        let (dx, dy) = (tx - self.yarn.x, ty - self.yarn.y); let d = dx.hypot(dy);
+        if d > 8. {
+            let spd = (d * 1.9).clamp(180., 520.);
+            self.yarn.vx = dx / d * spd; self.yarn.vy = dy / d * spd; self.yarn.vz = (95. + d * 0.18).min(180.);
+        } else {
+            let r = self.random();
+            self.yarn.vx = (r - 0.5) * 220.; self.yarn.vy = -90.; self.yarn.vz = 155.;
+        }
+    }
+    /// Give the yarn ball a fresh bounce toward the rug.
+    pub fn summon_yarn(&mut self) { self.kick_yarn_toward(480., 472.); }
     /// The hand moved to a point, a button `held` or not. What of its way lies on a cat strokes that cat; a hand that rests, or that turns up
     /// somewhere (it left the window, the events stopped), strokes nothing. Returns whether a cat felt it.
     pub fn stroke(&mut self, x: f32, y: f32, held: bool) -> bool {
@@ -99,35 +177,259 @@ impl Room {
         let Some(i) = self.hit(x, y) else { return false };
         let d = self.size * 0.56; self.pet(i, d); true
     }
+    /// Pointer down at `(x, y)`: grabs yarn, pats a cat, tosses a treat/fish/catnip, or rolls the yarn.
+    pub fn down(&mut self, x: f32, y: f32) -> bool {
+        self.hand = Some((x, y)); self.hand_at = self.t;
+        let yarn_hit = self.hit_yarn(x, y);
+        if yarn_hit && (self.tool == Tool::Yarn || (self.tool == Tool::Pet && self.hit(x, y).map_or(true, |i| self.cats[i].y <= self.yarn.y + 6.))) {
+            self.yarn.held = true; self.yarn.vx = 0.; self.yarn.vy = 0.; self.yarn.vz = 0.;
+            self.yarn.active_at = self.t; self.drag_vel = (0., 0.);
+            return true;
+        }
+        match self.tool {
+            Tool::Pet => self.pat(x, y),
+            Tool::Treat => { self.drop_goodie(GoodieKind::Treat, x, y); true }
+            Tool::Fish => { self.drop_goodie(GoodieKind::Fish, x, y); true }
+            Tool::Catnip => { self.drop_goodie(GoodieKind::Catnip, x, y); true }
+            Tool::Yarn => { self.kick_yarn_toward(x, y); true }
+        }
+    }
+    /// Pointer moved to `(x, y)`: drags held yarn, strokes cats in Pet mode, or updates hand gaze for other tools.
+    pub fn move_to(&mut self, x: f32, y: f32, held: bool) -> bool {
+        if self.yarn.held {
+            if !held { self.release(); return false; }
+            let dt = (self.t - self.hand_at).clamp(0.008, 0.08);
+            if let Some((x0, y0)) = self.hand {
+                let ivx = ((x - x0) / dt).clamp(-650., 650.); let ivy = ((y - y0) / dt).clamp(-650., 650.);
+                self.drag_vel = (self.drag_vel.0 * 0.45 + ivx * 0.55, self.drag_vel.1 * 0.45 + ivy * 0.55);
+                self.yarn.angle += (x - x0) / YARN_R;
+            }
+            let (yx, yy) = floor_xy(x, y);
+            self.yarn.x = yx; self.yarn.y = yy; self.yarn.z = if self.still { 0. } else { 6. };
+            self.yarn.active_at = self.t; self.yarn.pull_trail();
+            self.hand = Some((x, y)); self.hand_at = self.t;
+            return true;
+        }
+        if self.tool == Tool::Pet { self.stroke(x, y, held) }
+        else { self.hand = Some((x, y)); self.hand_at = self.t; false }
+    }
+    /// Pointer released: flings (or kicks on quick tap) a held yarn ball.
+    pub fn release(&mut self) {
+        if !self.yarn.held { return; }
+        self.yarn.held = false; self.yarn.active_at = self.t;
+        if self.still { self.yarn.z = 0.; self.yarn.vx = 0.; self.yarn.vy = 0.; self.yarn.vz = 0.; self.drag_vel = (0., 0.); return; }
+        let spd = self.drag_vel.0.hypot(self.drag_vel.1);
+        if spd < 40. {
+            let (r1, r2) = (self.random(), self.random());
+            let dx = 480. - self.yarn.x + (r1 - 0.5) * 260.;
+            let dy = 435. - self.yarn.y + (r2 - 0.5) * 110.;
+            let d = dx.hypot(dy).max(1.);
+            self.yarn.vx = dx / d * 260.; self.yarn.vy = dy / d * 260.; self.yarn.vz = 140.;
+        } else {
+            let cap = spd.min(620.) / spd;
+            self.yarn.vx = self.drag_vel.0 * cap; self.yarn.vy = self.drag_vel.1 * cap;
+            self.yarn.vz = (spd * 0.25).clamp(50., 165.);
+        }
+        self.drag_vel = (0., 0.);
+    }
     /// The hand left the room.
-    pub fn leave(&mut self) { self.hand = None; }
+    pub fn leave(&mut self) { self.release(); self.hand = None; }
+    fn pop_heart(&mut self, x: f32, y: f32, spark: bool) {
+        let (a, b) = (self.random(), self.random());
+        let h = Heart { x: x + (a - 0.5) * self.size * 0.6, y: y - self.size * (0.72 + 0.2 * b), born: self.t, sway: a * 6.3, spark };
+        if self.hearts.len() >= HEARTS { self.hearts.remove(0); }
+        self.hearts.push(h);
+    }
+    fn pop_crumb(&mut self, x: f32, y: f32, kind: GoodieKind) {
+        let (a, b) = (self.random(), self.random());
+        if self.crumbs.len() >= 40 { self.crumbs.remove(0); }
+        self.crumbs.push(Crumb { x, y, vx: (a - 0.5) * 95., vy: -35. - b * 55., born: self.t, kind });
+    }
     fn pet(&mut self, i: usize, d: f32) {
         let (size, now) = (self.size, self.t);
         let c = &mut self.cats[i];
-        c.joy = (c.joy + d / (size * 2.2)).min(1.); c.stroked += d; c.last = now;
+        c.joy = (c.joy + d / (size * 2.2)).min(1.); c.stroked += d; c.last = now; c.last_act = LastAct::Pet;
         // a cat that is stroked stops where it is; a sleeping one wakes once it is glad enough
-        match c.act { Act::Walk(..) => { c.act = Act::Sit; } Act::Nap if c.joy > 0.45 => c.act = Act::Sit, _ => {} }
+        match c.act { Act::Walk(..) => { c.act = Act::Sit; c.fast = false; } Act::Nap if c.joy > 0.45 => c.act = Act::Sit, _ => {} }
         c.until = c.until.max(now + 5.);
         while self.cats[i].stroked >= size * 0.55 {
-            let (a, b) = (self.random(), self.random());
-            let c = &mut self.cats[i]; c.stroked -= size * 0.55; c.pets += 1; self.pets += 1;
-            let h = Heart { x: c.x + (a - 0.5) * size * 0.6, y: c.y - size * (0.72 + 0.2 * b), born: now, sway: a * 6.3, spark: c.pets % 4 == 0 };
-            if self.hearts.len() >= HEARTS { self.hearts.remove(0); }
-            self.hearts.push(h);
+            let (cx, cy, spark) = { let c = &mut self.cats[i]; c.stroked -= size * 0.55; c.pets += 1; self.pets += 1; (c.x, c.y, c.pets % 4 == 0) };
+            self.pop_heart(cx, cy, spark);
         }
     }
     /// `dt` seconds go by.
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0., 0.1); self.t += dt; let now = self.t;
         self.hearts.retain(|h| now - h.born < HEART_S);
+        self.crumbs.retain(|p| now - p.born < CRUMB_S);
+        for p in &mut self.crumbs { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 170. * dt; }
+
+        // yarn physics
+        if !self.still && !self.yarn.held {
+            self.yarn.x += self.yarn.vx * dt; self.yarn.y += self.yarn.vy * dt;
+            if self.yarn.z > 0. || self.yarn.vz != 0. {
+                self.yarn.z += self.yarn.vz * dt; self.yarn.vz -= 540. * dt;
+                if self.yarn.z <= 0. { self.yarn.z = 0.; self.yarn.vz = if self.yarn.vz.abs() > 45. { -self.yarn.vz * 0.55 } else { 0. }; }
+            }
+            if self.yarn.x < 44. { self.yarn.x = 44.; self.yarn.vx = self.yarn.vx.abs() * 0.72; }
+            else if self.yarn.x > ROOM_W - 44. { self.yarn.x = ROOM_W - 44.; self.yarn.vx = -self.yarn.vx.abs() * 0.72; }
+            if self.yarn.y < FLOOR_Y0 { self.yarn.y = FLOOR_Y0; self.yarn.vy = self.yarn.vy.abs() * 0.72; }
+            else if self.yarn.y > FLOOR_Y1 { self.yarn.y = FLOOR_Y1; self.yarn.vy = -self.yarn.vy.abs() * 0.72; }
+            let drag = (-dt * if self.yarn.z > 0.5 { 0.35 } else { 1.55 }).exp();
+            self.yarn.vx *= drag; self.yarn.vy *= drag;
+            let spd = self.yarn.vx.hypot(self.yarn.vy);
+            if spd < 4. { self.yarn.vx = 0.; self.yarn.vy = 0.; }
+            else { self.yarn.angle += (self.yarn.vx * dt + self.yarn.vy * dt * 0.35) / YARN_R; self.yarn.pull_trail(); }
+            if self.yarn.z > 0. { self.yarn.pull_trail(); }
+        }
+
+        // goodies physics & munching progress
+        let mut crumb_pops: Vec<(f32, f32, GoodieKind)> = vec![];
+        for g in &mut self.goodies {
+            if g.z > 0. || g.vz != 0. {
+                g.z += g.vz * dt; g.vz -= 560. * dt;
+                if g.z <= 0. { g.z = 0.; g.vz = if g.vz.abs() > 55. { -g.vz * 0.35 } else { 0. }; }
+            }
+            if g.eat > 0. {
+                let dur = if g.kind == GoodieKind::Fish { 1.35 } else { 0.9 };
+                let prev = (g.eat * 5.) as i32;
+                g.eat += dt / dur;
+                if (g.eat * 5.) as i32 > prev && !self.still { crumb_pops.push((g.x, g.y - 4., g.kind)); }
+            }
+        }
+        for (x, y, k) in crumb_pops { self.pop_crumb(x, y, k); }
+        self.goodies.retain(|g| g.eat < 1. && !(g.kind == GoodieKind::Catnip && now - g.born >= NIP_LIFE));
+
+        // assign goodies (treats, fish, catnip) to nearby cats
+        let n_cats = self.cats.len();
+        for gi in 0..self.goodies.len() {
+            let (kind, gx, gy, gz, eat, by) = { let g = &self.goodies[gi]; (g.kind, g.x, g.y, g.z, g.eat, g.by) };
+            if eat > 0. { continue; }
+            if kind == GoodieKind::Catnip {
+                if gz > 8. { continue; }
+                let mut seekers = 0usize;
+                for ci in 0..n_cats {
+                    let (cx, cy, nip, eating, nap) = { let c = &self.cats[ci]; (c.x, c.y, c.nip, c.eat, c.act == Act::Nap) };
+                    let d = (cx - gx).hypot(cy - gy);
+                    if d <= 44. && nip <= 0.5 && eating <= 0. {
+                        let c = &mut self.cats[ci];
+                        c.nip = 6.5; c.joy = (c.joy + 0.8).min(1.); c.last = now; c.last_act = LastAct::Catnip;
+                        c.act = Act::Sit; c.fast = false; c.until = now + 0.8; c.treats += 1; self.treats += 1;
+                        for _ in 0..3 { self.pop_heart(cx, cy, true); }
+                        if !self.still { for _ in 0..3 { self.pop_crumb(gx, gy - 4., GoodieKind::Catnip); } }
+                    } else if !self.still && seekers < 2 && nip <= 0.5 && eating <= 0. && d < 340. && (!nap || d < 260.) && !self.goodies.iter().any(|o| o.by == Some(ci)) {
+                        let (tx, ty) = cat_xy(gx + if seekers == 0 { -16. } else { 16. }, gy);
+                        self.cats[ci].act = Act::Walk(tx, ty); self.cats[ci].fast = true; seekers += 1;
+                    }
+                }
+                continue;
+            }
+            // Treat or Fish: one claimer at a time
+            let mut claimer = by.filter(|&ci| ci < n_cats && self.cats[ci].eat <= 0.);
+            if claimer.is_none() {
+                let wake_r = if kind == GoodieKind::Fish { 420. } else { 260. };
+                let best = (0..n_cats).filter(|&ci| {
+                    let c = &self.cats[ci];
+                    if c.eat > 0. || self.goodies.iter().any(|o| o.by == Some(ci)) { return false; }
+                    let d = (c.x - gx).hypot(c.y - gy);
+                    if self.still { d <= self.size * 0.9 } else { c.act != Act::Nap || d <= wake_r }
+                }).min_by(|&a, &b| (self.cats[a].x - gx).hypot(self.cats[a].y - gy).total_cmp(&(self.cats[b].x - gx).hypot(self.cats[b].y - gy)));
+                claimer = best;
+                self.goodies[gi].by = claimer;
+            }
+            if let Some(ci) = claimer {
+                let d = (self.cats[ci].x - gx).hypot(self.cats[ci].y - gy);
+                let reach = if self.still { self.size * 0.9 } else { 30. };
+                if d <= reach && gz <= 8. {
+                    self.goodies[gi].eat = 0.001;
+                    let dur = if kind == GoodieKind::Fish { 1.35 } else { 0.9 };
+                    let (cx, cy) = {
+                        let c = &mut self.cats[ci];
+                        c.act = Act::Sit; c.fast = false; c.eat = dur; c.until = now + dur + 3.5;
+                        c.joy = (c.joy + if kind == GoodieKind::Fish { 1. } else { 0.55 }).min(1.);
+                        c.last = now; c.treats += 1; self.treats += 1;
+                        c.last_act = if kind == GoodieKind::Fish { LastAct::Fish } else { LastAct::Treat };
+                        (c.x, c.y)
+                    };
+                    let n_hearts = if kind == GoodieKind::Fish { 4 } else { 2 };
+                    for k in 0..n_hearts { self.pop_heart(cx, cy, kind == GoodieKind::Fish || k == 1); }
+                } else if !self.still {
+                    let (tx, ty) = cat_xy(gx, gy - 4.);
+                    self.cats[ci].act = Act::Walk(tx, ty); self.cats[ci].fast = true;
+                }
+            }
+        }
+
+        // yarn chasing & batting
+        let yarn_spd = self.yarn.vx.hypot(self.yarn.vy);
+        let yarn_lively = !self.still && !self.yarn.held && (yarn_spd > 25. || now - self.yarn.active_at < 3.5);
+        if !self.still && !self.yarn.held && n_cats > 0 {
+            if yarn_lively {
+                let mut candidates: Vec<usize> = (0..n_cats).filter(|&ci| {
+                    let c = &self.cats[ci];
+                    c.eat <= 0. && (c.act != Act::Nap || (c.x - self.yarn.x).hypot(c.y - self.yarn.y) < 180.) && !self.goodies.iter().any(|o| o.by == Some(ci))
+                }).collect();
+                candidates.sort_by(|&a, &b| (self.cats[a].x - self.yarn.x).hypot(self.cats[a].y - self.yarn.y).total_cmp(&(self.cats[b].x - self.yarn.x).hypot(self.cats[b].y - self.yarn.y)));
+                for ci in candidates.into_iter().take(2) {
+                    let (tx, ty) = cat_xy(self.yarn.x, self.yarn.y);
+                    self.cats[ci].act = Act::Walk(tx, ty); self.cats[ci].fast = true;
+                }
+            }
+            if self.yarn.z < 24. && now >= self.yarn.bat_cd {
+                let hitter = (0..n_cats).find(|&ci| {
+                    let c = &self.cats[ci];
+                    c.act != Act::Nap && c.eat <= 0. && (yarn_lively || c.nip > 0.) && (c.x - self.yarn.x).hypot(c.y - self.yarn.y) <= self.size_at(c.y) * 0.44
+                });
+                if let Some(ci) = hitter {
+                    let (r1, r2, r3) = (self.random(), self.random(), self.random());
+                    let (mut tx, mut ty) = (480. + (r1 - 0.5) * 440., 430. + (r2 - 0.5) * 140.);
+                    if n_cats > 1 && r3 < 0.65 {
+                        let other = (ci + 1 + (r1 * (n_cats - 1) as f32) as usize) % n_cats;
+                        tx = self.cats[other].x; ty = self.cats[other].y;
+                    }
+                    let (dx, dy) = (tx - self.yarn.x, ty - self.yarn.y); let d = dx.hypot(dy).max(1.);
+                    let spd = 210. + r2 * 120.;
+                    self.yarn.vx = dx / d * spd; self.yarn.vy = dy / d * spd; self.yarn.vz = 75. + r3 * 65.;
+                    self.yarn.bat_cd = now + 0.42; self.yarn.active_at = now; self.bats += 1;
+                    let (cx, cy) = {
+                        let c = &mut self.cats[ci];
+                        c.pounce = 0.35; c.joy = (c.joy + 0.34).min(1.); c.last = now; c.last_act = LastAct::Yarn; c.until = now + 2.5;
+                        (c.x, c.y)
+                    };
+                    self.pop_heart(cx, cy, r3 > 0.5);
+                }
+            }
+        }
+
+        // step each cat
         let ease = |k: f32| 1. - (-dt * k).exp();
-        for i in 0..self.cats.len() {
+        let yarn_watch = self.yarn.held || yarn_spd > 18. || now - self.yarn.active_at < 2.0;
+        for i in 0..n_cats {
             let size = self.size_at(self.cats[i].y); let hand = self.hand;
+            let (cx, cy) = (self.cats[i].x, self.cats[i].y);
+            // what catches this cat's eyes: nearest treat/fish, active yarn, or hand
+            let focus = self.goodies.iter().map(|g| (g.x, g.y - g.z - 4., (g.x - cx).hypot(g.y - cy)))
+                .filter(|(_, _, d)| *d < size * 3.8).min_by(|a, b| a.2.total_cmp(&b.2)).map(|(x, y, _)| (x, y))
+                .or_else(|| (yarn_watch && (self.yarn.x - cx).hypot(self.yarn.y - cy) < size * 4.2).then_some((self.yarn.x, self.yarn.y - self.yarn.z - 6.)));
             let c = &mut self.cats[i];
-            if now - c.last > GLOW { c.joy = (c.joy - FADE * dt).max(0.); }
+            c.eat = (c.eat - dt).max(0.); c.pounce = (c.pounce - dt).max(0.);
+            if c.eat > 0. { c.last = now; }
+            if c.nip > 0. {
+                c.nip = (c.nip - dt).max(0.);
+                if c.act == Act::Nap { c.act = Act::Sit; }
+                c.joy = c.joy.max(0.65); c.last = now;
+            } else if now - c.last > GLOW {
+                c.joy = (c.joy - FADE * dt).max(0.);
+            }
             let awake = c.act != Act::Nap;
             let (mut lean, mut perk, mut gaze) = (0., 0., (0., 0.));
-            if let Some((hx, hy)) = hand {
+            if let Some((fx, fy)) = focus {
+                if awake {
+                    let (dx, dy) = (fx - c.x, fy - (c.y - size * 0.55));
+                    gaze = (1.15 * pull(dx, size), 0.95 * pull(dy, size));
+                    perk = 0.8; lean = 2.2 * pull(dx, size);
+                }
+            } else if let Some((hx, hy)) = hand {
                 let (dx, dy) = (hx - c.x, hy - (c.y - size * 0.55)); let far = dx.hypot(dy) / size;
                 if awake && far < 3.2 { gaze = (1.1 * pull(dx, size), 0.9 * pull(dy, size)); }
                 if awake && far < 1.5 { perk = 1.; lean = 2.5 * pull(dx, size); }
@@ -136,16 +438,33 @@ impl Room {
             c.lean += (lean - c.lean) * ease(9.); c.perk += (perk - c.perk) * ease(7.); c.loaf += (if awake { -c.loaf } else { 1. - c.loaf }) * ease(5.);
             c.gaze.0 += (gaze.0 - c.gaze.0) * ease(12.); c.gaze.1 += (gaze.1 - c.gaze.1) * ease(12.);
             if let Act::Walk(tx, ty) = c.act {
-                let (dx, dy) = (tx - c.x, ty - c.y); let d = dx.hypot(dy); let step = 74. * dt;
-                if d <= step { c.x = tx; c.y = ty; let nap = (tx, ty) == BED || (tx, ty) == SUN; c.act = if nap { Act::Nap } else { Act::Sit }; let r = self.random(); self.cats[i].until = now + if nap { 14. + 10. * r } else { 6. + 8. * r }; }
-                else { c.x += dx / d * step; c.y += dy / d * step; }
-            } else if now >= c.until && c.joy <= HAPPY { self.next(i); }
+                let (dx, dy) = (tx - c.x, ty - c.y); let d = dx.hypot(dy);
+                let speed = if c.nip > 0. { 150. } else if c.fast { 122. } else { 74. };
+                let step = speed * dt;
+                if d <= step {
+                    c.x = tx; c.y = ty; c.fast = false;
+                    let nap = c.nip <= 0. && ((tx, ty) == BED || (tx, ty) == SUN);
+                    c.act = if nap { Act::Nap } else { Act::Sit };
+                    let r = self.random();
+                    self.cats[i].until = now + if self.cats[i].nip > 0. { 0.4 + 0.5 * r } else if nap { 14. + 10. * r } else { 6. + 8. * r };
+                } else { c.x += dx / d * step; c.y += dy / d * step; }
+            } else if c.nip > 0. && !self.still && now >= c.until {
+                let (r1, r2, r3) = (self.random(), self.random(), self.random());
+                let (tx, ty) = (90. + r1 * 780., 360. + r2 * 158.);
+                let (cx, cy) = (self.cats[i].x, self.cats[i].y);
+                self.cats[i].act = Act::Walk(tx, ty); self.cats[i].fast = true; self.cats[i].until = now + 0.6 + 0.8 * r3;
+                self.pop_heart(cx, cy, true);
+            } else if now >= c.until && c.joy <= HAPPY && c.eat <= 0. {
+                if n_cats > 8 && !self.still && (c.x - c.home.0).hypot(c.y - c.home.1) > 12. {
+                    let (hx, hy) = c.home; c.act = Act::Walk(hx, hy); c.fast = false;
+                } else { self.next(i); }
+            }
         }
     }
     /// What a cat does once it is done with what it did: a stroll to a free spot, a nap, or a while longer where it is. In a crowd nobody strolls.
     fn next(&mut self, i: usize) {
         let (r, wait) = (self.random(), 6. + 8. * self.random()); let now = self.t;
-        let was = self.cats[i].act; self.cats[i].until = now + wait; self.cats[i].act = Act::Sit;
+        let was = self.cats[i].act; self.cats[i].until = now + wait; self.cats[i].act = Act::Sit; self.cats[i].fast = false;
         if was != Act::Nap && r > 0.75 { self.cats[i].act = Act::Nap; self.cats[i].until += 8.; return }
         if self.still || self.cats.len() > 8 || r > 0.55 { return }
         let all = spots(8).1; let k = (self.random() * all.len() as f32) as usize; let to = all[k.min(all.len() - 1)];
@@ -156,12 +475,19 @@ impl Room {
     pub fn gladdest(&self) -> Option<&Cat> { self.cats.iter().filter(|c| c.joy > HAPPY).max_by(|a, b| a.last.total_cmp(&b.last).then(a.joy.total_cmp(&b.joy))) }
     /// How a cat is drawn now: what is done to its rig, on the rig's own breathing, blinks and ear flicks.
     pub fn fx(&self, c: &Cat) -> art::Fx {
-        let t = self.t + c.phase; let mut fx = art::Fx { lean: c.lean, gaze: c.gaze, smile: c.joy > HAPPY, ..art::Fx::NONE };
+        let t = self.t + c.phase; let mut fx = art::Fx { lean: c.lean, gaze: c.gaze, smile: c.joy > HAPPY || c.eat > 0., ..art::Fx::NONE };
         fx.sx = 1. + 0.08 * c.loaf; fx.sy = 1. + 0.045 * c.perk * (1. - c.joy) - 0.15 * c.loaf;
         if self.still { return fx }
         fx.sy += if c.act == Act::Nap { 0.022 * (t * 1.4).sin() } else { 0.01 * (t * 2.1).sin() };
         fx.dx = 0.38 * c.joy * (t * 41.).sin(); fx.tail = 9. * c.joy * (t * 3.4).sin();
-        if let Act::Walk(tx, _) = c.act { let s = (t * 8.5).sin(); fx.dy = -3.2 * s.abs(); fx.lean += 2.5 * s + if tx > c.x { 2. } else { -2. }; }
+        if c.eat > 0. { let chomp = (t * 14.).sin().abs(); fx.dy += 2.4 * chomp; fx.sy -= 0.045 * chomp; fx.tail += 7. * (t * 6.).sin(); }
+        if c.nip > 0. { fx.tail += 14. * (t * 9.).sin(); fx.lean += 5. * (t * 11.).sin(); fx.dy -= 4.2 * (t * 9.5).sin().abs(); }
+        if c.pounce > 0. { let hop = ((c.pounce / 0.35) * std::f32::consts::PI).sin(); fx.dy -= 13. * hop; fx.sy += 0.08 * hop; }
+        if let Act::Walk(tx, _) = c.act {
+            let rate = if c.fast { 12.5 } else { 8.5 }; let s = (t * rate).sin();
+            fx.dy -= if c.fast { 4.2 } else { 3.2 } * s.abs();
+            fx.lean += 2.5 * s + if tx > c.x { 2. } else { -2. };
+        }
         fx
     }
 }
@@ -204,11 +530,29 @@ impl View {
     /// From one side of the pane to the other.
     fn band(&self, w: &mut Window, y0: f32, y1: f32, c: Rgba) { let (a, b) = (self.p(0., y0).y.max(self.b.top()), self.p(0., y1).y.min(self.b.bottom())); if b > a { w.paint_quad(fill(Bounds::from_corners(point(self.b.left(), a), point(self.b.right(), b)), c)); } }
     fn shape(&self, w: &mut Window, c: impl Into<Background>, pts: &[(f32, f32)]) { let mut p = PathBuilder::fill(); p.move_to(self.p(pts[0].0, pts[0].1)); for q in &pts[1..] { p.line_to(self.p(q.0, q.1)); } p.close(); if let Ok(p) = p.build() { w.paint_path(p, c); } }
+    fn line(&self, w: &mut Window, c: Rgba, width: f32, pts: &[(f32, f32)]) {
+        if pts.len() < 2 { return; }
+        let mut p = PathBuilder::stroke(px((width * self.s).max(1.)));
+        p.move_to(self.p(pts[0].0, pts[0].1));
+        for q in &pts[1..] { p.line_to(self.p(q.0, q.1)); }
+        if let Ok(p) = p.build() { w.paint_path(p, c); }
+    }
     /// The part of an ellipse from angle `a` to `b` (turns of 1, clockwise from the right), closed; a line of `line` wide when one is given.
     fn round(&self, w: &mut Window, c: Rgba, (cx, cy): (f32, f32), (rx, ry): (f32, f32), (a, b): (f32, f32), line: Option<f32>) {
         let mut p = match line { Some(l) => PathBuilder::stroke(px((l * self.s).max(1.))), None => PathBuilder::fill() };
         for i in 0..=40 { let t = (a + (b - a) * i as f32 / 40.) * std::f32::consts::TAU; let q = self.p(cx + rx * t.cos(), cy + ry * t.sin()); if i == 0 { p.move_to(q) } else { p.line_to(q) } }
         if line.is_none() { p.close(); }
+        if let Ok(p) = p.build() { w.paint_path(p, c); }
+    }
+    fn rot_arc(&self, w: &mut Window, c: Rgba, (cx, cy): (f32, f32), (rx, ry): (f32, f32), rot: f32, (a, b): (f32, f32), width: f32) {
+        let (sr, cr) = rot.sin_cos();
+        let mut p = PathBuilder::stroke(px((width * self.s).max(1.)));
+        for i in 0..=20 {
+            let t = (a + (b - a) * i as f32 / 20.) * std::f32::consts::TAU;
+            let (lx, ly) = (rx * t.cos(), ry * t.sin());
+            let q = self.p(cx + lx * cr - ly * sr, cy + lx * sr + ly * cr);
+            if i == 0 { p.move_to(q) } else { p.line_to(q) }
+        }
         if let Ok(p) = p.build() { w.paint_path(p, c); }
     }
     fn oval(&self, w: &mut Window, c: Rgba, at: (f32, f32), r: (f32, f32)) { self.round(w, c, at, r, (0., 1.), None) }
@@ -238,7 +582,56 @@ fn paint_heart(w: &mut Window, v: &View, x: f32, y: f32, r: f32, c: Rgba) {
     p.move_to(q(0., 0.9)); p.cubic_bezier_to(q(0., -0.35), q(-1.5, -0.1), q(-0.75, -1.25)); p.cubic_bezier_to(q(0., 0.9), q(0.75, -1.25), q(1.5, -0.1)); p.close();
     if let Ok(p) = p.build() { w.paint_path(p, c); }
 }
-/// The room without its cats.
+/// Draw one treat, fish or catnip at `(x, y)` with scale `sc` and alpha `al`.
+fn paint_goodie(w: &mut Window, v: &View, k: &Paint, kind: GoodieKind, x: f32, y: f32, sc: f32, al: f32, t: f32, still: bool) {
+    match kind {
+        GoodieKind::Treat => {
+            let body = faded(mix(k.spark, k.pot, 0.48), al);
+            let hi = faded(mix(k.spark, k.bed_in, 0.65), al);
+            v.oval(w, body, (x - 1. * sc, y), (6.8 * sc, 4.2 * sc));
+            v.shape(w, body, &[(x + 4.2 * sc, y), (x + 8.6 * sc, y - 3.6 * sc), (x + 8.6 * sc, y + 3.6 * sc)]);
+            v.oval(w, hi, (x - 2.5 * sc, y - 1.2 * sc), (1.7 * sc, 1.1 * sc));
+        }
+        GoodieKind::Fish => {
+            let body = faded(mix(k.love, k.spark, 0.32), al);
+            let belly = faded(k.bed_in, al * 0.72);
+            let eye = faded(rgb(0x1f1b24), al);
+            v.shape(w, body, &[(x + 7.5 * sc, y), (x + 14.5 * sc, y - 5.2 * sc), (x + 12.6 * sc, y), (x + 14.5 * sc, y + 5.2 * sc)]);
+            v.oval(w, body, (x, y), (10.5 * sc, 5.4 * sc));
+            v.oval(w, belly, (x - 0.5 * sc, y + 1.8 * sc), (6.2 * sc, 2.2 * sc));
+            v.oval(w, eye, (x - 5.8 * sc, y - 1. * sc), (1.3 * sc, 1.3 * sc));
+        }
+        GoodieKind::Catnip => {
+            let leaf1 = faded(k.leaf, al);
+            let leaf2 = faded(mix(k.leaf, k.spark, 0.28), al);
+            v.oval(w, leaf1, (x - 5. * sc, y + 0.5 * sc), (5.5 * sc, 3.2 * sc));
+            v.oval(w, leaf2, (x + 4.5 * sc, y + 0.8 * sc), (5.2 * sc, 3. * sc));
+            v.oval(w, leaf1, (x, y - 3. * sc), (4.4 * sc, 5.2 * sc));
+            if !still {
+                for j in 0..2 {
+                    let u = (t * 0.9 + j as f32 * 0.5).fract();
+                    let wx = x + ((t * 2. + j as f32 * 2.5).sin() * 4.5) * sc;
+                    v.oval(w, faded(leaf2, al * 0.45 * (1. - u)), (wx, y - (6. + u * 16.) * sc), ((2.5 + u * 2.2) * sc, (1.8 + u * 1.6) * sc));
+                }
+            }
+        }
+    }
+}
+fn paint_yarn(w: &mut Window, v: &View, k: &Paint, y: &Yarn, hover: bool) {
+    v.line(w, k.love, 2.0, &y.trail);
+    let sh_a = 0.16 * (1. - y.z / 180.).clamp(0.3, 1.);
+    let sh_s = (1. - y.z / 260.).clamp(0.65, 1.);
+    v.oval(w, faded(rgb(0), sh_a), (y.x, y.y + 4.), (YARN_R * sh_s, 4.5 * sh_s));
+    let cy = y.y - y.z - 6.;
+    if y.held || hover { v.round(w, faded(k.spark, 0.75), (y.x, cy), (YARN_R + 3., YARN_R + 3.), (0., 1.), Some(1.6)); }
+    v.oval(w, k.love, (y.x, cy), (YARN_R, YARN_R));
+    let dark = mix(k.love, k.text, 0.28);
+    let light = mix(k.love, k.bed_in, 0.4);
+    v.rot_arc(w, dark, (y.x, cy), (YARN_R * 0.92, 4.2), y.angle, (0.05, 0.52), 1.3);
+    v.rot_arc(w, dark, (y.x, cy), (YARN_R * 0.92, 8.2), y.angle + 0.9, (0.52, 0.98), 1.3);
+    v.rot_arc(w, light, (y.x, cy), (YARN_R * 0.78, 5.2), y.angle - 0.7, (0.12, 0.56), 1.2);
+}
+/// The room without its cats (and without the yarn ball, which is live and depth-sorted with the cats).
 fn paint_room(w: &mut Window, v: &View, k: &Paint, light: bool) {
     let far = 4000.;
     v.band(w, -far, HORIZON, k.wall); v.band(w, HORIZON, ROOM_H + far, k.floor); v.band(w, HORIZON - 9., HORIZON, k.base);
@@ -267,9 +660,8 @@ fn paint_room(w: &mut Window, v: &View, k: &Paint, light: bool) {
     for (a, len) in [(-62f32, 88.), (-34., 112.), (-8., 124.), (20., 116.), (50., 92.)] { let (s, c) = a.to_radians().sin_cos(); let (tx, ty) = (905. + s * len, 306. - c * len); let (nx, ny) = (c * 13., s * 13.); let (mx, my) = (905. + s * len * 0.55, 306. - c * len * 0.55);
         let mut p = PathBuilder::fill(); p.move_to(v.p(905., 306.)); p.curve_to(v.p(tx, ty), v.p(mx + nx * 1.7, my + ny * 1.7)); p.curve_to(v.p(905., 306.), v.p(mx - nx * 1.7, my - ny * 1.7)); p.close(); if let Ok(p) = p.build() { w.paint_path(p, mix(k.leaf, k.wall, (a.abs() / 62.) * 0.22)); } }
     v.shape(w, k.pot, &[(877., 304.), (933., 304.), (925., 350.), (885., 350.)]); v.quad(w, 873., 300., 64., 10., mix(k.pot, k.text, 0.1));
-    // the rug, a ball of yarn, the cushion
+    // the rug and the cushion
     v.oval(w, k.rug, (480., 486.), (252., 47.)); v.round(w, k.rug_in, (480., 486.), (232., 40.), (0., 1.), Some(3.)); v.oval(w, mix(k.rug, k.rug_in, 0.35), (480., 486.), (160., 26.));
-    v.round(w, k.love, (372., 528.), (46., 7.), (0.05, 0.45), Some(1.6)); v.oval(w, k.love, (348., 522.), (12., 12.)); for r in [4., 8.] { v.round(w, mix(k.love, k.text, 0.25), (348., 522.), (12., r), (0.52, 0.98), Some(1.2)); }
     v.oval(w, faded(rgb(0), 0.16), (BED.0, BED.1 + 9.), (90., 21.)); v.oval(w, k.bed, (BED.0, BED.1), (84., 23.)); v.oval(w, k.bed_in, (BED.0, BED.1 - 3.), (69., 15.));
 }
 /// The cushion's near edge, over the cat in it.
@@ -284,27 +676,59 @@ impl Lounge {
     fn paint(&self, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
         let (v, k, room) = (View::of(b), Paint::of(self.light), &self.room);
         paint_room(w, &v, &k, self.light);
-        let mut order: Vec<usize> = (0..room.cats.len()).collect(); order.sort_by(|a, b| room.cats[*a].y.total_cmp(&room.cats[*b].y));
-        let mut rim = false;
-        for &i in &order {
-            let c = &room.cats[i];
-            if !rim && c.y > BED.1 + 1. { paint_rim(w, &v, &k); rim = true; }
-            let (s, fx) = (room.size_at(c.y), room.fx(c));
-            v.oval(w, faded(rgb(0), 0.15), (c.x + 1., c.y - 1.), (s * 0.3, s * 0.055));
-            let Some(rig) = self.rigs.get(i).and_then(|r| r[(c.act == Act::Nap && c.joy <= HAPPY) as usize].as_ref()) else { continue };
-            let at = Bounds { origin: v.p(c.x - s / 2., c.y - s * 62. / 64.), size: size(px(s * v.s), px(s * v.s)) };
-            art::report(&format!("lounge:{}", c.who.id), at, w.scale_factor());
-            art::paint_cat_fx(w, at, rig, if room.still { 0. } else { (room.t + c.phase) * 1000. }, s * v.s, 1., fx);
-            // purrs: two waves off each side
-            if c.joy > PURR && !room.still { for j in 0..2 { let u = (room.t * 1.3 + j as f32 * 0.5).fract(); let r = s * (0.42 + 0.2 * u); let col = faded(k.love, 0.5 * (1. - u) * ((c.joy - PURR) / (1. - PURR)).min(1.)); for (a, z) in [(-0.07, 0.07), (0.43, 0.57)] { v.round(w, col, (c.x, c.y - s * 0.42), (r, r), (a, z), Some(2.2)); } } }
+        // depth-sort cats, floor goodies, yarn and the bed rim by their ground y
+        enum DrawItem { Cat(usize), Goodie(usize), Yarn, Rim }
+        let mut draw: Vec<(f32, DrawItem)> = Vec::with_capacity(room.cats.len() + room.goodies.len() + 2);
+        for (i, c) in room.cats.iter().enumerate() { draw.push((c.y, DrawItem::Cat(i))); }
+        for (i, g) in room.goodies.iter().enumerate() { draw.push((g.y, DrawItem::Goodie(i))); }
+        draw.push((room.yarn.y + 2., DrawItem::Yarn));
+        draw.push((BED.1 + 1., DrawItem::Rim));
+        draw.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let hover_yarn = room.hand.is_some_and(|(x, y)| room.hit_yarn(x, y));
+        for (_, item) in draw {
+            match item {
+                DrawItem::Rim => paint_rim(w, &v, &k),
+                DrawItem::Yarn => paint_yarn(w, &v, &k, &room.yarn, hover_yarn),
+                DrawItem::Goodie(i) => {
+                    let g = &room.goodies[i];
+                    let al = if g.kind == GoodieKind::Catnip { ((NIP_LIFE - (room.t - g.born)) / 1.2).clamp(0., 1.) } else { 1. };
+                    let sc = (1. - g.eat * 0.72).max(0.25);
+                    let sh_r = match g.kind { GoodieKind::Fish => 11., _ => 7. } * sc * (1. - g.z / 260.).clamp(0.55, 1.);
+                    v.oval(w, faded(rgb(0), 0.14 * al), (g.x, g.y + 2.), (sh_r, sh_r * 0.32));
+                    paint_goodie(w, &v, &k, g.kind, g.x, g.y - g.z - 3., sc, al, room.t, room.still);
+                }
+                DrawItem::Cat(i) => {
+                    let c = &room.cats[i];
+                    let (s, fx) = (room.size_at(c.y), room.fx(c));
+                    v.oval(w, faded(rgb(0), 0.15), (c.x + 1., c.y - 1.), (s * 0.3, s * 0.055));
+                    let Some(rig) = self.rigs.get(i).and_then(|r| r[(c.act == Act::Nap && c.joy <= HAPPY) as usize].as_ref()) else { continue };
+                    let at = Bounds { origin: v.p(c.x - s / 2., c.y - s * 62. / 64.), size: size(px(s * v.s), px(s * v.s)) };
+                    art::report(&format!("lounge:{}", c.who.id), at, w.scale_factor());
+                    art::paint_cat_fx(w, at, rig, if room.still { 0. } else { (room.t + c.phase) * 1000. }, s * v.s, 1., fx);
+                    // purrs: two waves off each side
+                    if c.joy > PURR && !room.still { for j in 0..2 { let u = (room.t * 1.3 + j as f32 * 0.5).fract(); let r = s * (0.42 + 0.2 * u); let col = faded(k.love, 0.5 * (1. - u) * ((c.joy - PURR) / (1. - PURR)).min(1.)); for (a, z) in [(-0.07, 0.07), (0.43, 0.57)] { v.round(w, col, (c.x, c.y - s * 0.42), (r, r), (a, z), Some(2.2)); } } }
+                }
+            }
         }
-        if !rim { paint_rim(w, &v, &k); }
+        // crumbs & catnip puffs
+        for p in &room.crumbs {
+            let u = (room.t - p.born) / CRUMB_S;
+            let col = match p.kind { GoodieKind::Treat => mix(k.spark, k.pot, 0.45), GoodieKind::Fish => mix(k.love, k.spark, 0.35), GoodieKind::Catnip => k.leaf };
+            v.oval(w, faded(col, (1. - u).clamp(0., 1.)), (p.x, p.y), (2.4, 2.4));
+        }
+        // hearts & sparkles
         for h in &room.hearts {
             let u = (room.t - h.born) / HEART_S; let (x, y) = if room.still { (h.x, h.y) } else { (h.x + 7. * (h.sway + u * 5.).sin(), h.y - 58. * u * (2. - u)) };
             let (a, r) = ((1. - u).min(u * 8.).clamp(0., 1.), (room.size * 0.075).clamp(5., 10.) * (0.7 + 0.5 * (u * 4.).min(1.)));
             if h.spark { let c = faded(k.spark, a); v.shape(w, c, &[(x, y - r * 1.3), (x + r * 0.3, y - r * 0.3), (x + r * 1.3, y), (x + r * 0.3, y + r * 0.3), (x, y + r * 1.3), (x - r * 0.3, y + r * 0.3), (x - r * 1.3, y), (x - r * 0.3, y - r * 0.3)]); } else { paint_heart(w, &v, x, y, r, faded(k.love, a)); }
         }
+        // held treat/fish/catnip preview beside the cursor
+        if let Some((hx, hy)) = room.hand {
+            let held_kind = match room.tool { Tool::Treat => Some(GoodieKind::Treat), Tool::Fish => Some(GoodieKind::Fish), Tool::Catnip => Some(GoodieKind::Catnip), _ => None };
+            if let Some(gk) = held_kind { paint_goodie(w, &v, &k, gk, hx + 14., hy - 8., 0.9, 0.92, room.t, true); }
+        }
         // names under the cats; in a crowd only the one under the hand and the happy ones
+        let mut order: Vec<usize> = (0..room.cats.len()).collect(); order.sort_by(|a, b| room.cats[*a].y.total_cmp(&room.cats[*b].y));
         let under = room.hand.and_then(|(x, y)| room.hit(x, y)); let fs = crate::scale::tpx(11.);
         for &i in &order {
             let c = &room.cats[i]; let hot = under == Some(i) || c.joy > HAPPY;
@@ -326,20 +750,61 @@ impl Render for Lounge {
         if window.is_window_active() { window.request_animation_frame(); }
         else { cx.spawn_in(window, async move |this, cx| { cx.background_executor().timer(art::CAT_STEP).await; let _ = this.update(cx, |_, cx| cx.notify()); }).detach(); }
         let says = match self.room.gladdest() {
-            Some(g) => tf(if g.joy > PURR { "cat.lounge.purrs" } else { "cat.lounge.likes" }, &[("name", crate::streamer::shown(&g.who.name).into())]),
-            None if self.room.pets == 0 => t("cat.lounge.hint"), None => String::new() };
+            Some(g) => {
+                let name = crate::streamer::shown(&g.who.name);
+                let key = if g.nip > 0. { "cat.lounge.zoomies" }
+                else if g.last_act == LastAct::Treat && self.room.t - g.last < 3.0 { "cat.lounge.ate.treat" }
+                else if g.last_act == LastAct::Fish && self.room.t - g.last < 3.5 { "cat.lounge.ate.fish" }
+                else if g.last_act == LastAct::Yarn && self.room.t - g.last < 2.5 { "cat.lounge.yarn" }
+                else if g.joy > PURR { "cat.lounge.purrs" }
+                else { "cat.lounge.likes" };
+                tf(key, &[("name", name.into())])
+            }
+            None if self.room.pets == 0 && self.room.treats == 0 => match self.room.tool {
+                Tool::Pet => t("cat.lounge.hint"),
+                Tool::Yarn => t("cat.lounge.hint.yarn"),
+                Tool::Treat | Tool::Fish | Tool::Catnip => t("cat.lounge.hint.treat"),
+            },
+            None => String::new(),
+        };
         /* i18n-ok: a ctl id */ let back = crate::ui::with_rect(div().id("lounge-back"), || "ui:Lounge back".to_string()).flex().items_center().gap_1().px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().border_color(c("line")).bg(c("raise")).hover(|s| s.bg(c("panel")))
             .child(crate::ui::ic(light, "chevron-left", 13., "dim")).child(trs("Back")).on_click({ let root = self.root.clone(); move |_, _, cx| { let _ = root.update(cx, |b, cx| { escape(b, cx); }); } });
-        let pets = self.room.pets;
+        let cur_tool = self.room.tool;
+        let tools = [
+            (Tool::Pet, "lounge-tool-pet", "ui:Lounge pet", "cat.lounge.tool.pet"), /* i18n-ok: a ctl id */
+            (Tool::Treat, "lounge-tool-treat", "ui:Lounge treat", "cat.lounge.tool.treat"), /* i18n-ok: a ctl id */
+            (Tool::Fish, "lounge-tool-fish", "ui:Lounge fish", "cat.lounge.tool.fish"), /* i18n-ok: a ctl id */
+            (Tool::Catnip, "lounge-tool-catnip", "ui:Lounge catnip", "cat.lounge.tool.catnip"), /* i18n-ok: a ctl id */
+            (Tool::Yarn, "lounge-tool-yarn", "ui:Lounge yarn", "cat.lounge.tool.yarn"), /* i18n-ok: a ctl id */
+        ];
+        let mut bar = div().flex_shrink_0().flex().items_center().gap_1();
+        for (tool, id, ctl, key) in tools {
+            let on = cur_tool == tool;
+            let b = crate::ui::with_rect(div().id(id), move || ctl.to_string()).px_2().py_1().text_size(crate::scale::tpx(11.)).cursor_pointer().border_1()
+                .bg(if on { c("accent") } else { c("raise") }).text_color(if on { c("on-accent") } else { c("text") }).border_color(if on { c("accent") } else { c("line") })
+                .when(!on, |s| s.hover(|h| h.bg(c("panel"))))
+                .child(t(key)).on_click(cx.listener(move |this, _, _, _| this.room.set_tool(tool)));
+            bar = bar.child(b);
+        }
+        let (pets, treats) = (self.room.pets, self.room.treats);
+        let counts = match (pets > 0, treats > 0) {
+            (true, true) => format!("{} · {}", tf("cat.lounge.pets", &[("n", (pets as u64).into())]), tf("cat.lounge.treats", &[("n", (treats as u64).into())])),
+            (true, false) => tf("cat.lounge.pets", &[("n", (pets as u64).into())]),
+            (false, true) => tf("cat.lounge.treats", &[("n", (treats as u64).into())]),
+            (false, false) => String::new(),
+        };
         let (me, area) = (cx.entity(), self.area.clone());
         div().id("cat-lounge").size_full().flex().flex_col().bg(c("bg")).text_color(c("text"))
             .child(div().flex_shrink_0().h(crate::scale::tpx(40.)).px_3().flex().items_center().gap_3().border_b_1().border_color(c("line")).child(back)
                 .child(div().font_weight(FontWeight::BOLD).whitespace_nowrap().child(t("cat.lounge.title")))
+                .child(bar)
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(says))
-                .children((pets > 0).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(tf("cat.lounge.pets", &[("n", (pets as u64).into())])))))
+                .children((!counts.is_empty()).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(counts))))
             .child(div().id("cat-room").flex_1().min_h_0().relative().overflow_hidden().cursor(CursorStyle::PointingHand)
-                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| { let (x, y) = this.at(e.position); this.room.stroke(x, y, e.pressed_button == Some(MouseButton::Left)); }))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, _| { let (x, y) = this.at(e.position); this.room.pat(x, y); }))
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, _| { let (x, y) = this.at(e.position); this.room.move_to(x, y, e.pressed_button == Some(MouseButton::Left)); }))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, _| { let (x, y) = this.at(e.position); this.room.down(x, y); }))
+                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.room.release()))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.room.release()))
                 .on_hover(cx.listener(|this, over: &bool, _, _| if !*over { this.room.leave() }))
                 .child(canvas(move |b, _, _| area.set(b), move |b, _, window, cx| window.with_content_mask(Some(ContentMask { bounds: b }), |window| me.update(cx, |l, cx| l.paint(b, window, cx)))).absolute().inset_0().size_full()))
     }
@@ -367,7 +832,13 @@ pub fn keep(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let Some(l) = this.screens.lounge.clone() else { return };
     if !stays(&this.data, &l.read(cx).bot) { this.screens.lounge = None; return }
     let (now, light) = (who(&this.data), this.light());
-    l.update(cx, |l, _| { l.light = light; if l.room.cats.len() != now.len() || !l.room.cats.iter().map(|c| &c.who).eq(now.iter()) { let pets = l.room.pets; l.fill(now); l.room.pets = pets; } });
+    l.update(cx, |l, _| {
+        l.light = light;
+        if l.room.cats.len() != now.len() || !l.room.cats.iter().map(|c| &c.who).eq(now.iter()) {
+            let (pets, treats, tool, yarn) = (l.room.pets, l.room.treats, l.room.tool, l.room.yarn.clone());
+            l.fill(now); l.room.pets = pets; l.room.treats = treats; l.room.tool = tool; l.room.yarn = yarn;
+        }
+    });
 }
 /// Back, or Escape: out of the lounge to the Settings it was opened from. False when it was not open.
 pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool { let was = this.screens.lounge.take().is_some(); if was { cx.notify(); } was }
@@ -437,6 +908,49 @@ mod tests {
         for _ in 0..60 * 120 { still.tick(1. / 60.); }
         assert_eq!(still.cats.iter().map(|c| c.x).collect::<Vec<_>>(), at, "less motion: nobody strolls");
     }
+    #[test] fn treats_fish_and_catnip_are_chased_and_enjoyed() {
+        // treat: cat walks over, eats it, gains joy, hearts and treats count
+        let mut r = Room::new(cats(3), false);
+        r.set_tool(Tool::Treat); assert!(r.down(400., 470.));
+        assert_eq!(r.goodies.len(), 1);
+        for _ in 0..60 * 4 { r.tick(1. / 60.); }
+        assert!(r.treats >= 1 && r.goodies.is_empty(), "treat eaten: treats={} left={}", r.treats, r.goodies.len());
+        assert!(r.cats.iter().any(|c| c.treats >= 1 && c.last_act == LastAct::Treat));
+        // fish: wakes a napping cat nearby and makes it purr
+        let mut r = Room::new(cats(2), false);
+        assert_eq!(r.cats[1].act, Act::Nap);
+        r.set_tool(Tool::Fish); r.down(BED.0 - 40., BED.1 + 10.);
+        for _ in 0..60 * 3 { r.tick(1. / 60.); }
+        assert!(r.cats[1].act != Act::Nap && r.cats[1].treats >= 1 && r.cats[1].joy > PURR, "fish woke cat 1: {:?}", r.cats[1]);
+        // catnip: triggers zoomies and expires after NIP_LIFE
+        let mut r = Room::new(cats(2), false);
+        r.set_tool(Tool::Catnip); r.down(480., 490.);
+        for _ in 0..60 * 2 { r.tick(1. / 60.); }
+        assert!(r.cats[0].nip > 0. && r.cats[0].last_act == LastAct::Catnip, "catnip zoomies: {}", r.cats[0].nip);
+        for _ in 0..60 * 8 { r.tick(1. / 60.); }
+        assert!(r.goodies.is_empty(), "catnip expired");
+        // even in a crowd (> 8 cats), a cat runs to eat a treat and returns home
+        let mut r = Room::new(cats(15), false);
+        r.set_tool(Tool::Treat); r.down(480., 430.);
+        for _ in 0..60 * 4 { r.tick(1. / 60.); }
+        assert!(r.treats >= 1, "crowd cat ate treat");
+    }
+    #[test] fn the_ball_of_yarn_can_be_flung_and_cats_bat_it() {
+        let mut r = Room::new(cats(3), false);
+        let (x0, y0) = (r.yarn.x, r.yarn.y);
+        // grab yarn directly in Pet mode and fling it toward cat 0
+        assert!(r.down(x0, y0 - 6.) && r.yarn.held);
+        r.tick(0.02); r.move_to(x0 + 30., y0 - 12., true);
+        r.tick(0.02); r.move_to(x0 + 60., y0 - 18., true);
+        r.release();
+        assert!(!r.yarn.held && r.yarn.vx.hypot(r.yarn.vy) > 50.);
+        for _ in 0..60 * 5 { r.tick(1. / 60.); }
+        assert!(r.bats >= 1, "a cat chased and batted the yarn ball (bats={})", r.bats);
+        assert!((44. ..=ROOM_W - 44.).contains(&r.yarn.x) && (FLOOR_Y0..=FLOOR_Y1).contains(&r.yarn.y));
+        // yarn tool mode kicks yarn toward clicked floor point
+        r.set_tool(Tool::Yarn); r.down(700., 450.);
+        assert!(r.yarn.vx.hypot(r.yarn.vy) > 50.);
+    }
     #[test] fn the_cats_are_the_bots_with_this_one_first() {
         let d = json!({"bot":{"kind":"bot","id":"b2","tab":"settings","name":"Moss","look":9,"color":"#6fd3a0"},"bots":[{"id":"h1|b1","name":"Bub","look":3,"color":"","uber":true},{"id":"h1|b2","name":"Moss","look":9,"color":"#6fd3a0"},{"id":"h1|b3","name":"Pixel","look":20,"color":""}]});
         assert_eq!(who(&d).iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["Moss", "Bub", "Pixel"]); assert_eq!(who(&d)[0].color, "#6fd3a0");
@@ -493,6 +1007,25 @@ mod tests {
                     }
                     let (joy, pets, hearts) = room.read_with(cx, |l, _| (l.room.cats[0].joy, l.room.pets, l.room.hearts.len())).unwrap();
                     assert!(joy > HAPPY && pets > 0 && hearts > 0, "{n} cats: joy {joy}, {pets} pets, {hearts} hearts");
+                    // also test tossing a treat and rolling yarn through the toolbar buttons
+                    if n == 2 {
+                        click(cx, "ui:Lounge treat"); frame(cx);
+                        any.update(cx, |_, w, cx| {
+                            let l = room.read(cx); let v = View::of(l.area.get()); let position = v.p(480., 480.);
+                            w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                            w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                        }).unwrap();
+                        frame(cx);
+                        assert!(!room.read_with(cx, |l, _| l.room.goodies.is_empty()).unwrap(), "treat dropped");
+                        click(cx, "ui:Lounge yarn"); frame(cx);
+                        any.update(cx, |_, w, cx| {
+                            let l = room.read(cx); let v = View::of(l.area.get()); let position = v.p(620., 460.);
+                            w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                            w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { position, button: MouseButton::Left, click_count: 1, ..Default::default() }), cx);
+                        }).unwrap();
+                        frame(cx);
+                        assert!(room.read_with(cx, |l, _| l.room.yarn.vx.hypot(l.room.yarn.vy) > 50.).unwrap(), "yarn rolled");
+                    }
                     // out by Escape, by Back, or by another tab: nothing is kept, so nothing asks for a frame
                     let gone = room.downgrade(); drop(room);
                     match n { 1 => window.update(cx, |a, w, cx| a.close_popup(&crate::ClosePopup, w, cx)).unwrap(), 2 => click(cx, "ui:Lounge back"), _ => window.update(cx, |a, _, cx| { a.data["bot"]["tab"] = json!("status"); cx.notify(); }).unwrap() }
