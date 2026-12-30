@@ -64,8 +64,10 @@ these fields with any other settings, using project-relative paths.
 }
 ```
 
-Local visibility choices override project defaults. Hiding an entry is
-independent of deleting a file or changing what an assembly contains.
+The plus and minus controls, and an agent's `mech_tab`, change one list the
+hub keeps for the project (`.backplane/mech-tab.json`), over these defaults.
+Every window and thread shows it. Hiding an entry is independent of deleting a
+file or changing what an assembly contains.
 
 ## Set a question aside
 

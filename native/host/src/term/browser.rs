@@ -604,7 +604,9 @@ pub async fn preview(hub: &Arc<Hub>, thread: &str, name: &str, args: &Value) -> 
     b.wait_turn(&owner).await;
     // preview_open / preview_navigate bring the Browser tab forward in the thread's viewer, as their turn comes (and on paired machines); not while the
     // person still has the page, as the call is refused
-    if matches!(name, "preview_open" | "preview_navigate") && b.drive_of(&owner).await.is_empty() {
+    if matches!(name, "preview_open" | "preview_navigate") && b.drive_of(&owner).await.is_empty()
+        // (nor in the place of a model the person is looking at)
+        && crate::present::viewer::show_waits("browser", "", "", &crate::files::kicad::watch::viewer_state(thread).1).is_none() {
         hub.push_all(&json!({"t":"view","thread":thread,"kind":"browser","path":""}));
         let (h, ann) = (hub.clone(), json!({"thread": thread, "path": "", "kind": "browser"}));
         tokio::spawn(async move { h.far_announce("viewer.show", &ann).await });

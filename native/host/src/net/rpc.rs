@@ -705,7 +705,7 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
         // an agent here showed a drawing: the windows of the owner's other machines show it too (their thread is this one through the link)
         "viewer.show" => {
             let g = |k: &str| o["p"][k].as_str().unwrap_or("").to_string();
-            if !g("thread").is_empty() && !g("kind").is_empty() { hub.push_all(&json!({"t":"view","thread": far::id(&link, &g("thread")),"path": g("path"),"kind": g("kind")})); }
+            if !g("thread").is_empty() && !g("kind").is_empty() { hub.push_all(&json!({"t":"view","thread": far::id(&link, &g("thread")),"path": g("path"),"kind": g("kind"),"asked": o["p"]["asked"] == true})); }
             return json_reply(&json!({"t":"reply","ok":true}))
         }
         // an agent there opened a link: the window here that shows its thread opens it (files/openlink.rs)

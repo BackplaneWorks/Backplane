@@ -31,7 +31,13 @@ Without a valid setting, Backplane chooses an assembly-named model, then
 the first model in the sorted list. Assembly names contain `assembl` or
 end in `-asm`, ignoring case and the file extension.
 
-A part you or an agent explicitly open takes precedence over this default.
+The list an agent keeps with `mech_tab`, and the + and - of the parts list
+and Project Home, go over this setting. They are kept on this machine in
+`.backplane/mech-tab.json` in the project's main checkout:
+`{"main", "show", "hide", "only"}`. Git does not track the file.
+
+A part you open, or ask an agent to show, takes precedence over this default
+and stays the thread's choice, also while its file is briefly missing.
 Open **Renders** and use **Refresh** to reread the setting and the parts
 list without replacing the model already selected in the thread. The
 setting applies when no model has been chosen.

@@ -34,8 +34,13 @@ or ask the agent:
 
 > Show `vendor/spacer.step` on the Mech tab without changing it.
 
-The agent can use `viewer_show` with the file's absolute path and
-`kind: "mech"`. The viewer follows saves to that file (and live MCP edits when opened in embedded SolidCraft). Copy or export it
+The agent does this with `mech_tab`. You can also tell it what the tab
+should hold: "keep only the arm and the gripper on the Mech tab", "open it
+on the full assembly", "take the old bracket off". The list belongs to the
+project, so every thread and window has the same one and it is still there
+after a restart. A model you are looking at changes only when you pick
+another or ask for one. An agent that finishes a part on its own says so
+and leaves your view alone. The viewer follows saves to that file (and live MCP edits when opened in embedded SolidCraft). Copy or export it
 into `mech/` if you also want it in the project's parts list. The **3D**
 tab is for the KiCad board; standalone models belong on **Mech**.
 

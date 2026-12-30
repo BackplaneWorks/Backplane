@@ -56,6 +56,13 @@ pub fn command<'a>(tool: &'a str, args: &'a Value) -> &'a str {
 }
 /// Shows another tab and leaves the design that is open as it is, unsaved edits and all (SolidCraft gives every file its own tab).
 pub fn switches_tab(tool: &str, args: &Value) -> bool { matches!(command(tool, args), "open" | "doc.open" | "document.activate") }
+/// Opens a file by its path.
+pub fn opens_file(tool: &str, args: &Value) -> bool { matches!(command(tool, args), "open" | "doc.open") }
+/// Changes which tab SolidCraft's window has in front, by itself or somewhere in a batch or a script.
+pub fn moves_window(tool: &str, args: &Value) -> bool {
+    let named = |a: &str| ["document.activate", "doc.open", "file.new"].iter().any(|c| a.contains(&format!("\"{c}\"")) || a.contains(&format!("'{c}'")) || a.contains(&format!("\\\"{c}\\\"")));
+    command(tool, args) == "document.activate" || (matches!(tool, "batch" | "run_script") && named(&args.to_string()))
+}
 /// Starts an empty design: in the open one's place, dropping its unsaved edits, unless `new_tab` is true.
 pub fn starts_design(tool: &str, args: &Value) -> bool { matches!(command(tool, args), "new_design" | "file.new") }
 pub fn in_new_tab(tool: &str, mut args: Value) -> Value {

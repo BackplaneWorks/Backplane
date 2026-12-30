@@ -19,10 +19,10 @@ fn stem(p: &str) -> String { let f = p.rsplit('/').next().unwrap_or(p); f.rsplit
 fn default_part(ps: &[String]) -> Option<&String> {
     ps.iter().find(|p| { let n = stem(p).to_ascii_lowercase(); n.contains("assembl") || n.ends_with("-asm") }).or_else(|| ps.first())
 }
-/// The project's own choice of the file Mech opens on (`.backplane.json` `"mech"`, a path from the root).
+/// The project's own choice of the file Mech opens on (the tab's list, solidcraft/mechtab.rs, else `.backplane.json` `"mech"`; a path from the root).
 pub fn mech_primary(root: &str) -> String {
     if root.is_empty() { return String::new() }
-    std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
+    read_mech_manifest(root, false)["mech"].as_str().unwrap_or("").to_string()
 }
 fn read_mech_manifest(root: &str, far: bool) -> Value {
     let manifest = std::path::Path::new(root).join(".backplane.json");
@@ -30,7 +30,8 @@ fn read_mech_manifest(root: &str, far: bool) -> Value {
         .then(|| std::fs::read_to_string(manifest).ok())
         .flatten()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .unwrap_or_default()
+        .map(|v| if far { v } else { crate::solidcraft::mechtab::over(root, v) })
+        .unwrap_or_else(|| if far { Value::Null } else { crate::solidcraft::mechtab::over(root, Value::Null) })
 }
 fn manifest_stamp(root: &str) -> Option<(u64, i128)> {
     if root.is_empty() { return None }
@@ -39,8 +40,20 @@ fn manifest_stamp(root: &str) -> Option<(u64, i128)> {
     let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
     Some((m.len(), t))
 }
-fn mech_pick_with(c: &crate::solidcraft::catalog::Catalog, primary: &str, ps: &[String], chosen: &str) -> Option<String> {
+/// The file Mech opens on by itself. What the tab's list left out (solidcraft/mechtab.rs) is no choice while there is another.
+fn mech_pick_with(c: &crate::solidcraft::catalog::Catalog, config: &Value, ps: &[String], chosen: &str) -> Option<String> {
     if let Some(p) = ps.iter().find(|p| p.as_str() == chosen) { return Some(p.clone()) }
+    let primary = config["mech"].as_str().unwrap_or("");
+    let names = |k: &str| config[k].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<std::collections::HashSet<_>>();
+    let (hide, show, only) = (names("mechHide"), names("mechShow"), config["mechOnly"] == true);
+    let listed: Vec<String>;
+    let ps = if only || !hide.is_empty() {
+        let assembly = |p: &str| c.get(p).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Assembly);
+        let of = |f: &dyn Fn(&str) -> bool| ps.iter().filter(|p| f(p.as_str())).cloned().collect::<Vec<String>>();
+        let on = of(&|p| show.contains(p) || p == primary || (!only && !hide.contains(p) && assembly(p)));
+        listed = if on.is_empty() { of(&|p| !hide.contains(p)) } else { on };
+        if listed.is_empty() { ps } else { &listed[..] }
+    } else { ps };
     if let Some(p) = ps.iter().find(|p| !primary.is_empty() && p.as_str() == primary) { return Some(p.clone()) }
     if let Some(top) = c.default_rel("").filter(|r| c.get(r).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Assembly) && ps.contains(r)) { return Some(top) }
     use crate::solidcraft::catalog::Role;
@@ -53,10 +66,9 @@ fn mech_pick_with(c: &crate::solidcraft::catalog::Catalog, primary: &str, ps: &[
 pub fn mech_pick(root: &str, ps: &[String], chosen: &str) -> Option<String> {
     if let Some(p) = ps.iter().find(|p| p.as_str() == chosen) { return Some(p.clone()) }
     let (r, l, c) = (root.to_string(), ps.to_vec(), chosen.to_string());
-    offdisk::kept("mech-pick", &format!("{root}\n{chosen}\n{}", ps.join("\n")), offdisk::LATE, move || {
+    offdisk::kept_at("mech-pick", &format!("{root}\n{chosen}\n{}", ps.join("\n")), offdisk::LATE, crate::solidcraft::mechtab::generation(), move || {
         let cat = crate::solidcraft::catalog::scan_arc(&r);
-        let primary = mech_primary(&r);
-        mech_pick_with(&cat, &primary, &l, &c)
+        mech_pick_with(&cat, &read_mech_manifest(&r, false), &l, &c)
     }).unwrap_or_else(|| ps.first().cloned())
 }
 fn mech_back_with(m: &mut Value, c: &crate::solidcraft::catalog::Catalog, ps: &[String], prev: &str) {
@@ -66,8 +78,7 @@ fn mech_back_with(m: &mut Value, c: &crate::solidcraft::catalog::Catalog, ps: &[
 }
 fn mech_json_with(root: &str, sel: &str, c: &crate::solidcraft::catalog::Catalog, config: &Value, ps: &[String], chosen: &str) -> Value {
     use crate::solidcraft::catalog::{self, Role};
-    let primary_raw = config.get("mech").and_then(Value::as_str).unwrap_or("");
-    let cur = mech_pick_with(c, primary_raw, ps, chosen);
+    let cur = mech_pick_with(c, config, ps, chosen);
     // The shelf is a projection of the catalog, never a new file source.
     // Unknown paths in a project manifest cannot add files or grant access.
     let extra: std::collections::HashSet<&str> = config["mechShow"].as_array().into_iter()
@@ -75,13 +86,15 @@ fn mech_json_with(root: &str, sel: &str, c: &crate::solidcraft::catalog::Catalog
     let primary = config["mech"].as_str().filter(|v| ps.iter().any(|p| p == v));
     let assembly = |p:&str| c.get(p).is_some_and(|e| e.role == Role::Assembly);
     let fallback = if primary.is_none() && !ps.iter().any(|p| assembly(p)) {
-        mech_pick_with(c, primary_raw, ps, "")
+        mech_pick_with(c, config, ps, "")
     } else { None };
+    let hidden: std::collections::HashSet<&str> = config["mechHide"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let only = config["mechOnly"] == true;
     let row = |p: &str| -> Value {
         let mut r = match c.get(p) { Some(e) => catalog::entry_json(c, e), None => {
             let label = stem(p); json!({"value": p, "label": label, "file": crate::files::fm::last(p), "dir": p.rsplit_once('/').map_or("", |x| x.0), "role": "file", "kind": "File", "icon": "box", "group": "Files", "note": "", "error": "", "links": [], "usedBy": [], "exportOf": "", "instances": 0, "bytes": 0}) } };
         let o = r.as_object_mut().unwrap();
-        o.insert("onShelf".into(), json!(assembly(p) || primary == Some(p) || extra.contains(p) || fallback.as_deref() == Some(p)));
+        o.insert("onShelf".into(), json!(primary == Some(p) || extra.contains(p) || (!only && !hidden.contains(p) && (assembly(p) || fallback.as_deref() == Some(p)))));
         o.insert("on".into(), json!(cur.as_deref() == Some(p))); o.insert("folded".into(), json!(c.get(p).is_some_and(|e| e.role.folded())));
         o.insert("down".into(), json!(down_url(sel, p, false))); o.insert("downName".into(), json!(crate::files::fm::last(p)));
         r
@@ -97,8 +110,10 @@ fn mech_json_with(root: &str, sel: &str, c: &crate::solidcraft::catalog::Catalog
         else { ("", "") };
     let e = cur.as_deref().and_then(|p| c.get(p));
     let named = |p: &str| { let r = c.get(p); json!({"value": p, "label": stem(p), "role": r.map_or("missing", |e| e.role.key()), "kind": r.map_or("Missing", |e| e.role.label()), "icon": r.map_or("circle-x", |e| e.role.icon())}) };
-    let err = match e { Some(e) if e.role == Role::Broken => format!("Cannot open {}: {}", e.rel, e.error), _ => String::new() };
-    json!({"say": say, "note": note, "parts": chips, "rel": cur.clone().unwrap_or_default(), "busy": false, "render": "Create renders", "err": err,
+    // (the file chosen stays chosen while it is gone: a program saving it, a checkout)
+    let gone = cur.as_deref().filter(|p| e.is_none() && !root.is_empty() && !sel.contains('~') && !std::path::Path::new(&abs_of(root, p)).is_file());
+    let err = match (e, gone) { (Some(e), _) if e.role == Role::Broken => format!("Cannot open {}: {}", e.rel, e.error), (_, Some(p)) => format!("{p} is not there now. It opens when it is back, or pick another model."), _ => String::new() };
+    json!({"tab": !sel.contains('~'), "say": say, "note": note, "parts": chips, "rel": cur.clone().unwrap_or_default(), "busy": false, "render": "Create renders", "err": err,
         "name": cur.as_deref().map(stem).unwrap_or_default(), "path": cur.as_deref().map(|p| abs_of(root, p)).unwrap_or_default(), "shots": [], "empty": "",
         "down": cur.as_deref().map(|p| down_url(sel, p, false)).unwrap_or_default(), "downName": cur.as_deref().map(crate::files::fm::last).unwrap_or_default(),
         "role": e.map_or("file", |e| e.role.key()), "kind": e.map_or("File", |e| e.role.label()), "icon": e.map_or("box", |e| e.role.icon()), "info": e.map(|e| e.note()).unwrap_or_default(),
@@ -144,7 +159,9 @@ enum MechCacheKey {
         chosen: String,
         prev: String,
         manifest: Option<(u64, i128)>,
-        extra_chosen: bool,
+        tab: u64,
+        extras: Vec<String>,
+        extra_chosen: Option<bool>,
     },
     Far {
         root: String,
@@ -176,7 +193,7 @@ impl PartialEq for CachedMech { fn eq(&self, o: &Self) -> bool { self.mech_id ==
 fn cached_mech_page(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech {
     if sel.contains('~') || root.is_empty() { return mech_page_now(root, sel, chosen, prev) }
     let (key, (r, t, c, p)) = (format!("{root}\n{sel}\n{chosen}\n{prev}"), (root.to_string(), sel.to_string(), chosen.to_string(), prev.to_string()));
-    offdisk::kept("mech", &key, FILES_DIR_STAMP_MIN, move || mech_page_now(&r, &t, &c, &p)).filter(|_| !offdisk::waited("mech", &key)).unwrap_or_else(|| {
+    offdisk::kept_at("mech", &key, FILES_DIR_STAMP_MIN, crate::solidcraft::mechtab::generation(), move || mech_page_now(&r, &t, &c, &p)).filter(|_| !offdisk::waited("mech", &key)).unwrap_or_else(|| {
         let mut m = mech_json_with("", sel, &crate::solidcraft::catalog::Catalog::default(), &Value::Null, &[], "");
         if offdisk::waited("mech", &key) { m["say"] = json!(offdisk::words(root)); }
         CachedMech { key: MechCacheKey::Far { root: root.to_string(), sel: sel.to_string(), ps: vec![], chosen: chosen.to_string(), prev: prev.to_string() },
@@ -200,10 +217,10 @@ fn mech_page_now(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech 
         )
     } else {
         let (cat_gen, cat) = crate::solidcraft::catalog::scan_arc_swr(root);
-        let extra_chosen = !chosen.is_empty()
-            && is_model(chosen)
-            && cat.get(chosen).is_none()
-            && std::path::Path::new(&abs_of(root, chosen)).is_file();
+        let extras = crate::solidcraft::mechtab::extras(root, |p| cat.get(p).is_some());
+        // chosen from outside the catalog, and whether it is there now
+        let extra_chosen = (!chosen.is_empty() && is_model(chosen) && cat.get(chosen).is_none() && !extras.iter().any(|p| p == chosen))
+            .then(|| std::path::Path::new(&abs_of(root, chosen)).is_file());
         (
             MechCacheKey::Local {
                 cat_gen,
@@ -212,6 +229,8 @@ fn mech_page_now(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech 
                 chosen: chosen.to_string(),
                 prev: prev.to_string(),
                 manifest: manifest_stamp(root),
+                tab: crate::solidcraft::mechtab::generation(),
+                extras,
                 extra_chosen,
             },
             Some(cat),
@@ -231,8 +250,9 @@ fn mech_page_now(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech 
     let empty;
     let (c, ps): (&crate::solidcraft::catalog::Catalog, Vec<String>) = if let Some(ref cat) = cat_opt {
         let mut ps = cat.rels();
-        if matches!(key, MechCacheKey::Local { extra_chosen: true, .. }) {
-            ps.insert(0, chosen.to_string());
+        if let MechCacheKey::Local { extras, extra_chosen, .. } = &key {
+            ps.extend(extras.iter().cloned());
+            if extra_chosen.is_some() { ps.insert(0, chosen.to_string()); }
         }
         (cat.as_ref(), ps)
     } else {
@@ -240,8 +260,7 @@ fn mech_page_now(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech 
         (&empty, far_ps.unwrap_or_default())
     };
     let config = read_mech_manifest(root, far);
-    let primary_raw = config.get("mech").and_then(Value::as_str).unwrap_or("");
-    let (want, _) = mech_want_with(root, c, primary_raw, &ps, chosen);
+    let (want, _) = mech_want_with(root, c, &config, &ps, chosen);
     let mut m = mech_json_with(root, sel, c, &config, &ps, chosen);
     mech_back_with(&mut m, c, &ps, prev);
     let rel = s(&m, "rel").to_string();
@@ -298,13 +317,15 @@ pub fn show_refusal(kind: &str, path: &str, roots: &[String]) -> Option<String> 
 /// The source a Mech page asks the hub for: the part as a 3D model ("" with no part).
 /// A project's parts: listed from its folder here; a project on another machine from that machine's listing of its `mech/` (net/farfiles.rs:
 /// the first draw has none yet, the next has them), with the part an agent showed kept even before then. Here too a model asked for
-/// outside `mech/` (a board's GLB in build/, a vendor STEP anywhere) is kept first while it is there: viewer_show shows what it names (issue 1102).
+/// outside `mech/` (a board's GLB in build/, a vendor STEP anywhere) is kept first: viewer_show shows what it names (issue 1102). It is kept while its
+/// file is gone too: a program that saves it over is no reason to show another model.
 pub fn parts_of(root: &str, sel: &str, chosen: &str) -> Vec<String> {
     if !sel.contains('~') {
         let (r, c) = (root.to_string(), chosen.to_string());
-        return offdisk::kept("mech-parts", &format!("{root}\n{chosen}"), offdisk::LATE, move || {
+        return offdisk::kept_at("mech-parts", &format!("{root}\n{chosen}"), offdisk::LATE, crate::solidcraft::mechtab::generation(), move || {
             let mut ps = mech_parts(&r);
-            if !c.is_empty() && is_model(&c) && !ps.iter().any(|p| *p == c) && std::path::Path::new(&abs_of(&r, &c)).is_file() { ps.insert(0, c) }
+            let more = crate::solidcraft::mechtab::extras(&r, |p| ps.iter().any(|x| x == p)); ps.extend(more);
+            if !c.is_empty() && is_model(&c) && !ps.iter().any(|p| *p == c) { ps.insert(0, c) }
             ps
         }).unwrap_or_else(|| if chosen.is_empty() { vec![] } else { vec![chosen.to_string()] })
     }
@@ -318,8 +339,23 @@ fn parts_in_listing(t: &str) -> Vec<String> {
         (k != "d" && !n.starts_with('.') && is_model(n)).then(|| format!("mech/{n}")) }).collect();
     v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes())); v
 }
-fn mech_want_with(root: &str, c: &crate::solidcraft::catalog::Catalog, primary: &str, ps: &[String], chosen: &str) -> (String, String) {
-    match mech_pick_with(c, primary, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
+fn mech_want_with(root: &str, c: &crate::solidcraft::catalog::Catalog, config: &Value, ps: &[String], chosen: &str) -> (String, String) {
+    match mech_pick_with(c, config, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
+}
+/// The part a press on Mech opens: the one chosen last in this thread. With none chosen, or with that file gone, or where Backplane had chosen it by
+/// itself and the project's list now names a main one or leaves it out, the project's default. The answer is kept as this thread's choice, so a
+/// new file never takes its place; the second value says that Backplane chose it.
+fn mech_settled(root: &str, sel: &str, kept: &str, auto: &str) -> (String, bool) {
+    if sel.contains('~') || root.is_empty() { return (kept.to_string(), false) }
+    let was_auto = !kept.is_empty() && auto == kept;
+    if !kept.is_empty() && !was_auto && offdisk::is_file(&abs_of(root, kept)) { return (kept.to_string(), false) }
+    let ps = parts_of(root, sel, "");
+    if was_auto && offdisk::is_file(&abs_of(root, kept)) {
+        let (r, k) = (root.to_string(), kept.to_string());
+        let stays = offdisk::kept_at("mech-auto", &format!("{root}\n{kept}"), offdisk::LATE, crate::solidcraft::mechtab::generation(), move || crate::solidcraft::mechtab::keeps(&r, &k)).unwrap_or(true);
+        if stays { return (kept.to_string(), true) }
+    }
+    match mech_pick(root, &ps, "") { Some(p) => (p, true), None => (kept.to_string(), was_auto) }
 }
 fn mech_want(root: &str, ps: &[String], chosen: &str) -> (String, String) {
     match mech_pick(root, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
@@ -614,7 +650,10 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     let root = root_of(st, sel);
     // what the hub is asked to watch: the kind and path View.ask sends (Mech's part is a 3D model; a split watches three sources)
     // Mech opened from the rail (no part named) shows the part chosen last in this thread, as it was left
-    let kept_part = s(d, &format!("@mech.part:{sel}")).to_string();
+    let (kept_part, auto) = { let k = s(d, &format!("@mech.part:{sel}"));
+        // (a page put back as it was, or asked for again, is the same page)
+        if kind != "mech" || !part.is_empty() || again || prev == "mech" && !k.is_empty() { (k.to_string(), part.is_empty() && !k.is_empty() && s(d, &format!("@mech.auto:{sel}")) == k) }
+        else { mech_settled(&root, sel, k, s(d, &format!("@mech.auto:{sel}"))) } };
     let part = if kind == "mech" && part.is_empty() { kept_part.as_str() } else { part };
     let kept_sheet = if again { s(d, &format!("@view.sheet:{sel}")).to_string() } else { String::new() };
     // (a board picked in the Boards menu stays the one shown on Board, Schematic, 3D and Split: its file is the source)
@@ -665,7 +704,7 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     // vs board starts on one layer's differences (F.Cu, the others dimmed) unless a layer is already in focus: the list picks another
     if gerbers_vs_board && !gerbers_no_board && !Focus::read(s(d, "@view.focus.board")).on() { drafts.insert("@view.focus.board".into(), json!(Focus { active: 12, mode: 1 }.show())); }
     if !again { drafts.insert(format!("@view.sheet:{sel}"), json!("")); }
-    if kind == "mech" { drafts.insert(format!("@mech.part:{sel}"), json!(rel_in(&root, part))); } // another page leaves Mech's choice as it is
+    if kind == "mech" { let p = rel_in(&root, part); drafts.insert(format!("@mech.auto:{sel}"), json!(if auto { p.as_str() } else { "" })); drafts.insert(format!("@mech.part:{sel}"), json!(p)); } // another page leaves Mech's choice as it is
     for k in ["@pick", "@card", "@pick.rid"] { drafts.insert(k.into(), json!("")); }
     if want != at || (force_retry && !want.is_empty()) {
         // View.ask: the kind, the root, the path ("" for the project's own file) and the board tree ("")
@@ -981,7 +1020,7 @@ pub fn mech_action(st: &State, hub: &str, session: &Value, rel: &str, refresh: b
         let was = s(&session["drafts"], &format!("@mech.part:{sel}"));
         let was = if was.is_empty() { mech_pick(&root, &ps, "").unwrap_or_default() } else { was.to_string() };
         if !was.is_empty() && was != rel { drafts.insert(format!("@mech.prev:{sel}"), json!(was)); }
-        drafts.insert(format!("@mech.part:{sel}"), json!(rel));
+        drafts.insert(format!("@mech.part:{sel}"), json!(rel)); drafts.insert(format!("@mech.auto:{sel}"), json!(""));
     }
     if want != s(&session["drafts"], "@view.at") {
         let p = format!("{{\"kind\":{},\"root\":{},\"path\":{},\"tree\":\"\"}}", jstr(if want.is_empty() { "" } else { "3d" }), jstr(&root), jstr(&abs));
@@ -1748,7 +1787,8 @@ pub fn files_action(st: &State, hub: &str, session: &Value, action: &str, value:
     };
     drafts.insert(format!("@view:{sel}"), json!(view_kind)); drafts.insert(format!("@view.file:{sel}"), json!(view_file)); drafts.insert(format!("@files.dir:{sel}"), json!(dir));
     drafts.insert(format!("@view.gerbers:{sel}"), json!(if kind == "board" && crate::files::kicad::gerber::is_fab_file(fm::last(value)) { "1" } else { "" }));
-    drafts.insert(format!("@view.sheet:{sel}"), json!("")); drafts.insert(format!("@mech.part:{sel}"), json!(mech_part));
+    drafts.insert(format!("@view.sheet:{sel}"), json!(""));
+    if view_kind == "mech" { drafts.insert(format!("@mech.part:{sel}"), json!(mech_part)); drafts.insert(format!("@mech.auto:{sel}"), json!("")); } // (another file leaves Mech's choice as it is)
     for k in ["@pick", "@card", "@pick.rid"] { drafts.insert(k.into(), json!("")); }
     if want != at {
         let on = if sel.contains('~') { format!(",\"on\":{}", jstr(sel.split('~').next().unwrap_or(""))) } else { String::new() };
@@ -2765,9 +2805,12 @@ fn record_outcome(token: &str, session: u64, out: ShowOutcome) {
     let mut m = shows_map().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(r) = token_id(token).and_then(|n| m.recs.get_mut(&n)) { r.outcomes.insert(session, out); }
 }
-/// The frame the hub pushes to every desktop for an agent's show.
-pub fn show_push(thread: &str, kind: &str, shown: &str) -> Value {
-    json!({"t":"view","thread":thread,"path":shown,"kind":kind,"token":issue_show(thread, kind, shown)})
+/// The frame the hub pushes to every desktop for an agent's show. `asked`: the person asked for it, so a window on another thread shows it when
+/// they come back to this one.
+pub fn show_push(thread: &str, kind: &str, shown: &str, asked: bool) -> Value {
+    let mut v = json!({"t":"view","thread":thread,"path":shown,"kind":kind,"token":issue_show(thread, kind, shown)});
+    if asked { v["asked"] = json!(true) }
+    v
 }
 /// `view-show` with a token: the token is checked against the raw tuple it was issued for, then the page the NORMALIZED kind names is shown
 /// with the source the path names (never a close, never the project's default in place of the named file); the outcome is kept for the agent's
@@ -2794,6 +2837,22 @@ fn view_show_token_at(st: &State, hub: &str, session: &Value, client_id: Option<
         None => {}
     }
     out
+}
+/// Whether an agent's own show (nobody asked for it) of `kind`/`path` waits, for a viewer that reports `now`: Some(what stays on screen). A model on
+/// Mech is left only when the person picks or asks; and a finished model takes no other page's place. An empty viewer, an empty Mech, or the
+/// same model again: None. `root`: the design folder.
+pub fn show_waits(kind: &str, path: &str, root: &str, now: &Value) -> Option<String> {
+    let page = now["open"].as_str().or(now["kind"].as_str()).unwrap_or("");
+    if page.is_empty() { return None }
+    let to_mech = show_kind(kind, path) == "mech";
+    let same = |p: &str| { use crate::files::kicad::canonical::same_file; same_file(&abs_of(root, p)) == same_file(&abs_of(root, path)) };
+    let part = if page == "mech" { now["part"].as_str().unwrap_or("") } else { "" };
+    let tiled = now["tiles"].as_array().into_iter().flatten().filter_map(Value::as_str).filter_map(|t| t.strip_prefix("mech\t")).find(|p| !p.is_empty());
+    if to_mech {
+        if (page == "mech" && part.is_empty() && tiled.is_none()) || (path.is_empty() && page == "mech") || (!part.is_empty() && same(part)) || tiled.is_some_and(same) { return None }
+        return Some(if part.is_empty() { tiled.map_or(format!("the {page} page"), str::to_string) } else { part.to_string() })
+    }
+    [part, tiled.unwrap_or("")].into_iter().find(|p| !p.is_empty()).map(str::to_string)
 }
 /// The viewer page an agent's show names (`kind` and `path` as the tool took them).
 pub fn show_kind(kind: &str, path: &str) -> String {
@@ -3651,13 +3710,16 @@ fn commit_layout_core(
             }
         }
         PageKind::Mech => {
-            let ps = parts_of(root, sel, &ft.source);
-            let (w, a) = mech_want(root, &ps, &ft.source);
+            let auto = s(&session["drafts"], &format!("@mech.auto:{sel}"));
+            let (part, auto) = if ft.source.is_empty() { mech_settled(root, sel, s(&session["drafts"], &format!("@mech.part:{sel}")), auto) } else { (ft.source.clone(), auto == ft.source) };
+            let ps = parts_of(root, sel, &part);
+            let (w, a) = mech_want(root, &ps, &part);
             drafts.insert(format!("@view:{sel}"), json!("mech"));
             drafts.insert(format!("@view.gerbers:{sel}"), json!(""));
             drafts.insert(format!("@view.file:{sel}"), json!(""));
             drafts.insert(format!("@view.sheet:{sel}"), json!(""));
-            drafts.insert(format!("@mech.part:{sel}"), json!(ft.source));
+            drafts.insert(format!("@mech.auto:{sel}"), json!(if auto { part.as_str() } else { "" }));
+            drafts.insert(format!("@mech.part:{sel}"), json!(part));
             (w.clone(), if w.is_empty() { "" } else { "3d" }, a)
         }
         PageKind::Files => {

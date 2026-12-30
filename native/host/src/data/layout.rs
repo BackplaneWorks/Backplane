@@ -227,7 +227,7 @@ impl Store {
 
 /// Whether a draft key is one this module owns for `thread`: the page, the stored layout and what they derive from.
 fn owned_key(key: &str, thread: &str) -> bool {
-    ["@view", "@view.layout", "@view.board", "@view.file", "@view.sheet", "@view.gerbers", "@mech.part", "@files.dir"].iter().any(|k| key == format!("{k}:{thread}"))
+    ["@view", "@view.layout", "@view.board", "@view.file", "@view.sheet", "@view.gerbers", "@mech.part", "@mech.auto", "@files.dir"].iter().any(|k| key == format!("{k}:{thread}"))
 }
 /// The drafts kept on disk: the stored layout and the picked board, both root-relative.
 fn persisted_key(key: &str, thread: &str) -> bool { key == format!("@view.layout:{thread}") || key == format!("@view.board:{thread}") }

@@ -2001,6 +2001,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
 #[cfg(test)] mod checkpoint;
 #[cfg(test)] mod snapguard;
 #[cfg(test)] mod viewer_alone;
+#[cfg(test)] mod mech_tab;
 
 // ---- Settle: the thread's turn and everything it owns stop, and nothing starts it again ----
 async fn tool_of(ag: &Arc<Agents>, name: &str) -> Arc<dyn mcp::ToolSet> { ag.tool_sets().into_iter().find(|s| s.owns(name)).expect("tool set") }

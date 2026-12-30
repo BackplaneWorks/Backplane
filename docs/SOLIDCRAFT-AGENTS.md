@@ -59,7 +59,9 @@ Backplane sets `SOLIDCRAFT_MCP_ALL_TOOLS=1` so the catalog includes open, save a
 
 `solidcraft::embed::control(root)` gives the control port and token of the SolidCraft running in the project's pane. With one, the
 child is started `mcp --connect 127.0.0.1:PORT` (the token in `SOLIDCRAFT_CONTROL_TOKEN`, never an argument) and every call acts
-on the design in the window. Without one it is `mcp --headless` and works on the design's file, which the viewers follow. The mode
+on the design in the window, as SolidCraft's commands go to the tab in front. A call that opens another design than the one on show would
+turn the window to it, so that work is done by a headless child and the person goes on seeing theirs. It joins the window again when both are
+on the same file. Without a pane it is `mcp --headless` and works on the design's file, which the viewers follow. The mode
 is checked before each call: when the pane opens or closes, the child is replaced and the answer says so. A headless child reopens
 the design's file when it starts. Both get `--allow-path` for the project's design folder and the session's checkpoint folder, and
 `--compact`.

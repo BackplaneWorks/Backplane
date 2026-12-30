@@ -7,6 +7,7 @@
 //! The hub does no window work: the client adopts the program's window by its pid, as it does stock KiCad's.
 pub mod catalog;
 pub mod embed;
+pub mod mechtab;
 pub mod remote;
 pub mod render;
 pub mod runtime;

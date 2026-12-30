@@ -7,7 +7,7 @@ The files live where Backplane expects them: `mech/<part>.sc`, `mech/<part>.step
 - **DXF:** check the scale, closed cut contours, no doubled lines, and bend lines on their own layer. Leave out hardware and construction geometry.
 - **Print files:** prefer 3MF. Keep separate objects and the print orientation. Leave purchased hardware out of printable meshes. Check the mesh is watertight and curved features are smooth enough.
 
-Finish with `viewer_show` on the STEP.
+Finish by naming the STEP. Show it with `mech_tab` (`asked: true`) when the person asked to see it.
 
 ## BOM
 

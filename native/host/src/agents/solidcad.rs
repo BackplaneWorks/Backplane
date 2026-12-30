@@ -221,7 +221,7 @@ impl Cad {
                 } };
                 let st = s.status_after(&self.seam).await;
                 let open_now = [crate::solidcraft::embed::open_file_of(&r), st["design"].as_str().unwrap_or("").to_string(), st["opened"].as_str().unwrap_or("").to_string()];
-                let live = (self.seam.control)(&r).is_some();
+                let live = s.in_window(&self.seam);
                 let current = if live { open_now[0].clone() } else { open_now.iter().skip(1).find(|p| !p.is_empty()).cloned().unwrap_or_default() };
                 // the tools keep to their own tab: the window showing the file does not mean they are on it
                 // (an import opened again is a second tab: only when they are surely on something else)

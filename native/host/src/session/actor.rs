@@ -125,7 +125,7 @@ impl ViewActor {
             for (k, v) in seed_info(ci) { i.insert(k, v); }
             // the viewer the person had open (#1225): a new connection (a reconnect to the same hub) is a fresh actor, and without the record
             // of what was on show its first picture says no viewer is open, which closes it. The page's own record is taken, bounded.
-            if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), ("@view.at".to_string(), 4096),
+            if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), (format!("@mech.auto:{th}"), 4096), ("@view.at".to_string(), 4096),
                 // the tiles, with what the focused one shows (its board, sheet or Gerber set), and that the project's remembered layout had its turn in this window
                 (format!("@view.board:{th}"), 4096), (format!("@view.sheet:{th}"), 4096), (format!("@view.gerbers:{th}"), 32), (format!("@view.mem:{th}"), 32)] {
                 if let Some(t) = cd.get(&k).and_then(|v| within(v, n)).filter(|t| !t.is_empty()) { d.insert(k, json!(t)); }

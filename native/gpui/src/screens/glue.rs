@@ -406,6 +406,7 @@ impl Backplane {
         }
         self.place_restore(selected);
         super::viewer::sync_shelf(self);
+        super::viewer::sync_asked(self, selected, cx);
         asks::sync(self, cx);
         super::order::sync(self, cx);
         self.apply_pending_notify_target(selected, cx);

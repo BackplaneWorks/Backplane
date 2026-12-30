@@ -81,6 +81,13 @@ pub fn ask_home(this: &mut Backplane, pid: &str) {
         let _ = this.tx.try_send(Command::Ask(m.to_string(), p, tag));
     }
 }
+/// A change of the project's Mechanical shelf (the hub keeps it: `mech.tab`); the page is read again once it is made.
+fn ask_tab(this: &mut Backplane, pid: &str, mut p: Value) {
+    p["project"] = pid.rsplit('|').next().unwrap_or(pid).into();
+    let h = &mut this.screens.projects.home; h.seq += 1; let tag = TAG + h.seq;
+    h.asks.push((tag, "mech.tab", pid.to_string())); if h.asks.len() > 16 { h.asks.remove(0); }
+    let _ = this.tx.try_send(Command::Ask("mech.tab".into(), p, tag));
+}
 /// The page's Push: asked by a number of its own, as another project's push can be on its way too and answers come in any order.
 fn push(this: &mut Backplane, pid: &str) {
     let p = &mut this.screens.projects; p.home.seq += 1; let tag = TAG + p.home.seq;
@@ -106,6 +113,11 @@ pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<
     let h = &mut this.screens.projects.home;
     let Some(i) = h.asks.iter().position(|a| a.0 == tag) else { return true };
     let (_, m, pid) = h.asks.remove(i);
+    if m == "mech.tab" {
+        if reply["ok"] != true { this.error = super::settings::reply_error(reply); }
+        if this.screens.projects.home.pid == pid { ask_home(this, &pid); }
+        cx.notify(); return true
+    }
     if pid != h.pid || reply["ok"] != true { return true }
     let r = reply["result"].clone();
     if m == "project.home" {
@@ -116,6 +128,11 @@ pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<
             }
             h.readme = readme;
             h.snap = r;
+            if this.screens.projects.home.snap["mechTab"] == true {
+                if let Some(owner) = find(&this.data, &pid).map(|p| string(p, "id")).filter(|o| this.local.mech_shelf.contains_key(o)) {
+                    if let Some(p) = super::viewer::carried(this, &owner) { ask_tab(this, &pid, p); }
+                }
+            }
         }
     } else { h.card = r; }
     cx.notify(); true
@@ -1145,10 +1162,12 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
     if !models.is_empty() {
         let featured: std::collections::HashSet<&str> = snap["artifacts"].as_array().into_iter().flatten().filter(|a|a["onShelf"] == true)
             .filter_map(|a| a["path"].as_str()).collect();
-        let pins = local.mech_shelf.get(&owner);
+        let ours = snap["mechTab"] != true;
+        let pins = local.mech_shelf.get(&owner).filter(|_| ours);
+        let hidden: std::collections::HashSet<&str> = snap["mechHide"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let mech: Vec<_> = models.iter().filter_map(|(path, name, size)| {
             let rel = mech_relative(path, &root);
-            let default = if featured.is_empty() { models[0].0 == *path } else { featured.contains(path.as_str()) };
+            let default = if featured.is_empty() { models[0].0 == *path && !hidden.contains(rel.as_str()) } else { featured.contains(path.as_str()) };
             let visible = pins.and_then(|m| m.get(&rel)).copied().unwrap_or(default);
             (home.all_models || visible).then_some((path, name, *size, rel, visible))
         }).collect();
@@ -1187,6 +1206,11 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, data: &Value, home: &Home,
                     .on_click(cx.listener(move |app,_,_,cx| {
                         cx.stop_propagation();
                         if app.project_page.as_deref().and_then(|pid|find(&app.data,pid)).is_none_or(|p|p["id"] != owner) { return }
+                        if app.screens.projects.home.snap["mechTab"] == true {
+                            let pid = app.screens.projects.home.pid.clone();
+                            ask_tab(app, &pid, serde_json::json!({"op": if visible {"hide"} else {"show"}, "path": at}));
+                            return
+                        }
                         app.local.mech_shelf.entry(owner.clone()).or_default().insert(at.clone(),!visible);
                         if app.screens.plots[0].shelf_owner == owner { app.screens.plots[0].shelf.insert(at.clone(),!visible); }
                         app.local.save();

@@ -470,12 +470,14 @@ fn spawn_linux_open(resolved: String, reveal: bool) {
 
 pub struct Misc;
 impl RpcHandler for Misc {
-    fn methods(&self) -> &'static [&'static str] { &["file.open", "pdf.page", "mech.list", "mech.render", "history.resolve", "boards.list", "files.list", "kicad.components"] }
+    fn methods(&self) -> &'static [&'static str] { &["file.open", "pdf.page", "mech.list", "mech.render", "mech.tab", "history.resolve", "boards.list", "files.list", "kicad.components"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
             let reply = |ok: bool, r: Value| vec![json!({"t":"reply","id":id,"ok":ok,"result":r})];
             match method {
+                // the + and - of the Mechanical tab's list (solidcraft/mechtab.rs)
+                "mech.tab" => match crate::solidcraft::mechtab::person(hub, p).await { Ok(v) => reply(true, v), Err(e) => reply(false, json!({"text":e})) },
                 "file.open" => {
                     // a hub on a copied log acts outside its home nowhere
                     if std::env::var("BACKPLANE_COPY").as_deref() == Ok("1") { return reply(false, json!({"text":"refused: this hub runs on a copy of a log"})) }
@@ -634,7 +636,7 @@ impl RpcHandler for Misc {
                         err = mech_error(code, &out); rendered = path;
                     }
                     let l = super::mech_list::run(&cwd).await;
-                    let cfg = std::fs::read_to_string(format!("{cwd}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
+                    let cfg = { let r = cwd.clone(); tokio::task::spawn_blocking(move || crate::present::viewer::mech_primary(&r)).await.unwrap_or_default() };
                     // the catalog (solidcraft/catalog.rs): what each file is, read from the designs' links, and the file on show (`path`, the
                     // client's choice; else the project's default), the same picture GPUI's Mech page gets as `viewer.mech`
                     let (cr, th, chosen) = (cwd.clone(), thread.clone(), crate::present::viewer::rel_in(&cwd, &s("path")));

@@ -15,6 +15,6 @@ Bring a board or vendor STEP into an assembly with `ImportGui.insert` so its col
 
 The console build, `"<FreeCAD console>" -c "exec(open('mech/<part>.py').read())"`, is quicker for checking geometry but writes STEP without colours.
 
-Use the GUI and console paths reported in the system prompt. Clear DISPLAY and WAYLAND_DISPLAY on graphical Linux shells before launching offscreen. Inspect the script log and check that the saved files exist before opening the STEP with `viewer_show` (kind `mech`).
+Use the GUI and console paths reported in the system prompt. Clear DISPLAY and WAYLAND_DISPLAY on graphical Linux shells before launching offscreen. Inspect the script log and check that the saved files exist before showing the STEP (`viewer_show`, kind `mech`, `asked: true` when the person asked to see it).
 
 If you need a static check, run the selected Backplane renderer with `--render mech/a.step mech/b.step`. Inspect the isometric image first in `mech/renders/`, which also contains front, top and right views. Report renderer errors. For a fit check, export the KiCad board with `kicad-cli pcb export step --board-only` unless component heights matter.

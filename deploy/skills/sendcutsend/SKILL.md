@@ -45,7 +45,7 @@ never scrape its pages: the three files are what it asks agents to use.
    options and measured features, and a `sendcutsend` block (SKU, services, finish, hardware, the DFM result and the
    hash of the file it checked). Run it again whenever the part changes: Backplane flags a fab file whose part changed
    since its check, or whose check failed.
-5. **Show it:** `viewer_show` the STEP (kind `mech`) and, for a bent part, say the flat size and the bends.
+5. **Show it** when the person asked to see it: `viewer_show` the STEP (kind `mech`, `asked: true`). For a bent part, say the flat size and the bends.
 
 Ordering is the person's. Backplane orders through its Buy it button (the buy thread checks and quotes the fab file);
 the person may also upload the STEP/DXF to sendcutsend.com themselves. Never upload to sendcutsend.com, fill its cart,

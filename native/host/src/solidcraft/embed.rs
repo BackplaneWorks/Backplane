@@ -1364,6 +1364,8 @@ pub fn set_live_for_test(root: &str, live: bool) {
     });
 }
 #[cfg(test)]
+pub fn set_file_for_test(root: &str, file: &str) { with(root, |s| s.file = file.into()) }
+#[cfg(test)]
 pub fn set_control_for_test(root: &str, port: u16, token: &str, file: &str) {
     with(root, |s| {
         s.pid = 4242;

@@ -87,6 +87,14 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
 #[path = "../solidcraft/catalog.rs"] #[allow(dead_code)] pub mod sc_catalog;
 mod solidcraft {
     pub use crate::sc_catalog as catalog;
+    /// The audit's projects have no list of their own for the Mechanical tab.
+    pub mod mechtab {
+        use serde_json::Value;
+        pub fn generation() -> u64 { 0 }
+        pub fn over(_: &str, config: Value) -> Value { config }
+        pub fn extras(_: &str, _: impl Fn(&str) -> bool) -> Vec<String> { vec![] }
+        pub fn keeps(_: &str, _: &str) -> bool { true }
+    }
     fn ends(p: &str, exts: &[&str]) -> bool { let l = p.to_ascii_lowercase(); exts.iter().any(|e| l.len() > e.len() && l.ends_with(e)) }
     pub fn is_cad(p: &str) -> bool { crate::files::fm::is_cad(p) }
     pub fn is_design(p: &str) -> bool { ends(p, &[".sc", ".solidcraft"]) }

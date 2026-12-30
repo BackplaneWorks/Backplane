@@ -806,7 +806,7 @@ impl Mcp {
                 match r { Some(r) => r, None => read(json!({"id": a["id"], "waitMs": 0})).await }
             }
             n if crate::term::tools::NAMES.contains(&n) => crate::term::tools::call(&ag.hub, thread, n, &a).await.unwrap_or_else(|| fail("unknown tool")),
-            "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show(thread, sv(&a, "path"), sv(&a, "kind"), true, true).await },
+            "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show_as(thread, sv(&a, "path"), sv(&a, "kind"), true, true, a["asked"] == true).await },
             "tscircuit_export" => {
                 let root = ag.world().await.cwd(thread);
                 let path = std::path::Path::new(&root).join(sv(&a, "path"));

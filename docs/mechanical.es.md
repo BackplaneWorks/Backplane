@@ -36,8 +36,9 @@ o pídeselo al agente:
 
 > Muestra `vendor/spacer.step` en la pestaña Mech sin modificarlo.
 
-El agente puede usar `viewer_show` con la ruta absoluta del archivo y
-`kind: "mech"`. El visor sigue los guardados de ese archivo. Cópialo o expórtalo
+El agente lo hace con `mech_tab`, que también guarda con el proyecto qué
+modelos lista la pestaña. El modelo que estás viendo solo cambia cuando
+eliges otro o lo pides. El visor sigue los guardados de ese archivo. Cópialo o expórtalo
 a `mech/` si también lo quieres en la lista de piezas del proyecto. La pestaña **3D**
 es para la placa de KiCad; los modelos independientes pertenecen a **Mech**.
 

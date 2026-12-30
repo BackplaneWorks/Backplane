@@ -134,6 +134,9 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
     }
     let mut config = Map::new(); let mut invalid = false;
     if let Some(c) = h.file(".backplane.json") { match metadata(&c.path, &["project", "pcb", "schematic", "drc", "erc", "mech", "mechShow"], &[]) { Ok(m) => config = m, Err(_) => { invalid = true; issues.push("Project configuration could not be read.".into()) } } }
+    // (what the Mechanical tab lists goes over the project's own defaults: one shelf here and on the tab)
+    if let Value::Object(m) = crate::solidcraft::mechtab::over(&real.to_string_lossy(), Value::Object(config.clone())) { config = m }
+    let hidden: std::collections::HashSet<String> = config.get("mechHide").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     let cfg = |k: &str| config.get(k).and_then(Value::as_str).map(str::to_string);
     let mut stem: Option<String> = cfg("project").map(|p| p.strip_suffix(".kicad_pro").unwrap_or(&p).to_string());
     let skip = [".git", ".backplane", "node_modules", "build", "dist", "mfg", "extra", "target", ".easyeda_cache"];
@@ -252,7 +255,7 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
     let git = real.join(".git").exists();
     let revision = hash(serde_json::to_string(&art.iter().map(|a| json!([a["path"], a["mtime"], a["size"]])).collect::<Vec<_>>()).unwrap_or_default().as_bytes());
     let snapshot = json!({"project_home": project, "root": real.to_string_lossy(), "artifacts": art, "intentRevision": intent_rev,
-        "intentComplete": saved.as_ref().map_or(true, |s| s.3.is_none()), "revision": revision, "next": next, "after": after, "scanNext": scan_next, "issues": issues,
+        "intentComplete": saved.as_ref().map_or(true, |s| s.3.is_none()), "revision": revision, "next": next, "after": after, "scanNext": scan_next, "issues": issues, "mechTab": true, "mechHide": hidden,
         "readme": readme, "intentSaved": op == "intent", "intentOffset": editor, "intentNext": saved.as_ref().and_then(|s| s.3), "intentBytes": saved.as_ref().map_or(0, |s| s.2),
         "intent": saved.map_or("# Goal\n\n# Parts\n\n# Notes\n".to_string(), |s| s.1)});
     (snapshot, git, real)

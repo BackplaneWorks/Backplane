@@ -326,8 +326,44 @@ fn shelf_key(app: &Backplane) -> String {
     format!("{hub}\u{1f}{id}")
 }
 
+/// Whether `thread`, as the hub names it in a push, is the one on screen.
+pub fn on_screen(selected: &str, thread: &str) -> bool { selected == thread || selected.rsplit_once('|').is_some_and(|(_, t)| t == thread) }
+/// Whether an agent's show opens a model on Mech.
+pub fn shows_model(kind: &str, path: &str) -> bool { !path.is_empty() && shown(kind, path).is_some_and(|(k, _)| k == "mech") }
+/// The model asked for while `selected` was not on screen, once, now that its picture is here. The newest one only, and never an unasked show.
+fn take_asked(held: &mut std::collections::HashMap<String, (String, String)>, selected: &str) -> Option<(String, String, String)> {
+    let k = held.keys().find(|t| on_screen(selected, t))?.clone();
+    held.remove(&k).map(|(kind, path)| (k, kind, path))
+}
+pub(super) fn sync_asked(app: &mut Backplane, selected: &str, cx: &mut Context<Backplane>) {
+    let t = &app.data["thread"];
+    if app.screens.asked_shows.is_empty() || app.selected != selected || t["loading"] == true || t["id"].as_str() != Some(selected) || !t["viewer"].is_object() { return }
+    let Some((thread, kind, path)) = take_asked(&mut app.screens.asked_shows, selected) else { return };
+    app.view_show(&thread, &kind, &path, "", cx);
+    app.solidcraft_follow(&thread, &path, cx);
+}
+
+/// The hub keeps this list for the project (`mech.tab`): the window has none of its own then. What it kept before goes to the hub once.
+fn hub_shelf(viewer: &Value) -> bool { viewer["mech"]["tab"] == true }
+/// What this window kept of the shelf `owner` before the hub had the list, once: the hub adds what nobody has decided there.
+pub(super) fn carried(app: &mut Backplane, owner: &str) -> Option<Value> {
+    let m = app.local.mech_shelf.remove(owner)?;
+    app.local.save();
+    if app.screens.plots[0].shelf_owner == owner { app.screens.plots[0].shelf.clear(); }
+    (!m.is_empty()).then(|| serde_json::json!({"op": "carry", "map": m}))
+}
+/// The thread's part of a `mech.tab` request.
+fn of_thread(app: &Backplane, mut p: Value) -> Command {
+    let id = string(&app.data["thread"], "id");
+    p["thread"] = id.rsplit('|').next().unwrap_or(&id).into();
+    Command::Rpc("mech.tab".into(), super::settings::Secret(p), "mech-tab")
+}
+
 pub(super) fn sync_shelf(app:&mut Backplane) {
     let owner = shelf_key(app);
+    if hub_shelf(&app.data["thread"]["viewer"]) && app.local.mech_shelf.contains_key(&owner) {
+        if let Some(p) = carried(app, &owner) { let _ = app.tx.try_send(of_thread(app, p)); }
+    }
     let pv = &mut app.screens.plots[0];
     if pv.shelf_owner == owner { return }
     pv.shelf = app.local.mech_shelf.get(&owner).cloned().unwrap_or_default();
@@ -373,9 +409,10 @@ pub(super) fn ask_model(app:&mut Backplane, owner:&str, cx:&mut Context<Backplan
 fn shelf_parts(viewer:&Value, overrides:&std::collections::BTreeMap<String,bool>, all:bool) -> Vec<(Part,bool)> {
     let rows = arr(&viewer["mech"],"parts").collect::<Vec<_>>();
     let assembly = rows.iter().any(|r| r["role"] == "assembly");
+    let ours = !hub_shelf(viewer);
     rows.into_iter().enumerate().filter_map(|(i,row)| {
         let part = part_of(row);
-        let include = overrides.get(&part.value).copied().unwrap_or_else(||
+        let include = overrides.get(&part.value).copied().filter(|_| ours).unwrap_or_else(||
             row["onShelf"].as_bool().unwrap_or(part.role == "assembly" || (!assembly && i == 0)));
         (all || include).then_some((part,include))
     }).collect()
@@ -478,6 +515,10 @@ fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &su
                                 .on_click(cx.listener(move |app,_,_,cx| {
                                     cx.stop_propagation();
                                     if owner != shelf_key(app) { return }
+                                    if hub_shelf(&app.data["thread"]["viewer"]) {
+                                        let _ = app.tx.try_send(of_thread(app, serde_json::json!({"op": if on {"hide"} else {"show"}, "path": path})));
+                                        return
+                                    }
                                     app.local.mech_shelf.entry(owner.clone()).or_default().insert(path.clone(),!on);
                                     app.screens.plots[0].shelf.insert(path.clone(),!on);
                                     app.local.save();
@@ -2183,6 +2224,20 @@ pub fn follow(tx: &tokio::sync::mpsc::Sender<Command>, thread: &Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_model_asked_for_waits_for_its_thread_once() {
+        let mut held = std::collections::HashMap::from([("t1".to_string(), ("mech".to_string(), "/p/mech/a.step".to_string()))]);
+        assert!(super::take_asked(&mut held, "t2").is_none());
+        assert_eq!(super::take_asked(&mut held, "hub|t1"), Some(("t1".into(), "mech".into(), "/p/mech/a.step".into())));
+        assert!(super::take_asked(&mut held, "t1").is_none(), "once");
+        assert!(super::shows_model("", "/p/a.sc") && super::shows_model("3d", "/p/a.step") && !super::shows_model("3d", "/p/a.kicad_pcb") && !super::shows_model("mech", ""));
+        assert!(super::on_screen("t1", "t1") && !super::on_screen("hub|t11", "t1"));
+    }
+    #[test] fn the_hubs_list_is_not_overruled_by_what_this_window_once_kept() {
+        let rows = serde_json::json!([{"value":"mech/a.sc","onShelf":true},{"value":"mech/b.sc","onShelf":false}]);
+        let old = std::collections::BTreeMap::from([("mech/a.sc".to_string(), false), ("mech/b.sc".to_string(), true)]);
+        let names = |tab: bool| super::shelf_parts(&serde_json::json!({"mech":{"tab":tab,"parts":rows}}), &old, false).into_iter().map(|(p, _)| p.value).collect::<Vec<_>>();
+        assert_eq!(names(true), ["mech/a.sc"]); assert_eq!(names(false), ["mech/b.sc"], "an older hub has no list of its own");
+    }
     /// An agent's show names every kind with its full path and a token; a hub that advertises tokens gets all three back unchanged in `view-show`, any
     /// other hub (an older one) gets plain `view` exactly as before.
     #[test] fn an_agents_show_round_trips_kind_path_and_token_or_falls_back_to_plain_view() {

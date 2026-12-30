@@ -439,7 +439,7 @@ impl Agents {
             // new files alone: committed to main as a save is, and shown
             self.design_record_note(thread, "save", "").await;
             let mut v = json!({"created": created, "results": [], "next": "The files are new and empty: send the ops for this path without create."});
-            if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) }
+            if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, path, "", false, false).await.1["shown"].is_string() { v["shown"] = json!(true) }
             return (true, v)
         }
         let rt = crate::files::kicad::ipc::runtime(&self.hub).await;
@@ -487,7 +487,7 @@ impl Agents {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), crate::files::kicad::follow::pane(&self.hub, thread, path)).await;
                     self.hub.bump_views();
                 }
-                if crate::files::kicad::follow::tool_shows(v["saved"].as_str() == Some(path), in_pane, followed || a["show"].as_bool().unwrap_or(true)) { if self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) } }
+                if crate::files::kicad::follow::tool_shows(v["saved"].as_str() == Some(path), in_pane, followed || a["show"].as_bool().unwrap_or(true)) { if self.viewer_show(thread, path, "", false, false).await.1["shown"].is_string() { v["shown"] = json!(true) } }
                 kedit::cap_response(&mut v, kedit::RESPONSE_MAX_CHARS, Some(&spill_dir));
                 (true, v)
             }
@@ -545,7 +545,7 @@ impl Agents {
             }
         }
         let shown = v["schematic"].as_str().or(v["board"].as_str()).map(str::to_string);
-        if let Some(s) = shown { if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, &s, "", false, false).await.0 { v["shown"] = json!(s) } }
+        if let Some(s) = shown { if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, &s, "", false, false).await.1["shown"].is_string() { v["shown"] = json!(s) } }
         v["next"] = json!("Edit the imported board or schematic with kicad_edit {path, ops} (without import). The importer keeps the source's footprints and symbols in the project's own libraries beside them.");
         (true, v)
     }
@@ -579,7 +579,10 @@ impl Agents {
     /// that does not answer in 2 s leaves the last report, marked. Without it the viewer is told and nothing is waited for.
     /// `explicit`: the agent's own viewer_show (the MCP tool), the one call that may bring the embedded pane to the shown file's frame
     /// (issue 1355); a tool's own show after a save (kicad_edit, kicad_sim) never does.
-    pub async fn viewer_show(self: &Arc<Self>, thread: &str, path: &str, kind: &str, wait: bool, explicit: bool) -> (bool, Value) {
+    pub async fn viewer_show(self: &Arc<Self>, thread: &str, path: &str, kind: &str, wait: bool, explicit: bool) -> (bool, Value) { self.viewer_show_as(thread, path, kind, wait, explicit, false).await }
+    /// `asked`: the person asked to see it. Else the show is the agent's own, and gives way to a model on show (`viewer::show_waits`): the
+    /// answer then has `opened: false` and no `shown`.
+    pub async fn viewer_show_as(self: &Arc<Self>, thread: &str, path: &str, kind: &str, wait: bool, explicit: bool, asked: bool) -> (bool, Value) {
         let shown = kc::route(path);
         let cwd = self.world().await.cwd(thread); let roots = match crate::files::reach::design_root(&cwd).await { Ok(r) => [r, cwd], Err(s) => return fail(&s.to_string()) };
         if let Some(why) = crate::present::viewer::show_refusal(kind, &shown, &roots) { return fail(&why) }
@@ -598,10 +601,14 @@ impl Agents {
         }
         // the window holding the project's embedded KiCad shows another frame (the person's strip tab): its pane is brought to this one,
         // unless KiCad is busy, which the answer says (issue 1355; a kicad_edit's own push never comes here while the page holds KiCad)
-        let before = crate::files::kicad::watch::viewer_state(thread).0;
+        let (before, now) = crate::files::kicad::watch::viewer_state(thread);
+        if !asked && !(self.hub.clients().is_empty() && self.hub.far_machines().is_empty()) { if let Some(on) = crate::present::viewer::show_waits(kind, &shown, &roots[0], &now) {
+            return (true, json!({"opened": false, "available": shown, "on_screen": on,
+                "next": "The person is looking at something else, so their view was left as it is. The file is listed in the viewer. Tell them it is ready. Only when they asked to see it now, call again with asked: true."}))
+        } }
         let (frame, busy) = if explicit { crate::files::kicad::follow::bring_frame(thread, &shown).await } else { (None, String::new()) };
         // the push carries what is asked (kind and the whole source path) and a token the desktop answers with (`view-show`), so the hub applies nothing by guesswork
-        let mut push = crate::present::viewer::show_push(thread, kind, &shown);
+        let mut push = crate::present::viewer::show_push(thread, kind, &shown, asked);
         let token = push["token"].as_str().unwrap_or("").to_string();
         if let Some(f) = frame { push["frame"] = json!(f) }
         // a window has a connection from before it opens its first page: with none at all nobody here got the push. The owner's windows on linked
@@ -609,7 +616,7 @@ impl Agents {
         let nobody = self.hub.clients().is_empty() && self.hub.far_machines().is_empty();
         self.hub.push_all(&push);
         // (the owner's windows on other machines show it too)
-        { let (hub, ann) = (self.hub.clone(), json!({"thread":thread,"path":shown.clone(),"kind":kind})); tokio::spawn(async move { hub.far_announce("viewer.show", &ann).await }); }
+        { let (hub, ann) = (self.hub.clone(), json!({"thread":thread,"path":shown.clone(),"kind":kind,"asked":asked})); tokio::spawn(async move { hub.far_announce("viewer.show", &ann).await }); }
         // a CAD file: what it is (assembly, sub-assembly, part, export, build output, broken), from the project's catalog (solidcraft/catalog.rs)
         let about = |r: String, p: String| async move { if crate::solidcraft::is_cad(&p) { tokio::task::spawn_blocking(move || crate::solidcraft::catalog::describe(&r, &p)).await.ok().flatten() } else { None } };
         let note = |mut v: Value, file: Option<Value>| {
@@ -705,7 +712,7 @@ impl Agents {
         };
         if meta["review_view"].is_object() {
             let (shown, reply) = self.viewer_show(thread, &target, "", true, true).await;
-            if shown {
+            if shown && reply["shown"].is_string() {
                 crate::files::kicad::review_focus::sync(&self.hub, thread, &target, &args, &mut meta).await;
             } else { meta["editor_sync"] = reply; }
         }
@@ -715,7 +722,7 @@ impl Agents {
     pub async fn viewer_show_and_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let raw_path = a.get("path").and_then(Value::as_str).unwrap_or("");
         let raw_kind = a.get("kind").and_then(Value::as_str).unwrap_or("");
-        let (ok, show_val) = self.viewer_show(thread, raw_path, raw_kind, true, true).await;
+        let (ok, show_val) = self.viewer_show_as(thread, raw_path, raw_kind, true, true, a["asked"] == true).await;
         if !ok { return (false, show_val) }
         let Some(resolved) = self.routed_path(thread, raw_path.trim()).await else { return fail("path must be absolute") };
         let render_res = match self.resolve_render_target(thread, &resolved, a).await {

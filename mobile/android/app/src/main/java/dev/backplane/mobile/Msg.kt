@@ -6636,7 +6636,7 @@ gpui.mech.allfiles	Show all models	すべてのモデルを表示	Mostrar todos 
 gpui.mech.onlyshelf	Show curated models only	選んだモデルだけを表示	Mostrar solo los modelos elegidos
 gpui.mech.ask	Ask to show an existing model	既存モデルの表示を依頼	Pedir que se muestre un modelo existente
 gpui.mech.draft	Finish or clear the current draft before asking to show a model.	モデルの表示を依頼する前に、現在の下書きを送信するか消去してください。	Termina o borra el borrador actual antes de pedir que se muestre un modelo.
-gpui.mech.request	Show this existing model in Mech. Add it to mechShow in .backplane.json and open it with viewer_show. Keep all other settings. Do not create or edit CAD files. Model or description →	この既存のモデルをメカに表示してください。.backplane.json の mechShow に追加し、viewer_show で開いてください。他の設定は保持し、CAD ファイルは作成・変更しないでください。モデル名または説明 →	Muestra este modelo existente en Mecánica. Añádelo a mechShow en .backplane.json y ábrelo con viewer_show. Conserva los demás ajustes. No crees ni edites archivos CAD. Modelo o descripción →
+gpui.mech.request	Show this existing model in Mech. Use mech_tab with asked: true. Do not create or edit CAD files. Model or description →	この既存のモデルをメカに表示してください。mech_tab を asked: true で使ってください。CAD ファイルは作成・変更しないでください。モデル名または説明 →	Muestra este modelo existente en Mecánica. Usa mech_tab con asked: true. No crees ni edites archivos CAD. Modelo o descripción →
 gpui.preview.failed	Could not display {file}. Check that the file still exists and the hub is connected, then retry.	{file} を表示できません。ファイルの存在とハブの接続を確認し、もう一度お試しください。	No se pudo mostrar {file}. Comprueba que el archivo siga existiendo y que el hub esté conectado e inténtalo de nuevo.
 gpui.preview.copypath	Copy project-relative path	プロジェクトからの相対パスをコピー	Copiar ruta relativa al proyecto
 gpui.preview.clearsearch	Clear file search	ファイル検索をクリア	Borrar búsqueda de archivos
@@ -6990,9 +6990,9 @@ sandbox.net.on	On. Agents reach the internet.	オン。エージェントはイ�
 sandbox.net.off	Off. No internet for agents, so cloud models stop answering; Backplane's own tools stay reachable.	オフ。エージェントはインターネットに接続できないため、クラウドのモデルは応答しなくなります。Backplane 自身のツールには引き続き接続できます。	Desactivada. Los agentes no tienen internet, así que los modelos en la nube dejan de responder; las herramientas de Backplane siguen accesibles.
 sandbox.rw.none	None. Agents write only the project, their own state and temporary files.	なし。エージェントはプロジェクト、自身の状態、一時ファイルにのみ書き込みます。	Ninguna. Los agentes solo escriben en el proyecto, en su propio estado y en archivos temporales.
 sandbox.ro.none	None. Strict hides everything in your home folder but the project and toolchains.	なし。厳格ではホームフォルダー内のプロジェクトとツールチェーン以外をすべて隠します。	Ninguna. Estricto oculta todo lo que hay en tu carpeta personal salvo el proyecto y las herramientas.
+sandbox.rw.some	Agents may also write these, in every project.	エージェントはすべてのプロジェクトでこれらにも書き込めます。	Los agentes también pueden escribir en estas, en todos los proyectos.
 """,
     """
-sandbox.rw.some	Agents may also write these, in every project.	エージェントはすべてのプロジェクトでこれらにも書き込めます。	Los agentes también pueden escribir en estas, en todos los proyectos.
 sandbox.ro.some	Strict agents may also read these.	厳格のエージェントはこれらも読み取れます。	Los agentes en Estricto también pueden leer estas.
 sandbox.path.note	A full path, or ~/ for your home folder. System folders and folders with logins or keys are refused.	フルパス、またはホームフォルダーを表す ~/。システムフォルダーやログイン情報・鍵を含むフォルダーは拒否されます。	Una ruta completa, o ~/ para tu carpeta personal. Se rechazan las carpetas del sistema y las que contienen credenciales o claves.
 sandbox.projects.note	A project can have a profile of its own. Default follows the choice above.	プロジェクトごとに独自のプロファイルを設定できます。「デフォルト」は上の選択に従います。	Un proyecto puede tener su propio perfil. Predeterminado sigue la elección de arriba.
@@ -7286,9 +7286,9 @@ export10.tip	Write a copy of this project that KiCad 10 opens. The project itsel
 export10.checking	Checking what KiCad 10 can hold…	KiCad 10で保持できる内容を確認しています…	Comprobando qué admite KiCad 10…
 export10.review	KiCad 10 cannot hold everything in this project. This is what differs in the copy. The project itself stays as it is.	このプロジェクトにはKiCad 10で保持できない内容があります。コピーで異なる点は次のとおりです。プロジェクト自体は変わりません。	KiCad 10 no admite todo lo que contiene este proyecto. Esto es lo que cambia en la copia. El proyecto no cambia.
 export10.nothing	KiCad 10 can hold everything in this project. The copy goes into a new folder.	このプロジェクトの内容はすべてKiCad 10で保持できます。コピーは新しいフォルダーに作成されます。	KiCad 10 admite todo lo que contiene este proyecto. La copia se guarda en una carpeta nueva.
+export10.redrawn	KiCad 10 can hold everything in this project, but draws some of it differently. The copy goes into a new folder.	このプロジェクトの内容はすべてKiCad 10で保持できますが、一部は表示が異なります。コピーは新しいフォルダーに作成されます。	KiCad 10 admite todo lo que contiene este proyecto, pero dibuja algunas cosas de otra manera. La copia se guarda en una carpeta nueva.
 """,
     """
-export10.redrawn	KiCad 10 can hold everything in this project, but draws some of it differently. The copy goes into a new folder.	このプロジェクトの内容はすべてKiCad 10で保持できますが、一部は表示が異なります。コピーは新しいフォルダーに作成されます。	KiCad 10 admite todo lo que contiene este proyecto, pero dibuja algunas cosas de otra manera. La copia se guarda en una carpeta nueva.
 export10.unsaved	Not saved yet: {files}. The copy is made from the files on disk, without those edits. Cancel and save first to have them in it.	未保存: {files}。コピーはディスク上のファイルから作成されるため、これらの編集は含まれません。含めるには、キャンセルして先に保存してください。	Sin guardar: {files}. La copia se hace a partir de los archivos en disco, sin esos cambios. Para incluirlos, cancela y guarda primero.
 export10.blocked	This project cannot be exported for KiCad 10: KiCad 10 would read parts of it wrongly. The list says which.	このプロジェクトはKiCad 10用に書き出せません。KiCad 10が一部を誤って読み取るためです。該当箇所は一覧のとおりです。	Este proyecto no se puede exportar para KiCad 10: KiCad 10 interpretaría mal algunas partes. La lista indica cuáles.
 export10.checks	KiCad 10 checks some things differently, so its ERC and DRC can show other findings on the same design.	KiCad 10は一部のチェック方法が異なるため、同じ設計でもERCとDRCの結果が変わることがあります。	KiCad 10 comprueba algunas cosas de otra manera, así que su ERC y su DRC pueden mostrar otros avisos en el mismo diseño.

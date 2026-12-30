@@ -49,7 +49,8 @@ while IFS= read -r line; do
       ok "$id" "{\\\"undo\\\":$u,\\\"path\\\":$p,\\\"dirty\\\":$d,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"Base\\\"}],\\\"params\\\":[]}";;
     measure) if [ -f "$S/die_once" ]; then rm "$S/die_once"; echo "kernel panic" >&2; exit 3; fi
       ok "$id" "{\\\"bodies\\\":[{\\\"name\\\":\\\"Body1\\\",\\\"closed\\\":true,\\\"bbox\\\":{\\\"min\\\":[0,0,0],\\\"max\\\":[4,2,1]},\\\"volume_mm3\\\":8}],\\\"body_count\\\":1,\\\"total\\\":{\\\"volume_mm3\\\":8}}";;
-    open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; printf '%s' "$path" > "$S/doc"; ok "$id" "{}";;
+    open) if [ -f "$S/open_fail" ]; then bad "$id" "cannot read it"; continue; fi
+      printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; printf '%s' "$path" > "$S/doc"; ok "$id" "{}";;
     save) [ -n "$path" ] && printf '%s' "$path" > "$S/path"; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; n=$(grep -c "call save" "$S/log"); printf 'saved %s' "$n" > "$(cat "$S/path")"; ok "$id" "{}";;
     export) [ -n "$path" ] && printf 'exported-%s' "$(grep -c "call export" "$S/log")" > "$path"; ok "$id" "{}";;
     run_script) case "$line" in
@@ -553,6 +554,8 @@ async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it()
     let (ok, v) = r.call("open", json!({"path": "key_switch.sc"})).await;
     assert!(ok, "switching from untouched STEP import to canonical .sc must succeed: {v}");
 
+    crate::solidcraft::embed::set_control_for_test(&root_str, port, "tok", &step_s);
+    let (ok, v) = r.call("open", json!({"path": "key_switch.step"})).await; assert!(ok, "{v}");
     // 2. Real user edit on the imported STEP (`undo: 1`): MUST trip the unsaved-edits guard!
     undo_count.store(1, Ordering::SeqCst);
     std::fs::write(r.state.join("edited_import"), "1").unwrap();
@@ -644,4 +647,37 @@ fn code_mode_distinguishes_no_edits_from_refused_rollback() {
     assert_eq!(failed["success"], false);
     let text = failed["output"].as_str().unwrap();
     assert!(text.contains("before") && text.contains("another edit"));
+}
+
+#[tokio::test]
+async fn opening_another_design_leaves_the_window_on_what_the_person_looks_at() {
+    let r = rig(); r.pane.store(true, Ordering::SeqCst);
+    let (root, shown) = (r.root.to_string_lossy().into_owned(), r.root.join("shown.sc").to_string_lossy().into_owned());
+    std::fs::write(&shown, "theirs").unwrap(); std::fs::write(r.root.join("other.sc"), "o").unwrap();
+    crate::solidcraft::embed::set_live_for_test(&root, false);
+    crate::solidcraft::embed::set_file_for_test(&root, &shown);
+    let word = || async { r.s.status(&r.seam).await["session"].as_str().unwrap().to_string() };
+    // on the file the window shows, the person sees the work
+    let (ok, v) = r.call("open", json!({"path":"shown.sc"})).await; assert!(ok, "{v}"); assert_eq!(word().await, "pane");
+    // a call that can only move the window is refused
+    let before = r.log();
+    for (t, a) in [("execute", json!({"command":"document.activate","params":{"document_id":"x"}})), ("run_script", json!({"source":"run(\"doc.open\", {})"}))] {
+        let (ok, v) = r.call(t, a).await; assert!(!ok && v["error"].as_str().unwrap().contains("on show"), "{v}");
+    }
+    assert_eq!(r.log(), before);
+    // one that fails to open leaves the tools where they were
+    std::fs::write(r.state.join("open_fail"), "").unwrap();
+    let (ok, _) = r.call("open", json!({"path":"other.sc"})).await; assert!(!ok); std::fs::remove_file(r.state.join("open_fail")).unwrap();
+    assert!(r.s.in_window(&r.seam));
+    // another design, or a new one, is worked on headless; the window is not told
+    let (ok, v) = r.call("open", json!({"path":"other.sc"})).await; assert!(ok, "{v}");
+    assert_eq!(bp(&v)["window"]["shows"], shown, "{v}"); assert!(!r.s.in_window(&r.seam)); assert_eq!(crate::solidcraft::embed::open_file_of(&root), shown);
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok, "{v}"); assert!(!r.s.in_window(&r.seam));
+    // the person opens it: the tools join them there
+    crate::solidcraft::embed::set_file_for_test(&root, &r.root.join("other.sc").to_string_lossy()); assert!(r.s.in_window(&r.seam));
+    crate::solidcraft::embed::set_file_for_test(&root, &shown); assert!(!r.s.in_window(&r.seam));
+    // and going back to the file on show does too
+    let (ok, v) = r.call("open", json!({"path":"shown.sc"})).await; assert!(ok, "{v}"); assert!(r.s.in_window(&r.seam));
+    let (ok, v) = r.call("new_design", json!({})).await; assert!(ok, "{v}"); assert!(!r.s.in_window(&r.seam));
+    crate::solidcraft::embed::set_file_for_test(&root, "");
 }

@@ -166,6 +166,11 @@ pub fn keep_worktrees_out_of_git(common: &Path) -> std::io::Result<()> {
     let _one = EXCLUDE.lock().unwrap_or_else(|e| e.into_inner());
     std::fs::OpenOptions::new().append(true).create(true).open(common.join("info/exclude")).and_then(|mut f| std::io::Write::write_all(&mut f, LINES))
 }
+/// One more line of `info/exclude`, once: a file Backplane keeps in a project and that is not the project's to track.
+pub fn keep_line_out_of_git(common: &Path, line: &str) -> std::io::Result<()> {
+    change_exclude(common, |have| (!have.split(|b| *b == b'\n').any(|l| l.strip_suffix(b"\r").unwrap_or(l) == line.as_bytes()))
+        .then(|| [have, if have.is_empty() || have.ends_with(b"\n") { b"" } else { b"\n" }, line.as_bytes(), b"\n"].concat()))
+}
 /// One writer of an `info/exclude` at a time.
 static EXCLUDE: Mutex<()> = Mutex::new(());
 /// `info/exclude` as `to` makes it from what it holds now (None: nothing to do, which costs one read). One writer at a time, and never half a file. It stays

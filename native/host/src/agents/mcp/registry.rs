@@ -4,7 +4,7 @@ use super::{kicad_code, pilot, tscircuit_def, ToolSet, IMPLEMENTED};
 use crate::{
     agents::{blender, discovery, sexcrandr, solidcad, wake},
     bots::{focus_tools, ledger, mail, recall, swarm, tools},
-    fab, files, google, mcpx, plan, push::widgets, review, settings, skillx, term,
+    fab, files, google, mcpx, plan, push::widgets, review, settings, skillx, solidcraft, term,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -61,6 +61,7 @@ tool_sets! {
     files::tools::Tools => checked(files::tools::NAMES, files::tools::defs()),
     files::share::Tool => files::share::defs(),
     files::openlink::Tools => vec![files::openlink::def()],
+    solidcraft::mechtab::Tools => vec![solidcraft::mechtab::def()],
     fab::Tools => vec![fab::tool_def()],
     plan::Tools => checked(plan::NAMES, plan::defs()),
     review::Tools => vec![review::tool_def(), review::judged_def(), review::gerber_verify_def()],

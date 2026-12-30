@@ -1120,6 +1120,7 @@ impl SolidCraftPane {
             return;
         }
         self.file = resolved;
+        self.awaiting_created = false; // (another design was chosen since: the next file is not the new part's)
         if matches!(self.info["state"].as_str(), Some("stopped" | "failed")) {
             self.reattach();
         } else {
@@ -1137,6 +1138,7 @@ impl SolidCraftPane {
         }
         let same = norm_path(&resolved) == norm_path(&self.file);
         self.file = resolved;
+        self.awaiting_created &= same;
         if matches!(self.info["state"].as_str(), Some("stopped" | "failed")) {
             self.reattach();
         } else if same {
