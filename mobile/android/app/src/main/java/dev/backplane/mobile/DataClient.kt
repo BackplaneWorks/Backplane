@@ -1665,7 +1665,7 @@ object DataClient {
         for (id in ids) { val again = SendAgain(); while (true) {
             if (!at(hub)) { if (!wait) return; delay(1_000); if (links.none { Pairing.key(it) == hub }) return; continue }
             val it = outbox.item(id) ?: break
-            if (id in going) { delay(50); continue } // on its way by itself
+            if (id in going || id in replaying) { delay(50); continue } // on its way by itself
             if (sendKept(it)) break
             if (at(hub)) delay(again.next() ?: break)
         } }
@@ -1727,6 +1727,7 @@ object DataClient {
     var sendError by mutableStateOf<Map<String, String>>(emptyMap()); private set
     /** texts of the outbox whose first send is on its way: client ids */
     private var going by mutableStateOf<Set<String>>(emptySet())
+    private var replaying by mutableStateOf<Set<String>>(emptySet())
     private var flushing = false
     private fun hubKey() = link?.let { Pairing.key(it) }
     private fun outboxFile() = java.io.File(app.filesDir, "outbox-v1.json")
@@ -1735,10 +1736,11 @@ object DataClient {
         outbox = o
         runCatching { val f = outboxFile(); val tmp = java.io.File(f.path + ".tmp"); tmp.writeText(o.encode()); tmp.renameTo(f) }
     }
-    fun outboxRows(tid: String): List<QRow> = hubKey()?.let { outbox.rows(it, tid, going) } ?: emptyList()
+    fun outboxRows(tid: String): List<QRow> = hubKey()?.let { outbox.rows(it, tid, going + replaying) } ?: emptyList()
     /** Edit or Remove on an Unsent row of this phone's: out of the outbox; Edit puts the text into the draft. */
     private fun outboxAct(tid: String, b: QButton) {
         val it = outbox.item(b.value) ?: return
+        if (it.hub != hubKey() || it.thread != tid || b.value in going || b.value in replaying) return
         keepOutbox(outbox.remove(b.value))
         if (b.action == Outbox.EDIT) backToDraft(tid, it.text)
     }
@@ -1756,6 +1758,11 @@ object DataClient {
     }
     /** One of the outbox to the hub. False: no answer, it stays. */
     private suspend fun sendKept(it: OItem): Boolean {
+        if (it.clientId in replaying) return false
+        replaying = replaying + it.clientId
+        return try { replay(it) } finally { replaying = replaying - it.clientId }
+    }
+    private suspend fun replay(it: OItem): Boolean {
         if (entries[it.thread]?.any { e -> e.id == it.clientId } == true) { keepOutbox(outbox.sent(it.clientId)); return true } // the hub has it
         try {
             val r = call("message.send", it.request())
