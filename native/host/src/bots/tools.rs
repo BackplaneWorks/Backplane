@@ -963,10 +963,12 @@ fn lenient_json(s: &str) -> bool {
     serde_json::from_str::<Value>(t).is_ok() || !(t.starts_with('{') || t.starts_with('[') || t.starts_with('"'))
 }
 
-/// The bots' tools as the agents' MCP server serves them: listed in a bot's thread only (Bots.route: a thread that is no bot's lists and answers none of them)
+/// The bots' tools as the agents' MCP server serves them: listed in a bot's thread only (Bots.route: a thread that is no bot's lists and answers none of them).
+/// room_post and room_read are in every thread's list: an agent reads the list once, when it starts, and a thread may join a swarm later (bots/adopt.rs);
+/// in no room, a call says so.
 pub struct BotToolSet(pub Arc<Bots>);
 impl crate::agents::mcp::ToolSet for BotToolSet {
-    fn list(&self, thread: &str) -> Vec<Value> { let mut v = super::ledger::defs(); if self.0.is_bot_thread(thread) { v.extend(defs()); v.extend(super::swarm::defs()) } else { v.extend(super::swarm::defs()); if self.0.member_of(thread) { v.extend(super::swarm::room_defs()) } } v }
+    fn list(&self, thread: &str) -> Vec<Value> { let mut v = super::ledger::defs(); if self.0.is_bot_thread(thread) { v.extend(defs()); v.extend(super::swarm::defs()) } else { v.extend(super::swarm::defs()); v.extend(super::swarm::room_defs()) } v }
     fn owns(&self, name: &str) -> bool { owns(name) || super::swarm::NAMES.contains(&name) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> crate::api::Fut<'a, (bool, Value)> { Box::pin(async move { self.0.tool_call(thread, name, a).await }) }
 }

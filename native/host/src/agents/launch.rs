@@ -139,7 +139,11 @@ fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","ke
 impl Agents {
     /// Launch.tell for the events just committed about `thread`: the report goes to the launcher as a message from the thread (kind "launch"), one per end.
     pub async fn launch_tell(self: &Arc<Self>, thread: &str, events: &[Value], from: &str) {
-        let by = { let w = self.world().await; w.launched.get(thread).map(|x| x.0.clone()) }; let Some(by) = by else { return };
+        let Some((by, began)) = ({ let w = self.world().await; w.launched.get(thread).map(|x| (x.0.clone(), w.threads.get(thread).map_or(0, |t| t.running_at))) }) else { return };
+        // an existing thread that joined a swarm (bots/adopt.rs) is woken by its peers' posts: while it is there the turns begun since then are the swarm's,
+        // whose starter hears its end. The turn that was running when it joined is still reported, and so is anything it asks the person.
+        let joined = crate::statehost::with_state_of(&self.hub, |st| crate::state::visible::joined_at(st, thread)).unwrap_or(0);
+        if joined > 0 && began >= joined && !events.iter().any(|e| e["$"] == "AskOpened") { return }
         let far_by = crate::net::far::is(&by);
         let (to, coordinated) = if far_by { (by.clone(), false) } else { match self.mailroom() { Some(m) => { let to = m.dest(&by).await; let c = m.chat_is(&to).await; (to, c) } None => (by, false) } };
         let plan = { let w = self.world().await; report_plan_to(&w, thread, events, from, now_s(), &to, coordinated) };

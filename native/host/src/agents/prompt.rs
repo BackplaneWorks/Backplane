@@ -533,6 +533,7 @@ Use `jlc_search`/`jlc_stock_check`/`jlc_get_part`/`cse_search`/`cse_get_kicad` f
         format!(
             "<orchestration>Delegate via `thread_launch` (continuing) or `delegate_task` (bounded); never spawn provider-native subagents. \
 Use `model_list` to resolve loose model names. Remote machines (`machine_list`): pass `machine` to `thread_list`/`thread_launch`; remote thread IDs have form `<link>~<id>`.{models} \
+Swarms (`swarm_create`, `swarm_control` add) take existing threads too: `{{thread: <id>}}` joins with its context. \
 Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquire`/`lock_release`).</orchestration>"
         )
     } else {

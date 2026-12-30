@@ -775,6 +775,7 @@ mod standin;
 mod life;
 mod swarm;
 mod xswarm;
+mod adopt;
 mod projects;
 mod waking;
 mod missed;

@@ -1851,6 +1851,11 @@ impl State {
             }
         }
     }
+    /// A thread that left swarm `room`: a row of its own again, unless another swarm has it since.
+    fn leave_swarm(&mut self, thread: &str, room: &str) {
+        if self.swarm_of.get(thread).map(String::as_str) != Some(room) { return }
+        self.swarm_of.remove(thread); self.set_thread_bit(thread, PB_SWARM_MEMBER | PB_LIVE_SWARM_MEMBER, false);
+    }
     fn get(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
     /// Settings entries whose key starts with `prefix`, in sorted key order (O(log N + K), zero allocation).
     pub fn settings_prefix<'a, 'b>(&'a self, prefix: &'b str) -> impl Iterator<Item = (&'a String, &'a String)> + 'b
@@ -2783,17 +2788,21 @@ impl State {
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
                 let o = old.as_ref(); let ms: Vec<&str> = s(e,"members")?.split('\n').filter(|s|!s.is_empty()).collect();
-                for t in o.map(|r| r.threads.clone()).unwrap_or_default() { self.swarm_of.remove(&t); self.set_thread_bit(&t, PB_SWARM_MEMBER | PB_LIVE_SWARM_MEMBER, false); }
+                for t in o.map(|r| r.threads.clone()).unwrap_or_default() { self.leave_swarm(&t, id); }
                 let kind = keep("kind", o.map(|r| &r.kind)); let threads: Vec<String> = ms.iter().filter_map(|m| m.strip_prefix("thread:")).map(str::to_string).collect();
                 let state_s = keep("state", o.map(|r| &r.state));
                 let swarm_live = kind == "swarm" && state_s != "stopped" && state_s != "done";
-                if kind == "swarm" { for t in &threads { self.swarm_of.insert(t.clone(), id.to_string()); self.set_thread_bit(t, PB_SWARM_MEMBER, true); self.set_thread_bit(t, PB_LIVE_SWARM_MEMBER, swarm_live); } }
+                // (a thread is in one swarm that lives: one that is over never takes it from there. An existing thread that joined one, bots/adopt.rs, is back in
+                // its project's list when that swarm is over; one started for a swarm stays with it)
+                if kind == "swarm" { for t in &threads {
+                    if !swarm_live && (self.swarm_of.contains_key(t) || visible::adopted_at(&self.get(&format!("room.member.{id}.thread:{t}"), "")) > 0) { continue }
+                    self.swarm_of.insert(t.clone(), id.to_string()); self.set_thread_bit(t, PB_SWARM_MEMBER, true); self.set_thread_bit(t, PB_LIVE_SWARM_MEMBER, swarm_live); } }
                 let at = e["at"].as_u64().unwrap_or(0);
                 let rnav = RoomNav { name:s(e,"name")?.into(), members:ms.len(), ephemeral, closed, kind, project: keep("project", o.map(|r| &r.project)), state: state_s, reason: keep("reason", o.map(|r| &r.reason)),
                     threads, created: o.map_or(at, |r| r.created), last: o.map_or(at, |r| r.last.max(at)) };
                 self.pebble.upsert_room(id, &rnav);
                 self.rooms_nav.insert(id.into(), rnav); }
-            "RoomDeleted" => { let id = s(e,"id")?; if let Some(r) = self.rooms_nav.remove(id) { for t in r.threads { self.swarm_of.remove(&t); self.set_thread_bit(&t, PB_SWARM_MEMBER | PB_LIVE_SWARM_MEMBER, false); } } self.pebble.remove_room(id); }
+            "RoomDeleted" => { let id = s(e,"id")?; if let Some(r) = self.rooms_nav.remove(id) { for t in r.threads { self.leave_swarm(&t, id); } } self.pebble.remove_room(id); }
             "RoomPosted" => {
                 let room_id = s(e, "room")?;
                 let at = e["at"].as_u64().unwrap_or(0);
@@ -3280,6 +3289,28 @@ mod tests {
         assert_eq!(s.jump_rev, jr, "autosettle.output/read and sidebar.wait must not bump jump_rev");
         s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tj","msg":"usr1","role":"user","text":"hello","at":1014}));
         assert_ne!(s.jump_rev, jr, "user MessagePosted updates activity and must bump jump_rev");
+    }
+
+    /// docs/SWARM.md, "Existing threads": such a thread is a row of its project again once it is out of a live swarm; one started for a swarm stays with it.
+    #[test]
+    fn an_existing_thread_is_back_in_its_projects_list_when_its_swarm_is_over() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":1}));
+        for t in ["t1", "t2", "t3"] { s.apply(&json!({"$":"ThreadCreated","id":t,"project":"p1","title":t,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})); }
+        let room = |id: &str, ms: &str, state: &str, at: u64| json!({"$":"RoomSet","id":id,"name":id,"members":ms,"kind":"swarm","project":"p1","state":state,"at":at});
+        let joins = |id: &str, t: &str, at: u64| json!({"$":"SettingSet","key":format!("room.member.{id}.thread:{t}"),"value":json!({"name":t,"adopted":at}).to_string(),"at":at});
+        let of = |s: &State, t: &str| s.swarm_of.get(t).cloned().unwrap_or_default();
+        s.apply(&room("r1", "thread:t1\nthread:t2", "", 10)); s.apply(&joins("r1", "t1", 10));
+        assert_eq!((of(&s, "t1"), of(&s, "t2")), ("r1".into(), "r1".into())); assert_eq!((visible::joined_at(&s, "t1"), visible::joined_at(&s, "t2"), visible::joined_at(&s, "t3")), (10, 0, 0));
+        s.apply(&room("r1", "thread:t1\nthread:t2", "paused", 11)); assert_eq!(of(&s, "t1"), "r1", "a paused swarm is live");
+        let sr = s.sidebar_rev; s.apply(&room("r1", "thread:t1\nthread:t2", "done", 12));
+        assert_eq!((of(&s, "t1"), of(&s, "t2")), (String::new(), "r1".into())); assert_ne!(s.sidebar_rev, sr); assert_eq!(visible::joined_at(&s, "t1"), 0);
+        // in another swarm since: a later word on the old one takes nothing from it
+        s.apply(&room("r2", "thread:t1\nthread:t3", "", 13)); s.apply(&joins("r2", "t1", 13)); s.apply(&joins("r2", "t3", 13));
+        s.apply(&room("r1", "thread:t1\nthread:t2", "stopped", 14)); assert_eq!(of(&s, "t1"), "r2"); s.apply(&json!({"$":"RoomDeleted","id":"r1","at":15})); assert_eq!((of(&s, "t1"), of(&s, "t2")), ("r2".into(), String::new()));
+        // removed from a live one
+        s.apply(&room("r2", "thread:t1", "", 16)); assert_eq!((of(&s, "t1"), of(&s, "t3")), ("r2".into(), String::new()));
     }
 
     #[test]
