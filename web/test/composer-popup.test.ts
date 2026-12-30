@@ -78,6 +78,41 @@ test("positional picks quote a project, advance slots and leave the prompt liter
   expect(view.mentionItems).toHaveLength(0);
 });
 
+test("a command's rows stay up, unpickable, until the next answer replaces them", async () => {
+  const field = { value: "", selectionStart: 0, selectionEnd: 0, focus() {} };
+  const replies: Array<(r: unknown) => void> = [];
+  let hidden = 0;
+  const view = Object.assign(Object.create(ComposerView.prototype), {
+    textarea: field, mentionItems: [], mentionReqSeq: 0, popupIdx: 0,
+    popupEl: { classList: { add() { hidden++; } }, replaceChildren() {} },
+    cb: { onComplete: () => new Promise(resolve => replies.push(resolve)) }, autoGrow() {}, renderPopup() {},
+  });
+  const type = (text: string) => { field.value = text; field.selectionStart = field.selectionEnd = text.length; view.updatePopups(); };
+  const reply = async (words: string[]) => {
+    replies.shift()!({ start: 7, end: field.value.length, items: words.map(word => ({ word, insert: word + " " })) });
+    await Promise.resolve();
+  };
+  type("/spawn ");
+  await reply(["alpha", "beta"]);
+  view.popupIdx = 1;
+  type("/spawn b");
+  expect(view.mentionItems).toHaveLength(2);
+  view.applyPopupChoice(0);
+  expect(field.value).toBe("/spawn b");
+  await reply(["beta"]);
+  expect(view.popupIdx).toBe(0);
+  view.applyPopupChoice(0);
+  expect(field.value).toBe("/spawn beta ");
+  expect(view.mentionItems).toHaveLength(1);
+  expect(hidden).toBe(0);
+  await reply([]);
+  expect(view.mentionItems).toHaveLength(0);
+  type("/spawn beta x");
+  type("");
+  await reply(["late"]);
+  expect(view.mentionItems).toHaveLength(0);
+});
+
 test("registered commands with missing or pasted arguments never use the chat send path", () => {
   const sent: string[] = [];
   const field = { value: "" };

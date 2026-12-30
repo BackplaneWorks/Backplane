@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 944794,
+  "totalAssetGzipBytes": 944866,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1300,7 +1300,7 @@
     "web/src/cloud-cost-card.ts": "391ba3180574e9612b2448dadbee1d49dd32adb9b951141cab04d187d1af5100",
     "web/src/composer-pills.ts": "f128e0ab267835b2f5f3836b8caa82830c6afa1ee0d47db0fbeb475cadc1d0c4",
     "web/src/composer-triggers.ts": "7b46e4289af20a88a2bc494ea2815d780d18e25fa330bbaa858f7417970510ed",
-    "web/src/composer.ts": "ea4c96ec9c3510157dbbb3abe2e5c0450c5e66bd27e40b15d4b0b3c3dbc187c2",
+    "web/src/composer.ts": "086fd307bcfc10937c33bb4b154820632b1a56a2a8fc3bfcf9efcd869dc992bc",
     "web/src/copy-kind.ts": "7674172254e71057ef773c7050a05772891553127b109da482c7e4ac3ad16f85",
     "web/src/delivery-ladder.ts": "f1777f615b88d3b027f5b47e8cc28224476a8807ae04a16930e50f1c25c4028e",
     "web/src/desk-presence.ts": "f4363bbc6ae95087f1e5fba1fd063d30db3795cb9aa7cf0109a331aa2c25fb50",
@@ -1464,9 +1464,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1101070,
-      "gzipBytes": 326199,
-      "sha256": "88328ebb80c8546017cff44a50cf81409dd49653baec3c25eb44d0d105892a79"
+      "bytes": 1101359,
+      "gzipBytes": 326271,
+      "sha256": "39da2993e8fc36e0379fcaaffa8948b9294274d9995b949e7faa81c822e1e3c8"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,

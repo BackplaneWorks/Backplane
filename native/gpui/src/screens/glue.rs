@@ -41,6 +41,13 @@ pub fn effective_popup_skills<'a>(
     None
 }
 
+/// The last `composer.popup` answer, kept on screen while the one for the text now in the box is on its way (`asked`: the newest request): a command's
+/// rows and its parameter hint change in place instead of going away and coming back at each key. It is drawn only: nothing is picked from it.
+pub fn held_popup<'a>(fast: Option<&'a super::PopupFast>, box_th: &str, text: &str, caret: usize, asked: u64) -> Option<&'a super::PopupFast> {
+    let slash = |t: &str| t.trim_start().starts_with('/');
+    fast.filter(|f| f.seq < asked && f.thread == box_th && slash(text) && slash(&f.draft) && !(f.draft == text && f.caret == caret))
+}
+
 /// Apply a hub edit only to the draft it was computed for. The replacement
 /// already includes quoting, separators and the full extent of a partial token.
 fn positional_edit(text: &str, pos: &Value, item: &Value) -> Option<(String, usize)> {
@@ -451,13 +458,25 @@ impl Backplane {
             self.screens.seeking = None;
         }
     }
-    /// The words of the popup rows the hub offers now (none while it offers none).
+    /// `held_popup` for this window; none while the hub is away, when no answer is coming.
+    pub(crate) fn popup_held(&self, box_th: &str, text: &str, caret: usize) -> Option<&super::PopupFast> {
+        held_popup(self.screens.popup_fast.as_ref(), box_th, text, caret, self.screens.popup_seq).filter(|_| self.status == "Connected")
+    }
+    /// The rows on screen are the last text's (`popup_held`): not to be picked from.
+    pub(crate) fn popup_waits(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        self.popup_held(box_thread(&self.selected, self.project_page.is_some()), input.content.as_ref(), input.editor().head()).is_some()
+    }
+    /// The words of the popup rows on screen (none while it offers none).
     pub(crate) fn popup_rows(&self, cx: &App) -> Vec<String> {
         if self.screens.popup_shut { return vec![]; }
         let box_th = box_thread(&self.selected, self.project_page.is_some());
         let input = self.input.read(cx);
-        let rows = effective_popup_skills(&self.data["thread"], self.screens.popup_fast.as_ref(),
-            box_th, input.content.as_ref(), input.editor().head()).unwrap_or_default();
+        let (text, caret) = (input.content.as_ref(), input.editor().head());
+        let rows = match self.popup_held(box_th, text, caret) {
+            Some(f) => f.rows.as_slice(),
+            None => effective_popup_skills(&self.data["thread"], self.screens.popup_fast.as_ref(), box_th, text, caret).unwrap_or_default(),
+        };
         rows.iter().map(|s| s.get("word").or_else(|| s.get("name")).and_then(Value::as_str).unwrap_or("").to_string()).filter(|w| !w.is_empty()).collect()
     }
     /// Choose the highlighted row: the hub puts its word where the one being typed is.
@@ -485,6 +504,7 @@ impl Backplane {
         true
     }
     pub(crate) fn pick_word(&mut self, word:String, cx:&mut Context<Self>) {
+        if self.popup_waits(cx) { return }
         self.screens.popup_off = None;
         let input = self.input.read(cx);
         let text = input.content.as_ref();
@@ -499,8 +519,7 @@ impl Backplane {
                 f.rows.iter().find(|r|r["word"]==word).and_then(|r| positional_edit(text,&f.position,r))
             } else {None};
             if let Some((next,at)) = edit {
-                self.screens.popup_fast = None;
-                self.screens.pending_draft = None;
+                self.screens.pending_draft = None; // popup_fast stays: held on screen until the next parameter's rows are here
                 self.input.update(cx, |i,cx|i.set_with_caret(next,at,cx));
                 cx.notify();
                 return
@@ -1087,6 +1106,15 @@ mod tests {
         assert_eq!(positional_edit("/cmd part tail",&p,&row),Some(("/cmd \"A B\" tail".into(),11)));
         assert!(positional_edit("/cmd a",&p,&row).is_none());
         assert!(!popup_matches_pair("/cmd @a",7,"/cmd @ab",8));
+    }
+    #[test] fn a_commands_popup_is_held_only_while_its_next_answer_is_on_the_way() {
+        let f = crate::screens::PopupFast { thread: "t1".into(), draft: "/spawn o".into(), caret: 8, seq: 5, position: Value::Null, rows: vec![] };
+        let held = |th: &str, text: &str, asked| held_popup(Some(&f), th, text, text.len(), asked).is_some();
+        assert!(held("t1", "/spawn op", 6), "the next key's answer is not here yet");
+        assert!(held("t1", "/spawn \"Open 3D Scanner\" ", 6), "nor the next parameter's after a pick");
+        assert!(!held("t1", "/spawn o", 6), "the answer for this very text is no held one");
+        assert!(!held("t1", "/spawn op", 5), "nothing was asked: nothing replaces it");
+        assert!(!held("t2", "/spawn op", 6) && !held("t1", "spawn", 6) && !held("t1", "", 6));
     }
     #[test] fn a_project_pages_box_belongs_to_no_thread() {
         assert_eq!(super::box_thread("h|t1", false), "h|t1");

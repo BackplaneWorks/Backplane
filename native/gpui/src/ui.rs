@@ -1747,7 +1747,9 @@ impl Render for Backplane {
             self.screens.popup_off = None;
         }
         let box_th = crate::screens::box_thread(&self.selected, self.project_page.is_some());
-        let skills = crate::screens::effective_popup_skills(thread, self.screens.popup_fast.as_ref(), box_th, text, caret);
+        let held = self.popup_held(box_th, text, caret).is_some();
+        let fast = self.screens.popup_fast.as_ref();
+        let skills = if held { fast.map(|f| f.rows.as_slice()) } else { crate::screens::effective_popup_skills(thread, fast, box_th, text, caret) };
         self.screens.popup_shut = self.screens.popup_off.is_some() || skills.is_none();
         let skills = skills.filter(|_| !self.screens.popup_shut);
         // the highlighted row starts at the first for each new set of rows; the composer is told so Up/Down/Tab drive the popup while it shows
@@ -1781,7 +1783,7 @@ impl Render for Backplane {
                     this.input.focus_handle(cx).focus(window); cx.notify();
                 }))));
         }
-        let signature = self.screens.popup_fast.as_ref().filter(|f| f.thread == box_th && f.draft == text && f.caret == caret && !self.screens.popup_shut)
+        let signature = self.screens.popup_fast.as_ref().filter(|f| (held || f.thread == box_th && f.draft == text && f.caret == caret) && !self.screens.popup_shut)
             .and_then(|f| {
                 let p = &f.position;
                 let hint = p["hint"].as_str().unwrap_or("");

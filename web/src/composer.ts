@@ -165,6 +165,8 @@ function makeStarIcon(filled: boolean): SVGSVGElement {
 
 export class ComposerView {
   private position?: Completion;
+  /** The rows and hint on screen are the last text's, kept until this text's come: drawn, never picked from. */
+  private held = false;
   private signature = document.createElement("div");
   private popupEl: HTMLElement;
   private attachStripEl: HTMLElement;
@@ -1343,11 +1345,12 @@ export class ComposerView {
     const pos = this.textarea.selectionStart ?? val.length;
     // The hub returns the same edit for the command word and its parameters.
     if (this.cb.onComplete && val.trimStart().startsWith("/") && pos === this.textarea.selectionEnd) {
-      this.closePopup();
-      const seq = this.mentionReqSeq;
+      this.held = true;
+      const seq = ++this.mentionReqSeq;
       void this.cb.onComplete(val, pos).then(result => {
         if (seq !== this.mentionReqSeq || val !== this.textarea.value || pos !== this.textarea.selectionStart) return;
         if (result.mentions && findTriggerAtCaret(val, pos)) { this.updateMention(val, pos); return; }
+        this.held = false;
         if (result.showError) this.signature.textContent = result.error || "";
         else if (result.hint) {
           const first = result.hint.match(/^[^>\]]+[>\]]/)?.[0] ?? result.hint;
@@ -1355,10 +1358,11 @@ export class ComposerView {
           active.className = "bp-popup-name";
           active.textContent = first;
           this.signature.replaceChildren(active, result.hint.slice(first.length));
-        }
-        if (!result.items.length) return;
+        } else this.signature?.replaceChildren();
+        if (!result.items.length) { this.hideRows(); return; }
+        const same = result.items.length === this.mentionItems.length && result.items.every((i, n) => i.word === this.mentionItems[n].word);
         this.position = result;
-        this.popupIdx = 0;
+        if (!same) this.popupIdx = 0;
         this.mentionItems = result.items.map(i => ({...i, id: i.word, sigil: "", detail: i.desc}));
         this.renderPopup();
       }).catch(() => { if (seq === this.mentionReqSeq) this.updateMention(val, pos); });
@@ -1368,6 +1372,8 @@ export class ComposerView {
   }
 
   private updateMention(val: string, pos: number): void {
+    this.held = false;
+    this.signature?.replaceChildren();
     const match = findTriggerAtCaret(val, pos);
     if (match && this.textarea.selectionStart === this.textarea.selectionEnd) {
       const sameToken = this.mentionStart === match.start
@@ -1395,9 +1401,14 @@ export class ComposerView {
   }
 
   private closePopup(): void {
-    this.position = undefined;
+    this.held = false;
     this.signature?.replaceChildren();
     this.mentionReqSeq += 1;
+    this.hideRows();
+  }
+
+  private hideRows(): void {
+    this.position = undefined;
     this.mentionItems = [];
     this.popupEl.classList.add("bp-hidden");
     this.popupEl.replaceChildren();
@@ -1437,11 +1448,11 @@ export class ComposerView {
 
   private applyPopupChoice(idx: number): void {
     const item = this.mentionItems[idx];
-    if (!item) return;
+    if (!item || this.held) return;
     const text = this.textarea.value;
     const position = this.position;
-    this.closePopup();
-    if (position) {
+    if (!position) this.closePopup();
+    else {
       const {start, end, items} = position;
       const {insert} = items[idx];
       this.writeEdit({ text: text.slice(0, start) + insert + text.slice(end), caret: start + insert.length });
