@@ -73,6 +73,7 @@ export class Redline {
   private pending?: Mark;
   private pointer?: number;
   private busy = false;
+  private dead = false;
   private preview = false;
   private error = "";
   private hits: string[] = [];
@@ -141,6 +142,7 @@ export class Redline {
     this.future = [];
     this.pending = undefined;
     this.pointer = undefined;
+    this.busy = false;
     this.error = "";
     this.preview = false;
     this.note.value = "";
@@ -148,6 +150,7 @@ export class Redline {
     this.refresh();
   }
   destroy() {
+    this.dead = true;
     this.revision++;
     this.canvas.removeEventListener("keydown", this.keys);
     this.bar.remove();
@@ -192,8 +195,9 @@ export class Redline {
     if (this.pending) this.change([...this.marks, this.pending]);
   }
   private async send() {
-    if (this.busy || this.pending || !this.marks.length) return;
+    if (this.dead || this.busy || this.pending || !this.marks.length) return;
     const c = this.camera();
+    const rev = ++this.revision;
     this.busy = true;
     this.error = "";
     this.refresh();
@@ -204,12 +208,23 @@ export class Redline {
         labels: this.marks.map((m) => m.label ?? ""),
         note: this.note.value,
       });
+      if (this.dead || rev !== this.revision) return;
       if (this.camera().key === c.key) this.reset();
     } catch (e) {
-      this.error = e instanceof Error ? e.message : String(e);
+      if (this.dead) return;
+      const msg = e instanceof Error ? e.message : String(e);
+      if (rev !== this.revision) {
+        const sheet = c.key.split(/[\\/]/).pop() || c.key;
+        this.error = sheet ? `${sheet}: ${msg}` : msg;
+        this.refresh();
+        return;
+      }
+      this.error = msg;
     } finally {
-      this.busy = false;
-      this.refresh();
+      if (!this.dead && rev === this.revision) {
+        this.busy = false;
+        this.refresh();
+      }
     }
   }
   private toolbar?: HTMLElement;
@@ -260,6 +275,13 @@ export class Redline {
         this.open = true;
         this.refresh();
       });
+      if (this.error) {
+        const err = document.createElement("span");
+        err.className = "bp-mark-err";
+        err.setAttribute("role", "alert");
+        err.textContent = this.error;
+        b.append(err);
+      }
       return;
     }
     const poly = this.pending?.tool === "Polygon";
