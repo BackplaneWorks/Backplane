@@ -86,6 +86,12 @@ pub fn ask_steps(app: &mut Backplane) {
     let (kind, own) = open_file(app).map(|(k, _, _, own)| (k, own)).unwrap_or_default();
     let _ = app.tx.try_send(Command::Rpc("history.steps".into(), super::settings::Secret(json!({"thread": t, "kind": kind, "file": own})), "steps"));
 }
+/// Whether an answer belongs to the bar on show: `asked` is what its request was about; `bar` the thread and viewer key the bar's track is for (`Hist::asked`).
+pub fn ours(selected: &str, bar: &str, asked: &Value) -> bool {
+    if asked["thread"].as_str().is_some_and(|t| t != selected) { return false }
+    let (Some(kind), Some(file), Some((_, key))) = (asked["kind"].as_str(), asked["file"].as_str(), bar.split_once('\n')) else { return true };
+    (kind == "schematic") == key.starts_with("1|") && file == key.splitn(3, '|').nth(2).unwrap_or("")
+}
 /// Normalize board vs Net-Color (`5|`) keys to the same file identity so toggling Neon keeps the loaded timeline and current step.
 fn canon_key(key: &str) -> String {
     if let Some(rest) = key.strip_prefix("5|") { format!("0|{rest}") } else { key.to_string() }
@@ -533,6 +539,17 @@ pub fn bar_el(cx: &mut Context<Backplane>, light: bool, pv: &PlotView, key: &str
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test] fn an_answer_is_the_bars_only_for_its_own_thread_and_file() {
+        let asked = |t: &str, kind: &str, file: &str| crate::hub::asked_for("history.steps", &json!({"thread": t, "kind": kind, "file": file})).unwrap();
+        let bar = "t1\n1|/p|/p/psu.kicad_sch";
+        assert!(ours("t1", bar, &asked("t1", "schematic", "/p/psu.kicad_sch")));
+        assert!(!ours("t2", "", &asked("t1", "schematic", "/p/psu.kicad_sch")), "the thread left");
+        assert!(!ours("t1", bar, &asked("t1", "schematic", "/p/mcu.kicad_sch")), "the sheet left");
+        assert!(!ours("t1", bar, &asked("t1", "board", "")), "the board left for its schematic");
+        assert!(ours("t1", "t1\n0|/p|", &asked("t1", "board", "")), "the project's own board");
+        let refs = crate::hub::asked_for("history.refs", &json!({"thread": "t1"})).unwrap();
+        assert!(ours("t1", bar, &refs) && !ours("t2", bar, &refs));
+    }
     #[test] fn a_version_is_the_hubs_git_path_and_a_comparison_shows_old_diff_or_new() {
         assert_eq!(version("/p/.git", "/p", "abc", "/p/b.kicad_pcb"), "git\t/p/.git\tabc\t2\t/p/b.kicad_pcb");
         assert_eq!(version("/p/.git", "/p", "abc", "/x/b.kicad_pcb"), ""); assert_eq!(version("/p/.git", "/p", "", "/p/b.kicad_pcb"), "");
