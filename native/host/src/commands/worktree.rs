@@ -218,6 +218,7 @@ async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<supe
             ready(&hub, fold.as_ref(), &th, &provider, &binding, json!({"$":"WorktreeSet","id":th,"branch":sanitize(&branch),"worktree":r,"at":super::now_s()})).await;
             let what = match stripped { Some(n) => format!("code worktree {r} ({n} design file{} left in the main checkout, where this thread edits them)", if n == 1 { "" } else { "s" }), None => format!("worktree {r}{}", if carry { " (with the folder's uncommitted work)" } else { "" }) };
             let _ = hub.commit_many(&note(&hub, &th, "info", what).await).await;
+            tokio::spawn(crate::files::newindex::settle(r)); // the thread has its folder: nothing waits for this
         }
         drop(making);
 }

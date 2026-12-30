@@ -21,6 +21,7 @@ pub mod tools;
 pub mod git;
 pub mod reach;
 mod idxmemo;
+pub mod newindex;
 mod oldindex;
 #[cfg(test)] mod mend_tests;
 mod mend;

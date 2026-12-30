@@ -74,7 +74,7 @@ fn past_the_wrapper(args: &[&str], env: &[(&str, &str)]) -> bool {
 
 /// P.Proc.run: `cmd args` in `cwd`, stdin closed (or fed `stdin`), what it said as `Ran` has it, code 127 when it cannot start.
 async fn spawn(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool) -> Ran { spawn_in(cmd, args, cwd, env, kill, write, None).await }
-tokio::task_local! { /** the commands this task starts get the lowest priority */ static LOW: (); }
+tokio::task_local! { /** the commands this task starts get the lowest priority */ pub(super) static LOW: (); }
 async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kill: bool, write: bool, stdin: Option<&[u8]>) -> Ran {
     // default-deny on a copy (BACKPLANE_COPY=1): only a call that says it is a read (`read`, `proc_ro`, `run_ro`, `sh_ro`) runs; `proc`, `run`, `run_idx`, `sh` are writes or unknown
     if let Some(why) = write_refused(crate::copy::on(), write, cmd) { return Ran::of(126, why) }
@@ -712,7 +712,7 @@ pub fn index_copyable(b: &[u8]) -> Option<bool> {
 }
 /// Whether this git dir's index may be split (`core.splitIndex`: a `sharedindex.*` beside it). A split index is not copied: it names a
 /// shared file git may drop.
-fn split_index_in(gd: &str) -> bool {
+pub(super) fn split_index_in(gd: &str) -> bool {
     let shared = |d: &Path| std::fs::read_dir(d).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("sharedindex."))).unwrap_or(true);
     let p = Path::new(gd);
     // a linked worktree's git dir is <common>/worktrees/<name>
