@@ -49,7 +49,7 @@ pub struct Session {
     pub closing: bool,
     pub silent: u32,
     /// The pane left it (another page, another project) and keeps its window for a quick return: when, in seconds since the epoch;
-    /// 0 while it is in a pane or popped out. A parked program is checked for closing after [`parked_limit`].
+    /// 0 while it is in a pane or popped out. After [`parked_limit`], cleanup waits for a ready program so it can check for edits.
     pub parked_at: u64,
     /// Linked-machine project id (`<link>~<project_id>`) when `root` is a local sync mirror.
     pub remote: Option<String>,
@@ -361,8 +361,9 @@ pub fn parked_limit(env: Option<&str>) -> u64 { env.and_then(|v| v.trim().parse(
 /// Remember which program was parked and when. The person can return while an earlier close waits.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 struct Parked { gen: u64, at: u64 }
+/// None too while the program does not answer: it cannot be asked for unsaved edits then, also when it stopped answering while a close waited.
 fn park_key(s: &Session) -> Option<Parked> {
-    (s.is_live() && !s.closing && s.parked_at != 0).then_some(Parked { gen: s.gen, at: s.parked_at })
+    (s.state == "ready" && s.is_live() && !s.closing && s.parked_at != 0).then_some(Parked { gen: s.gen, at: s.parked_at })
 }
 fn parked_victims(sessions: &HashMap<String, Session>, now: u64, limit: u64) -> Vec<(String, Parked)> {
     // parked past the limit; and of the programs parked at once only the one parked last is kept for a quick return (each holds 5 to
@@ -2452,6 +2453,21 @@ pub fn start(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parked_cleanup_waits_for_the_editor_to_answer() {
+        let mut sessions = HashMap::new();
+        let root = String::from("parked");
+        sessions.insert(root.clone(), Session { root: root.clone(), state: "starting".into(), pid: 42, parked_at: 1, ..Default::default() });
+        assert!(parked_victims(&sessions, 700, 600).is_empty());
+        let s = sessions.get_mut(&root).unwrap();
+        s.state = "ready".into();
+        for _ in 0..SILENT_CHECKS { health_step(s, false); }
+        assert_eq!(s.state, "unresponsive");
+        assert!(parked_victims(&sessions, 700, 600).is_empty());
+        health_step(sessions.get_mut(&root).unwrap(), true);
+        assert_eq!(parked_victims(&sessions, 700, 600).len(), 1);
+    }
 
     #[test]
     fn stale_recovery_pruning() {
