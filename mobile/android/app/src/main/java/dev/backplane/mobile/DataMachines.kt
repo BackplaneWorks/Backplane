@@ -115,7 +115,7 @@ internal fun MachinesSettings(highlighted: Boolean = false) {
     LaunchedEffect(DataClient.conn, DataClient.presence?.revision) { if (DataClient.conn == DataClient.Conn.ONLINE) DataMachines.load() }
     // while a sign-in there runs, its link, code and screen change without a press: the page is read again every 2 s, as the desktop redraws
     LaunchedEffect(DataClient.conn, DataMachines.busy) {
-        while (DataClient.conn == DataClient.Conn.ONLINE && DataMachines.busy) { kotlinx.coroutines.delay(2000); DataMachines.load() }
+        while (DataClient.conn == DataClient.Conn.ONLINE && DataMachines.busy) { kotlinx.coroutines.delay(2000); DataClient.awaitVisibleSettings(); DataMachines.load() }
     }
     val filtered = remember(DataMachines.rows) {
         DataMachines.rows.filter { r ->

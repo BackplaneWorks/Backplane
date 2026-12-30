@@ -39,6 +39,7 @@ internal fun RingSettings() {
     LaunchedEffect(DataClient.conn, DataRing.rows) {
         if (DataClient.conn == DataClient.Conn.ONLINE && RingLogic.hasPendingWork(DataRing.rows)) {
             kotlinx.coroutines.delay(2000)
+            DataClient.awaitVisibleSettings()
             DataRing.load()
         }
     }

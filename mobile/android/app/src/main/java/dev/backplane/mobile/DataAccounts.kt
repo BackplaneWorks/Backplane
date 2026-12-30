@@ -266,7 +266,7 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
     LaunchedEffect(GoogleLoop.tick) { if (GoogleLoop.tick > 0) { val l = GoogleLoop.landed; if (l.startsWith("google:") && l != id) moved(l) else load() } }
     // a sign-in under way: the hub is asked again until it is over (the only polling here, and only then)
     val busy = a?.optJSONObject("signin")?.optBoolean("busy") == true || a?.optString("state") == "connecting"
-    LaunchedEffect(id, busy) { while (busy) { delay(1500); load(); if (a?.optJSONObject("signin")?.optBoolean("busy") != true && a?.optString("state") != "connecting") break } }
+    LaunchedEffect(id, busy) { while (busy) { delay(1500); DataClient.awaitVisibleSettings(); load(); if (a?.optJSONObject("signin")?.optBoolean("busy") != true && a?.optString("state") != "connecting") break } }
     Column(Modifier.fillMaxSize()) {
         DBar(a?.let { "${it.optString("title")} · ${it.optString("label")}" } ?: Msg.android_account, back)
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
