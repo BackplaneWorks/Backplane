@@ -11,6 +11,25 @@ use crate::{hub::Command, screens::settings::Secret};
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::{Arc, Mutex}};
 
+// A text service can commit without a printable key-down first.
+fn commit_bar_text(bar: &mut String, fresh: &mut bool, text: &str) {
+    if std::mem::take(fresh) { bar.clear(); }
+    bar.push_str(text);
+}
+
+#[cfg(test)]
+mod address_tests {
+    #[test]
+    fn first_commit_replaces_the_address_and_the_next_continues_it() {
+        let mut bar = String::from("https://example.org/old");
+        let mut fresh = true;
+        super::commit_bar_text(&mut bar, &mut fresh, "回");
+        super::commit_bar_text(&mut bar, &mut fresh, "路");
+        assert_eq!(bar, "回路");
+        assert!(!fresh);
+    }
+}
+
 pub struct CefPage {
     popup: Option<cef::Popup>,
     tools: Entity<super::browser_tools::BrowserTools>,
@@ -444,7 +463,7 @@ impl CefPage {
         }
         let Some(t) = self.tab().cloned() else { return };
         if k.key == "f12" || ((m.control || m.platform) && m.shift && k.key == "i") { t.devtools(); cx.stop_propagation(); return }
-        if self.windowed() && (m.control || m.platform) && !m.alt && !m.shift && k.key == "l" { window.focus(&self.bar_focus); self.bar_edit = true; cx.stop_propagation(); cx.notify(); return }
+        if self.windowed() && (m.control || m.platform) && !m.alt && !m.shift && k.key == "l" { self.act(super::chrome::Act::FocusBar, window, cx); cx.stop_propagation(); return }
         // windowed: a chord the page passed to the client: the client's bindings have it (and the page gets it back when none does)
         if self.windowed() && self.dispatching.load(std::sync::atomic::Ordering::Relaxed) { return }
         // windowed with the keyboard on the client's window while the page has gpui's focus: the page takes the keyboard, with this key
@@ -452,7 +471,7 @@ impl CefPage {
         self.take_over();
         let mods = Self::mods(m, 0);
         if (m.control || m.platform) && !m.alt {
-            let cmd = match k.key.as_str() { "c" => "copy", "x" => "cut", "v" => "paste", "a" => "all", "z" if m.shift => "redo", "z" => "undo", "y" => "redo", "l" => { window.focus(&self.bar_focus); self.bar_edit = true; cx.stop_propagation(); cx.notify(); return } , _ => "" };
+            let cmd = match k.key.as_str() { "c" => "copy", "x" => "cut", "v" => "paste", "a" => "all", "z" if m.shift => "redo", "z" => "undo", "y" => "redo", "l" => { self.act(super::chrome::Act::FocusBar, window, cx); cx.stop_propagation(); return } , _ => "" };
             if !cmd.is_empty() { t.edit(cmd); cx.stop_propagation(); return }
         }
         if let Some(vk) = cef::vk(&k.key) {
@@ -712,7 +731,7 @@ impl EntityInputHandler for CefPage {
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) { if self.composing { self.composing = false; if let Some(t) = self.tab() { t.ime_cancel(); } } }
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composing = false;
-        if self.bar_focus.is_focused(window) { self.bar_text.push_str(text); self.bar_edit = true; cx.notify(); return }
+        if self.bar_focus.is_focused(window) { commit_bar_text(&mut self.bar_text, &mut self.fresh, text); self.bar_edit = true; cx.notify(); return }
         if let Some(t) = self.tab() { t.ime_commit(text); }
     }
     fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, window: &mut Window, _: &mut Context<Self>) {
