@@ -412,7 +412,7 @@ internal fun UsageSheetDialog(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message.orEmpty()
+            error = e.message.orEmpty().ifBlank { Msg.android_failed_generic }
         } finally {
             busy = false
         }
@@ -461,6 +461,9 @@ internal fun UsageSheetDialog(
                     fontFamily = BpUi,
                     fontSize = 13.sp,
                 )
+            }
+            if (payload != null && error.isNotEmpty()) {
+                Text(streamed(error), Modifier.padding(14.dp), color = dcs.error, fontSize = 13.sp)
             }
             when {
                 payload != null -> UsageSheetContent(
