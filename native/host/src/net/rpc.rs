@@ -555,16 +555,14 @@ async fn rejoin(at: &Parts, hub: &Arc<Hub>, client: u64, link: &str, key: &str) 
 /// The worker of the held messages: each thread's oldest goes to its machine (several machines at once), the owner's answer decides (farsend::outcome), and when
 /// what the strip shows changes the views are told (the window asks again) and the phones get a `queue` push for the thread.
 async fn send_held(sync: Arc<FarSync>, hub: std::sync::Weak<Hub>, out: Arc<Outbox>) {
-    let busy: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let mut shown = vec![];
     loop {
         let Some(h) = hub.upgrade() else { return };
         let now = farsend::now_ms();
-        let b = busy.lock().unwrap().clone();
-        for item in farsend::due(&out.items(), now, &b) {
-            busy.lock().unwrap().push(item.msg.clone());
-            let (sync, hub2, out2, busy2) = (sync.clone(), h.clone(), out.clone(), busy.clone());
+        for trip in out.take_due(now) {
+            let (sync, hub2, out2) = (sync.clone(), h.clone(), out.clone());
             tokio::spawn(async move {
+                let item = &trip.item;
                 let body = item.body().to_string();
                 let images = if item.m == "bots.post" && item.p["attachments"].is_array() {
                     match crate::bots::api::of(&hub2) {
@@ -586,8 +584,6 @@ async fn send_held(sync: Arc<FarSync>, hub: std::sync::Weak<Hub>, out: Arc<Outbo
                     text
                 };
                 out2.answered(&item.msg, code, &text, farsend::now_ms());
-                busy2.lock().unwrap().retain(|m| *m != item.msg);
-                out2.kick.notify_one();
             });
         }
         let now_shown = out.shown(farsend::now_ms());

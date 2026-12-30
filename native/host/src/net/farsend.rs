@@ -195,11 +195,26 @@ fn visible(items: &[Held], now: u64) -> Vec<&Held> {
 }
 
 /// The held messages, kept on disk.
-pub struct Outbox { path: Option<PathBuf>, items: Mutex<Vec<Held>>, pub kick: tokio::sync::Notify }
+pub struct Outbox { path: Option<PathBuf>, items: Mutex<Kept>, pub kick: tokio::sync::Notify }
+/// The messages, and under the same lock which of them are on their way to their machine now, and which of those the person asked to take out meanwhile.
+#[derive(Default)] struct Kept { v: Vec<Held>, busy: Vec<String>, wanted: Vec<String> }
+/// How long a message the person wanted out while it was on its way stays here before it is tried again, so that asking again finds it.
+const WANTED_MS: u64 = 15_000;
+pub const ON_ITS_WAY: &str = "It is on its way to its machine. Try again in a moment.";
+/// A message on its way to its machine: nobody takes it out until this is dropped (also when the sending task ends early).
+pub struct Trip { out: Arc<Outbox>, pub item: Held }
+impl Drop for Trip {
+    fn drop(&mut self) {
+        { let mut g = self.out.items.lock().unwrap_or_else(|e| e.into_inner()); let k = &mut *g; let msg = &self.item.msg;
+          k.busy.retain(|m| m != msg);
+          if k.wanted.contains(msg) { k.wanted.retain(|m| m != msg); if let Some(h) = k.v.iter_mut().find(|h| h.msg == *msg) { h.next = h.next.max(now_ms() + WANTED_MS) } } }
+        self.out.kick.notify_one();
+    }
+}
 impl Outbox {
     pub fn open(path: Option<PathBuf>) -> Arc<Outbox> {
         let items = path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Vec<Held>>(&b).ok()).unwrap_or_default();
-        Arc::new(Outbox { path, items: Mutex::new(items), kick: tokio::sync::Notify::new() })
+        Arc::new(Outbox { path, items: Mutex::new(Kept { v: items, ..Default::default() }), kick: tokio::sync::Notify::new() })
     }
     fn save(&self, items: &[Held]) {
         let Some(p) = &self.path else { return };
@@ -211,23 +226,30 @@ impl Outbox {
     /// Hold any request for `link` under the id `msg` (an agent's thread_send, a launch report: `mcp.call`).
     pub fn hold_m(&self, thread: &str, link: &str, m: &str, msg: &str, p: Value, now: u64) {
         let msg = msg.to_string();
-        { let mut v = self.items.lock().unwrap();
+        { let mut g = self.items.lock().unwrap(); let v = &mut g.v;
           if !v.iter().any(|h| h.msg == msg) { v.push(Held { msg, thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: m.into() }); super::bump_enrich_state(); }
-          self.save(&v); }
+          self.save(v); }
         self.kick.notify_one();
     }
-    /// Take a held message out (Edit, Remove); its text, or None when it is not here (delivered meanwhile).
-    pub fn remove(&self, thread: &str, msg: &str) -> Option<String> {
-        let mut v = self.items.lock().unwrap();
-        let i = v.iter().position(|h| h.thread == thread && h.msg == msg)?;
-        let h = v.remove(i); self.save(&v); super::bump_enrich_state(); Some(h.text().to_string())
+    /// Take a held message out (Edit, Remove): its text, or why not (it was delivered meanwhile, or is being delivered: its machine may have it already).
+    pub fn remove(&self, thread: &str, msg: &str) -> Result<String, &'static str> {
+        let mut g = self.items.lock().unwrap(); let k = &mut *g;
+        let Some(i) = k.v.iter().position(|h| h.thread == thread && h.msg == msg) else { return Err("it reached its machine already") };
+        if k.busy.iter().any(|m| m == msg) { if !k.wanted.iter().any(|m| m == msg) { k.wanted.push(msg.into()) } return Err(ON_ITS_WAY) }
+        let h = k.v.remove(i); self.save(&k.v); super::bump_enrich_state(); Ok(h.text().to_string())
+    }
+    /// The messages to post now (`due`), each on its way from here until its `Trip` is dropped.
+    pub fn take_due(self: &Arc<Self>, now: u64) -> Vec<Trip> {
+        let mut g = self.items.lock().unwrap(); let k = &mut *g;
+        let items = due(&k.v, now, &k.busy); k.busy.extend(items.iter().map(|h| h.msg.clone())); drop(g);
+        items.into_iter().map(|item| Trip { out: self.clone(), item }).collect()
     }
     /// The owner's answer to a post of `msg`.
     pub fn answered(&self, msg: &str, code: u16, body: &str, now: u64) {
         let mut delivered: Option<Held> = None;
         let mut refused = None;
         {
-            let mut v = self.items.lock().unwrap();
+            let mut g = self.items.lock().unwrap(); let v = &mut g.v;
             let Some(i) = v.iter().position(|h| h.msg == msg) else { return };
             match outcome(&v[i], code, body, now) {
                 None => { delivered = Some(v.remove(i)); }
@@ -236,7 +258,7 @@ impl Outbox {
                     v[i] = h;
                 }
             }
-            self.save(&v);
+            self.save(v);
             super::bump_enrich_state();
         }
         // The original MCP call returned "queued". A terminal refusal has no remote
@@ -257,12 +279,12 @@ impl Outbox {
             }
         }
     }
-    pub fn items(&self) -> Vec<Held> { self.items.lock().unwrap().clone() }
+    pub fn items(&self) -> Vec<Held> { self.items.lock().unwrap().v.clone() }
     #[cfg(test)]
-    pub fn rows(&self, thread: &str, now: u64) -> Vec<Value> { rows(&self.items.lock().unwrap(), thread, now) }
+    pub fn rows(&self, thread: &str, now: u64) -> Vec<Value> { rows(&self.items.lock().unwrap().v, thread, now) }
     /// The threads that have a row now (what the strip shows changes when this does).
     pub fn shown(&self, now: u64) -> Vec<(String, String, String)> {
-        visible(&self.items.lock().unwrap(), now).into_iter().map(|h| (h.thread.clone(), h.msg.clone(), h.state.clone())).collect()
+        visible(&self.items.lock().unwrap().v, now).into_iter().map(|h| (h.thread.clone(), h.msg.clone(), h.state.clone())).collect()
     }
 }
 
@@ -307,7 +329,7 @@ impl crate::api::RpcHandler for Rpc {
         Box::pin(async move {
             let r = self.0.remove(p["of"].as_str().unwrap_or(""), p["msg"].as_str().unwrap_or(""));
             self.0.kick.notify_one();
-            vec![match r { Some(text) => json!({"t":"reply","id":id,"ok":true,"result":{"text":text}}), None => json!({"t":"reply","id":id,"ok":false,"error":"it reached its machine already"}) }]
+            vec![match r { Ok(text) => json!({"t":"reply","id":id,"ok":true,"result":{"text":text}}), Err(why) => json!({"t":"reply","id":id,"ok":false,"error":why}) }]
         })
     }
 }
@@ -340,8 +362,22 @@ mod tests {
         o.answered("m1", 0, "", 4);
         let again = Outbox::open(Some(f.clone())); let items = again.items();
         assert_eq!(items.iter().map(|h| (h.msg.as_str(), h.state.as_str())).collect::<Vec<_>>(), vec![("m1", "away"), ("m2", "")]);
-        assert_eq!(again.remove("L~t", "m2").as_deref(), Some("two")); assert_eq!(again.remove("L~t", "m2"), None, "gone already");
+        assert_eq!(again.remove("L~t", "m2").as_deref(), Ok("two")); assert_eq!(again.remove("L~t", "m2"), Err("it reached its machine already"));
         again.answered("m1", 200, r#"{"ok":true}"#, 9); assert!(Outbox::open(Some(f)).items().is_empty());
     }
-
+    #[test] fn a_message_on_its_way_is_not_taken_out_and_can_be_once_it_came_back() {
+        let o = Outbox::open(None); let n = now_ms(); let msgs = |v: &[Trip]| v.iter().map(|t| t.item.msg.clone()).collect::<Vec<_>>();
+        for m in ["m1", "m2"] { o.hold("L~t", "L", json!({"thread": "t", "text": m, "msg": m}), n) }
+        let trip = o.take_due(n); assert_eq!(msgs(&trip), ["m1"]); assert!(o.take_due(n).is_empty(), "one at a time");
+        assert_eq!(o.remove("L~t", "m1"), Err(ON_ITS_WAY)); assert_eq!(o.items().len(), 2, "it stays: its machine may run it");
+        assert_eq!(o.remove("L~t", "m2").as_deref(), Ok("m2"), "one that waits behind it goes as before");
+        // its machine was not there: not tried again at once, so asking again takes it out
+        o.answered("m1", 0, "", now_ms()); drop(trip); let next = o.items()[0].next; assert!(next >= n + WANTED_MS, "{next} {n}");
+        assert!(o.take_due(n + 6_000).is_empty()); assert_eq!(o.remove("L~t", "m1").as_deref(), Ok("m1"));
+        // nobody asked: tried again as ever; a sender that ends without an answer leaves nothing stuck
+        o.hold("L~t", "L", json!({"thread": "t", "text": "x", "msg": "m3"}), n); let trip = o.take_due(n); o.answered("m3", 0, "", n); drop(trip); assert_eq!(o.items()[0].next, n + 1000);
+        drop(o.take_due(n + 1000)); assert_eq!(msgs(&o.take_due(n + 1000)), ["m3"]);
+        // taken by its machine while the person asked: gone, and said so
+        let trip = o.take_due(n + 1000); assert_eq!(o.remove("L~t", "m3"), Err(ON_ITS_WAY)); o.answered("m3", 200, r#"{"ok":true}"#, n); drop(trip); assert_eq!(o.remove("L~t", "m3"), Err("it reached its machine already"));
+    }
 }
