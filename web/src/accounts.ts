@@ -58,6 +58,8 @@ export class AccountsPanel {
   private managedElsewhere = false;
   private loading = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private visListener: (() => void) | null = null;
+  private viewGen = 0;
   private copied = false;
   private chart: UsageChart | null = null;
   private readonly chartPlace = el("div");
@@ -102,6 +104,7 @@ export class AccountsPanel {
       this.loading = false;
     }
     this.draw();
+    if (this.up) this.schedule();
     if (this.page && this.up) void this.charts();
   }
 
@@ -114,6 +117,7 @@ export class AccountsPanel {
   /** Stop asking the hub (Settings closed). */
   dispose(): void {
     this.up = false;
+    this.viewGen++;
     this.chart?.dispose();
     this.rest();
   }
@@ -122,33 +126,66 @@ export class AccountsPanel {
   private rest(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (this.visListener) {
+      document.removeEventListener("visibilitychange", this.visListener);
+      this.visListener = null;
+    }
   }
 
   private schedule(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (!stepOf(this.account?.signin ?? null).poll) return;
+    if (!this.up || !stepOf(this.account?.signin ?? null).poll) {
+      this.rest();
+      return;
+    }
+    if (!this.visListener) {
+      this.visListener = () => {
+        if (!this.up || !stepOf(this.account?.signin ?? null).poll) {
+          this.rest();
+          return;
+        }
+        if (document.hidden) {
+          if (this.timer) clearTimeout(this.timer);
+          this.timer = null;
+        } else {
+          void this.refresh(false).then(() => this.schedule());
+        }
+      };
+      document.addEventListener("visibilitychange", this.visListener);
+    }
+    if (document.hidden) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      // a panel no longer on the page asks nothing more
-      if (!this.root.isConnected) return;
+      // a panel no longer on screen asks nothing more
+      if (!this.up || !this.root.isConnected || document.hidden) return;
       void this.refresh(false).then(() => this.schedule());
     }, POLL_MS);
   }
 
   private async refresh(quiet: boolean): Promise<void> {
-    if (!this.openId) return;
+    const id = this.openId;
+    if (!id) return;
+    const gen = this.viewGen;
     const before = this.account;
     try {
-      this.take(parseAccount(await this.cb.view(this.openId)));
+      const next = parseAccount(await this.cb.view(id));
+      if (!this.up || gen !== this.viewGen || this.openId !== id) return;
+      this.take(next);
     } catch (e) {
+      if (!this.up || gen !== this.viewGen || this.openId !== id) return;
       // google:new is gone once it is signed in or cancelled: the list says the rest
       this.openId = ""; this.account = null;
       if (!quiet) this.failure = "";
       void e;
     }
     if (ended(before, this.account) || (before && !this.account)) {
-      try { this.page = parseAccountsPage(await this.cb.page()); } catch { /* the next load says */ }
+      try {
+        const page = parseAccountsPage(await this.cb.page());
+        if (!this.up) return;
+        this.page = page;
+      } catch { /* the next load says */ }
+      if (!this.up) return;
       this.draw();
       return;
     }
@@ -163,23 +200,30 @@ export class AccountsPanel {
     if (b) b.disabled = true;
     this.failure = "";
     this.copied = false;
+    const gen = ++this.viewGen;
     const before = this.account;
     try {
       const raw = await this.cb.act(params);
       const a = parseAccount(raw);
-      if (a) { this.openId = a.id; this.account = a; }
-      if (ended(before, this.account) || !a) this.page = parseAccountsPage(await this.cb.page());
+      if (this.up && gen === this.viewGen && a) { this.openId = a.id; this.account = a; }
+      if (this.up && (ended(before, a) || !a)) {
+        const page = parseAccountsPage(await this.cb.page());
+        if (this.up) this.page = page;
+      }
     } catch (e) {
       this.failure = e instanceof Error ? e.message : String(e);
     }
+    if (!this.up) return;
     this.draw();
     this.schedule();
   }
 
   private async open(id: string): Promise<void> {
+    this.viewGen++;
     if (this.openId === id) { this.openId = ""; this.account = null; this.rest(); this.draw(); return; }
     this.openId = id; this.account = null; this.failure = ""; this.copied = false;
     await this.refresh(false);
+    if (!this.up || this.openId !== id) return;
     this.draw();
     this.schedule();
   }
