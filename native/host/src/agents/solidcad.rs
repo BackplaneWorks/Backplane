@@ -205,7 +205,14 @@ impl Cad {
         let guard = move |paths: Vec<String>| -> Fut<'static, Result<(), String>> { let (ag, th) = (ag.clone(), th.clone()); Box::pin(async move {
             let Some(ag) = ag.upgrade() else { return Ok(()) };
             let ps: Vec<&str> = paths.iter().map(String::as_str).collect(); ag.files_write_guard(&th, &ps).await }) };
-        if name == "solidcraft_checkpoint" { return s.checkpoint(&self.seam, a, &guard).await }
+        if name == "solidcraft_checkpoint" {
+            let restore = a["action"] == "restore";
+            let _presence = super::mcp::activity::begin(&self.hub, thread, name, a, "", restore).await;
+            let result = s.checkpoint(&self.seam, a, &guard).await;
+            if restore { crate::files::kicad::watch::notify_dir(&self.hub, &root); }
+            return result
+        }
+        let design = a["design"].as_str().unwrap_or("");
         // `design`: the project CAD file this call acts on. Opened first when another is open; never a silent fallback to another file
         let mut targeted = None;
         let a_owned;
@@ -267,7 +274,17 @@ impl Cad {
         };
         if h::HIDDEN.contains(&tool.as_str()) { return (false, json!({"error": format!("{tool} acts on the person's SolidCraft app, not the design: it is not offered here")})) }
         if self.defs.lock().unwrap().is_none() && h::class(&tool, &args) != h::Class::Control { if let Ok(t) = s.tools(&self.seam).await { self.learned(&t) } }
-        mark(s.call(&self.seam, &tool, &args, &guard).await)
+        let editing = matches!(h::class(&tool, &args), h::Class::Edit | h::Class::Write | h::Class::Replace);
+        let current = if design.is_empty() && editing && self.hub.frames.receiver_count() > 0 {
+            s.status(&self.seam).await
+        } else { Value::Null };
+        let file = if design.is_empty() { current["design"].as_str().or_else(|| current["opened"].as_str()).unwrap_or("") } else { design };
+        let _presence = super::mcp::activity::begin(&self.hub, thread, &format!("solidcraft_{tool}"), &args, file, editing).await;
+        let result = s.call(&self.seam, &tool, &args, &guard).await;
+        // Session autosaves a successful edit before returning. An export or
+        // a batch may have touched more than the design it started on.
+        if editing { crate::files::kicad::watch::notify_dir(&self.hub, &root); }
+        mark(result)
     }
 }
 

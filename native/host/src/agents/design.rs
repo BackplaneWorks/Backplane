@@ -144,7 +144,9 @@ impl Agents {
         let v = if beside { ipc::kicad_ipc_beside(&self.hub, Some(thread), &routed, ty, msg).await? } else { ipc::kicad_ipc_in(&self.hub, Some(thread), &routed, ty, msg).await? };
         if short == "RunSimulation" && !v["message"]["run_id"].is_null() { let mut m = sim_runs().lock().unwrap(); if m.len() > 512 { m.clear() } m.insert(run_key(&v["message"]["run_id"]), thread.to_string()); }
         // a saved document is committed straight to main
-        if ty.rsplit('.').next() == Some("SaveDocument") && v["not_saved"].is_null() { self.design_record_note(thread, "save", v["format_upgrade"].as_str().unwrap_or("")).await }
+        if ty.rsplit('.').next() == Some("SaveDocument") && v["not_saved"].is_null() {
+            crate::files::kicad::watch::notify_changed(&self.hub, &routed);
+            self.design_record_note(thread, "save", v["format_upgrade"].as_str().unwrap_or("")).await }
         Ok(v)
     }
     /// The MCP tool `kicad_ipc`: a short or misplaced command name is completed (`GetItems`, `kiapi.board.commands.CreateItems`), `$doc` and
@@ -193,6 +195,8 @@ impl Agents {
                 Ok(guard) => Some(guard), Err(e) => return fail(&e),
             }
         } else { None };
+        let _presence = super::mcp::activity::begin(&self.hub, thread, "kicad_ipc", a, path,
+            !short.starts_with("Get") && !short.starts_with("List")).await;
         let (ok, mut v) = self.tool_kicad_ipc_inner(thread, a, &ty).await;
         if !ok { return (ok, v) }
         // an agent's change in the person's open KiCad is saved by the hub when it lands (a commit, or an item write outside one), as
@@ -378,6 +382,7 @@ impl Agents {
         } else { (requested.clone(), "/".to_string()) };
         let expanded;
         let a = if apply_plan {
+            let requested = requested.clone();
             let (root, a2, doc) = (crate::files::kicad::ipc::runtime(&self.hub).await.root, a.clone(), document.clone());
             match tokio::task::spawn_blocking(move || {
                 let libs = sch_tool::libs_for(&doc, &root);
@@ -437,6 +442,8 @@ impl Agents {
         }
         let a = &a_owned;
         // the new file (and its project file, in a folder that has none), written before KiCad is asked to open it
+        let _presence = super::mcp::activity::begin(&self.hub, thread, "kicad_edit", a, &requested,
+            creating || kedit::writes(&a["ops"])).await;
         let created: Vec<String> = if creating { match self.kicad_create(thread, path, &a["create"]).await { Ok(c) => c, Err(e) => return fail(&e) } } else { vec![] };
         let names = |c: &[String]| c.iter().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).collect::<Vec<_>>();
         if creating && no_ops {

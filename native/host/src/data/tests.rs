@@ -100,10 +100,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -4214,4 +4214,71 @@ async fn the_lists_read_again_and_again_come_as_what_changed_in_them() {
     answer.send(()).unwrap(); assert_eq!(first.await.unwrap(), Ok(json!({"n": 1})));
     assert_eq!(both.await.unwrap(), (Ok(json!({})), Ok(json!({})), Ok(json!({"n": 4})))); assert_eq!(*sent.lock().unwrap(), [1, 9, 4]);
     drop(other); sizes.next("p3~t1"); assert_eq!(sizes.0.len(), 1, "a terminal without a waiting size is forgotten");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn viewer_selection_and_activity_follow_the_watched_drawing() {
+    use crate::files::kicad::watch::{KicadRpc, Plots, notify_changed};
+    // Plot frames carry raw bytes. Only announcements and replies are JSON.
+    async fn next(ws: &mut Ws) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Message::Text(t) = ws.next().await.unwrap().unwrap() {
+                    return serde_json::from_str(t.as_str()).unwrap()
+                }
+            }
+        }).await.expect("viewer reply")
+    }
+    async fn ask(ws: &mut Ws, id: u64, method: &str, params: Value) -> Value {
+        say(ws, id, method, params).await;
+        loop {
+            let v = next(ws).await;
+            if v["t"] == "reply" && v["id"] == id { return v }
+        }
+    }
+    let root = crate::plat::tmp::dir("viewer-box");
+    let project = json!({"$":"ProjectCreated","id":"plots","title":"plots","root":root.to_path_buf(),"at":1700000020});
+    let thread = json!({"$":"ThreadCreated","id":"view","project":"plots","title":"View","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000021});
+    let file = root.join("board.kicad_pcb");
+    let board = r#"(kicad_pcb (version 20240108) (generator "pcbnew") (layers (0 "F.Cu" signal) (44 "Edge.Cuts" user)) (net 0 "") (net 1 "GND") (segment (start 2 2) (end 9 9) (width 0.25) (layer "F.Cu") (net 1)))"#;
+    std::fs::write(&file, board).unwrap();
+    let (hub, port) = up_with("viewer-box", &format!("{project}\n{thread}\n")).await;
+    hub.register_rpc(Arc::new(KicadRpc(Plots::new(&hub.cfg.home))));
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    let watch = ask(&mut ws, 1, "viewer.watch", json!({"thread":"view","kind":"board","path":"board.kicad_pcb"})).await;
+    assert_eq!(watch["ok"],true,"{watch}");
+    let key = &watch["result"]["keys"][0];
+    let rect = json!({"key":key,"min_x":4.0,"min_y":4.0,"max_x":5.0,"max_y":5.0});
+    let mut other = open(port, "&enc=json").await;
+    next(&mut other).await;
+    assert_eq!(ask(&mut other, 2, "viewer.box_select", rect.clone()).await["ok"], false);
+    for (i,net) in [(3,"GND"),(4,"VDD")] {
+        if i == 4 {
+            let _presence = crate::agents::mcp::activity::begin(&hub,"view","kicad_edit",
+                &json!({"ops":[{"move":"U3","to":[5,6]}]}),file.to_str().unwrap(),true).await.unwrap();
+            loop {
+                let v = next(&mut ws).await;
+                if v["k"] == "viewer.agent_activity" {
+                    assert_eq!(v["thread"],"view");
+                    assert_eq!(v["activity"]["target_refs"],json!(["U3"]));
+                    assert_eq!(v["activity"]["path"],"board.kicad_pcb");
+                    break
+                }
+            }
+            std::fs::write(&file, board.replace("GND","VDD")).unwrap();
+            notify_changed(&hub,file.to_str().unwrap());
+        }
+        let mut reply = Value::Null;
+        for _ in 0..100 {
+            reply = ask(&mut ws, i, "viewer.box_select", rect.clone()).await;
+            if reply["result"]["nets"] == json!([net]) { break }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(reply["result"]["nets"],json!([net]),"{reply}");
+        assert_eq!(reply["result"]["tracks"].as_array().unwrap().len(),1);
+    }
+    let mut hidden = rect;
+    hidden["layer_bits"] = json!(0);
+    assert_eq!(ask(&mut ws, 5, "viewer.box_select", hidden).await["result"]["hits"],json!([]));
 }
