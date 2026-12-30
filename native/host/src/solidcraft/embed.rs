@@ -347,13 +347,18 @@ pub fn exit_step(s: &mut Session, code: Option<i32>, tail: &str) {
 }
 /// How long a parked program is kept (`BACKPLANE_SOLIDCRAFT_IDLE_S`, default ten minutes).
 pub fn parked_limit(env: Option<&str>) -> u64 { env.and_then(|v| v.trim().parse().ok()).unwrap_or(600) }
-/// The roots whose programs have been parked longer than `limit` seconds: closed, so programs do not pile up across projects.
-pub fn parked_victims(sessions: &HashMap<String, Session>, now: u64, limit: u64) -> Vec<String> {
+/// Remember which program was parked and when. The person can return while an earlier close waits.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Parked { gen: u64, at: u64 }
+fn park_key(s: &Session) -> Option<Parked> {
+    (s.is_live() && !s.closing && s.parked_at != 0).then_some(Parked { gen: s.gen, at: s.parked_at })
+}
+fn parked_victims(sessions: &HashMap<String, Session>, now: u64, limit: u64) -> Vec<(String, Parked)> {
     // parked past the limit; and of the programs parked at once only the one parked last is kept for a quick return (each holds 5 to
     // 6 GB: a person going through three projects does not keep three windows)
-    let mut parked: Vec<&Session> = sessions.values().filter(|s| s.is_live() && !s.closing && s.parked_at != 0).collect();
+    let mut parked: Vec<&Session> = sessions.values().filter(|s| park_key(s).is_some()).collect();
     parked.sort_by(|a, b| b.parked_at.cmp(&a.parked_at).then(a.root.cmp(&b.root)));
-    let mut v: Vec<String> = parked.iter().enumerate().filter(|(i, s)| *i >= MAX_PARKED || now.saturating_sub(s.parked_at) >= limit).map(|(_, s)| s.root.clone()).collect();
+    let mut v: Vec<_> = parked.iter().enumerate().filter(|(i, s)| *i >= MAX_PARKED || now.saturating_sub(s.parked_at) >= limit).map(|(_, s)| (s.root.clone(), Parked { gen: s.gen, at: s.parked_at })).collect();
     v.sort(); v
 }
 /// How many programs may wait out of any pane at once (the most recently parked).
@@ -1853,12 +1858,13 @@ fn active_design_needs_save(list: &Value) -> Result<bool, String> {
 }
 
 /// Keep the program open if checking for edits or saving fails. Otherwise give it five seconds to exit.
-pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) -> Result<(), String> {
+async fn close(hub: &Arc<Hub>, root: &str, save: bool, victim: Option<Parked>) -> Result<(), String> {
+    if victim.is_some() && with(root, |s| park_key(s)) != victim { return Ok(()) }
     coedit_gate(root).resolve(CoeditDecision::Keep);
     let locks = root_locks(root);
     let _docs = locks.docs.lock().await;
     let s = snapshot(root);
-    if !s.is_live() { return Ok(()) }
+    if !s.is_live() || (victim.is_some() && park_key(&s) != victim) { return Ok(()) }
     if save && s.state == "ready" {
         let list = command(root, "document.list", json!({}), Duration::from_secs(5)).await?;
         if active_design_needs_save(&list)? {
@@ -1870,7 +1876,12 @@ pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) -> Result<(), String>
             let _ = super::remote::sync_push(hub, link, proj_id, "").await;
         }
     }
-    with(root, |x| if x.gen == s.gen { x.closing = true });
+    // Listing documents, saving and syncing a remote project can all yield to an attach.
+    if !with(root, |x| {
+        if x.gen != s.gen || x.pid != s.pid || (victim.is_some() && park_key(x) != victim) { return false }
+        x.closing = true;
+        true
+    }) { return Ok(()) }
     crate::plat::proc::kill_group(s.pid, 15);
     let (hub, root) = (hub.clone(), root.to_string());
     tokio::spawn(async move {
@@ -2159,7 +2170,7 @@ impl RpcHandler for EmbedRpc {
                     ok_reply(id, publish(hub, &root).await)
                 }
                 "editor.solidcraft.close" => {
-                    if let Err(why) = close(hub, &root, p["save"].as_bool().unwrap_or(true)).await {
+                    if let Err(why) = close(hub, &root, p["save"].as_bool().unwrap_or(true), None).await {
                         return err_reply(id, &format!("Could not close SolidCraft: {why}"));
                     }
                     ok_reply(id, publish(hub, &root).await)
@@ -2391,8 +2402,8 @@ pub fn start(hub: &Arc<Hub>) {
             tokio::time::sleep(Duration::from_secs(6)).await;
             let limit = parked_limit(std::env::var("BACKPLANE_SOLIDCRAFT_IDLE_S").ok().as_deref());
             let old = parked_victims(&sessions().lock().unwrap(), now_s(), limit);
-            for r in old {
-                if let Err(why) = close(&hub, &r, true).await {
+            for (r, victim) in old {
+                if let Err(why) = close(&hub, &r, true, Some(victim)).await {
                     eprintln!("solidcraft embed: leaving the parked program open for {r}: {why}");
                 }
             }
@@ -2577,9 +2588,14 @@ mod tests {
         // the pane leaves and keeps the window: parked; back in a pane: not parked
         let r = hub.request(&mut conn, &json!({"id": 20, "m": "editor.solidcraft.detach", "p": {"project": root, "keep": true}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
         assert_eq!((r["parked"].as_bool(), r["state"].as_str()), (Some(true), Some("ready")), "{r}");
-        assert_eq!(parked_victims(&sessions().lock().unwrap(), now_s() + 700, 600), vec![norm_root(&root)]);
+        let victim = park_key(&snapshot(&root)).unwrap();
+        assert_eq!(parked_victims(&sessions().lock().unwrap(), now_s() + 700, 600), vec![(norm_root(&root), victim)]);
         let r = hub.request(&mut conn, &json!({"id": 21, "m": "editor.solidcraft.attach", "p": {"project": root, "container": 19, "toplevel": 18}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
         assert_eq!((r["parked"].as_bool(), r["pid"].as_u64(), r["file"].as_str()), (Some(false), Some(pid as u64), proj.join("mech/a.step").to_str()), "{r}");
+        // A previous scan must not close the session now back in a pane.
+        close(&hub, &root, true, Some(victim)).await.unwrap();
+        let back = snapshot(&root);
+        assert!(back.pid == pid && !back.closing);
         // closed: stopped, the process gone, no channel left
         let r = hub.request(&mut conn, &json!({"id": 10, "m": "editor.solidcraft.close", "p": {"project": root}})).await.into_iter().find(|f| f["t"] == "reply").unwrap(); assert_eq!(r["ok"], true);
         for _ in 0..200 { if info(&hub)["state"] == "stopped" { break } tokio::time::sleep(Duration::from_millis(25)).await; }
