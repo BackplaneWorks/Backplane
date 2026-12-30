@@ -46,6 +46,21 @@ describe("DraftStore bot/thread draft isolation", () => {
     expect(reloaded.get("bot-email")).toBe("");
   });
 
+  test("a draft too long for the store is there again after another thread; what the store had of it is gone", () => {
+    const storage = memoryStorage(), store = new DraftStore(storage), long = "line of a log\n".repeat(10_000);
+    store.set("t1", "short");
+    store.set("t2", "other");
+    store.set("t1", long);
+    expect(store.switchThread("t1", "t2", long).text).toBe("other");
+    expect(store.switchThread("t2", "t1", "other").text).toBe(long);
+    expect(JSON.parse(storage.data["bp.drafts"])).toEqual({ t2: "other" });
+    store.set("t1", "short again");
+    expect(new DraftStore(storage).get("t1")).toBe("short again");
+    store.set("t1", long);
+    store.clear("t1");
+    expect([store.get("t1"), new DraftStore(storage).get("t1")]).toEqual(["", ""]);
+  });
+
   test("clear removes draft and attachments on send or delete", () => {
     const storage = memoryStorage();
     const store = new DraftStore<{ name: string }>(storage);

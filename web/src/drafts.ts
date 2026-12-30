@@ -106,9 +106,10 @@ export class DraftStore<A = unknown> {
     return threadId ? (this.drafts.get(threadId) ?? "") : "";
   }
 
+  /** One too long for the browser's store stays in this page. */
   set(threadId: string, text: string): void {
     if (!threadId) return;
-    if (!text.trim() || text.length > MAX_ONE) {
+    if (!text.trim()) {
       if (this.drafts.delete(threadId)) this.persistChange((stored) => { stored.delete(threadId); }, [threadId]);
       return;
     }
