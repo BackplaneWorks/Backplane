@@ -14,7 +14,7 @@ const R=`${process.env.BP_TMP||BP_ROOT+'/build'}/step-timing-${process.pid}`;rmS
 const proj=R+'/proj';const names=steps.map((s,i)=>{const n=s.split('/').pop();mkdirSync(`${proj}/p${i}/mech`,{recursive:true});copyFileSync(s,`${proj}/p${i}/mech/${n}`);return `p${i}/mech/${n}`});
 const log=[{$:'ProjectCreated',id:'p1',title:'p',root:proj,at:1},{$:'ThreadCreated',id:'t1',project:'p1',title:'T',env:'local',branch:'',worktree:'',provider:'claude',model:'',at:2}].map(x=>JSON.stringify(x)).join('\n')+'\n';
 const uh=R+'/user';mkdirSync(uh,{recursive:true});
-const env={HOME:uh,XDG_CACHE_HOME:uh+'/.cache',XDG_CONFIG_HOME:uh+'/.config',XDG_DATA_HOME:uh+'/.local/share',BACKPLANE_PLOT_BIN:'/nonexistent/backplane-serve',...(process.env.STEP2GLB?{BACKPLANE_STEP2GLB:process.env.STEP2GLB}:{})};
+const env={HOME:uh,XDG_CACHE_HOME:uh+'/.cache',XDG_CONFIG_HOME:uh+'/.config',XDG_DATA_HOME:uh+'/.local/share',...(process.env.STEP2GLB?{BACKPLANE_STEP2GLB:process.env.STEP2GLB}:{})};
 const port=Number(process.env.PORT||3920);const rows=[];
 async function hub(n){
   const home=`${R}/home${n}`;mkdirSync(home,{recursive:true});writeFileSync(home+'/events.jsonl',log);

@@ -1,5 +1,4 @@
-//! server/plot's `Pv.child` and `Pv.child.tree`, with core/hist's comparison and core/hier's sheets, in Rust: what a viewer's
-//! source path names (a live file, a file in a commit, a comparison of two versions) read to a plot, and a schematic's sheet tree.
+//! Read a live file, a file in a commit or a comparison of two versions into a plot, and read schematic sheet trees.
 use super::board::{Item, Prim};
 use super::fl;
 use super::plotgen::{self, Read};
@@ -128,7 +127,7 @@ fn side(kind: u32, path: &str, root: Option<&Path>) -> Option<Vec<Item>> {
     Some(if kind == 0 || kind == plotgen::NETCOLOR { plotgen::board_items(&fs) } else { plotgen::sch_items_with(&fs, drawing(path, root)) })
 }
 fn u32_read(s: &str) -> u32 { if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { 0 } else { s.parse().unwrap_or(0) } }
-/// Pv.child.plot: a source path as a plot (kind 0 board, 1 schematic)
+/// A source path as a plot (kind 0 board, 1 schematic)
 pub fn read(kind: u32, path: &str) -> Read { read_in(kind, path, None) }
 
 /// The same, confining Gerber reads and companion-board lookups to `root` when known.
@@ -310,10 +309,10 @@ fn rows(tab: &[Kids], root: &str) -> Vec<Row> {
     }
     out
 }
-/// `--plot-tree`'s answer
+/// A schematic sheet tree
 #[derive(Debug, PartialEq, Default)]
 pub struct Tree { pub rows: String, pub boxes: String, pub ids: String, pub top: String, pub refs: String }
-/// Pv.child.tree: the files the root reaches, read one by one (a sheet that includes an ancestor is listed but never read twice, at most 64 files), and the rows from the root, pre-order
+/// The files the root reaches, read one by one (a sheet that includes an ancestor is listed but never read twice, at most 64 files), and the rows from the root, pre-order
 #[allow(dead_code)]
 pub fn tree(root: &str) -> Tree { tree_in(root, "") }
 
@@ -365,7 +364,7 @@ fn quote(s: &str, o: &mut String) {
     }
     o.push('"');
 }
-/// what `--plot-tree` prints, for comparing with it
+/// JSON output for bp-plot --tree
 #[allow(dead_code)] // used by bp-plot
 pub fn tree_json(t: &Tree) -> String {
     let mut o = String::from("{");
