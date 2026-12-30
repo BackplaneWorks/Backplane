@@ -12,6 +12,7 @@ final class TermScreen {
     @ObservationIgnored var held: TermHeld?
     private(set) var state = ""
     private(set) var title = ""
+    var stop = TermStop()
     private(set) var missing = false     // the hub does not know it (anymore)
     private(set) var rev = 0             // changes with every redraw
     init(key: String, cols: Int = 80, rows: Int = 24) { self.key = key; vt = Vt(cols: cols, rows: rows) }
@@ -234,7 +235,17 @@ final class TermStore {
     }
     /// The next time the full screen opens it tells the pty its size again.
     func forgetSize(_ key: String) { sent[key] = nil }
-    func stop(_ key: String) { guard let c = client else { return }; Task { _ = try? await c.call("term.stop", ["key": key], as: DEmpty.self) } }
+    func stop(_ key: String) {
+        guard let c = client, let screen = screens[key], screen.stop.begin() else { return }
+        let hub = c.usingKey
+        Task {
+            guard hub == c.usingKey else { screen.stop.finish(); return }
+            do {
+                _ = try await c.call("term.stop", ["key": key], as: DEmpty.self)
+                screen.stop.finish()
+            } catch { screen.stop.finish(hub == c.usingKey ? error.localizedDescription : "") }
+        }
+    }
 
     // MARK: lists
     func list(project: String) async throws -> [DTermRow] {

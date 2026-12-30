@@ -14,6 +14,13 @@ check(!listing.finish(firstList, error: "late") && listing.problem.isEmpty, "old
 
 // stream.rs: frames_merge_by_offset
 check(TermStream.merge(held: 10, o: 10, len: 5) == .take(0), "merge: next frame", TermStream.merge(held: 10, o: 10, len: 5))
+var stopping = TermStop()
+check(stopping.begin() && !stopping.begin(), "one stop at a time", stopping)
+stopping.finish("offline")
+check(!stopping.busy && stopping.problem == "offline", "failed stop is visible and enabled", stopping)
+check(stopping.begin() && stopping.problem.isEmpty, "retry clears error", stopping)
+stopping.finish()
+check(!stopping.busy && stopping.problem.isEmpty, "success unlocks", stopping)
 check(TermStream.merge(held: 10, o: 8, len: 5) == .take(2), "merge: overlap", TermStream.merge(held: 10, o: 8, len: 5))
 check(TermStream.merge(held: 10, o: 3, len: 5) == .skip, "merge: held already", TermStream.merge(held: 10, o: 3, len: 5))
 check(TermStream.merge(held: 10, o: 12, len: 5) == .gap, "merge: gap", TermStream.merge(held: 10, o: 12, len: 5))

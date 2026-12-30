@@ -53,9 +53,12 @@ struct DataTermCard: View {
                 if screen.missing { Text(Tr.t("gone")).dmono(11).foregroundStyle(BackplaneDesign.dim) } else { TermState(state: screen.state).accessibilityIdentifier("term.card.state") }
                 if screen.live {
                     Button { client.terms.stop(info.key) } label: { Text(Tr.t("Stop")).dmono(11, bold: true).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 8).frame(minHeight: 28).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)) }
-                        .buttonStyle(.plain).accessibilityIdentifier("term.card.stop")
+                        .buttonStyle(.plain).disabled(screen.stop.busy).accessibilityIdentifier("term.card.stop")
                 }
             }.padding(.horizontal, 8).frame(minHeight: 34).background(BackplaneDesign.raised)
+            if screen.live, !screen.stop.problem.isEmpty {
+                Text(Tr.t(screen.stop.problem)).dmono(11).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 8)
+            }
             StreamerCover { TermCardSurface(screen: screen, rev: screen.rev).accessibilityIdentifier("term.card.screen") }
         }
         .clipShape(RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
@@ -160,8 +163,11 @@ struct TermFullView: View {
                     selection = screen.vt.lines(scroll).map { $0.runs.map(\.text).joined() }.joined(separator: "\n")
                     selecting = true
                 } label: { Image(systemName: "selection.pin.in.out").frame(width: 32, height: 36) }.accessibilityLabel(Tr.k("native.text.select.action"))
-                if screen.live { Button { terms.stop(route.key) } label: { Text(Tr.t("Stop")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10).frame(minHeight: 32).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)) }.accessibilityIdentifier("term.stop") }
+                if screen.live { Button { terms.stop(route.key) } label: { Text(Tr.t("Stop")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10).frame(minHeight: 32).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)) }.disabled(screen.stop.busy).accessibilityIdentifier("term.stop") }
             }.padding(.horizontal, 8).frame(minHeight: 44).background(BackplaneDesign.panel)
+            if screen.live, !screen.stop.problem.isEmpty {
+                Text(Tr.t(screen.stop.problem)).dmono(11).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 8)
+            }
             // what Run in terminal could not do here
             if !terms.notice.isEmpty { Text(Tr.t(terms.notice)).dmono(11).foregroundStyle(BackplaneDesign.warn).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("term.notice") }
             StreamerCover { TermInputRepresentable(key: route.key, screen: screen, rev: screen.rev, scroll: scroll, fontSize: font, terms: terms, handle: handle, onFont: { font = $0 }, onScroll: { scroll = $0 }) }

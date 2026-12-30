@@ -27,6 +27,21 @@ enum TermMerge: Equatable {
     case gap             // bytes between are missing: ask `term.read {from: held}`
 }
 
+struct TermStop {
+    private(set) var busy = false
+    private(set) var problem = ""
+    mutating func begin() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        problem = ""
+        return true
+    }
+    mutating func finish(_ error: String = "") {
+        busy = false
+        problem = error
+    }
+}
+
 /// What the phone holds of a terminal: run `g` up to offset `o`.
 struct TermHeld: Equatable { var g: Int; var o: Int }
 
