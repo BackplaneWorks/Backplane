@@ -1101,15 +1101,17 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     historyBarEl.replaceChildren(left, right);
   }
 
+  let refsGen = 0;
   async function loadHistoryRefs(forThread: string): Promise<void> {
     if (!forThread) return;
+    const gen = ++refsGen;
     try {
       const res = await api.hub.rpc<{ refs?: ViewerRef[] }>("viewer.refs", { thread: forThread });
-      if (forThread !== threadId) return;
+      if (gen !== refsGen || forThread !== threadId) return;
       history.setRefs(Array.isArray(res?.refs) ? res.refs : []);
       renderHistoryBar();
     } catch {
-      if (forThread !== threadId) return;
+      if (gen !== refsGen || forThread !== threadId) return;
       history.setRefs([]);
       renderHistoryBar();
     }
