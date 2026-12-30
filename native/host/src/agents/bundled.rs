@@ -96,6 +96,10 @@ mod tests {
         assert!(d.join("skills/kicad-ipc/placement_windows.py").is_file());
         assert!(d.join("skills/sendcutsend/scripts/scs.py").is_file() && d.join("skills/sendcutsend/scripts/scs_step.py").is_file());
         assert!(std::fs::read_to_string(d.join("skills/altium/SKILL.md")).unwrap().starts_with("---\nname: altium\n") && d.join("skills/altium/recipes/pcb_drc.pas").is_file());
+        assert!(std::fs::read_to_string(d.join("skills/mechanical-cad/SKILL.md")).unwrap().starts_with("---\nname: mechanical-cad\n"));
+        for rel in ["references/defaults.md", "references/dfm-gate.md", "scripts/review.py"] {
+            assert!(d.join("skills/mechanical-cad").join(rel).is_file(), "mechanical-cad missing {rel}");
+        }
         assert!(!stale.exists() && !h.join("bundled/skills/gone").exists(), "a skill an older build shipped is removed");
         let t0 = std::fs::metadata(d.join("skills/sendcutsend/SKILL.md")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20)); install(&h).unwrap();
@@ -113,6 +117,29 @@ mod tests {
         install_with_disabled(&h, &[]).unwrap();
         assert!(d2.join("skills/add-mcp-server/SKILL.md").is_file(), "re-enabled bundled skill is restored");
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test] fn every_deploy_skill_file_is_bundled() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/skills");
+        let mut disk = vec![];
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || name == "__pycache__" { continue }
+                let p = e.path();
+                if p.is_dir() { walk(base, &p, out); }
+                else if p.is_file() {
+                    let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                    out.push(format!("skills/{rel}"));
+                }
+            }
+        }
+        walk(&root, &root, &mut disk);
+        disk.sort();
+        let mut embedded: Vec<String> = FILES.iter().map(|(rel, _)| (*rel).to_string()).collect();
+        embedded.sort();
+        assert_eq!(disk, embedded, "deploy/skills/ and bp_bundled::BUNDLED_FILES must match");
     }
 
 }

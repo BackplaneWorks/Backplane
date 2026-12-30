@@ -18,4 +18,4 @@ After insertion or substitution, check every occurrence for coaxiality, seating,
 
 ## Supplier CAD models
 
-Use the supplier's STEP for purchased parts. For McMaster-Carr fasteners, choose **Simplified STEP**. McMaster may need the Backplane browser (`preview_*`) and a login. If you can't get a model, say so before substituting one. Keep the supplier part number in the component name or metadata, and replace stand-ins once the real model is available.
+**Fasteners: McMaster-Carr first.** Pick screws, nuts, washers, inserts, pins, standoffs and retaining rings from McMaster when it stocks them, and record the McMaster part number. Use another source only when McMaster doesn't carry the part or the project names one (a shop's own PEM hardware, a kit supplier's screws). Use the supplier's STEP for purchased parts. For McMaster-Carr fasteners, choose **Simplified STEP**. McMaster may need the Backplane browser (`preview_*`) and a login. If you can't get a model, say so before substituting one. Keep the supplier part number in the component name or metadata, and replace stand-ins once the real model is available.

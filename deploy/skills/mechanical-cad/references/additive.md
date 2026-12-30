@@ -2,13 +2,15 @@
 
 ## Process
 
-Reuse the project's printer or service. If it isn't known and the person asked for a manufacturable part, use a service's published limits (SendCutSend's where it offers the process) and say so. Record it in the fab file (`kind: "3dp"`, `options.process`, `material`, `color`). Don't impose one nozzle, material or clearance on every machine.
+Reuse the project's printer or service. If it isn't known, ask whether the part is printed in-house or ordered, and which process and material. Record it in the fab file (`kind: "3dp"`, `options.process`, `material`, `color`). Don't impose one nozzle, material or clearance on every machine.
 
 - **In-house:** usable build volume, nozzle and line width, layer height, material and support options.
 - **Ordered:** for Backplane's fab use `fab_profile`. For another service, use its current published limits (minimum walls, holes, gaps, clearances, file rules) and record the source.
 - Check the part in its print orientation, with supports and brim, against the build volume. Keep the assembly pose separate from the print orientation. If the part must be split, propose the seam, alignment and fastening before changing functional geometry.
 
 ## Design for the process
+
+- **One orientation, no supports.** Design each printed part so it prints from a single flat orientation, ideally with no supports: a flat base face, overhangs at 45° or less, chamfers instead of downward fillets, teardrop horizontal holes, bridges kept short. Decide the orientation before modelling and state it in the report.
 
 - **FDM:** orient for load paths, layer adhesion, bed contact and mating faces. Check walls against whole multiples of the line width, and small horizontal details against the layer height.
   - **Holes:** check each hole's axis against the build direction. Give a horizontal or angled hole a self-supporting teardrop (apex up, full round clearance kept). If the bore must stay round, reorient the part or ream it after printing instead. Leave vertical holes round.
