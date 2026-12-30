@@ -122,7 +122,9 @@ impl Beside {
     pub async fn request(&mut self, hub: &Arc<Hub>, c: &mut Conn, v: &Value) -> Vec<Value> {
         let (m, p) = (v["m"].as_str().unwrap_or(""), &v["p"]);
         let (thread, project) = (p["thread"].as_str().unwrap_or(""), p["project"].as_str().unwrap_or(""));
-        let listed = LIST.iter().find(|l| l.0 == m).copied();
+        // a thread opened asks for the accounts: that list comes after a sign-in, and the loop would stand still for it
+        let look = m == "accounts" && matches!(p["op"].as_str(), Some("list" | "usage"));
+        let listed = LIST.iter().find(|l| l.0 == m).copied().or(look.then_some(("accounts", Side)));
         if listed.is_none() && always(m) { return hub.request(c, v).await }
         self.open.retain(|o| o.net.has_changed().is_ok());
         let (mut before, mut reads) = (vec![], vec![]); let kind = listed.map(|l| l.1);
