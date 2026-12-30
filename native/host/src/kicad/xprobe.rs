@@ -663,6 +663,7 @@ struct FilesOfEntry {
 const FILE_NAMES_CAP: usize = 512;
 const PROJECT_NAMES_CAP: usize = 64;
 const FILES_OF_CAP: usize = 128;
+const FILES_OF_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 const FILES_OF_NEG_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 static FILE_NAMES: OnceLock<Mutex<HashMap<FileCacheKey, Arc<ParsedFile>>>> = OnceLock::new();
 static NAMES: OnceLock<Mutex<HashMap<String, ProjectNamesEntry>>> = OnceLock::new();
@@ -848,31 +849,52 @@ fn files_of_watch_stamps(raw: &str, files: &project::Files) -> (Vec<(PathBuf, Op
     (stamps, exists)
 }
 
-fn files_of_neg_watch_stamps(raw: &str) -> Vec<(PathBuf, Option<FileStamp>)> {
-    let mut paths: Vec<PathBuf> = Vec::with_capacity(8);
-    let mut push_unique = |p: PathBuf| {
-        if !p.as_os_str().is_empty() && !paths.contains(&p) {
-            paths.push(p);
-        }
-    };
-    let raw_p = PathBuf::from(raw);
-    push_unique(raw_p.clone());
-    if raw_p.is_dir() {
-        push_unique(raw_p.join(".backplane.json"));
-        for sub in ["boards", "hw", "pcb", "kicad"] {
-            push_unique(raw_p.join(sub));
-        }
-    } else if let Some(parent) = raw_p.parent() {
-        push_unique(parent.to_path_buf());
-        push_unique(parent.join(".backplane.json"));
+// A late project file changes its own folder's stamp, not its grandparent's.
+// Bound the extra stats on hits. A wide or unreadable listing gets a short retry.
+fn miss_children(dir: &Path, children: &mut Vec<PathBuf>) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || project::skip_walk_dir(&entry.file_name().to_string_lossy())
+            || crate::plat::tcc_protected_dir(&entry.path()) { continue }
+        if children.len() == 32 { return Ok(false) }
+        children.push(entry.path());
     }
-    paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect()
+    Ok(true)
+}
+
+fn files_of_miss(raw: &str) -> FilesOfEntry {
+    let root = Path::new(raw);
+    let mut paths = vec![root.to_path_buf()];
+    let mut ttl = FILES_OF_NEG_TTL;
+    if root.is_dir() {
+        paths.push(root.join(".backplane.json"));
+        let mut children = Vec::new();
+        let mut complete = miss_children(root, &mut children).unwrap_or(false);
+        let design = ["boards", "hw", "pcb", "kicad"].map(|sub| root.join(sub));
+        for dir in &design {
+            if children.contains(dir) {
+                // A project can also appear deeper than the watched children.
+                ttl = FILES_OF_RETRY;
+                complete = complete && miss_children(dir, &mut children).unwrap_or(false);
+            }
+        }
+        if complete {
+            paths.extend(children.into_iter().filter(|p| !design.contains(p)));
+        } else {
+            ttl = FILES_OF_RETRY;
+        }
+        paths.extend(design);
+    } else if let Some(parent) = root.parent() {
+        paths.push(parent.to_path_buf());
+        paths.push(parent.join(".backplane.json"));
+    }
+    let watch_stamps = paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect();
+    FilesOfEntry { files: None, watch_stamps, watch_exists: Vec::new(), expires_at: Some(std::time::Instant::now() + ttl) }
 }
 
 /// The KiCad project's files, from any path in it (main's canonical copy).
-/// Mtime-validated cache avoids walking the project directory on every periodic `kicad.names` call
-/// (including negative results for non-KiCad repos, validated by root/boards dir mtimes + short TTL)
-/// while immediately detecting added/removed/edited `.kicad_pro`/`.kicad_pcb`/`.kicad_sch` or `.backplane.json`.
+/// Validate by stamp between walks. Cache ordinary misses for a minute, but retry
+/// after five seconds under design folders or when the watch list would be large.
 pub fn files_of(path: &str) -> Option<project::Files> {
     let cache = FILES_OF.get_or_init(Default::default);
     if let Some((watch_stamps, watch_exists, files, expires_at)) = {
@@ -889,6 +911,13 @@ pub fn files_of(path: &str) -> Option<project::Files> {
     }
     #[cfg(test)]
     XPROBE_FILES_WALK_COUNT.set(XPROBE_FILES_WALK_COUNT.get() + 1);
+    let remember = |entry| {
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
+            g.clear();
+        }
+        g.insert(path.to_string(), entry);
+    };
     let norm = |s: &str| {
         let mut n = s.replace('\\', "/");
         if n.len() >= 2 && n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[1] == b':' { n.make_ascii_lowercase(); }
@@ -906,17 +935,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         let droot = super::canonical::design_root(&routed);
         let rf = project::read(&droot);
         if rf.pro.is_empty() {
-            let watch_stamps = files_of_neg_watch_stamps(path);
-            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-            if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
-                g.clear();
-            }
-            g.insert(path.to_string(), FilesOfEntry {
-                files: None,
-                watch_stamps,
-                watch_exists: Vec::new(),
-                expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
-            });
+            remember(files_of_miss(path));
             return None;
         }
         let pro_dir = Path::new(&rf.pro).parent();
@@ -929,17 +948,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
     } else {
         let pro = ipc::pro_of(path);
         if pro.is_empty() {
-            let watch_stamps = files_of_neg_watch_stamps(path);
-            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-            if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
-                g.clear();
-            }
-            g.insert(path.to_string(), FilesOfEntry {
-                files: None,
-                watch_stamps,
-                watch_exists: Vec::new(),
-                expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
-            });
+            remember(files_of_miss(path));
             return None;
         }
         let dir = Path::new(&pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
@@ -954,13 +963,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
     };
     let _ = &mut f;
     let (watch_stamps, watch_exists) = files_of_watch_stamps(path, &f);
-    {
-        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
-            g.clear();
-        }
-        g.insert(path.to_string(), FilesOfEntry { files: Some(f.clone()), watch_stamps, watch_exists, expires_at: None });
-    }
+    remember(FilesOfEntry { files: Some(f.clone()), watch_stamps, watch_exists, expires_at: None });
     Some(f)
 }
 
@@ -1840,6 +1843,42 @@ mod tests {
             assert!(r1.is_empty() && n1.is_empty(), "unbalanced board must yield empty");
             let s1 = sheet_names(bad, &mut r1, &mut n1);
             assert!(r1.is_empty() && n1.is_empty() && s1.is_empty(), "unbalanced sheet must yield empty");
+        }
+    }
+
+    #[test]
+    fn files_of_miss_watches_existing_folders_and_bounds_retries() {
+        use std::time::{Duration, Instant};
+        for (child, wide, seconds) in [("foo", false, 60), ("boards/foo", false, 5),
+                                      ("boards/0/demo", false, 5), ("boards/0", true, 5)] {
+            let d = crate::plat::tmp::dir("xprobe-miss");
+            std::fs::create_dir_all(d.join(child)).unwrap();
+            if wide {
+                for n in 1..200 { std::fs::create_dir(d.join(format!("boards/{n}"))).unwrap(); }
+            }
+            let raw = d.to_str().unwrap();
+            let walks = XPROBE_FILES_WALK_COUNT.get();
+            let start = Instant::now();
+            assert!(files_of(raw).is_none());
+            for _ in 0..12 { assert!(files_of(raw).is_none()); }
+            assert_eq!(XPROBE_FILES_WALK_COUNT.get() - walks, 1);
+            {
+                let mut cache = FILES_OF.get().unwrap().lock().unwrap();
+                let miss = cache.get_mut(raw).unwrap();
+                let ttl = Duration::from_secs(seconds);
+                let expiry = miss.expires_at.unwrap();
+                assert!((start + ttl..=Instant::now() + ttl).contains(&expiry), "{child}");
+                if wide {
+                    assert_eq!(miss.watch_stamps.len(), 6);
+                } else {
+                    let watched = d.join(if child == "boards/0/demo" { "boards/0" } else { child });
+                    assert!(miss.watch_stamps.iter().any(|(p, stamp)| *p == watched && stamp.is_some()));
+                }
+                // Advance the entry to its retry without sleeping in the suite.
+                miss.expires_at = Some(expiry - ttl);
+            }
+            assert!(files_of(raw).is_none());
+            assert_eq!(XPROBE_FILES_WALK_COUNT.get() - walks, 2);
         }
     }
 

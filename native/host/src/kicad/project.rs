@@ -14,7 +14,7 @@ pub fn copies(l: &str) -> bool {
 pub fn found(root: &Path) -> Vec<String> { found_with_tcc(root, crate::plat::tcc_protected_dir) }
 /// Heavy build/VCS/cache/venv directories skipped during recursive CAD project scans.
 #[inline]
-fn skip_walk_dir(name: &str) -> bool {
+pub(super) fn skip_walk_dir(name: &str) -> bool {
     name.starts_with('.')
         || name.ends_with("-backups")
         || matches!(
