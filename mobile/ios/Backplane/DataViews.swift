@@ -3102,7 +3102,7 @@ struct DataThreadView: View {
             defer { runningCommand = false }
             do {
                 let r = try await client.runCommand(id, t.trimmingCharacters(in: .whitespacesAndNewlines), images: images, files: files)
-                func replace(_ value: String) {
+                @MainActor func replace(_ value: String) {
                     guard ConnectLifecycle.ownsDraft(t, visible: text, saved: client.drafts[id]) else { return }
                     text = value
                     client.setDraft(id, value)
