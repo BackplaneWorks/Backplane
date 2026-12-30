@@ -223,6 +223,7 @@ pub(super) use held::{save_all, unsaved};
 mod held {
     //! The editor's views of system files. One stays, with its changes, when another page is shown; closing Backplane asks about it (closing.rs).
     use super::*;
+    use super::super::system_parts::{self, Block};
     use kicad_blood_gpui::{editors::{assembly_view::{AssemblyEvent, AssemblyView}, multiboard_view::{MultiBoardEvent, MultiBoardView}}, theme::{Theme, ThemePreset}};
     use std::{path::{Path, PathBuf}, rc::Rc, time::{Duration, Instant}};
 
@@ -247,30 +248,28 @@ mod held {
     #[derive(Default)]
     struct OpenViews(HashMap<PathBuf, Held>);
     impl Global for OpenViews {}
-    /// Short-lived cache for `newer` and `unsafe_refs` (system_parts.rs).
-    /// `path_unsafe` is never cached, and `unsafe_refs` is always refreshed on initial open, observer callbacks,
-    /// file metadata change, or after 500 ms (catching linked `.kicad_mbsch` or symlink changes).
+    /// Only reuse a decision for a held view of the same file and root.
+    /// Every new open and observer callback reads and checks the current contents.
     #[derive(Default)]
-    struct GuardCache(HashMap<PathBuf, (Option<(std::time::SystemTime, u64)>, Instant, bool, bool)>);
+    struct GuardCache(HashMap<PathBuf, (PathBuf, (std::time::SystemTime, u64), Instant, Result<(), Block>)>);
     impl Global for GuardCache {}
 
-    fn inspect(cx: &mut Context<Backplane>, root: Option<&Path>, path: &Path, fresh: bool) -> (bool, bool) {
-        if super::super::system_parts::path_unsafe(root, path) { return (false, true) }
-        let now_meta = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
-        let now_time = Instant::now();
+    fn inspect(cx: &mut Context<Backplane>, root: Option<&Path>, path: &Path, fresh: bool) -> Result<Option<String>, Block> {
+        let root = root.ok_or(Block::Unsafe)?;
+        if system_parts::path_unsafe(Some(root), path) { return Err(Block::Unsafe) }
+        let meta = std::fs::metadata(path).map_err(|_| Block::Unsafe)?;
+        let stamp = (meta.modified().map_err(|_| Block::Unsafe)?, meta.len());
+        let now = Instant::now();
         if !fresh {
-            if let Some((was_meta, checked_at, is_newer, is_unsafe)) = cx.default_global::<GuardCache>().0.get(path) {
-                if *was_meta == now_meta && now_time.duration_since(*checked_at) < Duration::from_millis(500) {
-                    return (*is_newer, *is_unsafe);
+            if let Some((was_root, was_stamp, checked, result)) = cx.default_global::<GuardCache>().0.get(path) {
+                if was_root == root && *was_stamp == stamp && now.duration_since(*checked) < Duration::from_millis(500) {
+                    return result.map(|_| None);
                 }
             }
         }
-        let (is_newer, is_unsafe) = match std::fs::read_to_string(path) {
-            Ok(t) => (super::super::system_parts::newer(&t), super::super::system_parts::unsafe_refs(root, path, &t)),
-            Err(_) => (false, false),
-        };
-        cx.default_global::<GuardCache>().0.insert(path.into(), (now_meta, now_time, is_newer, is_unsafe));
-        (is_newer, is_unsafe)
+        let result = system_parts::inspect(Some(root), path);
+        cx.default_global::<GuardCache>().0.insert(path.into(), (root.into(), stamp, now, result.as_ref().map(|_| ()).map_err(|e| *e)));
+        result.map(Some)
     }
 
     /// Evict a clean held view immediately; if it has unsaved edits, mark it blocked so unsaved work is preserved
@@ -300,7 +299,7 @@ mod held {
                     .filter(|h| h.blocked)
                     .map(|h| h.root.clone());
                 if let Some(root) = blocked_root {
-                    if !inspect(cx, root.as_deref(), &path, true).1 {
+                    if inspect(cx, root.as_deref(), &path, true).is_ok() {
                         if let Some(h) = cx.default_global::<OpenViews>().0.get_mut(&path) { h.blocked = false; }
                     }
                 }
@@ -312,9 +311,9 @@ mod held {
     fn looked<V: 'static>(v: &Entity<V>, root: Option<PathBuf>, path: &Path, cx: &mut Context<Backplane>) {
         let path = path.to_path_buf();
         cx.observe(v, move |_, _, cx| {
-            let was = cx.default_global::<GuardCache>().0.get(&path).map(|n| (n.2, n.3));
-            let now = inspect(cx, root.as_deref(), &path, true);
-            if now.1 { evict_or_block(cx, &path); }
+            let was = cx.default_global::<GuardCache>().0.get(&path).map(|n| n.3);
+            let now = inspect(cx, root.as_deref(), &path, true).map(|_| ());
+            if now.is_err() { evict_or_block(cx, &path); }
             if was != Some(now) { cx.notify() }
         }).detach();
     }
@@ -324,17 +323,25 @@ mod held {
     pub(super) fn view(cx: &mut Context<Backplane>, thread_id: &str, root: Option<&Path>, file: &str, side: Show, light: bool) -> Result<Open, String> {
         let path = PathBuf::from(file);
         let already_open = cx.default_global::<OpenViews>().0.contains_key(&path);
-        let (is_newer, is_unsafe) = inspect(cx, root, &path, !already_open);
-        if is_unsafe {
-            evict_or_block(cx, &path);
-            return Ok(Open::Outside);
-        }
-        if is_newer { return Ok(Open::Newer) }
+        let kind = if side == Show::Assembly { "kicad_mbasm" } else { "kicad_mbsch" };
+        if path.extension().and_then(|e| e.to_str()) != Some(kind) { return Ok(Open::Outside) }
+        let text = match inspect(cx, root, &path, !already_open) {
+            Ok(text) => text,
+            Err(reason) => {
+                evict_or_block(cx, &path);
+                return Ok(if reason == Block::Newer { Open::Newer } else { Open::Outside });
+            }
+        };
         if !already_open {
-            let known = std::fs::read(&path).ok();
+            let Some(text) = text else { return Ok(Open::Outside) };
             let view = if side == Show::Assembly {
                 // `AssemblyView::open` can only refuse inside the making of its entity: read first, made after
                 let editor = kicad_blood_gpui::editors::multiboard::MbAssemblyEditor::open(path.clone())?;
+                // open reads again. Bind the actual model to the verified bytes
+                // before AssemblyView can start resolving board poses.
+                let mut expected = kicad_blood_gpui::editors::multiboard::read_assembly(&text)?;
+                expected.base = path.parent().ok_or_else(|| t("gpui.c.system.outside.file"))?.to_owned();
+                if editor.assembly != expected { return Ok(Open::Outside) }
                 let v = cx.new(|cx| AssemblyView::of(editor, cx));
                 cx.subscribe(&v, |this, _, ev: &AssemblyEvent, cx| if let AssemblyEvent::Open { path, .. } = ev { asked(this, path, cx) }).detach();
                 looked(&v, root.map(Path::to_path_buf), &path, cx);
@@ -350,7 +357,7 @@ mod held {
                 looked(&v, root.map(Path::to_path_buf), &path, cx);
                 View::Schematic(v)
             };
-            cx.default_global::<OpenViews>().0.insert(path.clone(), Held { view, light: None, thread: thread_id.to_owned(), root: root.map(Path::to_path_buf), blocked: false, known });
+            cx.default_global::<OpenViews>().0.insert(path.clone(), Held { view, light: None, thread: thread_id.to_owned(), root: root.map(Path::to_path_buf), blocked: false, known: Some(text.into_bytes()) });
         }
         let theme = Theme::from_preset(if light { ThemePreset::BackplaneLight } else { ThemePreset::BackplaneDark });
         let held = cx.default_global::<OpenViews>().0.get_mut(&path).unwrap();

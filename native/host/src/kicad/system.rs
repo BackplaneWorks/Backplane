@@ -1,9 +1,9 @@
 //! A project's multi-board systems: KiCad's multi-board schematics (`.kicad_mbsch`) and 3D assemblies (`.kicad_mbasm`),
 //! and the boards they name. Read for lists only: the editor owns the files, and nothing here writes one.
-use super::sexpr::{self, Sx};
-use std::collections::VecDeque;
-use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+#[path = "../../../multiboard.rs"]
+mod multiboard;
+use multiboard::*;
+use std::path::{Path, PathBuf};
 
 pub const MOST: usize = 24;
 
@@ -29,221 +29,9 @@ pub struct System { pub title: String, pub sch: String, pub asm: String,
     /// The schematic names an assembly that is not there.
     pub asm_missing: bool,
     pub boards: Vec<Member>, pub unread: Vec<(String, Unread)>,
-    /// The schematic (or assembly) references a path outside the project's folder or a forbidden UNC/device path,
-    /// so `wire` omits `sch_file` / `asm_file` and the embedded editor will not open it.
+    /// Unreadable or unsafe at discovery. Never authorize these paths in wire.
     pub(crate) sch_unsafe: bool,
     pub(crate) asm_unsafe: bool }
-
-#[cfg(test)]
-thread_local! {
-    static PROBED: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) };
-}
-#[cfg(test)]
-fn note_probe(p: &Path) {
-    PROBED.with(|cell| { if let Some(log) = cell.borrow_mut().as_mut() { log.push(p.to_path_buf()); } });
-}
-#[cfg(not(test))]
-#[inline]
-fn note_probe(_: &Path) {}
-
-fn fs_canonicalize(p: &Path) -> std::io::Result<PathBuf> { note_probe(p); crate::plat::fs::canonicalize(p) }
-fn fs_symlink_metadata(p: &Path) -> std::io::Result<std::fs::Metadata> { note_probe(p); std::fs::symlink_metadata(p) }
-fn fs_read_link(p: &Path) -> std::io::Result<PathBuf> { note_probe(p); std::fs::read_link(p) }
-fn fs_read(p: &Path) -> std::io::Result<Vec<u8>> { note_probe(p); std::fs::read(p) }
-
-fn is_sep(b: u8) -> bool { b == b'/' || b == b'\\' }
-/// Leading double separator (`\\...`, `//...`, `\/...`, `/\...`): UNC or Win32 device/verbatim prefix.
-fn has_double_sep(p: &str) -> bool { let b = p.as_bytes(); b.len() >= 2 && is_sep(b[0]) && is_sep(b[1]) }
-/// Windows drive-letter absolute path (`C:\...`, `C:/...`).
-fn is_win_drive_abs(p: &str) -> bool { let b = p.as_bytes(); b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_sep(b[2]) }
-/// Whether `p` is absolute on Unix or Windows (`/x`, `\x`, `C:/x`, `C:\x`).
-fn is_abs_any(p: &str) -> bool { p.as_bytes().first().is_some_and(|&c| is_sep(c)) || is_win_drive_abs(p) }
-/// Win32 device/verbatim (`\\?\`, `\\.\`, `//?/`, `//./`), NT object namespace (`\??\`, `/??/`),
-/// Windows drive-relative (`C:foo`, `C:`), or NUL-bearing path.
-fn is_device_or_drive_rel(p: &str) -> bool {
-    let p = p.trim();
-    if p.contains('\0') { return true }
-    let b = p.as_bytes();
-    if b.len() >= 3 && is_sep(b[0]) && is_sep(b[1]) && (b[2] == b'?' || b[2] == b'.') && b.get(3).is_none_or(|&c| is_sep(c)) { return true }
-    if b.len() >= 3 && is_sep(b[0]) && b[1] == b'?' && b[2] == b'?' && b.get(3).is_none_or(|&c| is_sep(c)) { return true }
-    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && !b.get(2).is_some_and(|&c| is_sep(c)) { return true }
-    false
-}
-/// Whether `p` names a Windows UNC, device/verbatim, NT-namespace, drive-relative, or NUL-bearing path.
-/// Rejected lexically before any filesystem call on every platform.
-fn is_forbidden_path(p: &str) -> bool {
-    let p = p.trim();
-    has_double_sep(p) || is_device_or_drive_rel(p)
-}
-
-/// Normalize `.` and `..` lexically without touching the filesystem.
-fn norm(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => match out.components().next_back() {
-                Some(Component::Normal(_)) => { out.pop(); }
-                Some(Component::RootDir | Component::Prefix(_)) => {}
-                None | Some(Component::ParentDir) => out.push(c),
-                Some(Component::CurDir) => {}
-            },
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// `rel` as a file in `base` names it: both kinds of slashes, absolute paths as they are, `..` taken out lexically.
-/// Returns `None` for empty strings, UNC paths, Windows device/verbatim/NT-namespace paths, drive-relative paths, or NUL bytes.
-fn at(base: &Path, rel: &str) -> Option<PathBuf> {
-    let rel = rel.trim();
-    if rel.is_empty() || is_forbidden_path(rel) { return None }
-    let rel_norm = if cfg!(windows) { rel.to_owned() } else { rel.replace('\\', "/") };
-    let p = if is_abs_any(&rel_norm) { PathBuf::from(&rel_norm) } else { base.join(&rel_norm) };
-    Some(norm(&p))
-}
-
-/// Strip `root` from `p` component-by-component.
-/// On Windows, `Prefix` and `Normal` components compare ASCII case-insensitively (slash-normalized for prefixes);
-/// per-directory case sensitivity is still confined beneath `root` because `..` and separators are never folded across components,
-/// and `inspect_inside` validates the canonical final path against the canonical root.
-/// Returns `Some(rel)` only when `p` is lexically at or beneath `root` (with only `Normal` components below `root`).
-fn strip_inside_for(root: &Path, p: &Path, windows: bool) -> Option<PathBuf> {
-    let r = norm(root);
-    let p = norm(p);
-    if !windows && is_win_drive_abs(&p.to_string_lossy()) { return None }
-    let mut rc = r.components();
-    let mut pc = p.components();
-    for want in rc.by_ref() {
-        let got = pc.next()?;
-        let eq = match (got, want) {
-            (Component::RootDir, Component::RootDir) => true,
-            (Component::Prefix(_), Component::Prefix(_)) if windows => {
-                got.as_os_str().to_string_lossy().replace('\\', "/").eq_ignore_ascii_case(&want.as_os_str().to_string_lossy().replace('\\', "/"))
-            }
-            (Component::Normal(_), Component::Normal(_)) if windows => {
-                got.as_os_str().to_string_lossy().eq_ignore_ascii_case(&want.as_os_str().to_string_lossy())
-            }
-            _ => got == want,
-        };
-        if !eq { return None }
-    }
-    let mut rel = PathBuf::new();
-    for c in pc {
-        match c {
-            Component::Normal(s) => rel.push(s),
-            _ => return None,
-        }
-    }
-    Some(rel)
-}
-
-fn strip_inside(root: &Path, p: &Path) -> Option<PathBuf> { strip_inside_for(root, p, cfg!(windows)) }
-fn lex_inside(root: &Path, p: &Path) -> bool { strip_inside(root, p).is_some() }
-
-fn slashes(p: &Path) -> String { let s = p.to_string_lossy(); if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() } }
-/// `p` from `root`, or whole when it is elsewhere.
-fn shown(root: &Path, p: &Path) -> String { strip_inside(root, p).map(|rel| slashes(&rel)).unwrap_or_else(|| slashes(p)) }
-
-#[derive(Debug, PartialEq, Eq)]
-enum Inside {
-    /// Lexically outside `root`, or a symlink/reparse point leaving `root` (or naming a forbidden UNC/device target).
-    Outside,
-    /// Inside `root`, not present as a regular file (missing, directory, unreadable, or symlink loop past 16 hops).
-    Missing,
-    /// Regular file confirmed inside `root` (with canonical path beneath canonical `root`).
-    File(PathBuf),
-}
-
-fn is_reparse_link(meta: &std::fs::Metadata) -> bool {
-    let ft = meta.file_type();
-    if ft.is_symlink() { return true }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileTypeExt;
-        if ft.is_symlink_dir() || ft.is_symlink_file() { return true }
-    }
-    false
-}
-
-/// Convert a symlink/junction target from `read_link` into a safe local path, rejecting UNC/device/NT-namespace/drive-relative targets.
-/// On Windows, strips a `\\?\` verbatim prefix only for local drive paths (`\\?\C:\...`); `\\?\UNC\...` and device targets are rejected.
-fn safe_link_target_for(s: &str, windows: bool) -> Option<PathBuf> {
-    if s.is_empty() || s.contains('\0') { return None }
-    if windows {
-        if let Some(rest) = s.strip_prefix(r"\\?\") {
-            return is_win_drive_abs(rest).then(|| PathBuf::from(rest));
-        }
-    }
-    if is_forbidden_path(s) { return None }
-    Some(PathBuf::from(s))
-}
-
-fn safe_link_target(link: &Path) -> Option<PathBuf> {
-    safe_link_target_for(&link.to_string_lossy(), cfg!(windows))
-}
-
-/// Check whether `target` stays inside the trusted project `root` and names an existing regular file,
-/// walking components with `symlink_metadata`/`read_link` so symlinks or junctions pointing outside `root`
-/// (or to UNC/device paths) are never followed. Caps symlink traversal at 16 hops (loops report `Missing`).
-/// `root` is the hub-resolved trusted project folder; all paths read from `.kicad_mbsch`/`.kicad_mbasm` are untrusted.
-fn inspect_inside_with(root: &Path, real_root: Option<&Path>, target: &Path) -> Inside {
-    let Some(rel) = strip_inside(root, target) else { return Inside::Outside };
-    let owned_root;
-    let real_root = match real_root {
-        Some(r) => r,
-        None => {
-            let Ok(r) = fs_canonicalize(root) else { return Inside::Missing };
-            owned_root = norm(&r);
-            &owned_root
-        }
-    };
-    let mut pending: VecDeque<OsString> = rel.components().filter_map(|c| match c {
-        Component::Normal(s) => Some(s.to_os_string()),
-        _ => None,
-    }).collect();
-    let mut cur = real_root.to_path_buf();
-    let mut hops = 0usize;
-    let mut last_is_file = false;
-    while let Some(part) = pending.pop_front() {
-        cur.push(&part);
-        let meta = match fs_symlink_metadata(&cur) {
-            Ok(m) => m,
-            Err(_) => return Inside::Missing,
-        };
-        if is_reparse_link(&meta) {
-            hops += 1;
-            if hops > 16 { return Inside::Missing }
-            let Ok(raw_link) = fs_read_link(&cur) else { return Inside::Outside };
-            let Some(link) = safe_link_target(&raw_link) else { return Inside::Outside };
-            let link_str = link.to_string_lossy();
-            let resolved = if is_abs_any(&link_str) {
-                norm(&link)
-            } else {
-                norm(&cur.parent().unwrap_or(real_root).join(&link))
-            };
-            // Accept targets anchored under either the canonical root or the caller's unresolved root
-            // (e.g. macOS `/var/...` symlinked to `/private/var/...`).
-            let Some(new_rel) = strip_inside(real_root, &resolved).or_else(|| strip_inside(root, &resolved)) else { return Inside::Outside };
-            let mut next_parts: Vec<OsString> = new_rel.components().filter_map(|c| match c {
-                Component::Normal(s) => Some(s.to_os_string()),
-                _ => None,
-            }).collect();
-            while let Some(p) = next_parts.pop() { pending.push_front(p); }
-            cur = real_root.to_path_buf();
-            last_is_file = false;
-            continue;
-        }
-        last_is_file = meta.is_file();
-    }
-    if !last_is_file { return Inside::Missing }
-    match fs_canonicalize(&cur) {
-        Ok(canon) if lex_inside(real_root, &canon) => Inside::File(norm(&canon)),
-        Ok(_) => Inside::Outside,
-        Err(_) => Inside::Missing,
-    }
-}
 
 fn inspect_inside(root: &Path, target: &Path) -> Inside { inspect_inside_with(root, None, target) }
 
@@ -255,10 +43,10 @@ fn ref_outside(root: &Path, real_root: Option<&Path>, base: &Path, rel: &str) ->
 }
 
 /// The file's tree, when it is a finished one of `kind`.
-fn read<T>(p: &Path, kind: &str, take: impl FnOnce(&Sx) -> T) -> Result<T, Unread> {
+fn read<T>(p: &Path, kind: &str, take: impl FnOnce(&Node) -> T) -> Result<T, Unread> {
     let b = fs_read(p).map_err(|_| Unread::Closed)?;
-    if sexpr::forms(&b).is_none() { return Err(Unread::Cut) }
-    let x = sexpr::parse(&b);
+    let text = std::str::from_utf8(&b).map_err(|_| Unread::Other)?;
+    let x = tree(text).map_err(|e| match e { ParseError::Cut => Unread::Cut, ParseError::Other => Unread::Other })?;
     if x.name() == kind { Ok(take(&x)) } else { Err(Unread::Other) }
 }
 
@@ -293,7 +81,7 @@ fn member_with(root: &Path, real_root: Option<&Path>, base: &Path, id: &str, tit
             m.full = slashes(&full);
             return (m, true);
         }
-        Inside::Missing => {
+        Inside::Missing | Inside::Unverified => {
             m.missing = true;
             m.outside = false;
             m.full = slashes(&full);
@@ -313,7 +101,7 @@ fn member_with(root: &Path, real_root: Option<&Path>, base: &Path, id: &str, tit
             None => pro_outside = true,
             Some(own) => match inspect_inside_with(root, real_root, &own) {
                 Inside::Outside => pro_outside = true,
-                Inside::Missing => {}
+                Inside::Missing | Inside::Unverified => {}
                 Inside::File(_) => m.pro = slashes(&own),
             },
         }
@@ -339,14 +127,15 @@ pub fn systems(root: &Path, files: &[String]) -> Vec<System> {
         let mut s = System { title: stem(f), sch: f.clone(), ..Default::default() };
         let real_p = match inspect_inside_with(root, rr, &p) {
             Inside::File(real) => real,
-            Inside::Missing | Inside::Outside => {
+            Inside::Missing | Inside::Unverified | Inside::Outside => {
+                s.sch_unsafe = true;
                 s.unread.push((f.clone(), Unread::Closed));
                 out.push(s);
                 continue;
             }
         };
         match sheet(&real_p) {
-            Err(why) => s.unread.push((f.clone(), why)),
+            Err(why) => { s.sch_unsafe = true; s.unread.push((f.clone(), why)); }
             Ok(x) => {
                 if !x.title.is_empty() { s.title = x.title }
                 for [id, title, pcb, pro, sch] in &x.modules {
@@ -370,7 +159,7 @@ pub fn systems(root: &Path, files: &[String]) -> Vec<System> {
                                     s.sch_unsafe = true;
                                     s.asm_unsafe = true;
                                 }
-                                Inside::Missing => s.asm_missing = true,
+                                Inside::Missing | Inside::Unverified => { s.asm_missing = true; s.asm_unsafe = true; }
                                 Inside::File(real_a) => {
                                     s.asm_missing = false;
                                     join(root, rr, &a, &real_a, &mut s);
@@ -388,8 +177,8 @@ pub fn systems(root: &Path, files: &[String]) -> Vec<System> {
         let Some(p) = at(root, f).filter(|p| lex_inside(root, p)) else { continue };
         let real_p = match inspect_inside_with(root, rr, &p) {
             Inside::File(real) => real,
-            Inside::Missing | Inside::Outside => {
-                let mut s = System { title: stem(f), asm: f.clone(), ..Default::default() };
+            Inside::Missing | Inside::Unverified | Inside::Outside => {
+                let mut s = System { title: stem(f), asm: f.clone(), asm_unsafe: true, ..Default::default() };
                 s.unread.push((f.clone(), Unread::Closed));
                 out.push(s);
                 continue;
@@ -423,7 +212,7 @@ fn join(root: &Path, real_root: Option<&Path>, p: &Path, real_p: &Path, s: &mut 
 }
 
 fn join_parsed(root: &Path, real_root: Option<&Path>, p: &Path, parsed: Result<Assembly, Unread>, s: &mut System) {
-    let a = match parsed { Ok(a) => a, Err(why) => { s.unread.push((shown(root, p), why)); return } };
+    let a = match parsed { Ok(a) => a, Err(why) => { s.asm_unsafe = true; s.unread.push((shown(root, p), why)); return } };
     if s.sch.is_empty() && !a.title.is_empty() { s.title = a.title }
     let base = p.parent().unwrap_or(root);
     if ref_outside(root, real_root, base, &a.sch) { s.asm_unsafe = true; }
@@ -440,19 +229,15 @@ fn join_parsed(root: &Path, real_root: Option<&Path>, p: &Path, parsed: Result<A
 /// What the clients get of them: the files' names from the root, and for each board whether it can be opened.
 pub fn wire(root: &Path, all: &[System]) -> serde_json::Value {
     use serde_json::json;
-    let needs_fs = all.iter().any(|s| (!s.sch_unsafe && at(root, &s.sch).is_some_and(|p| lex_inside(root, &p)))
-        || (!s.asm_unsafe && !s.sch_unsafe && at(root, &s.asm).is_some_and(|p| lex_inside(root, &p))));
-    let real_root = if needs_fs { fs_canonicalize(root).ok().map(|r| norm(&r)) } else { None };
-    let rr = real_root.as_deref();
-    // where the editor opens a system's own file from: "" for none, for one that is gone, for one outside the project's folder,
-    // or for one whose references leave the project's folder (so the embedded editor never follows them)
-    let file = |f: &str, blocked: bool| {
+    // Discovery can be stale. Authorize the current file and any linked schematic
+    // here, even if they were not in the original directory listing.
+    let file = |f: &str, kind: &str, blocked: bool| {
         if blocked { return String::new() }
         let Some(p) = at(root, f) else { return String::new() };
-        if matches!(inspect_inside_with(root, rr, &p), Inside::File(_)) { slashes(&p) } else { String::new() }
+        if checked_read(root, &p, kind).is_ok() { slashes(&p) } else { String::new() }
     };
     json!(all.iter().map(|s| json!({"title": s.title, "sch": s.sch, "asm": s.asm,
-        "sch_file": file(&s.sch, s.sch_unsafe), "asm_file": file(&s.asm, s.asm_unsafe || s.sch_unsafe), "asm_missing": s.asm_missing,
+        "sch_file": file(&s.sch, "kicad_mbsch", s.sch_unsafe), "asm_file": file(&s.asm, "kicad_mbasm", s.asm_unsafe || s.sch_unsafe), "asm_missing": s.asm_missing,
         "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
         "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "rel": if b.missing || b.outside { String::new() } else { shown(root, Path::new(&b.full)) }, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
     })).collect::<Vec<_>>())
@@ -470,7 +255,7 @@ pub fn openable(root: &Path, all: &[System], full: &str) -> Result<String, &'sta
     let p = PathBuf::from(full_trimmed);
     match inspect_inside(root, &p) {
         Inside::Outside => Err("That board is outside this project's folder. Open its own project to see it."),
-        Inside::Missing => Err("That board's file is missing."),
+        Inside::Missing | Inside::Unverified => Err("That board's file is missing."),
         Inside::File(_) => Ok(shown(root, &p)),
     }
 }
@@ -534,6 +319,61 @@ mod tests {
         let why: Vec<_> = d.systems().iter().flat_map(|s| s.unread.clone()).collect();
         assert_eq!(why, [("cut.kicad_mbsch".to_string(), Unread::Cut), ("empty.kicad_mbsch".into(), Unread::Other), ("other.kicad_mbasm".into(), Unread::Other)]);
     }
+    #[test] fn f020_only_verified_system_files_reach_the_editor() {
+        let d = Dir::new("f020-parser");
+        let root = d.0.join("p");
+        for (kind, child, field) in [("kicad_mbasm", "board_instance", "asm_file"), ("kicad_mbsch", "module", "sch_file")] {
+            let name = format!("sys.{kind}");
+            let file = root.join(&name);
+            let files = [name.clone()];
+            let list = || systems(&root, &files);
+            let clean = format!("# comment )\n({kind} ; (\n ({child} a (pcb \"board.kicad_pcb\"))) ; end");
+            d.put("p/board.kicad_pcb", "(kicad_pcb)");
+            d.put(&format!("p/{name}"), &clean);
+            let ok = list();
+            assert_eq!(wire(&root, &ok)[0][field], slashes(&file));
+            assert_eq!(ok[0].boards[0].path, "board.kicad_pcb");
+            for bad in rejected_samples(kind, child) {
+                std::fs::write(&file, &bad).unwrap();
+                let (w, probes) = trace_probes(|| wire(&root, &list()));
+                assert_eq!(w[0][field], "", "{bad}");
+                assert!(probes.iter().all(|p| p.starts_with(&root)), "{bad}: {probes:?}");
+                assert_eq!(wire(&root, &ok)[0][field], "", "changed since discovery: {bad}");
+            }
+            for bytes in [b"\xff".as_slice(), format!("({kind}) ()").as_bytes()] {
+                std::fs::write(&file, bytes).unwrap();
+                let all = list();
+                assert_eq!(all[0].unread, [(name.clone(), Unread::Other)]);
+                assert_eq!(wire(&root, &all)[0][field], "");
+            }
+            std::fs::remove_file(&file).unwrap();
+            let missing = list();
+            assert_eq!(missing[0].unread, [(name.clone(), Unread::Closed)]);
+            std::fs::write(&file, &clean).unwrap();
+            assert_eq!(wire(&root, &missing)[0][field], "", "never authorized");
+        }
+    }
+
+    #[test] fn f020_checks_linked_files_even_when_not_listed() {
+        let d = Dir::new("f020-linked");
+        let root = d.0.join("p");
+        let asm = "sys.kicad_mbasm";
+        let sch = "sys.kicad_mbsch";
+        d.put("p/sys.kicad_mbasm", "(kicad_mbasm (schematic sys.kicad_mbsch))");
+        let only = systems(&root, &[asm.into()]);
+        assert_eq!(wire(&root, &only)[0]["asm_file"], "");
+        d.put("p/sys.kicad_mbsch", "(kicad_mbsch (assembly sys.kicad_mbasm))");
+        let both = d.systems();
+        for field in ["sch_file", "asm_file"] { assert_ne!(wire(&root, &both)[0][field], ""); }
+        d.put("p/sys.kicad_mbsch", "(kicad_mbsch) ()");
+        assert_eq!(wire(&root, &only)[0]["asm_file"], "");
+        d.put("p/sys.kicad_mbsch", "(kicad_mbsch (assembly sys.kicad_mbasm))");
+        d.put("p/sys.kicad_mbasm", "(kicad_mbasm) ()");
+        let named = systems(&root, &[sch.into()]);
+        assert!(named[0].asm_unsafe);
+        assert_eq!(wire(&root, &named)[0]["asm_file"], "");
+    }
+
     #[test] fn rejects_unc_device_and_outside_paths_lexically() {
         let root = Path::new("/tmp/project");
         let base = Path::new("/tmp/project/sub");
