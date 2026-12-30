@@ -58,6 +58,7 @@ struct DataSwarmView: View {
     @State private var busy = false
     @State private var stopping = false
     @State private var adding = false
+    @State private var summaryHeight: CGFloat?
     @State private var removing: DSwarmMember?
     private var state: String { board.room.state.isEmpty ? "active" : board.room.state }
     private var projectRoute: DProjectRoute? { client.projectRoute(board.room.project) }
@@ -75,11 +76,11 @@ struct DataSwarmView: View {
         GeometryReader { bounds in
             VStack(spacing: 0) {
                 // Keep long goals and cross-machine diagnostics accessible even with the keyboard up.
-                ViewThatFits(in: .vertical) {
-                    summary
-                    ScrollView { summary }
+                ScrollView {
+                    summary.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { summaryHeight = $0 }
                 }
-                .frame(maxHeight: bounds.size.height * 0.38)
+                .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+                .frame(height: summaryHeight.map { min($0, bounds.size.height * 0.38) })
                 DLine()
                 feed
                 if !Swarm.ended(state) { DLine(); composer.layoutPriority(1) }
