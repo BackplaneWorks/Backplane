@@ -29,6 +29,9 @@ enum Kind {
     /// A post to a room: answered when every member has been woken, several at a time. Only what is about rooms and bots waits for it (`of_rooms`),
     /// and words to a thread that hears that post (`words`): a member reads them in the order they were sent.
     Post,
+    /// A Stop: what it waits for (an agent that is still being started) may take minutes, but what comes after it only has to come after it in its thread's queue
+    /// (`in_line`). Until it stands there everything about that thread waits, so a message sent after a Stop is never the one it stops.
+    Line,
 }
 use Kind::*;
 const LIST: &[(&str, Kind)] = &[
@@ -41,6 +44,7 @@ const LIST: &[(&str, Kind)] = &[
     ("project.home", Read), // the window only reads with it; its `op: "intent"` writes the goal and notes, and no window sends that
     ("thread.btw", Read), // a side question: no turn sees it and nothing is logged
     ("bots.post", Post),
+    ("turn.interrupt", Line),
 ];
 /// What must not overtake the waking after a post: the next post, a pause, a stop, a member or a room that goes. Voice and a bot's browser have nothing to do with it.
 fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
@@ -55,8 +59,9 @@ fn always(m: &str) -> bool { m.starts_with("view.") || m.starts_with("term.") ||
 /// `of_rooms`; `request` adds the posts that `words` go behind; behind a sign-in: one `of_accounts`); `apart`: they name two threads, or two projects.
 fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     if matches!(old, Post | Side) { return same }
+    if old == Line { return !apart }
     match new {
-        None => !apart && old == Write,
+        None | Some(Line) => !apart && old == Write, // a Stop as in the loop: it need not wait for a check or a reading
         // git takes the index of a folder, and two threads or projects may share one
         // (not for the checks: the loop waits for a writer, and through it would wait for them)
         Some(Write) => matches!(old, Write | Repo) || !apart && old != Check,
@@ -93,6 +98,9 @@ pub async fn network() {
     let Ok(before) = HOLD.try_with(|h| { let mut h = h.borrow_mut(); h.end = None; std::mem::take(&mut h.pushes) }) else { return };
     ended(before).await
 }
+
+/// The running request stands in its thread's queue: what comes after it there may go on, its own answer comes later.
+pub fn in_line() { let _ = HOLD.try_with(|h| h.borrow_mut().end = None); }
 
 /// `f`'s answer to request `id`, also when it panics: nobody else would tell the window, and a pane would wait for ever.
 pub async fn answered(id: Value, f: impl Future<Output = Vec<Value>>) -> Vec<Value> {

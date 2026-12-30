@@ -22,6 +22,8 @@ impl crate::api::RpcHandler for Rpc {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
             if p["panic"] == true { panic!("on purpose") }
+            if let Some(ms) = p["first_ms"].as_u64() { tokio::time::sleep(Duration::from_millis(ms)).await }
+            if p["line"] == true { in_line(); f.note(format!("{n}line")) }
             if p["net"] == true { network().await; f.note(format!("{n}net")) }
             let lock = p["index"].as_str(); if let Some(l) = lock { std::fs::write(l, "").unwrap() } // as git does while it refreshes the index
             if p["gate"] == true { f.gate(n).await }
@@ -64,6 +66,7 @@ impl T {
     assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
     assert_eq!(of(Read), "files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
     assert_eq!(of(Post), "bots.post");
+    assert_eq!(of(Line), "turn.interrupt");
     assert!(!LIST.iter().any(|l| always(l.0)));
 }
 #[test] fn only_a_window_that_says_so_and_a_hub_that_may() {
@@ -401,4 +404,39 @@ impl Served {
     assert_eq!(t.answers(1).await, [3]);
     tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(r.log(), "+", "two pushes at the server at once");
     r.let_go(); let mut got = { t.answers(3).await; t.got.clone() }; got.sort(); assert_eq!(got, [(1, true), (2, true), (3, true)]); assert!(!t.f.log().contains("error"), "{}", t.f.log()); r.sound().await;
+}
+
+/// The agent of thread `a` is still being started, and its Stop waits for that: the window goes on, that thread too, and nothing of it comes before the Stop stands in the queue.
+#[tokio::test] async fn behind_a_stop_that_waits_the_window_goes_on() {
+    let mut t = t("stop-waits").await; let a = json!({"thread":"a"});
+    t.ask(1, "turn.interrupt", json!({"thread":"a","line":true,"gate":true})).await;
+    t.ask(2, "turn.start", a.clone()).await; t.ask(3, "setting.set", json!({})).await; t.ask(4, "turn.start", json!({"thread":"b"})).await; t.ask(5, "git.status", a).await;
+    assert!(t.f.log().starts_with("1+ 1line 2+ 2- 3+ 3- 4+ 4-"), "{}", t.f.log());
+    t.f.open(1); let got = t.answers(5).await; assert!(got.contains(&1), "{got:?}");
+}
+/// The loop has no moment left to wait for answers, and the Stop is slow to begin: a message sent after it still comes after it, one to another thread does not wait.
+#[tokio::test] async fn a_message_after_a_stop_is_never_the_one_it_stops() {
+    let mut t = t("stop-order").await;
+    t.ask(1, "review.checks", json!({"thread":"c","gate":true})).await; t.b.left = Duration::ZERO;
+    t.ask(2, "turn.interrupt", json!({"thread":"a","first_ms":80,"line":true,"gate":true})).await; assert!(!t.f.log().contains("2line"), "{}", t.f.log());
+    t.ask(3, "turn.start", json!({"thread":"b"})).await; assert!(!t.f.log().contains("2line"), "another thread's waits for nothing: {}", t.f.log());
+    t.ask(4, "turn.start", json!({"thread":"a"})).await;
+    assert!(t.f.at("2line") < t.f.at("4+"), "{}", t.f.log()); assert!(!t.f.log().contains("2-"));
+    // a Stop after a message: the message runs in the loop, so it is in the queue before the Stop is read
+    t.ask(5, "turn.interrupt", json!({"thread":"a","line":true})).await; t.f.open(1); t.f.open(2); t.answers(5).await;
+    assert!(t.f.at("4-") < t.f.at("5+"), "{}", t.f.log());
+}
+/// It waits for a commit of its thread, as it did in the loop, and for nothing that only reads.
+#[tokio::test] async fn a_stop_waits_for_what_it_always_waited_for() {
+    assert!(waits(Some(Line), Write, false, false) && !waits(Some(Line), Write, false, true));
+    for k in [Read, Repo, Side, Check, Post] { assert!(!waits(Some(Line), k, false, false), "{k:?}") }
+    let mut t = t("stop-commit").await; let a = json!({"thread":"a"});
+    t.ask(1, "git.act", json!({"thread":"a","gate":true})).await; t.ask(2, "turn.interrupt", a).await; tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(!t.f.log().contains("2+"), "{}", t.f.log()); t.f.open(1); t.answers(2).await; assert!(t.f.at("1-") < t.f.at("2+"));
+}
+#[tokio::test] async fn a_window_that_closes_does_not_end_its_stop() {
+    let mut t = t("stop-closes").await; t.ask(1, "turn.interrupt", json!({"thread":"a","first_ms":60,"line":true,"gate":true})).await;
+    t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
+    for _ in 0..3000 { if t.f.log().contains("1-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(t.f.log(), "1+ 1line 1-");
 }

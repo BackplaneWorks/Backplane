@@ -1866,11 +1866,11 @@ fn g_job_is(inner: &Mutex<Inner>, profile: &str, aid: &str) -> bool { inner.lock
 // ---- launching a turn under an account, and the background refresh ----
 /// How long a launch waits for a routine check of its profile to end: longer than a check can take (its CLI calls time out at 12 and 30 s).
 const CHECK_WAIT: Duration = Duration::from_secs(90);
+const NO: &str = "Reconnect and select this account before starting a turn";
 impl Accounts {
     /// Rechecks the selected identity before a new process (accounts.js `launchOne`): no model turn. The environment and the arguments to put before the
     /// provider's own, or why the turn must not start under this account.
     pub async fn launch_plan(self: &Arc<Self>, profile: &str, epoch: &str, cmd: &str) -> Result<LaunchPlan, String> {
-        const NO: &str = "Reconnect and select this account before starting a turn";
         // launches on one profile queue one behind another; any other request on it is refused while one is queued or running
         // a routine check on it (the 5-minute refresh, the status the picker asks for) is waited out, not a refusal: it ends in seconds, and the queued launch
         // below then keeps the next one off until this turn has its plan. A sign-in in progress is refused at once (it waits on the person), as is a missing profile.
@@ -1898,7 +1898,12 @@ impl Accounts {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         #[cfg(test)] drop(_waiting);
-        let _turn = lock.lock().await;
+        let turn = lock.lock_owned().await;
+        // on a task of its own: a Stop drops the start that waits here, and a check cut short could lose the sign-in its CLI is just renewing
+        let (me, profile, epoch, cmd) = (self.clone(), profile.to_string(), epoch.to_string(), cmd.to_string());
+        tokio::spawn(async move { let _held = (turn, _queued); me.checked_plan(&profile, &epoch, &cmd).await }).await.unwrap_or_else(|_| Err(NO.to_string()))
+    }
+    async fn checked_plan(self: &Arc<Self>, profile: &str, epoch: &str, cmd: &str) -> Result<LaunchPlan, String> {
         // the profile as it is now, after the launches ahead of this one: what they changed (identity, epoch, state) counts
         let p = self.profile(profile).map_err(|_| NO.to_string())?;
         if p.state == "expired" && p.epoch.to_string() == epoch && cmd == p.provider { return Err(EXPIRED.into()) }

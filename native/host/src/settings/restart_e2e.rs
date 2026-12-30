@@ -324,6 +324,44 @@ async fn the_retire_watch_cuts_a_turn_running_on_the_changed_account_but_not_one
     up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A Stop while the start still waits for its account's check: it is answered at once, nothing is started, also when the check ends later. What the turn took along waits for
+/// the next message, which runs as ever, and so does one sent through the window right behind the Stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_ends_the_wait_for_an_accounts_check() {
+    let b = bins("stop-check"); let home = fresh("stop-check-home"); let th = tid(0);
+    let ps = saved_home(&home, &b, 1, &[]).await; let id = ps[0].0.clone();
+    let up = boot(&home, &b).await; all(&up.hub, &threads(1), "completed", 60).await;
+    let mut before = b.turns().len(); let (mut c, _) = up.hub.connect(true); let _out = up.hub.attach(c.client);
+    let mut window = crate::wire::beside::Beside::of(true).expect("a window that takes late answers");
+    for (n, round) in ["stopped", "stopped and sent again at once"].iter().enumerate() {
+        for t in threads(1) { up.ag.stop(&t).await.unwrap() } quiet(&up.mgr, &threads(1)).await;
+        let end = Instant::now() + Duration::from_secs(60); while !up.mgr.hold_check(&id).await { assert!(Instant::now() < end) }
+        up.hub.commit(&json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:x:{n}"),"text":format!("handed over {n}"),"at":now()})).await.unwrap();
+        up.hub.commit(&json!({"$":"SettingSet","key":format!("ride.{th}"),"value":crate::agents::codex::ride_add("", &format!("mail{n}"), &format!("mail words {n}")),"at":now()})).await.unwrap();
+        up.ag.deliver_person(&th, &format!("m-first{n}"), &format!("first words {n}"), vec![]).await.unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        while !up.mgr.waiting_on_check(&id) { assert!(Instant::now() < end, "{round}: {:?}", lines(&up.hub, &th)); tokio::time::sleep(Duration::from_millis(20)).await }
+        let again = json!({"id":2,"m":"turn.start","p":{"thread":th,"text":format!("second words {n}"),"msg":format!("m-second{n}")}});
+        if n == 0 {
+            tokio::time::timeout(Duration::from_secs(5), up.ag.interrupt(&th)).await.expect("the Stop waits for the check").unwrap();
+            assert_eq!(turn_of(&up.hub, &th).await, "interrupted");
+            up.mgr.release_check(&id); tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!((b.turns().len(), turn_of(&up.hub, &th).await), (before, "interrupted".to_string()), "nothing is started once the check is over");
+            window.request(&up.hub, &mut c, &again).await;
+        } else {
+            window.request(&up.hub, &mut c, &json!({"id":1,"m":"turn.interrupt","p":{"thread":th}})).await;
+            let sent = window.request(&up.hub, &mut c, &again); tokio::pin!(sent); // (it waits for the account as well, once it is stored)
+            tokio::time::timeout(Duration::from_secs(10), &mut sent).await.expect("the message waits for the check"); up.mgr.release_check(&id);
+        }
+        all(&up.hub, &[th.clone()], "completed", 60).await;
+        let t = b.turns(); assert_eq!(t.len(), before + 1, "{round}: one agent turn, for the second message: {t:#?}"); before = t.len();
+        let got = t.last().unwrap()["text"].as_str().unwrap().to_string();
+        for (w, times) in [("second words", 1), ("first words", 0), ("handed over", 1), ("mail words", 1)] { assert_eq!(got.matches(&format!("{w} {n}")).count(), times, "{round}: {w} in {got}") } // (the stopped words are the person's to send again)
+        assert!(!lines(&up.hub, &th).iter().any(|l| l.contains("stopped before the agent")), "{:?}", lines(&up.hub, &th));
+    }
+    up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
+}
+
 /// The default for new threads and the threads on an account follow it through a new sign-in when the provider names the same login, and only then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_account_signed_in_again_as_the_same_login_keeps_its_threads_and_the_default_and_another_login_does_not() {
