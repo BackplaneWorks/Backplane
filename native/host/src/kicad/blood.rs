@@ -94,6 +94,71 @@ fn executable_in(name: &str, managed: &[PathBuf]) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(&name)).find(|p| p.is_file())
 }
 
+/// User-installed standalone Backplane-eCAD directories (`~/.local/lib/backplane-ecad`, `~/.local/bin`).
+fn standalone_runtime_dirs() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()) else {
+            return vec![];
+        };
+        vec![home.join(".local/lib/backplane-ecad"), home.join(".local/bin")]
+    }
+    #[cfg(not(unix))]
+    {
+        vec![]
+    }
+}
+
+fn is_runnable_file(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| m.is_file() && crate::plat::fs::runnable(&m))
+}
+
+/// Locate an installed standalone Backplane-eCAD editor binary (`backplane-ecad` or `kicad-blood`).
+/// Checks `BACKPLANE_ECAD_BIN` (or `BACKPLANE_ECAD` if it names an executable), beside `cli`,
+/// Backplane runtime dirs, `~/.local/bin` / `~/.local/lib/backplane-ecad`, and `PATH`.
+pub(super) fn standalone_editor(cli: &str) -> Option<PathBuf> {
+    let override_bin = std::env::var_os("BACKPLANE_ECAD_BIN")
+        .or_else(|| std::env::var_os("BACKPLANE_ECAD"))
+        .map(PathBuf::from);
+    standalone_editor_in(
+        override_bin,
+        cli,
+        runtime_dirs().unwrap_or_default(),
+        standalone_runtime_dirs(),
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|p| p.is_absolute())
+            .collect(),
+    )
+}
+
+fn standalone_editor_in(
+    override_bin: Option<PathBuf>,
+    cli: &str,
+    runtime: Vec<PathBuf>,
+    standalone: Vec<PathBuf>,
+    path_dirs: Vec<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(p) = override_bin.filter(|p| p.is_absolute() && is_runnable_file(p)) {
+        return Some(p);
+    }
+    let mut dirs = Vec::new();
+    if let Some(parent) = Path::new(cli).parent().filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(parent.to_path_buf());
+        if let Some(grand) = parent.parent() {
+            dirs.push(grand.join("bin"));
+        }
+    }
+    dirs.extend(runtime);
+    dirs.extend(standalone);
+    dirs.extend(path_dirs);
+    for name in [exe("backplane-ecad"), exe("kicad-blood")] {
+        if let Some(found) = dirs.iter().map(|d| d.join(&name)).find(|p| is_runnable_file(p)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 pub(super) const VERSION: &str = "10.99.0-bp.17.4+blood";
 
 #[cfg(unix)]
@@ -256,7 +321,19 @@ pub(super) fn remember_schema(root: &str) {
     }
 }
 pub(super) fn schema() -> String {
-    SCHEMA.get().cloned().unwrap_or_default()
+    if let Some(s) = SCHEMA.get() {
+        return s.clone();
+    }
+    for dir in runtime_dirs().unwrap_or_default().into_iter().chain(standalone_runtime_dirs()) {
+        remember_schema(&dir.to_string_lossy());
+        if let Some(parent) = dir.parent() {
+            remember_schema(&parent.to_string_lossy());
+        }
+        if let Some(s) = SCHEMA.get() {
+            return s.clone();
+        }
+    }
+    String::new()
 }
 
 pub(super) async fn runtime() -> Option<ipc::Env> {
@@ -2044,4 +2121,73 @@ fn runtime_dirs_prefers_ecad_and_falls_back_to_legacy() {
     assert_eq!(fallback[3], legacy);
     let none = runtime_dirs_from(None, None, exe.clone());
     assert_eq!(none, vec![exe.join("kicad-blood"), exe]);
+}
+
+#[cfg(unix)]
+#[test]
+fn standalone_editor_prefers_override_then_sibling_then_standalone_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = crate::plat::tmp::dir("blood-standalone-ed");
+    let make_exec = |p: &Path| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let cli = t.join("rt/bin/blood-kicad-cli");
+    make_exec(&cli);
+    let sibling = t.join("rt/bin/backplane-ecad");
+    let local_bin = t.join("local-bin/backplane-ecad");
+    let override_bin = t.join("custom/ecad");
+    make_exec(&local_bin);
+    make_exec(&override_bin);
+
+    // Override wins when absolute and runnable
+    assert_eq!(
+        standalone_editor_in(
+            Some(override_bin.clone()),
+            cli.to_str().unwrap(),
+            vec![],
+            vec![local_bin.parent().unwrap().to_path_buf()],
+            vec![],
+        ),
+        Some(override_bin)
+    );
+    // Standalone ~/.local/bin dir found when no override or sibling exists
+    assert_eq!(
+        standalone_editor_in(
+            None,
+            cli.to_str().unwrap(),
+            vec![],
+            vec![local_bin.parent().unwrap().to_path_buf()],
+            vec![],
+        ),
+        Some(local_bin.clone())
+    );
+    // Sibling beside blood-kicad-cli wins over ~/.local/bin
+    make_exec(&sibling);
+    assert_eq!(
+        standalone_editor_in(
+            None,
+            cli.to_str().unwrap(),
+            vec![],
+            vec![local_bin.parent().unwrap().to_path_buf()],
+            vec![],
+        ),
+        Some(sibling)
+    );
+    // Non-executable file is ignored
+    let nonexec = t.join("nonexec/backplane-ecad");
+    std::fs::create_dir_all(nonexec.parent().unwrap()).unwrap();
+    std::fs::write(&nonexec, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&nonexec, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        standalone_editor_in(
+            Some(nonexec),
+            "/nonexistent/blood-kicad-cli",
+            vec![],
+            vec![],
+            vec![],
+        ),
+        None
+    );
 }
