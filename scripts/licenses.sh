@@ -26,6 +26,18 @@ put bun "$src/bun/NOTICE.md" "$src/bun/LICENSE.md"
 pw=$root/tools/browser/node_modules/playwright-core
 put playwright-core "$pw/LICENSE" "$pw/NOTICE" "$pw/ThirdPartyNotices.txt"
 put step2glb "$src/step2glb/NOTICE.md" "$src/step2glb/LICENSE_LGPL_21.txt" "$src/step2glb/OCCT_LGPL_EXCEPTION.txt"   # OpenCascade, linked statically
+put sexcrandr \
+  "$src/sexcrandr/NOTICE.md" \
+  "$src/sexcrandr/SDL2-LICENSE.txt" \
+  "$src/sexcrandr/nlohmann-json-LICENSE.txt" \
+  "$src/sexcrandr/cgltf-LICENSE.txt" \
+  "$src/sexcrandr/stb-LICENSE.txt" \
+  "$src/sexcrandr/oidn-third-party-programs.txt" \
+  "$src/sexcrandr/oidn-third-party-programs-oneTBB.txt" \
+  "$src/sexcrandr/oidn-third-party-programs-DPCPP.txt" \
+  "$root/native/gpui/vendor/gpui/LICENSE-APACHE"
+cp "$root/native/sexcrandr/third_party/imgui/LICENSE.txt" "$L/sexcrandr/imgui-LICENSE.txt"
+cp "$root/assets/fonts/jetbrains-mono/OFL.txt" "$L/sexcrandr/OFL-1.1.txt"
 
 # CEF (every platform's client embeds it): CEF's licence, and Chromium's credits from the distribution the build used (the cef crate's OUT_DIR,
 # else the copy cef-dll-sys put beside the binary)

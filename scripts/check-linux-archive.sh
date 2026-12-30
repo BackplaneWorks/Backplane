@@ -8,12 +8,15 @@ set -eu
 A=$(realpath "$1"); T=$(realpath "$(mktemp -d "${TMPDIR:-/tmp}/bp-archcheck.XXXXXX")"); trap 'rm -rf "$T"' EXIT
 tar -C "$T" -xzf "$A"
 bad=0; miss() { echo "::error::$(basename "$A"): $1"; bad=1; }
-for f in backplane-gpui libcef.so icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak v8_context_snapshot.bin locales/en-US.pak; do
-  [ -s "$T/$f" ] || miss "$f missing or empty beside backplane-gpui"
+for f in backplane-gpui libcef.so icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak v8_context_snapshot.bin locales/en-US.pak \
+         backplane-sexcrandr sexcrandr-lib/libwgpu_native.so sexcrandr-assets/shaders/pathtrace.wgsl sexcrandr-assets/ui_schema.json sexcrandr-py/cli.py; do
+  [ -s "$T/$f" ] || miss "$f missing or empty in archive"
 done
 [ -x "$T/backplane-gpui" ] || miss "backplane-gpui is not executable"
+[ -x "$T/backplane-sexcrandr" ] || miss "backplane-sexcrandr is not executable"
 [ "$(ls "$T/locales" 2>/dev/null | grep -c '\.pak$')" -ge 20 ] || miss "locales/ has fewer than 20 .pak files"
 [ ! -L "$T/libcef.so" ] || miss "libcef.so is a link (CEF would look for its files beside the link's target)"
+[ -z "$(find "$T/sexcrandr-lib" \( -type l -o \( -type f -links +1 \) \) 2>/dev/null)" ] || miss "sexcrandr-lib contains symlinks or hardlinks (updater rejects links)"
 for font in "$T"/assets/fonts/noto-sans-cjk-jp/*.otf "$T"/assets/fonts/jetbrains-mono/*.ttf; do
   [ ! -e "$font" ] || miss "loose font in archive: ${font#"$T"/}"
 done
@@ -45,6 +48,18 @@ if command -v readelf > /dev/null; then
     miss "backplane-gpui neither links libcef.so nor embeds the CEF lazy-loader (built without the cef feature)"
   fi
   readelf -d "$T/backplane-gpui" 2>/dev/null | grep -Eq '(RUNPATH|RPATH).*\$ORIGIN' || miss "backplane-gpui has no \$ORIGIN runpath (libcef.so beside it would not be found)"
+  sexc_arch=$(elf_arch "$T/backplane-sexcrandr")
+  wgpu_arch=$(elf_arch "$T/sexcrandr-lib/libwgpu_native.so")
+  if [ -n "$bin_arch" ] && [ -n "$sexc_arch" ] && [ "$bin_arch" != "$sexc_arch" ]; then
+    miss "backplane-sexcrandr arch '$sexc_arch' does not match backplane-gpui arch '$bin_arch'"
+  fi
+  if [ -n "$bin_arch" ] && [ -n "$wgpu_arch" ] && [ "$bin_arch" != "$wgpu_arch" ]; then
+    miss "sexcrandr-lib/libwgpu_native.so arch '$wgpu_arch' does not match backplane-gpui arch '$bin_arch'"
+  fi
+  readelf -d "$T/backplane-sexcrandr" 2>/dev/null | grep -Eq '(RUNPATH|RPATH).*\$ORIGIN/sexcrandr-lib' || miss "backplane-sexcrandr has no \$ORIGIN/sexcrandr-lib rpath"
+  if readelf -d "$T/backplane-sexcrandr" 2>/dev/null | grep -q 'NEEDED.*\[libSDL2-'; then
+    miss "backplane-sexcrandr dynamically links system libSDL2 (should link static SDL2 in releases)"
+  fi
   for sym in cef_api_hash cef_initialize cef_execute_process; do
     readelf --dyn-syms -W "$T/libcef.so" 2>/dev/null | awk -v s="$sym" '$4=="FUNC" && $7!="UND" && ($8==s || index($8, s"@")==1) { ok=1 } END { exit !ok }' \
       || miss "libcef.so does not export $sym"
@@ -81,6 +96,12 @@ if [ -n "$bin_arch" ] && [ "$(uname -m)" = "$bin_arch" ] && [ -x "$T/backplane-g
       fi
     else
       echo "::notice::$(basename "$A"): verified archive path resolution ($T/libcef.so); skipping full dlopen completion because host lacks libcef.so system deps: $missing_sys"
+    fi
+  fi
+  if [ -x "$T/backplane-sexcrandr" ]; then
+    WL=$(env -u LD_LIBRARY_PATH ldd "$T/backplane-sexcrandr" 2>/dev/null | awk '/libwgpu_native\.so/{print $3}')
+    if [ "$WL" != "$T/sexcrandr-lib/libwgpu_native.so" ]; then
+      miss "libwgpu_native.so resolves to '${WL:-nothing}', not the archive's own ($T/sexcrandr-lib/libwgpu_native.so)"
     fi
   fi
 fi

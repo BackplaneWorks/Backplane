@@ -158,9 +158,28 @@ EOF
 cc -O2 "$T/gpui_nocef.c" -o "$T/gpui_nocef"
 strip --strip-all "$T/gpui_nocef"
 
+# Minimal SexyRendr shared lib and binary with $ORIGIN/sexcrandr-lib RPATH.
+cat > "$T/libwgpu.c" <<'EOF'
+int wgpu_stub(void) { return 1; }
+EOF
+cc -shared -fPIC -s -Wl,-soname,libwgpu_native.so "$T/libwgpu.c" -o "$T/libwgpu_native.so"
+cat > "$T/sexcrandr.c" <<'EOF'
+extern int wgpu_stub(void);
+int main(void) { return wgpu_stub() == 0; }
+EOF
+cc -O2 "$T/sexcrandr.c" -L"$T" -Wl,--no-as-needed -lwgpu_native -Wl,--disable-new-dtags,-rpath,'$ORIGIN/sexcrandr-lib' -o "$T/sexcrandr_ok"
+strip --strip-all "$T/sexcrandr_ok"
+cc -O2 "$T/sexcrandr.c" -L"$T" -Wl,--no-as-needed -lwgpu_native -o "$T/sexcrandr_norpath"
+strip --strip-all "$T/sexcrandr_norpath"
+
 make_archive() { # $1 out.tar.gz, $2 gpui bin, $3 libcef.so (or symlink target with "link:" prefix)
-  d="$T/pkg"; rm -rf "$d"; mkdir -p "$d/locales"
+  d="$T/pkg"; rm -rf "$d"; mkdir -p "$d/locales" "$d/sexcrandr-lib" "$d/sexcrandr-assets/shaders" "$d/sexcrandr-py"
   cp "$2" "$d/backplane-gpui"; chmod +x "$d/backplane-gpui"
+  cp "$T/sexcrandr_ok" "$d/backplane-sexcrandr"; chmod +x "$d/backplane-sexcrandr"
+  cp "$T/libwgpu_native.so" "$d/sexcrandr-lib/libwgpu_native.so"
+  echo x > "$d/sexcrandr-assets/shaders/pathtrace.wgsl"
+  echo '{}' > "$d/sexcrandr-assets/ui_schema.json"
+  echo x > "$d/sexcrandr-py/cli.py"
   case "$3" in
     link:*) ln -s "${3#link:}" "$d/libcef.so" ;;
     *) cp "$3" "$d/libcef.so" ;;
@@ -235,11 +254,32 @@ stage="$T/stage"
 [ -s "$stage/assets/fonts/noto-sans-cjk-jp/OFL.txt" ] || fail "dropped the font notice"
 [ -f "$d/assets/fonts/noto-sans-cjk-jp/test.otf" ] || fail "removed a source font"
 cp "$d/backplane-gpui" "$stage/"
+cp "$d/backplane-sexcrandr" "$stage/"
+cp -a "$d/sexcrandr-lib" "$d/sexcrandr-assets" "$d/sexcrandr-py" "$stage/"
 for lib in libvk_swiftshader.so libvulkan.so.1; do
   [ -s "$stage/$lib" ] || fail "dropped $lib"
   readelf -SW "$d/$lib" | grep -q '\.debug_info' || fail "stripped the source $lib"
 done
 tar -C "$stage" -czf "$T/trimmed.tar.gz" .
 out=$(sh "$check" "$T/trimmed.tar.gz" 2>&1) || fail "staged archive rejected: $out"
+
+# 11. Missing backplane-sexcrandr or missing $ORIGIN/sexcrandr-lib rpath fails.
+make_archive "$T/nosexcrandr.tar.gz" "$T/gpui_lazy" "$T/libcef.so"
+rm -f "$d/backplane-sexcrandr"
+tar -C "$d" -czf "$T/nosexcrandr.tar.gz" .
+if out=$(sh "$check" "$T/nosexcrandr.tar.gz" 2>&1); then fail "accepted archive missing backplane-sexcrandr"; fi
+echo "$out" | grep -q 'backplane-sexcrandr missing' || fail "missing sexcrandr error ($out)"
+
+make_archive "$T/sexc_norpath.tar.gz" "$T/gpui_lazy" "$T/libcef.so"
+cp "$T/sexcrandr_norpath" "$d/backplane-sexcrandr"
+tar -C "$d" -czf "$T/sexc_norpath.tar.gz" .
+if out=$(sh "$check" "$T/sexc_norpath.tar.gz" 2>&1); then fail "accepted backplane-sexcrandr without \$ORIGIN/sexcrandr-lib rpath"; fi
+echo "$out" | grep -q 'sexcrandr-lib rpath' || fail "missing sexcrandr rpath error ($out)"
+
+make_archive "$T/sexc_symlink.tar.gz" "$T/gpui_lazy" "$T/libcef.so"
+ln -s libwgpu_native.so "$d/sexcrandr-lib/liboidn_link.so"
+tar -C "$d" -czf "$T/sexc_symlink.tar.gz" .
+if out=$(sh "$check" "$T/sexc_symlink.tar.gz" 2>&1); then fail "accepted symlink inside sexcrandr-lib"; fi
+echo "$out" | grep -q 'sexcrandr-lib contains symlinks' || fail "missing sexcrandr-lib symlink error ($out)"
 
 echo "check_linux_archive_test: ok"

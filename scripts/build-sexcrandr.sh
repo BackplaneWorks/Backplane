@@ -7,20 +7,23 @@
 #   <OUT's dir>/sexcrandr-py/      (standalone scene-preparation & watermark helper from deploy/sexcrandr)
 #
 # Automatically downloads & SHA-256 verifies pinned wgpu-native v29.0.1.1, OIDN v2.5.1,
+# SDL2 2.32.10 (VC kit on Windows; static build on Linux/macOS when SEXCRANDR_STATIC_SDL2=1),
 # and the 13 CC0 Poly Haven HDRIs into ~/.cache/backplane/sexcrandr-deps/ when not overridden.
 #
 # Environment overrides:
-#   WGPU_ROOT         Local wgpu-native v29 SDK path (skips download)
-#   OIDN_ROOT         Local OIDN v2.5.1 SDK path (skips download)
-#   SEXCRANDR_NO_OIDN Set to 1 to build without OIDN denoising
-#   HDRIS_DIR         Local directory containing the 13 .hdr files (skips download)
-#   SDL2_ROOT         Optional SDL2 dev kit path (Linux: the usr/ of libsdl2-dev, libsdl2-2.0-0 and libsdl2-classic, unpacked with dpkg -x, will do)
-#   JOBS              Compile jobs at once (default: the build tool's own)
-#   SEXCRANDR_OFFLINE Set to 1 to fail instead of downloading (a publish: scripts/stage-sexcrandr.sh)
+#   WGPU_ROOT             Local wgpu-native v29 SDK path (skips download)
+#   OIDN_ROOT             Local OIDN v2.5.1 SDK path (skips download)
+#   SEXCRANDR_NO_OIDN     Set to 1 to build without OIDN denoising
+#   HDRIS_DIR             Local directory containing the 13 .hdr files (skips download)
+#   SDL2_ROOT             Optional SDL2 dev kit path (Linux: the usr/ of libsdl2-dev, libsdl2-2.0-0 and libsdl2-classic, unpacked with dpkg -x, will do)
+#   SEXCRANDR_STATIC_SDL2 Set to 1 on Linux/macOS to build & link pinned static SDL2 2.32.10 (portable release builds)
+#   JOBS                  Compile jobs at once (default: the build tool's own)
+#   SEXCRANDR_OFFLINE     Set to 1 to fail instead of downloading (a publish: scripts/stage-sexcrandr.sh)
 set -eu
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 UNAME_S=$(uname -s)
+UNAME_M=$(uname -m)
 EXE=; case "$UNAME_S" in MINGW*|MSYS*|CYGWIN*) EXE=.exe;; esac
 # --dev-cache: the bundle for dev builds (scripts/stage-sexcrandr.sh), built once for the same sources and kept in
 # ~/.cache/backplane/sexcrandr-<key>, the newest four; prints its folder. The folder also runs on another machine with the same system. --dev-path only prints it. The key leaves out
@@ -59,7 +62,7 @@ LIB_OUT="$OUT_DIR/sexcrandr-lib"
 PY_OUT="$OUT_DIR/sexcrandr-py"
 CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/backplane
 DEPS="$CACHE/sexcrandr-deps"
-GEN=; command -v ninja >/dev/null 2>&1 && GEN="-G Ninja"
+GEN=; [ -z "$EXE" ] && command -v ninja >/dev/null 2>&1 && GEN="-G Ninja"
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -100,6 +103,12 @@ extract_zip() {
   fi
 }
 
+SDL2_VER="2.32.10"
+SDL2_VC_URL="https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VER}/SDL2-devel-${SDL2_VER}-VC.zip"
+SDL2_VC_SHA="af347939395a58b365846aaea27391e69f9ec9d4dd650d6ac40802159b418a6e"
+SDL2_SRC_URL="https://github.com/libsdl-org/SDL/releases/download/release-${SDL2_VER}/SDL2-${SDL2_VER}.tar.gz"
+SDL2_SRC_SHA="5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165"
+
 case "$UNAME_S" in
   Darwin)
     PLAT="macos-arm64"
@@ -118,12 +127,25 @@ case "$UNAME_S" in
     OIDN_EXT="zip"
     ;;
   *)
-    PLAT="linux-x86_64"
-    WGPU_URL="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip"
-    WGPU_SHA="95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
-    OIDN_URL="https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz"
-    OIDN_SHA="743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6"
-    OIDN_EXT="tar.gz"
+    case "$UNAME_M" in
+      aarch64|arm64)
+        PLAT="linux-aarch64"
+        WGPU_URL="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-aarch64-release.zip"
+        WGPU_SHA="015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a"
+        # Upstream OIDN v2.5.1 has no prebuilt linux-aarch64 release; build without OIDN unless OIDN_ROOT is set.
+        OIDN_URL=""
+        OIDN_SHA=""
+        OIDN_EXT=""
+        ;;
+      *)
+        PLAT="linux-x86_64"
+        WGPU_URL="https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip"
+        WGPU_SHA="95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a"
+        OIDN_URL="https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x86_64.linux.tar.gz"
+        OIDN_SHA="743c3e2aff8c220d5d70fe6cb970fb3d36f2702d2693c61d1d148e404cf37cd6"
+        OIDN_EXT="tar.gz"
+        ;;
+    esac
     ;;
 esac
 
@@ -145,9 +167,9 @@ if [ -z "$WGPU" ]; then
 fi
 [ -f "$WGPU/include/webgpu/webgpu.h" ] || { echo "build-sexcrandr: wgpu-native SDK not found at $WGPU" >&2; exit 1; }
 
-# 2. Resolve or fetch pinned OIDN v2.5.1 SDK (optional if SEXCRANDR_NO_OIDN=1)
+# 2. Resolve or fetch pinned OIDN v2.5.1 SDK (optional if SEXCRANDR_NO_OIDN=1 or unsupported arch)
 OIDN=${OIDN_ROOT:-}
-if [ "${SEXCRANDR_NO_OIDN:-0}" != "1" ] && [ -z "$OIDN" ]; then
+if [ "${SEXCRANDR_NO_OIDN:-0}" != "1" ] && [ -z "$OIDN" ] && [ -n "$OIDN_URL" ]; then
   if [ -d "$ROOT/native/sexcrandr/third_party/oidn/$PLAT/include" ]; then
     OIDN="$ROOT/native/sexcrandr/third_party/oidn/$PLAT"
   else
@@ -168,6 +190,56 @@ if [ "${SEXCRANDR_NO_OIDN:-0}" != "1" ] && [ -z "$OIDN" ]; then
   fi
 fi
 
+# 2b. Resolve or fetch pinned SDL2 2.32.10 (VC dev kit on Windows; static build on Linux/macOS when SEXCRANDR_STATIC_SDL2=1)
+SDL2=${SDL2_ROOT:-}
+if [ -z "$SDL2" ] && [ -n "$EXE" ]; then
+  SDL2="$DEPS/sdl2-${SDL2_VER}-${PLAT}"
+  if [ ! -f "$SDL2/lib/x64/SDL2.dll" ]; then
+    ARC="$DEPS/SDL2-devel-${SDL2_VER}-VC.zip"
+    fetch_pinned "$SDL2_VC_URL" "$ARC" "$SDL2_VC_SHA"
+    rm -rf "$SDL2.tmp" && mkdir -p "$SDL2.tmp"
+    extract_zip "$ARC" "$SDL2.tmp"
+    SUB=$(find "$SDL2.tmp" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+    rm -rf "$SDL2" && mv "${SUB:-$SDL2.tmp}" "$SDL2"
+    rm -rf "$SDL2.tmp"
+  fi
+  [ -f "$SDL2/lib/x64/SDL2.dll" ] || { echo "build-sexcrandr: SDL2 VC kit missing lib/x64/SDL2.dll in $SDL2" >&2; exit 1; }
+elif [ -z "$SDL2" ] && [ "${SEXCRANDR_STATIC_SDL2:-0}" = "1" ]; then
+  SDL2="$DEPS/sdl2-${SDL2_VER}-static-${PLAT}"
+  if [ ! -f "$SDL2/lib/libSDL2.a" ]; then
+    ARC="$DEPS/SDL2-${SDL2_VER}.tar.gz"
+    fetch_pinned "$SDL2_SRC_URL" "$ARC" "$SDL2_SRC_SHA"
+    rm -rf "$SDL2.src" "$SDL2.build" "$SDL2.tmp"
+    mkdir -p "$SDL2.src" "$SDL2.tmp"
+    tar xzf "$ARC" -C "$SDL2.src"
+    SDL2_EXTRA=""
+    if [ "$UNAME_S" = "Darwin" ]; then
+      SDL2_EXTRA="-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+    else
+      SDL2_EXTRA="-DSDL_X11=ON -DSDL_WAYLAND=ON -DSDL_X11_SHARED=ON -DSDL_WAYLAND_SHARED=ON -DSDL_KMSDRM=OFF -DSDL_OPENGLES=OFF -DSDL_OPENGL=OFF"
+    fi
+    # shellcheck disable=SC2086
+    cmake -S "$SDL2.src/SDL2-${SDL2_VER}" -B "$SDL2.build" $GEN \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_INSTALL_PREFIX="$SDL2.tmp" \
+      -DSDL_STATIC=ON -DSDL_SHARED=OFF \
+      -DSDL_AUDIO=OFF -DSDL_HAPTIC=OFF -DSDL_HIDAPI=OFF -DSDL_SENSOR=OFF -DSDL_TEST=OFF \
+      $SDL2_EXTRA
+    # shellcheck disable=SC2086
+    cmake --build "$SDL2.build" --parallel ${JOBS:-}
+    cmake --install "$SDL2.build" >/dev/null
+    rm -rf "$SDL2" && mv "$SDL2.tmp" "$SDL2"
+    rm -rf "$SDL2.src" "$SDL2.build"
+  fi
+  [ -f "$SDL2/lib/libSDL2.a" ] || { echo "build-sexcrandr: static SDL2 missing lib/libSDL2.a in $SDL2" >&2; exit 1; }
+  if [ "$UNAME_S" = "Linux" ]; then
+    grep -q 'SDL_VIDEO_DRIVER_WAYLAND 1' "$SDL2/include/SDL2/SDL_config.h" || {
+      echo "build-sexcrandr: static SDL2 in $SDL2 lacks Wayland support (install libwayland-dev, libegl-dev, wayland-protocols and clear $SDL2)" >&2
+      exit 1
+    }
+  fi
+fi
+
 # 3. Resolve or fetch the 13 pinned Poly Haven CC0 studio & environmental HDRIs
 HDRIS=${HDRIS_DIR:-}
 if [ -z "$HDRIS" ]; then
@@ -176,6 +248,9 @@ if [ -z "$HDRIS" ]; then
   MANIFEST="$ROOT/native/sexcrandr/assets_src/hdris/manifest.txt"
   if [ -f "$MANIFEST" ]; then
     while read -r fname res sha; do
+      fname=$(printf '%s' "$fname" | tr -d '\r')
+      res=$(printf '%s' "$res" | tr -d '\r')
+      sha=$(printf '%s' "$sha" | tr -d '\r')
       case "$fname" in ""|\#*) continue ;; esac
       stem=${fname%.hdr}
       url="https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/${res}/${stem}_${res}.hdr"
@@ -188,53 +263,90 @@ fi
 BUILD=${SEXCRANDR_BUILD_DIR:-"$CACHE/sexcrandr-wgpu-build"}
 RPATH=OFF
 case "$UNAME_S" in Linux|Darwin) RPATH=ON;; esac
-# Use the built-in stb PNG writer on packaged Macs to avoid a Homebrew dylib.
+# Use the built-in stb PNG writer on packaged builds (macOS, Windows, or static-SDL2 Linux) to avoid unbundled libpng shared libs.
 PNG_FLAGS=
-[ "$UNAME_S" != Darwin ] || PNG_FLAGS=-DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
+if [ "$UNAME_S" = "Darwin" ] || [ -n "$EXE" ] || [ "${SEXCRANDR_STATIC_SDL2:-0}" = "1" ]; then
+  PNG_FLAGS=-DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON
+fi
+STATIC_SDL2_FLAGS=
+[ -n "$EXE" ] || [ "${SEXCRANDR_STATIC_SDL2:-0}" != "1" ] || STATIC_SDL2_FLAGS=-DSEXCRANDR_STATIC_SDL2=ON
+PORTABLE_FLAGS=
+if [ -n "$EXE" ] || [ "${SEXCRANDR_STATIC_SDL2:-0}" = "1" ] || [ "${SEXCRANDR_PORTABLE:-0}" = "1" ]; then
+  PORTABLE_FLAGS=-DSEXCRANDR_PORTABLE=ON
+fi
 NET_FLAGS=
 [ "${SEXCRANDR_OFFLINE:-0}" != 1 ] || NET_FLAGS=-DFETCHCONTENT_FULLY_DISCONNECTED=ON
 # an unpacked libsdl2-dev: its SDL_config.h includes one from the folder of this architecture
-[ "$UNAME_S" != Linux ] || [ -z "${SDL2_ROOT:-}" ] || export CPATH="$SDL2_ROOT/include/$(uname -m)-linux-gnu${CPATH:+:$CPATH}"
+[ "$UNAME_S" != Linux ] || [ -z "$SDL2" ] || [ ! -d "$SDL2/include/$(uname -m)-linux-gnu" ] || export CPATH="$SDL2/include/$(uname -m)-linux-gnu${CPATH:+:$CPATH}"
 # shellcheck disable=SC2086
-cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN $PNG_FLAGS $NET_FLAGS -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
+cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN $PNG_FLAGS $STATIC_SDL2_FLAGS $PORTABLE_FLAGS $NET_FLAGS -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
   -DWGPU_ROOT="$WGPU" \
   ${OIDN:+-DOIDN_ROOT="$OIDN"} \
   -DHDRIS_SRC_DIR="$HDRIS" \
-  ${SDL2_ROOT:+-DSDL2_ROOT="$SDL2_ROOT"}
+  ${SDL2:+-DSDL2_ROOT="$SDL2"}
 # shellcheck disable=SC2086
 cmake --build "$BUILD" --config Release --parallel ${JOBS:-}
 
 BIN="$BUILD/sexcrandr_wgpu$EXE"
 [ -f "$BIN" ] || BIN="$BUILD/Release/sexcrandr_wgpu$EXE"
-mkdir -p "$OUT_DIR" "$ASSETS_OUT" "$LIB_OUT"
+mkdir -p "$OUT_DIR" "$ASSETS_OUT"
 cp "$BIN" "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
 chmod +x "$OUT" 2>/dev/null || true
 rm -rf "$ASSETS_OUT" && cp -R "$BUILD/assets" "$ASSETS_OUT"
 rm -rf "$PY_OUT" && cp -R "$ROOT/deploy/sexcrandr" "$PY_OUT"
 
-# 5. Bundle relocatable wgpu-native & OIDN shared libraries alongside backplane-sexcrandr
-rm -rf "$LIB_OUT" && mkdir -p "$LIB_OUT"
+# 5. Bundle relocatable wgpu-native & OIDN shared libraries alongside backplane-sexcrandr.
+# Materialize every Unix library as a plain regular file under its runtime SONAME/install-name (zero symlinks:
+# Backplane's updater refuses symlinks and hardlinks in release archives).
+rm -rf "$LIB_OUT"
 if [ "$UNAME_S" = "Darwin" ]; then
-  cp -a "$WGPU/lib"/libwgpu_native*.dylib "$LIB_OUT/" 2>/dev/null || true
-  [ -n "$OIDN" ] && [ -d "$OIDN/lib" ] && cp -a "$OIDN/lib"/libOpenImageDenoise*.dylib "$OIDN/lib"/libtbb*.dylib "$LIB_OUT/" 2>/dev/null || true
+  mkdir -p "$LIB_OUT"
+  cp -L "$WGPU/lib/libwgpu_native.dylib" "$LIB_OUT/libwgpu_native.dylib"
+  [ -f "$LIB_OUT/libwgpu_native.dylib" ] || { echo "build-sexcrandr: libwgpu_native.dylib missing from $WGPU/lib" >&2; exit 1; }
+  if [ -n "$OIDN" ] && [ -d "$OIDN/lib" ]; then
+    for lib in "$OIDN/lib"/libOpenImageDenoise*.dylib "$OIDN/lib"/libtbb*.dylib; do
+      [ -f "$lib" ] && [ ! -L "$lib" ] || continue
+      id_name=$(otool -D "$lib" 2>/dev/null | awk 'NR==2{print $1}' | sed 's|.*/||')
+      [ -n "$id_name" ] || id_name=$(basename "$lib")
+      cp -L "$lib" "$LIB_OUT/$id_name"
+    done
+    [ -f "$LIB_OUT/libOpenImageDenoise.2.dylib" ] || { echo "build-sexcrandr: libOpenImageDenoise.2.dylib missing from $OIDN/lib" >&2; exit 1; }
+  fi
+  [ -z "$(find "$LIB_OUT" -type l)" ] || { echo "build-sexcrandr: symlinks found in $LIB_OUT" >&2; exit 1; }
   for dylib in "$LIB_OUT"/libwgpu_native.dylib; do
     [ -f "$dylib" ] && install_name_tool -id "@rpath/$(basename "$dylib")" "$dylib" 2>/dev/null || true
   done
   install_name_tool -change "$WGPU/lib/libwgpu_native.dylib" "@rpath/libwgpu_native.dylib" "$OUT" 2>/dev/null || true
 elif [ -n "$EXE" ]; then
-  cp -f "$WGPU/lib"/*.dll "$OUT_DIR/" 2>/dev/null || true
-  [ -n "$OIDN" ] && [ -d "$OIDN/bin" ] && cp -f "$OIDN/bin"/*.dll "$OUT_DIR/" 2>/dev/null || true
+  cp -f "$WGPU/lib"/*.dll "$OUT_DIR/"
+  [ -f "$OUT_DIR/wgpu_native.dll" ] || { echo "build-sexcrandr: wgpu_native.dll missing from $WGPU/lib" >&2; exit 1; }
+  if [ -n "$OIDN" ] && [ -d "$OIDN/bin" ]; then
+    cp -f "$OIDN/bin"/*.dll "$OUT_DIR/"
+    [ -f "$OUT_DIR/OpenImageDenoise.dll" ] || { echo "build-sexcrandr: OpenImageDenoise.dll missing from $OIDN/bin" >&2; exit 1; }
+  fi
   if [ -f "$BUILD/SDL2.dll" ]; then
     cp -f "$BUILD/SDL2.dll" "$OUT_DIR/SDL2.dll"
-  elif [ -n "${SDL2_ROOT:-}" ] && [ -f "$SDL2_ROOT/lib/x64/SDL2.dll" ]; then
-    cp -f "$SDL2_ROOT/lib/x64/SDL2.dll" "$OUT_DIR/SDL2.dll"
+  elif [ -f "$BUILD/Release/SDL2.dll" ]; then
+    cp -f "$BUILD/Release/SDL2.dll" "$OUT_DIR/SDL2.dll"
+  elif [ -n "$SDL2" ] && [ -f "$SDL2/lib/x64/SDL2.dll" ]; then
+    cp -f "$SDL2/lib/x64/SDL2.dll" "$OUT_DIR/SDL2.dll"
   fi
+  [ -f "$OUT_DIR/SDL2.dll" ] || { echo "build-sexcrandr: SDL2.dll missing for Windows bundle" >&2; exit 1; }
 else
-  cp -a "$WGPU/lib"/libwgpu_native*.so* "$LIB_OUT/" 2>/dev/null || true
+  mkdir -p "$LIB_OUT"
+  cp -L "$WGPU/lib/libwgpu_native.so" "$LIB_OUT/libwgpu_native.so"
+  [ -f "$LIB_OUT/libwgpu_native.so" ] || { echo "build-sexcrandr: libwgpu_native.so missing from $WGPU/lib" >&2; exit 1; }
   if [ -n "$OIDN" ] && [ -d "$OIDN/lib" ]; then
-    # Include the device backends and their transitive SYCL and TBB runtimes.
-    cp -a "$OIDN/lib"/lib*.so* "$LIB_OUT/"
+    # Include the device backends and their transitive SYCL and TBB runtimes under their exact runtime SONAMEs (no symlinks).
+    for lib in "$OIDN/lib"/lib*.so*; do
+      [ -f "$lib" ] && [ ! -L "$lib" ] || continue
+      soname=$(readelf -d "$lib" 2>/dev/null | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p' | head -n 1)
+      [ -n "$soname" ] || soname=$(basename "$lib")
+      cp -L "$lib" "$LIB_OUT/$soname"
+    done
+    [ -f "$LIB_OUT/libOpenImageDenoise.so.2" ] || { echo "build-sexcrandr: libOpenImageDenoise.so.2 missing from $OIDN/lib" >&2; exit 1; }
   fi
+  [ -z "$(find "$LIB_OUT" -type l)" ] || { echo "build-sexcrandr: symlinks found in $LIB_OUT" >&2; exit 1; }
 fi
 
 echo "$OUT"

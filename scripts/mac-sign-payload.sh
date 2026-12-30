@@ -17,9 +17,12 @@ sign_code() {
 fw="Chromium Embedded Framework.framework"
 while IFS= read -r -d '' lib; do sign_code "$lib"; done < <(find "$fw" -type f -name '*.dylib' -print0)
 sign_code "$fw"
+if [[ -d sexcrandr-lib ]]; then
+  while IFS= read -r -d '' lib; do sign_code "$lib"; done < <(find sexcrandr-lib -type f -name '*.dylib' -print0)
+fi
 for suffix in "" " (GPU)" " (Renderer)" " (Plugin)" " (Alerts)"; do
   sign_code "Backplane Helper$suffix.app" --entitlements "$ent"
 done
-for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb backplane-sexcrandr; do
   sign_code "$bin" --entitlements "$ent"
 done

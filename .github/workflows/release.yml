@@ -143,7 +143,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev wayland-protocols libegl-dev libvulkan-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev
       # GitHub's runners: the Actions cache. Self-hosted: target/ persists, and sccache (its cache in the runner's SCCACHE_DIR, set in its .env) compiles
       # what a changed crate needs; gpui's fat-LTO link (codegen-units=1) is never cached and runs in full every time. Not on Windows: sccache 0.19 expands
       # cargo's @argfile and spawns rustc with the whole line, which for gpui (360 -L dependency= paths in cargo's per-crate build dirs) is past Windows'
@@ -352,6 +352,31 @@ jobs:
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
           key: ${{ steps.occt.outputs.cache-primary-key }}
+      # SexyRendr (native/sexcrandr_wgpu): native wgpu-native GPU renderer + OIDN + bundled HDRIs/shaders/prep CLI.
+      # Pinned SDKs, HDRIs, and static SDL2 (Linux/macOS) or VC SDL2 kit (Windows) stay cached across runs.
+      - id: sexcrandr_deps
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/backplane/sexcrandr-deps
+          key: sexcrandr-deps-${{ hashFiles('scripts/build-sexcrandr.sh', 'native/sexcrandr/assets_src/hdris/manifest.txt') }}-${{ matrix.target }}
+      - name: SexyRendr
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+          SEXCRANDR_STATIC_SDL2: ${{ runner.os != 'Windows' && '1' || '0' }}
+          SEXCRANDR_PORTABLE: "1"
+          SEXCRANDR_BUILD_DIR: build/sexcrandr-wgpu
+        run: |
+          set -e
+          rm -rf "$SEXCRANDR_BUILD_DIR"
+          out="dist/sexcrandr/backplane-sexcrandr${{ runner.os == 'Windows' && '.exe' || '' }}"
+          sh scripts/build-sexcrandr.sh "$out"
+          usage=$("$out" 2>&1) || true
+          case "$usage" in *Usage:*) ;; *) echo "::error::backplane-sexcrandr failed smoke check: $usage"; exit 1;; esac
+      - if: steps.sexcrandr_deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/backplane/sexcrandr-deps
+          key: ${{ steps.sexcrandr_deps.outputs.cache-primary-key }}
       # macOS: import the Developer ID Application certificate into a temporary keychain when APPLE_DEVELOPER_ID_CERT_P12_BASE64 is configured;
       # unset, scripts/mac-app.sh falls back to ad-hoc signing so dry runs and forks keep working.
       - name: macOS Developer ID keychain
@@ -402,9 +427,11 @@ jobs:
           # the guard goes in every archive: an install without it can neither update nor recover (deploy/install.sh.in refuses one)
           [ -x native/guard/target/release/backplane ] || { echo "::error::no guard (native/guard) for ${{ matrix.target }}"; exit 1; }
           cp native/guard/target/release/backplane $d/
-          # the Browser tab's helper (a bun program) and STEP's mesher (native, built above; no FreeCAD needed): either missing fails the job
+          # the Browser tab's helper (a bun program), STEP's mesher (native, built above; no FreeCAD needed), and SexyRendr: any missing fails the job
           (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../$d/backplane-browser")
           cp dist/backplane-step2glb $d/
+          cp dist/sexcrandr/backplane-sexcrandr $d/
+          cp -a dist/sexcrandr/sexcrandr-assets dist/sexcrandr/sexcrandr-lib dist/sexcrandr/sexcrandr-py $d/
           # Linux: CEF's runtime beside the client, where viewers/cef.rs runtime_dir looks in an install (libcef stripped: ~1.4 GB with symbols, ~270 MB without)
           case "${{ matrix.target }}" in linux-*)
             # the cef crate's distribution in its OUT_DIR (kept by the build cache, unlike the copy beside the binary, which a cached build leaves out)
@@ -428,12 +455,17 @@ jobs:
                 done < <(find "$fw_dst/Libraries" -type f -name '*.dylib' -print0)
               fi
               codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$fw_dst"
+              if [ -d "$d/sexcrandr-lib" ]; then
+                while IFS= read -r -d '' lib; do
+                  codesign --force --options runtime --timestamp -s "$MACOS_SIGN_IDENTITY" "$lib"
+                done < <(find "$d/sexcrandr-lib" -type f -name '*.dylib' -print0)
+              fi
             fi
             # 2) Backplane Helper*.app (signed inside scripts/cef-mac-helpers.sh when MACOS_SIGN_IDENTITY is set)
             scripts/cef-mac-helpers.sh $d native/gpui/target/release/backplane-cef-helper
             # 3) CLI binaries (hardened runtime + entitlements)
             if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
-              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb backplane-sexcrandr; do
                 codesign --force --options runtime --timestamp --entitlements "$ent" -s "$MACOS_SIGN_IDENTITY" "$d/$bin"
               done
             fi
@@ -442,7 +474,10 @@ jobs:
             codesign --verify --deep --strict --verbose=2 "$d/Backplane.app"
             if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
               for h in "$d"/Backplane\ Helper*.app; do codesign --verify --deep --strict "$h"; done
-              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+              while IFS= read -r -d '' lib; do
+                codesign --verify --strict "$lib"
+              done < <(find "$d/sexcrandr-lib" -type f -name '*.dylib' -print0)
+              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb backplane-sexcrandr; do
                 codesign --verify --strict "$d/$bin"
               done
             fi ;;
@@ -454,13 +489,18 @@ jobs:
           git rev-parse HEAD > $d/COMMIT
           scripts/licenses.sh $d ${{ matrix.target }} build/licenses/rust   # licenses/: every third-party notice (deploy/licenses/README.md)
           # everything a dev cut has (scripts/dev-build.sh), or the job fails: a release must not lose a feature a dev cut showed working
-          need="backplane-hub backplane-gpui backplane backplane-voice silero_vad.onnx backplane-browser backplane-step2glb COMMIT assets/icons.json assets/cat-rigs kistack/REVISION"
-          need="$need licenses/fonts/strokefont-cjk/strokefont_cjk.LICENSE licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt"
-          case "${{ matrix.target }}" in linux-*) need="$need libcef.so icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html licenses/fonts/noto-sans-cjk-jp/OFL.txt"
+          need="backplane-hub backplane-gpui backplane backplane-voice silero_vad.onnx backplane-browser backplane-step2glb backplane-sexcrandr sexcrandr-assets/shaders/pathtrace.wgsl sexcrandr-assets/ui_schema.json sexcrandr-assets/mat_logo.png sexcrandr-assets/fonts/Roboto.ttf sexcrandr-assets/fonts/RobotoMono.ttf sexcrandr-assets/hdris/studio_small_09.hdr sexcrandr-py/cli.py COMMIT assets/icons.json assets/cat-rigs kistack/REVISION"
+          need="$need licenses/fonts/strokefont-cjk/strokefont_cjk.LICENSE licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/sexcrandr/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt"
+          case "${{ matrix.target }}" in linux-x64) need="$need sexcrandr-lib/libwgpu_native.so sexcrandr-lib/libOpenImageDenoise.so.2 sexcrandr-lib/libOpenImageDenoise_core.so.2.5.1 sexcrandr-lib/libOpenImageDenoise_device_cpu.so.2.5.1 sexcrandr-lib/libtbb.so.12 libcef.so icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html licenses/fonts/noto-sans-cjk-jp/OFL.txt"
             # the Japanese font compiled into the Linux client (art.rs CJK_FACES): a machine with no CJK font draws Japanese with it
             grep -aq NotoSansCJKjp-Bold $d/backplane-gpui || { echo "::error::backplane-gpui lacks the bundled Noto Sans CJK JP"; exit 1; };;
-            darwin-*) need="$need licenses/cef/LICENSE.txt licenses/cef/CREDITS.html Backplane.app/Contents/MacOS/Backplane Backplane.app/Contents/Info.plist Backplane.app/Contents/Resources/Backplane.icns Backplane.app/Contents/_CodeSignature/CodeResources";; esac
+            linux-arm64) need="$need sexcrandr-lib/libwgpu_native.so libcef.so icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html licenses/fonts/noto-sans-cjk-jp/OFL.txt"
+            grep -aq NotoSansCJKjp-Bold $d/backplane-gpui || { echo "::error::backplane-gpui lacks the bundled Noto Sans CJK JP"; exit 1; };;
+            darwin-*) need="$need sexcrandr-lib/libwgpu_native.dylib sexcrandr-lib/libOpenImageDenoise.2.dylib sexcrandr-lib/libOpenImageDenoise_core.2.5.1.dylib sexcrandr-lib/libOpenImageDenoise_device_cpu.2.5.1.dylib sexcrandr-lib/libOpenImageDenoise_device_metal.2.5.1.dylib sexcrandr-lib/libtbb.12.dylib licenses/cef/LICENSE.txt licenses/cef/CREDITS.html Backplane.app/Contents/MacOS/Backplane Backplane.app/Contents/Info.plist Backplane.app/Contents/Resources/Backplane.icns Backplane.app/Contents/_CodeSignature/CodeResources";; esac
           for f in $need; do [ -e "$d/$f" ] || { echo "::error::$f missing from the ${{ matrix.target }} archive"; exit 1; }; done
+          [ -z "$(find "$d/sexcrandr-lib" \( -type l -o \( -type f -links +1 \) \))" ] || { echo "::error::symlinks or hardlinks found in $d/sexcrandr-lib (updater refuses links)"; exit 1; }
+          usage=$(env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH "$d/backplane-sexcrandr" 2>&1) || true
+          case "$usage" in *Usage:*) ;; *) echo "::error::staged backplane-sexcrandr failed smoke check: $usage"; exit 1;; esac
           # macOS: no Mach-O in the archive may ask for a newer macOS than the floor install.sh and the docs state (MAC_FLOOR); a build on a newer Mac
           # (the mini runs macOS 26) that let one through would install and then fail to start on older ones
           if [ "${{ runner.os }}" = macOS ]; then
@@ -488,9 +528,9 @@ jobs:
               printf '%s' "$NOTARY_KEY_P8_B64" | base64 -d > "$notary_key"
               rm -rf "$notary_stage" "$notary_zip"
               mkdir -p "$notary_stage"
-              cp -R "$d/Backplane.app" "$d/Chromium Embedded Framework.framework" "$notary_stage/"
+              cp -R "$d/Backplane.app" "$d/Chromium Embedded Framework.framework" "$d/sexcrandr-lib" "$notary_stage/"
               for h in "$d"/Backplane\ Helper*.app; do [ -d "$h" ] && cp -R "$h" "$notary_stage/"; done
-              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb; do
+              for bin in backplane backplane-hub backplane-gpui backplane-voice backplane-browser backplane-step2glb backplane-sexcrandr; do
                 cp "$d/$bin" "$notary_stage/"
               done
               ditto -c -k "$notary_stage" "$notary_zip"
@@ -550,6 +590,8 @@ jobs:
           echo "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6  $d/silero_vad.onnx" | sha256sum -c - || { echo "::error::silero_vad.onnx is not the pinned file (native/voice/src/local.rs)"; exit 1; }
           (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../$d/backplane-browser.exe")
           cp dist/backplane-step2glb.exe $d/   # the STEP mesher, native (built above)
+          cp dist/sexcrandr/backplane-sexcrandr.exe dist/sexcrandr/*.dll $d/
+          cp -r dist/sexcrandr/sexcrandr-assets dist/sexcrandr/sexcrandr-py $d/
           scripts/stage-assets.sh assets "$d"
           scripts/build-kistack.sh $d/kistack
           [ -s $d/assets/icons.json ] && [ "$(ls $d/assets/cat-rigs | wc -l)" -ge 576 ] || { echo "::error::assets/icons.json or assets/cat-rigs missing from the archive"; exit 1; }
@@ -566,9 +608,15 @@ jobs:
             exit 1
           fi
           scripts/windows-redist.sh "$d"
-          for f in backplane-hub.exe backplane-gpui.exe backplane.exe bp-sh.exe backplane-voice.exe silero_vad.onnx backplane-browser.exe backplane-step2glb.exe COMMIT assets/icons.json assets/cat-rigs kistack/REVISION \
+          MSYS2_ARG_CONV_EXCL='*' "$tools/Tools/MSVC/$ver/bin/Hostx64/x64/dumpbin.exe" /dependents "$d/backplane-sexcrandr.exe"
+          usage=$("$d/backplane-sexcrandr.exe" 2>&1) || true
+          case "$usage" in *Usage:*) ;; *) echo "::error::staged backplane-sexcrandr.exe failed smoke check: $usage"; exit 1;; esac
+          for f in backplane-hub.exe backplane-gpui.exe backplane.exe bp-sh.exe backplane-voice.exe silero_vad.onnx backplane-browser.exe backplane-step2glb.exe \
+                   backplane-sexcrandr.exe wgpu_native.dll SDL2.dll OpenImageDenoise.dll OpenImageDenoise_core.dll OpenImageDenoise_device_cpu.dll tbb12.dll \
+                   sexcrandr-assets/shaders/pathtrace.wgsl sexcrandr-assets/ui_schema.json sexcrandr-assets/mat_logo.png sexcrandr-assets/fonts/Roboto.ttf sexcrandr-assets/fonts/RobotoMono.ttf sexcrandr-assets/hdris/studio_small_09.hdr sexcrandr-py/cli.py \
+                   COMMIT assets/icons.json assets/cat-rigs kistack/REVISION \
                    vcruntime140.dll vcruntime140_1.dll msvcp140.dll licenses/msvc/Redist.txt \
-                   licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
+                   licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/sexcrandr/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
                    libcef.dll chrome_elf.dll icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the windows-x64 archive"; exit 1; }; done
           ls -la $d
@@ -588,7 +636,7 @@ jobs:
           endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
-          files: ${{ github.workspace }}\pkg\backplane.exe,${{ github.workspace }}\pkg\backplane-hub.exe,${{ github.workspace }}\pkg\backplane-gpui.exe,${{ github.workspace }}\pkg\backplane-voice.exe,${{ github.workspace }}\pkg\backplane-browser.exe,${{ github.workspace }}\pkg\backplane-step2glb.exe,${{ github.workspace }}\pkg\bp-sh.exe
+          files: ${{ github.workspace }}\pkg\backplane.exe,${{ github.workspace }}\pkg\backplane-hub.exe,${{ github.workspace }}\pkg\backplane-gpui.exe,${{ github.workspace }}\pkg\backplane-voice.exe,${{ github.workspace }}\pkg\backplane-browser.exe,${{ github.workspace }}\pkg\backplane-step2glb.exe,${{ github.workspace }}\pkg\backplane-sexcrandr.exe,${{ github.workspace }}\pkg\bp-sh.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -604,6 +652,7 @@ jobs:
             'pkg\backplane-voice.exe',
             'pkg\backplane-browser.exe',
             'pkg\backplane-step2glb.exe',
+            'pkg\backplane-sexcrandr.exe',
             'pkg\bp-sh.exe'
           )
           foreach ($b in $bins) {

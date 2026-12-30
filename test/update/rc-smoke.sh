@@ -69,6 +69,12 @@ else no install "/hello said '$(hello)', wanted $VER $COMMIT; $(tail -3 "$T/inst
 if "$B/backplane-step2glb$X" "$ROOT/test/files/fixtures/mesh/bracket.step" "$T/bracket.glb" > "$T/step.out" 2>&1 && [ -s "$T/bracket.glb" ] && [ "$(head -c 4 "$T/bracket.glb")" = glTF ]; then ok step2glb "bracket.step -> $(wc -c < "$T/bracket.glb") bytes of GLB"
 else no step2glb "$(tail -2 "$T/step.out")"; fi
 [ -x "$B/backplane-browser$X" ] && ok browser "backplane-browser beside the hub" || no browser "no backplane-browser$X in builds/$TAG"
+sexc_usage=$("$B/backplane-sexcrandr$X" 2>&1) || true
+if [ -f "$B/backplane-sexcrandr$X" ] && [ -f "$B/sexcrandr-assets/shaders/pathtrace.wgsl" ] && [ -f "$B/sexcrandr-py/cli.py" ] && case "$sexc_usage" in *Usage:*) true;; *) false;; esac; then
+  ok sexcrandr "backplane-sexcrandr$X, assets, and prep CLI beside the hub"
+else
+  no sexcrandr "backplane-sexcrandr$X missing or failed usage smoke check: $(printf '%s' "$sexc_usage" | head -c 200)"
+fi
 
 # 3. the client against the hub, the Browser tab on a local page; it must draw, with every asset there
 cat > "$T/script.json" <<JSON

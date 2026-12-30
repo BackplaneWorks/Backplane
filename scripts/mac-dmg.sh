@@ -20,7 +20,7 @@ shopt -s dotglob
 for item in "$pkg"/*; do
   [[ ${item##*/} == Backplane.app || ${item##*/} == .DS_Store ]] || ditto "$item" "$tmp/build/${item##*/}"
 done
-for f in COMMIT silero_vad.onnx assets/icons.json kistack/REVISION licenses/README.md; do
+for f in COMMIT silero_vad.onnx backplane-sexcrandr sexcrandr-assets/shaders/pathtrace.wgsl sexcrandr-py/cli.py sexcrandr-lib/libwgpu_native.dylib assets/icons.json kistack/REVISION licenses/README.md; do
   [[ -s "$tmp/build/$f" ]] || { echo "Missing $f" >&2; exit 1; }
 done
 "$root/scripts/mac-sign-payload.sh" "$tmp/build"
