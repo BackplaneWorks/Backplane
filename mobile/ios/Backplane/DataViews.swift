@@ -1586,17 +1586,19 @@ struct DataNewThreadSheet: View {
     }
     private func start() async {
         error = ""
+        guard !starting else { return }
         if pendingVideos.isEmpty { return client.start(box, project: runTo, choice: choice, images: pending) }
         // videos go up from this sheet, so this one does not wait
         client.takeBack(box); busy = true; defer { busy = false }
-        let text = text
+        let text = text, hub = client.usingKey, movies = pendingVideos
         do {
             let t = try await client.createThread(project: runTo, text: "", choice: choice, images: [], box: box)
-            var uploaded: [DAttachedFile] = []
-            for u in pendingVideos {
-                defer { try? FileManager.default.removeItem(at: u) }
-                uploaded.append(try await client.attachFile(t.id, url: u))
-            }
+            let uploaded = try await BoxDraft.uploadVideos(movies) { u in
+                guard hub == client.usingKey, movies == pendingVideos else { throw DError(code: "upload", message: Tr.k("upload.failed")) }
+                let file = try await client.attachFile(t.id, url: u)
+                guard hub == client.usingKey, movies == pendingVideos else { throw DError(code: "upload", message: Tr.k("upload.failed")) }
+                return file
+            } remove: { try? FileManager.default.removeItem(at: $0) }
             pendingVideos = []
             client.send(t.id, text, images: pending, files: uploaded)
             client.boxSent(box, text)

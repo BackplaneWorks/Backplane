@@ -8,6 +8,18 @@ func check(_ ok: Bool, _ name: String, _ got: Any) { if ok { passed += 1 } else 
 func frame(_ s: String) -> [String: Any] { (try! JSONSerialization.jsonObject(with: Data(s.utf8))) as! [String: Any] }
 func text(_ d: Data?) -> String { d.map { String(decoding: $0, as: UTF8.self) } ?? "nil" }
 
+let clipA = URL(fileURLWithPath: "/a.mov"), clipB = URL(fileURLWithPath: "/b.mov")
+var removedClips: [URL] = []
+do {
+    _ = try await BoxDraft.uploadVideos([clipA, clipB]) { clip in
+        if clip == clipB { throw CocoaError(.fileWriteOutOfSpace) }
+        return clip
+    } remove: { removedClips.append($0) }
+    check(false, "expected second upload to fail", "")
+} catch { check(removedClips.isEmpty, "failed batch keeps both movies", removedClips) }
+let retriedClips = await BoxDraft.uploadVideos([clipA], upload: { $0 }, remove: { removedClips.append($0) })
+check(retriedClips == [clipA] && removedClips == [clipA], "successful retry releases its movie", removedClips)
+
 var offlineQueue = Outbox()
 offlineQueue.push(thread: "a", text: "first", clientId: "one")
 check(offlineQueue.rows("a", going: ["one"]).isEmpty && offlineQueue.takeUnsent("one", thread: "a", going: ["one"]) == nil, "a stale press cannot edit a replay in flight", "")

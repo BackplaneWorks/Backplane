@@ -130,6 +130,15 @@ struct Outbox: Codable, Equatable {
 
 /// Draft keys of the text fields that belong to no thread (a new thread's text, a room's post): the computer, a space, what is written. Pure (test: OutboxTests).
 enum BoxDraft {
+    // A failed batch leaves every staged movie in the sheet for Retry.
+    @MainActor static func uploadVideos<T>(_ movies: [URL], upload: (URL) async throws -> T,
+                                          remove: (URL) -> Void) async rethrows -> [T] {
+        var uploaded: [T] = []
+        for movie in movies { uploaded.append(try await upload(movie)) }
+        movies.forEach(remove)
+        return uploaded
+    }
+
     static func key(_ hub: String, _ what: String) -> String { hub + " " + what }
     /// What is typed as the answer to an agent's question.
     static func ask(_ thread: String, _ ask: String) -> String { "ask/" + thread + "/" + ask }
