@@ -111,14 +111,14 @@ impl RpcHandler for SecretRpc {
                     if !b.is_empty() { return vec![err(id, &b)] }
                     let (value, purpose) = (clean(sv(p, "value")), sv(p, "purpose").chars().take(400).collect::<String>());
                     let n2 = nm.clone();
-                    let r = tokio::task::spawn_blocking(move || vault::put(&n2, &value, &purpose, "person")).await.unwrap_or_else(|_| "fail the vault did not answer".into());
+                    let r = tokio::task::spawn_blocking(move || crate::net::alwayson::edit_hosting_key(&n2, || vault::put(&n2, &value, &purpose, "person"))).await.unwrap_or_else(|_| "fail the vault did not answer".into());
                     if !saved_is(&r) { return vec![err(id, r.strip_prefix("fail ").unwrap_or(&r))] }
                     saved(hub, &self.agents, &nm, sv(p, "thread")).await;
                     vec![list_reply(id)]
                 }
                 "secret.del" => {
                     let n2 = nm.clone();
-                    let r = tokio::task::spawn_blocking(move || vault::del(&n2)).await.unwrap_or_else(|_| "fail the vault did not answer".into());
+                    let r = tokio::task::spawn_blocking(move || crate::net::alwayson::edit_hosting_key(&n2, || vault::del(&n2))).await.unwrap_or_else(|_| "fail the vault did not answer".into());
                     if saved_is(&r) { vec![list_reply(id)] } else { vec![err(id, r.strip_prefix("fail ").unwrap_or(&r))] }
                 }
                 "secret.list" => vec![list_reply(id)],

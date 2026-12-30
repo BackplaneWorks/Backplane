@@ -23,6 +23,7 @@ pub fn view_of(info: &Value) -> Value { info["alwayson"].as_str().and_then(|t| s
 pub fn account_rows(v: &Value) -> Vec<Value> {
     let a = &v["account"];
     let mut r = vec![];
+    if !s(v, "unused_key").is_empty() { r.push(tone(row("Unused hosting key", s(v, "unused_key"), vec![]), "warn")) }
     if a.is_object() && !s(a, "email").is_empty() {
         let plan = if s(a, "plan").is_empty() { String::new() } else { format!("{} plan. ", s(a, "plan")) };
         let left = if a["hours"].as_f64().unwrap_or(0.0) > 0.0 { format!("{} of {} plan hours left until {}.", hours(a["hours_left"].as_f64().unwrap_or(0.0)), hours(a["hours"].as_f64().unwrap_or(0.0)), day(s(a, "period_end"))) } else { String::new() };
@@ -39,7 +40,7 @@ pub fn account_rows(v: &Value) -> Vec<Value> {
         }
         return r
     }
-    if v["key"] == true && v["account_err"].as_str().map_or(true, str::is_empty) { return vec![row("Hosting account", "Reading your account.", vec![])] }
+    if v["key"] == true && v["account_err"].as_str().map_or(true, str::is_empty) { r.push(row("Hosting account", "Reading your account.", vec![])); return r }
     if let Some(e) = v["account_err"].as_str().filter(|e| !e.is_empty()) { r.push(tone(row("Hosting account", e, vec![btn("Try again", "alwayson-account", "", false), btn("Forget the key", "alwayson-forget", "", false)]), "bad")) }
     let l = &v["login"];
     if l.is_object() && !s(l, "url").is_empty() {
