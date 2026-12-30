@@ -62,7 +62,9 @@ async fn send(t: &Arc<Terms>, hub: &Arc<Hub>, thread: &str, a: &Value) -> (bool,
     if id.is_empty() || !exists(t, hub, thread, id).await { return fail(&format!("no terminal {id} in this thread")) }
     let text = sv(a, "text");
     if text.len() > super::MAX_INPUT { return fail("text is too long") }
-    t.input(&emb::key(thread, id), text.as_bytes().to_vec()).await;
+    if !t.input(&emb::key(thread, id), text.as_bytes().to_vec()).await {
+        return fail("terminal is closed or its input queue is full")
+    }
     (true, json!({"sent": text.chars().count()}))
 }
 

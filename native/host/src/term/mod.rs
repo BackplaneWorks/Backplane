@@ -619,7 +619,10 @@ impl RpcHandler for TermRpc {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(1), tokio::spawn(async move { t.open_shell(&th, c, r).await })).await; ok() }
                 "term.input" => {
                     let bs: Vec<u8> = p.get("b").and_then(Value::as_array).map(|a| a.iter().take(MAX_INPUT).map(|x| x.as_u64().unwrap_or(0) as u8).collect()).unwrap_or_default();
-                    if !bs.is_empty() { t.input(thread, bs).await; } ok()
+                    if !bs.is_empty() && !t.input(thread, bs).await {
+                        return vec![json!({"t":"reply","id":id,"ok":false,"error":"terminal is closed or its input queue is full"})]
+                    }
+                    ok()
                 }
                 "term.resize" => { t.resize(thread, u(p, "cols", 80).min(1000) as u16, u(p, "rows", 24).min(1000) as u16).await; ok() }
                 "term.snap" => { let r = ok(); t.snap(who.client, s(p, "key")).await; r }
