@@ -280,6 +280,8 @@ static NEXT_CLIENT: AtomicU64 = AtomicU64::new(if cfg!(test) { 1 << 20 } else { 
 /// are `Value::Null` placeholders whose actual immutable values live in `snap` without per-request deep clones.
 pub struct SentBody {
     pub token: String,
+    /// What the picture shows (`session::target_key`): the window offers the last picture of the place it goes to.
+    pub target: u64,
     pub picture: Picture,
 }
 
