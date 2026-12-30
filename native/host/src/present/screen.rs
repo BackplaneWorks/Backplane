@@ -4378,7 +4378,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         // the sections (docs/ALWAYS-ON.md section 8): Bub, Needs you, Pinned, Active, groups, Quiet; the project page; Ctrl+K's list
         { let mut owned_rows: Vec<super::merged::MergedProject<'_>> = Vec::new();
           let mut lazy_deferred: Option<(&super::merged::CachedMerged, Vec<Option<usize>>)> = None;
-          let use_lazy = pre_merged.is_none() && mpick.is_empty() && query.is_empty() && env.cached_merged.is_some();
+          let use_lazy = pre_merged.is_none() && mpick.is_empty() && env.cached_merged.is_some();
           if pre_merged.is_none() {
               prof!("present.unified.hydrate");
               if use_lazy {

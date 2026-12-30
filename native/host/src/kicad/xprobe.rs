@@ -651,7 +651,7 @@ struct ProjectNamesEntry {
     pcb: String,
     sch: String,
     stamps: Vec<(PathBuf, Option<FileStamp>)>,
-    value: Value,
+    value: Arc<Value>,
 }
 
 struct FilesOfEntry {
@@ -663,7 +663,7 @@ struct FilesOfEntry {
 const FILE_NAMES_CAP: usize = 512;
 const PROJECT_NAMES_CAP: usize = 64;
 const FILES_OF_CAP: usize = 128;
-const FILES_OF_NEG_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const FILES_OF_NEG_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 static FILE_NAMES: OnceLock<Mutex<HashMap<FileCacheKey, Arc<ParsedFile>>>> = OnceLock::new();
 static NAMES: OnceLock<Mutex<HashMap<String, ProjectNamesEntry>>> = OnceLock::new();
 static FILES_OF: OnceLock<Mutex<HashMap<String, FilesOfEntry>>> = OnceLock::new();
@@ -720,18 +720,18 @@ fn cached_parse_file(path: &Path, is_board: bool) -> (Option<FileStamp>, Option<
 /// When one file changes, unchanged files reuse the per-file parse cache instead of re-parsing the whole project.
 pub fn names_answer(files: &project::Files) -> Value {
     let cache = NAMES.get_or_init(Default::default);
-    if let Some(cached) = {
+    if let Some((stamps, val_arc)) = {
         let g = cache.lock().unwrap_or_else(|e| e.into_inner());
         g.get(&files.pro).and_then(|e| {
             if e.pcb == files.pcb && e.sch == files.sch {
-                Some((e.stamps.clone(), e.value.clone()))
+                Some((e.stamps.clone(), Arc::clone(&e.value)))
             } else {
                 None
             }
         })
     } {
-        if cached.0.iter().all(|(p, st)| file_stamp(p) == *st) {
-            return cached.1;
+        if stamps.iter().all(|(p, st)| file_stamp(p) == *st) {
+            return (*val_arc).clone();
         }
     }
     let (mut refs, mut nets) = (BTreeSet::new(), BTreeSet::new());
@@ -765,6 +765,7 @@ pub fn names_answer(files: &project::Files) -> Value {
     refs.sort_by(|a, b| super::bom::cmp_ref(a, b));
     let nets: Vec<String> = nets.into_iter().collect();
     let v = json!({"pro": files.pro, "pcb": files.pcb, "sch": files.sch, "references": refs, "nets": nets});
+    let v_arc = Arc::new(v);
     {
         let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= PROJECT_NAMES_CAP && !g.contains_key(&files.pro) {
@@ -774,10 +775,10 @@ pub fn names_answer(files: &project::Files) -> Value {
             pcb: files.pcb.clone(),
             sch: files.sch.clone(),
             stamps,
-            value: v.clone(),
+            value: Arc::clone(&v_arc),
         });
     }
-    v
+    Arc::try_unwrap(v_arc).unwrap_or_else(|a| (*a).clone())
 }
 
 // Hub side ------------------------------------------------------------------------------------------------------------------------
@@ -889,33 +890,70 @@ pub fn files_of(path: &str) -> Option<project::Files> {
     }
     #[cfg(test)]
     XPROBE_FILES_WALK_COUNT.set(XPROBE_FILES_WALK_COUNT.get() + 1);
-    let pro = ipc::pro_of(path);
-    if pro.is_empty() {
-        let watch_stamps = files_of_neg_watch_stamps(path);
-        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
-            g.clear();
-        }
-        g.insert(path.to_string(), FilesOfEntry {
-            files: None,
-            watch_stamps,
-            watch_exists: Vec::new(),
-            expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
-        });
-        return None;
-    }
     let norm = |s: &str| {
         let mut n = s.replace('\\', "/");
         if n.len() >= 2 && n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[1] == b':' { n.make_ascii_lowercase(); }
         n
     };
-    let dir = Path::new(&pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-    let mut f = project::read(&dir);
-    if f.pro.is_empty() || norm(&f.pro) != norm(&pro) {
-        let p = Path::new(&pro);
-        let (pcb, sch) = (p.with_extension("kicad_pcb"), p.with_extension("kicad_sch"));
-        f = project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { sch.to_string_lossy().into() } else { String::new() }, all: vec![] };
-    }
+    // Single-walk fast path for directory inputs: read the canonical design root once instead of
+    // walking the directory tree twice (`ipc::pro_of` -> `project::read` + a second `project::read`).
+    let routed = if crate::plat::fs::is_abs(path) {
+        #[cfg(test)] crate::files::reach::tests::held_in(path);
+        super::canonical::route(path)
+    } else {
+        String::new()
+    };
+    let mut f = if !routed.is_empty() && Path::new(&routed).is_dir() && !super::gerber::is_set_path(Path::new(&routed)) {
+        let droot = super::canonical::design_root(&routed);
+        let rf = project::read(&droot);
+        if rf.pro.is_empty() {
+            let watch_stamps = files_of_neg_watch_stamps(path);
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
+                g.clear();
+            }
+            g.insert(path.to_string(), FilesOfEntry {
+                files: None,
+                watch_stamps,
+                watch_exists: Vec::new(),
+                expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
+            });
+            return None;
+        }
+        let pro_dir = Path::new(&rf.pro).parent();
+        if let Some(pd) = pro_dir.filter(|pd| *pd != Path::new(&droot) && pd.join(".backplane.json").is_file()) {
+            let rf2 = project::read(&pd.to_string_lossy());
+            if !rf2.pro.is_empty() && norm(&rf2.pro) == norm(&rf.pro) { rf2 } else { rf }
+        } else {
+            rf
+        }
+    } else {
+        let pro = ipc::pro_of(path);
+        if pro.is_empty() {
+            let watch_stamps = files_of_neg_watch_stamps(path);
+            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
+                g.clear();
+            }
+            g.insert(path.to_string(), FilesOfEntry {
+                files: None,
+                watch_stamps,
+                watch_exists: Vec::new(),
+                expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
+            });
+            return None;
+        }
+        let dir = Path::new(&pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        let rf = project::read(&dir);
+        if rf.pro.is_empty() || norm(&rf.pro) != norm(&pro) {
+            let p = Path::new(&pro);
+            let (pcb, sch) = (p.with_extension("kicad_pcb"), p.with_extension("kicad_sch"));
+            project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { sch.to_string_lossy().into() } else { String::new() }, all: vec![] }
+        } else {
+            rf
+        }
+    };
+    let _ = &mut f;
     let (watch_stamps, watch_exists) = files_of_watch_stamps(path, &f);
     {
         let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -1344,15 +1382,35 @@ impl RpcHandler for XprobeRpc {
                     let raw = named_path(hub, p).await;
                     if raw.is_empty() { return reply(Ok(json!({"references": [], "nets": [], "pro": "", "thread": p["thread"]}))) }
                     if !crate::plat::fs::is_abs(&raw) { return reply(Err("project must be an absolute path".into())) }
+                    // Fetch known roots once, then run `files_of` + root check + `names_answer` in ONE
+                    // `spawn_blocking` call (eliminating a second blocking-pool hop on every `kicad.names`).
+                    let roots = super::kicad_roots(hub).await;
+                    let home = hub.cfg.home.clone();
                     let raw_fs = raw.clone();
-                    let Some(files) = tokio::task::spawn_blocking(move || files_of(&raw_fs)).await.ok().flatten() else {
-                        return reply(Ok(json!({"references": [], "nets": [], "pro": ""})))
-                    };
-                    let root = Path::new(&files.pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
-                    if !super::known_root(hub, &root, "").await { return reply(Err(format!("{} is not in a project this hub knows", files.pro))) }
-                    let mut v = tokio::task::spawn_blocking(move || names_answer(&files)).await.unwrap_or_else(|_| json!({}));
-                    v["project"] = json!(raw); v["thread"] = p["thread"].clone();
-                    reply(Ok(v))
+                    let res = tokio::task::spawn_blocking(move || -> Result<Option<Value>, String> {
+                        let Some(files) = files_of(&raw_fs) else {
+                            return Ok(None);
+                        };
+                        let root = Path::new(&files.pro).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+                        let root_ok = super::clean_path_for_under(&root).is_some_and(|rt| {
+                            super::far_kicad_mirror_root(&home, &root)
+                                .as_deref()
+                                .is_some_and(|r| super::is_under_clean(rt, r))
+                                || roots.iter().any(|r| super::is_under_clean(rt, r))
+                        });
+                        if !root_ok {
+                            return Err(format!("{} is not in a project this hub knows", files.pro));
+                        }
+                        Ok(Some(names_answer(&files)))
+                    }).await.unwrap_or_else(|_| Ok(Some(json!({}))));
+                    match res {
+                        Err(e) => reply(Err(e)),
+                        Ok(None) => reply(Ok(json!({"references": [], "nets": [], "pro": ""}))),
+                        Ok(Some(mut v)) => {
+                            v["project"] = json!(raw); v["thread"] = p["thread"].clone();
+                            reply(Ok(v))
+                        }
+                    }
                 }
                 _ => reply(Err("unknown method".into())),
             }
@@ -1811,6 +1869,45 @@ mod tests {
         assert_eq!(w5 - w4, 1, "re-creating .kicad_pcb must invalidate FILES_OF");
         assert_eq!(f4.pcb, pcb_s);
 
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn files_of_single_walk_and_names_answer_cache_parity_and_bench() {
+        let d = crate::plat::tmp::dir("xprobe-single-walk-bench");
+        let bdir = d.join("boards/amp");
+        std::fs::create_dir_all(&bdir).unwrap();
+        let pro = bdir.join("amp.kicad_pro");
+        let pcb = bdir.join("amp.kicad_pcb");
+        let sch = bdir.join("amp.kicad_sch");
+        std::fs::write(&pro, "{}").unwrap();
+        let mut pcb_txt = String::from("(kicad_pcb (version 20240108)\n");
+        for i in 1..=200 {
+            pcb_txt.push_str(&format!("  (net {i} \"NET_{i}\")\n  (footprint \"R\" (property \"Reference\" \"R{i}\"))\n"));
+        }
+        pcb_txt.push(')');
+        std::fs::write(&pcb, &pcb_txt).unwrap();
+        std::fs::write(&sch, "(kicad_sch (version 20231120) (label \"VCC_3V3\"))").unwrap();
+
+        let dir_s = d.to_string_lossy().to_string();
+        let f = files_of(&dir_s).unwrap();
+        assert_eq!(f.pro, pro.to_string_lossy());
+        assert_eq!(f.pcb, pcb.to_string_lossy());
+        assert_eq!(f.sch, sch.to_string_lossy());
+
+        let v_cold = names_answer(&f);
+        assert_eq!(v_cold["references"].as_array().unwrap().len(), 200);
+        assert_eq!(v_cold["nets"].as_array().unwrap().len(), 201);
+
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let f2 = files_of(&dir_s).unwrap();
+            let v2 = names_answer(&f2);
+            assert_eq!(v2["references"].as_array().unwrap().len(), 200);
+        }
+        let warm_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH kicad.names warm files_of+names_answer (200 refs, 201 nets): {warm_us:.1}us/call");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

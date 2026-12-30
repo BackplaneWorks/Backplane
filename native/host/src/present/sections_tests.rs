@@ -2489,6 +2489,134 @@ fn proj_facts_incremental_patch_parity_and_bench() {
     clear_proj_row_cache();
 }
 
+#[test]
+fn lazy_query_and_task_folders_parity_and_bench() {
+    use std::time::Instant;
+    let now = 1_770_000_000u64;
+    let mut st = State::new();
+    // Realistic scale: 90 projects, ~9,700 threads (p000 has 4,000 threads + task folders)
+    for p in 0..90usize {
+        let pid = format!("p{p:03}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p:03}"),"root":format!("/work/p{p:03}"),"at":1}));
+        st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now - (p as u64) * 3600).to_string(),"at":2}));
+        let n_threads = if p == 0 { 4000 } else { 64 };
+        for i in 0..n_threads {
+            let tid = format!("t_{p:03}_{i:04}");
+            let title = if p == 0 && i == 3995 {
+                "Power supply schematic review".to_string()
+            } else if p == 1 && i == 60 {
+                "Power budget calculation".to_string()
+            } else if p == 2 && i == 62 {
+                "USB-C power delivery".to_string()
+            } else {
+                format!("Task {p}-{i}")
+            };
+            let act = now.saturating_sub(((n_threads - i) as u64) * 120);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":title,"at":act}));
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":act + 1}));
+            if i < n_threads - 2 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"at":act + 2}));
+            }
+        }
+    }
+    // Add task folders on p000 (the 4,000-thread project) with 4 filed threads
+    let far: Vec<(String, &State)> = vec![];
+    let p0_key = merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[])
+        .into_iter()
+        .find(|r| r.here.as_deref() == Some("p000"))
+        .unwrap()
+        .key
+        .to_string();
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.folder.def.f1","value":json!({"p":p0_key,"at":100}).to_string(),"at":100}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.folder.name.f1","value":"Hardware","at":100}));
+    for tid in ["t_000_3990", "t_000_3991", "t_000_3992", "t_000_3993"] {
+        st.apply(&json!({"$":"SettingSet","key":format!("sidebar.folder.of.{tid}"),"value":"f1","at":101}));
+    }
+    // One running thread + one needs-you thread
+    st.apply(&json!({"$":"TurnChanged","thread":"t_000_3995","state":"running","at":now - 10}));
+    st.apply(&json!({"$":"AskOpened","id":"a1","thread":"t_001_0060","kind":"question","tool":"ask","detail":"d","at":now - 5}));
+
+    let init_merged = merged_projects(&st, &far, &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&init_merged, &st, &far);
+    let open = HashSet::new();
+
+    // Warm ProjFactsCache on empty query
+    clear_proj_row_cache();
+    {
+        let c0 = Ctx { hub: "local", now, query: "", open: &open, selected: "t_000_3995" };
+        let (mut r, d) = cm.hydrate_lazy_all(&st, &far);
+        let _ = build_and_jump_cached_with_page_lazy_far(&st, &far, &mut r, LazySource { cm: &cm, deferred: &d }, &Value::Null, &c0, Some(Value::Null), Some(Value::Null), None, None);
+    }
+
+    // 1. Exact JSON parity across multiple queries + empty query with task folders
+    for q in ["", "power", "Project 001", "nonexistent_xyz_query"] {
+        let c = Ctx { hub: "local", now, query: q, open: &open, selected: "t_000_3995" };
+        set_proj_row_cache_disabled(true);
+        let full_rows = cm.hydrate(&st, &far);
+        let (sec_oracle, _, _, _, _) = build_and_jump_cached_with_page_deferred_far_arcs(&st, &far, &full_rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None, false);
+        set_proj_row_cache_disabled(false);
+
+        let (mut lazy_rows, def) = cm.hydrate_lazy_all(&st, &far);
+        let (sec_lazy, _, _, _, _) = build_and_jump_cached_with_page_lazy_far_deferred_arcs(&st, &far, &mut lazy_rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None, false);
+        assert_eq!(
+            sections_arcs_to_value(sec_lazy),
+            sections_arcs_to_value(sec_oracle),
+            "lazy query/folder parity mismatch for query={q:?}"
+        );
+    }
+
+    // 2. Benchmark: non-empty query before (eager hydrate + no ProjFactsCache) vs after (lazy + ProjFactsCache)
+    let iters = 15usize;
+    let c_q = Ctx { hub: "local", now, query: "power", open: &open, selected: "t_000_3995" };
+    let t_before_q = Instant::now();
+    for _ in 0..iters {
+        set_proj_row_cache_disabled(true);
+        let full_rows = cm.hydrate(&st, &far);
+        let _ = std::hint::black_box(build_and_jump_cached_with_page_deferred_far_arcs(&st, &far, &full_rows, &Value::Null, &c_q, Some(Value::Null), Some(Value::Null), None, None, false));
+        set_proj_row_cache_disabled(false);
+    }
+    let before_q_ms = t_before_q.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t_after_q = Instant::now();
+    for _ in 0..iters {
+        let (mut lazy_rows, def) = cm.hydrate_lazy_all(&st, &far);
+        let _ = std::hint::black_box(build_and_jump_cached_with_page_lazy_far_deferred_arcs(&st, &far, &mut lazy_rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c_q, Some(Value::Null), Some(Value::Null), None, None, false));
+    }
+    let after_q_ms = t_after_q.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    eprintln!(
+        "BENCH present.sections query=\"power\" (90 projs, 9,696 threads): before={before_q_ms:.3}ms -> after={after_q_ms:.3}ms ({:.1}x)",
+        before_q_ms / after_q_ms.max(0.0001)
+    );
+
+    // 3. Benchmark: empty query with task folders on 4,000-thread p000 (cold ProjRowCache)
+    let c_empty = Ctx { hub: "local", now, query: "", open: &open, selected: "t_000_3995" };
+    let t_before_f = Instant::now();
+    for _ in 0..iters {
+        set_proj_row_cache_disabled(true);
+        let full_rows = cm.hydrate(&st, &far);
+        let _ = std::hint::black_box(build_and_jump_cached_with_page_deferred_far_arcs(&st, &far, &full_rows, &Value::Null, &c_empty, Some(Value::Null), Some(Value::Null), None, None, false));
+        set_proj_row_cache_disabled(false);
+    }
+    let before_f_ms = t_before_f.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t_after_f = Instant::now();
+    for _ in 0..iters {
+        // Clear ProjRowCache (keeping ProjFactsCache warm!) to measure cold-row render of 4k-thread folder project
+        {
+            let mut g = proj_row_cache().lock().unwrap_or_else(|e| e.into_inner());
+            g.clear();
+        }
+        let (mut lazy_rows, def) = cm.hydrate_lazy_all(&st, &far);
+        let _ = std::hint::black_box(build_and_jump_cached_with_page_lazy_far_deferred_arcs(&st, &far, &mut lazy_rows, LazySource { cm: &cm, deferred: &def }, &Value::Null, &c_empty, Some(Value::Null), Some(Value::Null), None, None, false));
+    }
+    let after_f_ms = t_after_f.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    eprintln!(
+        "BENCH present.sections empty-query with task folders on 4k-thread p000 (cold ProjRowCache): before={before_f_ms:.3}ms -> after={after_f_ms:.3}ms ({:.1}x)",
+        before_f_ms / after_f_ms.max(0.0001)
+    );
+    clear_proj_row_cache();
+}
+
 
 
 

@@ -180,14 +180,13 @@ fn diff_arc_arrays<'a>(
                 *fuel -= 1;
                 continue;
             }
-            let elem_ops = ops.len();
-            at.push(StepRef::At(i));
-            if !diff_plain(x.as_ref(), y.as_ref(), at, ops, fuel) { return false }
-            at.pop();
-            if ops.len() != elem_ops && ident_ref(x.as_ref()) != ident_ref(y.as_ref()) {
+            if ident_ref(x.as_ref()) != ident_ref(y.as_ref()) {
                 same_idents = false;
                 break;
             }
+            at.push(StepRef::At(i));
+            if !diff_plain(x.as_ref(), y.as_ref(), at, ops, fuel) { return false }
+            at.pop();
         }
         if same_idents {
             return true;
@@ -817,15 +816,14 @@ fn diff_plain<'a>(
                         (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
                         _ => {}
                     }
-                    let elem_ops = ops.len();
+                    if ident_ref(x) != ident_ref(y) {
+                        same_idents = false;
+                        break;
+                    }
                     *fuel += 1;
                     at.push(StepRef::At(i));
                     if !diff_plain(x, y, at, ops, fuel) { return false }
                     at.pop();
-                    if ops.len() != elem_ops && ident_ref(x) != ident_ref(y) {
-                        same_idents = false;
-                        break;
-                    }
                 }
                 if same_idents {
                     return true;
@@ -1225,10 +1223,43 @@ fn diff_node<'a>(
                                     if !diff_deferred_entries(Some(oe), Some(ne), x, y, at, ka.as_str(), ops, fuel) { return false }
                                     continue;
                                 }
-                                (Some(oe), Some(ne)) if oe.tail.is_empty() && ne.tail.is_empty()
-                                    && oe.base.disjoint(&ne.base) => {
+                                (Some(oe), Some(ne)) if oe.base.disjoint(&ne.base) && {
+                                    // Fast disjoint check even when either thread has streaming tail entries:
+                                    // verify all tail entries have unique keys disjoint from the other side
+                                    // without decoding `oe.base`.
+                                    let mut ok = true;
+                                    let mut new_tail_ids: Vec<(u8, &str)> = Vec::with_capacity(ne.tail.len());
+                                    for v in &ne.tail {
+                                        let Some(id) = ident_ref(v) else { ok = false; break; };
+                                        let h = ident_hash(id);
+                                        if new_tail_ids.contains(&id)
+                                            || ne.base.contains_key_hash(h) != Some(false)
+                                            || oe.base.contains_key_hash(h) != Some(false)
+                                        {
+                                            ok = false;
+                                            break;
+                                        }
+                                        new_tail_ids.push(id);
+                                    }
+                                    if ok {
+                                        for v in &oe.tail {
+                                            if let Some(id) = ident_ref(v) {
+                                                let h = ident_hash(id);
+                                                if new_tail_ids.contains(&id)
+                                                    || ne.base.contains_key_hash(h) != Some(false)
+                                                {
+                                                    ok = false;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Ensure non-empty mismatch when both are empty would be a no-op (not Rebuild).
+                                    ok && (oe.base.array_len().unwrap_or(0) + oe.tail.len() > 0
+                                        || ne.base.array_len().unwrap_or(0) + ne.tail.len() > 0)
+                                } => {
                                     // The ordinary keyed diff emits only New specs.
-                                    // Move the decoded rows straight into those specs.
+                                    // Move the decoded rows straight into those specs without decoding `oe.base`.
                                     if *fuel == 0 { return false }
                                     *fuel -= 1;
                                     let Value::Array(rows) = ne.materialize() else { unreachable!() };
@@ -2104,5 +2135,87 @@ mod tests {
         }
         let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!("BENCH view.enrich+delta (clone+diff vs Arc ptr_eq): before={before_us:.2}us after={after_us:.2}us speedup={:.1}x", before_us / after_us.max(0.001));
+    }
+
+    #[test]
+    fn disjoint_tail_entries_and_shifted_array_parity_and_bench() {
+        use std::sync::Arc;
+        let mk_entry = |prefix: &str, i: usize| -> Value {
+            json!({
+                "id": format!("{prefix}-{i:04}"),
+                "kind": "message",
+                "role": "assistant",
+                "text": format!("Body for {prefix} entry {i} {}", "payload ".repeat(24)),
+                "meta": {"a": i, "b": i * 2, "c": format!("tag-{i}")}
+            })
+        };
+        // 1. Disjoint thread switch where BOTH old and new threads have streaming `tail` entries.
+        let old_base_arr: Vec<Value> = (0..60).map(|i| mk_entry("thA", i)).collect();
+        let new_base_arr: Vec<Value> = (0..60).map(|i| mk_entry("thB", i)).collect();
+        let old_tail: Vec<Arc<Value>> = (60..64).map(|i| Arc::new(mk_entry("thA", i))).collect();
+        let new_tail: Vec<Arc<Value>> = (60..64).map(|i| Arc::new(mk_entry("thB", i))).collect();
+
+        let oe = crate::presenter::DeferredEntries {
+            base_id: 101,
+            base: Arc::new(crate::retained::Packed::timeline(old_base_arr.clone())),
+            tail: old_tail.clone(),
+        };
+        let ne = crate::presenter::DeferredEntries {
+            base_id: 202,
+            base: Arc::new(crate::retained::Packed::timeline(new_base_arr.clone())),
+            tail: new_tail.clone(),
+        };
+        let old_full = json!({"shown":{"thread":{"id":"thA","entries": oe.materialize()}}});
+        let new_full = json!({"shown":{"thread":{"id":"thB","entries": ne.materialize()}}});
+        let old_def = json!({"shown":{"thread":{"id":"thA","entries": Value::Null}}});
+        let new_def = json!({"shown":{"thread":{"id":"thB","entries": Value::Null}}});
+
+        let ctx = SnapDiffCtx { old_thread_entries: Some(&oe), new_thread_entries: Some(&ne), ..Default::default() };
+        let ops_fast = diff_with_snaps(&old_def, &new_def, &ctx).unwrap();
+        let ops_ref = diff(&old_full, &new_full).unwrap();
+        assert_eq!(ops_fast, ops_ref);
+        assert_eq!(apply(&ops_fast, &old_full), new_full);
+
+        // Edge case: overlapping tail ID between old and new must fall back cleanly to keyed diff.
+        let mut overlap_tail = new_tail.clone();
+        overlap_tail.push(Arc::new(mk_entry("thA", 61)));
+        let ne_overlap = crate::presenter::DeferredEntries {
+            base_id: 203,
+            base: Arc::new(crate::retained::Packed::timeline(new_base_arr.clone())),
+            tail: overlap_tail,
+        };
+        let new_overlap_full = json!({"shown":{"thread":{"id":"thB","entries": ne_overlap.materialize()}}});
+        let ctx_ov = SnapDiffCtx { old_thread_entries: Some(&oe), new_thread_entries: Some(&ne_overlap), ..Default::default() };
+        let ops_ov = diff_with_snaps(&old_def, &new_def, &ctx_ov).unwrap();
+        assert_eq!(ops_ov, diff(&old_full, &new_overlap_full).unwrap());
+        assert_eq!(apply(&ops_ov, &old_full), new_overlap_full);
+
+        // 2. Shifted same-length array (120 heavy elements shifted by 1): early ident_ref mismatch avoids wasted deep diff.
+        let arr_a: Vec<Value> = (0..120).map(|i| mk_entry("row", i)).collect();
+        let arr_b: Vec<Value> = (1..121).map(|i| mk_entry("row", i)).collect();
+        let body_a = json!({"shown":{"rows": arr_a}});
+        let body_b = json!({"shown":{"rows": arr_b}});
+        let ops_shift = diff(&body_a, &body_b).unwrap();
+        assert_eq!(apply(&ops_shift, &body_a), body_b);
+
+        let iters = 200usize;
+        // Benchmark realistic thread switch: `oe` is cold CBOR (previous thread), `ne` is in HOT_PACKED (new thread).
+        let _warm_ne = ne.base_hot();
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(diff_with_snaps(&old_def, &new_def, &ctx).unwrap());
+        }
+        let fast_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        // Pre-fix fallback: `diff_deferred_entries` (decodes `oe.base` + `diff_virtual_arrays` + `FastMap`)
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut ops = Vec::new();
+            let mut fuel = FUEL;
+            let at = [StepRef::Key("shown"), StepRef::Key("thread")];
+            assert!(diff_deferred_entries(Some(&oe), Some(&ne), &Value::Null, &Value::Null, &at, "entries", &mut ops, &mut fuel));
+            std::hint::black_box(ops);
+        }
+        let slow_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("BENCH view.delta disjoint-tail thread switch (64 entries, cold old -> hot new): before={slow_us:.1}us -> after={fast_us:.1}us ({:.1}x)", slow_us / fast_us.max(0.001));
     }
 }

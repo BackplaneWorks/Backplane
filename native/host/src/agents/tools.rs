@@ -985,5 +985,75 @@ mod threads_json_tests {
         assert!(ok2, "tool_list settled failed: {all_body}");
         assert_eq!(all_body["total"].as_u64(), Some(1024));
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn world_byte_bounded_chunk_catchup_large_events_parity_and_bench() {
+        let home = crate::plat::tmp::dir("agents-byte-chunk-catchup");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg {
+                home: home.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        let ag = Agents::start_with(hub.clone(), crate::agents::Cli::standin(&home)).await.unwrap();
+        // 64 large 100 KB MessagePosted events (6.4 MB total) — fits in ONE old 256-line chunk!
+        let big_text = "x".repeat(100 * 1024);
+        let mut evs = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/work/p1","at":1}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Big Thread","at":2}),
+        ];
+        for i in 0..64usize {
+            evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i:03}"),"role":"assistant","text":big_text,"at":10 + i as u64}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        let lines = hub.store.range(0, hub.store.len()).unwrap();
+        // Old behavior: one 256-line chunk folds all 6.4 MB under a single write-lock hold
+        let mut w_old = crate::agents::world::World::default();
+        let t_old = std::time::Instant::now();
+        w_old.apply_preloaded(&hub.store, 0, &lines);
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+
+        // New behavior: byte-bounded 64 KiB chunks (always at least 1 line)
+        let mut w_new = crate::agents::world::World::default();
+        let mut max_new_ms = 0.0f64;
+        let mut off = 0usize;
+        let mut chunks = 0usize;
+        while off < lines.len() {
+            let max_next = (off + 256).min(lines.len());
+            let mut next = off;
+            let mut bytes = 0usize;
+            while next < max_next {
+                let lb = lines[next].len();
+                if next > off && bytes + lb > 64 * 1024 { break; }
+                bytes += lb;
+                next += 1;
+            }
+            let t0 = std::time::Instant::now();
+            w_new.apply_preloaded(&hub.store, off, &lines[off..next]);
+            max_new_ms = max_new_ms.max(t0.elapsed().as_secs_f64() * 1000.0);
+            chunks += 1;
+            off = next;
+        }
+        assert!(chunks >= 64, "6.4 MB burst must split into per-event chunks, got {chunks}");
+        assert_eq!(w_new.seen(), w_old.seen());
+        assert_eq!(w_new.threads.get("t1").map(|t| &t.newest), w_old.threads.get("t1").map(|t| &t.newest));
+
+        // End-to-end `ag.world().await` catches up with exact parity
+        let w_live = ag.world().await;
+        assert_eq!(w_live.seen(), w_old.seen());
+        assert_eq!(w_live.threads.get("t1").map(|t| t.newest.as_str()), Some("m063"));
+        eprintln!(
+            "BENCH agents.world write-lock hold (64 x 100KB MessagePosted = 6.4MB): before(256-line)={old_ms:.3}ms -> after(64KB max chunk)={max_new_ms:.3}ms ({:.1}x lower max hold)",
+            old_ms / max_new_ms.max(0.001)
+        );
+    }
 }
 
