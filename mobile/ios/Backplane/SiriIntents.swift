@@ -199,7 +199,7 @@ struct RefreshWidgetIntent: AppIntent {
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
         let p = WidgetEntity.parts(widget.id)
         _ = try await WidgetSend(p.hub, p.widget, ["do": .string("refresh")]).perform()
-        return .result(dialog: "\(SurfaceNote.of(p.widget)?.text ?? Tr.k("surface.widget.fresh"))")
+        return .result(dialog: "\(SurfaceNote.of(p.widget, hub: p.hub)?.text ?? Tr.k("surface.widget.fresh"))")
     }
 }
 
