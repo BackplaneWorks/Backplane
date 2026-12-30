@@ -166,11 +166,12 @@ object Swarms {
     var places by mutableStateOf<List<DSwarmPlace>>(emptyList()); private set
     internal var rawJson: JSONArray? = null; private set
     private var due = false
+    private val held = HeldReply()
     fun on() = DataClient.has("swarm")
     fun reset() { rawJson = null; all = emptyList(); ticks = emptyMap(); places = emptyList() }
     internal fun restore(a: JSONArray?) { rawJson = a; all = a.objs(SwarmParse::swarm) }
     suspend fun load() {
-        if (on()) runCatching { DataClient.call("swarm.list", JSONObject()) }.onSuccess {
+        if (on()) runCatching { DataClient.callHeld(held, "swarm.list", JSONObject()) }.onSuccess {
             val next = SwarmParse.list(it)
             val changed = next != all
             rawJson = it.optJSONArray("swarms")

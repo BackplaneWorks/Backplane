@@ -319,6 +319,7 @@ final class DataClient {
     /// The calls whose result is wanted in the hub's own bytes, not written again (`callRaw(asSent:)`)
     @ObservationIgnored private var asSent: Set<Int> = []
     @ObservationIgnored private let heldSections = HeldReply()
+    @ObservationIgnored private let heldSwarms = HeldReply()
     @ObservationIgnored private var backoff = 0.25
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var watchdog: Task<Void, Never>?
@@ -1022,6 +1023,11 @@ final class DataClient {
         let data = try await callRaw(m, p, asSent: m == "thread.open" || m == "shell.sync")
         return try JSONDecoder().decode(T.self, from: data)
     }
+    /// `call` for an answer read again and again: the hub may send what changed in the one `held` has.
+    private func callHeld<T: Decodable>(_ held: HeldReply, _ m: String, _ p: [String: Any], as: T.Type = T.self) async throws -> T {
+        let data = try await held.read { have in try await callRaw(m, p.merging(["have": have]) { $1 }, asSent: true) }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
 
     // MARK: sync
     private func synchronise(_ g: Int) async {
@@ -1249,8 +1255,7 @@ final class DataClient {
     func loadSections() async {
         let asked = machine
         guard has("sections"),
-              let d = try? await heldSections.read({ have in try await callRaw("sidebar.sections", machineQ(["open": Array(sectionsOpen), "have": have]), asSent: true) }),
-              let r = try? JSONDecoder().decode(DSections.self, from: d),
+              let r: DSections = try? await callHeld(heldSections, "sidebar.sections", machineQ(["open": Array(sectionsOpen)])),
               asked == machine else { return } // (another machine was picked meanwhile: its own read is on the way)
         takeChips(r.machines)
         var changed = false
@@ -2809,7 +2814,7 @@ final class DataClient {
     }
 
     // MARK: swarms (feature swarm, docs/SWARM.md Client data)
-    func loadSwarms() async { guard has("swarm"), let r: DSwarmList = try? await call("swarm.list", ["project": ""]) else { return }; if swarmPlaces != r.machines { swarmPlaces = r.machines }; if swarms != r.swarms { swarms = r.swarms; scheduleSave() } }
+    func loadSwarms() async { guard has("swarm"), let r: DSwarmList = try? await callHeld(heldSwarms, "swarm.list", ["project": ""]) else { return }; if swarmPlaces != r.machines { swarmPlaces = r.machines }; if swarms != r.swarms { swarms = r.swarms; scheduleSave() } }
     @ObservationIgnored private var swarmsDue = false
     /// a board, state or member turn changed: the list's rows again, once for a burst
     private func swarmsMoved() { guard !swarmsDue else { return }; swarmsDue = true; Task { try? await Task.sleep(nanoseconds: 400_000_000); swarmsDue = false; await loadSwarms() } }

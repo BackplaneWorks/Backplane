@@ -710,6 +710,8 @@ object DataClient {
         val id = nextId++; texts[id] = ""
         try { val r = call(id, m, p); return r to texts[id]?.let { BytePatch.result(it, id) } } finally { texts.remove(id) }
     }
+    /** [call] for an answer read again and again: the hub may send what changed in the one [held] has. Main thread. */
+    suspend fun callHeld(held: HeldReply, m: String, p: JSONObject): JSONObject = held.read { have -> callText(m, p.put("have", have)) }
 
     // ---- sync
     private fun handleDeletedActiveThread(id: String) {
@@ -955,7 +957,7 @@ object DataClient {
         if (sectionsOpen.isEmpty()) sectionsOpen = prefs().getStringSet("sections.open", emptySet())?.toSet() ?: emptySet()
         val asked = machine
         // (on this thread to the end, as the whole reply always was: an older answer never overtakes a newer one)
-        val r = runCatching { heldSections.read { have -> callText("sidebar.sections", machineQ(JSONObject().put("open", openArr())).put("have", have)) } }.getOrNull() ?: return
+        val r = runCatching { callHeld(heldSections, "sidebar.sections", machineQ(JSONObject().put("open", openArr()))) }.getOrNull() ?: return
         if (asked != machine) return // another machine was picked meanwhile: its own read is on the way
         chipsOf(r)
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")
