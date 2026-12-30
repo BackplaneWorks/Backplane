@@ -2680,7 +2680,7 @@ struct DataThreadView: View {
                             HStack(spacing: 2) {
                                 Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
                                 Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
-                            }
+                            }.dTapArea(height: 14)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
@@ -2688,7 +2688,7 @@ struct DataThreadView: View {
                         Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
                     }
                     DStatusDot(thread: t, size: 6)
-                    Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                    Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).layoutPriority(1)
                         .accessibilityIdentifier("data.thread.state")
                     threadConnStatus
                     if let pm = DPlanMode.effective(for: t), pm.isActive {
@@ -2724,7 +2724,7 @@ struct DataThreadView: View {
             if let t = thread, client.has("actions") {
                 DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting)
             }
-        } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim) }
+        } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
             .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
     }
 
@@ -2743,29 +2743,23 @@ struct DataThreadView: View {
             ToolbarItem(placement: .principal) {
                 threadTitle
             }.dflat()
-            ToolbarItem(placement: .topBarTrailing) {
-                DataSandboxBadge(client: client, thread: id, state: thread?.state ?? "")
-            }.dflat()
-            if let b = buy {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { startBuy() } label: {
-                        Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44)
-                    }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
-                }.dflat()
-            }
-            // Keep the viewer beside the menu even when the hub's Buy action arrives later.
-            if client.has("viewers") && !client.streamer {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { openViewer = true } label: {
-                        Image(systemName: "square.grid.2x2").frame(width: 44, height: 44)
-                    }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
-                }.dflat()
-            }
+            // one item, not one each: the bar puts a gap around every item, and four of them left a compact phone's title a few letters
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
+                    DataSandboxBadge(client: client, thread: id, state: thread?.state ?? "")
+                    if let b = buy {
+                        Button { startBuy() } label: {
+                            Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
+                        }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
+                    }
+                    if client.has("viewers") && !client.streamer {
+                        Button { openViewer = true } label: {
+                            Image(systemName: "square.grid.2x2").foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
+                        }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
+                    }
                     if client.streamer { StreamerBadge(compact: true) }
-                    threadMenu.frame(minWidth: 44, minHeight: 44)
-                }
+                    threadMenu
+                }.buttonStyle(.plain)
             }.dflat()
         }
     }
@@ -2836,12 +2830,12 @@ struct DataThreadView: View {
             HStack(spacing: 4) {
                 TextField(Tr.k("ios.find.bar"), text: $findQ).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().focused($findFocus).submitLabel(.search)
                     .onSubmit { findStep(-1) }
-                    .padding(.horizontal, 8).frame(height: 32).dbox().accessibilityIdentifier("data.find.bar")
+                    .padding(.horizontal, 10).frame(minHeight: 40).dbox().accessibilityIdentifier("data.find.bar")
                 Text(Tr.t(ThreadFind.label(findAt, total: findRes?.total, more: findRes?.more ?? false))).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize().accessibilityIdentifier("data.find.count")
                 let none = (findRes?.matches.isEmpty ?? true)
-                Button { findStep(-1) } label: { Image(systemName: "chevron.up").frame(width: 32, height: 32) }.disabled(none).accessibilityLabel(Tr.k("ios.find.prev")).accessibilityIdentifier("data.find.prev")
-                Button { findStep(1) } label: { Image(systemName: "chevron.down").frame(width: 32, height: 32) }.disabled(none).accessibilityLabel(Tr.k("ios.find.next")).accessibilityIdentifier("data.find.next")
-                Button { findClose() } label: { Image(systemName: "xmark").frame(width: 32, height: 32) }.accessibilityLabel(Tr.k("ios.find.close")).accessibilityIdentifier("data.find.close")
+                Button { findStep(-1) } label: { Image(systemName: "chevron.up").frame(width: 40, height: 44).contentShape(Rectangle()) }.disabled(none).accessibilityLabel(Tr.k("ios.find.prev")).accessibilityIdentifier("data.find.prev")
+                Button { findStep(1) } label: { Image(systemName: "chevron.down").frame(width: 40, height: 44).contentShape(Rectangle()) }.disabled(none).accessibilityLabel(Tr.k("ios.find.next")).accessibilityIdentifier("data.find.next")
+                Button { findClose() } label: { Image(systemName: "xmark").frame(width: 40, height: 44).contentShape(Rectangle()) }.accessibilityLabel(Tr.k("ios.find.close")).accessibilityIdentifier("data.find.close")
             }.foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 10).padding(.vertical, 4).background(BackplaneDesign.panel)
             DLine()
         }
@@ -2879,12 +2873,12 @@ struct DataThreadView: View {
     private func planModeBanner(_ pm: DPlanMode) -> some View {
         let ptint = planModeTint(pm)
         return VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Rectangle().fill(ptint).frame(width: 2, height: 14)
+            HStack(spacing: 8) {
+                Rectangle().fill(ptint).frame(width: 2, height: 16)
                 Text(planBannerText(pm))
-                    .dmono(10.5)
+                    .dui(12, weight: .medium)
                     .foregroundStyle(ptint)
-                    .lineLimit(2)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if pm.phase == "armed" || pm.phase == "planning" {
                     let isOnce = pm.scope == "once"
@@ -2892,19 +2886,21 @@ struct DataThreadView: View {
                         Task { try? await client.setPlanMode(id, target: isOnce ? .always : .once) }
                     } label: {
                         Text(Tr.k(isOnce ? "gpui.planmode.scope.always" : "gpui.planmode.scope.once"))
-                            .dmono(10, bold: true)
+                            .dui(12, weight: .semibold).lineLimit(1).fixedSize()
                             .foregroundStyle(ptint)
-                            .padding(.horizontal, 6).frame(minHeight: 22)
+                            .padding(.horizontal, 10).frame(minHeight: 32)
                             .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(ptint.opacity(0.6), lineWidth: 1))
+                            .dTapArea(height: 32)
                     }.buttonStyle(.plain)
                     Button {
                         Task { try? await client.setPlanMode(id, target: .off) }
                     } label: {
                         Text(Tr.k("settings.lang.off"))
-                            .dmono(10)
+                            .dui(12, weight: .medium).lineLimit(1).fixedSize()
                             .foregroundStyle(BackplaneDesign.dim)
-                            .padding(.horizontal, 6).frame(minHeight: 22)
+                            .padding(.horizontal, 10).frame(minHeight: 32)
                             .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                            .dTapArea(height: 32)
                     }.buttonStyle(.plain)
                 }
             }
@@ -2988,9 +2984,10 @@ struct DataThreadView: View {
                             Spacer(minLength: 0)
                             Text(Tr.t("Usage")).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.dim)
                             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
-                        }.contentShape(Rectangle())
+                        }.frame(minHeight: 24).dTapArea(height: 24)
                     }.buttonStyle(.plain).accessibilityIdentifier("data.thread.ctx")
                 }
+                alwaysOnRow
                 composerActions(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -2998,6 +2995,20 @@ struct DataThreadView: View {
         .chatSurface(BackplaneDesign.background)
     }
     // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)
+    /// Always on: its state and the one tap that stops it, or starts it again. A line of its own: beside the model, the mic, + and Send it left the model's name no room.
+    @ViewBuilder private var alwaysOnRow: some View {
+        if client.has("voice"), client.voice.always || client.voice.alwaysWanted {
+            let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty && !client.voice.alwaysWaits ? "Listening" : "Paused", true) : ("Always on", false)
+            Button { client.voice.alwaysToggle() } label: {
+                HStack(spacing: 8) {
+                    Rectangle().fill(stops ? (client.voice.alwaysPaused.isEmpty ? BackplaneDesign.bad : BackplaneDesign.dim) : BackplaneDesign.faint).frame(width: 8, height: 8)
+                    Text(Tr.t(what)).dui(13).foregroundStyle(BackplaneDesign.dim)
+                    Spacer(minLength: 8)
+                    Text(Tr.t(stops ? "Stop" : "Listen")).dui(13, weight: .semibold).foregroundStyle(stops ? BackplaneDesign.bad : BackplaneDesign.accent)
+                }.padding(.horizontal, 12).frame(minHeight: 44).dbox(fill: BackplaneDesign.panel).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("voice.always")
+        }
+    }
     private func composerActions(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
         AnyView(
             HStack(spacing: 8) {
@@ -3009,26 +3020,15 @@ struct DataThreadView: View {
                             if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
                             ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0)
                         }
-                        .padding(.horizontal, 10).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
+                        .padding(.horizontal, 10).frame(minHeight: 44).dbox(fill: BackplaneDesign.panel)
                     }
                         .buttonStyle(.plain).accessibilityIdentifier("data.thread.model")
                 }
                 Spacer(minLength: 4)
-                if client.has("voice"), client.voice.always || client.voice.alwaysWanted {
-                    // always on: one tap stops it, the same to listen again
-                    let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty && !client.voice.alwaysWaits ? "Listening" : "Paused", true) : ("Always on", false)
-                    Button { client.voice.alwaysToggle() } label: {
-                        HStack(spacing: 4) {
-                            Rectangle().fill(stops ? (client.voice.alwaysPaused.isEmpty ? BackplaneDesign.bad : BackplaneDesign.dim) : BackplaneDesign.faint).frame(width: 8, height: 8)
-                            Text(Tr.t(what)).dui(12).foregroundStyle(BackplaneDesign.dim)
-                            Text(Tr.t(stops ? "Stop" : "Listen")).dui(12, weight: .semibold).foregroundStyle(stops ? BackplaneDesign.bad : BackplaneDesign.accent)
-                        }.padding(.horizontal, 8).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
-                    }.buttonStyle(.plain).accessibilityIdentifier("voice.always")
-                }
                 if client.has("voice") {
                     let on = client.voice.listening(id)
                     // a tap starts or stops; held (0.4 s) it is hold-to-talk: letting go stops, and the message goes once its last words are in
-                    Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
+                    Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim).frame(width: 44, height: 44).dbox(fill: BackplaneDesign.panel)
                         .contentShape(Rectangle())
                         .onTapGesture { micPress() }
                         .onLongPressGesture(minimumDuration: 0.4, perform: { if !on, micPress() { client.voice.holding = id } }, onPressingChanged: { pressing in
@@ -3055,7 +3055,7 @@ struct DataThreadView: View {
                         }.accessibilityIdentifier("data.composer.plan")
                     }
                 } label: {
-                    Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
+                    Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 44, height: 44).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
                 }
                 .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
                 let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy
@@ -3112,7 +3112,7 @@ struct DataThreadView: View {
                 if mark == r.id { mark = nil }
                 if findGo == r.id { findGo = nil }
                 client.dropReply(id)
-            } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 32, height: 32) }
+            } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
                 .buttonStyle(.plain).accessibilityLabel(Tr.t("Cancel reply")).accessibilityIdentifier("data.reply.drop")
         }.fixedSize(horizontal: false, vertical: true).padding(.trailing, 2).dbox(fill: BackplaneDesign.panel)
     }
@@ -3304,6 +3304,13 @@ struct DIncomingImages: ViewModifier {
     }
 }
 
+extension View {
+    /// A press area 44 pt high around something drawn `height` high, without taking the room for it.
+    func dTapArea(height: CGFloat) -> some View {
+        frame(minHeight: 44).contentShape(Rectangle()).padding(.vertical, -max(0, 44 - height) / 2)
+    }
+}
+
 /// What waits (the desktop's queue strip over the composer, docs/PHONE-DATA.md `thread.queue`): each row's tag and first line, and the buttons it has.
 /// The hub's rows (Queued/Held with Steer, Edit, Remove; a thread elsewhere's Sending, Unsent, Refused with Edit and Remove) and this phone's own
 /// Unsent ones (Outbox.swift) look the same; DataClient.queueAct sends each press where it belongs.
@@ -3319,17 +3326,26 @@ struct DataQueueStrip: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         if line == nil { Text(Tr.t(r.tag).uppercased()).dmono(10).foregroundStyle(r.tag == "Refused" ? BackplaneDesign.bad : BackplaneDesign.faint).accessibilityIdentifier("queue.tag") }
-                        Text(r.preview).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
-                        ForEach(r.buttons.filter { $0.action != "q-up" }, id: \.self) { b in
-                            Button { Task { await client.queueAct(thread, b) } } label: {
-                                Text(Tr.t(b.label)).dmono(12).foregroundStyle(b.action == "q-steer" ? BackplaneDesign.accent : b.action.hasSuffix("-remove") ? BackplaneDesign.bad : BackplaneDesign.dim)
-                                    .padding(.horizontal, 10).frame(minHeight: 30).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.control))
-                            }.buttonStyle(.plain).accessibilityIdentifier("queue.\(b.action)")
-                        }
+                        Text(r.preview).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
                     }
                     if let line {
                         Text(line).dui(12).foregroundStyle(r.delivery?.failed == true ? BackplaneDesign.bad : BackplaneDesign.dim)
                             .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("queue.delivery")
+                    }
+                    // under the message, not beside it: Steer, Edit and Remove took two thirds of a compact phone's line
+                    let acts = r.buttons.filter { $0.action != "q-up" }
+                    if !acts.isEmpty {
+                        FlowRow(spacing: 8) {
+                            ForEach(acts, id: \.self) { b in
+                                Button { Task { await client.queueAct(thread, b) } } label: {
+                                    Text(Tr.t(b.label)).dui(13, weight: .medium).foregroundStyle(b.action == "q-steer" ? BackplaneDesign.accent : b.action.hasSuffix("-remove") ? BackplaneDesign.bad : BackplaneDesign.dim)
+                                        .lineLimit(1).padding(.horizontal, 12).frame(minWidth: 44, minHeight: 36)
+                                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                                        .dTapArea(height: 36)
+                                }.buttonStyle(.plain).accessibilityIdentifier("queue.\(b.action)")
+                            }
+                        }
                     }
                 }.accessibilityElement(children: .contain).accessibilityIdentifier("queue.row")
             }
@@ -3469,7 +3485,7 @@ struct DataWorkPanel: View {
                         Spacer()
                     }
                     if let label = r.label, !label.isEmpty {
-                        Button { if r.act == "open-thread", let u = URL(string: "backplane://thread/\(r.value ?? "")") { client.openLink(u, thread: thread) } else { client.workAct(thread, r) } } label: { Text(Tr.t(label)).dmono(12) }.accessibilityIdentifier("data.work.\(r.act ?? "").\(r.value ?? "")")
+                        Button { if r.act == "open-thread", let u = URL(string: "backplane://thread/\(r.value ?? "")") { client.openLink(u, thread: thread) } else { client.workAct(thread, r) } } label: { Text(Tr.t(label)).dui(13, weight: .medium).lineLimit(1).fixedSize().padding(.leading, 8).frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle()) }.accessibilityIdentifier("data.work.\(r.act ?? "").\(r.value ?? "")")
                     }
                 }
             }
@@ -3488,7 +3504,7 @@ struct DataWorkPanel: View {
                         .foregroundStyle(BackplaneDesign.dim)
                     Spacer(minLength: 0)
                 }
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -4124,7 +4140,7 @@ struct DataPushBar: View {
                 Text(Tr.push_card_unread(n: String(count))).dmono(11).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                 if needs > 0 { Text("· " + Tr.push_card_needyou(n: String(needs))).dmono(11).foregroundStyle(BackplaneDesign.warn).lineLimit(1) }
                 Spacer(minLength: 8)
-                Button { client.pushAckAll(thread, entries) } label: { Text(Tr.k("push.card.markallread")).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).frame(minHeight: 28) }
+                Button { client.pushAckAll(thread, entries) } label: { Text(Tr.k("push.card.markallread")).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().frame(minHeight: 44).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityIdentifier("push.ackall")
             }
             .padding(.horizontal, 14).padding(.vertical, 1)
@@ -4219,7 +4235,7 @@ struct DataPushCard: View {
             Group {
                 if isAcked { Text(Tr.k("push.card.markunread")).dmono(11).foregroundStyle(BackplaneDesign.dim) }
                 else { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }
-            }.frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
+            }.frame(minWidth: 44, minHeight: 28).dTapArea(height: 28)
         }.buttonStyle(.plain).accessibilityLabel(streamed(Tr.k(isAcked ? "push.card.markunread" : "push.card.markread"))).accessibilityIdentifier("push.ack")
     }
     private func pill(_ l: DPushLink, primary: Bool) -> some View {
@@ -4627,21 +4643,21 @@ struct DataAskCard: View {
         } else if let a = ask?.answered { Text(a.isEmpty ? Tr.k("ask.dismissed") : Tr.ios_ask_answered(answer: Tr.t(a))).dui(13).foregroundStyle(BackplaneDesign.dim) }
     }
 
-    @ViewBuilder
-    private func planBody(ask: DAsk?) -> some View {
-        let content = ask?.question ?? entry.text
+    private func planTitle(_ ask: DAsk?) -> some View {
         HStack(spacing: 6) {
             Text(Tr.t((ask?.head.isEmpty == false ? ask!.head : "Proposed plan")))
-                .dmono(12, bold: true)
-                .foregroundStyle(BackplaneDesign.text)
+                .dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
             if ask?.isOpen == true {
                 Text(Tr.k("gpui.ask.plan.ready"))
-                    .dmono(10, bold: true)
+                    .dui(11, weight: .semibold).lineLimit(1).fixedSize()
                     .foregroundStyle(PhaseColor.input)
                     .padding(.horizontal, 7).padding(.vertical, 1)
                     .overlay(Capsule().strokeBorder(PhaseColor.input.opacity(0.65), lineWidth: 1))
             }
-            Spacer(minLength: 4)
+        }
+    }
+    private func planTools(_ content: String) -> some View {
+        HStack(spacing: 6) {
             Button(streamed(Tr.k(copied ? "mobile.plan.copied" : "common.copy"))) {
                 UIPasteboard.general.string = content
                 copied = true
@@ -4654,6 +4670,15 @@ struct DataAskCard: View {
             }
             .buttonStyle(DButton(compact: true))
             .accessibilityIdentifier("data.ask.expand")
+        }.fixedSize()
+    }
+
+    @ViewBuilder
+    private func planBody(ask: DAsk?) -> some View {
+        let content = ask?.question ?? entry.text
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { planTitle(ask); Spacer(minLength: 4); planTools(content) }
+            VStack(alignment: .leading, spacing: 8) { planTitle(ask); planTools(content) }
         }
 
         Group {
@@ -5111,14 +5136,12 @@ struct DataOrderCard: View {
                     }.padding(.vertical, 5).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("thread.order.fold")
                 if !folded && canCancel && order.canCancelOrDismiss {
-                    Button(streamed(Tr.t(order.cancellable ? "Cancel" : "Dismiss"))) {
-                        if order.cancelNeedsConfirm { confirmCancel = true } else { onCancel() }
+                    Button { if order.cancelNeedsConfirm { confirmCancel = true } else { onCancel() } } label: {
+                        Text(Tr.t(order.cancellable ? "Cancel" : "Dismiss")).dui(12, weight: .medium)
+                            .foregroundStyle(cancelling ? BackplaneDesign.faint : BackplaneDesign.dim)
+                            .fixedSize().padding(.leading, 6).frame(minWidth: 44, minHeight: 28).dTapArea(height: 28)
                     }
-                    .buttonStyle(.plain)
-                    .dmono(11)
-                    .foregroundStyle(cancelling ? BackplaneDesign.faint : BackplaneDesign.dim)
-                    .disabled(cancelling)
-                    .padding(.vertical, 5)
+                    .buttonStyle(.plain).disabled(cancelling)
                     .accessibilityIdentifier("thread.order.cancel")
                 }
             }
@@ -5387,7 +5410,7 @@ struct DataFileChip: View {
         HStack(spacing: 6) {
             Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim)
             Text(verbatim: streamed(name)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .leading)
-            if let remove { Button(action: remove) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Remove")) }
+            if let remove { Button(action: remove) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 32).dTapArea(height: 32) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Remove")) }
         }.padding(.leading, 8).padding(.trailing, remove == nil ? 10 : 2).frame(minHeight: 32)
         .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
     }
@@ -5487,8 +5510,8 @@ struct ChatDock<Row: Identifiable>: ViewModifier where Row.ID == String {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.text)
                     .padding(.horizontal, 14).frame(minHeight: 34)
-                    .background(BackplaneDesign.raised)
-                    .border(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line)
+                    .background(BackplaneDesign.raised, in: Capsule())
+                    .overlay(Capsule().strokeBorder(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
