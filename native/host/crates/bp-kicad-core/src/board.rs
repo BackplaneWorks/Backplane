@@ -355,7 +355,14 @@ pub fn form_named(out: &mut Vec<Item>, x: &Sx, i: usize, sig: u32, nets: &Nets) 
     if nets.is_empty() { return }
     for it in &mut out[from..] {
         let named: Option<String> = it.info.split(';').find_map(|f| f.strip_prefix("net=")).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| nets.get(n)).map(|name| {
-            it.info.split(';').map(|f| if f.starts_with("net=") { format!("net={name}") } else { f.to_string() }).collect::<Vec<_>>().join(";") });
+            let mut out = String::with_capacity(it.info.len() + name.len());
+            for (i, field) in it.info.split(';').enumerate() {
+                if i != 0 { out.push(';') }
+                if field.starts_with("net=") { out.push_str("net="); out.push_str(name) }
+                else { out.push_str(field) }
+            }
+            out
+        });
         if let Some(v) = named { it.info = Arc::from(v) }
     }
 }
@@ -376,6 +383,15 @@ fn form_raw(out: &mut Vec<Item>, x: &Sx, i: usize, sig: u32) {
 mod tests {
     use super::*;
     use super::super::sexpr::parse;
+    #[test] fn net_name_preserves_all_other_fields() {
+        let x = parse(br#"(segment (start 1 2) (end 3 4) (width 1) (layer "F.Cu") (net 7))"#);
+        let mut raw = vec![];
+        form(&mut raw, &x, 0, 0);
+        let mut named = vec![];
+        form_named(&mut named, &x, 0, 0, &[("7".into(), "V;Ω".into())].into());
+        assert!(raw[0].info.contains(";net=7;"));
+        assert_eq!(&*named[0].info, raw[0].info.replace(";net=7;", ";net=V;Ω;"));
+    }
     /// A custom pad draws its anchor and its primitives, turned and placed with the pad, on its layer.
     #[test] fn a_custom_pad_draws_its_primitives() {
         let fp = b"(footprint \"X\" (layer \"F.Cu\") (at 10 20) (property \"Reference\" \"U5\") (pad \"1\" smd custom (at 1 0 90) (size 0.5 0.5) (layers \"F.Cu\" \"F.Mask\") (options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1) (xy 0 1)) (width 0)) (gr_line (start 0 0) (end 0 3) (width 0.2))) (uuid \"q\")))";
