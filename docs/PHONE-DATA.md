@@ -499,13 +499,13 @@ Subscribes to the thread (as `subscribe {topic:"thread"}`) and answers its newes
 - A return to a thread held and unchanged answers `{sub, entries:[], h}` (about 300 bytes before compression). Pushes then follow on `sub` as for `subscribe`.
 
 ### Byte patches (`have`)
-For an answer that is read again and again and hardly changes (`sidebar.sections`). JSON sockets (`enc=json`) only.
+For an answer that is read again and again and hardly changes (`sidebar.sections`, `swarm.list`). JSON sockets (`enc=json`) only.
 - The client keeps the `result` of the last answer as the bytes the hub wrote: the reply's frame between `{"t":"reply","id":<id>,"ok":true,"result":` and the last `}`.
   It asks with `have`: their name, FNV-1a 64 as 16 hex digits (as a 3D model's id), or `""` when it holds none.
 - The hub answers with the whole result, as without `have`, or with `{"from", "hash", "patch"}`: `patch` is a flat list of an offset and a length (two numbers: a copy out
   of the bytes named `from`) and strings (new text), in order; `hash` is the name of the whole. Offsets and lengths count UTF-8 bytes; no character is cut.
 - The client puts it together and uses it only when its name is `hash`; it is then the `result`, and what it holds. Otherwise it forgets what it holds and asks once more with `""`.
-- The hub keeps the last two such results of a connection, none over 512 KB, until it closes. Another name, or a patch over half the size: the whole.
+- The hub keeps the last two such results of a connection for each of these calls, none over 512 KB, until it closes. Another name, or a patch over half the size: the whole.
 - An older hub ignores `have`; an older client does not send it. Both get the whole result. No feature word: the answer says which it is.
 - A 3D model (`viewer.watch {patch: true}`; each watch says it anew): once the hub has sent this watch a model, a changed one may come as
   `{1: "plot", 31: key, hash, patch}`, a patch of the frame of that key sent before it (the whole binary message; new bytes are byte strings, cut anywhere). The client puts the frame

@@ -2066,6 +2066,12 @@ impl CachedSidebarSections {
     }
 }
 
+/// The lists, beside `sidebar.sections`, that a client reads again and again and may name (`have`), to be sent what changed in them
+/// (docs/PHONE-DATA.md, Byte patches). They are answered in the socket's own loop; each keeps up to two replies for the connection.
+fn patched(method: &str) -> Option<&'static str> {
+    match method { "swarm.list" => Some("swarm.list"), _ => None }
+}
+
 /// A JSON reply around a result that is text already.
 fn reply_text(id: &Value, result: &str) -> Message {
     let id = id.to_string();
@@ -3951,6 +3957,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let offer=json_mode && z==Some("deflate");
     let mut requests=wire::json_patch::History::default();
     let mut sections_sent = wire::bytepatch::Sent::default();
+    let mut lists_sent: HashMap<&'static str, wire::bytepatch::Sent> = HashMap::new();
     if offer{hello["jsonPatch"]=json!(1)}
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
@@ -4079,7 +4086,15 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     continue
                 }
                 let r = handle_for_boxed(&hub, &mut conn, &mut subs, &v, browser.is_some()).await;
-                if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&r, json_mode)).await? { return Ok(()) }
+                let msg = match patched(method).zip(params["have"].as_str()).filter(|_| json_mode && r["ok"] == true) {
+                    Some((list, have)) => {
+                        let text: Arc<str> = r["result"].to_string().into();
+                        let patch = lists_sent.entry(list).or_default().patch(have, text.clone());
+                        reply_text(&v["id"], patch.as_deref().unwrap_or(&text))
+                    }
+                    None => pack(&r, json_mode),
+                };
+                if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, msg).await? { return Ok(()) }
                 if method == "bots.list" && r["ok"] == true {
                     let mut seen = HashSet::new();
                     subs.pending_crew = r["result"]["bots"].as_array().into_iter().flatten()
