@@ -2152,7 +2152,10 @@ impl Actor {
         let text_ref = format!("{body}{ref_block}");
         let text_ref = if midturn { unanswered::wrap(&text_ref) } else { text_ref };
         let text_rv = if rv_block.is_empty() { text_ref } else { format!("{text_ref}\n\n{rv_block}") };
-        let text_rv = if self.ag.in_review(&th).await { format!("{text_rv}\n\n{}", snapguard::REVIEW_NOTE) } else { text_rv }; // #1305: a review's agent is told it is read-only, and how the person lifts it
+        let text_rv = if self.ag.in_review(&th).await {
+            let note = if self.ag.is_pinned_review(&th).await { snapguard::PINNED_REVIEW_NOTE } else { snapguard::REVIEW_NOTE };
+            format!("{text_rv}\n\n{note}")
+        } else { text_rv }; // #1305: a review's agent is told it is read-only, and how the person lifts it
         let agent_text = if role == "user" && origin.is_none() { let n = crate::term::tools::on_person_message(&self.ag.hub, &th).await; if n.is_empty() { text_rv.clone() } else { format!("{text_rv}\n\n{n}") } } else { text_rv.clone() };
         let mut agent_text = agent_text;
         for path in paths { agent_text.push_str(&format!("\n[attachment: {path}]")); }

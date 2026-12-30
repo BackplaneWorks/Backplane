@@ -68,6 +68,8 @@ pub const CLAUDE_DENY: &[&str] = &["Edit(**/*.kicad_pcb)", "Edit(**/*.kicad_sch)
 pub use super::review_mode::{review_key, REVIEW_WHY};
 /// What the agent is told with a review's message (agents/mod.rs), so it can say so rather than try and be refused.
 pub const REVIEW_NOTE: &str = "[Backplane] This request looked like a review, so this thread is in review mode: the project's design files are read-only for this turn (Backplane refuses writes to them). Review and report; do not try to edit. If changes are needed, say what you would change and tell the person they can switch review mode off with one press (Allow edits, over the message box) or say \"go ahead\".";
+/// What the agent is told when a thread was explicitly pinned read-only (saying "go ahead" does not clear a pin).
+pub const PINNED_REVIEW_NOTE: &str = "[Backplane] This thread was started read-only (pinned review mode): the project's design files are read-only across turns (Backplane refuses writes to them). Review and report; do not try to edit. If changes are needed, say what you would change and tell the person they can switch review mode off with one press (Allow edits, over the message box).";
 /// What the agent is told when the person switches review mode off or on during a thread.
 pub fn review_told(on: bool) -> String {
     if on { "[Backplane] The person switched review mode on: the project's design files are read-only from now on (Backplane refuses writes to them). Review and report; do not edit the design.".into() }
@@ -140,6 +142,8 @@ impl Agents {
     }
     /// Whether this thread's turn is a review (read-only).
     pub async fn in_review(&self, th: &str) -> bool { self.turn_guard(th).map_or_else(|| false, |g| g.review) || super::review_mode::is_on(&self.world().await.setting(&review_key(th))) }
+    /// Whether this thread is pinned read-only (`review.ro.<thread> == "pin"`).
+    pub async fn is_pinned_review(&self, th: &str) -> bool { super::review_mode::is_pinned(&self.world().await.setting(&review_key(th))) }
 
     /// Before a turn's input reaches the agent: the folder made a repository if it is in none, the review mode decided from the request
     /// (`text`, None to keep the last one), and the work tree snapshotted.
@@ -287,7 +291,7 @@ impl Agents {
         if crate::copy::on() { return Ok(()) }
         let rel = path.rsplit_once("/.backplane/worktrees/").map(|x| x.1.split_once('/').map_or("", |y| y.1).to_string()).unwrap_or_else(|| path.to_string());
         let design = kc::is_design(&rel) || kc::is_document(path) || path.ends_with(".kicad_pro");
-        if design && self.in_review(th).await { return Err(sn::review_refusal(path.rsplit('/').next().unwrap_or(path))) }
+        if design && self.in_review(th).await { return Err(sn::review_refusal_for(path.rsplit('/').next().unwrap_or(path), self.is_pinned_review(th).await)) }
         let g = self.turn_guard(th);
         if g.as_ref().is_some_and(|g| g.wrote) { return Ok(()) }
         let timed_out = || {
@@ -356,7 +360,7 @@ impl Agents {
     /// one git commit away. Large deletions are never refused or blocked on approval.
     pub async fn kicad_write_guard(self: &Arc<Self>, th: &str, doc: &str, ty: &str, msg: &Value) -> Result<(), String> {
         if crate::copy::on() || doc.is_empty() { return Ok(()) }
-        if self.in_review(th).await && !review_allows(ty) { return Err(sn::review_refusal(doc.rsplit('/').next().unwrap_or(doc))) }
+        if self.in_review(th).await && !review_allows(ty) { return Err(sn::review_refusal_for(doc.rsplit('/').next().unwrap_or(doc), self.is_pinned_review(th).await)) }
         if review_allows(ty) { return Ok(()) }
         let already_wrote = self.turn_guard(th).is_some_and(|g| g.wrote);
         self.write_guard(th, doc).await?;
@@ -553,5 +557,9 @@ mod tests {
         assert_eq!(review_decision(crate::agents::review_mode::PINNED, false, None), (true, crate::agents::review_mode::PINNED));
         assert_eq!(review_decision("0", false, Some("ok go ahead and fix it")), (false, ""));
         assert_eq!(review_decision("1", false, Some("ok go ahead and fix it")), (false, ""));
+        assert!(!PINNED_REVIEW_NOTE.contains("go ahead"));
+        assert!(REVIEW_NOTE.contains("go ahead"));
+        assert!(!sn::review_refusal_for("board.kicad_pcb", true).contains("go ahead"));
+        assert!(sn::review_refusal_for("board.kicad_pcb", false).contains("go ahead"));
     }
 }

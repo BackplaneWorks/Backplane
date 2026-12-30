@@ -54,7 +54,7 @@ use K::*;
 /// Every variant `change` renames; the test below checks each field against codec's wire names.
 /// Requests to a thing elsewhere: only these may go to a linked machine (thread.delete is not one: law far_no_delete).
 pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "queue.move", "queue.remove", "queue.resume", "queue.steer", "queue.edit",
-    "thread.settle", "thread.unsettle", "thread.back", "thread.rename", "thread.btw", "thread.modes", "thread.planonce", "thread.provider", "thread.effort", "thread.speed", "thread.context", "thread.context.mcp", "sandbox.thread", "bots.space", "bots.routine_run",
+    "thread.settle", "thread.unsettle", "thread.back", "thread.rename", "thread.btw", "thread.modes", "thread.planonce", "thread.provider", "thread.effort", "thread.speed", "thread.review", "thread.context", "thread.context.mcp", "sandbox.thread", "bots.space", "bots.routine_run",
     "thread.create", "thread.fork", "thread.archive", "thread.unarchive", "thread.pin", "thread.unpin",
     "project.add", "project.new", "project.remove", "fs.list", "fs.mkdir", "fs.find", "thread.detach", "todos.edit", "viewer.state", "boards.list",
     // never `kicad.open` (the viewer's "Open the KiCad app instead" opens a synced mirror in local KiCad via kicad/remote.rs::open_for_thread, #2378)
@@ -131,6 +131,13 @@ fn table(variant: &str) -> Option<&'static [(&'static str, K)]> {
 /// The thread whose predicted next prompt this sets (present/suggest.rs): the person's other machines offer it in their boxes too.
 pub(super) fn suggest_thread(c: &Value) -> Option<&str> { c["value"].as_str()?; c["key"].as_str()?.strip_prefix("suggest.").filter(|t| !t.is_empty() && !is(t)) }
 
+/// The thread whose review mode (`review.ro.<thread>`) this sets: mirrored so remote review bars can be seen and toggled.
+pub(super) fn review_thread(c: &Value) -> Option<&str> {
+    let v = c["value"].as_str()?;
+    if !matches!(v, "" | "0" | "1" | "pin") { return None }
+    c["key"].as_str()?.strip_prefix("review.ro.").filter(|t| !t.is_empty() && !is(t))
+}
+
 /// The other setting a mirror needs is an ask's transient checkbox state.
 /// Accept only the index list written by sel_flip, including an empty selection.
 pub(super) fn selection_ask(c: &Value) -> Option<&str> {
@@ -146,6 +153,7 @@ pub(super) fn selection_ask(c: &Value) -> Option<&str> {
 pub fn change(l: &str, c: &Value, origin: &dyn Fn(&str, &str) -> String) -> Option<Value> {
     if c["$"] == "SettingSet" {
         if let Some(t) = suggest_thread(c) { return Some(json!({"$":"SettingSet", "key":format!("suggest.{}", id(l, t)), "value":c["value"], "at":c["at"]})) }
+        if let Some(t) = review_thread(c) { return Some(json!({"$":"SettingSet", "key":format!("review.ro.{}", id(l, t)), "value":c["value"], "at":c["at"]})) }
         let ask = selection_ask(c)?;
         return Some(json!({"$":"SettingSet", "key":format!("ask.sel.{}", id(l, ask)), "value":c["value"], "at":c["at"]}));
     }
@@ -188,6 +196,7 @@ pub fn shared(o: &dyn Owned, c: &Value) -> bool {
         "TaskDelegated" => ts("parent"),
         "TaskStateSet" | "TaskDelivered" => o.task_parent(f("task")).map_or(false, |p| thread_shared(o, &p)) || (o.task_parent(f("task")).is_none() && thread_shared(o, "")),
         "SettingSet" if suggest_thread(c).is_some() => suggest_thread(c).is_some_and(|t| thread_shared(o, t)),
+        "SettingSet" if review_thread(c).is_some() => review_thread(c).is_some_and(|t| thread_shared(o, t)),
         "SettingSet" => selection_ask(c).and_then(|a| o.ask_thread(a)).is_some_and(|t| thread_shared(o, &t)),
         "AskClosed" => o.ask_thread(f("id")).map_or(false, |t| thread_shared(o, &t)) || (o.ask_thread(f("id")).is_none() && thread_shared(o, "")),
         "BotSet" | "BotDeleted" | "RoutineSet" | "RoutineDeleted" | "RoutineFired" | "RoutinePlan" | "RoutineSlot" | "RoutineDone" | "Reminded"
@@ -241,6 +250,16 @@ mod tests {
             assert_eq!(change("p1", &c("t1", v), &same).unwrap(), json!({"$":"SettingSet","key":format!("suggest.{}", id("p1", "t1")),"value":v,"at":1}));
         }
         assert!(!shared(&st(), &c("gone", "x")) && !shared(&st(), &c("p9~tm", "x")) && change("p1", &c("p9~tm", "x"), &same).is_none());
+    }
+    #[test] fn review_mode_setting_goes_to_other_machines_and_toggle_is_allowed() {
+        assert!(may("thread.review"));
+        let c = |t: &str, v: &str| json!({"$":"SettingSet","key":format!("review.ro.{t}"),"value":v,"at":1});
+        for v in ["1", "pin", "0", ""] {
+            assert!(shared(&st(), &c("t1", v)), "{v}");
+            assert_eq!(change("p1", &c("t1", v), &same).unwrap(), json!({"$":"SettingSet","key":format!("review.ro.{}", id("p1", "t1")),"value":v,"at":1}));
+        }
+        assert!(!shared(&st(), &c("t1", "bogus")) && change("p1", &c("t1", "bogus"), &same).is_none());
+        assert!(!shared(&st(), &c("p9~tm", "pin")) && change("p1", &c("p9~tm", "pin"), &same).is_none());
     }
     #[test] fn far_only_threads_here_are_shared() {
         let s = st();

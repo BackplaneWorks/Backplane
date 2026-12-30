@@ -22,10 +22,10 @@ impl Agents {
     /// (Bots, which name a project of their own, are not in the Rust hub yet.)
     pub async fn tool_delegate(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let prompt = s(a, "prompt").to_string();
-        let (t, depth, default_task_effort) = {
+        let (t, depth, default_task_effort, parent_pinned) = {
             let w = self.world().await;
             let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") };
-            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string())
+            (t, w.depth(thread), w.setting(super::quota::TASK_EFFORT_KEY).to_string(), super::review_mode::is_pinned(w.setting(&super::review_mode::review_key(thread))))
         };
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
         if prompt.trim().is_empty() { return fail("prompt is required") }
@@ -50,7 +50,7 @@ impl Agents {
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
         if let Some(error) = self.launch_check(&provider, &model, chosen.as_ref()).await { return (false, error) }
         let speed = match super::speed::arg(&crate::settings::models::info_value(), &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
-        let read_only = a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
+        let read_only = parent_pinned || a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let (now, seq) = (now_s(), self.seq_n());
         let (task, child, depth1) = (hub_id("k", now, seq), hub_id("t", now, seq + 1), depth + 1);
         let title = if s(a, "title").is_empty() { rules::title_of(&prompt) } else { s(a, "title").to_string() };

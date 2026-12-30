@@ -83,6 +83,9 @@ impl Agents {
         if let Err(denial) = crate::enterprise::policy::check_capability(&self.hub.cfg.home, crate::enterprise::policy::Capability::MachinesRemoteFar) {
             return Some(fail(&denial.message));
         }
+        if tool == "thread_launch" && a.get("read_only").and_then(Value::as_bool) == Some(true) {
+            return Some(fail("read_only is only supported for local thread_launch and delegate_task; remote machines do not guarantee pinned review mode"));
+        }
         let args = localized(&link, a);
         if name == "thread_wait" { return Some(self.far_wait(&link, thread, &args).await) }
         // a message to a thread there: one id for every try, so a send whose answer was lost and goes again is taken once
