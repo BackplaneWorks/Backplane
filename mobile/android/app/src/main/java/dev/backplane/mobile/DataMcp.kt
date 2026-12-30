@@ -64,7 +64,8 @@ object DataMcp {
         if (name.isEmpty() || v.isEmpty()) return
         try {
             DataClient.call("secret.set", JSONObject().put("name", name).put("value", v).put("purpose", purpose).put("thread", ""))
-            form.forgetVault(key); error = ""
+            if (form.vault(key) == v) form.forgetVault(key)
+            error = ""
         } catch (e: Exception) { error = e.message ?: Msg.android_secret_refused }
         load()
     }
