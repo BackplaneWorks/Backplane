@@ -48,16 +48,39 @@ impl crate::api::RpcHandler for ComposerPopup {
             let caret = slash::clamp_caret(&draft, raw_caret);
             let seq = p["seq"].as_u64().unwrap_or(0);
             let mut position = crate::data::positional::popup(hub, &thread, &draft, caret).await.unwrap_or(Value::Null);
-            let skills = if position.is_object() && position["mentions"] != true { position["items"].take() } else { crate::statehost::policies().and_then(|pol| {
-                pol.with_state(|st| {
-                    let claude = st.threads.get(&thread).is_none_or(|t| t.provider == "claude");
-                    if slash::typing_at(&draft, caret) {
-                        composer::slash_rows_at(claude, &draft, caret)
-                    } else {
-                        Value::Array(composer::mention::rows_at(st, &thread, &draft, caret))
+            let skills = if position.is_object() && position["mentions"] != true {
+                position["items"].take()
+            } else if !slash::typing_at(&draft, caret) && composer::mention::skill_token_at(&draft, caret).is_some() {
+                let tok = composer::mention::skill_token_at(&draft, caret).unwrap();
+                let facts = crate::statehost::policies().and_then(|pol| {
+                    pol.with_state(|st| composer::mention::skill_facts(st, &thread))
+                });
+                match facts {
+                    Some(facts) => {
+                        let idx = if crate::agents::skills::popup_index_cached(&facts.0) {
+                            crate::agents::skills::popup_index(&facts.0)
+                        } else {
+                            let cwd = facts.0.clone();
+                            tokio::task::spawn_blocking(move || crate::agents::skills::popup_index(&cwd))
+                                .await
+                                .unwrap_or_else(|_| Arc::new(vec![]))
+                        };
+                        Value::Array(composer::mention::skill_rows_from_index(&idx, &facts, tok))
                     }
-                })
-            }).unwrap_or_else(|| Value::Array(vec![])) };
+                    None => Value::Array(vec![]),
+                }
+            } else {
+                crate::statehost::policies().and_then(|pol| {
+                    pol.with_state(|st| {
+                        let claude = st.threads.get(&thread).is_none_or(|t| t.provider == "claude");
+                        if slash::typing_at(&draft, caret) {
+                            composer::slash_rows_at(claude, &draft, caret)
+                        } else {
+                            Value::Array(composer::mention::rows_at(st, &thread, &draft, caret))
+                        }
+                    })
+                }).unwrap_or_else(|| Value::Array(vec![]))
+            };
             vec![json!({"t":"reply","id":id,"ok":true,"result":{"thread":thread,"draft":draft,"caret":caret,"seq":seq,"skills":skills,"position":position}})]
         })
     }

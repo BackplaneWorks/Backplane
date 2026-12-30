@@ -967,7 +967,11 @@ fn diff_node<'a>(
                             {
                                 continue;
                             }
-                            if skip_inv && crate::present::screen::INV_SHOWN_KEYS.contains(&kstr) {
+                            if skip_inv
+                                && crate::present::screen::INV_SHOWN_KEYS.contains(&kstr)
+                                && !sc.old_snap.is_some_and(|s| s.fields.contains_key(kstr))
+                                && !sc.new_snap.is_some_and(|s| s.fields.contains_key(kstr))
+                            {
                                 continue;
                             }
                             if same_core

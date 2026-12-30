@@ -216,6 +216,28 @@ pub(crate) fn try_refs<T>(build: impl FnOnce() -> T) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).ok()
 }
 
+/// Returns the active `$...` skill token at `caret` (pure `&str` slice, no lock), if the token at `caret` starts with `$`.
+pub fn skill_token_at(draft: &str, caret: usize) -> Option<&str> {
+    let (tok_start, tok_end) = token_range_at(draft, caret);
+    let tok = &draft[tok_start..tok_end];
+    tok.starts_with('$').then_some(tok)
+}
+
+/// Compute `$` skill popup rows off-lock from a pre-loaded `popup_index(&cwd)` and `skill_facts`.
+pub fn skill_rows_from_index(
+    index: &[crate::agents::skills::Found],
+    facts: &(String, String, String, String, bool, String),
+    tok: &str,
+) -> Vec<Value> {
+    try_refs(|| {
+        prof!("sigil.rows");
+        let (_cwd, provider, project, bot, isolated, model) = facts;
+        let skills = crate::agents::skills::for_thread(index, provider, model, project, bot);
+        crate::agents::skills::rows(&skills, tok, provider, *isolated)
+    })
+    .unwrap_or_default()
+}
+
 /// The popup rows for the draft in thread `here` at `caret`: `{word, label, desc}` each; empty unless the token at `caret` is a sigil word with something to offer.
 pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> {
     try_refs(|| popup_rows(st, here, draft, caret)).unwrap_or_default()
@@ -691,5 +713,89 @@ mod tests {
         assert!(matches_model_mention("claude/opus", "Opus 5.6 \u{b7} claude-opus-5-6", "5-6"));
         assert!(!matches_model_mention("claude/haiku", "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "haiku 5.2"));
         assert!(!matches_model_mention("claude/opus", "Opus 15.6 \u{b7} claude-opus-15-6", "opus 5.6"));
+    }
+
+    #[test]
+    fn skill_token_and_offlock_rows_parity() {
+        assert_eq!(skill_token_at("$", 1), Some("$"));
+        assert_eq!(skill_token_at("$foo", 4), Some("$foo"));
+        assert_eq!(skill_token_at("run $bar now", 8), Some("$bar"));
+        assert_eq!(skill_token_at("run $bar now", 12), None);
+        assert_eq!(skill_token_at("@bub", 4), None);
+        assert_eq!(skill_token_at(">thread", 7), None);
+        assert_eq!(skill_token_at("/help", 5), None);
+
+        let mut st = State::new();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Demo","root":"/w/nonexistent-bp-skill-parity","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":2})));
+
+        let draft = "use $de";
+        let caret = draft.len();
+        let tok = skill_token_at(draft, caret).unwrap();
+        let facts = skill_facts(&st, "t1");
+        let idx = crate::agents::skills::popup_index(&facts.0);
+        let offlock = skill_rows_from_index(&idx, &facts, tok);
+        let sync = rows_at(&st, "t1", draft, caret);
+        assert_eq!(offlock, sync, "off-lock skill_rows_from_index must match sync rows_at byte-for-byte");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_composer_popup_cold_cwd_state_read() {
+        let base = crate::plat::tmp::dir("bp-skill-bench");
+        let skills_dir = base.join(".claude").join("skills");
+        let _ = std::fs::create_dir_all(&skills_dir);
+        for i in 0..40usize {
+            let sd = skills_dir.join(format!("skill-{i:02}"));
+            let _ = std::fs::create_dir_all(&sd);
+            let _ = std::fs::write(sd.join("SKILL.md"), format!("---\nname: skill-{i:02}\ndescription: Skill number {i}\n---\nBody {i}\n"));
+        }
+        let cwd = base.to_string_lossy().to_string();
+        let mut st = State::new();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Demo","root":cwd,"at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":2})));
+
+        let env = crate::agents::skills::Env {
+            home: cwd.clone(),
+            hub_home: base.join("hub"),
+            kistack: None,
+            codex_home: None,
+        };
+        let draft = "$skill-";
+        let caret = draft.len();
+        let iters = 20usize;
+
+        // BEFORE: cold filesystem walk (`skills::index`) + `for_thread` + `rows` all ran inside `state.read`
+        let mut before_ns = 0u128;
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            let tok = skill_token_at(draft, caret).unwrap();
+            let facts = skill_facts(&st, "t1");
+            let idx = crate::agents::skills::index(&env, &facts.0);
+            std::hint::black_box(skill_rows_from_index(&idx, &facts, tok));
+            before_ns += t0.elapsed().as_nanos();
+        }
+
+        // AFTER: only `skill_facts` runs inside `state.read`; `skills::index` + `skill_rows_from_index` run off-lock
+        let mut after_lock_ns = 0u128;
+        let mut after_total_ns = 0u128;
+        for _ in 0..iters {
+            let tok = skill_token_at(draft, caret).unwrap();
+            let t0 = std::time::Instant::now();
+            let facts = skill_facts(&st, "t1");
+            after_lock_ns += t0.elapsed().as_nanos();
+            let idx = crate::agents::skills::index(&env, &facts.0);
+            std::hint::black_box(skill_rows_from_index(&idx, &facts, tok));
+            after_total_ns += t0.elapsed().as_nanos();
+        }
+
+        let b_ms = before_ns as f64 / 1e6 / iters as f64;
+        let al_ms = after_lock_ns as f64 / 1e6 / iters as f64;
+        let at_ms = after_total_ns as f64 / 1e6 / iters as f64;
+        assert!(al_ms < 0.05, "state.read hold must be < 0.05 ms, got {al_ms:.4} ms");
+        eprintln!(
+            "BENCH Target2 (ComposerPopup $ cold-cwd state.read hold): before={b_ms:.3}ms after_state_read={al_ms:.4}ms ({:.1}x) total_offlock={at_ms:.3}ms",
+            b_ms / al_ms.max(0.00001),
+        );
     }
 }
