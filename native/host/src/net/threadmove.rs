@@ -129,6 +129,34 @@ async fn git_out(root: &Path, args: &[&str]) -> Option<std::process::Output> {
         .ok()
 }
 
+// numstat names are relative to the repository top, even from a subproject.
+// Leave missing files and unrecognized paths to the ordinary text diff.
+async fn small_binary_patch(root: &Path) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let stat = git_out(root, &["diff", "--numstat", "--no-renames", "-z", "HEAD"]).await?;
+    if !stat.status.success() { return None }
+    let files: Vec<&[u8]> = stat.stdout.split(|&b| b == 0).filter_map(|row| row.strip_prefix(b"-\t-\t")).collect();
+    if files.is_empty() { return None }
+    let top = git_out(root, &["rev-parse", "--show-toplevel"]).await?;
+    if !top.status.success() { return None }
+    let top = Path::new(std::str::from_utf8(&top.stdout).ok()?.trim_end_matches(['\r', '\n']));
+    let mut left = MAX_PATCH_BYTES as u64;
+    for file in files {
+        let meta = tokio::fs::symlink_metadata(top.join(std::str::from_utf8(file).ok()?)).await.ok()?;
+        if !meta.is_file() { return None }
+        left = left.checked_sub(meta.len())?;
+    }
+    // Encoding or concurrent edits can still push the result over the limit.
+    let mut child = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git")
+        .args(["diff", "--binary", "HEAD"]).current_dir(root)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
+        .kill_on_drop(true).spawn().ok()?;
+    let mut bytes = Vec::new();
+    child.stdout.take()?.take(MAX_PATCH_BYTES as u64 + 1).read_to_end(&mut bytes).await.ok()?;
+    if bytes.len() > MAX_PATCH_BYTES || !child.wait().await.ok()?.success() { return None }
+    Some(bytes)
+}
+
 /// Capture git branch, base commit, uncommitted diff (capped to `MAX_PATCH_BYTES`), and untracked files.
 pub async fn capture_git(root: &Path) -> GitSnapshot {
     if root.as_os_str().is_empty() || !root.is_dir() {
@@ -166,11 +194,11 @@ pub async fn capture_git(root: &Path) -> GitSnapshot {
         }
     }
 
-    let diff_bytes = git_out(root, &["diff", "HEAD"])
-        .await
-        .filter(|o| o.status.success())
-        .map(|o| o.stdout)
-        .unwrap_or_default();
+    let diff_bytes = match small_binary_patch(root).await {
+        Some(bytes) => bytes,
+        None => git_out(root, &["diff", "HEAD"]).await
+            .filter(|o| o.status.success()).map(|o| o.stdout).unwrap_or_default(),
+    };
     let dirty = !diff_bytes.is_empty() || !status_out.trim().is_empty();
     let (patch, truncated) = if diff_bytes.len() > MAX_PATCH_BYTES {
         let s = String::from_utf8_lossy(&diff_bytes[..MAX_PATCH_BYTES]).into_owned();
@@ -1293,6 +1321,30 @@ mod tests {
         };
         init_repo(&dir_a);
         init_repo(&dir_b);
+
+        // Plain git diff only says the binary files differ. The receiver needs the bytes.
+        std::fs::write(dir_a.join("hello.txt"), b"data\0new").unwrap();
+        let binary = capture_git(&dir_a).await;
+        let applied = apply_or_save_patch(&dir_b, &home_b, "t-bin", &binary).await;
+        assert_eq!(applied.status_word(), "applied", "{applied:?}");
+        assert_eq!(std::fs::read(dir_b.join("hello.txt")).unwrap(), b"data\0new");
+        std::fs::write(dir_b.join("hello.txt"), "line 1\nline 2\n").unwrap();
+
+        // A large image sorts before the text. Preserve the complete text patch.
+        let image = dir_a.join("a.bin");
+        std::fs::write(&image, vec![0u8; MAX_PATCH_BYTES + 1]).unwrap();
+        assert!(git_out(&dir_a, &["add", "a.bin"]).await.unwrap().status.success());
+        std::fs::write(dir_a.join("hello.txt"), "edited after picture\n").unwrap();
+        assert!(small_binary_patch(&dir_a).await.is_none());
+        let plain = capture_git(&dir_a).await;
+        assert!(!plain.truncated && plain.patch.contains("edited after picture"));
+        assert!(!plain.patch.contains("GIT binary patch"));
+        // Even a small image cannot displace text when the combined diff is too large.
+        std::fs::write(&image, b"data\0").unwrap();
+        std::fs::write(dir_a.join("hello.txt"), "x".repeat(MAX_PATCH_BYTES)).unwrap();
+        assert!(small_binary_patch(&dir_a).await.is_none());
+        assert!(git_out(&dir_a, &["reset", "HEAD", "--", "a.bin"]).await.unwrap().status.success());
+        std::fs::remove_file(image).unwrap();
 
         // Make a dirty edit on Machine A
         std::fs::write(dir_a.join("hello.txt"), "line 1\nline 2 edited on A\n").unwrap();
