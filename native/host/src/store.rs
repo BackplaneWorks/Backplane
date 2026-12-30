@@ -173,6 +173,7 @@ struct Inner {
     held: std::sync::RwLock<std::collections::HashSet<usize>>,
     /// Opened by `open_read_only`: nothing here writes, and this says whether what was read still stands.
     only: Option<Seen>,
+    opened: std::time::Instant,
     rows: std::sync::Mutex<RowCache>,
     att: std::sync::Mutex<AttachCache>,
     #[cfg(test)]
@@ -301,6 +302,7 @@ impl Store {
                 len: std::sync::atomic::AtomicUsize::new(init_len),
                 held: std::sync::RwLock::new(held),
                 only,
+                opened: std::time::Instant::now(),
                 rows: Default::default(),
                 att: Default::default(),
                 #[cfg(test)]
@@ -911,9 +913,20 @@ impl Store {
     pub fn append(&self, line: &str) -> Result<()> { self.append_many(&[line]).map(|_| ()) }
 
     /// Compact the oldest prefix of active `events.jsonl` into seekable multi-frame zstd segments
-    /// under `<home>/events-archive/` using the default environment-aware policy.
+    /// under `<home>/events-archive/` using the default environment-aware policy. A home without an archive waits for its first one (`archive::first_waits`),
+    /// whatever its size, so a home that is small now has waited long before it is big; and it never gets it in a hub's first minutes (`archive::FIRST_UP`).
     pub fn compact_default(&self) -> Result<CompactReport> {
-        self.compact(&CompactConfig::from_env())
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.compact_due(&CompactConfig::from_env(), now, self.inner.opened.elapsed())
+    }
+    /// `now`: the clock, in seconds. `up`: how long this store has been open, which no clock changes.
+    fn compact_due(&self, cfg: &CompactConfig, now: u64, up: std::time::Duration) -> Result<CompactReport> {
+        if self.inner.only.is_some() { return Ok(CompactReport::default()) }
+        let none = self.inner.idx.read().unwrap().archive.segment_count() == 0;
+        if none && (archive::first_waits(&self.inner.path, now, cfg.first_wait_secs).context("the wait for the first archive")? || cfg.first_wait_secs > 0 && up < archive::FIRST_UP) {
+            return Ok(CompactReport::default());
+        }
+        self.compact(cfg)
     }
 
     /// Compact active `events.jsonl` when it exceeds `cfg.trigger_bytes`, keeping the newest
@@ -1211,7 +1224,7 @@ mod tests {
         let p = tmp("corrupt"); std::fs::write(&p, "{\"$\":\"A\",\"at\":1}\n{\"x\":\"\\é \\u0041\"}\n\0\0\0\0\n{\"$\":\"B\",\"at\":2}\n").unwrap();
         let s = Store::open(&p).unwrap(); assert_eq!(s.len(), 2, "the good lines"); assert_eq!(s.bad, 2);
     }
-    fn small_cut() -> CompactConfig { CompactConfig { trigger_bytes: 1, hot_target_bytes: 2000, segment_bytes: 4096, frame_bytes: 1024, min_archive_bytes: 1 } }
+    fn small_cut() -> CompactConfig { CompactConfig { trigger_bytes: 1, hot_target_bytes: 2000, segment_bytes: 4096, frame_bytes: 1024, min_archive_bytes: 1, first_wait_secs: 0 } }
     fn tree(d: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
         let mut out = std::collections::BTreeMap::new(); let mut todo = vec![d.to_path_buf()];
         while let Some(d) = todo.pop() { for e in std::fs::read_dir(d).unwrap().flatten() { if e.path().is_dir() { todo.push(e.path()) } else { out.insert(e.path(), std::fs::read(e.path()).unwrap()); } } }
@@ -1413,7 +1426,63 @@ mod tests {
             segment_bytes: 6 * 1024,
             frame_bytes: 2 * 1024,
             min_archive_bytes: 2 * 1024,
+            first_wait_secs: 0,
         }
+    }
+
+    const DAY: u64 = 86400;
+    const UP: std::time::Duration = archive::FIRST_UP;
+    /// `small_cfg` with the wait a home without an archive has.
+    fn waiting_cfg() -> CompactConfig { CompactConfig { first_wait_secs: archive::DEFAULT_FIRST_WAIT_SECS, ..small_cfg() } }
+
+    #[test]
+    fn a_home_from_before_archives_keeps_its_whole_log_for_a_week() {
+        let d = tmp_dir("first-wait"); let p = d.join("events.jsonl"); let now = 1_800_000_000;
+        let orig = synth_log_bytes(250); std::fs::write(&p, &orig).unwrap();
+        // the update: no archive, at the first round, at every later one and after a restart; the wait goes on through a thrown-away `ckpt/`
+        let s = Store::open(&p).unwrap(); let whole = s.all(); s.save_index().unwrap();
+        for at in [now, now + 120, now + 3 * DAY] { assert!(!s.compact_due(&waiting_cfg(), at, UP).unwrap().compacted); }
+        s.append("{\"$\":\"X\",\"at\":9}").unwrap(); drop(s);
+        std::fs::remove_dir_all(crate::ckpt::dir(&p)).unwrap();
+        let s = Store::open(&p).unwrap(); assert!(!s.compact_due(&waiting_cfg(), now + 7 * DAY - 1, UP).unwrap().compacted); drop(s);
+        // going back: a hub that reads `events.jsonl` alone finds every line it wrote, and what was added since
+        assert!(!archive::archive_dir(&p).exists()); assert!(std::fs::read(&p).unwrap().starts_with(&orig));
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(b"{\"$\":\"Old\",\"at\":10}\n").unwrap();
+        // and forward again, a week gone by: archived, with every line of both
+        let s = Store::open(&p).unwrap(); assert!(s.compact_due(&waiting_cfg(), now + 8 * DAY, UP).unwrap().compacted);
+        let now_has = s.all(); assert_eq!(now_has.len(), whole.len() + 2); assert!(now_has.starts_with(&whole)); assert!(now_has.last().unwrap().contains("Old"));
+    }
+    #[test]
+    fn a_home_with_an_archive_does_not_wait() {
+        let d = tmp_dir("first-had"); let p = d.join("events.jsonl"); std::fs::write(&p, synth_log_bytes(250)).unwrap();
+        let s = Store::open(&p).unwrap(); assert!(s.compact(&small_cfg()).unwrap().compacted);
+        for i in 0..200 { s.append(&format!("{{\"$\":\"X\",\"text\":\"{}\",\"at\":{i}}}", "y".repeat(80))).unwrap(); }
+        let s = { drop(s); Store::open(&p).unwrap() };
+        assert!(s.compact_due(&waiting_cfg(), 1_800_000_000, std::time::Duration::from_secs(10)).unwrap().compacted); assert!(!d.join(archive::SINCE_FILE).exists(), "nothing to note");
+    }
+    #[test]
+    fn a_first_archive_is_never_made_in_a_hubs_first_minutes() {
+        let sec = std::time::Duration::from_secs; let now = 1_800_000_000;
+        let d = tmp_dir("first-up"); let p = d.join("events.jsonl"); let orig = synth_log_bytes(250); std::fs::write(&p, &orig).unwrap();
+        // updated and gone back more than a week ago; now the second update
+        for note in ["over".to_string(), (now - 8 * DAY).to_string()] {
+            std::fs::write(d.join(archive::SINCE_FILE), &note).unwrap();
+            let s = Store::open(&p).unwrap();
+            for up in [10, 30, 599] { assert!(!s.compact_due(&waiting_cfg(), now, sec(up)).unwrap().compacted, "{note}, {up} s"); }
+            drop(s); assert!(!archive::archive_dir(&p).exists()); assert_eq!(std::fs::read(&p).unwrap(), orig, "{note}: going back shows everything");
+        }
+        let s = Store::open(&p).unwrap(); assert!(s.compact_due(&waiting_cfg(), now, UP).unwrap().compacted, "ten minutes on");
+        // a home with an archive has no such wait
+        for i in 0..200 { s.append(&format!("{{\"$\":\"X\",\"text\":\"{}\",\"at\":{i}}}", "y".repeat(80))).unwrap(); }
+        let s = { drop(s); Store::open(&p).unwrap() }; assert!(s.compact_due(&waiting_cfg(), now, sec(10)).unwrap().compacted);
+    }
+    #[test]
+    fn a_small_new_home_has_waited_by_the_time_it_is_big() {
+        let d = tmp_dir("first-new"); let p = d.join("events.jsonl"); let s = Store::open(&p).unwrap(); let now = 1_800_000_000;
+        s.append("{\"$\":\"X\",\"at\":1}").unwrap();
+        for day in 0..=8 { assert!(!s.compact_due(&waiting_cfg(), now + day * DAY, UP).unwrap().compacted, "too small"); }
+        for i in 0..200 { s.append(&format!("{{\"$\":\"X\",\"text\":\"{}\",\"at\":{i}}}", "y".repeat(80))).unwrap(); }
+        assert!(s.compact_due(&waiting_cfg(), now + 400 * DAY, UP).unwrap().compacted, "the first round that finds it big");
     }
 
     #[test]
