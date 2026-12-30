@@ -237,7 +237,7 @@ pub async fn fix_serve_root_required(hub: &Arc<Hub>, ts: &dyn Tailscale, mode: &
             let token = std::fs::read_to_string(hub.cfg.home.join("token")).unwrap_or_default().trim().to_string();
             if let HttpsOutcome::Ready(link) = https_detailed(ts, &routes, port, &token).await {
                 let clean = link.trim_end_matches(&format!("/#token={token}")).to_string();
-                println!("Backplane over HTTPS on your tailnet: {clean} (pair in Settings)");
+                { use std::io::Write; let _ = writeln!(std::io::stdout(), "Backplane over HTTPS on your tailnet: {clean} (pair in Settings)"); }
                 hub.set_info("tailnet", "https").await;
                 hub.set_info("tailscale", "reachable").await;
                 https_url = Some(clean);

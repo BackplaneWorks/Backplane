@@ -2,6 +2,7 @@
 // Windows: a window program, not a console one, so starting it (Explorer, the Start menu, the guard) opens no console window beside it.
 // What it prints still reaches a file or pipe it is given (the tests, `--exit-after` runs).
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#[macro_use] #[path = "../../logline.rs"] mod logline;
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof;
 #[path = "../../build_version.rs"] mod build_version;
 mod art;

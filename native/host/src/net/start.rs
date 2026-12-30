@@ -110,7 +110,7 @@ pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: b
                         if https {
                             match super::listener::https_detailed(&super::listener::Cli, &r2, port, &token).await {
                                 super::listener::HttpsOutcome::Ready(link) => {
-                                    println!("Backplane over HTTPS on your tailnet: {} (pair in Settings)", link.trim_end_matches(&format!("/#token={token}")));
+                                    { use std::io::Write; let _ = writeln!(std::io::stdout(), "Backplane over HTTPS on your tailnet: {} (pair in Settings)", link.trim_end_matches(&format!("/#token={token}"))); }
                                     h.set_info("tailscale.serve401", "").await;
                                     h.set_info("tailnet", "https").await; state = "reachable";
                                     h.bump_views();
