@@ -73,7 +73,13 @@ private struct DBar: ViewModifier {
                 }
                 if back {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { dismiss() } label: { Image(systemName: "chevron.left").foregroundStyle(BackplaneDesign.dim) }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
+                        Button { dismiss() } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(BackplaneDesign.text)
+                                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
                     }.dflat()
                 }
                 ToolbarItem(placement: .principal) {
@@ -82,10 +88,13 @@ private struct DBar: ViewModifier {
                             Text(title).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
                             if let tap = onSubtitleTap {
                                 Button(action: tap) {
-                                    HStack(spacing: 2) {
+                                    HStack(spacing: 3) {
                                         Text(sub).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
                                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
                                     }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + sub))
@@ -94,8 +103,9 @@ private struct DBar: ViewModifier {
                                 Text(sub).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
                             }
                         }
+                        .dChromeCap()
                     } else {
-                        Text(title).dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                        Text(title).dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail).dChromeCap()
                     }
                 }.dflat()
             }
@@ -181,7 +191,7 @@ struct DButton: ButtonStyle {
         let solid = primary && enabled
         configuration.label.dui(compact ? 12 : 14, weight: .semibold).lineLimit(lines)
             .foregroundStyle(solid ? BackplaneDesign.onAccent : !enabled ? BackplaneDesign.faint : danger ? BackplaneDesign.bad : BackplaneDesign.text)
-            .padding(.horizontal, compact ? 10 : 14).padding(.vertical, lines > 1 ? 6 : 0).frame(minHeight: compact ? 30 : 44)
+            .padding(.horizontal, compact ? 12 : 14).padding(.vertical, lines > 1 ? 6 : 0).frame(minHeight: compact ? 36 : 44)
             .background(solid ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
             .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(solid ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
             .opacity(configuration.isPressed ? 0.7 : 1).contentShape(RoundedRectangle(cornerRadius: DRadius.control))

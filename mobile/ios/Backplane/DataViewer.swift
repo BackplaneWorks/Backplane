@@ -461,45 +461,52 @@ struct DataViewerView: View {
             .background(BackplaneDesign.panel)
             .dChromeCap()
             if !railState.disabledWhy.isEmpty {
-                Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
                     .background(BackplaneDesign.background).accessibilityIdentifier("data.vtab.why")
             }
             DLine()
             if let backends = files?.edaBackends, backends.count > 1, ["Board", "Schematic", "3D", "Split"].contains(tab) {
-                HStack(spacing: 6) {
-                    Text(Tr.k("eda.backend")).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                    Spacer()
-                    ForEach(backends, id: \.self) { b in
-                        let on = files?.cad == b
-                        Button {
-                            guard !on else { return }
-                            Task {
-                                if let updated = await client.setViewerEda(thread.id, backend: b) {
-                                    guard scope == preference else { return }
-                                    linkedBoard = ""
-                                    sheetPick = ""
-                                    target = nil
-                                    accept(updated, scope: scope)
-                                    railRefreshTick += 1
+                HStack(spacing: 8) {
+                    Text(Tr.k("eda.backend")).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(backends, id: \.self) { b in
+                                let on = files?.cad == b
+                                Button {
+                                    guard !on else { return }
+                                    Task {
+                                        if let updated = await client.setViewerEda(thread.id, backend: b) {
+                                            guard scope == preference else { return }
+                                            linkedBoard = ""
+                                            sheetPick = ""
+                                            target = nil
+                                            accept(updated, scope: scope)
+                                            railRefreshTick += 1
+                                        }
+                                    }
+                                } label: {
+                                    Text(b == "kicad" ? Tr.t("KiCad") : b)
+                                        .dmono(12, bold: on)
+                                        .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
+                                        .padding(.horizontal, 12)
+                                        .frame(minWidth: 44, minHeight: 36)
+                                        .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+                                        .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("data.viewer.eda.\(b)")
+                                .accessibilityAddTraits(on ? [.isSelected] : [])
                             }
-                        } label: {
-                            Text(b == "kicad" ? Tr.t("KiCad") : b)
-                                .dmono(12)
-                                .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.pill))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("data.viewer.eda.\(b)")
-                        .accessibilityAddTraits(on ? [.isSelected] : [])
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(BackplaneDesign.panel)
+                .dChromeCap()
                 DLine()
             }
             let board = files?.board(boardPick)
@@ -826,16 +833,16 @@ struct DataPickerHead: View {
             }
             Button(action: press) {
                 HStack(spacing: 10) {
-                    Text(what.uppercased()).dmono(10).foregroundStyle(BackplaneDesign.dim)
+                    Text(what.uppercased()).dmono(10).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(name).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(2)
+                        Text(name).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                         if !sub.isEmpty { Text(sub).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.head) }
-                    }
-                    Spacer(minLength: 0)
-                    Text(Tr.t("Change")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent)
+                    }.layoutPriority(1)
+                    Spacer(minLength: 4)
+                    Text(Tr.t("Change")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent).fixedSize(horizontal: true, vertical: false)
                 }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
-        }.overlay(alignment: .bottom) { DLine() }
+        }.background(BackplaneDesign.panel).overlay(alignment: .bottom) { DLine() }.dChromeCap()
     }
 }
 /// `path`: a sheet's parent path ("Power / Regulators"), shown in place of `sub` while a search lists the rows flat.
@@ -848,9 +855,23 @@ struct DataPickerList: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(spacing: 0) {
-            HStack { Text(title.uppercased()).dmono(11).foregroundStyle(BackplaneDesign.dim); Spacer(); Button { dismiss() } label: { Text(Tr.t("Done")).dmono(13, bold: true).foregroundStyle(BackplaneDesign.accent) } }
-                .padding(.horizontal, 14).frame(height: 48)
-            if search { TextField(Tr.t("Search"), text: $q).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().padding(10).background(BackplaneDesign.panel).padding(.horizontal, 14).padding(.bottom, 6) }
+            HStack {
+                Text(title.uppercased()).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                Spacer()
+                Button { dismiss() } label: {
+                    Text(Tr.t("Done")).dmono(13, bold: true).foregroundStyle(BackplaneDesign.accent)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14).frame(minHeight: 48)
+            if search {
+                TextField(Tr.t("Search"), text: $q)
+                    .dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .padding(.horizontal, 12).frame(minHeight: 44)
+                    .dbox(fill: BackplaneDesign.panel)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+            }
             DLine()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -1093,25 +1114,25 @@ struct DataPlotTab: View {
 
     @ViewBuilder private func controls(_ frame: PlotFrame, bits: UInt32, present: Set<Int>) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 if let l = layers {
                     chip(Tr.t(l.layerHead), id: "data.viewer.layers", on: l.layerMode > 0 || menu) { refs = nil; menu.toggle() }
                 }
-                Button { cameraController.fit() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }
+                Button { cameraController.fit() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44).contentShape(Rectangle()) }
                     .accessibilityLabel(Tr.k("viewer.fit")).accessibilityIdentifier("design.fit")
                 if kind != "gerbers" {
-                    Button { menu = false; refs = nil; searching = true } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44) }
+                    Button { menu = false; refs = nil; searching = true } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle()) }
                         .accessibilityLabel(Tr.k("common.search")).accessibilityIdentifier("design.search")
                     if reviewing {
                         Button { menu = false; refs = nil; clearPick(); drafts[frame.key] = DesignDraft(key: frame.key) } label: {
-                            Image(systemName: "pencil.and.scribble").frame(width: 44, height: 44)
+                            Image(systemName: "pencil.and.scribble").frame(width: 44, height: 44).contentShape(Rectangle())
                         }.accessibilityLabel(Tr.k("gpui.redline.open")).accessibilityIdentifier("design.markup")
                         Button {
                             if let c = cameraController.canvas {
                                 let m = c.viewport.mm(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
                                 note = DesignNote(x: Double(m[0]), y: Double(m[1]))
                             }
-                        } label: { Image(systemName: "bubble.left").frame(width: 44, height: 44) }
+                        } label: { Image(systemName: "bubble.left").frame(width: 44, height: 44).contentShape(Rectangle()) }
                             .accessibilityLabel(Tr.k("native.review.comment")).accessibilityIdentifier("design.comment")
                     }
                     if comparing.isEmpty {
@@ -1120,13 +1141,17 @@ struct DataPlotTab: View {
                         chip(Tr.t("Close compare"), id: "data.viewer.compare.close", on: true) { close() }
                     }
                 }
-            }.background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.control))
-        }.fixedSize(horizontal: false, vertical: true).padding(6)
-        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, 54).padding(.leading, 6) }
-        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, 54).padding(.leading, 6) }
+            }
+            .padding(.horizontal, 4)
+            .background(BackplaneDesign.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: DRadius.control))
+            .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.line, lineWidth: 1))
+        }.fixedSize(horizontal: false, vertical: true).padding(8).dChromeCap()
+        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, 58).padding(.horizontal, 8) }
+        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, 58).padding(.horizontal, 8) }
     }
     private func chip(_ label: String, id: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
-        Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)) }
+        Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
             .accessibilityIdentifier(id)
     }
     /// A press: the hub answers what it does; a comparison on show keeps its marks to the active layer.
@@ -1177,12 +1202,16 @@ struct DataLayerMenu: View {
                     }
                 }
                 if layers.layerReset {
-                    Button { act("reset", "") } label: { Text(Tr.t("Reset layers")).font(.system(.footnote, design: .monospaced)).foregroundStyle(BackplaneDesign.accent) }
-                        .accessibilityIdentifier("data.layer.reset")
+                    Button { act("reset", "") } label: {
+                        Text(Tr.t("Reset layers")).font(.system(.footnote, design: .monospaced)).foregroundStyle(BackplaneDesign.accent)
+                            .frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("data.layer.reset")
                 }
             }.padding(8)
         }
-        .frame(maxHeight: 420).fixedSize(horizontal: true, vertical: false).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(.secondary.opacity(0.4))).accessibilityIdentifier("data.layer.menu")
+        .frame(maxWidth: 320, maxHeight: 420).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1)).accessibilityIdentifier("data.layer.menu")
     }
 }
 
@@ -1192,16 +1221,26 @@ struct DataRefMenu: View {
     let pick: (String) -> Void
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if rows.isEmpty { Text(Tr.t("No versions to compare with")).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary) }
+            VStack(alignment: .leading, spacing: 2) {
+                if rows.isEmpty { Text(Tr.t("No versions to compare with")).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(8) }
                 ForEach(rows, id: \.self) { r in
                     Button { pick(r.commit) } label: {
-                        HStack(spacing: 8) { Text(Tr.t(r.kind)).foregroundStyle(.secondary); Text(r.label) }.font(.system(.footnote, design: .monospaced))
-                    }.accessibilityIdentifier("data.compare.\(r.commit)")
+                        HStack(spacing: 8) {
+                            Text(Tr.t(r.kind)).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: true, vertical: false)
+                            Text(r.label).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.system(.footnote, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("data.compare.\(r.commit)")
                 }
             }.padding(8)
         }
-        .frame(maxHeight: 420).fixedSize(horizontal: true, vertical: false).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(.secondary.opacity(0.4))).accessibilityIdentifier("data.compare.menu")
+        .frame(maxWidth: 320, maxHeight: 420).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1)).accessibilityIdentifier("data.compare.menu")
     }
 }
 
@@ -1462,7 +1501,10 @@ private struct CADViewerHUD: View {
                         CADTriadView(triad: triad, activePreset: activePreset)
                         Spacer(minLength: 4)
                         VStack(alignment: .trailing, spacing: 6) {
-                            utilityBar
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                utilityBar
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
                             if openPopover == .shading { shadingPopover }
                             if openPopover == .bodies && bodies.count > 1 { bodiesPopover }
                         }
@@ -1470,11 +1512,14 @@ private struct CADViewerHUD: View {
                     Spacer(minLength: 0)
                     // Bottom row: thumb-reachable view presets + Fit
                     if !suppressBottomBar {
-                        HStack {
-                            if isLandscape { Spacer(minLength: 0) }
-                            presetBar
-                            if !isLandscape { EmptyView() }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack {
+                                if isLandscape { Spacer(minLength: 0) }
+                                presetBar
+                            }
+                            .frame(maxWidth: .infinity, alignment: isLandscape ? .trailing : .center)
                         }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.top, 10)
@@ -2443,15 +2488,16 @@ struct DataFilesTab: View {
         VStack(spacing: 0) {
             if let p = preview { DataFilePreview(client: client, thread: thread, path: p, line: previewLine) { preview = nil; previewLine = 0 }.id(p) }
             else {
-                HStack(spacing: 8) {
+                HStack(spacing: 4) {
                     if !dir.isEmpty {
                         Button { dir = dir.split(separator: "/").dropLast().joined(separator: "/") } label: {
-                            Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold)).foregroundStyle(BackplaneDesign.accent).frame(width: 32, height: 32)
+                            Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold)).foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("data.files.up")
                     }
                     Text(dir.isEmpty ? rootLabel : rootLabel + " / " + dir).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle)
+                        .padding(.leading, dir.isEmpty ? 14 : 0)
                     Spacer()
-                }.padding(.horizontal, 14).frame(minHeight: 40).background(BackplaneDesign.panel).dChromeCap()
+                }.padding(.trailing, 14).frame(minHeight: 44).background(BackplaneDesign.panel).dChromeCap()
                 DLine()
                 if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).dui(13).padding(12) }
                 if let l = list {
@@ -2541,13 +2587,15 @@ struct DataQuickEdit: View {
                 }
             }
             if conflict != nil {
-                HStack {
-                    Text(Tr.t("The file changed on disk since it was opened")).dui(12).foregroundStyle(BackplaneDesign.bad)
-                    Spacer()
-                    Button(Tr.t("Reload")) { Task { await reload() } }.buttonStyle(DButton(compact: true))
-                    Button(Tr.t("Overwrite")) { Task { await save(over: true) } }.buttonStyle(DButton(compact: true))
-                }.disabled(busy).padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.bad.opacity(0.12))
-            } else if !note.isEmpty { Text(note).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12) }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(Tr.t("The file changed on disk since it was opened")).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button(Tr.t("Reload")) { Task { await reload() } }.buttonStyle(DButton(compact: true))
+                        Button(Tr.t("Overwrite")) { Task { await save(over: true) } }.buttonStyle(DButton(danger: true, compact: true))
+                        Spacer(minLength: 0)
+                    }
+                }.disabled(busy).padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.bad.opacity(0.12))
+            } else if !note.isEmpty { Text(note).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 6) }
             else if saved && !dirty { Text(Tr.t("Saved")).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12) }
             Divider()
             if editing {
@@ -2611,16 +2659,16 @@ struct DataFilePreview: View {
     @State private var editorPreview: Data?
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 8) {
                 Button { close() } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left").font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
                         Text(path.split(separator: "/").last.map(String.init) ?? path).dui(15, weight: .semibold).lineLimit(1).truncationMode(.middle)
                     }
                     .foregroundStyle(BackplaneDesign.text)
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("data.preview.back")
-                Spacer()
+                Spacer(minLength: 4)
                 EditorMenu(client: client, thread: thread.id, path: path, line: line)
                 if let d = editorPreview ?? data, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
                     Button(streamed(previewHTML ? Tr.t("Source") : Tr.t("Preview"))) { previewHTML.toggle() }
@@ -2628,6 +2676,8 @@ struct DataFilePreview: View {
                         .accessibilityIdentifier("data.preview.html.toggle")
                 }
             }
+            .padding(.horizontal, 12)
+            .background(BackplaneDesign.panel)
             FlowRow {
                 // the file itself, to keep or open in another app (docs/file-links.md: the Files tab's Download, `/files/get`)
                 Button(Tr.t("Download")) { DDownloads.shared.project(thread: thread.id, path: path) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.download")
@@ -2637,7 +2687,7 @@ struct DataFilePreview: View {
                 // the OS share sheet with the file itself (Open in / Share)
                 if let d = data { ShareLink(item: DSharedFile(name: path.split(separator: "/").last.map(String.init) ?? path, data: d), preview: SharePreview(path.split(separator: "/").last.map(String.init) ?? path)) { Text(Tr.t("Share")) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.share") }
             }
-            .padding(.horizontal, 12).background(BackplaneDesign.panel)
+            .padding(.horizontal, 12).padding(.bottom, 8).background(BackplaneDesign.panel)
             Divider()
             if failed { Text(Tr.t("This file could not be read.")).foregroundStyle(BackplaneDesign.bad).padding(16) }
             else if let d = editorPreview ?? data {
@@ -2858,13 +2908,20 @@ struct DataDiffTab: View {
     private var canAct: Bool { !(diff?.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && (diff?.nogit.isEmpty ?? false) && !acting && !thread.id.contains("~") }
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Text(Tr.t("CHANGES")).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary); Spacer()
-                Button(Tr.t("Commit & push")) { asking = "commit_push" }.disabled(!canAct).accessibilityIdentifier("data.diff.commit")
-                Button(Tr.k("android.diff.pr")) { asking = "commit_push_pr" }.disabled(!canAct).accessibilityIdentifier("data.diff.pr")
-                Button(Tr.t("Refresh")) { n += 1 }.accessibilityIdentifier("data.diff.refresh")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(Tr.t("CHANGES")).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                    Spacer()
+                    Button(Tr.t("Refresh")) { n += 1 }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.diff.refresh")
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button(Tr.t("Commit & push")) { asking = "commit_push" }.buttonStyle(DButton(primary: true, compact: true)).disabled(!canAct).accessibilityIdentifier("data.diff.commit")
+                        Button(Tr.k("android.diff.pr")) { asking = "commit_push_pr" }.buttonStyle(DButton(compact: true)).disabled(!canAct).accessibilityIdentifier("data.diff.pr")
+                    }
+                }
             }
-                .padding(8).background(BackplaneDesign.panel)
+            .padding(.horizontal, 12).padding(.vertical, 8).background(BackplaneDesign.panel).dChromeCap()
             if !said.isEmpty { Text(verbatim: streamed(said)).dmono(11).foregroundStyle(saidBad || said.split(separator: "\n").contains { $0.hasPrefix("error") } ? BackplaneDesign.bad : BackplaneDesign.dim).textSelection(.enabled).lineLimit(6)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("data.diff.said") }
             Divider()
@@ -3018,9 +3075,19 @@ struct DataReviewTab: View {
     @State private var page = "Checks"
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) { ForEach(["Checks", "BOM", "Comments", "Release"], id: \.self) { p in
-                Button(streamed(Tr.t(p))) { page = p }.buttonStyle(.bordered).tint(p == page ? BackplaneDesign.accent : .secondary).accessibilityIdentifier("data.review.page." + p) } ; Spacer() }
-                .padding(8).background(BackplaneDesign.panel)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(["Checks", "BOM", "Comments", "Release"], id: \.self) { p in
+                        Button(streamed(Tr.t(p))) { page = p }
+                            .buttonStyle(DButton(primary: p == page, compact: true))
+                            .accessibilityAddTraits(p == page ? .isSelected : [])
+                            .accessibilityIdentifier("data.review.page." + p)
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+            .background(BackplaneDesign.panel)
+            .dChromeCap()
             Divider()
             switch page {
             case "BOM": DataReportPage(client: client, thread: thread, kind: "bom", ticks: false)
@@ -3043,7 +3110,7 @@ struct DataReportPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Button(streamed(Tr.t(ticks ? "Run checks" : "Refresh"))) { run += 1 }.buttonStyle(.bordered).accessibilityIdentifier("data.review.run")
+                Button(streamed(Tr.t(ticks ? "Run checks" : "Refresh"))) { run += 1 }.buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("data.review.run")
                 if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote) }
                 if let r = rep {
                     if !r.line.isEmpty { Text(Tr.t(r.line)).font(.system(.footnote, design: .monospaced).bold()).foregroundStyle(BackplaneDesign.accent) }
@@ -3052,8 +3119,13 @@ struct DataReportPage: View {
                     if !r.md.isEmpty { ScrollView(.horizontal) { Text(.init(r.md)).font(.system(.caption, design: .monospaced)) } }
                     if ticks { ForEach(Array(tasks.enumerated()), id: \.offset) { i, t in
                         Button { Task { if let n = await client.tick(thread.id, i) { tasks = n } } } label: {
-                            HStack { Image(systemName: t.done ? "checkmark.square.fill" : "square").foregroundStyle(t.done ? BackplaneDesign.accent : .secondary); Text(t.text).font(.system(.footnote, design: .monospaced)).foregroundStyle(.primary) } }
-                            .accessibilityIdentifier("data.review.task.\(i)") } }
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: t.done ? "checkmark.square.fill" : "square").foregroundStyle(t.done ? BackplaneDesign.accent : BackplaneDesign.dim)
+                                Text(t.text).dmono(13).foregroundStyle(BackplaneDesign.text).multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                            }.frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .accessibilityIdentifier("data.review.task.\(i)") } }
                 } else if err.isEmpty { ProgressView() }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
         }
