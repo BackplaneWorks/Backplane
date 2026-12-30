@@ -44,6 +44,8 @@ pub struct State {
     draft: Option<Mark>,
     input: Option<Entity<Composer>>,
     sending: bool,
+    /// The number of the send on its way: its answer carries it, and settles no other sheet's marks.
+    sent: u64,
     preview: bool,
     inspecting: bool,
     hits: Vec<String>,
@@ -54,6 +56,32 @@ pub struct State {
 impl State {
     pub fn matches(&self, key: &str) -> bool {
         self.key == key
+    }
+    /// The connection dropped: no answer comes any more. The marks stay, to be sent again.
+    pub fn cut(&mut self) {
+        self.sending = false;
+        self.inspecting = false;
+    }
+    /// The hub's answer, when it is to this drawing's send: false when it is another's.
+    fn answered(&mut self, r: &Value) -> bool {
+        if !self.sending || r["asked"]["sent"].as_u64() != Some(self.sent) {
+            return false;
+        }
+        if r["ok"] != true {
+            self.sending = false;
+            self.error = crate::hub::rpc_error(r);
+        } else if self.inspecting {
+            self.hits = r["result"]["summaries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|h| h.as_str().unwrap_or("").to_string())
+                .collect();
+            self.cut();
+        } else {
+            *self = State::default()
+        }
+        true
     }
     pub fn shortcut(&mut self, e: &KeyDownEvent) -> bool {
         if !self.open
@@ -375,7 +403,9 @@ fn send(app: &mut Backplane, slot: usize, preview: bool, cx: &mut Context<Backpl
                 .unwrap_or_default()
         })
         .collect::<Vec<_>>();
-    let p = json!({"preview":preview,"labels":labels,"thread":thread,"key":s.key,"note":input.read(cx).content.to_string(),"marks":s.marks,
+    static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    s.sent = SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let p = json!({"sent":s.sent,"preview":preview,"labels":labels,"thread":thread,"key":s.key,"note":input.read(cx).content.to_string(),"marks":s.marks,
  "center":[v.cx/1000.,v.cy/1000.],"scale":v.scale*1000.,"size":[f32::from(b.size.width),f32::from(b.size.height)],
  "off":masks.off,"dim":masks.dim,"lift":masks.lift,"light":light});
     s.error.clear();
@@ -390,26 +420,16 @@ fn send(app: &mut Backplane, slot: usize, preview: bool, cx: &mut Context<Backpl
     cx.notify()
 }
 pub fn reply(app: &mut Backplane, r: Value, cx: &mut Context<Backplane>) {
-    for pv in app.screens.plots.mounted() {
-        if pv.markup.sending {
-            if pv.markup.inspecting && r["ok"] == true {
-                pv.markup.hits = r["result"]["summaries"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|h| h.as_str().unwrap_or("").to_string())
-                    .collect();
-                pv.markup.sending = false;
-                pv.markup.inspecting = false;
-            } else if r["ok"] == true {
-                pv.markup = State::default()
-            } else {
-                pv.markup.sending = false;
-                pv.markup.error = crate::hub::rpc_error(&r)
-            }
-        }
+    if !app.screens.plots.mounted().any(|pv| pv.markup.answered(&r)) && r["ok"] != true {
+        app.error = late(&r)
     }
     cx.notify()
+}
+/// A refusal whose sheet is no longer on show, with that sheet's name.
+fn late(r: &Value) -> String {
+    let key = r["asked"]["key"].as_str().unwrap_or("");
+    let sheet = key.rsplit(['/', '\\', '|']).find(|p| !p.is_empty()).unwrap_or("");
+    format!("{sheet}: {}", trs(&crate::hub::rpc_error(r))) // i18n-ok: a file name and translated words
 }
 fn note_input(slot: usize, cx: &mut Context<Backplane>) -> Entity<Composer> {
     let input = cx.new(|cx| {
@@ -782,6 +802,24 @@ pub fn toolbar(
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn an_answer_settles_only_the_send_it_is_for() {
+        let on = |key: &str, sent| State { key: key.into(), sent, sending: true, open: true, ..Default::default() };
+        let asked = crate::hub::asked_for("kicad.redline", &json!({"key": "1|/p|/p/psu.kicad_sch", "sent": 7, "marks": []}));
+        let no = json!({"ok": false, "error": "Render failed", "asked": asked});
+        let (mut other, mut mine) = (on("1|/p|/p/mcu.kicad_sch", 8), on("1|/p|/p/psu.kicad_sch", 7));
+        assert!(!other.answered(&no));
+        assert!(other.sending && other.error.is_empty(), "the other sheet's send goes on");
+        assert!(mine.answered(&no));
+        assert!(!mine.sending && mine.open && mine.error == "Render failed", "the marks stay");
+        // the sheet was left before the refusal came: said with its name
+        assert!(late(&no).starts_with("psu.kicad_sch: "));
+        // a cut connection ends the wait, and an answer that still comes takes nothing away
+        mine.sending = true;
+        mine.cut();
+        assert!(!mine.sending && !mine.answered(&json!({"ok": true, "asked": no["asked"]})) && mine.open);
+        assert!(other.answered(&json!({"ok": true, "asked": {"sent": 8}})) && !other.open, "taken: the marks are done");
+    }
     #[test]
     fn markup_keeps_mm_after_zoom() {
         let mut pv = PlotView::default();

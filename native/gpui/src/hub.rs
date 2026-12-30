@@ -2482,6 +2482,7 @@ pub fn asked_for(method:&str,p:&Value)->Option<Value> {
         "approval.cards.act"|"approval.grants.revoke"=>&["id"],
         "bot.tasks.act"=>&["action_id"],
         "notify.page.act"=>&["action"],
+        "kicad.redline"=>&["key","sent"],
         _=>return None,
     };
     Some(keys.iter().map(|k|(k.to_string(),p[*k].clone())).collect::<serde_json::Map<_,_>>().into())
