@@ -1526,12 +1526,12 @@ object DataClient {
         val words = text.trim(); val t = DAttachedFile.join(words, files); if (t.isEmpty() && images.isEmpty()) return ""
         val cid = UUID.randomUUID().toString()
         val rp = reply?.takeIf { has("reply") && t.isNotEmpty() }?.let(ReplyDraft::param)
-        sendError = sendError - tid; replying = replying - tid
+        sendError = sendError - tid
         // no socket (or older ones still waiting): into the outbox, in order behind them; a turn running is no reason to wait (the hub takes it at once)
         val hub = hubKey()
         // (behind a message whose pictures still go up too: that may take minutes, and on disk it outlives the app)
         if (images.isEmpty() && hub != null && (conn != Conn.ONLINE || outbox.next(hub, going = going) != null || tid in lanes.busy)) {
-            keepOutbox(outbox.push(hub, tid, t, cid, rp, voice?.toString())); setDraft(tid, ""); fields[tid] = TextFieldValue("")
+            keepOutbox(outbox.push(hub, tid, t, cid, rp, voice?.toString()))
             if (conn == Conn.ONLINE) { val g = gen; scope.launch { flushOutbox(g) } }
             return cid
         }
@@ -1542,7 +1542,6 @@ object DataClient {
             replyTo = if (rp != null) reply?.let(ReplyDraft::chip) else null, replyParam = rp,
             refs = pillRefs(tid).let { known -> SkillPills.pillTokens(words).mapNotNull { known[it.word] }.distinct() })
         entries = entries + (tid to (entries[tid] ?: emptyList()) + local)
-        setDraft(tid, ""); fields[tid] = TextFieldValue("")
         if (images.isEmpty()) scope.launch { deliver(tid, t, cid, images, voice, rp) }
         else photoLane(tid, cid, up) { if (hub != null) sendOlder(hub, older, up != null); deliver(tid, t, cid, images, voice, rp, up, hub) }
         return cid
