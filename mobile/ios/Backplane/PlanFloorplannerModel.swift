@@ -4,6 +4,20 @@ import CoreGraphics
 // Pure PCB Floorplanner models & geometry/layout logic shared between the UI Canvas and standalone swiftc tests.
 // Matches web/src/mgmt-model.ts and native/gpui/src/screens/mgmt_plan_canvas.rs.
 
+struct PlanNoteDraft {
+    var text = ""
+    var busy = false
+    var problem = ""
+
+    mutating func finish(error: String?) -> Bool {
+        busy = false
+        problem = error ?? ""
+        guard error == nil else { return false }
+        text = ""
+        return true
+    }
+}
+
 struct PlanCopperLayer: Codable, Equatable {
     var layer: String = ""
     var index: Int = 0
