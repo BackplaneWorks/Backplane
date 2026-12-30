@@ -1944,7 +1944,10 @@ function mountApp(): void {
     onFleetUpdateStart: async (machines, providers, retryFailed) => hub.rpc("fleet.update.start", { ...(machines ? { machines } : {}), ...(providers ? { providers } : {}), ...(retryFailed ? { retryFailed: true } : {}) }),
     onFleetUpdateCancel: async () => hub.rpc("fleet.update.cancel", {}),
     onFleetUpdateSettings: async (patch) => hub.rpc("fleet.update.settings", patch),
-    onOpenChange: () => { sendDeskLook(); },
+    onOpenChange: (open) => {
+      if (!open) composer.invalidateModelPicker();
+      sendDeskLook();
+    },
     onLogout: () => signOut(() => {
       sidebarSaver.stop();
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
@@ -2843,9 +2846,15 @@ function mountApp(): void {
   /** The machine whose work the sidebar shows ("" every one), as this browser last picked it. */
   let machinePick = loadMachinePick();
   let machineList: unknown = null;
+  let machineListSig = "";
   /** The switcher's chips as the hub sent them with the sections. A picked machine that is not linked any more is every machine again. */
   function setMachineList(raw: unknown): void {
     machineList = raw;
+    const sig = JSON.stringify(machineChips(raw).map((m) => [m.value, m.on, m.away]));
+    if (machineListSig && sig !== machineListSig) {
+      composer.invalidateModelPicker();
+    }
+    machineListSig = sig;
     sidebar.setMachines(raw);
     if (machinePick && !machineChips(raw).some((m) => m.on && m.value === machinePick)) { machinePick = ""; saveMachinePick(""); }
   }
@@ -3147,6 +3156,7 @@ function mountApp(): void {
       await openThread(targetId, homeProjectId !== "", preloadedOpen);
     } else {
       selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
+      composer.setPickerContext("");
       workStrip.set("", null);
       subView.moved("");
       queueStrip.set("", null);
@@ -3240,6 +3250,7 @@ function mountApp(): void {
       composer.resetSkillPills();
     }
     composer.closeModelPicker();
+    composer.setPickerContext(threadId);
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;
     olderInFlightCursor = null;
@@ -3949,6 +3960,7 @@ function mountApp(): void {
         favoriteModels = hello.favoriteModels;
         composer.updateFavoriteModels(favoriteModels);
       }
+      composer.invalidateModelPicker();
       homeInfo = hello.home ?? null;
       presenceInfo = hello.presence ?? null;
       sidebar.setHome(homeInfo, presenceInfo);
