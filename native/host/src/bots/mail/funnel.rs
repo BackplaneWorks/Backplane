@@ -124,23 +124,39 @@ impl Bots {
             Tee,
             File { o: Origin, addr: String, id: String, want: &'static str },
         }
-        let plan = {
+        let (live_bot_threads, chat_far_match, sender_str, mail_addr, settings) = {
             let w = self.world_read().await;
-            if w.chat_is(to) { // Operational.mail: to the bot, whichever of its threads was named
-                let addr = format!("bot:{}", w.uber_bot());
-                let o = Origin::new(&sender(&w, from), kind, if ["wake", "hook", "routine"].contains(&kind) { r } else if kind == "system" { &origin.2 } else { "" });
-                let (want, id) = match kind { "launch" | "task" if origin.2 == "provider_unavailable" => ("act", msg.to_string()), "launch" | "task" | "deploy" | "lock" => ("fyi", msg.to_string()), "wake" => ("fyi", format!("wake:{r}")), _ => ("", msg.to_string()) };
-                Plan::File { o, addr, id, want }
-            } else if w.setting("mail.on", "off") != "on" {
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            let chat_far_match = to.contains('~')
+                && w.ub.settings.get(&format!("uber.origins.{}", w.uid()))
+                    .is_some_and(|origins| origins.split(' ').any(|m| {
+                        if m.is_empty() { return false }
+                        let (l, t) = (w.ub_link(m), w.bound_thread(m));
+                        !l.is_empty() && !t.is_empty() && format!("{l}~{t}") == to
+                    }));
+            (bots, chat_far_match, sender(&w, from), w.mail_addr(to), w.settings.clone())
+        };
+        let (ub, _) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        let triage_thread = live_bot_threads.get(&ub).map(String::as_str).unwrap_or("");
+        let is_chat = !to.is_empty() && (triage_thread == to || chat_far_match);
+        let plan = if is_chat { // Operational.mail: to the bot, whichever of its threads was named
+            let addr = format!("bot:{ub}");
+            let o = Origin::new(&sender_str, kind, if ["wake", "hook", "routine"].contains(&kind) { r } else if kind == "system" { &origin.2 } else { "" });
+            let (want, id) = match kind { "launch" | "task" if origin.2 == "provider_unavailable" => ("act", msg.to_string()), "launch" | "task" | "deploy" | "lock" => ("fyi", msg.to_string()), "wake" => ("fyi", format!("wake:{r}")), _ => ("", msg.to_string()) };
+            Plan::File { o, addr, id, want }
+        } else if settings.get("mail.on").as_deref() != Some("on") {
+            Plan::Deliver
+        } else {
+            let o = if kind == "hook" { Origin::new(from, kind, r) } else { classify(link_from(msg), msg, role == "system", text) };
+            if o.kind == "person" {
                 Plan::Deliver
+            } else if mail_addr.starts_with("bot:") {
+                Plan::File { o, addr: mail_addr, id: msg.to_string(), want: "" }
             } else {
-                let o = if kind == "hook" { Origin::new(from, kind, r) } else { classify(link_from(msg), msg, role == "system", text) };
-                if o.kind == "person" {
-                    Plan::Deliver
-                } else {
-                    let addr = w.mail_addr(to);
-                    if addr.starts_with("bot:") { Plan::File { o, addr, id: msg.to_string(), want: "" } } else { Plan::Tee }
-                }
+                Plan::Tee
             }
         };
         match plan {

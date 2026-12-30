@@ -1145,13 +1145,18 @@ impl Bots {
     pub async fn done_tick_at(self: &Arc<Self>, now: u64) {
         if crate::copy::on() { return }
         // Cheap pre-check outside `bots.world` using an O(1) `DiskMap` Arc clone so idle minutes
-        // skip `decide_at()` / `facts_from()` / `model.read()` completely.
-        let (ub, settings) = {
+        // skip `decide_at()` / `facts_from()` / `model.read()` completely, with zero DiskMap preads under `bots.world`.
+        let (live_bot_threads, settings) = {
             let w = self.world_read().await;
-            let ub = w.uber_bot();
-            if ub.is_empty() { return }
-            (ub, w.settings.clone())
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            (bots, w.settings.clone())
         };
+        let (ub, _) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        if ub.is_empty() { return }
+        let ub_thread = live_bot_threads.get(&ub).cloned().unwrap_or_default();
         let done_due_at: u64 = settings.get(&due_key(&ub)).and_then(|v| v.parse().ok()).unwrap_or(0);
         let done_due = done_due_at > 0 && now >= done_due_at;
         let tell_due_at: u64 = settings.get(&super::gate::due_key(&ub)).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1238,9 +1243,24 @@ impl Bots {
         let expired_threads: Vec<(String, bool)> = if expired_ids.is_empty() {
             vec![]
         } else {
+            // Check private_is + triage_thread match off-lock so zero DiskMap preads happen under `bots.world`.
+            let pre_internal: Vec<(String, bool)> = expired_ids.into_iter().map(|th| {
+                let is_priv = th.strip_prefix("mailcoord-")
+                    .and_then(|r| r.strip_prefix(ub.as_str()))
+                    .is_some_and(|r| r.starts_with('-'))
+                    && settings.get(&format!("mail.private.owner.{th}")).as_deref() == Some(ub.as_str());
+                let is_triage_th = !ub_thread.is_empty() && ub_thread == th;
+                (th, is_priv || is_triage_th)
+            }).collect();
             let w = self.world_read().await;
-            expired_ids.into_iter().map(|th| {
-                let internal = w.private_is(&th) || w.mail.run_of(&th).is_some() || w.chat_is(&th);
+            let origins = w.ub.settings.get(&format!("uber.origins.{}", w.uid())).cloned().unwrap_or_default();
+            pre_internal.into_iter().map(|(th, already)| {
+                let is_far_chat = th.contains('~') && origins.split(' ').any(|m| {
+                    if m.is_empty() { return false }
+                    let (l, t) = (w.ub_link(m), w.bound_thread(m));
+                    !l.is_empty() && !t.is_empty() && format!("{l}~{t}") == th
+                });
+                let internal = already || w.mail.run_of(&th).is_some() || is_far_chat;
                 (th, internal)
             }).collect()
         };
@@ -1266,16 +1286,30 @@ impl Bots {
     /// Arm `done_timer` for the earliest pending batch, fallback, or tell deadline.
     pub(crate) async fn arm_done_timer(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let (ub, live_private, settings) = {
+        let (live_bot_threads, live_mailcoord, settings) = {
             let w = self.world_read().await;
-            let ub = w.uber_bot();
-            if ub.is_empty() { return }
-            let live_private: Vec<String> = w.mail.live_runs()
-                .filter(|r| r.bot == ub && w.private_is(&r.thread))
-                .map(|r| r.thread.clone())
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
                 .collect();
-            (ub, live_private, w.settings.clone())
+            let live_mailcoord: Vec<(String, String)> = w.mail.live_runs()
+                .filter(|r| r.thread.starts_with("mailcoord-"))
+                .map(|r| (r.bot.clone(), r.thread.clone()))
+                .collect();
+            (bots, live_mailcoord, w.settings.clone())
         };
+        let (ub, _) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
+        if ub.is_empty() { return }
+        let live_private: Vec<String> = live_mailcoord.into_iter()
+            .filter(|(bot, th)| {
+                bot == &ub
+                    && th.strip_prefix("mailcoord-")
+                        .and_then(|r| r.strip_prefix(ub.as_str()))
+                        .is_some_and(|r| r.starts_with('-'))
+                    && settings.get(&format!("mail.private.owner.{th}")).as_deref() == Some(ub.as_str())
+            })
+            .map(|(_, th)| th)
+            .collect();
         let due = next_deadline_from(&ub, &live_private, &settings);
         self.done_timer(due);
     }

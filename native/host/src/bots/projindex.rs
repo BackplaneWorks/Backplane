@@ -275,18 +275,277 @@ fn enriched_row_json(id: &str, name: &str, folder: &str, st: &ProjectState, inte
     Value::Object(o)
 }
 
-impl Bots {
-    async fn project_activity(&self, ps: &[(String, String, String, ProjectState)]) -> HashMap<String, (u64, usize)> {
-        let mut act: HashMap<String, (u64, usize)> = ps.iter().map(|p| (p.0.clone(), (0, 0))).collect();
-        let m = self.hub.model().await;
-        for t in m.threads.values().filter(|t| !t.deleted) {
-            if let Some(a) = act.get_mut(t.project.as_str()) {
-                a.0 = a.0.max(t.activity);
-                if t.turn == "running" { a.1 += 1 }
+struct ProjActEntry {
+    model_lines: u32,
+    quarantine_gen: usize,
+    threads_len: usize,
+    /// project_id -> (max_activity, winning_thread_id) over all non-deleted threads in `Model`.
+    max_by_project: HashMap<String, (u64, String)>,
+    #[cfg(test)]
+    full_scans: usize,
+}
+
+static PROJ_ACT_CACHE: OnceLock<Mutex<HashMap<u64, ProjActEntry>>> = OnceLock::new();
+
+fn parse_delta_activity_lines(lines: &[String]) -> Vec<(usize, String, bool)> {
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        match crate::session::event_type(line) {
+            Some("MessagePosted" | "ActivityLogged" | "Reminded" | "TurnChanged") => {
+                if let Ok(v) = serde_json::from_str::<Value>(line) {
+                    if let Some(tid) = v.get("thread").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        out.push((idx, tid.to_string(), false));
+                    }
+                }
+            }
+            Some("ThreadCreated" | "ThreadDeleted" | "ThreadProjectSet") => {
+                if let Ok(v) = serde_json::from_str::<Value>(line) {
+                    if let Some(tid) = v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        out.push((idx, tid.to_string(), true));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn build_max_by_project(m: &crate::model::Model) -> HashMap<String, (u64, String)> {
+    let mut max_by_project: HashMap<String, (u64, String)> = HashMap::with_capacity(m.projects.len().max(16));
+    for (tid, t) in &m.threads {
+        if t.deleted { continue }
+        let entry = max_by_project.entry(t.project.clone()).or_insert_with(|| (0, String::new()));
+        if t.activity > entry.0 || (t.activity == entry.0 && entry.1.is_empty()) {
+            entry.0 = t.activity;
+            entry.1 = tid.clone();
+        }
+    }
+    max_by_project
+}
+
+fn fill_running_from_active_turns(m: &crate::model::Model, act: &mut HashMap<String, (u64, usize)>) {
+    for tid in &m.active_turns {
+        if let Some(t) = m.threads.get(tid) {
+            if !t.deleted && t.turn == "running" {
+                if let Some(a) = act.get_mut(t.project.as_str()) {
+                    a.1 += 1;
+                }
             }
         }
-        act
     }
+}
+
+impl Bots {
+    async fn project_activity(&self, ps: &[(String, String, String, ProjectState)]) -> HashMap<String, (u64, usize)> {
+        project_activity_for_hub(&self.hub, ps).await
+    }
+}
+
+async fn project_activity_for_hub(hub: &crate::hub::Hub, ps: &[(String, String, String, ProjectState)]) -> HashMap<String, (u64, usize)> {
+        let mut act: HashMap<String, (u64, usize)> = ps.iter().map(|p| (p.0.clone(), (0, 0))).collect();
+        if act.is_empty() { return act }
+
+        let store_id = hub.store.instance_id();
+        let qgen = hub.store.quarantine_count();
+        let cache = PROJ_ACT_CACHE.get_or_init(Default::default);
+        let cached_meta = {
+            let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+            g.get(&store_id).map(|e| (e.model_lines, e.quarantine_gen, e.threads_len))
+        };
+
+        // Pre-fetch delta log lines completely OFF `model.read` when we have a valid cache baseline.
+        let pre_store_len = hub.store.len();
+        let delta_entries: Option<(u32, usize, Vec<(usize, String, bool)>)> = match cached_meta {
+            Some((c_lines, c_qgen, _))
+                if c_qgen == qgen
+                    && (c_lines as usize) <= pre_store_len
+                    && (pre_store_len - c_lines as usize) <= 4096 =>
+            {
+                if pre_store_len == c_lines as usize {
+                    Some((c_lines, pre_store_len, Vec::new()))
+                } else {
+                    hub.store.range(c_lines as usize, pre_store_len).ok()
+                        .map(|lines| (c_lines, pre_store_len, parse_delta_activity_lines(&lines)))
+                }
+            }
+            _ => None,
+        };
+
+        enum StepRes {
+            Hit,
+            Delta {
+                base_lines: u32,
+                cur_lines: u32,
+                cur_threads_len: usize,
+                updates: Vec<(String, Option<(String, u64, bool)>, bool)>,
+            },
+            Full {
+                cur_lines: u32,
+                cur_threads_len: usize,
+                max_by_project: HashMap<String, (u64, String)>,
+            },
+        }
+
+        let step = {
+            let m = hub.model().await;
+            fill_running_from_active_turns(&m, &mut act);
+            let cur_lines = m.lines;
+            let cur_threads_len = m.threads.len();
+            match cached_meta {
+                Some((c_lines, c_qgen, c_threads_len))
+                    if c_qgen == qgen && cur_lines == c_lines && cur_threads_len == c_threads_len =>
+                {
+                    StepRes::Hit
+                }
+                Some((c_lines, c_qgen, _)) if c_qgen == qgen && cur_lines > c_lines => {
+                    if let Some((base, fetched_len, entries)) = &delta_entries {
+                        if *base == c_lines && (cur_lines as usize) <= *fetched_len {
+                            let limit = (cur_lines - c_lines) as usize;
+                            let mut dedup: HashMap<&str, bool> = HashMap::new();
+                            for (off, tid, is_struct) in entries {
+                                if *off < limit {
+                                    let e = dedup.entry(tid.as_str()).or_insert(false);
+                                    *e |= *is_struct;
+                                }
+                            }
+                            let mut updates = Vec::with_capacity(dedup.len());
+                            for (tid, is_struct) in dedup {
+                                let info = m.threads.get(tid).map(|t| (t.project.clone(), t.activity, t.deleted));
+                                updates.push((tid.to_string(), info, is_struct));
+                            }
+                            StepRes::Delta { base_lines: c_lines, cur_lines, cur_threads_len, updates }
+                        } else {
+                            StepRes::Full { cur_lines, cur_threads_len, max_by_project: build_max_by_project(&m) }
+                        }
+                    } else {
+                        StepRes::Full { cur_lines, cur_threads_len, max_by_project: build_max_by_project(&m) }
+                    }
+                }
+                _ => StepRes::Full { cur_lines, cur_threads_len, max_by_project: build_max_by_project(&m) },
+            }
+        };
+
+        match step {
+            StepRes::Hit => {
+                let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = g.get(&store_id) {
+                    for (pid, a) in &mut act {
+                        if let Some((max_act, _)) = entry.max_by_project.get(pid) {
+                            a.0 = *max_act;
+                        }
+                    }
+                    return act;
+                }
+            }
+            StepRes::Delta { base_lines, cur_lines, cur_threads_len, updates } => {
+                let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = g.get_mut(&store_id) {
+                    if entry.quarantine_gen == qgen && entry.model_lines == base_lines {
+                        let mut dirty = false;
+                        for (tid, info, is_struct) in &updates {
+                            if *is_struct {
+                                // Check if `tid` was the winning thread of any project it no longer belongs to (deleted or moved).
+                                for (pid, (_, winner)) in &entry.max_by_project {
+                                    if winner == tid {
+                                        let still_here = matches!(info, Some((p, _, false)) if p == pid);
+                                        if !still_here {
+                                            dirty = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if dirty { break }
+                            }
+                            if let Some((pid, activity, false)) = info {
+                                match entry.max_by_project.get_mut(pid) {
+                                    Some((cur_max, cur_winner)) => {
+                                        if *activity >= *cur_max {
+                                            *cur_max = *activity;
+                                            *cur_winner = tid.clone();
+                                        } else if cur_winner == tid {
+                                            // Winning thread's activity moved backwards (e.g. out-of-order `at` or overwrite).
+                                            dirty = true;
+                                            break;
+                                        }
+                                    }
+                                    None => {
+                                        entry.max_by_project.insert(pid.clone(), (*activity, tid.clone()));
+                                    }
+                                }
+                            }
+                        }
+                        if !dirty {
+                            entry.model_lines = cur_lines;
+                            entry.threads_len = cur_threads_len;
+                            for (pid, a) in &mut act {
+                                if let Some((max_act, _)) = entry.max_by_project.get(pid) {
+                                    a.0 = *max_act;
+                                }
+                            }
+                            return act;
+                        }
+                    } else if entry.quarantine_gen == qgen && entry.model_lines >= cur_lines {
+                        // A concurrent caller already advanced the cache to >= cur_lines.
+                        for (pid, a) in &mut act {
+                            if let Some((max_act, _)) = entry.max_by_project.get(pid) {
+                                a.0 = *max_act;
+                            }
+                        }
+                        return act;
+                    }
+                }
+            }
+            StepRes::Full { cur_lines, cur_threads_len, max_by_project } => {
+                for (pid, a) in &mut act {
+                    if let Some((max_act, _)) = max_by_project.get(pid) {
+                        a.0 = *max_act;
+                    }
+                }
+                let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                #[cfg(test)]
+                let prev_scans = g.get(&store_id).map(|e| e.full_scans).unwrap_or(0);
+                if g.len() >= 32 { g.clear(); }
+                g.insert(store_id, ProjActEntry {
+                    model_lines: cur_lines,
+                    quarantine_gen: qgen,
+                    threads_len: cur_threads_len,
+                    max_by_project,
+                    #[cfg(test)]
+                    full_scans: prev_scans + 1,
+                });
+                return act;
+            }
+        }
+
+        // Fallback full rebuild (only when a project's #1 winning thread was deleted/moved or cache entry was evicted).
+        let (cur_lines, cur_threads_len, max_by_project) = {
+            let m = hub.model().await;
+            for a in act.values_mut() { a.1 = 0; }
+            fill_running_from_active_turns(&m, &mut act);
+            (m.lines, m.threads.len(), build_max_by_project(&m))
+        };
+        for (pid, a) in &mut act {
+            if let Some((max_act, _)) = max_by_project.get(pid) {
+                a.0 = *max_act;
+            }
+        }
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        let prev_scans = g.get(&store_id).map(|e| e.full_scans).unwrap_or(0);
+        if g.len() >= 32 { g.clear(); }
+        g.insert(store_id, ProjActEntry {
+            model_lines: cur_lines,
+            quarantine_gen: qgen,
+            threads_len: cur_threads_len,
+            max_by_project,
+            #[cfg(test)]
+            full_scans: prev_scans + 1,
+        });
+        act
+}
+
+impl Bots {
     /// `bots.projects` (RPC): when `state` is false and `disposition` is empty, answers the exact legacy `{id, name, folder}`
     /// array; otherwise returns enriched rows with `disposition`, `last_active`, `running`, `next_action`, `last_state`/`last_state_at`, and `goal`
     /// (falling back to cached `.backplane/intent.md`), optionally filtered by `disposition`.
@@ -358,6 +617,179 @@ impl Bots {
         };
         self.hub.commit_many(&[ev]).await.map_err(|e| format!("{e:#}"))?;
         Ok(row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn oracle_project_activity(
+        hub: &crate::hub::Hub,
+        ps: &[(String, String, String, ProjectState)],
+    ) -> HashMap<String, (u64, usize)> {
+        let mut act: HashMap<String, (u64, usize)> = ps.iter().map(|p| (p.0.clone(), (0, 0))).collect();
+        let m = hub.model().await;
+        for t in m.threads.values().filter(|t| !t.deleted) {
+            if let Some(a) = act.get_mut(t.project.as_str()) {
+                a.0 = a.0.max(t.activity);
+                if t.turn == "running" { a.1 += 1 }
+            }
+        }
+        act
+    }
+
+    #[tokio::test]
+    async fn project_activity_incremental_cache_parity_all_events() {
+        let d = crate::plat::tmp::dir("projact-parity");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let ps = vec![
+            ("p1".to_string(), "P1".to_string(), "/tmp/p1".to_string(), ProjectState::default()),
+            ("p2".to_string(), "P2".to_string(), "/tmp/p2".to_string(), ProjectState::default()),
+            ("p3".to_string(), "P3".to_string(), "/tmp/p3".to_string(), ProjectState::default()),
+        ];
+
+        hub.commit_many(&[
+            json!({"$": "ProjectCreated", "id": "p1", "title": "P1", "root": "/tmp/p1", "at": 1}),
+            json!({"$": "ProjectCreated", "id": "p2", "title": "P2", "root": "/tmp/p2", "at": 1}),
+            json!({"$": "ProjectCreated", "id": "p3", "title": "P3", "root": "/tmp/p3", "at": 1}),
+            json!({"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "T1", "at": 10}),
+            json!({"$": "ThreadCreated", "id": "t2", "project": "p1", "title": "T2", "at": 20}),
+            json!({"$": "ThreadCreated", "id": "t3", "project": "p2", "title": "T3", "at": 15}),
+        ]).await.unwrap();
+
+        // Cold build
+        let scans_of = || {
+            PROJ_ACT_CACHE.get().unwrap().lock().unwrap().get(&hub.store.instance_id()).map(|e| e.full_scans).unwrap_or(0)
+        };
+        assert_eq!(project_activity_for_hub(&hub, &ps).await, oracle_project_activity(&hub, &ps).await);
+        let scans_after_cold = scans_of();
+        assert_eq!(scans_after_cold, 1);
+
+        // Cache hit (no new events)
+        assert_eq!(project_activity_for_hub(&hub, &ps).await, oracle_project_activity(&hub, &ps).await);
+        assert_eq!(scans_of(), scans_after_cold, "exact hit must not rescan");
+
+        // MessagePosted (user + assistant), ActivityLogged, Reminded, TurnChanged -> all incremental, 0 full scans!
+        for ev in [
+            json!({"$": "MessagePosted", "thread": "t1", "msg": "m1", "role": "user", "text": "hi", "at": 30}),
+            json!({"$": "MessagePosted", "thread": "t1", "msg": "m2", "role": "assistant", "text": "ok", "at": 35}),
+            json!({"$": "ActivityLogged", "thread": "t3", "act": "a1", "tone": "note", "kind": "info", "at": 40}),
+            json!({"$": "Reminded", "thread": "t2", "id": "r1", "at": 50}),
+            json!({"$": "TurnChanged", "thread": "t1", "state": "running", "at": 55}),
+            json!({"$": "TurnChanged", "thread": "t3", "state": "running", "at": 60}),
+            json!({"$": "TurnChanged", "thread": "t3", "state": "failed", "at": 65}),
+            json!({"$": "ThreadCreated", "id": "t4", "project": "p3", "title": "T4", "at": 70}),
+            // Non-winner delete: t2 has activity 50, t1 has 55 (winner of p1), so deleting t2 is incremental!
+            json!({"$": "ThreadDeleted", "id": "t2", "at": 75}),
+        ] {
+            hub.commit_many(&[ev]).await.unwrap();
+            assert_eq!(project_activity_for_hub(&hub, &ps).await, oracle_project_activity(&hub, &ps).await);
+        }
+        assert_eq!(
+            scans_of(),
+            scans_after_cold,
+            "normal activity/turn/non-winner-delete events must stay incremental with 0 full scans"
+        );
+
+        // Move winning thread t1 (p1 -> p2) via ThreadProjectSet: must recompute p1 accurately!
+        hub.commit_many(&[
+            json!({"$": "ThreadProjectSet", "id": "t1", "project": "p2", "at": 80}),
+        ]).await.unwrap();
+        let got_after_move = project_activity_for_hub(&hub, &ps).await;
+        let exp_after_move = oracle_project_activity(&hub, &ps).await;
+        assert_eq!(got_after_move, exp_after_move);
+        assert_eq!(got_after_move["p1"], (0, 0));
+        assert_eq!(got_after_move["p2"], (65, 1)); // t3=65, t1 is running in p2
+
+        // Delete winning thread t4 in p3: must drop p3 back to 0!
+        hub.commit_many(&[
+            json!({"$": "ThreadDeleted", "id": "t4", "at": 90}),
+        ]).await.unwrap();
+        let got_after_del = project_activity_for_hub(&hub, &ps).await;
+        let exp_after_del = oracle_project_activity(&hub, &ps).await;
+        assert_eq!(got_after_del, exp_after_del);
+        assert_eq!(got_after_del["p3"], (0, 0));
+
+        // Out-of-order earlier timestamp on winning thread t3 in p2: must remain exact!
+        hub.commit_many(&[
+            json!({"$": "ActivityLogged", "thread": "t3", "act": "a2", "tone": "note", "kind": "info", "at": 10}),
+        ]).await.unwrap();
+        assert_eq!(project_activity_for_hub(&hub, &ps).await, oracle_project_activity(&hub, &ps).await);
+    }
+
+    #[tokio::test]
+    async fn project_activity_bench_15900_threads() {
+        let d = crate::plat::tmp::dir("projact-bench-15900");
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg { home: d.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let mut ps = Vec::with_capacity(115);
+        {
+            let mut m = hub.model.write().await;
+            for i in 0..115usize {
+                let pid = format!("p{i}");
+                m.projects.insert(pid.clone(), crate::model::ProjectMeta {
+                    title: format!("Proj {i}"),
+                    root: format!("/home/user/work/proj-{i:03}"),
+                    removed: false,
+                });
+                ps.push((pid, format!("Proj {i}"), format!("/home/user/work/proj-{i:03}"), ProjectState::default()));
+            }
+            for i in 0..15_900usize {
+                let tid = format!("t-{i:05}");
+                let running = i < 20;
+                if running {
+                    m.active_turns.insert(tid.clone());
+                }
+                m.threads.insert(tid, crate::model::ThreadMeta {
+                    project: format!("p{}", i % 115),
+                    title: format!("T {i}"),
+                    turn: if running { "running".into() } else { "completed".into() },
+                    activity: 1_700_000_000 + i as u64,
+                    ..Default::default()
+                });
+            }
+        }
+
+        // Warm cache
+        let expected = oracle_project_activity(&hub, &ps).await;
+        assert_eq!(project_activity_for_hub(&hub, &ps).await, expected);
+
+        let iters = 50usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let r = oracle_project_activity(&hub, &ps).await;
+            assert_eq!(r["p0"].1, 1);
+        }
+        let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let r = project_activity_for_hub(&hub, &ps).await;
+            assert_eq!(r["p0"].1, 1);
+        }
+        let after_hit_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // Also benchmark incremental delta path (1 new MessagePosted per iteration)
+        let t2 = std::time::Instant::now();
+        for i in 0..iters {
+            hub.commit_many(&[
+                json!({"$": "MessagePosted", "thread": "t-00000", "msg": format!("m-{i}"), "role": "user", "text": "ping", "at": 1_800_000_000 + i as u64}),
+            ]).await.unwrap();
+            let r = project_activity_for_hub(&hub, &ps).await;
+            assert_eq!(r["p0"].0, 1_800_000_000 + i as u64);
+        }
+        let after_delta_us = t2.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "BENCH Bots::project_activity (15,900 threads, 115 projects): before={before_us:.1} us, after_hit={after_hit_us:.1} us ({:.1}x faster), after_delta_with_commit={after_delta_us:.1} us",
+            before_us / after_hit_us.max(0.01)
+        );
     }
 }
 

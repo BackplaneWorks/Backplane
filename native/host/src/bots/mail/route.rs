@@ -148,11 +148,16 @@ fn text_fits(p: &str, m: &str) -> bool { family(m).is_empty() || family(m) == p 
 fn text_norm(p: &str) -> &'static str { match p { "codex" => "codex", "grok" => "grok", "muse" => "muse", _ => "claude" } }
 fn text_light(p: &str) -> &'static str { match p { "codex" => "gpt-6-luna", "grok" => "grok-4.7-build-fast", "muse" => "muse-spark-1.3", _ => "haiku" } }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static CTX_FALLBACK_COUNT: std::cell::Cell<usize>;
+}
+
 impl<'a> Ctx<'a> {
     pub fn new(w: &'a World, f: &'a Facts, now: u64, seq: u64) -> Ctx<'a> {
         Ctx { w, f, now, seq, set: HashMap::new(), over: Over::default(), defer_brief: false, deferred_briefs: Vec::new() }
     }
-    /// Like `new`, but defers expensive `run_brief` BM25/formatting off `bots.world` into `take_deferred_briefs()`.
+        /// Like `new`, but defers expensive `run_brief` BM25/formatting off `bots.world` into `take_deferred_briefs()`.
     pub fn new_deferred(w: &'a World, f: &'a Facts, now: u64, seq: u64) -> Ctx<'a> {
         Ctx { w, f, now, seq, set: HashMap::new(), over: Over::default(), defer_brief: true, deferred_briefs: Vec::new() }
     }
@@ -173,6 +178,8 @@ impl<'a> Ctx<'a> {
     pub fn setting(&self, k: &str, d: &str) -> String {
         if let Some(v) = self.set.get(k).or_else(|| self.f.set.get(k)) { return v.clone() }
         if let Some(opt) = self.f.preloaded.get(k) { return opt.clone().unwrap_or_else(|| d.to_string()) }
+        #[cfg(test)]
+        let _ = CTX_FALLBACK_COUNT.try_with(|c| c.set(c.get() + 1));
         self.w.setting(k, d)
     }
     pub fn run_of(&self, th: &str) -> Option<Run> { self.over.runs.get(th).cloned().or_else(|| self.w.mail.run_of(th).cloned()) }

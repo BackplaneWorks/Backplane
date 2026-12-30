@@ -212,12 +212,19 @@ impl Bots {
                 preloaded.insert(k.to_string(), input.settings.get(k).map(|v| v.into_owned()));
             }
         };
-        for k in ["mail.on", "text.provider", "text.model", "uber.bot", "notify.all", "update.probation"] {
+        for k in ["mail.on", "text.provider", "text.model", "uber.bot", "notify.all", "notify.needs", "notify.settled", "update.probation"] {
             preload_from_disk(k);
+        }
+        if !th.is_empty() {
+            preload_from_disk(&format!("effort.{th}"));
+            for p in ["claude", "codex", "grok", "opencode", "muse", "antigravity", "pi", "omp"] {
+                preload_from_disk(&format!("account.thread.{th}.{p}"));
+            }
         }
         for bot in input.bot_names.keys() {
             preload_from_disk(&format!("run.provider.{bot}"));
             preload_from_disk(&format!("run.model.{bot}"));
+            preload_from_disk(&format!("told.mail-runs-{bot}"));
         }
         if !uber_bot.is_empty() {
             let ub = &uber_bot;
@@ -236,8 +243,15 @@ impl Bots {
             preload_from_disk(&format!("run.forwarded.{rt}"));
             preload_from_disk(&super::done::lane_key(rt));
             preload_from_disk(&super::done::handed_key(rt));
+            preload_from_disk(&super::escalate::note_key(rt));
+            preload_from_disk(&super::escalate::said_key(rt));
             if rt.starts_with("mailcoord-") {
                 preload_from_disk(&format!("mail.private.owner.{rt}"));
+                let inp_k = format!("mail.private.input.{rt}");
+                if let Some(linp) = input.settings.get(&inp_k).filter(|v| !v.is_empty()) {
+                    preload_from_disk(&Ctx::triage_key(bot, &linp));
+                }
+                preload_from_disk(&inp_k);
             }
             if !mail.is_empty() {
                 preload_from_disk(&super::escalate::disposition_key(rt, mail));
@@ -249,10 +263,69 @@ impl Bots {
                 preload_from_disk(&format!("mail.private.owner.{th_id}"));
             }
         }
+        for th_id in report {
+            preload_from_disk(&format!("autosettle.read.{th_id}"));
+            preload_from_disk(&format!("triage.end.last.{th_id}"));
+        }
         for k in preload_keys {
             preload_from_disk(k);
         }
         drop(preload_from_disk);
+        // Preload per-item keys referenced by existing done/pending/tell batches off-lock so
+        // `done_enqueue`/`done_record`/`done_flush`/`tell_flush` never hit `DiskMap::get` under `bots.world`.
+        if !uber_bot.is_empty() {
+            let ub = uber_bot.clone();
+            let mut item_keys: Vec<String> = Vec::new();
+            let collect_batch_item_keys = |raw: &str, out: &mut Vec<String>| {
+                if raw.len() <= 2 { return }
+                let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(raw) else { return };
+                for i in &arr {
+                    let th = i["thread"].as_str().filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            let s = super::gate::card_thread(i);
+                            (!s.is_empty()).then_some(s)
+                        })
+                        .unwrap_or("");
+                    if !th.is_empty() {
+                        out.push(super::done::told_at_key(&ub, th));
+                        out.push(super::done::fallback_at_key(&ub, th));
+                        out.push(super::done::end_key(&ub, th));
+                        out.push(super::escalate::private_told_key(&ub, &format!("thread:{th}")));
+                    }
+                    if let Some(inp) = i["input"].as_str().filter(|s| !s.is_empty()) {
+                        out.push(super::done::item_key(inp));
+                        out.push(super::escalate::private_told_key(&ub, &format!("done-fallback:{inp}")));
+                    }
+                    if let Some(lane) = i["lane"].as_str().filter(|s| !s.is_empty()) {
+                        out.push(super::done::lane_key(lane));
+                        out.push(super::done::handed_key(lane));
+                        out.push(super::escalate::said_key(lane));
+                        out.push(super::escalate::note_key(lane));
+                        let inp_k = format!("mail.private.input.{lane}");
+                        if let Some(linp) = input.settings.get(&inp_k).filter(|v| !v.is_empty()) {
+                            out.push(Ctx::triage_key(&ub, &linp));
+                        }
+                        out.push(inp_k);
+                    }
+                    if let Some(r) = i["ref"].as_str().filter(|s| !s.is_empty()) {
+                        out.push(super::escalate::private_told_key(&ub, r));
+                    }
+                    if let Some(k) = i["key"].as_str().filter(|s| !s.is_empty()) {
+                        out.push(super::escalate::private_told_key(&ub, k));
+                    }
+                }
+            };
+            for bk in [super::done::batch_key(&ub), super::done::pending_key(&ub), super::gate::batch_key(&ub)] {
+                if let Some(Some(raw)) = preloaded.get(&bk) {
+                    collect_batch_item_keys(raw, &mut item_keys);
+                }
+            }
+            for k in &item_keys {
+                if !set.contains_key(k.as_str()) && !preloaded.contains_key(k.as_str()) {
+                    preloaded.insert(k.clone(), input.settings.get(k).map(|v| v.into_owned()));
+                }
+            }
+        }
         let mut queue_heads: Vec<String> = Vec::new();
         for k in preload_keys {
             if k.starts_with("triage.queue.") {
@@ -588,7 +661,9 @@ impl Bots {
             preload_keys.push(Ctx::queue_key(bot, &body.mail.conv));
             preload_keys.push(Ctx::triage_key(bot, &body.mail.id));
             preload_keys.push(Ctx::triage_key(bot, &format!("queue-missing:{}", body.mail.conv)));
+            preload_keys.push(Ctx::triage_key(bot, &format!("delivery-failed:{}", body.mail.id)));
             preload_keys.push(format!("told.mail-runs-{bot}"));
+            preload_keys.push(format!("told.mail-person-{bot}-{}", body.mail.conv));
             preload_keys.push(super::done::batch_key(bot));
             preload_keys.push(super::done::due_key(bot));
             preload_keys.push(super::done::pending_key(bot));
@@ -1078,6 +1153,131 @@ mod perf_tests {
         let (ub, is_owner) = resolve_uber_off_lock(&w.settings, &live_bot_threads);
         assert_eq!(ub, w.uber_bot());
         assert_eq!(is_owner, w.triage_owner(&ub));
+    }
+
+    #[tokio::test]
+    async fn route_body_done_tick_and_arm_timer_zero_diskmap_fallbacks() {
+        let home = crate::plat::tmp::dir("route-zero-fallbacks");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.15.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let hub = TestHub::new(hub, home);
+        let now = 1_750_000_000u64;
+        let th_work = "t-worker-42";
+        let batch_json = json!([{"thread": th_work, "input": "m-prev", "lane": "mailcoord-bub-prev", "at": now - 10}]).to_string();
+        let pend_json = json!([{"thread": th_work, "input": "m-pend", "lane": "mailcoord-bub-pend", "due_at": now - 1}]).to_string();
+        hub.commit_many(&[
+            json!({"$":"ThreadCreated","id":"tb","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}),
+            json!({"$":"ThreadCreated","id":th_work,"project":"","title":"Worker","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now}),
+            json!({"$":"BotSet","id":"bub","name":"Bub","thread":"tb","at":now}),
+            json!({"$":"SettingSet","key":"uber.bot","value":"bub","at":now}),
+            json!({"$":"SettingSet","key":"mail.on","value":"on","at":now}),
+            json!({"$":"SettingSet","key":super::super::done::batch_key("bub"),"value":batch_json,"at":now}),
+            json!({"$":"SettingSet","key":super::super::done::due_key("bub"),"value":(now - 1).to_string(),"at":now}),
+            json!({"$":"SettingSet","key":super::super::done::pending_key("bub"),"value":pend_json,"at":now}),
+        ]).await.unwrap();
+        let bots = Bots::start_with((*hub).clone(), Arc::new(NoopInbox)).await;
+
+        let mid = format!("triage-end:{th_work}:{now}-1");
+        let body = Body {
+            conv: super::super::Conv {
+                id: format!("triage:end:{th_work}"),
+                subject: "Worker done".into(),
+                kind: "triage".into(),
+                parts: vec![format!("thread:{th_work}"), "bot:bub".into()],
+                project: String::new(),
+                tags: vec![],
+                made: now,
+                last: now,
+                n: 1,
+            },
+            mail: super::super::Hdr {
+                id: mid.clone(),
+                conv: format!("triage:end:{th_work}"),
+                from: format!("thread:{th_work}"),
+                to: "bot:bub".into(),
+                kind: "note".into(),
+                r#ref: String::new(),
+                want: "fyi".into(),
+                head: "done".into(),
+                size: 16,
+                at: now,
+            },
+            text: "Finished fixing PR #42".into(),
+        };
+
+        let fallbacks = super::super::route::CTX_FALLBACK_COUNT.scope(std::cell::Cell::new(0), async {
+            bots.route_body(body).await;
+            bots.done_tick_at(now).await;
+            bots.arm_done_timer().await;
+            super::super::route::CTX_FALLBACK_COUNT.with(|c| c.get())
+        }).await;
+        assert_eq!(
+            fallbacks,
+            0,
+            "route_body + done_tick_at + arm_done_timer must have 0 Ctx::setting DiskMap fallbacks under bots.world"
+        );
+    }
+
+    #[test]
+    fn bench_mail_routed_lock_hold_off_diskmap_117k_settings() {
+        use std::time::Instant;
+        let dir = crate::plat::tmp::dir("bench-mail-routed-lock");
+        let mut w = World::default();
+        w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+        w.apply("BotSet", &json!({"id":"dev","name":"Dev","thread":"td","at":1}));
+        w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+        w.apply("SettingSet", &json!({"key":"mail.on","value":"on","at":1}));
+        w.apply("RunSet", &json!({"thread":"mailcoord-bub-1","bot":"bub","conv":"c1","mail":"m1","at":100}));
+        let mut dm = crate::ckpt::DiskMap::default();
+        dm.insert("uber.bot".into(), "bub".into());
+        dm.insert("mail.on".into(), "on".into());
+        dm.insert("mail.private.owner.mailcoord-bub-1".into(), "bub".into());
+        for i in 0..115_000u32 {
+            dm.insert(format!("z.pad.{i:06}"), format!("v{i}"));
+        }
+        let dm_path = dir.join("settings.bin");
+        dm.compact_to(&dm_path).unwrap();
+        w.settings = dm;
+
+        let iters = 200usize;
+        // BEFORE: done_tick_at + arm_done_timer + funnel reading w.uber_bot() / w.private_is() / w.chat_is() / w.setting("mail.on") under bots.world
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            let ub1 = w.uber_bot();
+            let ub2 = w.uber_bot();
+            let lp: Vec<String> = w.mail.live_runs()
+                .filter(|r| r.bot == ub2 && w.private_is(&r.thread))
+                .map(|r| r.thread.clone())
+                .collect();
+            let is_chat = w.chat_is("td");
+            let mail_on = w.setting("mail.on", "off") == "on";
+            std::hint::black_box((ub1, lp, is_chat, mail_on));
+        }
+        let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // AFTER: only pure in-memory snapshot + O(1) DiskMap Arc clone under bots.world
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            let bots: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted)
+                .map(|b| (b.id.clone(), b.thread.clone()))
+                .collect();
+            let live_mc: Vec<(String, String)> = w.mail.live_runs()
+                .filter(|r| r.thread.starts_with("mailcoord-"))
+                .map(|r| (r.bot.clone(), r.thread.clone()))
+                .collect();
+            let settings = w.settings.clone();
+            std::hint::black_box((bots, live_mc, settings));
+        }
+        let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "BENCH mail_routed bots.world hold (115k DiskMap settings): before={before_us:.1} us, after={after_us:.2} us ({:.1}x faster)",
+            before_us / after_us.max(0.01)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
