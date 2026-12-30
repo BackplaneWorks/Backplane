@@ -17,7 +17,7 @@ impl Fake {
 struct Rpc(Arc<Fake>);
 impl crate::api::RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> crate::api::Fut<'a, bool> { Box::pin(async move { (room, thread) == ("r1", "member") }) }
-    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.act", "git.revert", "git.status", "git.diff", "review.checks", "review.tick", "review.release", "review.released", "boards.list", "mech.list", "kicad.watch", "setting.set", "pdf.page", "thread.new", "files.save", "turn.start", "turn.interrupt", "thread.restore", "queue.steer", "bots.post", "bots.voice", "swarm.act", "accounts", "accounts.default", "onboard.connect", "onboard.check"] }
     fn call<'a>(&'a self, _: &'a Arc<Hub>, _: &'a crate::api::Caller, id: &'a Value, _: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (f, n) = (&self.0, id.as_u64().unwrap()); f.note(format!("{n}+"));
@@ -60,11 +60,12 @@ impl T {
 /// A request is added here only after it was read what it writes: everything not named runs in the loop, in the order asked.
 #[test] fn the_requests_that_run_beside_the_loop() {
     let of = |k: Kind| LIST.iter().filter(|l| l.1 == k).map(|l| l.0).collect::<Vec<_>>().join(" ");
-    assert_eq!(of(Write), "git.act git.hunk git.revert project.push");
+    assert_eq!(of(Write), "git.act git.hunk git.revert project.push thread.restore");
     assert_eq!(of(Side), "onboard.connect");
     assert_eq!(of(Check), "review.checks review.tick review.release");
     assert_eq!(of(Repo), "git.status git.diff git.review history.refs history.resolve history.steps files.git files.list");
-    assert_eq!(of(Read), "files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
+    assert_eq!(of(Read), "files.tree files.video pdf.page fab.look mgmt.bom.alts mgmt.bom.recheck project.home thread.btw");
+    assert_eq!(of(Files), "files.op");
     assert_eq!(of(Post), "bots.post");
     assert_eq!(of(Line), "turn.interrupt");
     assert!(!LIST.iter().any(|l| always(l.0)));
@@ -439,4 +440,50 @@ impl Served {
     t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
     for _ in 0..3000 { if t.f.log().contains("1-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
     assert_eq!(t.f.log(), "1+ 1line 1-");
+}
+
+/// A large folder is copied, or a thread's files are put back: the window goes on, what is about that thread waits, and a message for it is sent when the files are there.
+#[tokio::test] async fn behind_a_restore_the_window_goes_on_and_a_message_to_its_thread_waits() {
+    let mut t = t("beside-restore").await; let (a, b) = (json!({"thread":"a"}), json!({"thread":"b"}));
+    t.ask(1, "thread.restore", json!({"thread":"a","gate":true})).await;
+    t.ask(2, "turn.start", b.clone()).await; t.ask(3, "setting.set", b).await; assert!(t.f.log().starts_with("1+ 2+ 2-"), "{}", t.f.log());
+    t.held_by(1, 4, "turn.start", a).await; t.answers(4).await; assert!(t.f.at("1-") < t.f.at("4+"));
+    assert!(waits(None, Write, false, false) && waits(None, Files, false, false) && !waits(None, Files, false, true));
+}
+/// Files in their real folders: whatever the window asks behind a save, a rename or a delete finds it done, with no moment left to wait for answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn what_is_read_behind_a_change_of_files_finds_it() {
+    let d = crate::plat::tmp::dir("beside-files"); let big = "0123456789abcdef".repeat(60_000); std::fs::create_dir_all(d.join("sub")).unwrap(); std::fs::write(d.join("a.txt"), "old").unwrap();
+    for i in 0..400 { std::fs::write(d.join(format!("sub/{i}.txt")), "x").unwrap() }
+    let log = format!("{}\n{}\n", json!({"$":"ProjectCreated","id":"p1","title":"x","root":&*d.to_string_lossy(),"at":1}), json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
+    let (hub, _) = crate::wire::tests::test_hub("beside-files-hub", &log).await; crate::files::register_for_test(&hub);
+    let (mut c, _) = hub.connect(true); let _out = hub.attach(c.client); let mut b = Beside::on(true, None).unwrap(); let mut got = std::collections::BTreeMap::new();
+    let _busy = b.places.clone().acquire_owned().await.unwrap(); // something else is unfinished all the time, or the loop takes a new moment to wait for each of these
+    let asks = [("files.op", json!({"op":"load","path":"a.txt"})), ("files.op", json!({"op":"save","path":"a.txt","text":big,"base":crate::files::explore::sha(b"old")})), ("files.op", json!({"op":"load","path":"a.txt"})),
+        ("files.op", json!({"op":"rename","path":"a.txt","to":"b.txt"})), ("files.op", json!({"op":"load","path":"b.txt"})), ("files.op", json!({"op":"duplicate","path":"sub"})), ("files.tree", json!({"path":"sub copy"})),
+        ("files.op", json!({"op":"delete","path":"sub"})), ("files.tree", json!({"path":""})), ("files.tree", json!({"find":true}))];
+    for (i, (m, p)) in asks.iter().enumerate() {
+        let mut p = p.clone(); p["thread"] = json!("t1"); b.left = Duration::ZERO;
+        for f in b.request(&hub, &mut c, &json!({"id":i,"m":m,"p":p})).await { got.insert(f["id"].as_u64().unwrap(), f); }
+    }
+    for _ in 0..3000 { for f in b.came() { got.insert(f["id"].as_u64().unwrap(), f); } if got.len() == asks.len() { break } tokio::time::sleep(Duration::from_millis(5)).await }
+    assert_eq!(got.len(), asks.len()); for (i, f) in &got { assert_eq!(f["ok"], true, "{i} {:?}: {}", asks[*i as usize].0, f.to_string().chars().take(300).collect::<String>()) }
+    assert_eq!(got[&0]["result"]["text"], "old"); assert_eq!(got[&2]["result"]["text"], big.as_str(), "the saved file"); assert_eq!(got[&2]["result"]["sha"], got[&1]["result"]["sha"]);
+    assert_eq!(got[&4]["result"]["text"], big.as_str(), "under its new name"); assert_eq!(got[&6]["result"]["rows"].as_array().unwrap().len(), 400, "the whole copy");
+    for n in [8, 9] { let rows = got[&n]["result"]["rows"].to_string(); assert!(rows.contains("b.txt") && rows.contains("sub copy") && !rows.contains("a.txt") && !rows.contains("\"sub\"") && !rows.contains("sub/"), "{n}: {}", rows.chars().take(600).collect::<String>()) }
+}
+/// A save goes ahead of another thread's commit and of its own thread's diff, as it did in the loop; only what it was read with comes first.
+#[test] fn a_save_waits_for_no_other_threads_git() {
+    let old = |k, same, apart| waits(Some(Files), k, same, apart);
+    for k in [Read, Repo, Side, Check, Write, Files, Line] { assert!(!old(k, false, true), "{k:?} of another thread") }
+    for k in [Read, Repo, Side, Check, Post] { assert!(!old(k, false, false), "{k:?}") }
+    assert!(old(Read, true, false) && old(Write, false, false) && old(Files, true, false));
+    for new in [Read, Repo, Check, Write, Files, Post, Line] { assert!(waits(Some(new), Files, false, false), "{new:?}") }
+    let load = |m, p| kind_of(m, LIST.iter().find(|l| l.0 == m).unwrap().1, &p);
+    assert_eq!([load("files.op", json!({"op":"load"})), load("files.op", json!({"op":"save"})), load("files.op", json!({})), load("files.tree", json!({"path":""})), load("files.tree", json!({"find":true}))], [Read, Files, Files, Read, Repo]);
+}
+#[tokio::test] async fn a_window_that_closes_does_not_end_its_save() {
+    let mut t = t("beside-save-closed").await; t.ask(1, "thread.restore", json!({"thread":"a","gate":true})).await; t.ask(2, "git.act", json!({"thread":"a"})).await;
+    t.hub.detach(t.c.client); drop(t.b); t.f.open(1);
+    for _ in 0..3000 { if t.f.log().contains("2-") { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    assert_eq!(t.f.log(), "1+ 1- 2+ 2-");
 }

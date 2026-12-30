@@ -24,8 +24,10 @@ enum Kind {
     /// A report on the project as it is, seconds to minutes, and what must come after the one before it (a tick writes the checklist that the running check has
     /// read: its report would show the tick gone). Nothing the loop runs waits for it: a page opened, a message sent, a file saved go on.
     Check,
-    /// Writes the project's files or its repository.
+    /// Writes the project's repository, and its files with it.
     Write,
+    /// Writes the project's files and asks git nothing (a save, a copy, a rename): what is about the same thread waits for it, another thread's git does not hold it up.
+    Files,
     /// A post to a room: answered when every member has been woken, several at a time. Only what is about rooms and bots waits for it (`of_rooms`),
     /// and words to a thread that hears that post (`words`): a member reads them in the order they were sent.
     Post,
@@ -35,7 +37,8 @@ enum Kind {
 }
 use Kind::*;
 const LIST: &[(&str, Kind)] = &[
-    ("git.act", Write), ("git.hunk", Write), ("git.revert", Write), ("project.push", Write),
+    ("git.act", Write), ("git.hunk", Write), ("git.revert", Write), ("project.push", Write), ("thread.restore", Write),
+    ("files.op", Files), ("files.tree", Read), // but see `kind_of`
     ("review.checks", Check), // runs the project's own checks in its folder, and may ask the person
     ("review.tick", Check), ("review.release", Check),
     ("onboard.connect", Side), // the account it makes and signs in
@@ -46,6 +49,10 @@ const LIST: &[(&str, Kind)] = &[
     ("bots.post", Post),
     ("turn.interrupt", Line),
 ];
+/// The kind of a listed request: the editor's `load` only reads, and the search of a project's files is git's list of them.
+fn kind_of(m: &str, kind: Kind, p: &Value) -> Kind {
+    match m { "files.op" if p["op"] == "load" => Read, "files.tree" if p["find"] == true => Repo, _ => kind }
+}
 /// What must not overtake the waking after a post: the next post, a pause, a stop, a member or a room that goes. Voice and a bot's browser have nothing to do with it.
 fn of_rooms(m: &str) -> bool { ["bots.", "swarm.", "room."].iter().any(|p| m.starts_with(p)) && !matches!(m, "bots.voice" | "bots.browser") }
 /// What must find the account a sign-in makes, or comes after it. Nothing else can tell the two apart: a new account is "disconnected" until the person has signed in
@@ -61,14 +68,15 @@ fn waits(new: Option<Kind>, old: Kind, same: bool, apart: bool) -> bool {
     if matches!(old, Post | Side) { return same }
     if old == Line { return !apart }
     match new {
-        None | Some(Line) => !apart && old == Write, // a Stop as in the loop: it need not wait for a check or a reading
+        None | Some(Line) => !apart && matches!(old, Write | Files), // a Stop as in the loop: it need not wait for a check or a reading
         // git takes the index of a folder, and two threads or projects may share one
         // (not for the checks: the loop waits for a writer, and through it would wait for them)
-        Some(Write) => matches!(old, Write | Repo) || !apart && old != Check,
-        Some(Repo) => old == Write || !apart && same,
-        Some(Post) => !apart && old == Write, // as in the loop
-        Some(Check) => !apart && matches!(old, Check | Write),
-        Some(_) => !apart && (same || old == Write),
+        Some(Write) => matches!(old, Write | Repo | Files) || !apart && old != Check,
+        Some(Repo) => old == Write || !apart && (same || old == Files),
+        Some(Post) => !apart && matches!(old, Write | Files), // as in the loop
+        Some(Check) => !apart && matches!(old, Check | Write | Files),
+        // (a save does not wait for a diff that hangs, as it never did in the loop)
+        Some(_) => !apart && (same || matches!(old, Write | Files)),
     }
 }
 
@@ -132,7 +140,7 @@ impl Beside {
         let (thread, project) = (p["thread"].as_str().unwrap_or(""), p["project"].as_str().unwrap_or(""));
         // a thread opened asks for the accounts: that list comes after a sign-in, and the loop would stand still for it
         let look = m == "accounts" && matches!(p["op"].as_str(), Some("list" | "usage"));
-        let listed = LIST.iter().find(|l| l.0 == m).copied().or(look.then_some(("accounts", Side)));
+        let listed = LIST.iter().find(|l| l.0 == m).map(|l| (l.0, kind_of(m, l.1, p))).or(look.then_some(("accounts", Side)));
         if listed.is_none() && always(m) { return hub.request(c, v).await }
         self.open.retain(|o| o.net.has_changed().is_ok());
         let (mut before, mut reads) = (vec![], vec![]); let kind = listed.map(|l| l.1);
