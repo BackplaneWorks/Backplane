@@ -1,4 +1,4 @@
-export async function signOut(leaveSession: () => void, request = fetch): Promise<void> {
+export async function signOut(leaveSession: () => void | Promise<void>, request = fetch): Promise<void> {
   const response = await request("/auth/web/logout", {
     method: "POST",
     credentials: "same-origin",
@@ -9,5 +9,5 @@ export async function signOut(leaveSession: () => void, request = fetch): Promis
   if (response.status !== 200 || (await response.json()).state !== "revoked") {
     throw new Error("Logout was not confirmed");
   }
-  leaveSession();
+  await leaveSession();
 }

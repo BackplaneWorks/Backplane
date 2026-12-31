@@ -25,6 +25,8 @@ import { ChatView, pushLinkTarget, type EntryItem, type ReviewBar, type Unanswer
 import type { MessageRef } from "./user-refs";
 import { ComposerView, holdsParts, tooMuch, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
+import { DraftPictures } from "./draft-pictures";
+import { imageTokens } from "./image-tokens";
 import { AskWords } from "./ask-words";
 import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
@@ -679,6 +681,25 @@ function mountApp(): void {
   let secondaryDestination: PaneDestination | undefined;
   const draftStore = new DraftStore<PendingAttachment>();
   const askWords = new AskWords(draftStore);
+  const pictures = new DraftPictures(window.indexedDB);
+  const attachedTo = (thread: string) => thread === selectedThreadId ? composer.getAttachments() : draftStore.getAttachments(thread);
+  /** The pictures and files a draft had when the page was closed, if its text still has all their marks and nothing else is attached. */
+  async function bringPictures(thread: string): Promise<void> {
+    const kept = await pictures.read(thread);
+    if (!kept.length) return;
+    const here = thread === selectedThreadId, count = kept.filter((k) => k.key).length;
+    const marks = new Set(imageTokens(here ? composer.getDraft() : draftStore.get(thread), count).map(({ n }) => n));
+    if (marks.size === count && !attachedTo(thread).length) {
+      const list = kept.map(({ name, mime, blob, key }): PendingAttachment => ({
+        name, mime, key, bytes: blob.size, data: "", previewUrl: mime === "application/pdf" ? "" : URL.createObjectURL(blob),
+        ...(key ? { blob, ready: Promise.resolve() } : { file: new File([blob], name, { type: mime }) }),
+      }));
+      if (here) composer.setAttachments(list);
+      else draftStore.setAttachments(thread, list);
+      for (const a of list) sendUp(thread, a);
+    }
+    void pictures.keep(thread, attachedTo(thread));
+  }
   /** Words typed at a question that was closed without them go into the message field when it is empty. */
   function wordsBack(entries: readonly EntryItem[]): void {
     for (const { ask } of entries) {
@@ -1441,8 +1462,13 @@ function mountApp(): void {
     onPicture: (a, here) => {
       if (!here) { dropPicture(a); return; }
       const thread = selectedThreadId;
-      if (thread) void a.ready?.then(() => { if (!takenOut.has(a)) sendUp(thread, a); });
+      if (thread) void a.ready?.then(() => {
+        if (takenOut.has(a)) return;
+        sendUp(thread, a);
+        void pictures.keep(thread, attachedTo(thread));
+      });
     },
+    onAttachments: (all) => { if (selectedThreadId) void pictures.keep(selectedThreadId, all); },
     onRunCommand: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
       void runSlashCommand(text, attachments, videos);
@@ -2059,7 +2085,8 @@ function mountApp(): void {
       if (!open) composer.invalidateModelPicker();
       sendDeskLook();
     },
-    onLogout: () => signOut(() => {
+    onLogout: () => signOut(async () => {
+      await pictures.forget(); // the computer may be somebody else's
       sidebarSaver.stop();
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       clearMirrorRefreshTimer();
@@ -2974,7 +3001,7 @@ function mountApp(): void {
   document.addEventListener("visibilitychange", () => { if (document.hidden) sidebarSaver.flush(); });
   // Files on their way, and a draft the browser's store had no room for, are in this page only: closed or loaded again, it takes them along. The file viewer asks for its own unsaved edits; the browser puts one question for all.
   window.addEventListener("beforeunload", (e) => {
-    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going() || draftStore.onlyHere())) return;
+    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going() || draftStore.onlyHere() || pictures.onlyHere())) return;
     e.preventDefault();
     e.returnValue = "";
   });
@@ -3420,6 +3447,7 @@ function mountApp(): void {
       }
       composer.dismissPopup();
       composer.resetSkillPills();
+      void bringPictures(threadId);
     }
     if (!byPage) composer.closeModelPicker();
     composer.setPickerContext(threadId);
