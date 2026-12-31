@@ -8,7 +8,7 @@ import { editorButton, openEditor, opensProgram } from "../editor";
 // Reveal / Open with the default app through `files.reveal` on the machine the files are on. All dynamic text is textContent.
 
 import type { ViewerHostApi } from "../app";
-import { trs } from "../i18n";
+import { t, trs } from "../i18n";
 import { assetUrl } from "../asset-url";
 import { renderMarkdown } from "../md";
 import type { PaneHandle } from "./panes";
@@ -37,7 +37,7 @@ interface Doc {
   binary: boolean;
   truncated: boolean;
   loaded: boolean;
-  conflict: string;
+  conflict: string | null; // null = no conflict, "" = file absent, otherwise the current disk hash
   line: number;
   /** The bytes instead of the file's own viewer (the head's Hex switch). */
   hex: boolean;
@@ -594,7 +594,7 @@ export function mountFilesExplorer(
     let i = docs.findIndex((d) => d.path === path);
     if (i < 0) {
       const kind = viewerOf(path);
-      const doc: Doc = { path, kind, mode: asText || kind === "code" ? "edit" : "view", diff: "off", head: null, sha: "", saved: "", text: "", dirty: false, size: 0, binary: false, truncated: false, loaded: false, conflict: "", line, hex: false, saving: false, saveAgain: null, reloadGen: 0 };
+      const doc: Doc = { path, kind, mode: asText || kind === "code" ? "edit" : "view", diff: "off", head: null, sha: "", saved: "", text: "", dirty: false, size: 0, binary: false, truncated: false, loaded: false, conflict: null, line, hex: false, saving: false, saveAgain: null, reloadGen: 0 };
       // one preview tab: an unedited one is replaced, as an editor's preview tab is
       const prev = docs.findIndex((d, k) => k === active && !d.dirty && d.mode === "view");
       if (prev >= 0 && docs.length >= 6) { docs.splice(prev, 1, doc); i = prev; } else { docs.push(doc); i = docs.length - 1; }
@@ -618,7 +618,7 @@ export function mountFilesExplorer(
   }
   async function loadDoc(d: Doc): Promise<void> {
     const r = await rpc<Loaded>("files.load", { path: d.path });
-    d.sha = r.sha; d.saved = r.text; d.text = r.text; d.size = r.size; d.binary = r.binary; d.truncated = r.truncated; d.loaded = true; d.dirty = false; d.conflict = "";
+    d.sha = r.sha; d.saved = r.text; d.text = r.text; d.size = r.size; d.binary = r.binary; d.truncated = r.truncated; d.loaded = true; d.dirty = false; d.conflict = null;
   }
   function closeDoc(i: number, force = false): void {
     const d = docs[i];
@@ -758,7 +758,7 @@ export function mountFilesExplorer(
       while (alive) {
         const genAtStart = d.reloadGen;
         const text = isShown() ? editor!.text() : d.text;
-        const r = await rpc<{ sha?: string; conflict?: boolean }>("files.act", { op: "save", path: d.path, text, base: nextOverwrite && d.conflict ? d.conflict : d.sha });
+        const r = await rpc<{ sha?: string; conflict?: boolean }>("files.act", { op: "save", path: d.path, text, base: nextOverwrite && d.conflict !== null ? d.conflict : d.sha });
         if (!alive || d.reloadGen !== genAtStart) { d.saveAgain = null; return; }
         if (r?.conflict) {
           d.conflict = r.sha ?? "";
@@ -768,7 +768,7 @@ export function mountFilesExplorer(
         }
         d.sha = r?.sha ?? d.sha;
         d.saved = text;
-        d.conflict = "";
+        d.conflict = null;
         d.size = new TextEncoder().encode(text).length;
         if (isShown()) {
           d.text = editor!.text();
@@ -798,8 +798,15 @@ export function mountFilesExplorer(
   }
   function drawConflict(d: Doc): void {
     conflictBar.replaceChildren();
-    conflictBar.hidden = !d.conflict;
-    if (!d.conflict) return;
+    conflictBar.hidden = d.conflict === null;
+    if (d.conflict === null) return;
+    if (d.conflict === "") {
+      conflictBar.append(
+        el("span", "bp-fx-cfmsg", t("viewer.file.missing", "The file is no longer in the folder: {name}", { name: d.path })),
+        btn("bp-v-btn", t("common.save", "Save"), undefined, () => void saveDoc(d, true)),
+      );
+      return;
+    }
     conflictBar.append(
       el("span", "bp-fx-cfmsg", `“${baseName(d.path)}” changed on disk since you opened it.`),
       btn("bp-v-btn", "Compare", "Your text beside the file on disk", async () => {
@@ -890,7 +897,7 @@ export function mountFilesExplorer(
       if (d.line) { editor.goto(d.line); d.line = 0; }
       curText = "Ln 1, Col 1";
       drawStatus(d);
-      if (d.conflict) drawConflict(d);
+      if (d.conflict !== null) drawConflict(d);
       return;
     }
     drawStatus(d);
@@ -1165,7 +1172,7 @@ export function mountFilesExplorer(
     if (!alive) return;
     if ((changed || gitChanged) && !editing && menu.hidden) { if (changed) invalidatePaths(); drawTree(); }
     const d = docs[active];
-    if (d && d.loaded && !d.conflict && !d.saving && (isTextKind(d.kind) || d.mode === "edit")) {
+    if (d && d.loaded && d.conflict === null && !d.saving && (isTextKind(d.kind) || d.mode === "edit")) {
       try {
         const r = await loadIfChanged((p) => rpc("files.load", p), d.path, d.sha);
         if (r && r.sha !== d.sha && docs[active] === d && !d.saving) {
