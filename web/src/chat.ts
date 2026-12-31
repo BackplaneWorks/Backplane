@@ -1724,7 +1724,7 @@ export class ChatView {
             ? t("web.chat.finished.dur", "Finished {time} · {dur}", { time: ts, dur })
             : t("web.chat.finished", "Finished {time}", { time: ts }))
         : "";
-      timeEl.textContent = finished;
+      timeEl.textContent = entry.kind === "note" ? ts : finished;
       foot.append(timeEl, copyBtn, ...(replyable ? [replyBtn] : []), ...(delEl ? [delEl] : []));
     }
     return foot;
