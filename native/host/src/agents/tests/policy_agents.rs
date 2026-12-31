@@ -36,6 +36,13 @@ fn words(v: &[String]) -> String { v.join(" ") }
     }
 }
 
+#[test] fn opencode_loses_what_the_policy_takes_in_every_mode() {
+    let conf = |m, d| providers::driver("opencode").unwrap().driver.env(&turn(m, d))[0].1.clone();
+    assert_eq!(conf("full-access", NONE), r#"{"permission":{"edit":"allow","bash":"allow","webfetch":"allow"}}"#);
+    for m in MODES { assert_eq!(conf(m, ALL), r#"{"permission":{"edit":"deny","bash":"deny","webfetch":"deny","websearch":"deny"}}"#) }
+    assert_eq!(conf("approval-required", Denied { shell: true, ..NONE }), r#"{"permission":{"edit":"ask","bash":"deny","webfetch":"ask"}}"#);
+}
+
 #[test] fn antigravity_gets_the_policys_rules_beside_the_persons_own() {
     use providers::agy_cli::{denied_args, own_deny};
     let d = dir("pa-agy"); let at = d.join(".gemini/antigravity-cli"); std::fs::create_dir_all(&at).unwrap(); let put = |t: &str| std::fs::write(at.join("settings.json"), t).unwrap();
