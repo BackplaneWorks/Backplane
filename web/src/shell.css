@@ -3105,10 +3105,13 @@ body.bp-resizing iframe {
   .bp-topbar :is(.bp-streamer-pill, .bp-sbx-badge, .bp-crew-pill button, .bp-top-icon)::before, .bp-side-collapse::before { content: ""; position: absolute; inset: -8px 0; }
   .bp-topbar button.bp-streamer-pill::before, .bp-side-collapse::before { inset: -8px -3px; }
 }
-/* a narrow phone: New, the shield and the crew each keep their own place in the top bar */
-@media (max-width: 480px) {
+/* a narrow window: New, the shield, Pin, Settle and the crew each keep their own place in the top bar */
+@media (max-width: 1100px) {
   .bp-brand { overflow: clip; overflow-clip-margin: 2px; }
-  .bp-logo { display: none; }
+  .bp-top-state { display: none; }
+}
+@media (max-width: 800px) {
+  .bp-logo, .bp-topbar .bp-brand-name, .bp-topbar .bp-sbx-badge-label { display: none; }
   .bp-crew-top .bp-crew-create { gap: 0; padding: 0 7px; font-size: 0; }
 }
 @media (max-width: 374px) {

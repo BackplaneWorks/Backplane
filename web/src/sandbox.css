@@ -25,7 +25,7 @@
 .bp-sbx-wrap { flex-shrink: 1; min-width: 0; }
 .bp-sbx-wrap { margin-left: auto; }
 .bp-sbx-wrap:not(.bp-hidden) + .bp-top-acts { margin-left: 4px; }
-.bp-sbx-badge { max-width: 320px; cursor: pointer; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.bp-sbx-badge { max-width: min(320px, 100%); cursor: pointer; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 .bp-sbx-badge .bp-sbx-icon { color: var(--sbx, currentColor); }
 .bp-sbx-badge-label { overflow: hidden; text-overflow: ellipsis; }
 .bp-sbx-badge.bp-sbx-warn, .bp-sbx-badge.bp-sbx-bad { color: var(--sbx); }
