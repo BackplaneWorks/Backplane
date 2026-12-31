@@ -685,15 +685,15 @@ fn structural_digest_of(base_rows: &Value) -> String {
 }
 /// What was last sent, where: (the home's link, "" this hub; the rows' digest, structural digest, when).
 fn last() -> &'static Mutex<HashMap<String, (String, String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
-fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, _, at)| d != digest || now >= at + AGAIN) }
+fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, _, at)| d != digest || now < *at || now - *at >= AGAIN) }
 fn due_local(digest: &str, structural_digest: &str, now: u64) -> bool {
     last().lock().unwrap().get("").map_or(true, |(d, sd, at)| {
-        if sd != structural_digest {
+        if now < *at || sd != structural_digest {
             true
         } else if d != digest {
-            now >= at + ACTIVITY_THROTTLE
+            now - *at >= ACTIVITY_THROTTLE
         } else {
-            now >= at + AGAIN
+            now - *at >= AGAIN
         }
     })
 }
@@ -1178,6 +1178,13 @@ mod tests {
     }
 
     #[test]
+    fn r128_project_refresh_after_setback() {
+        sent("clock-peer", "a", "s", 90_000);
+        assert!(!due("clock-peer", "a", 90_001));
+        assert!(due("clock-peer", "a", 3600));
+    }
+
+    #[test]
     fn due_local_throttles_activity_only_writes() {
         let mk_rows = |act: u64, status: &str| {
             json!({
@@ -1191,6 +1198,7 @@ mod tests {
         let d1 = crate::net::quiet::digest(&r1);
         let sd1 = structural_digest_of(&r1);
         sent("", &d1, &sd1, 1000);
+        assert!(due_local(&d1, &sd1, 820));
 
         // Only activity moved after 14s: throttled until ACTIVITY_THROTTLE (60s).
         let r2 = mk_rows(1014, "running");

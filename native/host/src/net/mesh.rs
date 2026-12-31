@@ -38,7 +38,7 @@ impl Peering {
 static TOLD: std::sync::Mutex<Vec<(String, String, u64)>> = std::sync::Mutex::new(Vec::new());
 fn due(told: &mut Vec<(String, String, u64)>, link: &str, url: &str, now: u64) -> bool {
     match told.iter_mut().find(|t| t.0 == link) {
-        Some(t) if t.1 == url && now < t.2 + super::quiet::Poll::Address.interval() => false,
+        Some(t) if t.1 == url && now >= t.2 && now - t.2 < super::quiet::Poll::Address.interval() => false,
         Some(t) => { t.1 = url.to_string(); t.2 = now; true }
         None => { told.push((link.to_string(), url.to_string(), now)); true }
     }
@@ -89,3 +89,12 @@ pub async fn address_received(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: &str, p
         Ok(_) => json_reply(&json!({"ok": true, "changed": true})), Err(e) => HttpReply::text("503 Service Unavailable", &format!("{e:#}")) }
 }
 
+
+#[test]
+fn r128_address_refresh_after_setback() {
+    let mut told = vec![];
+    assert!(due(&mut told, "peer", "addr", 90_000));
+    assert!(!due(&mut told, "peer", "addr", 90_001));
+    assert!(due(&mut told, "peer", "addr", 3600));
+    assert!(!due(&mut told, "peer", "addr", 3601));
+}
