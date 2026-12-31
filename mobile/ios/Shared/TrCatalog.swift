@@ -7367,6 +7367,7 @@ update.do.install	Restart & install	再起動してインストール	Reiniciar 
 gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} / {total} MB	{percent}% · {done} de {total} MB
 gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site} にサインインしました。ページを開けます。	Has iniciado sesión en {site}. Ya puedes abrir la página.
 menu.remove.confirm.runs	Click again to stop its agents and commands and remove it	もう一度クリックでエージェントとコマンドを停止して削除	Haz clic de nuevo para detener sus agentes y comandos y quitarlo
+modes.next.turn	Applies from the next turn. Stop this turn to apply it now.	次のターンから適用されます。今すぐ適用するには、このターンを停止してください。	Se aplica desde el próximo turno. Detén este turno para aplicarlo ahora.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

@@ -7559,3 +7559,4 @@ update.do.install = Reiniciar e instalar
 gpui.appupdate.progress = {percent}% · {done} de {total} MB
 gpui.browser.signin.ready = Has iniciado sesión en {site}. Ya puedes abrir la página.
 menu.remove.confirm.runs = Haz clic de nuevo para detener sus agentes y comandos y quitarlo
+modes.next.turn = Se aplica desde el próximo turno. Detén este turno para aplicarlo ahora.
