@@ -220,6 +220,23 @@ try {
   await press("Space");
   assert.deepEqual(await page.evaluate(() => deletes), ["a"]);
   console.log("Tab reaches Delete and Enter still asks first");
+
+  await page.evaluate(async () => {
+    const { SidebarView } = await import("/sidebar.js");
+    document.body.innerHTML = '<div class="bp-sidebar"></div>';
+    const side = new SidebarView(document.querySelector(".bp-sidebar"), { onSelectThread() {} });
+    side.setActiveTab("focus");
+    side.setSections([{ id: "running", kind: "threads", title: "Running", count: 1,
+      rows: [{ id: "t", title: "Filter", word: "running", say: "Tracing", detail: "Audio" }] }], [], []);
+  });
+  const compact = page.getByRole("button", { name: "Filter", exact: true });
+  assert.equal(await compact.count(), 1);
+  await compact.focus();
+  const cdp = await page.context().newCDPSession(page);
+  const ax = (await cdp.send("Accessibility.getFullAXTree")).nodes;
+  const filter = ax.find(n => n.role?.value === "button" && n.name?.value === "Filter");
+  assert.match(filter.description.value, /Working.*Tracing.*Audio/);
+  console.log("A focused compact thread describes its status and keeps its detail");
 } finally {
   await browser.close();
 }
