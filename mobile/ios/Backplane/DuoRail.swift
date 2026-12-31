@@ -77,6 +77,7 @@ struct DuoRail<NewMenu: View>: View {
         .padding(.vertical, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BackplaneDesign.panel.ignoresSafeArea())
+        .overlay(alignment: .trailing) { Rectangle().fill(BackplaneDesign.line).frame(width: 1).ignoresSafeArea().allowsHitTesting(false) }
         // letters and symbols in a strip of a set width: past this size they would be cut, and the sidebar one press away grows in full
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .toolbar(.hidden, for: .navigationBar)
