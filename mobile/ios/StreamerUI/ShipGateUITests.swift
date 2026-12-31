@@ -39,8 +39,20 @@ final class ShipGateUITests: XCTestCase {
         XCTAssertLessThanOrEqual(element("gate.composer").frame.height, 56, "Collapse when the keyboard opens")
         app.typeText("A")
         XCTAssertEqual(field.value as? String, "A")
-        let keyboard = app.keyboards.firstMatch.frame
-        XCTAssertTrue(frame.intersects(keyboard))
+        // Duo can report an offscreen keyboard during the transition. Require
+        // a software keyboard covering the test viewport before checking the row.
+        let deadline = Date().addingTimeInterval(6)
+        var keyboard = CGRect.zero
+        repeat {
+            let frames = app.keyboards.allElementsBoundByIndex.map(\.frame)
+            if let visible = frames.first(where: { frame.intersection($0).height >= 120 }) {
+                keyboard = visible
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < deadline
+        XCTAssertFalse(keyboard.isEmpty, "No keyboard inside \(frame)")
+        print("Layout frame \(frame) keyboard \(keyboard) composer \(element("gate.composer").frame)")
         inside("data.entry.launched")
         for id in ["gate.composer", "thread.composer", "data.attach", "thread.send"] { inside(id, above: keyboard.minY) }
         XCTAssertLessThanOrEqual(element("gate.composer").frame.height, 56, "Only a single row fits")
@@ -54,6 +66,7 @@ final class ShipGateUITests: XCTestCase {
 
     @MainActor func testPhone() {
         open(["BP_GATE_SCENE": "width"])
+        XCTAssertTrue(element("thread.composer").waitForExistence(timeout: 10))
         layout(app.frame)
     }
 
