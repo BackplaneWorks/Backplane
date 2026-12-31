@@ -169,8 +169,19 @@ elif "-p" in a:
             print(json.dumps({"type": "control_response", "response": {"request_id": rid, "subtype": "success", "response": resp}}), flush=True)
 "#;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_and_the_default_one_does_not() {
+#[test]
+fn a_thread_bound_to_a_named_account_runs_under_that_profiles_own_folder_and_the_default_one_does_not() {
+    // Exercise the actor's account routing with less stack than a default worker. The size of the
+    // outer future alone misses the stack used by nested polls in debug builds.
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .thread_stack_size(1536 * 1024)
+        .enable_all()
+        .build().unwrap()
+        .block_on(named_account_turns());
+}
+
+async fn named_account_turns() {
     let home = dir("acct-home"); let work = dir("acct-work"); let sd = dir("acct-bin"); let log = sd.join("turns.jsonl");
     let p = sd.join("claude"); crate::plat::tmp::exe(&p, ACCOUNT_CLAUDE);
     std::env::set_var("STANDIN_LOG", &log);
