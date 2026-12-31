@@ -13,6 +13,8 @@ pub mod public;
 pub mod rows;
 pub mod sizes;
 pub mod tunnel;
+#[cfg(test)]
+mod alert_tests;
 
 use crate::{api::{Caller, Fut, RpcHandler, Ticker}, hub::Hub};
 use boat::Boat;
@@ -20,6 +22,8 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 pub const SETTING: &str = "alwayson.boat";
+/// Local to this hub. The Boat we already alerted for, until a successful probe.
+const ALERTED: &str = "alwayson.alerted";
 /// Setup's step 4 choice (here, boat, machine): present/onboard_alwayson.rs reads it.
 pub const CHOICE_KEY: &str = "alwayson.choice";
 /// The vault name of the Tailscale auth key the Boat joins the tailnet with.
@@ -39,7 +43,7 @@ struct St {
     opts: Opts, steps: Vec<Value>, running: bool,
     saved: Value,
     creating: Option<(String, String, String, u8)>, // size, name, request key and uncertain answers
-    status: Value, down_since: u64, alerted: bool, cost: Value, cost_at: u64, busy: String, note: String, move_err: String,
+    status: Value, down_since: u64, cost: Value, cost_at: u64, busy: String, note: String, move_err: String,
 }
 impl St {
     fn replace_login(&mut self) -> u64 {
@@ -150,7 +154,14 @@ pub async fn save(hub: &Arc<Hub>, sh: &Shared, f: impl FnOnce(&mut Value)) {
     f(&mut v);
     let body = if v.as_object().map_or(true, |o| o.is_empty()) { String::new() } else { v.to_string() };
     let _ = hub.commit(&json!({"$":"SettingSet","key":SETTING,"value":body,"at":crate::hub::now_ms() / 1000})).await;
-    sh.st.lock().unwrap().saved = if body.is_empty() { Value::Null } else { v };
+    let mut g = sh.st.lock().unwrap();
+    if g.saved["id"] != v["id"] {
+        g.down_since = 0;
+        g.cost_at = 0;
+        g.status = Value::Null;
+        g.cost = Value::Null;
+    }
+    g.saved = if body.is_empty() { Value::Null } else { v };
 }
 
 static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
@@ -201,7 +212,7 @@ pub fn month_start(now_s: u64) -> String {
     format!("{y:04}-{m:02}-01T00:00:00Z")
 }
 
-/// Every 5 minutes: the Boat's state and its hub (through the link, else its address), its cost this month and the plan hours left.
+/// Every 5 minutes: the Boat's state and its hub at the saved address, its cost this month and the plan hours left.
 /// Down for 15 minutes: one alert, and the row says so; up again clears it.
 struct Keep { sh: Arc<Shared> }
 impl Ticker for Keep {
@@ -243,19 +254,44 @@ pub async fn check(hub: &Arc<Hub>, sh: &Arc<Shared>, id: &str, now_s: u64) {
             }
         }
     }
-    let alert = {
-        let mut g = sh.st.lock().unwrap();
-        g.status = status;
-        if up { g.down_since = 0; g.alerted = false; None }
-        else { if g.down_since == 0 { g.down_since = now_s } if !g.alerted && now_s >= g.down_since + 900 { g.alerted = true; Some(g.saved["name"].as_str().unwrap_or("The always-on Cloud VM").to_string()) } else { None } }
-    };
-    if let Some(name) = alert { tell_down(hub, &name, now_s).await }
+    record_health(hub, sh, id, status, now_s).await;
     sh.publish(hub).await;
 }
-/// One alert to the person's phones (the push gate's `alwayson` source), beside the row's red line.
-async fn tell_down(hub: &Arc<Hub>, name: &str, at: u64) {
-    let text = format!("{name} has not answered for 15 minutes. Your uberbot, reminders and bots there are stopped until it is back. Settings, Machines can restart it.");
-    let _ = hub.commit(&crate::push::Source::alwayson_down().order(&format!("alwayson-down-{at}"), "needs_you", "", "", &text, at)).await;
+
+// Auto-adoption populates Settings even when setup chose this computer.
+// A saved address alone does not mean the person wants outage notifications.
+fn monitored(boat: &Value, choice: &str) -> bool {
+    boat["made"] == true && (boat["adopted"] != true || choice == "boat"
+        || boat["link"].as_str().is_some_and(|link| !link.is_empty()))
+}
+
+async fn record_health(hub: &Arc<Hub>, sh: &Shared, id: &str, status: Value, at: u64) {
+    let up = status["hub"] == "up";
+    let alerted = hub.setting(ALERTED).await.as_deref() == Some(id);
+    let choice = hub.setting(CHOICE_KEY).await.unwrap_or_default();
+    let name = {
+        let mut g = sh.st.lock().unwrap();
+        // The network request may have outlived the Boat it checked.
+        if g.saved["id"] != id { return }
+        g.status = status;
+        if up || !monitored(&g.saved, &choice) {
+            g.down_since = 0;
+            if !up || !alerted { return }
+            None
+        } else {
+            if g.down_since == 0 { g.down_since = at }
+            if alerted || at.saturating_sub(g.down_since) < 900 { return }
+            Some(g.saved["name"].as_str().unwrap_or("The always-on Cloud VM").to_string())
+        }
+    };
+    // Commit the marker with the order so a desktop restart cannot re-arm
+    // the same outage. A failed commit leaves the next probe free to retry.
+    let mut events = vec![json!({"$":"SettingSet","key":ALERTED,"value":if up { "" } else { id },"at":at})];
+    if let Some(name) = name {
+        let text = format!("{name} has not answered for 15 minutes. Check its connection in Settings, Machines.");
+        events.push(crate::push::Source::alwayson_down().order(&format!("alwayson-down-{at}"), "needs_you", "", "", &text, at));
+    }
+    let _ = hub.commit_many(&events).await;
 }
 
 struct Rpc(Arc<Shared>);
