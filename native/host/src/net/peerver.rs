@@ -22,6 +22,7 @@ pub const KEPT: &str = "keptTerms";
 /// Peer-to-peer capabilities supported by this hub build.
 pub const PEER_FEATURES: &[&str] = &[
     "peerws",
+    "movetop", // a moved thread's patch is applied from the top of the repository, and checked (net/threadmove.rs)
     "peerwsV2",
     "peerDraining",
     "blobs",
