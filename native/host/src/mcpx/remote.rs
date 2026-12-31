@@ -46,6 +46,10 @@ impl std::fmt::Display for Fail {
 }
 fn net(e: impl std::fmt::Display) -> Fail { Fail::Net(e.to_string()) }
 
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Self { net(e) }
+}
+
 struct Addr { tls: bool, host: String, port: u16, authority: String, path: String }
 fn parse(url: &str) -> Option<Addr> {
     let (tls, rest) = if let Some(r) = url.strip_prefix("https://") { (true, r) } else { (false, url.strip_prefix("http://")?) };
@@ -81,7 +85,7 @@ impl Remote {
 
     async fn dial(&self) -> Result<Conn, Fail> {
         if crate::copy::on() { return Err(net("a hub on a copied log (BACKPLANE_COPY=1) asks no one outside")) } // the one place a connection is made (docs/COPY-GUARD.md)
-        let go = async {
+        let direct = async {
             let mut to: Vec<_> = tokio::net::lookup_host((self.at.host.as_str(), self.at.port)).await.map_err(net)?.collect();
             // the two address families in turn, a quarter second apart: a broken IPv6 route costs that, not the whole limit
             if let Some(first) = to.first().copied() {
@@ -92,14 +96,17 @@ impl Remote {
             for (i, a) in to.into_iter().enumerate() { set.spawn(async move { tokio::time::sleep(Duration::from_millis(250) * i as u32).await; TcpStream::connect(a).await }); }
             let mut last = net("the name has no address");
             let tcp = loop { match set.join_next().await { Some(Ok(Ok(s))) => break s, Some(Ok(Err(e))) => last = net(e), Some(Err(_)) => {} None => return Err(last) } };
-            drop(set);
-            let _ = tcp.set_nodelay(true);
+            Ok::<_, Fail>(tcp)
+        };
+        // Only establish the connection here. Send the POST once, on the winner.
+        let handshake = |tcp| async move {
             if !self.at.tls { return Ok(Box::new(tcp) as Conn) }
             let cfg = tokio::task::spawn_blocking(crate::net::peerws::default_tls_config).await.map_err(net)?;
             let name = rustls::pki_types::ServerName::try_from(self.at.host.clone()).map_err(net)?;
             Ok(Box::new(tokio_rustls::TlsConnector::from(cfg).connect(name, tcp).await.map_err(net)?) as Conn)
         };
-        tokio::time::timeout(DIAL, go).await.unwrap_or_else(|_| Err(net(format!("no connection in {} s", DIAL.as_secs()))))
+        let proxy = crate::net::proxy::configured(&self.at.host, self.at.tls);
+        crate::net::proxy::dial(&self.at.host, self.at.port, proxy, DIAL, direct, handshake).await
     }
 
     /// A kept connection the server has not closed meanwhile, else a new one.

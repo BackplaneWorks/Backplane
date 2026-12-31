@@ -34,7 +34,8 @@ A hub on a copy of a real log acts on nothing outside its home. One switch (`cop
 Raw sockets are not child processes, so gate 2 does not see them. There is no HTTP client crate; among the non-test `connect` calls are
 `presenter.rs` (loopback to our own policy child), `kicad/nng.rs` (the KiCad unix socket), `net/tailnet.rs` `hello_with` (a raw
 `TcpStream::connect` to other machines, which returns at once on a copy: `if copy { return }`), and
-`mcpx/remote.rs` `dial` (the parts service, one fixed address; an error at once on a copy, whose agents are given the service's own address). The test
+`mcpx/remote.rs` `dial` (the parts service, one fixed address; an error at once on a copy, whose agents are given the service's own address).
+The peer and parts clients can use HTTP CONNECT. Their shared connector in `net/proxy.rs` also refuses a copy before dialing. The test
 `every_outbound_socket_is_on_the_allowlist` (proc.rs) fails the build on any other non-test `TcpStream::connect`, `UdpSocket`,
 `TcpSocket`, `connect_async` or `UnixStream::connect`; a new one is added to its list by a reviewer, with its own copy check.
 
