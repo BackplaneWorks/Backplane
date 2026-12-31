@@ -12,7 +12,7 @@ fn fail(m: &str) -> (bool, Value) { (false, json!({"error": m})) }
 pub fn def() -> Value {
     let ops: String = ksim::OPS.iter().map(|(_, _, shape, what)| format!("- {shape}: {what}.")).collect::<Vec<_>>().join("\n");
     let measures: String = super::ksim_wave::MEASURES.iter().map(|(n, what)| format!("{n} ({what})")).collect::<Vec<_>>().join("; ");
-    json!({"name": "kicad_sim", "description": format!("Simulate the schematic with KiCad's simulator (ngspice) in one call: {{path, ops}} opens the schematic, runs the ops in order, saves what they changed and answers numbers, never whole vectors. Parts go by reference, signals as the Simulator names them (\"V(out)\", \"I(R1)\", a net name; \"V(a)/V(b)\" and \"V(a)-V(b)\" of two).\n\
+    json!({"name": "kicad_sim", "description": format!("Every call requires sim-run and sim-safe-deck (Backplane-eCAD 10.99.0-bp.18.4+). Simulate the schematic with ngspice in one call: {{path, ops}} opens the schematic, runs the ops in order, saves what they changed and answers numbers, never whole vectors. Parts go by reference, signals as the Simulator names them (\"V(out)\", \"I(R1)\", a net name; \"V(a)/V(b)\" and \"V(a)-V(b)\" of two).\n\
 Ops:\n{ops}\n\
 Measures ({{name: spec}}; a spec is \"corner V(out)\", {{\"corner\": \"V(out)\", ...parameters}}, or the rest of an ngspice meas statement after its name; `from`, `to` window any of them): {measures}.\n\
 A failed simulation answers `failed` and `problems`, one line each with what to do next; the ops after it are not run. Sweeps and tunes change only their runs; the schematic changes only by model, exclude, include, source, probe, analysis, import with `to`, and tune with write.\n\
@@ -24,8 +24,8 @@ Models: {}.", ksim::VENDOR_RULE),
             "person_seen": {"type": "boolean", "description": "Send true to repeat a call that was answered with what the person is doing in this KiCad, once your change does not touch it."}},
             "required": ["path", "ops"]}})
 }
-/// Whether the hub's KiCad (the one a thread's calls go to) has the simulation commands.
-pub async fn available(ag: &Arc<Agents>) -> bool { super::ipc::runtime(&ag.hub).await.caps.iter().any(|c| c == ksim::CAP) }
+/// Advertise simulation only for a runtime that validates the entire deck.
+pub async fn available(ag: &Arc<Agents>) -> bool { ksim::safe_sim(&super::ipc::runtime(&ag.hub).await.caps) }
 
 impl Agents {
     /// The MCP tool `kicad_sim` (kicad/ksim.rs).
@@ -49,8 +49,8 @@ impl Agents {
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the schematic (.kicad_sch) to simulate") }
         let pro = super::ipc::pro_of(path); let env = super::ipc::runtime(&self.hub).await;
         // the KiCad this call goes to: the person's when it has the project, else the hub's headless one
-        let (caps, version, gui) = match super::embed::gui_route(&pro) { Some(g) => (g.caps.clone(), g.version.clone(), true), None => (env.caps.clone(), env.version.clone(), false) };
-        if !caps.iter().any(|c| c == ksim::CAP) { return fail(&ksim::no_sim(&version)) }
+        let (caps, gui) = match super::embed::gui_route(&pro) { Some(g) => (g.caps.clone(), true), None => (env.caps.clone(), false) };
+        if !ksim::safe_sim(&caps) { return fail(ksim::SIM_REQUIREMENT) }
         if ksim::writes(&a["ops"]) && a["person_seen"].as_bool() != Some(true) {
             if let Some(p) = super::coedit::person_now(&pro) { return (false, json!({"error": kedit::person_first(&p), "person": p})) }
         }

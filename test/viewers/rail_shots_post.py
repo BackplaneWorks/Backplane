@@ -1493,7 +1493,7 @@ def evaluate_scorecard(
         tasks.append(make_task(
             7, "Run a simulation of the schematic", 2, [], "unavailable",
             {"rail_simulation_present": "rail:Simulation" in (s1.get("controls_ids") or [])},
-            note="run with --embed against a bp.13.2+ KiCad runtime with sim-frame capability",
+            note="run with --embed against a KiCad runtime with sim-frame, sim-run and sim-safe-deck",
         ))
 
     # Task 8: Move between Backplane's viewer and embedded KiCad editor (budget 1 per direction)

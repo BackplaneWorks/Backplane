@@ -409,7 +409,7 @@ pub fn build(e: &PromptEnv) -> String {
             s += "\n\n";
             s += &if e.routing_plan { crate::plan::guidance() } else { crate::plan::guidance_off().to_string() };
         }
-        if kicad_schematic && runtime.caps.iter().any(|c| c == crate::files::kicad::ksim::CAP) {
+        if kicad_schematic && crate::files::kicad::ksim::safe_sim(&runtime.caps) {
             s += "\n\n";
             s += T::PROMPT_SIM;
         }
@@ -589,7 +589,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         if kicad_board && crate::plan::plans(&e.kicad.status, &e.kicad.version, &runtime.caps) {
             blocks.push(crate::plan::guidance_for_tier(e.tier, e.routing_plan));
         }
-        if kicad_schematic && runtime.caps.iter().any(|c| c == crate::files::kicad::ksim::CAP) {
+        if kicad_schematic && crate::files::kicad::ksim::safe_sim(&runtime.caps) {
             blocks.push(T::PROMPT_SIM.into());
         }
     }

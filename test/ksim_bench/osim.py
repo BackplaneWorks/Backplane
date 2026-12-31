@@ -1,4 +1,4 @@
-"""What the simulation oracles (oracles/*.py) share: each task done by hand over raw `kicad_ipc` on a runtime with the simulation commands
+"""What the simulation oracles (oracles/*.py) share: each task done by hand over raw `kicad_ipc` on a runtime with sim-run and sim-safe-deck
 (kiapi.backplane.sim), no model and no kicad_sim: parts left out of simulation, models assigned, sources and loads placed out of the BOM and off the
 board, the schematic saved, the analyses run, and the answer printed as the task's RESULT line. bench.py e2e runs them and holds the result to the
 same check as an agent's run."""

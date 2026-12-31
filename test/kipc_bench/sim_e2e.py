@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""kicad_sim against a real headless KiCad with `sim-run` (docs/kicad-sim.md): every op on small generated schematics, the numbers
+"""kicad_sim against a real headless runtime with `sim-run` and `sim-safe-deck` (docs/kicad-sim.md): every op on small generated schematics, the numbers
 checked against closed form. No model: each task is a turn of the stand-in agent that runs this file with the hub's MCP url.
   sim_e2e.py run WORK [task ...]   on a hub started by hub.mjs with WORK: make the fixtures, run each task, read the log; exit 1 on a failure
   sim_e2e.py MCP_URL CWD           (the turn's side) the task named by the folder after "e2e-"

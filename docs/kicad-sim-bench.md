@@ -10,6 +10,9 @@ harness.
 The baseline is in "Result": a hub from main with raw `kicad_ipc`, `kicad_edit`, file edits and the shell; no
 `kicad_sim`, no simulation skill. Each variant of ops and skills goes beside it.
 
+The runtime versions below describe historical measurements. Current hubs require both `sim-run` and
+`sim-safe-deck` for [simulation](kicad-sim.md), including raw `RunSimulation` calls.
+
 ## Tasks
 
 Every prompt ends with the same request: set the schematic itself up for simulation and save it (every part that

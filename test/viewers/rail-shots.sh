@@ -217,7 +217,7 @@ RUNTIME_CAPS_JSON="$OUTDIR/runtime.json"
 if [ "$EMBED_MODE_FLAG" = "1" ]; then
   KICAD_TEST_ROOT="${RAIL_KICAD_TEST_ROOT:-/data/kicad-test/builds}"
   is_fork_kicad() { [ -x "$1" ] && grep -qa 'kiapi.backplane.embed' "$(dirname "$1")/../share/backplane/api.desc" 2>/dev/null; }
-  has_sim_frame() { kicad_probe_env "$1" api-server --describe 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if "sim-frame" in json.load(sys.stdin).get("capabilities", []) else 1)' 2>/dev/null; }
+  has_sim_frame() { kicad_probe_env "$1" api-server --describe 2>/dev/null | python3 -c 'import json,sys; sys.exit(0 if {"sim-frame","sim-run","sim-safe-deck"} <= set(json.load(sys.stdin).get("capabilities", [])) else 1)' 2>/dev/null; }
   EMBED_KICAD_BIN=""
   if [ -d "$KICAD_TEST_ROOT" ]; then
     for cand in $(ls -1dt "$KICAD_TEST_ROOT"/10.99.0-bp.*/bin/kicad 2>/dev/null || true); do
@@ -232,12 +232,12 @@ if [ "$EMBED_MODE_FLAG" = "1" ]; then
     done
   fi
   if [ -z "$EMBED_KICAD_BIN" ]; then
-    echo "rail-shots: --embed requires a Backplane fork KiCad test build with sim-frame under $KICAD_TEST_ROOT" >&2
+    echo "rail-shots: --embed requires a Backplane fork KiCad test build with sim-frame, sim-run and sim-safe-deck under $KICAD_TEST_ROOT" >&2
     exit 2
   fi
   EMBED_RT=$(cd "$(dirname "$EMBED_KICAD_BIN")/.." && pwd)
   EMBED_DESC=$(kicad_probe_env "$EMBED_KICAD_CLI" api-server --describe 2>/dev/null || printf '{}')
-  if ! python3 -c 'import json,sys; sys.exit(0 if "sim-frame" in json.load(open(sys.argv[1])).get("capabilities", []) else 1)' "$EMBED_RT/manifest.json" 2>/dev/null; then
+  if ! python3 -c 'import json,sys; sys.exit(0 if {"sim-frame","sim-run","sim-safe-deck"} <= set(json.load(open(sys.argv[1])).get("capabilities", [])) else 1)' "$EMBED_RT/manifest.json" 2>/dev/null; then
     mkdir -p "$RUN/rt"
     for e in "$EMBED_RT"/*; do
       [ "$(basename "$e")" = manifest.json ] || ln -sfn "$e" "$RUN/rt/$(basename "$e")"
