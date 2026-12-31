@@ -11,6 +11,9 @@ use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}, time:
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::{Child, ChildStdin}, sync::{mpsc, oneshot}};
 
 pub const GENERIC: &str = "Account operation failed. Check its current status before retrying.";
+/// How many accounts can be added here, and what the next one is told.
+const MOST: usize = 12;
+pub const FULL: &str = "This computer already has 12 accounts, the most it can keep. Delete one you no longer use, then add this one.";
 /// Why an op was refused because something else runs on the account (#1108), instead of GENERIC.
 pub const SIGNING_IN: &str = "A sign-in is already in progress on this account. Finish or cancel it first.";
 pub const CHECKING: &str = "A verification is already running on this account. Try again in a moment.";
@@ -1445,7 +1448,8 @@ impl Accounts {
             let identity = match &from { Some(f) => json!({"email":f.identity["email"],"plan":f.identity["plan"],"auth":"oauth_token"}), None if sync => json!({"email":label(r["email"].as_str().unwrap_or("")),"plan":"","auth":"oauth_token"}), None => json!({}) };
             let p = {
                 let mut g = self.inner.lock().unwrap();
-                if !matches!(provider, "claude" | "codex") || (sync && provider != "claude") || lab.is_empty() || g.profiles.len() >= 12 { return Err(None) }
+                if !matches!(provider, "claude" | "codex") || (sync && provider != "claude") || lab.is_empty() { return Err(None) }
+                if g.profiles.len() >= MOST { return Err(Some(FULL.into())) }
                 let p = Profile { id: new_id(), provider: provider.into(), label: lab, epoch: 1, state: "disconnected".into(), identity, kind: if sync { SYNC.into() } else { String::new() }, ..Profile::default() };
                 self.directory(&p).map_err(|_| None)?;
                 g.profiles.push(p.clone()); if self.save(&mut g).is_err() { g.profiles.pop(); return Err(None) } p
@@ -1562,7 +1566,7 @@ impl Accounts {
         let lab = if lab.is_empty() { if gateway_host(&url) == "openrouter.ai" { "OpenRouter".to_string() } else { gateway_host(&url) } } else { lab };
         let p = {
             let mut g = self.inner.lock().unwrap();
-            if g.profiles.len() >= 12 { return Err(None) }
+            if g.profiles.len() >= MOST { return Err(Some(FULL.into())) }
             let p = Profile { id: new_id(), provider: provider.into(), label: lab, epoch: 1, state: "unchecked".into(), identity: gateway_identity(&url), kind: GATEWAY.into(), base_url: url, ..Profile::default() };
             self.directory(&p).map_err(|_| None)?;
             g.profiles.push(p.clone()); if self.save(&mut g).is_err() { g.profiles.pop(); return Err(None) } p
@@ -2577,7 +2581,7 @@ for l in sys.stdin:
         assert_eq!(a.request(&json!({"op":"rename","profile":id,"label":"Home"})).await["profiles"][0]["label"], "Home"); assert_eq!(a.request(&json!({"op":"rename","profile":id,"label":""})).await["error"], GENERIC);
         let b = mgr(&h, &sd); assert_eq!(prof(&b.snapshot(), &id)["state"], "unchecked", "after a restart a profile is unchecked until asked"); assert_eq!(prof(&b.snapshot(), &id)["label"], "Home");
         assert_eq!(b.request(&json!({"op":"remove","profile":id})).await["profiles"], json!([])); assert!(!root.join(&id).exists());
-        for _ in 0..12 { add(&b, "codex", "c").await; } assert_eq!(b.request(&json!({"op":"add","provider":"codex","label":"one more"})).await["error"], GENERIC, "at most 12");
+        for _ in 0..12 { add(&b, "codex", "c").await; } assert_eq!(b.request(&json!({"op":"add","provider":"codex","label":"one more"})).await["error"], FULL, "at most 12");
         std::fs::set_permissions(root.join("profiles.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
         let c = mgr(&h, &sd); assert_eq!(c.snapshot()["error"], "The private account registry could not be verified."); assert_eq!(c.request(&json!({"op":"list"})).await["error"], GENERIC);
         let _ = std::fs::remove_dir_all(&h);
@@ -3361,6 +3365,15 @@ for l in sys.stdin:
         let looks = || { let g = a.inner.lock().unwrap(); [id.clone(), format!("usage:{id}"), "default-claude".into()].map(|k: String| g.refresh_at[&k]) };
         let first = looks(); assert!(first.iter().all(|t| *t < ahead), "{first:?}");
         tokio::time::sleep(Duration::from_millis(1100)).await; a.refresh().await; assert_eq!(looks(), first, "and not again before five minutes are over");
+    }
+
+    #[tokio::test(flavor = "multi_thread")] async fn an_account_too_many_is_told_why_it_is_not_added() {
+        let (h, sd) = dirs("full"); let a = mgr(&h, &sd);
+        for i in 0..12 { add(&a, if i % 2 == 0 { "claude" } else { "codex" }, &format!("A{i}")).await; }
+        for r in [json!({"op":"add","provider":"codex","label":"X"}), json!({"op":"add","provider":"claude","kind":"gateway","baseUrl":"https://x.example","key":"sk-0123456789"})] {
+            let s = a.request(&r).await; assert_eq!((s["error"].as_str().unwrap(), a.ids().len()), (FULL, 12));
+        }
+        let first = a.ids()[0].clone(); a.request(&json!({"op":"remove","profile":first})).await; add(&a, "claude", "X").await;
     }
 
     #[test] fn managed_account_stores_keep_at_least_one_year_of_history() {
