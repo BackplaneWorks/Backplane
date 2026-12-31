@@ -1479,13 +1479,19 @@ pub fn moved_thread(at: &str, thread: &str, project: Option<&str>, there: &dyn F
 struct Moving { link: String, threads: HashSet<String>, held: Vec<Value>, #[serde(skip)] path: Option<PathBuf> }
 fn held_path(home: &Path) -> PathBuf { home.join("home-held.json") }
 impl Moving {
-    fn save(&self) {
-        let Some(p) = &self.path else { return };
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec(self).unwrap_or_default()).is_ok() { let _ = std::fs::rename(&tmp, p); }
+    fn save(&self) -> Result<(), String> {
+        let Some(p) = &self.path else { return Ok(()) };
+        let data = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        crate::ckpt::write_atomic(p, &[&data]).map_err(|e| format!("Could not save messages during the move. {e}"))
     }
-    /// Hold `q` (once: a message id held already is not held again).
-    fn hold(&mut self, q: Value) { let id = gs(&q, "msg").to_string(); if id.is_empty() || !self.held.iter().any(|h| gs(h, "msg") == id && gs(h, "thread") == gs(&q, "thread")) { self.held.push(q); self.save(); } }
+    /// Only a saved message can be acknowledged, or count as a duplicate.
+    fn hold(&mut self, q: Value) -> Result<(), String> {
+        let id = gs(&q, "msg");
+        if !id.is_empty() && self.held.iter().any(|h| gs(h, "msg") == id && gs(h, "thread") == gs(&q, "thread")) { return Ok(()) }
+        self.held.push(q);
+        if let Err(e) = self.save() { self.held.pop(); return Err(e) }
+        Ok(())
+    }
 }
 /// The threads a move carries: every live thread of no project (the uberbot's, the bots', their routines').
 async fn carried_threads(hub: &Arc<Hub>) -> HashSet<String> { hub.model().await.threads.iter().filter(|(_, t)| !t.deleted && t.project.is_empty()).map(|(k, _)| k.clone()).collect() }
@@ -1515,7 +1521,7 @@ pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value, forwarded: bool)
                     gs(&q, "msg").to_string()
                 };
                 let text = gs(&q, "text").to_string();
-                m.hold(q);
+                if let Err(e) = m.hold(q) { return Some(Err(e)) }
                 Some((msg_id, text))
             } else { None }
         } else { None }
@@ -1538,7 +1544,7 @@ pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value, forwarded: bool)
 /// sent on to the new home after one (once: the far outbox keys it by its message id, the owner takes an id once).
 pub async fn hold_delivery(hub: &Arc<Hub>, thread: &str, d: &Value) -> Option<Result<(), String>> {
     if crate::net::far::is(thread) { return None }
-    { let mut g = hub.home_move.moving.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = d.clone(); crate::session::composer::mention::bind_forward(&mut q, d["machineTargets"].is_object()); q["via"] = json!("deliver"); m.hold(q); return Some(Ok(())) } } }
+    { let mut g = hub.home_move.moving.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = d.clone(); crate::session::composer::mention::bind_forward(&mut q, d["machineTargets"].is_object()); q["via"] = json!("deliver"); return Some(m.hold(q)) } } }
     let at_s = hub.setting("home.at").await.unwrap_or_default(); if at_s.is_empty() { return None }
     let at: Value = serde_json::from_str(&at_s).ok()?; let link = gs(&at, "link").to_string(); if link.is_empty() { return None }
     let project = hub.model().await.threads.get(thread).map(|t| t.project.clone());
@@ -1569,7 +1575,7 @@ fn forward(to: &str, link: &str, p: &Value) -> Result<(), String> {
     out.hold(to, link, q, crate::net::farsend::now_ms()).map_err(str::to_string)
 }
 /// A move's hold on `threads` toward `link`, as `begin` sets it (the tests set it alone).
-#[cfg(test)] pub(crate) fn hold_for(hub: &Arc<Hub>, link: &str, threads: &[&str]) { let m = Moving { link: link.into(), threads: threads.iter().map(|t| t.to_string()).collect(), held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *hub.home_move.moving.lock().unwrap() = Some(m); }
+#[cfg(test)] pub(crate) fn hold_for(hub: &Arc<Hub>, link: &str, threads: &[&str]) { let m = Moving { link: link.into(), threads: threads.iter().map(|t| t.to_string()).collect(), held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save().unwrap(); *hub.home_move.moving.lock().unwrap() = Some(m); }
 /// The process ends mid-move (the tests' restart): what was held is only on disk.
 #[cfg(test)] pub(crate) fn forget_in_memory(hub: &Arc<Hub>) { *hub.home_move.moving.lock().unwrap() = None; }
 #[cfg(test)] pub(crate) fn held_now(hub: &Arc<Hub>) -> usize { hub.home_move.moving.lock().unwrap().as_ref().map_or(0, |m| m.held.len()) }
@@ -1660,18 +1666,18 @@ async fn deliver_held(hub: &Arc<Hub>, mut m: Moving, moved: bool) {
             failed.push(item);
         }
         if failed.is_empty() {
-            m.save();
+            if let Err(e) = m.save() { eprintln!("home move: {e}") }
         } else {
             let mut snap = m.clone();
             snap.held = failed.iter().chain(m.held.iter()).cloned().collect();
-            snap.save();
+            if let Err(e) = snap.save() { eprintln!("home move: {e}") }
         }
     }
     if failed.is_empty() {
         if let Some(p) = &m.path { let _ = std::fs::remove_file(p); }
     } else {
         m.held = failed;
-        m.save();
+        if let Err(e) = m.save() { eprintln!("home move: {e}") }
         eprintln!("backplane: home move: {} held message(s) remain saved after delivery failure", m.held.len());
     }
 }
@@ -2840,7 +2846,7 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
         return Err(why);
     }
     let threads = carried_threads(hub).await;
-    { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *hub.home_move.moving.lock().unwrap() = Some(m); }
+    { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save()?; *hub.home_move.moving.lock().unwrap() = Some(m); }
     set_moving(hub, json!({"to": name, "state": "moving", "at": now_s()})).await;
     let h = hub.clone(); tokio::spawn(async move {
         let _one = one;
@@ -3540,6 +3546,30 @@ pub fn install(hub: &Arc<Hub>) {
 mod tests {
 
     use super::*;
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn short_write_during_move_refuses_the_message_until_it_is_saved() {
+        use crate::store::short_write;
+        if !short_write::child() { return }
+        let home = crate::plat::tmp::dir("moving-full");
+        let hub = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        hold_for(&hub, "L", &["t"]);
+        let file = held_path(&home);
+        let before = std::fs::read(&file).unwrap();
+        let p = json!({"thread":"t","msg":"keep","text":"save me"});
+        let cap = short_write::limit(12);
+        let r = intercept(&hub, "t", &p, false).await.unwrap();
+        let d = hold_delivery(&hub, "t", &json!({"thread":"t","msg":"other"})).await.unwrap();
+        drop(cap);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert!(r.is_err() && d.is_err(), "{r:?} {d:?}");
+        assert_eq!(held_now(&hub), 0);
+        for _ in 0..2 { intercept(&hub, "t", &p, false).await.unwrap().unwrap(); }
+        let saved: Moving = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved.held.len(), 1);
+        assert_eq!(saved.held[0]["text"], "save me");
+    }
+
     fn l(v: Value) -> String { v.to_string() }
     #[test] fn a_move_carries_the_home_and_leaves_the_projects() {
         let img = "ab".repeat(32);
@@ -3636,7 +3666,7 @@ mod tests {
         let path = held_path(&home);
         let held_item = json!({"thread":"t1","msg":"m1","text":"keep me"});
         let m = Moving { link: "L1".into(), threads: ["t1".to_string()].into_iter().collect(), held: vec![held_item.clone()], path: Some(path.clone()) };
-        m.save();
+        m.save().unwrap();
         deliver_held(&hub, m.clone(), false).await;
         let saved: Moving = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved.held.len(), 1, "missing handler must retain held item");
@@ -3651,7 +3681,7 @@ mod tests {
         hub2.register_rpc(Arc::new(DummyTurn(true)));
         let path2 = held_path(&home2);
         let m2 = Moving { link: "L1".into(), threads: ["t1".to_string()].into_iter().collect(), held: vec![held_item], path: Some(path2.clone()) };
-        m2.save();
+        m2.save().unwrap();
         deliver_held(&hub2, m2, false).await;
         assert!(!path2.exists(), "successful delivery removes held file");
     }
