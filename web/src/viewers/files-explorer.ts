@@ -819,7 +819,7 @@ export function mountFilesExplorer(
       btn("bp-v-btn", "Reload", "Drop your edits and load the file from disk", async () => {
         d.reloadGen++;
         d.saveAgain = null;
-        await loadDoc(d);
+        try { await loadDoc(d); } catch (err) { reportActError(d.path, err); return; }
         if (docs[active] === d && editorDoc === d && editor) { editor.replace(d.text); editor.saved(d.text); }
         if (docs[active] === d) { conflictBar.hidden = true; drawTabs(); drawHead(d); drawStatus(d); }
       }),
