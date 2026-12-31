@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 969249,
+  "totalAssetGzipBytes": 969343,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1385,7 +1385,7 @@
     "web/src/viewers/rich-views.ts": "31f5a0266bcb7d345c26211866a4229653c2092eb25b22a288472017f145f118",
     "web/src/viewers/sexcrandr.ts": "2f7d68728e5d2ee8f846874ff7256841ee7eef38071d11236c618f9f491d2524",
     "web/src/viewers/sheets-model.ts": "b8d9cf131520d9068a66ab59c32d978565674c5844652bcf9bbb3312c468c812",
-    "web/src/viewers/solid3d.ts": "8a3b006531e9a701a5ff1ce510d0e265efec5a555275c0da2f63c83e92c18046",
+    "web/src/viewers/solid3d.ts": "a7b7b96abd9e8aac8392cc6ed59438badebc145958568501a563999acb53ac57",
     "web/src/viewers/solidcraft-web.ts": "bbbaedc3b68576bb5f62ea846392985ce4fe3a23320e0dcbc7558fbe7a8f0ce7",
     "web/src/viewers/studio-live.ts": "a4091aed3f9fddcc66fbddeaaf70d28fb9d7842ee24c661cb43116345403560a",
     "web/src/viewers/system-pane.ts": "f2a3520a400a6e311ff239d14f8fa20d3c6d6701c9a25aae4c0ebc155705bed4",
@@ -1494,9 +1494,9 @@
       "sha256": "ec87e2771ac8b486d12b163498db6f65ff754dd25a9b13029f090c3787cea464"
     },
     "assets/solid3d.js": {
-      "bytes": 23098,
-      "gzipBytes": 8023,
-      "sha256": "015a21e829cd8ab6ac31dd8c199a948056c7aaee21d23c32a691e17b62887b4a"
+      "bytes": 23210,
+      "gzipBytes": 8072,
+      "sha256": "1e9464075585f3565c2e2191a1e747660e9eb00c1dab1b1afb534a5e9d870b6f"
     },
     "assets/style.css": {
       "bytes": 285937,
@@ -1549,9 +1549,9 @@
       "sha256": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44"
     },
     "assets/wasm.js": {
-      "bytes": 153693,
-      "gzipBytes": 47494,
-      "sha256": "562b8c2cb0733efa61f7fef4dab196db7207d5bee0a377dde1d51710aad03c43"
+      "bytes": 153805,
+      "gzipBytes": 47539,
+      "sha256": "fb6fd471ff03c00f73eec933afeef5f9c1bd7e0ee9dc33a6f84611df09c6dc6e"
     },
     "assets/xterm.css": {
       "bytes": 5559,
