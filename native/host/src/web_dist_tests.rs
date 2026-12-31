@@ -216,14 +216,16 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
     let charts = manifest["outputs"]["assets/usage-chart.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let lounge = manifest["outputs"]["assets/cat-lounge.js"]["gzipBytes"].as_u64().unwrap_or(0);
     let viewer = manifest["outputs"]["assets/viewer-pane.js"]["gzipBytes"].as_u64().expect("the lazy viewer pane chunk");
+    let viewer_css = manifest["outputs"]["assets/viewer-pane.css"]["gzipBytes"].as_u64().expect("the lazy viewer pane css");
     let settings = manifest["outputs"]["assets/settings.js"]["gzipBytes"].as_u64().expect("the lazy settings chunk");
     let mgmt = manifest["outputs"]["assets/mgmt.js"]["gzipBytes"].as_u64().expect("the lazy mgmt chunk");
     assert!(
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - settings - mgmt <= 396 * 1024,
-        "web bundle exceeds the 396 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, settings {settings}, mgmt {mgmt})",
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - settings - mgmt
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt <= 388 * 1024,
+        "web bundle exceeds the 388 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, viewer_css {viewer_css}, settings {settings}, mgmt {mgmt})",
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt
     );
     assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
+    assert!(viewer_css <= 14 * 1024, "the lazy viewer pane css exceeds its 14 KB gz budget: {viewer_css} bytes");
     assert!(settings <= 52 * 1024, "the lazy settings chunk exceeds its 52 KB gz budget: {settings} bytes");
     assert!(mgmt <= 38 * 1024, "the lazy mgmt chunk exceeds its 38 KB gz budget: {mgmt} bytes");
     assert!(lounge <= 15 * 1024, "the lazy cat lounge chunk exceeds its 15 KB gz budget: {lounge} bytes");

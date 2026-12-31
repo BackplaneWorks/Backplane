@@ -398,22 +398,31 @@ function buildCss(): string {
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));
   }
-  const filesCss = join(SRC_DIR, "viewers/files.css");
-  if (existsSync(filesCss)) {
-    parts.push(readFileSync(filesCss, "utf8"));
+  const mediaPlayerCss = join(SRC_DIR, "viewers/media-player.css");
+  if (existsSync(mediaPlayerCss)) {
+    parts.push(readFileSync(mediaPlayerCss, "utf8"));
   }
   const sandboxCss = join(SRC_DIR, "sandbox.css");
   if (existsSync(sandboxCss)) {
     parts.push(readFileSync(sandboxCss, "utf8"));
   }
-  const diffCss = join(SRC_DIR, "viewers/diff.css");
-  if (existsSync(diffCss)) {
-    parts.push(readFileSync(diffCss, "utf8"));
-  }
   const botTasksCss = join(SRC_DIR, "bot-tasks.css");
   if (existsSync(botTasksCss)) {
     parts.push(readFileSync(botTasksCss, "utf8"));
   }
+  return minifyCss(parts);
+}
+
+function buildViewerPaneCss(): string {
+  const parts: string[] = [];
+  for (const rel of ["viewers/files.css", "viewers/diff.css"]) {
+    const p = join(SRC_DIR, rel);
+    if (existsSync(p)) parts.push(readFileSync(p, "utf8"));
+  }
+  return minifyCss(parts);
+}
+
+function minifyCss(parts: string[]): string {
   return parts
     .join("\n")
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -613,6 +622,7 @@ async function buildInto(outDir: string): Promise<void> {
   const wasmCoreBin = join(WEB_DIR, "vendor/bp-wasm-core/bp-wasm-core.wasm");
   if (existsSync(wasmCoreBin)) writeFileSync(join(assetsDir, "bp-wasm-core.wasm"), readFileSync(wasmCoreBin));
   writeFileSync(join(assetsDir, "style.css"), buildCss(), "utf8");
+  writeFileSync(join(assetsDir, "viewer-pane.css"), buildViewerPaneCss(), "utf8");
   const xtermCss = join(WEB_DIR, "vendor/xterm/xterm.css");
   if (existsSync(xtermCss)) writeFileSync(join(assetsDir, "xterm.css"), readFileSync(xtermCss));
   for (const icon of ["favicon.svg", "favicon-light.svg"]) {
