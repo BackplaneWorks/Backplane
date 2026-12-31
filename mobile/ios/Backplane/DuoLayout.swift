@@ -51,6 +51,10 @@ struct DuoLayout: Equatable {
         if size.width >= 1100 { return 340 }
         return min(size.width - Self.mainMin - 320, max(184, (size.width * 0.225).rounded()))
     }
+    /// Held on its side: height is what is short.
+    var landscape: Bool { size.width + leading + trailing > size.height + top + bottom }
+    /// The system keeps the clock, and a navigation bar's buttons, in a strip at one side of an open Duo held on its side. (A slab phone's insets are even.)
+    var sideStrip: Bool { landscape && abs(trailing - leading) >= 60 }
     func overlays(pane: Bool) -> Bool { wide && pane && (halfFolded || stacked || size.width < Self.threeWidth) }
     func railShown(sidebar: Bool, pane: Bool) -> Bool {
         guard wide else { return false }

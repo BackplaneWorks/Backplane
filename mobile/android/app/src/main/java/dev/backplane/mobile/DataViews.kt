@@ -1709,6 +1709,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     if (usageOpen) {
         UsageSheetDialog(
             thread = id,
+            memory = thread?.memory,
             close = { usageOpen = false },
             onSwitchModel = { usageOpen = false; models = true },
             onCompact = { usageOpen = false; scope.launch { runCatching { DataClient.send(id, "/compact") } } },
@@ -1942,7 +1943,14 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 OlderNotice(id, Modifier.align(Alignment.TopCenter))
             }
             if (!chrome.compactIme) ChatFooter(id, state, list, "thread", follow) { it.id }
-            if (!chrome.tightIme) DLine()
+            // No meter has a row: with the keyboard away the context fills this line. The words are in the menu's Usage & Models.
+            if (!chrome.tightIme) Box {
+                DLine()
+                thread?.ctxPct?.takeIf { it >= 0 && !imeUp }?.let { pct ->
+                    val tone = if (pct >= 85) dcs.error else if (pct >= 60 || thread.memory?.state == "held") dwarn else dcs.primary
+                    Box(Modifier.fillMaxWidth(pct.coerceIn(0, 100) / 100f).height(1.dp).background(tone).testTag("thread.ctx"))
+                }
+            }
             if (chrome.showSecondaryComposerChrome) {
                 if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
                 review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
@@ -2102,24 +2110,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 }
             }
             if (!chrome.inlineComposer) {
-                thread?.memory?.let { MemoryBar(it) }
-                // the context & usage meter over the composer: tapping opens the Usage & Models sheet
-                thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
-                    val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
-                    Row(
-                        // With the 8 dp gaps, the expanded Usage target stays clear of the field and the action row.
-                        Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { usageOpen = true }.testTag("thread.ctx"),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.width(48.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(dcs.outlineVariant)) {
-                            Box(Modifier.fillMaxHeight().fillMaxWidth((pct.coerceIn(0, 100)) / 100f).background(tone))
-                        }
-                        DMono(Msg.android_ctx_pct(pct), if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.onSurfaceVariant, 11)
-                        Spacer(Modifier.weight(1f))
-                        DMono(Tr.t("Usage") + " ›", dcs.onSurfaceVariant, 11)
-                    }
-                }
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt) { models = true } else Spacer(Modifier.weight(1f))
                     if (DataClient.has("plan") && planMode != null) {

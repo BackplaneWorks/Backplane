@@ -63,3 +63,19 @@ For a board twice as wide as it is high, fitted to the pane: 574 × 287 pt stack
 - **The keyboard** takes height from the viewer first. The thread keeps 300 pt.
 - **Half folded:** nothing lies in the hinge's strip, the grip is off, and the viewer keeps to the upper half.
 - **Turned or folded:** the open page, its scroll position and its draft stay, because the thread is the same view in every shape.
+
+## The composer and the head: height goes to the conversation
+
+`ComposerShape.swift` has the rule and its test. Memory, context and usage never have a row: they are in the + menu (`ctx`, the memory's words) and in the Usage & Models sheet it opens.
+
+| When | Composer | Height |
+|---|---|---|
+| The keyboard is up, a short screen, or 560 pt of width | +, the model, the field, the mic or Send in one row | 45 |
+| A tall phone at rest | the field, and under it +, the model by name, the mic and Send | 93 |
+
+- The model is a chip with its name from 560 pt, its maker's mark from 420, and a line of the + menu below that.
+- The context colours the composer's top line at rest, which takes no height. While typing or on a short screen it is not drawn.
+- Buttons are drawn 40 pt high and pressed at 44: the row's padding and the gaps are the rest.
+- **On its side** the system keeps a navigation bar's buttons in the strip with the clock, at no height. A thread that reaches that strip uses the system's bar;
+  when the bar takes a row at the top all the same, the thread draws its own 44 pt head. While typing on a screen held on its side there is no head.
+- While typing or on a short screen, Latest floats over the last rows.

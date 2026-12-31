@@ -8,8 +8,6 @@ enum DuoDensity {
     static let shortScreen: CGFloat = 760
     /// By the screen's height with its safe areas, never what the keyboard or a strip leaves of it.
     static func dense(screenHeight: CGFloat) -> Bool { screenHeight > 0 && screenHeight < shortScreen }
-    /// A dense composer keeps its field and buttons on one line from here.
-    static let composerLine: CGFloat = 400
     /// The home's head holds the machine, four buttons and the crew from here.
     static let headWithCrew: CGFloat = 430
 }

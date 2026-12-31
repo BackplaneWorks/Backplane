@@ -114,5 +114,11 @@ let pad = DuoLayout(size: size(1194, 790))
 f = pad.frames(shown: pad.size, sidebar: true, pane: true)
 check(!pad.overlays(pane: true) && f[.sidebar]?.maxX == 340 && f[.main]?.minX == 340 && f[.main]?.maxX == f[.pane]?.minX && f[.pane]?.maxX == 1194, "three columns", f)
 
+// the strip with the clock and a bar's buttons: only where one side has it and height is short
+check(DuoLayout(size: size(867, 648), trailing: 84, bottom: 21).sideStrip, "an open Duo on its side")
+check(!DuoLayout(size: size(750, 382), leading: 62, trailing: 62, bottom: 20).sideStrip, "a slab phone on its side has even insets")
+check(!DuoLayout(size: size(542, 951), trailing: 84).sideStrip, "upright there is no strip to use")
+check(DuoLayout(size: size(867, 370), trailing: 84, bottom: 299).landscape && !DuoLayout(size: size(466, 387), bottom: 291).landscape, "a keyboard does not turn the screen")
+
 print("duo-layout: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
