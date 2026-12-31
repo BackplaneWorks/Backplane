@@ -5,7 +5,7 @@ import type { RailEntry } from "./rail";
 import type { BotItem, ProjectItem, ThreadItem } from "./sidebar";
 
 export type PaletteAction =
-  | { type: "thread"; id: string }
+  | { type: "thread"; id: string; /** the message to open it at */ msg?: string }
   | { type: "project"; id: string }
   | { type: "rail"; id: string }
   | { type: "thread-act"; action: string }
@@ -482,7 +482,7 @@ export function filterPaletteItems(
         label: m.text,
         place,
         kind: m.role === "user" ? "you said" : "agent said",
-        action: { type: "thread", id: m.thread },
+        action: { type: "thread", id: m.thread, ...(m.msg ? { msg: m.msg } : {}) },
       });
     }
   }

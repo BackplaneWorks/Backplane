@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1014117,
+  "totalAssetGzipBytes": 1014409,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -31,6 +31,7 @@
     "android.hub.update.installing",
     "android.hub.update.off",
     "android.hub.update.waiting",
+    "android.message.gone",
     "android.picture.bad",
     "android.post",
     "android.sub.asked",
@@ -1241,14 +1242,14 @@
     "web.voice.limit",
     "web.voice.tail"
   ],
-  "i18nSubsetSha256": "c02c002a23648aafb2c26b1188c71b21a3dad389bf68326880af724115a0d31d",
+  "i18nSubsetSha256": "aba9e6e5bd307ec135aebc158a578502da05ce89c2ef94b99dcf0b34ca14f0b9",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "f8907866fc7fd4186762b42aed4f332cee6f101eddc4caa4dca39f354416ab37",
     "web/src/addproject-lazy.ts": "6fed17b24277f32ee59a6275cd8e20df631917049a0145019ecfc80f538523a1",
     "web/src/addproject.ts": "71368d03d5ede5d875887bf0b9a0e630c4edbbd0d695099c7eab79c90e19806b",
     "web/src/alert-coord.ts": "20b70674ef0eb22b8d50f2393d1772dd756ea35b747d331f82c66fa181116da4",
-    "web/src/app.ts": "46ef75c9c0adb52e5b37d6d992f4d8a646fea7a7a89803b4c6fc22ac8522884b",
+    "web/src/app.ts": "ee2853a2ac4b21343db6768970bf477655328d0ecc518abc92e1105635d8ffff",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/ask-words.ts": "19abc6a9f2754137ee860e940e37f788112b6ad9fe1d901f429e0814970db8a1",
     "web/src/asset-url.ts": "63b71a39758993bd02bbf1c69114468eb3e698b412c9246ec15972e6a21c760c",
@@ -1289,6 +1290,7 @@
     "web/src/file-uploads.ts": "cf3e48cb4fc37bcbc7ac38050a0bee96e43ba77ec2b2bf3eceea727e361bbb47",
     "web/src/fleet-update.ts": "1e7923ef696e8817e3cfe65a6e1981f543adf7b66774e5d694403ca2cc4b2b9e",
     "web/src/focus.ts": "89fc5d534642b5f283fd044a206b206c8c06632d7b9cdab3b3741c67a108a8ef",
+    "web/src/go-to-entry.ts": "6a9e31b08f40bba373d8c53cc1f272ea1b7cead2c2c09e4fb50565f02f90af6e",
     "web/src/held-reply.ts": "1a2d8ca788ad2d2672b268ede007f3c9d9c0ed59c4a7c14b6c5c1c63b96651b2",
     "web/src/hidden-defer.ts": "bc78f5e89cf2aaad8eae6d46e74c27c1510cdd8823416ae99f5f26266a12376a",
     "web/src/hub-update.ts": "2fcb8c20e44c345b3076ac9b3a295cec00ebf3beb687f738bb8b59547f15c31e",
@@ -1327,7 +1329,7 @@
     "web/src/pair-resume.ts": "1d234639dc3e4cdc87ce3da83014c984c35fd2e7be798b641e2a9c6add04ca61",
     "web/src/pair.html": "cf7b94703316f910718356e9ff8e99e088b68211db39b5200213b623c9275f6e",
     "web/src/pair.ts": "0bf130e0de37c36b8ffd2384db2ced0f3be05f6fa75c1e0fb1b705b9b5d2f559",
-    "web/src/palette-model.ts": "dd32294c33585732141c5abe1137e7ba93b84f31651521473aa972adbfd0b6c9",
+    "web/src/palette-model.ts": "51c12824fa9fa4259207830a7420b25f830224c1c1bd21a678701ad19868da12",
     "web/src/palette.ts": "d431c15be154b102a3a35d21e25d44ceafb1ab0637e6022457097eb89952be43",
     "web/src/permissions-grants.ts": "711a0217195da24737bbf9ae482890a172f1bd8ab7b9a25072a1b26fd35f9d90",
     "web/src/picture-again.ts": "6c86bbcf86591186ec576c4a83c4f6369f00df594c5d2b712ba9980cc001a992",
@@ -1474,9 +1476,9 @@
       "sha256": "3d8a6a0a73e77920d6650f8b19de2b6cd74128317ed2280dd06a39b59532d928"
     },
     "assets/app.js": {
-      "bytes": 735501,
-      "gzipBytes": 225543,
-      "sha256": "948612ef3f1c6bb502222fcbf741b76efde7fccb10a5d351c1cef94726f1f052"
+      "bytes": 736108,
+      "gzipBytes": 225798,
+      "sha256": "a8a6e3b495444f0ea8e54e3693afa92d87cb40e01e329336f0d32662a4892085"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1504,14 +1506,14 @@
       "sha256": "5b0f22a3329f59809216aabe58d8dbbedbd46d29e4a2373a727529daa2441a2c"
     },
     "assets/i18n-es.js": {
-      "bytes": 65481,
-      "gzipBytes": 18974,
-      "sha256": "9e6b1d521d1e9afd17604a243267320c4b7cd1a92753ef9a583918c2c2e1ecc2"
+      "bytes": 65544,
+      "gzipBytes": 18992,
+      "sha256": "57c6b4eac845270e3e34c5235567d475011cab1ef8d47fd3e5f753d844358125"
     },
     "assets/i18n-ja.js": {
-      "bytes": 75890,
-      "gzipBytes": 19750,
-      "sha256": "52156b8e65e7ba42180b39a7ff4a41b3be90f41b5f3a12fee67e1708f885c4df"
+      "bytes": 75985,
+      "gzipBytes": 19769,
+      "sha256": "f19302b34737ff4ace063859459800efeb14dfa0bfd64189882b596b1699319a"
     },
     "assets/kicad-editor.js": {
       "bytes": 92261,

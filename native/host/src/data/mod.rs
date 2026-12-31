@@ -1445,6 +1445,25 @@ fn push_projects(hub: &Hub, entries: &mut [Value]) {
     });
 }
 
+/// Pages one answer holds at most when it reads back to a message.
+const PAGES_BACK: usize = 32;
+/// `thread.entries {before, until}`: the pages before the cursor up to the one that holds the message `until`, as one, so a client that goes to a message
+/// far back does not ask once for every 32 rows. Not there after `PAGES_BACK` pages: these, and the client goes on from `next`.
+async fn entries_back(hub: &Hub, p: &Value) -> Result<Value, Value> {
+    let mut page = entries(hub, p).await?;
+    let until = s(p, "until");
+    if until.is_empty() || s(p, "before").is_empty() { return Ok(page) }
+    let rows = |page: &mut Value| page["entries"].as_array_mut().map(std::mem::take).unwrap_or_default();
+    let mut read = vec![rows(&mut page)];
+    while read.len() < PAGES_BACK && !read[read.len() - 1].iter().any(|e| e["id"] == until) {
+        let Some(next) = page["next"].as_str() else { break };
+        let mut q = p.clone(); q["before"] = json!(next);
+        page = entries(hub, &q).await?;
+        read.push(rows(&mut page));
+    }
+    page["entries"] = json!(read.into_iter().rev().flatten().collect::<Vec<_>>());
+    Ok(page)
+}
 async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
     // a thread of a linked machine, as this hub mirrors it: its page from the mirror (no asks or live text here)
@@ -2726,7 +2745,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             for (at, i) in &keyed { if let Some(v) = built.remove(i) { items.push((*at, i.clone(), v)) } }
             let next = if more { keyed.last().map(|x| json!(format!("{}:{}", x.0, x.1))).unwrap_or(Value::Null) } else { Value::Null };
             Ok(json!({"threads":items.into_iter().map(|x| x.2).collect::<Vec<_>>(),"next":next,"machines":chips})) }
-        "thread.entries" => entries(hub, p).await,
+        "thread.entries" => entries_back(hub, p).await,
         "link.resolve" => link::resolve(hub, p).await,
         // a buy thread's Order card (present/thread.rs `order_json`, what the desktop draws), null for any other thread; the app asks again on each push for the thread
         "thread.order" => { let th = s(p, "thread"); if th.is_empty() { return Err(err("thread")) }
