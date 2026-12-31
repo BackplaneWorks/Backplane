@@ -172,7 +172,7 @@ mod tests {
                 let diff = viewer::diff_body(cx, reg, false, &th["diff"], Some(header));
                 let attachments = crate::screens::attach::chips(cx, false, &app.screens.attacher, &app.screens.images, th).unwrap();
                 let model = bar::fit(combo::chip(cx, false, th, self.width, ("",""), &Default::default(), false));
-                let error = crate::ui::error_notice(cx, false, &format!("Connection failed {}", th["asks"][0]["detail"]));
+                let error = crate::ui::error_notice(cx, false, &format!("Connection failed {}", th["asks"][0]["detail"]), None);
                 let notice = provider_notice::view(cx, false, &json!({"head":"No provider","text":th["asks"][0]["detail"],"button":"Accounts"}), false).unwrap();
                 let queue = crate::screens::queue::strip(cx, false, &json!({"queue":[{"msg":"queued","tag":"Queued","text":th["asks"][0]["detail"],
                     "buttons":[{"action":"q-resume","label":"Resume"},{"action":"q-edit","label":"Edit"},{"action":"q-remove","label":"Remove"}]}]}), &[]).unwrap();
