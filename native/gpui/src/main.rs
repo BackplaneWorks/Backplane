@@ -13,6 +13,7 @@ mod json_budget;
 mod hub;
 mod reconnect;
 mod silence;
+mod second;
 mod presses;
 mod i18n;
 #[cfg(test)]
