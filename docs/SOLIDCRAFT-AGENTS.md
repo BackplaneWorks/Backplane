@@ -28,7 +28,7 @@ Packed STEP (`.stpz`, `.stepz`, `.step.gz`, `.stp.gz`) is import-only. Save edit
 The all-tools headless catalog keeps 42 tools and grows from 1,289 to 1,304 command IDs with no removals. Backplane loads schemas from the installed runtime. For discovery, unfiltered `list_commands` returns IDs by default. Use `compact:false` for details and `describe_command {id, schemas:true}` for full input and output schemas. In particular, `drawing.revision_table` requires `sheet`, and `pointcloud.deviation` can measure a mesh so its output need not include cloud metadata.
 
 - `solidcraft_capture_views` accepts `labels:"bodies"`, `isolate`, `hide` and `opacity` for the capture. For USD physics exports, `read_back:true` checks written joint settings.
-- New queries include `inspect.section.curves`, `timeline.inspect_pick`, `annotation.check.compare`, `annotation.datum_system.list`, `drawing.dimension.compare`, `motion.motor_check`, `tolerance.study.evaluate` and `tolerance.study.simulate`. The hub skips checkpoints and autosaves for these. `timeline.inspect` can report created, changed and removed bodies.
+- New queries include `inspect.section.curves`, `timeline.inspect_pick`, `annotation.check.compare`, `annotation.datum_system.list`, `drawing.dimension.compare`, `motion.motor_check`, `tolerance.study.evaluate` and `tolerance.study.simulate`. The hub skips checkpoints and autosaves for these queries. With a non-null `output_path`, `motion.motor_check`, `motion.simulate` and `motion.load_case` write reports. Backplane resolves these paths from the project and guards them in direct calls and batches. `timeline.inspect` can report created, changed and removed bodies.
 - Use `browser.name_order` to save assembly order and `route.guide` to add a guide. The other additions are `browser.see_through`, `select.same_surface`, `sketch.snap.hold`, `view.roll_left` and `view.roll_right`.
 - `inspect.measure` accepts one `body` by name or a `bodies` list. `inspect.undercuts` checks release along a pull direction. `inspect.value_at`, `measurement.list`, `annotation.check.audit`, `annotation.graphics.read` and `canvas.check_dimensions` are also reads. Use `measurement.add`, `measurement.edit` and `measurement.delete` for saved measurements.
 - `solidcraft_export` adds OpenSCAD (`format:"scad"`), GLB face numbers (`face_ids:true` writes `_FACE_ID`) and USD physics `base_frame`. OpenSCAD may approximate unsupported features with facets.
@@ -78,7 +78,7 @@ Headless programs stay open by default to preserve undo history. Set `BACKPLANE_
 
 | Step | What happens |
 | --- | --- |
-| Paths | `path`, `reference` and the parts export `folder` are made absolute from the project's design folder. |
+| Paths | `path`, `reference`, motion `output_path` and the parts export `folder` are made absolute from the project's design folder. |
 | Snapshot | Files the call writes inside the project go through `files_write_guard`, as any project file write (the turn's snapshot; refused for a design file in review). |
 | Checkpoint | Before a call that changes or replaces the design, the design's file is copied to `<home>/solidcad/<digest of the root>/<id>.sc` when its bytes differ from the newest checkpoint. The last 24 are kept. Machine-local, never in the project. |
 | Budget | The hub allows 600 s for open, export, finalization and batches. Scripts get 630 s to allow time for rollback after timeout. |
