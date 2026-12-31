@@ -3825,9 +3825,9 @@ fn previews_fast_filter_exact_parity_and_microbenchmark() {
         } else {
             None
         };
-        assert_eq!(previews::preview_from_raw(line), Ok(oracle), "parity mismatch on case {idx}: {line}");
+        assert_eq!(previewtext::preview_from_raw(line), Ok(oracle), "parity mismatch on case {idx}: {line}");
     }
-    assert_eq!(previews::preview_from_raw("{corrupt json line"), Err(()));
+    assert_eq!(previewtext::preview_from_raw("{corrupt json line"), Err(()));
 
     // Verify per-entry corrupt isolation + non-pollution of store.row_cache + microbenchmark
     let bdir = crate::plat::tmp::dir("previews-bench-log");

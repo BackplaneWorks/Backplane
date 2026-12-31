@@ -15,13 +15,17 @@ pub mod webpolicy;
 pub mod layout;
 pub mod machines;
 mod previews;
+mod previewtext;
+pub(crate) mod previewfile;
 pub(crate) use asks::AskIndex;
+pub(crate) use previewtext::{reply_body, shown_text};
+use previewtext::{clip, message_preview};
 use crate::hub::{Conn, Hub, Out};
 use crate::wire;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
@@ -64,13 +68,11 @@ fn memory_conflicts_snapshot(
     });
     json!({"memoryConflictUid": uid, "memoryConflicts": cards})
 }
-const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 /// Event times are seconds (older logs) or milliseconds.
 pub(super) fn ms(at: u64) -> u64 { if at < 100_000_000_000 { at * 1000 } else { at } }
-fn clip(s: &str, n: usize) -> String { let t: String = s.chars().take(n).collect(); t.replace('\n', " ") }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn changed_fleet_update(info: &Value, sent: &mut String) -> Option<Value> {
     let raw = s(info, "fleet.update");
@@ -327,11 +329,6 @@ impl ThreadSnap {
         let cached = Self::snapshot_previews(store_path, id_list.iter().copied());
         Self::capture_many_with_previews(m, id_list, &cached)
     }
-}
-/// Search also returns thread rows. A reply there previews its own body.
-fn message_preview(r: &crate::model::Row) -> String {
-    let body = reply_body(r.role == "user", &r.text).unwrap_or(&r.text);
-    clip(&shown_text(body), PREVIEW)
 }
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
@@ -1413,7 +1410,6 @@ pub(crate) fn with_copy(en: &mut Value) {
 }
 /// The paths of attached images are told to the agent in the message's text (`[attachment: <path>]` lines, the ones agents/inputs.rs reads as image
 /// blocks; messages from before said `[Attached image: <path>]`, which the agent got as words only); the phone shows the pictures instead.
-fn is_attachment_line(l: &str) -> bool { (l.starts_with("[attachment: ") || l.starts_with("[Attached image: ")) && l.ends_with(']') }
 /// File chips in display order. Search needs just the names, without constructing the wire objects.
 pub(crate) fn file_chips(t: &str) -> impl Iterator<Item = (&str, &str)> {
     let text = if t.contains("[attachment: ") { t } else { "" };
@@ -1433,16 +1429,6 @@ pub(crate) fn attached_files(t: &str) -> Vec<Value> {
     file_chips(t).map(|(name, path)| json!({"name":name,"path":path})).collect()
 }
 fn with_attached(en: &mut Value, raw: &str) { let a = attached_files(raw); if !a.is_empty() { en["attached"] = json!(a) } }
-pub(crate) fn shown_text(t: &str) -> Cow<'_, str> {
-    if !t.contains("[attachment: ") && !t.contains("[Attached image: ") { return Cow::Borrowed(t) }
-    Cow::Owned(t.lines().filter(|l| !is_attachment_line(l.trim())).collect::<Vec<_>>().join("\n").trim_end().to_string())
-}
-/// Only a person's whole leading reply block is transport. Split it before hiding attachment lines, as in user_entry.
-pub(crate) fn reply_body(user: bool, text: &str) -> Option<&str> {
-    if !user { return None }
-    crate::bots::reply::parts(text).map(|(_, _, body)| body)
-}
-
 /// Pages and live updates share the same per-item lookup as desktop.
 fn push_projects(hub: &Hub, entries: &mut [Value]) {
     if !entries.iter().any(|e| e.get("push").is_some()) { return }

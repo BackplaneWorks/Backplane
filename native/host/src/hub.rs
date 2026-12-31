@@ -56,6 +56,7 @@ pub struct Hub {
     pub(crate) reviews: std::sync::Mutex<crate::files::kicad::review_focus::Reviews>,
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
     pub(crate) ask_index: std::sync::Mutex<crate::data::AskIndex>,
+    pub(crate) previews_kept: std::sync::Mutex<crate::data::previewfile::Kept>,
     pub store: Store, pub model: RwLock<Model>, gen: AtomicU64, pub changed: broadcast::Sender<u64>, pub frames: broadcast::Sender<Value>, pub native_key: String,
     commits: tokio::sync::mpsc::UnboundedSender<Commit>,
     rpc: std::sync::RwLock<std::collections::HashMap<&'static str, Arc<dyn RpcHandler>>>, http: std::sync::RwLock<Vec<(&'static str, Arc<dyn HttpHandler>)>>,
@@ -354,7 +355,7 @@ impl Hub {
             crate::mirror::warm_project_roots_async(warm_roots.clone());
             crate::present::sections::warm_hardware_cache_async(warm_roots);
         }
-        let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
+        let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), previews_kept: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
             paras: Default::default(), news: Default::default(),
             compacts: Default::default(), schedule_changed: Default::default(),
