@@ -393,23 +393,28 @@ impl ThreadRowBatch {
     /// Reads per-thread policy/signal/combo state for all local `ids` in bounded `state.read` chunks
     /// (at most 256 IDs per lock hold so large `shell.sync` / `threads.list` batches never starve `state.write`).
     pub(super) fn build(hub: &Hub, ids: &[String]) -> Self {
-        const CHUNK: usize = 256;
+        Self::build_chunks(hub, ids.len(), ids.chunks(256))
+    }
+
+    fn build_chunks<'a>(hub: &Hub, count: usize, chunks: impl Iterator<Item = &'a [String]>) -> Self {
         let models_info = Some(crate::settings::models::info_value());
-        if ids.is_empty() {
+        if count == 0 {
             return Self { rows: HashMap::new(), models_info };
         }
         let Some(policy) = crate::statehost::policy_for(hub) else {
             return Self { rows: HashMap::new(), models_info };
         };
         let now_s = crate::hub::now_ms() / 1000;
-        let mut rows = HashMap::with_capacity(ids.len());
+        let mut rows = HashMap::with_capacity(count);
         let mut kbuf = String::with_capacity(64);
-        for chunk in ids.chunks(CHUNK) {
+        let (mut saw_on, mut saw_off) = (false, false);
+        for chunk in chunks {
             let filled = policy.with_state(|st| {
                 let mut combo = crate::present::keys::ComboCache::new(st, now_s);
                 let suggest_enabled = crate::present::suggest::on(
                     st.settings.get(crate::present::suggest::ON).map(String::as_str).unwrap_or(""),
                 );
+                if suggest_enabled { saw_on = true } else { saw_off = true }
                 let get_prefixed = |prefix: &str, id: &str, kbuf: &mut String| -> String {
                     kbuf.clear();
                     kbuf.push_str(prefix);
@@ -441,6 +446,11 @@ impl ThreadRowBatch {
                 rows.clear();
                 break;
             }
+        }
+        // The switch applies to the whole reply. If it changed during the read,
+        // omit suggestions until the next list, without extending the state lock.
+        if saw_on && saw_off {
+            for row in rows.values_mut() { row.suggest.clear() }
         }
         Self { rows, models_info }
     }
