@@ -352,7 +352,11 @@ struct DataViewerView: View {
         let scope = preference
         let designStep = client.entries[thread.id]?.last(where: { $0.kind == "step" })?.id ?? ""
         let filesKey = [client.usingKey, thread.project, thread.id, String(online), liveThread?.state ?? "", designStep, filesListingSig]
-        let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers)
+        // Keep shell creation behind a deliberate tap. Never auto-select it on open or on a rail refresh.
+        let terminal = paneClose != nil && client.has("termChat") && liveThread != nil
+        let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers) + (terminal ? [
+            DViewerRailTab(id: "terminal", tab: "Terminal", label: "Terminal", group: "tools", disabled: false, on: tab == "Terminal", why: "")
+        ] : [])
         let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
         let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
         let railKey = [
@@ -602,6 +606,7 @@ struct DataViewerView: View {
                 case "3D": DataPlotTab(client: client, thread: thread, kind: "3d", path: board?.pcb ?? "", has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil, none: "No board in this project yet", go: goLive, focus: $focus, drafts: $drafts)
                 case "Gerbers": DataPlotTab(client: client, thread: thread, kind: "gerbers", path: "", has: true, none: "No Gerber files in this project yet", focus: $focus, drafts: $drafts)
                 case "Split": DataSplitTab(client: client, thread: thread, files: files, board: board, sheetPick: sheetPick, sheetInstance: instance, standaloneRoot: standaloneRoot, sheets: sheets, openSheet: openSheet)
+                case "Terminal": DuoTerminal(client: client, thread: thread).id(thread.id)
                 case "Diff": DataDiffTab(client: client, thread: thread)
                 case "Review": DataReviewTab(client: client, thread: thread)
                 case "Mech": DataMechTab(client: client, thread: thread, open: target?.tab == "Mech" ? target!.path : nil, go: goLive)

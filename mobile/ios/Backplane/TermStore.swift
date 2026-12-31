@@ -50,11 +50,17 @@ final class TermStore {
     /// or only resizes it when it runs (`term.new {chat}`), and it opens full screen.
     @discardableResult
     func openChat(_ chat: String, title: String, cols: Int = 80, rows: Int = 24) async throws -> String {
+        let key = try await chatShell(chat, cols: cols, rows: rows)
+        open(key, title: title)
+        return key
+    }
+
+    /// The editor pane also uses this shell, without presenting a second terminal over the workspace.
+    func chatShell(_ chat: String, cols: Int = 80, rows: Int = 24) async throws -> String {
         guard let c = client else { throw DError(code: "OFFLINE", message: "Offline") }
         let r: DTermRead = try await c.call("term.new", ["chat": chat, "cols": cols, "rows": rows])
         let key = r.key.isEmpty ? chat : r.key
         take(r, screen(key))
-        open(key, title: title)
         return key
     }
     /// Run in terminal: the chat's shell opens with `cmd` typed at its prompt, not run (no Enter): bracketed paste when the shell asked for it,
