@@ -721,6 +721,16 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     this.screens.proposals.prune(&open_ids);
     let needs_box = |a: &Ask| ((a.needs || a.inline_input) && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
     SENT.with(|s| s.borrow_mut().retain(|id, _| open_ids.contains(id)));
+    // Ask ids belong to a thread. Keep only the words, not hidden editors or subscriptions.
+    let owner = (this.hubs.first().map(|h| h.key.clone()).unwrap_or_default(), string(&this.data["thread"], "id"));
+    if owner != this.screens.ask_owner {
+        let old = std::mem::replace(&mut this.screens.ask_owner, owner);
+        for (id, field) in this.screens.ask_inputs.drain() {
+            let text = field.read(cx).content.to_string();
+            if !text.is_empty() { this.screens.ask_drafts.entry(old.clone()).or_default().insert(id, text); }
+        }
+    }
+    let mut saved = this.screens.ask_drafts.remove(&this.screens.ask_owner).unwrap_or_default();
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
     this.screens.plan_expanded.retain(|id| asks.iter().any(|a| a.id == *id));
     if let Some(ref rev) = this.screens.plan_revising {
@@ -731,6 +741,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         let placeholder = if a.revise { trs("What should change in the plan?") } else { trs(&a.placeholder) };
         input.update(cx, |i, _| i.set_placeholder(&placeholder));
+        if let Some(text) = saved.remove(&a.id) { input.update(cx, |i, cx| i.set(text, cx)); }
         let id = a.id.clone();
         cx.subscribe(&input, move |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { submit(this, &id, cx); }).detach();
         if a.revise { cx.observe(&input, |_, _, cx| cx.notify()).detach(); }
@@ -1031,3 +1042,16 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_answer, |a, cx, _| {
+    a.data = serde_json::json!({"thread":{"id":"one","asks":[{"id":"q","needs":true,"pre":"q|text:"}]}});
+    sync(a, cx);
+    a.screens.ask_inputs["q"].clone().update(cx, |i,cx| i.set("mine".into(),cx));
+    let saved = a.data.clone();
+    a.data = serde_json::json!({"thread":{"id":"two","asks":[]}});
+    sync(a, cx);
+    a.data = saved;
+    sync(a, cx);
+    assert_eq!(a.screens.ask_inputs["q"].read(cx).content.as_ref(), "mine");
+});

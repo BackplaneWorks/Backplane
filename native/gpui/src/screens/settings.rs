@@ -828,7 +828,16 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let mut want: Vec<Field> = rows.into_iter().flat_map(|r| r.fields).collect();
     if is_open(this) { want.push(editor_field(&this.local)); }
     want.extend(super::bots::form_fields(&this.data)); want.extend(super::swarm::form_fields(&this.data)); want.extend(super::panels::form_fields(&this.data)); want.extend(super::tools::form_fields(&this.data)); want.extend(super::onboard::form_fields(&this.data)); want.extend(super::sidebox::form_fields(&this.data));
-    this.screens.fields.retain(|n, _| want.iter().any(|f| f.name == *n));
+    let owner = (this.hubs.first().map(|h| h.key.clone()).unwrap_or_default(), string(&this.data["bot"], "id"));
+    let same_bot = !owner.1.is_empty() && this.screens.bot_owner == owner;
+    this.screens.bot_owner = owner;
+    this.screens.fields.retain(|n, slot| {
+        // These local fields send only on an explicit press. Generic names such as
+        // hk.name must never carry over to another bot, even on the same tab.
+        if slot.vault && ["bp.", "hk.", "tk.", "sp."].iter().any(|p| n.starts_with(p)) {
+            same_bot && (want.iter().any(|f| f.name == *n) || slot.input.read(cx).content.as_ref() != slot.hub)
+        } else { want.iter().any(|f| f.name == *n) }
+    });
     for f in want {
         if let Some(slot) = this.screens.fields.get_mut(&f.name) {
             if slot.vault || slot.hub == f.value { continue; }

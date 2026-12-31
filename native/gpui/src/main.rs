@@ -234,7 +234,7 @@ impl Backplane {
         // told to every window up to 30 times a second while any page moves: it only wakes the fetcher, and the picture that comes draws its own pane
         let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
-        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();self.screens.popup_fast=None;self.screens.mgmt.plan_ui.note_pending = None;screens::codeedit::cut(self);self.screens.plots.mounted().for_each(|p|p.markup.cut());self.first_cut();} // i18n-ok: protocol status
+        if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);if let Some(k)=self.screens.kcomment.as_mut(){k.posting=None;}self.screens.folder_waits.lost();self.screens.popup_fast=None;self.screens.mgmt.plan_ui.note_pending = None;screens::codeedit::cut(self);self.screens.plots.mounted().for_each(|p|p.markup.cut());self.first_cut();} // i18n-ok: protocol status
         if matches!(&event,Event::Status(_)|Event::Error(_)) {self.silent=None;}
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
@@ -316,6 +316,11 @@ impl Backplane {
                 self.screens.attacher.batches.clear();self.screens.attacher.removing.clear();
                 self.screens.files.pdf.disconnect();
                 eprintln!("GPUI_LOG {}",serde_json::json!({"hub":"using","text":home.clone().unwrap_or_default()}));self.hub_upd_ready=false;selfupdate::set_using(home.as_deref());self.screens.offers.on_home=home;cx.notify();},
+            Event::Answer(id,reply) if id >> 48 == 0x6b63 => {
+                if self.screens.kcomment.as_ref().and_then(|k| k.posting.as_ref()).is_some_and(|p| p.0 == id) {
+                    self.kcomment_reply("kicad.comment.post", reply, cx);
+                }
+            }
             Event::Answer(id,reply) if self.studio_answer(id,&reply,cx)=>{},
             Event::Answer(id,reply) if self.remote_answer(id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::codeedit::answered(self,id,&reply,cx)=>{},

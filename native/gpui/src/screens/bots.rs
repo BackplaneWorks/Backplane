@@ -999,3 +999,18 @@ crate::screens::text_bounds::isolated_window!(r154_settings_task, |a, cx, rx| {
     delete_task(a, "one", cx);
     assert!(rx.try_recv().is_err());
 });
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_bot_tabs, |a, cx, _| {
+    a.data = json!({"bot":{"kind":"bot","id":"b","tab":"hooks"}});
+    crate::screens::settings::sync(a, cx);
+    a.screens.fields["hk.name"].input.clone().update(cx, |i,cx| i.set("mine".into(),cx));
+    for tab in ["settings", "hooks"] {
+        a.data["bot"]["tab"] = json!(tab);
+        crate::screens::settings::sync(a, cx);
+    }
+    assert_eq!(a.screens.fields["hk.name"].input.read(cx).content.as_ref(), "mine");
+    a.data["bot"]["id"] = json!("other");
+    crate::screens::settings::sync(a, cx);
+    assert!(a.screens.fields["hk.name"].input.read(cx).content.is_empty());
+});
