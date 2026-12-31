@@ -1,6 +1,6 @@
 ---
 name: sendcutsend
-description: "Design flat/bent SendCutSend parts (metal, wood, acrylic, composites; bending, tapping, countersinking, PEM, finishes), run live DFM, and write .fab.json."
+description: "Design flat/bent SendCutSend parts (laser, waterjet, CNC-router cut sheet metal, wood, acrylic, composites; bending, tapping, countersinking, PEM, powder coat, anodize, plating), run live DFM, and write .fab.json."
 ---
 
 # SendCutSend
@@ -24,12 +24,12 @@ Cache: `~/.cache/backplane/sendcutsend` (`SCS_CACHE`), TTL `SCS_TTL` (6 h, ETag/
 
 ## Workflow
 1. **Material first:** `materials` → group/category/grade/thickness (`out_of_stock` unorderable; check `available_services`, `cutting_process`: fiber/CO2 laser, waterjet, CNC router). Never synthesize SKUs; put SKU in script params.
-2. **Model (`mech/<part>.py`, edit in place, no `*_v2`):** pull limits from `material` (thickness, bend radius, K-factor, minimums). See `examples/bracket.py` and `scripts/scs_sheet.py` (`write_dxf`, `slot`, `rounded_rect`, `bend_allowance`, `flat_length`, `face_dxf`).
+2. **Model in FreeCAD (`mech/<part>.py`, edit in place, no `*_v2`):** pull limits from `material` (thickness, bend radius, K-factor, minimums). See `examples/bracket.py` and `scripts/scs_sheet.py` (`write_dxf`, `slot`, `rounded_rect`, `bend_allowance`, `flat_length`, `face_dxf`).
 3. **DFM:** run `dfm` (exit `0` pass, `1` fail, `2` error). Fix all `FAIL`s in model; `WARN`s are user's call (custom quote, splines, part-in-part). Rerun after edits. Sources: `specs <SKU> <section.field>`, `catalog`, `ordering guide`, `skill`. Visually check narrow outline necks, router inside corners, L-cutouts.
 4. **Fab:** run `fab` → `<part>.fab.json` (`sendcutsend` block + hash). Rerun on any part change (skip STEP re-export if only metadata changed).
 5. **Show:** if asked, `viewer_show` STEP (`kind: "mech"`, `asked: true`); report flat size + bends.
 
-**Ordering:** user orders via Buy it or direct upload. Never upload, fill cart, open checkout, or pay unless explicitly asked.
+**Ordering:** user orders via Buy it or direct upload. Never upload, fill cart, or open checkout unless the person asks for exactly that in their message; never handle payment.
 
 ## Cutting & Geometry
 - **Formats:** STEP for bent (SendCutSend unfolds), DXF/DWG/SVG/AI/EPS for flat; 1 part/file; set DXF `$INSUNITS` (`1`=in, `4`=mm).
@@ -40,7 +40,7 @@ Cache: `~/.cache/backplane/sendcutsend` (`SCS_CACHE`), TTL `SCS_TTL` (6 h, ETag/
 ## Bending (`bending` in `available_services` & `bending_specs`)
 - Inside radius = `effective_bend_radius` (mismatches warn). Flat uses `k_factor` (`angle*(r+K*t)`) or `bend_deduction` (`scs_sheet.flat_length`).
 - Flanges: ≥ `min_flange_length_before_bend` (flat), ≥ `min_flange_length_after_bend` (formed). Angles: `min_bend_angle`..`max_bend_angle` (no hems); length ≤ `max_bend_length`; Z-bends `min_joggle`..`max_joggle`. Tol: `bend_angle_tolerance_up_to_24`/`_over_24`.
-- Holes/cutouts ≥ min flange from bend, or relief (`bend_relief_depth` deep, ≥ t wide).
+- Holes/cutouts ≥ min flange from bend, or cut a relief through the bend. Where a bend end meets material, add a bend relief (`bend_relief_depth` deep, ≥ thickness wide).
 - DXF bend lines: own layer (`bend` or `--bend-layer`), full span, dashed (SW/AutoCAD) or solid (Fusion/AI); `--bend-angle` (default 90). Always pass `--flat` for bent STEPs.
 
 ## Secondary Ops & Finishes
