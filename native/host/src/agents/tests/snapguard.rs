@@ -447,6 +447,23 @@ while IFS= read -r line; do
 done
 "#;
 
+/// A full disk: "Allow edits" and "Read-only again" that could not be kept are refused, and the running turn and the next one stay as they were.
+#[tokio::test(flavor = "multi_thread")] async fn a_review_switch_the_log_did_not_take_is_refused_and_switches_nothing() {
+    use crate::agents::snapguard as sg;
+    let bin = dir("sgfull-bin"); script(&bin, "claude", HOLDER);
+    let (hub, ag, _home, work) = start("sg-full", |w| { std::fs::write(w.join("board.kicad_pcb"), board(20)).unwrap(); std::fs::write(w.join("board.kicad_pro"), "{}").unwrap(); base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"review the board, hold"})).await["ok"], true); wait_file(&work.join("seen.log")).await;
+    let b = work.join("board.kicad_pcb").to_string_lossy().into_owned(); assert!(ag.write_guard(T1, &b).await.is_err());
+    for on in [false, true] { // first Allow edits, then Read-only again
+        let from = len(&hub).await; hub.fail_writes.store(true, Relaxed); let r = rpc(&hub, "thread.review", json!({"thread":T1,"on":on})).await; hub.fail_writes.store(false, Relaxed);
+        assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(NOT_STORED)), "{r}"); tokio::time::sleep(Duration::from_millis(200)).await; // (what the turn's own start still writes meanwhile, as the design's first state, is none of this)
+        let more = log_from(&hub, from).await; let of = |e: &Value| { let s = e.to_string(); s.contains(&sg::review_key(T1)) || s.contains("review mode") || s.contains("Review mode") }; assert!(!more.iter().any(of), "nothing is said of a switch: {more:?}");
+        assert_eq!((ag.write_guard(T1, &b).await.is_err(), ag.world().await.setting(&sg::review_key(T1)) == "1"), (!on, !on), "on: {on}: as before, now and in the next turn");
+        assert_eq!(rpc(&hub, "thread.review", json!({"thread":T1,"on":on})).await["ok"], true);
+        assert_eq!((ag.write_guard(T1, &b).await.is_err(), ag.world().await.setting(&sg::review_key(T1)) == "1"), (on, on), "on: {on}: pressed again");
+    }
+    ag.shutdown();
+}
 /// #1305: a review's turn refuses a write; the person presses Allow edits (`thread.review {on:false}`) and the SAME write in the SAME turn goes
 /// through. The switch is logged, the bar's state is the setting, the agent is told at the review's start and at the switch, and the turn's end
 /// opens no "a review changed design files" ask. Read-only again switches it back on, at once too.

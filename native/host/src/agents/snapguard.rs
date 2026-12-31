@@ -128,10 +128,11 @@ impl Agents {
     pub async fn review_set(self: &Arc<Self>, th: &str, on: bool) -> Result<(), String> {
         let cur = self.world().await.setting(&review_key(th)).to_string();
         let was = super::review_mode::is_on(&cur) || self.turn_guard(th).is_some_and(|g| g.review);
-        if let Some(g) = self.turn_guards.lock().unwrap().get_mut(th) { g.review = on }
         let now = now_s();
         let want = if on { if super::review_mode::is_pinned(&cur) { super::review_mode::PINNED } else { "1" } } else { "0" };
-        if cur != want { self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
+        // kept first: a switch the log did not take is refused and changes nothing, or the next turn would undo what the person believes is on
+        if cur != want { self.stored(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await? }
+        if let Some(g) = self.turn_guards.lock().unwrap().get_mut(th) { g.review = on }
         if was == on { return Ok(()) }
         self.guard_say(th, "info", if on { "You switched review mode on: the design files are read-only for this thread until a message asks for a change.".into() } else { "You switched review mode off: the agent may change the design files.".into() }).await;
         let id = hub_id("rv", now, self.seq_n());
