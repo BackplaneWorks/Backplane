@@ -325,12 +325,25 @@ fn civil(z: i64) -> (i64, usize, i64) {
     (if m <= 2 { y + 1 } else { y }, m as usize, d)
 }
 fn hm(w: u64) -> String { format!("{:02}:{:02}", (w % 86400) / 3600, (w % 3600) / 60) }
-/// Stamp.clock: "14:05" on the day it is now, "Tue 14 Nov 14:05" on another, both on the wall clock of the person's zone
+/// Stamp.clock: "14:05" on the day it is now, "Tue 14 Nov 14:05" on another day of the same year,
+/// and "Tue 14 Nov 2026 14:05" in another year, all on the wall clock of the person's zone.
 pub(crate) fn clock(at: u64, now: u64, zone: &Rule) -> String {
     let (w, wn) = (zone.wall(at), zone.wall(now));
     if w / 86400 == wn / 86400 { return hm(w) }
-    let days = (w / 86400) as i64; let (_, m, d) = civil(days);
-    format!("{} {} {} {}", DAYS[(days.saturating_add(3).rem_euclid(7)) as usize], d, MONS[m.saturating_sub(1).min(11)], hm(w))
+    clock_day(at, now, zone)
+}
+/// Like [`clock`], always including the calendar day (used for lists like Ring notes where today's entries still show the date).
+pub(crate) fn clock_day(at: u64, now: u64, zone: &Rule) -> String {
+    let (w, wn) = (zone.wall(at), zone.wall(now));
+    let days = (w / 86400) as i64; let (y, m, d) = civil(days);
+    let (yn, _, _) = civil((wn / 86400) as i64);
+    let dow = DAYS[(days.saturating_add(3).rem_euclid(7)) as usize];
+    let mon = MONS[m.saturating_sub(1).min(11)];
+    if now > 0 && y != yn {
+        format!("{dow} {d} {mon} {y} {}", hm(w))
+    } else {
+        format!("{dow} {d} {mon} {}", hm(w))
+    }
 }
 /// Restart.row: the row a turn the restart cut and carried on stands for, with when (the carry's own time, a moment after the hub came back)
 /// The hub's own note that a turn the restart cut carries on (agents::carry_on), its row shown as `carry_row`
@@ -4348,6 +4361,33 @@ mod tests {
             "BENCH Target3 (present.timeline cache hit w/ 20 watched_labels): validation before={before_validation_us:.2}us after={after_validation_us:.3}us ({:.0}x) | full_hit est_before={est_before_hit_us:.2}us after={after_hit_us:.2}us",
             before_validation_us / after_validation_us.max(0.001),
         );
+    }
+
+    #[test]
+    fn clock_shows_year_only_when_different_in_viewers_zone() {
+        let ny = Rule::parse("EST5EDT,M3.2.0,M11.1.0").unwrap();
+        // 2026-12-31 23:30 EST == 2027-01-01 04:30 UTC (already 2027 in UTC, still 2026 in New York)
+        let now_ny_2026 = 1_798_777_800u64;
+        // 2026-12-30 14:05 EST (same year in NY)
+        let dec30_2026 = 1_798_657_500u64;
+        // 2027-01-01 00:30 EST (different year in NY)
+        let jan01_2027 = 1_798_781_400u64;
+        // 2026-01-03 14:05 EST (last year when viewed in 2027)
+        let jan03_2026 = 1_767_467_100u64;
+        // 2027-01-03 14:05 EST
+        let jan03_2027 = 1_799_003_100u64;
+
+        assert_eq!(clock(dec30_2026, now_ny_2026, &ny), "Wed 30 Dec 14:05");
+        assert_eq!(clock(jan01_2027, now_ny_2026, &ny), "Fri 1 Jan 2027 00:30");
+        // Same instant in UTC is already 2027: Dec 30 2026 gets "2026" in UTC, Jan 1 2027 is today.
+        assert_eq!(clock(dec30_2026, now_ny_2026, &Rule::utc()), "Wed 30 Dec 2026 19:05");
+        assert_eq!(clock(jan01_2027, now_ny_2026, &Rule::utc()), "05:30");
+        // Viewed on Jan 3 2027: last year's Jan 3 shows 2026, today shows HH:MM.
+        assert_eq!(clock(jan03_2026, jan03_2027, &ny), "Sat 3 Jan 2026 14:05");
+        assert_eq!(clock(jan03_2027, jan03_2027, &ny), "14:05");
+        // clock_day keeps the date on today and adds the year on prior years.
+        assert_eq!(clock_day(jan03_2027, jan03_2027, &ny), "Sun 3 Jan 14:05");
+        assert_eq!(clock_day(jan03_2026, jan03_2027, &ny), "Sat 3 Jan 2026 14:05");
     }
 }
 

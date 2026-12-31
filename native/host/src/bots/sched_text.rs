@@ -44,13 +44,13 @@ pub struct Row { pub kind: &'static str, pub when: String, pub next_text: String
 pub fn row(z: &Zones, r: &Routine, now: u64) -> Row {
     let (mo, me) = machine_off(z, now); let nx = plan_of(r).next(z, now, mo, me); let rule = person_rule(z, now);
     let k = kind(&r.kind, r.once); let done = r.done;
-    let when = if r.once > 0 { rule.show(r.once) } else { when_cron(&r.cron) } + &if done || r.once == 0 || nx == 0 { String::new() } else { format!(" · {}", rel(now, nx)) };
+    let when = if r.once > 0 { rule.show_at(r.once, now) } else { when_cron(&r.cron) } + &if done || r.once == 0 || nx == 0 { String::new() } else { format!(" · {}", rel(now, nx)) };
     let when = if r.once == 0 && !r.tz.is_empty() && r.tz != "person" && z.rule(&r.tz).is_none()
         && crate::settings::zone::known(&r.tz).is_none() {
         let lang = z.settings.get("lang").unwrap_or_default();
         format!("{when} · {}", super::routines::unknown_zone(&r.tz, &lang))
     } else { when };
-    Row { kind: k, when, next_text: if done || r.once > 0 || nx == 0 { String::new() } else { rule.show(nx) }, rel: if done { String::new() } else { rel(now, nx) }, done, next: nx }
+    Row { kind: k, when, next_text: if done || r.once > 0 || nx == 0 { String::new() } else { rule.show_at(nx, now) }, rel: if done { String::new() } else { rel(now, nx) }, done, next: nx }
 }
 fn iso(rule: &TzRule, t: u64) -> String { if t == 0 { String::new() } else { rule.iso(t) } }
 /// Bots.routine.json: the routine as the tools tell it
@@ -63,7 +63,7 @@ pub fn routine_json(z: &Zones, r: &Routine, now: u64) -> serde_json::Value {
 pub fn saved(z: &Zones, r: &Routine, now: u64) -> String {
     let w = row(z, r, now); let rule = person_rule(z, now);
     let zone = if r.tz.is_empty() { "this machine's time".to_string() } else if r.tz == "person" { format!("your time ({})", z.person()) } else { r.tz.clone() };
-    if r.once > 0 { format!("once, {}{}", rule.show(r.once), if w.rel.is_empty() { String::new() } else { format!(" ({})", w.rel) }) }
+    if r.once > 0 { format!("once, {}{}", rule.show_at(r.once, now), if w.rel.is_empty() { String::new() } else { format!(" ({})", w.rel) }) }
     else { format!("{}, {zone}{}", w.when, if w.next_text.is_empty() { String::new() } else { format!("; next {}", w.next_text) }) }
 }
 
