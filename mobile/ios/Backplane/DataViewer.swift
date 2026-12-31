@@ -2742,6 +2742,10 @@ struct DataFilesTab: View {
     @State private var preview: String?
     @State private var started = false
     @State private var previewLine = 0
+    @Environment(\.duoDense) private var duoDense
+    @Environment(\.duoClose) private var paneClose
+    /// Beside a thread and on a short screen: no row that only names the project, and list rows of 44
+    private var compact: Bool { duoDense || paneClose != nil }
     private var rootLabel: String {
         if let p = client.projects.first(where: { $0.id == thread.project }), !p.title.isEmpty { return p.title }
         return thread.title.isEmpty ? Tr.t("Files") : thread.title
@@ -2750,7 +2754,7 @@ struct DataFilesTab: View {
         VStack(spacing: 0) {
             if let p = preview { DataFilePreview(client: client, thread: thread, path: p, line: previewLine) { preview = nil; previewLine = 0 }.id(p) }
             else {
-                HStack(spacing: 4) {
+                if !compact || !dir.isEmpty { HStack(spacing: 4) {
                     if !dir.isEmpty {
                         Button { dir = dir.split(separator: "/").dropLast().joined(separator: "/") } label: {
                             Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold)).foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -2760,7 +2764,7 @@ struct DataFilesTab: View {
                         .padding(.leading, dir.isEmpty ? 14 : 0)
                     Spacer()
                 }.padding(.trailing, 14).frame(minHeight: 44).background(BackplaneDesign.panel).dChromeCap()
-                DLine()
+                DLine() }
                 if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).dui(13).padding(12) }
                 if let l = list {
                     List(l.sorted { ($0.dir ? 0 : 1, $0.name.lowercased()) < ($1.dir ? 0 : 1, $1.name.lowercased()) }) { e in
@@ -2778,11 +2782,11 @@ struct DataFilesTab: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: e.dir ? "folder" : "doc").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim).frame(width: 22)
-                                Text(e.name).dmono(16).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle)
+                                Text(e.name).dmono(compact ? 14 : 16).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 8)
                                 if !e.dir { Text(sizeText(e.size)).dui(12).foregroundStyle(BackplaneDesign.faint) }
                             }
-                            .padding(.horizontal, 14).frame(minHeight: 48).contentShape(Rectangle())
+                            .padding(.horizontal, 14).frame(minHeight: compact ? 44 : 48).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         if !e.dir { EditorMenu(client: client, thread: thread.id, path: full) }
