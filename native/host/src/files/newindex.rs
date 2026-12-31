@@ -77,7 +77,10 @@ mod tests {
     /// A worktree of six files whose index is of the second its files are of, as `git worktree add` leaves it: (worktree, its git folder, what keeps both).
     async fn fresh(name: &str) -> (String, String, crate::plat::tmp::TempDir) {
         let kept = crate::plat::tmp::dir(name); let d = kept.to_string_lossy().into_owned();
-        g(&d, &["init", "-q"]).await; for (k, v) in [("core.autocrlf", "false"), ("core.trustctime", "false")] { g(&d, &["config", k, v]).await; }
+        g(&d, &["init", "-q"]).await;
+        for (k, v) in [("user.name", "Test"), ("user.email", "test@example.invalid"), ("core.autocrlf", "false"), ("core.trustctime", "false")] {
+            g(&d, &["config", "--local", k, v]).await;
+        }
         for i in 0..6 { std::fs::write(format!("{d}/f{i}.txt"), format!("text {i}\n")).unwrap(); }
         g(&d, &["add", "-A"]).await; g(&d, &["commit", "-qm", "i"]).await;
         let w = format!("{d}/w"); g(&d, &["worktree", "add", "-q", "--detach", &w]).await;
