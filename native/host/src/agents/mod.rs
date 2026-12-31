@@ -466,12 +466,12 @@ impl Agents {
         self.refresh_kicad_env().await.unwrap_or_else(|| self.host.kicad.clone())
     }
     async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool, turn_text: Option<&str>, machines: String) -> (String, bool) {
-        let (ipc, orders, lang, buy, code, plan, th_hw, th_title, kept, begun) = { let w = self.world().await;
+        let (ipc, orders, lang, buy, code, plan, th_hw, th_title, kept, begun, pi) = { let w = self.world().await;
             let t = w.threads.get(th);
             let code = t.filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
             let th_hw = t.is_some_and(|t| t.hardware_intent);
             let th_title = t.map(|t| t.title.clone()).unwrap_or_default();
-            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING)), th_hw, th_title, w.setting(&pick::key(th)).to_string(), t.is_some_and(|t| !t.session.is_empty())) };
+            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING)), th_hw, th_title, w.setting(&pick::key(th)).to_string(), t.is_some_and(|t| !t.session.is_empty()), t.is_some_and(|t| t.provider == "pi")) };
         // Codex receives the composed turn here. Old hardware mentions in
         // injected memory, projects or triage must not switch the system prompt.
         let turn_hw = turn_text.is_some_and(|text| if is_bot {
@@ -496,11 +496,13 @@ impl Agents {
             let locks: Vec<(String, String)> = [&f.pcb, &f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| (d.clone(), crate::files::kicad::canonical::doc_lock(d))).collect();
             let design = if f.pcb.is_empty() && f.sch.is_empty() { String::new() } else if tier.is_frontier() { prompt::design_words_frontier(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) } else { prompt::design_words(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) };
             let keys = prompt::api_keys(&keys_path.to_string_lossy(), &prompt::key_names(&std::fs::read_to_string(&keys_path).unwrap_or_default())) + &prompt::secrets(&crate::settings::vault::names());
+            // Pi is given this hub's own copy as its skills (`pi::kistack_arg`) and lists them itself
+            let kistack_listed = pi && host.kistack.as_deref().is_some_and(|d| d == kistack::dir(&home) && d.join("skills").is_dir());
             let kistack = host.kistack.as_deref().map(kistack::describe);
             let altium_installed = host.altium_available();
             let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
                 // Keep `<kistack_skills>` in the base prompt on standard tier, and on frontier CAD/greenfield/hardware-intent turns.
-                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent, mail });
+                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent, mail, kistack_listed });
             (text, include_hardware && !mail)
         }).await.unwrap_or_default()
     }

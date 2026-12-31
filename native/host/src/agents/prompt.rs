@@ -32,10 +32,12 @@ pub struct PromptEnv {
     pub hardware_intent: bool,
     /// A private run of the mailroom or a coordination lane (`state::is_mail_run_id`): it answers, decides and hands work on, so it gets no CAD text.
     pub mail: bool,
+    /// The provider loads KiStack's folder itself and lists its skills with their files (Pi's `--skill`): the block keeps the rule and leaves the list out.
+    pub kistack_listed: bool,
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false, mail: false } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false, mail: false, kistack_listed: false } }
 }
 
 /// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
@@ -230,12 +232,13 @@ pub fn lang_line(setting: &str) -> &'static str { match setting { "ja" => T::PRO
 /// Prompt.lang for Spanish (prompt_text.rs is generated and has ja and en only).
 const PROMPT_LANG_ES: &str = "Reply in Spanish (español) unless the person writes in another language or asks otherwise. Keep code, commands, paths and identifiers as they are.";
 
+const LISTED: &str = "Its skills and their files are the ones from this folder in your own list of skills.";
 /// The kistack_skills block: KiStack's copy, each skill and its SKILL.md, and that it is the one to use. Every provider gets it;
-/// Claude (`--plugin-dir`, as `kistack:<name>`) and Pi (`--skill`) also load the same folder as skills of their own.
-pub fn kistack_skills(c: &crate::agents::kistack::Copy) -> String {
+/// Claude (`--plugin-dir`, as `kistack:<name>`) and Pi (`--skill`) also load the same folder as skills of their own. `listed`: without the list of them.
+pub fn kistack_skills(c: &crate::agents::kistack::Copy, listed: bool) -> String {
     let l = T::PROMPT_SKILL_LINE;
     let which = if c.pinned { format!("pinned with this Backplane (KiStack commit {})", &c.rev[..12.min(c.rev.len())]) } else { format!("from BACKPLANE_KISTACK (KiStack {})", if c.rev.is_empty() { "of no recorded commit" } else { &c.rev }) };
-    let list = c.skills.iter().map(|(n, d, p)| format!("{}{n}{}{d}{}{p}{}", l[0], l[1], l[2], l[3])).collect::<Vec<_>>().join("\n");
+    let list = if listed { LISTED.to_string() } else { c.skills.iter().map(|(n, d, p)| format!("{}{n}{}{d}{}{p}{}", l[0], l[1], l[2], l[3])).collect::<Vec<_>>().join("\n") };
     format!("<kistack_skills>MANDATORY: Use KiStack as the default skill set for KiCad work and apply its CAD design rules in Altium. Before creating or editing any KiCad schematic, symbol, footprint, or PCB layout (including in a new project with no KiCad files yet), load and follow the matching KiStack skill — in Claude via the Skill loader (`kistack:<name>`, e.g. `kistack:kicad-schematic`, `kistack:kicad-symbol`, `kistack:kicad-footprint`, `kistack:kicad-layout`, `kistack:kicad-pcb`, `kistack:kicad-bom`, `kistack:kicad-export`), or by reading its pinned SKILL.md below. Do not bypass KiStack skills with ad-hoc scripts or wall-of-labels bulk pin dumps, and use this pinned copy rather than any older personal copy (such as under `~/.agents/skills`). This copy is {which} at `{}`.\n{list}</kistack_skills>", c.dir)
 }
 /// Where a hardware thread's work goes. `code`: its code worktree and branch when it works in the
@@ -395,7 +398,7 @@ pub fn build(e: &PromptEnv) -> String {
     let mac_note = macos_privacy(cfg!(target_os = "macos"));
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
     let mut s = blocks.join("\n\n");
-    if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) { s += "\n\n"; s += &kistack_skills(k) }
+    if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) { s += "\n\n"; s += &kistack_skills(k, e.kistack_listed) }
     if !e.keys.is_empty() { s += "\n\n"; s += &e.keys }
     if !e.machines.is_empty() { s += "\n\n"; s += &e.machines }
     if has_kicad && e.kicad.status == "ok" && e.kicad_ipc {
@@ -594,7 +597,7 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
     // 8. KiStack skills (on KiCad/Altium, greenfield, and hardware-intent threads; pinned paths beat stale user copies)
     if include_kicad || has_altium_files {
         if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) {
-            let list = k.skills.iter().map(|(n, _, p)| format!("- {n}: `{p}`")).collect::<Vec<_>>().join("\n");
+            let list = if e.kistack_listed { LISTED.to_string() } else { k.skills.iter().map(|(n, _, p)| format!("- {n}: `{p}`")).collect::<Vec<_>>().join("\n") };
             blocks.push(format!(
                 "<kistack_skills root=\"{}\">\nRead and follow the matching pinned SKILL.md before creating or editing any KiCad schematic, symbol, footprint, or PCB (use this pinned copy, never older copies under `~/.agents/skills`):\n{list}\n</kistack_skills>",
                 k.dir
@@ -776,6 +779,15 @@ pub(crate) mod tests {
         bot.greenfield = true;
         let bs = build(&bot);
         assert!(!bs.contains("<cad>") && !bs.contains("<kistack_skills") && bs.contains("Never write a KiCad file"), "{bs}");
+    }
+    #[test] fn a_provider_that_lists_kistacks_skills_is_not_given_the_list_again() {
+        use crate::agents::tier::ModelTier;
+        for tier in [ModelTier::Standard, ModelTier::Frontier] {
+            let kistack = Some(crate::agents::kistack::Copy { dir: "/k".into(), rev: "c42eda61158c".into(), pinned: true, skills: vec![("kicad-pcb".into(), "Boards.".into(), "/k/skills/pcb/SKILL.md".into())] });
+            let e = PromptEnv { tier, hardware_intent: true, kistack, ..gold_env() }; let (all, own) = (build(&e), build(&PromptEnv { kistack_listed: true, ..e.clone() }));
+            assert!(all.contains("/k/skills/pcb/SKILL.md") && !own.contains("/k/skills/pcb/SKILL.md"), "{own}");
+            for x in ["<kistack_skills", "</kistack_skills>", "Before creating or editing any KiCad", "`/k`", LISTED] { assert!(own.replace("before creating or editing any KiCad", "Before creating or editing any KiCad").replace("root=\"/k\"", "`/k`").contains(x), "{tier:?} {x}: {own}") }
+        }
     }
     #[test] fn a_mail_run_gets_no_cad_text_and_keeps_its_rules() {
         use crate::agents::tier::ModelTier;
