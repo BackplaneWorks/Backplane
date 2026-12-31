@@ -52,6 +52,25 @@ class ViewerRailTest {
         assertEquals(listOf("Files", "Diff"), failedAfterGood.strip(hasRail = true, gerbersSupported = false).map { it.tab })
     }
 
+    @Test fun a_file_opened_from_the_system_page_stays_on_show_in_a_project_with_no_board_of_its_own() {
+        val entries = listOf(
+            ViewerRailEntry("board", "Board", "design", "on"),
+            ViewerRailEntry("mech", "Mech", "design", "on"),
+            ViewerRailEntry("system", "System", "design", "off"),
+            ViewerRailEntry("files", "Files", "work", "off"),
+        )
+        val none = ViewerRailHas(board = false, schematic = false, mech = false, gerbers = false, system = true)
+        for (page in listOf("Board", "Mech")) {
+            val (s, req) = ViewerRailState(threadId = "t1").onLocalSelect().beginRequest("t1", hasRail = true)
+            fun reply(opened: String) = s.onReply(req, entries, none, hasRail = true, gerbersSupported = false, currentTab = page, hasFileLink = false, openedTab = opened)
+            assertTrue(reply(page).accepted)
+            assertEquals(page, reply(page).tab)
+            assertFalse(reply(page).stopWatch)
+            assertEquals("System", reply("").tab)
+            assertEquals("System", reply("Schematic").tab)
+        }
+    }
+
     @Test fun drops_reply_with_older_local_selection_seq_and_requests_refetch() {
         val entries = listOf(
             ViewerRailEntry("board", "Board", "design", "disabled", "No board"),

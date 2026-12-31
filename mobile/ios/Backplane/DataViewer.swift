@@ -722,7 +722,8 @@ struct DataViewerView: View {
                     hasRail: client.has("rail"),
                     gerbersSupported: client.has("gerbers"),
                     currentTab: tab,
-                    hasFileLink: !openFile.isEmpty
+                    hasFileLink: !openFile.isEmpty,
+                    openedTab: target?.tab ?? ""
                 )
                 if out.refetch {
                     railRefreshTick += 1
