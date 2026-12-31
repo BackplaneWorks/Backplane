@@ -92,3 +92,10 @@ fn hub_queue(hub: &Hub, msg: &str) -> bool { hub.store.all().iter().filter_map(|
     let (_, r) = say().await; assert_eq!(r["result"]["isError"], false, "{r}");
     assert_eq!(log_from(&hub, from).await.iter().filter(|e| is(e, "MessagePosted") && e["text"] == "zq halfway").count(), 1); ag.shutdown();
 }
+/// An agent's review comment: no id for one that is nowhere.
+#[tokio::test(flavor = "multi_thread")] async fn a_review_comment_the_log_did_not_take_is_an_error_to_the_agent() {
+    let sd = dir("ns-rv-bin"); script(&sd, "claude", RECORDS); let (hub, ag, _h, _w) = start("ns-rv", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let a = json!({"op":"add","text":"zq too thin","file":"a.c","line":3});
+    full(&hub, true); let (ok, r) = ag.tool_review_comment(T1, &a).await; full(&hub, false); assert_eq!((ok, r), (false, json!({"error":NOT_STORED}))); assert!(ag.review_list(T1).await.is_empty());
+    let (ok, r) = ag.tool_review_comment(T1, &a).await; assert!(ok && r["id"].is_string(), "{r}"); assert_eq!(ag.review_list(T1).await.len(), 1); ag.shutdown();
+}
