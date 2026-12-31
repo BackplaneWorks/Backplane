@@ -38,6 +38,25 @@ pub fn refuse(line: &Value, off: &[String]) -> Option<Value> {
     let name = line.pointer("/params/name").and_then(Value::as_str)?;
     off.iter().any(|o| o == name).then(|| json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":format!("{name} is turned off for this server in Backplane's Settings > MCP")}}))
 }
+/// How long a tool call waits for the hub's word on whether the server is still the thread's.
+const MAY_WAIT: Duration = Duration::from_secs(5);
+/// A hub that did not answer in that time is not waited for again at every call: for this long the calls go on without asking.
+const MAY_REST: Duration = Duration::from_secs(60);
+static SILENT: std::sync::Mutex<Option<(String, Instant)>> = std::sync::Mutex::new(None);
+/// `refuse`, and what the person has changed since this bridge started: the hub is asked at each tool call whether the server is still on and still this thread's.
+/// Only a clear no refuses: a hub that is away, slow or older leaves the call as it was.
+fn barred(hub_url: &str, id: &str, line: &Value, off: &[String]) -> Option<Value> {
+    if let Some(r) = refuse(line, off) { return Some(r) }
+    if line["method"] != "tools/call" || hub_url.is_empty() { return None }
+    if SILENT.lock().unwrap().as_ref().is_some_and(|(u, at)| u == hub_url && at.elapsed() < MAY_REST) { return None }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (url, p) = (hub_url.to_string(), json!({"id": id, "tool": line.pointer("/params/name")}));
+    std::thread::spawn(move || { let _ = tx.send(ask(&url, "backplane/mcp_may", p)); });
+    let Ok(said) = rx.recv_timeout(MAY_WAIT) else { *SILENT.lock().unwrap() = Some((hub_url.to_string(), Instant::now())); return None };
+    let said = said.ok()?;
+    let no = said["no"].as_str()?;
+    Some(json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32000,"message":no}}))
+}
 fn key(id: &Value) -> String { id.to_string() }
 fn write_out<W: Write>(o: &Arc<Mutex<W>>, v: &str) { let mut o = o.lock().unwrap(); let _ = writeln!(o, "{v}"); let _ = o.flush(); }
 fn rpc_err_val(v: &Value, code: i64, msg: &str) -> Option<String> {
@@ -306,7 +325,7 @@ pub(crate) fn run_http_within<R: BufRead, W: Write + Send + 'static>(
         if line.trim().is_empty() { continue }
         let v = serde_json::from_str::<Value>(&line).ok();
         if let Some(ref v) = v {
-            if let Some(r) = refuse(v, off) { write_out(&out, &r.to_string()); continue }
+            if let Some(r) = barred(hub_url, id, v, off) { write_out(&out, &r.to_string()); continue }
         }
         let method = v.as_ref().and_then(|v| v["method"].as_str()).unwrap_or("").to_string();
         let tool_name = v.as_ref().and_then(|v| v.pointer("/params/name").and_then(Value::as_str)).unwrap_or("").to_string();
@@ -655,7 +674,7 @@ pub(crate) fn run_sse_within<R: BufRead, W: Write + Send + 'static>(
         if line.trim().is_empty() { continue }
         let v = serde_json::from_str::<Value>(&line).ok();
         if let Some(ref v) = v {
-            if let Some(r) = refuse(v, off) { write_out(&out, &r.to_string()); continue }
+            if let Some(r) = barred(hub_url, id, v, off) { write_out(&out, &r.to_string()); continue }
         }
         let method = v.as_ref().and_then(|v| v["method"].as_str()).unwrap_or("").to_string();
         let tool_name = v.as_ref().and_then(|v| v.pointer("/params/name").and_then(Value::as_str)).unwrap_or("").to_string();
@@ -816,11 +835,11 @@ fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
     { let tail = tail.clone(); std::thread::spawn(move || { let mut buf = [0u8; 4096]; let mut err = std::io::stderr(); let mut acc = String::new();
         loop { match cerr.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => { let _ = err.write_all(&buf[..n]); acc.push_str(&String::from_utf8_lossy(&buf[..n]));
             while let Some(i) = acc.find('\n') { let l: String = acc.drain(..=i).collect(); let mut t = tail.lock().unwrap(); t.push_back(l.trim_end().chars().take(400).collect()); if t.len() > 40 { t.pop_front(); } } } } } }); }
-    { let (out, pending, off) = (out.clone(), pending.clone(), off.to_vec()); std::thread::spawn(move || {
+    { let (out, pending, off, url, id) = (out.clone(), pending.clone(), off.to_vec(), url.to_string(), id.to_string()); std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break }; if line.trim().is_empty() { continue }
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if let Some(r) = refuse(&v, &off) { write_out(&out, &r.to_string()); continue }
+                if let Some(r) = barred(&url, &id, &v, &off) { write_out(&out, &r.to_string()); continue }
                 let m = v["method"].as_str().unwrap_or("");
                 if (m == "tools/list" || m == "tools/call") && !v["id"].is_null() { pending.lock().unwrap().insert(key(&v["id"]), (m.to_string(), v.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_string())); }
             }
@@ -1128,6 +1147,28 @@ mod tests {
             });
             assert_eq!((got.len(), posts), (1, 1), "{got:?}"); assert_eq!(got[0]["id"], 7);
             assert!(got[0]["error"]["message"].as_str().unwrap().contains("may have been carried out"), "{got:?}");
+        }
+    }
+
+    #[test] fn a_hub_that_stays_silent_holds_up_one_call_not_every_one() {
+        let hub = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}/mcp/t.1?k=K", hub.local_addr().unwrap());
+        let call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}); let t = Instant::now();
+        for _ in 0..3 { assert!(barred(&url, "a", &call, &[]).is_none()); }
+        assert!(t.elapsed() < MAY_WAIT * 2, "{:?}", t.elapsed());
+        hub.set_nonblocking(true).unwrap(); assert!(hub.accept().is_ok()); assert!(hub.accept().is_err(), "asked once");
+    }
+    #[test] fn a_server_turned_off_in_a_running_turn_is_not_called_again() {
+        // the hub's word at each tool call: yes, then no
+        let hub = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let at = hub.local_addr().unwrap();
+        std::thread::spawn(move || { let mut n = 0; for s in hub.incoming() { let mut s = s.unwrap(); let (_, _, body) = read_http_req(&mut s);
+            let b = if body.contains("backplane/mcp_may") { n += 1; if n % 2 == 1 { r#"{"jsonrpc":"2.0","id":1,"result":{}}"# } else { r#"{"jsonrpc":"2.0","id":1,"result":{"no":"t was turned off"}}"# } } else { r#"{"jsonrpc":"2.0","id":1,"result":{}}"# };
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()); } });
+        for sse in [false, true] {
+            let second = CALL.replace("\"id\":7", "\"id\":8");
+            let (mut got, posts, _) = bridge(sse, &[CALL, &second], &format!("http://{at}/mcp/t.1?k=K"), within(15, 15, 15), |s, _, v, _, _| { s.write_all(STREAM).unwrap(); event(s, &done(v)) });
+            got.sort_by_key(|v| v["id"].as_u64());
+            assert_eq!(posts, 1, "the second call never reached the server (sse: {sse})");
+            assert_eq!(got, [done(&json!({"id":7})), json!({"jsonrpc":"2.0","id":8,"error":{"code":-32000,"message":"t was turned off"}})]);
         }
     }
 

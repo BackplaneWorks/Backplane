@@ -53,6 +53,7 @@ Each agent process is started with the servers its thread gets (`svc::launch`, `
 - starts the server where the agent runs, on the agents' PATH;
 - passes JSON-RPC lines both ways;
 - takes the tools that are turned off out of `tools/list`, and answers a call to one with an error;
+- asks the hub before each tool call whether the server is still on and still this thread's (`backplane/mcp_may`): one turned off during a turn is not called again in it. A hub that does not answer within 5 seconds refuses nothing, and is not asked again for a minute;
 - reports each tool call (the card's "used … ago") and a server that dies (its error and the end of its stderr).
 
 So no secret is ever on a command line or in a file, and every provider gets the same tool filter.
