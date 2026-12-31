@@ -379,7 +379,8 @@ pub(super) fn stop(d: Stateful<Div>, light: bool, deny: bool) -> Stateful<Div> {
     d.tab_index(if deny { -1 } else { 0 })
         .capture_any_mouse_down(|_, w, _| w.prevent_default())
         .focus(|mut s| {
-            s.box_shadow = Some(vec![BoxShadow { color: theme::color(light, "text").into(), offset: Point::default(), blur_radius: px(0.), spread_radius: px(2.) }]);
+            // Not 0: the Linux and Windows shaders sample over the blur's width and draw nothing without one, so the ring was there on a Mac only.
+            s.box_shadow = Some(vec![BoxShadow { color: theme::color(light, "text").into(), offset: Point::default(), blur_radius: px(0.5), spread_radius: px(2.) }]);
             s
         })
 }
