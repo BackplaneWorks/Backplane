@@ -291,7 +291,7 @@ fn start_in(hub: &Arc<Hub>, s: Start) -> Result<Value, String> {
     }
     if let Some(p) = dest.parent() { let p = p.to_string_lossy().into_owned(); *LAST_PARENT.lock().unwrap() = p.clone(); let h = hub.clone(); tokio::spawn(async move { let _ = h.commit(&json!({"$":"SettingSet","key":"clone.parent","value":p,"at":crate::hub::now_ms() / 1000})).await; }); }
     let (h, id2) = (hub.clone(), id.clone());
-    tokio::spawn(async move { run(h, id2, r, dest, st == Dest::Same, s).await });
+    tokio::spawn(async move { let same = st == Dest::Same; run(h.clone(), id2.clone(), r, dest, same, s).await; if !same { stage_set(&h, &id2, "").await } });
     tell(&id, true);
     Ok(job_json(&id).unwrap_or(Value::Null))
 }
@@ -314,6 +314,23 @@ pub fn retry(hub: &Arc<Hub>, id: &str) -> Result<Value, String> {
 
 fn fail(id: &str, why: String, auth: bool) { update(id, |j| { j.state = State::Failed; j.error = why; j.auth = auth; j.ended = crate::hub::now_ms(); j.pct = None; }); tell(id, true); }
 
+/// The folder a clone is being made in, written down before it is made and blanked when the clone is over: what a hub that ends in between leaves is
+/// removed at its next start, that folder and nothing else.
+fn stage_key(id: &str) -> String { format!("clone.stage.{id}") }
+fn stage_name(id: &str) -> String { format!(".bp-clone-{id}") }
+async fn stage_set(hub: &Arc<Hub>, id: &str, path: &str) { let _ = hub.commit(&json!({"$":"SettingSet","key":stage_key(id),"value":path,"at":crate::hub::now_ms() / 1000})).await; }
+/// At start: the folders of clones the last run did not end. Only one written down there, under the name such a clone gives it, and a folder itself (no link).
+pub(super) async fn stages_left(hub: &Arc<Hub>) {
+    if crate::copy::on() { return }
+    for (k, path) in hub.settings_with_prefix("clone.stage.").await {
+        let Some(id) = k.strip_prefix("clone.stage.").filter(|id| id_ok(id) && !path.is_empty()) else { continue };
+        if job(id).is_some_and(|j| j.state == State::Running) { continue }
+        let p = PathBuf::from(&path); let own = p.is_absolute() && p.file_name().is_some_and(|n| n.to_string_lossy() == stage_name(id));
+        let gone = tokio::task::spawn_blocking(move || match std::fs::symlink_metadata(&p) { Ok(m) if own && m.is_dir() => std::fs::remove_dir_all(&p).is_ok(), Ok(_) => !own, Err(e) => e.kind() == std::io::ErrorKind::NotFound }).await.unwrap_or(false);
+        if gone { stage_set(hub, id, "").await } // (else it is tried again at the next start: a disk that is not there now)
+    }
+}
+
 const ADDING: &str = "Adding the project";
 fn cancelled(id: &str) { update(id, |j| { j.state = State::Cancelled; j.ended = crate::hub::now_ms(); j.pct = None; j.phase = "Cancelled".into(); }); tell(id, true); }
 
@@ -324,7 +341,7 @@ async fn run(hub: Arc<Hub>, id: String, r: Repo, dest: PathBuf, same: bool, s: S
     if !same {
         let Some(parent) = dest.parent().map(Path::to_path_buf) else { return fail(&id, "That folder has no parent.".into(), false) };
         if let Err(e) = std::fs::create_dir_all(&parent) { return fail(&id, format!("Couldn't make {}: {e}", tilde(&parent.to_string_lossy(), &home())), false) }
-        let stage = parent.join(format!(".bp-clone-{id}"));
+        let stage = parent.join(stage_name(&id)); stage_set(&hub, &id, &stage.to_string_lossy()).await;
         let mut last = (String::new(), false);
         let mut done = None; // the address it came from, and the next one
         for (n, url) in r.urls.iter().enumerate() {
@@ -661,5 +678,5 @@ pub fn install(hub: &Arc<Hub>) {
     let _ = HUB.set(Arc::downgrade(hub));
     hub.register_rpc(Arc::new(CloneRpc));
     let h = hub.clone();
-    tokio::spawn(async move { if let Some(p) = h.setting("clone.parent").await { let mut g = LAST_PARENT.lock().unwrap(); if g.is_empty() { *g = p; } } });
+    tokio::spawn(async move { stages_left(&h).await; if let Some(p) = h.setting("clone.parent").await { let mut g = LAST_PARENT.lock().unwrap(); if g.is_empty() { *g = p; } } });
 }
