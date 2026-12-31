@@ -654,11 +654,13 @@ pub struct Model {
     /// Last change to project membership since load. Only compared within a live shell read.
     pub membership_seq: u32,
     /// Non-deleted threads with `!t.project.is_empty()`, grouped by `t.project` (empty buckets removed).
-    pub threads_by_project: HashMap<String, HashSet<String>>,
+    pub threads_by_project: HashMap<String, ProjectThreadBucket>,
     /// Non-deleted threads with `t.pending > 0`.
     pub pending_threads: HashSet<String>,
     /// Exact count of non-deleted threads with `!t.project.is_empty() && !crate::state::is_mail_run_id(id)`.
     pub non_deleted_non_mail_project_count: usize,
+    /// Exact count of non-deleted threads with `!crate::state::is_mail_run_id(id)` per non-empty project (zero entries removed).
+    pub project_non_deleted_non_mail_count: HashMap<String, usize>,
     /// Non-deleted threads with `!t.project.is_empty() && id.starts_with("mailcoord-")`.
     pub non_deleted_mailcoord_project_threads: HashSet<String>,
     /// Non-deleted, non-archived threads with `t.activity > 0`, ordered by `(t.activity, id)`.
@@ -694,6 +696,7 @@ impl Default for Model {
             threads_by_project: HashMap::new(),
             pending_threads: HashSet::new(),
             non_deleted_non_mail_project_count: 0,
+            project_non_deleted_non_mail_count: HashMap::new(),
             non_deleted_mailcoord_project_threads: HashSet::new(),
             recent_activity: BTreeSet::new(),
             projects: HashMap::new(),
@@ -701,6 +704,66 @@ impl Default for Model {
             settings: BTreeMap::new(),
             dead: Vec::new(),
         }
+    }
+}
+
+/// Purely in-memory O(1)-insert, O(1)-swap-remove, O(1)-slice-chunked set of thread IDs
+/// belonging to a single project. Never serialized in checkpoints.
+#[derive(Default, Debug, Clone)]
+pub struct ProjectThreadBucket {
+    ids: Vec<String>,
+    pos: HashMap<String, usize>,
+}
+
+impl ProjectThreadBucket {
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+    #[inline]
+    pub fn as_slice(&self) -> &[String] {
+        &self.ids
+    }
+    #[inline]
+    pub fn iter(&self) -> std::slice::Iter<'_, String> {
+        self.ids.iter()
+    }
+    #[inline]
+    pub fn contains(&self, id: &str) -> bool {
+        self.pos.contains_key(id)
+    }
+    #[inline]
+    pub fn insert(&mut self, id: String) -> bool {
+        if self.pos.contains_key(&id) {
+            return false;
+        }
+        let idx = self.ids.len();
+        self.ids.push(id.clone());
+        self.pos.insert(id, idx);
+        true
+    }
+    #[inline]
+    pub fn remove(&mut self, id: &str) -> bool {
+        let Some(idx) = self.pos.remove(id) else {
+            return false;
+        };
+        self.ids.swap_remove(idx);
+        if let Some(moved) = self.ids.get(idx) {
+            self.pos.insert(moved.clone(), idx);
+        }
+        true
+    }
+}
+
+impl<'a> IntoIterator for &'a ProjectThreadBucket {
+    type Item = &'a String;
+    type IntoIter = std::slice::Iter<'a, String>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.ids.iter()
     }
 }
 
@@ -1173,6 +1236,7 @@ impl Model {
             threads_by_project: HashMap::new(),
             pending_threads: HashSet::new(),
             non_deleted_non_mail_project_count: 0,
+            project_non_deleted_non_mail_count: HashMap::new(),
             non_deleted_mailcoord_project_threads: HashSet::new(),
             recent_activity: BTreeSet::new(),
             projects: meta.projects,
@@ -1190,6 +1254,7 @@ impl Model {
         self.threads_by_project.clear();
         self.pending_threads.clear();
         self.non_deleted_non_mail_project_count = 0;
+        self.project_non_deleted_non_mail_count.clear();
         self.non_deleted_mailcoord_project_threads.clear();
         self.recent_activity.clear();
         for (id, th) in &self.threads {
@@ -1209,6 +1274,7 @@ impl Model {
                     .insert(id.clone());
                 if !crate::state::is_mail_run_id(id) {
                     self.non_deleted_non_mail_project_count += 1;
+                    *self.project_non_deleted_non_mail_count.entry(th.project.clone()).or_insert(0) += 1;
                 }
                 if id.starts_with("mailcoord-") {
                     self.non_deleted_mailcoord_project_threads.insert(id.clone());
@@ -1234,6 +1300,7 @@ impl Model {
                 .insert(id.to_string());
             if !crate::state::is_mail_run_id(id) {
                 self.non_deleted_non_mail_project_count += 1;
+                *self.project_non_deleted_non_mail_count.entry(th.project.clone()).or_insert(0) += 1;
             }
             if id.starts_with("mailcoord-") {
                 self.non_deleted_mailcoord_project_threads.insert(id.to_string());
@@ -1261,6 +1328,13 @@ impl Model {
             if !crate::state::is_mail_run_id(id) {
                 self.non_deleted_non_mail_project_count =
                     self.non_deleted_non_mail_project_count.saturating_sub(1);
+                if let Some(n) = self.project_non_deleted_non_mail_count.get_mut(&th.project) {
+                    if *n <= 1 {
+                        self.project_non_deleted_non_mail_count.remove(&th.project);
+                    } else {
+                        *n -= 1;
+                    }
+                }
             }
             if id.starts_with("mailcoord-") {
                 self.non_deleted_mailcoord_project_threads.remove(id);
@@ -1292,6 +1366,7 @@ impl Model {
         let mut exp_by_project: HashMap<String, HashSet<String>> = HashMap::new();
         let mut exp_pending: HashSet<String> = HashSet::new();
         let mut exp_non_mail_proj_count: usize = 0;
+        let mut exp_proj_non_mail_count: HashMap<String, usize> = HashMap::new();
         let mut exp_mailcoord_proj: HashSet<String> = HashSet::new();
         let mut exp_recent: BTreeSet<(u64, String)> = BTreeSet::new();
         for (id, th) in &self.threads {
@@ -1308,6 +1383,7 @@ impl Model {
                 exp_by_project.entry(th.project.clone()).or_default().insert(id.clone());
                 if !crate::state::is_mail_run_id(id) {
                     exp_non_mail_proj_count += 1;
+                    *exp_proj_non_mail_count.entry(th.project.clone()).or_insert(0) += 1;
                 }
                 if id.starts_with("mailcoord-") {
                     exp_mailcoord_proj.insert(id.clone());
@@ -1324,14 +1400,34 @@ impl Model {
             self.threads_by_project.values().all(|s| !s.is_empty()),
             "threads_by_project must not retain empty buckets"
         );
+        for (pid, bucket) in &self.threads_by_project {
+            assert_eq!(bucket.ids.len(), bucket.pos.len(), "bucket pos len mismatch for {pid}");
+            for (id, &idx) in &bucket.pos {
+                assert_eq!(bucket.ids.get(idx), Some(id), "bucket pos index mismatch for {pid}/{id}");
+            }
+        }
+        let actual_by_project: HashMap<String, HashSet<String>> = self
+            .threads_by_project
+            .iter()
+            .map(|(k, b)| (k.clone(), b.iter().cloned().collect()))
+            .collect();
         assert_eq!(self.active_turns, exp_active_turns, "active_turns mismatch");
         assert_eq!(self.active_worktrees, exp_active_worktrees, "active_worktrees mismatch");
-        assert_eq!(self.threads_by_project, exp_by_project, "threads_by_project mismatch");
+        assert_eq!(actual_by_project, exp_by_project, "threads_by_project mismatch");
         assert_eq!(self.pending_threads, exp_pending, "pending_threads mismatch");
         assert_eq!(
             self.non_deleted_non_mail_project_count,
             exp_non_mail_proj_count,
             "non_deleted_non_mail_project_count mismatch"
+        );
+        assert!(
+            self.project_non_deleted_non_mail_count.values().all(|&n| n > 0),
+            "project_non_deleted_non_mail_count must not retain zero entries"
+        );
+        assert_eq!(
+            self.project_non_deleted_non_mail_count,
+            exp_proj_non_mail_count,
+            "project_non_deleted_non_mail_count mismatch"
         );
         assert_eq!(
             self.non_deleted_mailcoord_project_threads,
@@ -1445,11 +1541,21 @@ impl Model {
                 if let Some((old_proj, old_wt, is_live)) = change {
                     if is_live && old_proj != new_proj {
                         self.membership_seq = seq;
+                        let is_mail = crate::state::is_mail_run_id(&th_id);
                         if !old_proj.is_empty() {
                             if let Some(bucket) = self.threads_by_project.get_mut(&old_proj) {
                                 bucket.remove(&th_id);
                                 if bucket.is_empty() {
                                     self.threads_by_project.remove(&old_proj);
+                                }
+                            }
+                            if !is_mail {
+                                if let Some(n) = self.project_non_deleted_non_mail_count.get_mut(&old_proj) {
+                                    if *n <= 1 {
+                                        self.project_non_deleted_non_mail_count.remove(&old_proj);
+                                    } else {
+                                        *n -= 1;
+                                    }
                                 }
                             }
                         }
@@ -1458,11 +1564,14 @@ impl Model {
                                 .entry(new_proj.clone())
                                 .or_default()
                                 .insert(th_id.clone());
+                            if !is_mail {
+                                *self.project_non_deleted_non_mail_count.entry(new_proj.clone()).or_insert(0) += 1;
+                            }
                         }
                         let had_proj = !old_proj.is_empty();
                         let has_proj = !new_proj.is_empty();
                         if had_proj != has_proj {
-                            if !crate::state::is_mail_run_id(&th_id) {
+                            if !is_mail {
                                 if has_proj {
                                     self.non_deleted_non_mail_project_count += 1;
                                 } else {

@@ -483,8 +483,16 @@ impl<'a> Ctx<'a> {
             json!({"$":"ModesSet","id":th,"runtime":"approval-required","interaction":"default","model":model,"at":self.now}),
             json!({"$":"RunSet","thread":th,"bot":bot,"conv":conv,"mail":id,"at":self.now}),
             json!({"$":"SettingSet","key":format!("run.pending.{th}"),"value":"on","at":self.now})];
-        if owner { cs.extend(self.owner_claim(&id)); cs.push(json!({"$":"SettingSet","key":format!("run.bound.{th}"),"value":id,"at":self.now})) }
+        if owner {
+            cs.extend(self.owner_claim(&id));
+            cs.push(json!({"$":"SettingSet","key":format!("run.bound.{th}"),"value":id,"at":self.now}));
+        }
         self.replay(&cs);
+        if owner {
+            // Brand-new thread `th` has no prior disposition on disk; seed `self.set` so
+            // `capture_brief` -> `disposition_help` -> `fresh_input` does zero DiskMap reads under `bots.world`.
+            self.set.entry(super::escalate::disposition_key(th, &id)).or_default();
+        }
         let alarm = self.run_alarm(bot, conv); cs.extend(alarm.clone()); self.replay(&alarm);
         let head = if self.defer_brief {
             self.deferred_briefs.push(self.capture_brief(th, bot, conv));
