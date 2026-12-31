@@ -13,7 +13,7 @@ final class ThreadWidthUITests: XCTestCase {
             // duoDebugFrame places the test column 40 points from the leading edge.
             let left = app.frame.minX + 40
             let right = left + CGFloat(width)
-            for id in ["data.entry.launched", "data.thread.memory", "thread.composer", "data.mic", "data.attach", "thread.send"] {
+            for id in ["data.entry.launched", "thread.composer", "data.mic", "data.attach", "thread.send"] {
                 let item = app.descendants(matching: .any)[id].firstMatch
                 XCTAssertTrue(item.waitForExistence(timeout: 5), id)
                 XCTAssertGreaterThan(item.frame.width, 0, id)

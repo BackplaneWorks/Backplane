@@ -54,3 +54,5 @@ FocusIntent.swift | Voice first | a parameter's name in Settings, which App Inte
 FocusIntent.swift | Streamer Mode | a parameter's name in Settings, which App Intents reads from the code when the app is built
 FocusIntent.swift | Backplane | the product name
 ShareJob.swift | Bub | the assistant's own name
+DataClient.swift | Preview | DEBUG-only thread title of the layout preview, made-up data
+DataClient.swift | Release and pin software | DEBUG-only launched-thread title of the layout preview, made-up data
