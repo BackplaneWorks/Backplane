@@ -174,6 +174,30 @@ func endedStringNeverDrawn() {
         }
     }
 }
+/// The hub's own snapshots (test/mobile/term_snapshot_cases.json, written by native/host/src/term/tests.rs): the screen, the cursor and the older lines, none twice.
+/// `kept`: a snapshot of the same run starts on the older lines this terminal has (TermStore), so the hub's bytes must clear them first.
+func hubSnapshots(kept: Bool) {
+    let path = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : "term_snapshot_cases.json"
+    guard let d = FileManager.default.contents(atPath: path), let cases = try? JSONSerialization.jsonObject(with: d) as? [[String: Any]], cases.count >= 12 else { ok("term_snapshot_cases.json is read", false); return }
+    func look(_ l: VLine) -> String { l.runs.map { "[\($0.text) \($0.fg) \($0.bg) \(($0.bold ? 1 : 0) + ($0.underline ? 2 : 0))]" }.joined() }
+    func looks(_ rows: Any?) -> String { (rows as! [[[Any]]]).map { $0.map { "[\($0[0] as! String) \($0[1]) \($0[2]) \($0[3])]" }.joined() }.joined(separator: "\n") }
+    // one terminal for every case: what an earlier one left above the screen must not show in the next
+    var v = Vt(cols: 80, rows: 24); if kept { v.feed((1...100).map { "left \($0)\r\n" }.joined()) }
+    for c in cases { for step in c["steps"] as! [[String: Any]] {
+        for f in step["frames"] as! [[String: Any]] {
+            if let r = f["reset"] as? [Int] { v = kept ? Vt(cols: r[0], rows: r[1], keepingHistoryOf: v) : Vt(cols: r[0], rows: r[1]) }
+            v.feed([UInt8](Data(base64Encoded: f["b"] as! String)!))
+        }
+        let want = step["want"] as! [String: Any], name = "\(c["name"]!) / \(step["after"]!)\(kept ? " / kept" : "")", at = want["cursor"] as! [Int], size = want["size"] as! [Int]
+        eq("\(name): size", "\(v.cols)x\(v.rows) \(v.alt)", "\(size[0])x\(size[1]) \(want["alt"] as! Bool)"); eq("\(name): cursor", cur(v), "\(at[0]),\(at[1])\(at[2])")
+        eq("\(name): screen", v.lines(0).map(look).joined(separator: "\n"), looks(want["screen"]))
+        // under a full-screen program the phone keeps the lines it had: the snapshot after the program clears them
+        if kept && v.alt { continue }
+        let older = v.history == 0 ? [] : (1...v.history).reversed().map { v.lines($0)[0] }
+        eq("\(name): older lines", older.map(text).joined(separator: "\n"), (want["older"] as! [String]).joined(separator: "\n"))
+        if want["olderLook"] != nil { eq("\(name): older lines' colours", older.map(look).joined(separator: "\n"), looks(want["olderLook"])) }
+    } }
+}
 textAndWrap(); cursorAndErase(); colors(); regionsAndScreens(); encodingsAndReplies(); scrollbackAndResize(); keysAndPaste(); bounded()
-promptAfterCtrlC(); stringsAndWhatEndsThem(); endedStringNeverDrawn()
+promptAfterCtrlC(); stringsAndWhatEndsThem(); endedStringNeverDrawn(); hubSnapshots(kept: false); hubSnapshots(kept: true)
 print("vt: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

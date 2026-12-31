@@ -1,8 +1,11 @@
 package dev.backplane.mobile
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 // native/host/src/term/vt/tests.rs, case for case (same names, same expected strings): the phone's emulator is the hub's.
 class VtTest {
@@ -140,5 +143,26 @@ class VtTest {
                 eq("$name cut at $cut", "${screen(v)} ${v.title()} ${v.replies().size} ${cur(v)}", "AB||  0 2,01")
             }
         }
+    }
+
+    /** The hub's own snapshots (test/mobile/term_snapshot_cases.json, written by native/host/src/term/tests.rs): the screen, the cursor and the older lines, none twice. */
+    @Test fun everySnapshotOfTheHubGivesItsScreenAndItsOlderLinesOnce() {
+        val file = "test/mobile/term_snapshot_cases.json"; var dir = File("").absoluteFile; while (!File(dir, file).exists()) dir = dir.parentFile!!
+        val cases = JSONArray(File(dir, file).readText()); assertTrue(cases.length() >= 12)
+        fun look(l: VLine) = l.runs.joinToString("") { "[${it.text} ${it.fg} ${it.bg} ${(if (it.bold) 1 else 0) + (if (it.underline) 2 else 0)}]" }
+        fun <T> JSONArray.all(f: (Any) -> T) = List(length()) { f(get(it)) }
+        fun looks(a: JSONArray) = a.all { row -> (row as JSONArray).all { r -> (r as JSONArray).let { "[${it.getString(0)} ${it.getInt(1)} ${it.getInt(2)} ${it.getInt(3)}]" } }.joinToString("") }.joinToString("\n")
+        for (c in cases.all { it as JSONObject }) { var v = Vt(80, 24); for (step in c.getJSONArray("steps").all { it as JSONObject }) {
+            for (f in step.getJSONArray("frames").all { it as JSONObject }) {
+                f.optJSONArray("reset")?.let { v = Vt(it.getInt(0), it.getInt(1)) }
+                v.feed(java.util.Base64.getDecoder().decode(f.getString("b")))
+            }
+            val want = step.getJSONObject("want"); val name = "${c.getString("name")} / ${step.getString("after")}"; val at = want.getJSONArray("cursor"); val size = want.getJSONArray("size")
+            eq(name, "${v.cols()}x${v.rows()} ${v.alt()}", "${size.getInt(0)}x${size.getInt(1)} ${want.getBoolean("alt")}"); eq(name, cur(v), "${at.getInt(0)},${at.getInt(1)}${at.getInt(2)}")
+            eq(name, v.lines(0).joinToString("\n") { look(it) }, looks(want.getJSONArray("screen")))
+            val older = (v.history() downTo 1).map { v.lines(it)[0] }
+            eq(name, older.joinToString("\n") { text(it) }, want.getJSONArray("older").all { it as String }.joinToString("\n"))
+            want.optJSONArray("olderLook")?.let { eq(name, older.joinToString("\n") { l -> look(l) }, looks(it)) }
+        } }
     }
 }

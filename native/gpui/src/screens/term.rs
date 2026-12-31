@@ -1327,6 +1327,27 @@ mod tests {
         assert_eq!(t.frame("t1", None, b"", None, None).1, true, "a snapshot of another size is cut to the panel's");
         t.open = false; assert_eq!(t.frame("t1", Some(10), b"\x1b[6n", None, None).0, b"", "a hidden terminal leaves the replies to whoever shows it");
     }
+    /// The hub's own snapshots (test/mobile/term_snapshot_cases.json, written by native/host/src/term/tests.rs) through the window's frames.
+    #[test] fn every_snapshot_of_the_hub_gives_its_screen_and_its_older_lines_once() {
+        use serde_json::Value;
+        let cases: Value = serde_json::from_str(include_str!("../../../../test/mobile/term_snapshot_cases.json")).unwrap(); assert!(cases.as_array().unwrap().len() >= 12);
+        for case in cases.as_array().unwrap() {
+            let mut t = Term { size: (80, 24), ..Term::new_detached() }; assert!(t.ensure("t1")); t.key = "t1".into(); t.open = true;
+            for step in case["steps"].as_array().unwrap() {
+                for f in step["frames"].as_array().unwrap() {
+                    let b = STANDARD.decode(f["b"].as_str().unwrap()).unwrap();
+                    t.frame("t1", None, &b, f["reset"].as_array().map(|r| (r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize)), None);
+                }
+                let (v, want, name) = (t.vt().unwrap(), &step["want"], format!("{} / {}", case["name"], step["after"]));
+                let look = |l: vt::VLine| Value::from(l.runs.iter().map(|r| json!([r.text, r.fg, r.bg, r.bold as u8 + 2 * r.underline as u8])).collect::<Vec<_>>());
+                let older: Vec<vt::VLine> = (1..=v.history()).rev().map(|n| v.lines(n).remove(0)).collect(); let c = v.cursor();
+                assert_eq!(json!([v.alt(), [v.cols(), v.rows()], [c.x, c.y, c.visible as u8]]), json!([want["alt"], want["size"], want["cursor"]]), "{name}");
+                assert_eq!(Value::from(v.lines(0).into_iter().map(look).collect::<Vec<_>>()), want["screen"], "{name}");
+                assert_eq!(json!(older.iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>()), want["older"], "{name}");
+                if want.get("olderLook").is_some() { assert_eq!(Value::from(older.into_iter().map(look).collect::<Vec<_>>()), want["olderLook"], "{name}") }
+            }
+        }
+    }
     #[test] fn run_in_terminal_types_the_command_and_never_enter() {
         let plain = Vt::new(80, 24);
         assert_eq!(prefill_bytes("sudo apt-get install -y x\n", &plain), b"sudo apt-get install -y x".to_vec());
