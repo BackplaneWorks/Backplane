@@ -60,6 +60,11 @@ pub fn profile(inventory: &str, id: &str) -> Value {
 pub fn ready(p: &Value, provider: &str, epoch: u64) -> bool { p["provider"] == provider && p["state"] == "connected" && p["epoch"].as_u64().unwrap_or(0) == epoch }
 /// Accounts.label / Accounts.short
 pub fn label(id: &str, p: &Value) -> String { if id.is_empty() { "Default account".into() } else { p["label"].as_str().unwrap_or("Unavailable account").to_string() } }
+/// A saved binding may follow only a previous sign-in proven to have the same
+/// provider account and organization. Callers match the profile ID separately.
+pub fn matches_epoch(p: &Value, saved: &Value) -> bool {
+    saved.is_u64() && (p["epoch"] == *saved || p["sameEpochs"].as_array().is_some_and(|a| a.contains(saved)))
+}
 pub const SIGN_IN_CHANGED: &str = "This account's sign-in changed. Reopen the account menu and select it again.";
 /// Accounts.unavailable: why a profile cannot be chosen.
 pub fn unavailable(p: &Value, epoch: u64) -> &'static str {

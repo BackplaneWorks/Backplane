@@ -268,6 +268,13 @@ impl Rig {
 /// said "connected", and the person, away with their phone, could not sign it in again. Here, with the stand-in: the thread stops cleanly and says why, the account says it is
 /// expired whatever `auth status` says, one alert is recorded, the phone signs it in through the data/1 socket (link, pasted code), and the thread goes on by itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn an_expired_sign_in_stops_the_thread_alerts_once_and_a_sign_in_from_the_phone_brings_it_back() {
+    expired_phone_login(false).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_different_org_cannot_resume_a_legacy_signin_wait() {
+    expired_phone_login(true).await;
+}
+async fn expired_phone_login(other_org: bool) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
     let r = rig("expiry", "claude").await;
@@ -299,6 +306,14 @@ impl Rig {
     let a: Value = serde_json::from_str(alerts(&r.log())[0]["value"].as_str().unwrap()).unwrap();
     assert_eq!((a["text"].as_str().unwrap(), a["link"].as_str().unwrap()), ("Claude sign-in expired: tap to sign in again", format!("account:{}", w.0).as_str()));
 
+    // Reproduce a wait saved by a hub from before signinEpoch.
+    let key = format!("provider.resume.{T}");
+    let mut old: Value = serde_json::from_str(&r.hub.setting(&key).await.unwrap()).unwrap();
+    assert_eq!(old.as_object_mut().unwrap().remove("signinEpoch"), Some(json!(w.1)));
+    if other_org { old["reset"] = json!(now() + 3600); }
+    r.hub.commit(&json!({"$":"SettingSet","key":key,"value":old.to_string(),"at":now()})).await.unwrap();
+    if other_org { std::fs::write(r.dir.join("other-org"), "").unwrap(); }
+
     // the phone: a data/1 socket, as the app opens it
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let port = l.local_addr().unwrap().port();
     { let hub = r.hub.clone(); tokio::spawn(async move { loop { let Ok((st, _)) = l.accept().await else { return }; let h = hub.clone(); tokio::spawn(async move { let _ = crate::wire::serve_with(h, st, false).await; }); } }); }
@@ -327,6 +342,19 @@ impl Rig {
     while view["state"] != "connected" { assert!(Instant::now() < end, "{view}"); tokio::time::sleep(Duration::from_millis(100)).await; let (id, m) = call("account.view", json!({"profile":w.0})); view = reply(&mut ws, id, m).await["result"]["account"].clone(); }
     assert_eq!((view["signin"]["text"].as_str().unwrap(), view["line"].as_str().unwrap()), ("Signed in.", "connected"));
 
+    if other_org {
+        let why = super::accounts_io::IDENTITY_CHANGED;
+        r.said(T, |l| l == why).await;
+        assert_eq!(driver::signed_in(&r.ag, &w.0, now()).await, 0);
+        let spare = r.mgr.plant("claude", "Spare", "spare@example.com", Value::Null).await;
+        r.settled(&[&spare.0]).await;
+        r.tick(now() + 3601).await;
+        assert_eq!(r.turn_of(T).await, "interrupted");
+        assert_eq!(r.binding(T, "claude").await, w.0);
+        assert_eq!(r.lines(T).iter().filter(|l| l.as_str() == why).count(), 1);
+        assert_eq!(r.turns().len(), 2);
+        return
+    }
     // the thread goes on by itself, on the account's new sign-in, and the alert is over
     r.rest(T, "completed", 3).await;
     let ts = r.turns(); assert_eq!(ts[2]["who"], "w@x.com"); assert_ne!(ts[2]["home"].as_str().unwrap(), old_home, "a new sign-in, a store of its own");

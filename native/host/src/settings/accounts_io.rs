@@ -848,8 +848,9 @@ impl Accounts {
     /// Who the provider says is signed in to `p`'s store: one hash of its account id and its organisation (Claude), or of its user id and its account (Codex, where an account
     /// can be a team's). Both are what the provider gave the CLI at the sign-in, in the CLI's own files; they count only when those files name the login the last check
     /// verified (`fingerprint`). "" when the provider did not say both: an email alone proves nobody. Nothing of it is kept or shown but the hash.
-    fn who_of(&self, p: &Profile) -> String {
-        if !p.kind.is_empty() || p.fingerprint.is_empty() || (!p.store.is_empty() && !valid_id(&p.store)) { return String::new() }
+    fn who_of(&self, p: &Profile) -> String { self.store_identity(p, &p.fingerprint) }
+    fn store_identity(&self, p: &Profile, verified: &str) -> String {
+        if !p.kind.is_empty() || verified.is_empty() || (!p.store.is_empty() && !valid_id(&p.store)) { return String::new() }
         let mut dir = self.root.join(&p.id); if !p.store.is_empty() { dir.push(&p.store) }
         let read = |name: &str| -> Value {
             let f = dir.join(name);
@@ -860,13 +861,13 @@ impl Accounts {
         let (user, org) = if p.provider == "codex" {
             let auth = read("auth.json"); let claims = jwt_claims(auth["tokens"]["id_token"].as_str().unwrap_or("")); let ids = &claims["https://api.openai.com/auth"];
             let account = s(&ids["chatgpt_account_id"]);
-            if account != s(&auth["tokens"]["account_id"]) || fingerprint(&p.id, &json!([s(&claims["email"]), account])) != p.fingerprint { return String::new() }
+            if account != s(&auth["tokens"]["account_id"]) || fingerprint(&p.id, &json!([s(&claims["email"]), account])) != verified { return String::new() }
             (s(&ids["chatgpt_user_id"]), account)
         } else {
             let saved = read(".claude.json"); let a = &saved["oauthAccount"];
             let (email, user, org) = (s(&a["emailAddress"]), s(&a["accountUuid"]), s(&a["organizationUuid"]));
             // (`auth status` names the account's id in some versions of the CLI and not in others)
-            if ![user.as_str(), ""].iter().any(|u| fingerprint(&p.id, &json!([email, u, org])) == p.fingerprint) { return String::new() }
+            if ![user.as_str(), ""].iter().any(|u| fingerprint(&p.id, &json!([email, u, org])) == verified) { return String::new() }
             (user, org)
         };
         if user.is_empty() || org.is_empty() { return String::new() }
@@ -1228,16 +1229,35 @@ impl Accounts {
         }
         if !fp_identity.as_array().map_or(false, |a| a.iter().any(|x| x.as_str().map_or(false, |s| !s.is_empty()))) { return Err("Provider did not report a verifiable account identity".into()) }
         let digest = fingerprint(&p.id, &fp_identity);
-        let legacy_orgless = p.provider == "claude" && p.kind != SYNC
-            && !identity["org"].as_str().unwrap_or("").is_empty()
-            && p.fingerprint == fingerprint(&p.id, &json!([identity["email"], identity["account"], ""]));
-        // a sync account's identity is fixed when it is made: a new token (a renewal) is the same account, and threads on it stay on it;
-        // a Claude profile migrating from pre-#1657 (empty org) to its real orgId upgrades its fingerprint in place without retiring bindings
-        let other = !p.fingerprint.is_empty() && p.fingerprint != digest && !legacy_orgless;
+        // Claude status can omit the account UUID. Re-read the account and org even
+        // when the display fields are unchanged. Never use the previous store as
+        // evidence for the new login, or the new store as proof of an old epoch.
+        let claude = p.provider == "claude" && p.kind.is_empty();
+        let current = if claude {
+            let user = identity["account"].as_str().unwrap_or("");
+            let org = identity["org"].as_str().unwrap_or("");
+            if !user.is_empty() && !org.is_empty() {
+                fingerprint(&p.id, &json!([p.provider, user, org]))[..32].to_string()
+            } else {
+                self.store_identity(&p, &digest)
+            }
+        } else { String::new() };
+        // A partial read during a CLI rewrite cannot establish a new identity.
+        // Keep the last verified epoch and refuse the launch until a fresh check.
+        if claude && !new_login && !p.who.is_empty() && current.is_empty() {
+            return Err(Unverified::new(IDENTITY_CHANGED, How::Unreadable))
+        }
+        let other = if claude && !p.who.is_empty() {
+            p.who != current
+        } else {
+            !p.fingerprint.is_empty() && p.fingerprint != digest
+        };
+        // Sync token renewals retain the fixed identity. Explicit logins still
+        // retire the old session. sameEpochs carries proven bindings forward.
         // (signed in as somebody else, and their limits did not come: the last one's are not theirs)
         if p.kind != SYNC && (new_login || other) { p.next_epoch(); if !new_login { catalog = vec![]; allowance = None; } else if other && !limits_read && allowance == p.allowance { allowance = None } }
         p.fingerprint = digest; p.identity = identity; p.catalog = catalog; p.allowance = allowance; p.checked_at = now_s();
-        if p.who.is_empty() { p.who = self.who_of(&p) }
+        if claude { p.who = current } else if p.who.is_empty() { p.who = self.who_of(&p) }
         if fact == Fact::Proven { p.proven_at = now_s() }
         p.state = after(if new_login { "unchecked" } else { &p.state }, fact).into();
         if p.state == "expired" { if p.expired_at == 0 { p.expired_at = now_s() } p.message = EXPIRED_SHORT.into() } else { p.expired_at = 0; p.message.clear() }
@@ -1882,6 +1902,7 @@ fn g_job_is(inner: &Mutex<Inner>, profile: &str, aid: &str) -> bool { inner.lock
 // ---- launching a turn under an account, and the background refresh ----
 /// How long a launch waits for a routine check of its profile to end: longer than a check can take (its CLI calls time out at 12 and 30 s).
 const CHECK_WAIT: Duration = Duration::from_secs(90);
+pub(crate) const IDENTITY_CHANGED: &str = "Account identity changed or could not be verified. Check the account and organization, then select this account again.";
 const NO: &str = "Reconnect and select this account before starting a turn";
 impl Accounts {
     /// Rechecks the selected identity before a new process (accounts.js `launchOne`): no model turn. The environment and the arguments to put before the
@@ -1923,13 +1944,16 @@ impl Accounts {
         // the profile as it is now, after the launches ahead of this one: what they changed (identity, epoch, state) counts
         let p = self.profile(profile).map_err(|_| NO.to_string())?;
         if p.state == "expired" && p.epoch.to_string() == epoch && cmd == p.provider { return Err(EXPIRED.into()) }
-        if !matches!(p.state.as_str(), "connected" | "unchecked") || p.epoch.to_string() != epoch || cmd != p.provider { return Err(NO.into()) }
+        if p.state == "disconnected" { return Err(NO.into()) }
+        if p.epoch.to_string() != epoch || cmd != p.provider { return Err(IDENTITY_CHANGED.into()) }
+        if !matches!(p.state.as_str(), "connected" | "unchecked") { return Err(NO.into()) }
         let r = async {
-            let np = self.verify(&p, false).await.map_err(|_| NO.to_string())?;
+            let np = self.verify(&p, false).await.map_err(|e| if e == IDENTITY_CHANGED { e } else { NO.to_string() })?;
             // the verified identity is kept even when the turn is refused: the epoch it moved to is what the person must select again
             let np = { let mut kept = np.clone(); self.update(profile, |slot| { *slot = merge_checked(slot, np); kept = slot.clone(); }).map_err(|_| "Account storage failed".to_string())?; kept };
+            if np.epoch.to_string() != epoch { return Err(IDENTITY_CHANGED.into()) }
             if np.state == "expired" { return Err(EXPIRED.into()) }
-            if np.epoch.to_string() != epoch || np.state != "connected" { return Err("Account identity changed; select this account again".to_string()) }
+            if np.state != "connected" { return Err(NO.into()) }
             let program = (self.resolve)(cmd)?;
             let args: Vec<String> = if np.provider == "codex" { codex_pre(&np) }
                 else { claude_pre(Some(&np)).iter().map(|a| a.to_string()).collect() };
@@ -2633,6 +2657,39 @@ for l in sys.stdin:
         assert!(evs.iter().any(|e| e["key"] == "accounts.inventory"), "the new inventory is in the same write");
         evs.iter().find(|e| e["key"] == key.as_str()).map(|e| e["value"].as_str().unwrap().to_string())
     }
+    #[tokio::test(flavor = "multi_thread")] async fn claude_refresh_checks_both_ids_even_when_status_omits_the_user() {
+        use super::super::accounts::binding_show;
+        let (h, sd) = dirs("identity-refresh");
+        let a = mgr(&h, &sd);
+        let id = add(&a, "claude", "Work").await;
+        let me = json!({"email":"a@example.com","user":"u1","org":"o1"});
+        signed_in_as(&a, &sd, &id, me.clone()).await;
+        let saved = binding_show(&id, 2);
+        let dir = a.directory(&a.profile(&id).unwrap()).unwrap();
+        let write = |file: &str, data: Value| std::fs::write(dir.join(file), data.to_string()).unwrap();
+        // Different CLI versions report or omit the UUID on refresh.
+        write("login.json", json!({"email":"a@example.com","accountUuid":"u1","orgId":"o1"}));
+        a.launch_plan(&id, "2", "claude").await.unwrap();
+        let a = mgr(&h, &sd);
+        write("login.json", json!({"email":"a@example.com","orgId":"o1"}));
+        a.launch_plan(&id, "2", "claude").await.unwrap();
+        assert_eq!(default_after(&a, "claude", &saved), None);
+        write(".claude.json", Value::Null);
+        assert_eq!(a.launch_plan(&id, "2", "claude").await.unwrap_err(), IDENTITY_CHANGED);
+        assert_eq!(a.profile(&id).unwrap().epoch, 2);
+        write(".claude.json", json!({"oauthAccount":{"emailAddress":"a@example.com","accountUuid":"u1","organizationUuid":"o1"}}));
+        a.launch_plan(&id, "2", "claude").await.unwrap();
+        write(".claude.json", json!({"oauthAccount":{"emailAddress":"a@example.com","accountUuid":"u2","organizationUuid":"o1"}}));
+        assert_eq!(a.launch_plan(&id, "2", "claude").await.unwrap_err(), IDENTITY_CHANGED);
+        assert_eq!(a.same_login_now(&id, 2), None);
+        assert_eq!(default_after(&a, "claude", &saved), None);
+        signed_in_as(&a, &sd, &id, me).await;
+        let again = mgr(&h, &sd);
+        assert_eq!(default_after(&again, "claude", &saved), Some(binding_show(&id, 4)));
+        assert_eq!(again.same_login_now(&id, 2), Some(4));
+        assert_eq!(again.same_login_now(&id, 3), None);
+        let _ = std::fs::remove_dir_all(&h);
+    }
     #[tokio::test(flavor = "multi_thread")] async fn a_default_follows_a_new_sign_in_only_when_the_provider_names_the_same_login() {
         use super::super::accounts::binding_show;
         let me = || json!({"email":"a@example.com","user":"u1","org":"o1"});
@@ -3070,10 +3127,23 @@ for l in sys.stdin:
         for kind in ["claude", "codex"] {
             let (h, _sd, a, _mem, id) = slow("said", kind, PATIENCE, PATIENCE).await; connected(&a, &id, kind).await;
             let p = a.profile(&id).unwrap(); let login = a.directory(&p).unwrap().join(if kind == "codex" { "auth.json" } else { "login.json" });
-            // somebody else is signed in there now
-            let mut j: Value = serde_json::from_slice(&std::fs::read(&login).unwrap()).unwrap(); j["email"] = json!("other@example.com"); std::fs::write(&login, j.to_string()).unwrap();
+            let mut j: Value = serde_json::from_slice(&std::fs::read(&login).unwrap()).unwrap();
+            j["email"] = json!("other@example.com");
+            if kind == "claude" {
+                // The provider can change the address without changing either ID.
+                std::fs::write(&login, j.to_string()).unwrap();
+                let s = a.request(&json!({"op":"status","profile":id,"asked":true})).await;
+                let q = prof(&s, &id);
+                assert_eq!(q["identity"]["email"], "other@example.com");
+                assert_eq!(q["epoch"], p.epoch);
+                j["accountUuid"] = json!("another-user");
+            }
+            std::fs::write(&login, j.to_string()).unwrap();
             let s = a.request(&json!({"op":"status","profile":id,"asked":true})).await; let q = prof(&s, &id);
             assert_eq!((&q["state"], &q["identity"]["email"], &q["epoch"]), (&json!("connected"), &json!("other@example.com"), &json!(p.epoch + 1)), "{kind}: another identity");
+            if kind == "claude" {
+                assert_eq!(a.launch_plan(&id, &p.epoch.to_string(), kind).await.unwrap_err(), IDENTITY_CHANGED);
+            }
             // and now nobody is
             std::fs::remove_file(&login).unwrap();
             let s = a.request(&json!({"op":"status","profile":id,"asked":true})).await; let q = prof(&s, &id);

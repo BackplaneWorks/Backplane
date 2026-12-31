@@ -39,6 +39,7 @@ pub fn account_backoff(n: u32) -> std::time::Duration {
 /// A Stop came while a start chose its login: nothing is started and nothing is said, the Stop ends the turn.
 const STOPPED: &str = "stopped before the agent was started";
 pub fn account_err(e: &str) -> bool {
+    if e.contains(crate::settings::accounts_io::IDENTITY_CHANGED) { return false }
     ["Accounts are not available", "Reconnect and select this account", "status check did not finish", "Account identity changed", "Account storage failed", "select this account again"].iter().any(|k| e.contains(k))
 }
 #[cfg(test)] static FAIL_NEXT: StdMutex<Option<HashMap<(std::path::PathBuf, String), u32>>> = StdMutex::new(None);
@@ -3098,7 +3099,7 @@ impl Actor {
         self.commit(vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("ac", now, self.ag.seq()),"tone":tone,"kind":"account-start","summary":text,"at":now})]).await;
     }
     /// The login a start bound to account `id` runs on. Its own account, waited for while a status check runs on it (the inventory after a restart; said once when that takes a
-    /// while), up to ACCOUNTS_WAIT. If it cannot start a turn: an expired sign-in with another account to take over goes to the driver's failover (Err EXPIRED, `login_refused`:
+    /// while), up to ACCOUNTS_WAIT. A changed identity stops here. For other failures, an expired sign-in with another account to take over goes to the driver's failover (Err EXPIRED, `login_refused`:
     /// the thread moves with its context); otherwise another saved account of the provider, and last the CLI's own login (Ok None), said in one line. Err: no route to any login.
     /// Ok: the plan (None: the CLI's own login), and the session to resume when it is not the thread's current one (`Some("")`: a new one, the conversation handed over).
     /// A session belongs to the login it ran on: the thread's own is kept in the fallback record (`fallback_key`) and resumed when the thread is back on its account.
@@ -3146,6 +3147,8 @@ impl Actor {
             Err(e) if e == STOPPED => return Err(e),
             Err(e) => e,
         };
+        // A changed sign-in requires a choice even when another login has capacity.
+        if e == crate::settings::accounts_io::IDENTITY_CHANGED { return Err(e) }
         // a thread on a gateway account runs the gateway's models, which no other login has: it waits for its own account (the retry says why), never moves
         if mgr.kind_of(id).0 == crate::settings::accounts_io::GATEWAY { return Err(e) }
         let own_session = if again.is_some() { String::new() } else if on_fallback { rec["session"].as_str().unwrap_or("").to_string() } else { self.ag.world().await.threads.get(&self.th).map(|t| t.session.clone()).unwrap_or_default() };
