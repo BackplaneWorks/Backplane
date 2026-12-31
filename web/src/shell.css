@@ -2318,8 +2318,8 @@ body.bp-resizing iframe {
 }
 
 /* ---- Settings Modal ---- */
-dialog.bp-modal-backdrop { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; color: inherit; }
-dialog.bp-modal-backdrop::backdrop { background: transparent; }
+dialog.bp-modal-backdrop, dialog.bp-palette-backdrop { width: 100%; height: 100%; max-width: none; max-height: none; border: 0; color: inherit; }
+dialog.bp-modal-backdrop::backdrop, dialog.bp-palette-backdrop::backdrop { background: transparent; }
 .bp-modal-backdrop {
   position: fixed;
   inset: 0;

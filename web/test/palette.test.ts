@@ -124,6 +124,9 @@ describe("CommandPalette: ArrowDown/ArrowUp move active mark without rebuilding"
       append(...cs: MiniEl[]) { for (const c of cs) this.appendChild(c); }
       replaceChildren(...cs: MiniEl[]) { this.children = []; this.append(...cs); }
       remove() {}
+      showModal() {}
+      close() {}
+      removeAttribute(k: string) { this.attrs.delete(k); }
       focus() {}
       select() {}
       addEventListener(t: string, fn: (e: any) => void) {
