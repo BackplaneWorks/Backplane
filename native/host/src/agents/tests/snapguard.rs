@@ -459,8 +459,12 @@ done
         assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(NOT_STORED)), "{r}"); tokio::time::sleep(Duration::from_millis(200)).await; // (what the turn's own start still writes meanwhile, as the design's first state, is none of this)
         let more = log_from(&hub, from).await; let of = |e: &Value| { let s = e.to_string(); s.contains(&sg::review_key(T1)) || s.contains("review mode") || s.contains("Review mode") }; assert!(!more.iter().any(of), "nothing is said of a switch: {more:?}");
         assert_eq!((ag.write_guard(T1, &b).await.is_err(), ag.world().await.setting(&sg::review_key(T1)) == "1"), (!on, !on), "on: {on}: as before, now and in the next turn");
+        let after = len(&hub).await;
         assert_eq!(rpc(&hub, "thread.review", json!({"thread":T1,"on":on})).await["ok"], true);
         assert_eq!((ag.write_guard(T1, &b).await.is_err(), ag.world().await.setting(&sg::review_key(T1)) == "1"), (on, on), "on: {on}: pressed again");
+        // Wait for the spawned `ride_note` from this switch to commit before the next iteration's `fail_writes` / `log_from` window.
+        let told = until(&hub, after, 10, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "ride")).await;
+        assert!(told.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "ride"), "on: {on}: ride note delivered: {told:?}");
     }
     ag.shutdown();
 }
