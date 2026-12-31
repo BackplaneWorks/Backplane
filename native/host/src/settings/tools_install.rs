@@ -189,9 +189,20 @@ pub fn installer_failed(p: &WinInstaller, code: Option<i32>) -> String {
     }
 }
 /// Where a pinned installer is downloaded and kept until it has run: it survives a failure and a hub restart, and the next try continues it.
-/// Windows: %LOCALAPPDATA%\Backplane\downloads (the hub's home roams, and half a gigabyte does not belong there); elsewhere `<home>/downloads`.
-pub fn download_dir(windows: bool, local_app_data: Option<&std::ffi::OsStr>, home: &Path) -> PathBuf {
-    match local_app_data.filter(|d| windows && !d.is_empty()) { Some(d) => Path::new(d).join("Backplane").join("downloads"), None => home.join("downloads") }
+/// Windows: `<BACKPLANE_PREFIX>\downloads` (or `<builds>\downloads`, else `%LOCALAPPDATA%\Backplane\downloads`, because the hub's home roams);
+/// elsewhere `<home>/downloads`.
+pub fn download_dir_in(windows: bool, env: crate::plat::dirs::Env, builds: Option<&str>, home: &Path) -> PathBuf {
+    if windows {
+        if let Some(root) = crate::plat::dirs::win_local_root_in(env, builds) {
+            return PathBuf::from(root).join("downloads");
+        }
+    }
+    home.join("downloads")
+}
+pub fn download_dir(home: &Path) -> PathBuf {
+    #[cfg(test)] { return home.join("downloads") }
+    #[cfg(not(test))]
+    download_dir_in(cfg!(windows), &crate::plat::dirs::process_env, crate::plat::dirs::process_env("BACKPLANE_BUILDS").as_deref(), home)
 }
 
 pub const CLAUDE_SH: &str = "https://claude.ai/install.sh";
@@ -667,17 +678,40 @@ pub fn install_notice(tool: &str, os: &str) -> String {
     }
 }
 
-/// The folder the hub puts on the PATH of its agents, for what setup installs itself: Windows `%LOCALAPPDATA%\Backplane\tools\bin`, else
-/// `$XDG_DATA_HOME/backplane/tools/bin` or `~/.local/share/backplane/tools/bin`.
-pub fn tools_dir_in(windows: bool, local_app_data: Option<&str>, xdg: Option<&str>, home: &str) -> PathBuf {
-    match (windows, local_app_data.filter(|d| !d.is_empty())) {
-        (true, Some(d)) => Path::new(d).join("Backplane").join("tools").join("bin"),
-        _ => Path::new(xdg.filter(|d| !d.is_empty()).map(String::from).unwrap_or_else(|| format!("{home}/.local/share")).as_str()).join("backplane/tools/bin"),
+/// The folder the hub puts on the PATH of its agents, for what setup installs itself: Windows `<BACKPLANE_PREFIX>\tools\bin`
+/// (or `<builds>\tools\bin`, else `%LOCALAPPDATA%\Backplane\tools\bin`), else `$XDG_DATA_HOME/backplane/tools/bin` or `~/.local/share/backplane/tools/bin`.
+pub fn tools_dir_in(windows: bool, env: crate::plat::dirs::Env, builds: Option<&str>, home: &str) -> PathBuf {
+    if windows {
+        if let Some(root) = crate::plat::dirs::win_local_root_in(env, builds) {
+            return PathBuf::from(root).join("tools").join("bin");
+        }
     }
+    let xdg = env("XDG_DATA_HOME");
+    Path::new(xdg.as_deref().unwrap_or(&format!("{home}/.local/share"))).join("backplane/tools/bin")
 }
 pub fn tools_dir() -> PathBuf {
     let home = crate::plat::dirs::home_or_empty();
-    tools_dir_in(cfg!(windows), std::env::var("LOCALAPPDATA").ok().as_deref(), std::env::var("XDG_DATA_HOME").ok().as_deref(), &home)
+    #[cfg(test)]
+    let env = |k: &str| {
+        if k == "BACKPLANE_BUILDS" { return None }
+        let val = crate::plat::dirs::process_env(k)?;
+        if matches!(k, "BACKPLANE_PREFIX" | "LOCALAPPDATA") {
+            let b = crate::plat::tmp::base();
+            let p = Path::new(&val);
+            if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return None }
+            let b_canon = crate::plat::fs::canonicalize(&b).unwrap_or_else(|_| b.clone());
+            if !p.starts_with(&b) && !p.starts_with(&b_canon) { return None }
+            let mut anc = p;
+            while !anc.exists() { anc = anc.parent()?; }
+            if !crate::plat::fs::canonicalize(anc).is_ok_and(|c| c.starts_with(&b_canon)) { return None }
+            return Some(val);
+        }
+        Some(val)
+    };
+    #[cfg(not(test))]
+    let env = crate::plat::dirs::process_env;
+    let builds = (!cfg!(test)).then(|| crate::plat::dirs::process_env("BACKPLANE_BUILDS")).flatten();
+    tools_dir_in(cfg!(windows), &env, builds.as_deref(), &home)
 }
 
 /// What a press does for `tool` on this system, or None when the tool has no button (its guide is the way). `winget`/`node`: whether the checks found them.
@@ -988,7 +1022,7 @@ pub async fn start(hub: &Arc<Hub>, tool: &str, winget: bool, node: bool, after: 
         say(hub, &tool, "running", "Starting.").await;
         let h = hub.clone();
         let log = hub.cfg.home.join("installs"); let _ = std::fs::create_dir_all(&log); let log = log.join(format!("{}.log", tool.replace(':', "-")));
-        let dir = download_dir(cfg!(windows), std::env::var_os("LOCALAPPDATA").as_deref(), &hub.cfg.home);
+        let dir = download_dir(&hub.cfg.home);
         tokio::spawn(async move {
             match direct(&h, &tool, pin, &dir, &log).await { Ok(()) => say(&h, &tool, "done", "Installed.").await, Err(why) => say(&h, &tool, "failed", &why).await }
             after(h).await;
@@ -1698,5 +1732,23 @@ mod tests {
         assert!(err.contains("network unreachable"), "{err}");
         assert!(!tools_no.join("codex").exists(), "unrelated failure must not silently install managed codex");
         let _ = std::fs::remove_dir_all(&r);
+    }
+    #[test] fn windows_tools_and_download_dirs_honor_prefix_and_builds() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| {
+            pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()).filter(|v| !v.is_empty())
+        };
+        let home = Path::new("/h/hub");
+        let default_win = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local")]);
+        let with_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local"), ("BACKPLANE_PREFIX", r"D:\Backplane")]);
+        assert_eq!(download_dir_in(true, &default_win, None, home), PathBuf::from(r"C:\Users\Ann\AppData\Local\Backplane").join("downloads"));
+        assert_eq!(download_dir_in(true, &default_win, Some(r"E:\BP"), home), PathBuf::from(r"E:\BP").join("downloads"));
+        assert_eq!(download_dir_in(true, &with_pfx, Some(r"E:\BP"), home), PathBuf::from(r"D:\Backplane").join("downloads"));
+        assert_eq!(download_dir_in(false, &with_pfx, Some(r"E:\BP"), home), home.join("downloads"));
+
+        assert_eq!(tools_dir_in(true, &default_win, None, "/home/ann"), PathBuf::from(r"C:\Users\Ann\AppData\Local\Backplane").join("tools").join("bin"));
+        assert_eq!(tools_dir_in(true, &default_win, Some(r"E:\BP"), "/home/ann"), PathBuf::from(r"E:\BP").join("tools").join("bin"));
+        assert_eq!(tools_dir_in(true, &with_pfx, Some(r"E:\BP"), "/home/ann"), PathBuf::from(r"D:\Backplane").join("tools").join("bin"));
+        assert_eq!(tools_dir_in(false, &with_pfx, None, "/home/ann"), PathBuf::from("/home/ann/.local/share/backplane/tools/bin"));
+        assert_eq!(tools_dir_in(false, &env(&[("XDG_DATA_HOME", "/xdg/data")]), None, "/home/ann"), PathBuf::from("/xdg/data/backplane/tools/bin"));
     }
 }

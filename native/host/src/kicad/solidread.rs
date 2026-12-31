@@ -52,13 +52,19 @@ pub fn parse_version(name: &str) -> Option<Vec<u32>> {
     name.split('.').map(|s| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u32>().ok()).flatten()).collect::<Option<Vec<u32>>>().filter(|v| !v.is_empty())
 }
 
-fn managed_parent(home: &std::path::Path) -> std::path::PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA");
-    #[cfg(test)] let local = local.filter(|_| false);
-    match local.filter(|d| cfg!(windows) && !d.is_empty()) {
-        Some(d) => std::path::Path::new(&d).join("Backplane").join("solidcraft"),
-        None => home.join("solidcraft"),
+fn managed_parent_in(windows: bool, env: crate::plat::dirs::Env, builds: Option<&str>, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    if windows {
+        if let Some(root) = crate::plat::dirs::win_local_root_in(env, builds) {
+            return Some(std::path::PathBuf::from(root).join("solidcraft"));
+        }
     }
+    home.map(|h| h.join("solidcraft"))
+}
+
+fn managed_parent(home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    #[cfg(test)] { return home.map(|h| h.join("solidcraft")) }
+    #[cfg(not(test))]
+    managed_parent_in(cfg!(windows), &crate::plat::dirs::process_env, crate::plat::dirs::process_env("BACKPLANE_BUILDS").as_deref(), home)
 }
 
 /// Fallback `solidcraft-cli` lookup + isolated env for `bp-plot` (the hub supplies these via `set_solidcraft_hook`).
@@ -72,8 +78,7 @@ fn solidcraft_cli_and_env(stage: &std::path::Path) -> Option<(std::path::PathBuf
         [p.join(exe), p.join("bin").join(exe)].into_iter().find(|c| c.is_file())
     });
     let home = std::env::var_os("BACKPLANE_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    let managed_cli = home.as_deref().and_then(|h| {
-        let parent = managed_parent(h);
+    let managed_cli = managed_parent(home.as_deref()).and_then(|parent| {
         let mut vers: Vec<(Vec<u32>, std::path::PathBuf)> = std::fs::read_dir(&parent).ok()?.flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .filter_map(|e| parse_version(&e.file_name().to_string_lossy()).map(|v| (v, e.path())))
@@ -541,5 +546,18 @@ mod tests {
         } }
         let (tris, _, same) = part_tris(&step_glb(&at, true)).unwrap();
         assert_eq!((tris.len(), same.len()), (1 + 6 * 56, 0));
+    }
+    #[test] fn solidread_managed_parent_honors_windows_prefix_and_builds() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| {
+            pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()).filter(|v| !v.is_empty())
+        };
+        let home = std::path::Path::new("/h/hub");
+        let with_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local"), ("BACKPLANE_PREFIX", r"D:\Backplane")]);
+        assert_eq!(managed_parent_in(true, &with_pfx, None, None), Some(std::path::PathBuf::from(r"D:\Backplane").join("solidcraft")));
+        let default_win = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local")]);
+        assert_eq!(managed_parent_in(true, &default_win, Some(r"E:\BP"), Some(home)), Some(std::path::PathBuf::from(r"E:\BP").join("solidcraft")));
+        assert_eq!(managed_parent_in(true, &default_win, None, Some(home)), Some(std::path::PathBuf::from(r"C:\Users\Ann\AppData\Local\Backplane").join("solidcraft")));
+        assert_eq!(managed_parent_in(false, &with_pfx, None, Some(home)), Some(home.join("solidcraft")));
+        assert_eq!(managed_parent_in(false, &with_pfx, None, None), None);
     }
 }

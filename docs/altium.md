@@ -78,7 +78,7 @@ Altium has no out-of-process API. `altium/live.rs` runs a DelphiScript inside th
 The agent's script is wrapped: its `var` block global, its routines after the helpers, its statements in try/except (an error
 is a result, not Altium's blocking "Continue execution?" box), `Emit(S)` lines written through to disk, every `while`/`repeat`
 loop cut at the run's deadline (a script cannot be stopped from outside), undo groups a failed script left open closed.
-Runs go in `%LOCALAPPDATA%\Backplane\altium\runs`. With no Altium running, a run starts the newest installed one first and
+Runs go in `<BACKPLANE_PREFIX>\altium\runs` (default `%LOCALAPPDATA%\Backplane\altium\runs`). With no Altium running, a run starts the newest installed one first and
 waits for its main window.
 
 - One run at a time: status, scripts, the write tool's close/write/reopen and Open in Altium hold one session (a mutex in the
@@ -152,7 +152,7 @@ documentation and reasoning, not tested.
 | Altium in another Windows session (other user, Remote Desktop, a service, ssh) | refused with a message; a hub started over ssh cannot reach the desktop's Altium |
 | Several Altium instances | the first with a main window in the hub's session; which instance Altium hands a `-R` command to is Altium's choice (not tested) |
 | Paths with spaces, any script (`Ünïcode`, `Ωμέγα 中文`) | tested, for the run file (one quoted argument) and for paths inside scripts (character codes) |
-| User names with spaces or past ASCII | the runs folder is under `%LOCALAPPDATA%`: the same two mechanisms; not tested with a real account |
+| User names with spaces or past ASCII | the runs folder is under `BACKPLANE_PREFIX` (default `%LOCALAPPDATA%\Backplane`): the same two mechanisms; not tested with a real account |
 | Text past ASCII in scripts and their output | tested both ways (`Ünïcode µ Ω 中`) |
 | Comma-decimal locales | tested (Windows' decimal separator set to `,`): `StrToFloat('1.5')` fails, `BpNum`/`BpFmt` work |
 | Localized Altium UI (7 languages) | its translations read from the install (tested: all 7 load); not tested with a localized UI running |

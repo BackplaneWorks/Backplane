@@ -440,8 +440,8 @@ pub fn subprocess() -> Option<i32> {
 pub fn runtime_dir() -> Option<PathBuf> {
     let mut cands: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("BACKPLANE_CEF").filter(|p| !p.is_empty()) { let p = PathBuf::from(p); cands.push(if p.is_dir() { p } else { p.parent().map(Path::to_path_buf).unwrap_or(p) }); }
-    let cache = crate::plat::cache_base();
-    if let Some(c) = cache { cands.push(c.join("backplane").join("cef-runtime").join(VERSION)); }
+    let cache = crate::plat::backplane_cache_dir();
+    if let Some(c) = cache { cands.push(c.join("cef-runtime").join(VERSION)); }
     if let Ok(me) = std::env::current_exe() { if let Some(d) = me.parent() { cands.push(d.to_path_buf()); if cfg!(target_os = "macos") { cands.push(d.join("../Frameworks")); } } }
     #[cfg(target_os = "macos")]
     /* i18n-ok: a folder name */ return cands.into_iter().find(|d| d.join(mac::FRAMEWORK).join("Resources").join("icudtl.dat").exists() && d.join(mac::FRAMEWORK).join(mac::LIB).exists());
@@ -451,11 +451,10 @@ pub fn runtime_dir() -> Option<PathBuf> {
 /// The engine's library in a runtime directory.
 #[cfg(target_os = "windows")] pub const LIB: &str = "libcef.dll";
 #[cfg(not(target_os = "windows"))] pub const LIB: &str = "libcef.so";
-/// The engine's profile (cookies, storage): `~/.cache/backplane/cef-gpui-profile` (Windows: `%LOCALAPPDATA%\backplane\cef-gpui-profile`).
+/// The engine's profile (cookies, storage): `~/.cache/backplane/cef-gpui-profile` (Windows: `<BACKPLANE_PREFIX>\cef-gpui-profile`,
+/// or `<XDG_CACHE_HOME>\backplane\cef-gpui-profile`, else `%LOCALAPPDATA%\Backplane\cef-gpui-profile`).
 pub(super) fn profile_dir() -> PathBuf {
-    if let Some(p) = std::env::var_os("BACKPLANE_CEF_PROFILE").filter(|p| !p.is_empty()) { return PathBuf::from(p) }
-    #[cfg(target_os = "windows")] { if let Some(c) = crate::plat::cache_base() { return c.join("backplane").join("cef-gpui-profile") } }
-    crate::plat::user_home().unwrap_or_default().join(".cache").join("backplane").join("cef-gpui-profile")
+    crate::plat::cef_profile_dir()
 }
 
 /// CEF reads icudtl.dat, the paks and the snapshot from the directory libcef.so was loaded from (RUNPATH `$ORIGIN`: the executable's directory, whatever a link there points at),
@@ -499,7 +498,13 @@ impl Engine {
     pub fn get() -> &'static Result<Engine, String> { ENGINE.get_or_init(Engine::start) }
     fn start() -> Result<Engine, String> {
         /* i18n-ok: a technical reason */ if std::env::var_os("BACKPLANE_CEF_OFF").is_some() { return Err("BACKPLANE_CEF_OFF is set".into()) }
-        /* i18n-ok: a technical reason */ let dir = runtime_dir().ok_or_else(|| "no CEF runtime (set BACKPLANE_CEF to the runtime directory, or put it in ~/.cache/backplane/cef-runtime/".to_string() + VERSION + ")")?;
+        let dir = runtime_dir().ok_or_else(|| {
+            if cfg!(windows) {
+                /* i18n-ok: a technical reason */ format!(r"no CEF runtime (set BACKPLANE_CEF to the runtime directory, or put it in %LOCALAPPDATA%\Backplane\cef-runtime\{VERSION} or <BACKPLANE_PREFIX>\cef-runtime\{VERSION})")
+            } else {
+                /* i18n-ok: a technical reason */ format!("no CEF runtime (set BACKPLANE_CEF to the runtime directory, or put it in ~/.cache/backplane/cef-runtime/{VERSION})")
+            }
+        })?;
         #[cfg(target_os = "linux")]
         if let Some(ed) = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).and_then(|e| e.parent().map(Path::to_path_buf)) { ensure_beside(&dir, &ed)?; }
         let port = std::env::var("BACKPLANE_CEF_CDP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or_else(free_port);

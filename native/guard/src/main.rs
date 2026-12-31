@@ -71,6 +71,15 @@ fn home_of(c: &Cli) -> Option<PathBuf> {
 }
 fn guard_up(d: &Dir) -> bool { File::open(d.path("lock")).map_or(false, |f| match f.try_lock() { Ok(()) => { let _ = f.unlock(); false } Err(_) => true }) }
 
+/// Whether a saved `launch.json` env entry should be applied when restarting a stopped guard.
+/// `BACKPLANE_PREFIX` acts as a fallback only when the caller did not supply a non-empty override.
+fn should_apply_saved_env(key: &str, caller_has_nonempty: impl Fn(&str) -> bool) -> bool {
+    if key.eq_ignore_ascii_case("BACKPLANE_PREFIX") {
+        return !caller_has_nonempty(key);
+    }
+    true
+}
+
 /// `backplane hub restart` when no guard runs: start one again from what the last one left, away from this terminal.
 fn start_guard(d: &Dir, safe: bool) -> Result<(), String> {
     let l = d.json("launch.json");
@@ -90,8 +99,14 @@ fn start_guard(d: &Dir, safe: bool) -> Result<(), String> {
         let mut c = Command::new(scopeprobe::program()); c.args(["--user", "--scope", "-q"]); if s.no_expand { c.arg("--expand-environment=no"); } c.arg("--").arg(&me); c
     } else { Command::new(&me) };
     c.args(&args).env_remove("BACKPLANE_AGENT_OWNER").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    for (k, v) in l["env"].as_object().into_iter().flatten() { if let Some(v) = v.as_str() { c.env(k, v); } }
     sys::detach(&mut c);
+    for (k, v) in l["env"].as_object().into_iter().flatten() {
+        if let Some(v) = v.as_str() {
+            if should_apply_saved_env(k, |name| std::env::var_os(name).is_some_and(|cur| !cur.is_empty())) {
+                c.env(k, v);
+            }
+        }
+    }
     c.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -314,4 +329,17 @@ fn main() {
         _ => { eprint!("{USAGE}"); 2 }
     };
     std::process::exit(code)
+}
+
+#[cfg(test)]
+mod main_tests {
+    use super::*;
+
+    #[test]
+    fn saved_prefix_acts_only_as_fallback_on_guard_restart() {
+        assert!(should_apply_saved_env("BACKPLANE_PREFIX", |_| false));
+        assert!(!should_apply_saved_env("BACKPLANE_PREFIX", |k| k.eq_ignore_ascii_case("BACKPLANE_PREFIX")));
+        assert!(!should_apply_saved_env("backplane_prefix", |k| k.eq_ignore_ascii_case("BACKPLANE_PREFIX")));
+        assert!(should_apply_saved_env("BACKPLANE_NO_UPDATE", |_| true));
+    }
 }

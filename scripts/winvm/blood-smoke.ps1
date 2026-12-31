@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # Require discovery from the cut, without a test or developer runtime override.
-foreach ($key in 'BACKPLANE_KICAD_BLOOD','BACKPLANE_KICAD_CLI','BACKPLANE_KICAD_ENGINE','KICAD_CLI','KICAD_BLOOD_LIB','KICAD_API_DESCRIPTOR','BLOOD_KICAD_BRIDGE') {
+foreach ($key in 'BACKPLANE_PREFIX','BACKPLANE_BUILDS','BACKPLANE_KICAD_BLOOD','BACKPLANE_KICAD_CLI','BACKPLANE_KICAD_ENGINE','KICAD_CLI','KICAD_BLOOD_LIB','KICAD_API_DESCRIPTOR','BLOOD_KICAD_BRIDGE') {
     Remove-Item "Env:$key" -ErrorAction SilentlyContinue
 }
 $runtime = Join-Path (Resolve-Path -LiteralPath $Bin).Path 'kicad-blood'

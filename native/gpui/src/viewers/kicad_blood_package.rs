@@ -15,11 +15,27 @@ pub enum Package {
     None,
 }
 
-/// Where hubs of this computer install KiCad (the hub's kicad/install.rs `managed_parent`).
+/// Where hubs of this computer install KiCad (matching the hub's `kicad/install.rs` `managed_parent_in`).
+pub fn folders_in(
+    windows: bool,
+    env: bp_plat::plat::dirs::Env,
+    guarded_prefix: Option<&str>,
+    fallback_homes: Vec<PathBuf>,
+) -> Vec<PathBuf> {
+    if windows {
+        if let Some(root) = bp_plat::plat::dirs::win_local_root_in(env, guarded_prefix) {
+            return vec![PathBuf::from(root).join("kicad")];
+        }
+    }
+    fallback_homes.into_iter().filter(|h| h.is_absolute()).map(|h| h.join("kicad")).collect()
+}
+
 pub fn folders() -> Vec<PathBuf> {
+    if cfg!(test) { return Vec::new() }
+    /* i18n-ok: env name */ let builds = crate::plat::guarded_prefix().or_else(|| bp_plat::plat::dirs::process_env("BACKPLANE_BUILDS"));
     if cfg!(windows) {
-        if let Some(d) = std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty()) {
-            return vec![PathBuf::from(d).join("Backplane").join("kicad")];
+        if let Some(root) = bp_plat::plat::dirs::win_local_root_in(&bp_plat::plat::dirs::process_env, builds.as_deref()) {
+            return vec![PathBuf::from(root).join("kicad")];
         }
     }
     let saved = crate::launch::load().home;
@@ -34,7 +50,7 @@ pub fn folders() -> Vec<PathBuf> {
         .flatten()
         .collect(),
     };
-    homes.into_iter().filter(|h| h.is_absolute()).map(|h| h.join("kicad")).collect()
+    folders_in(cfg!(windows), &bp_plat::plat::dirs::process_env, builds.as_deref(), homes)
 }
 
 fn newer(version: &str) -> Vec<u64> {
@@ -121,5 +137,22 @@ mod tests {
     #[test]
     fn the_commit_is_a_whole_hash() {
         assert!(COMMIT.len() == 40 && COMMIT.bytes().all(|b| b.is_ascii_hexdigit()), "{COMMIT}");
+    }
+
+    #[test]
+    fn folders_honor_windows_prefix_and_guarded_install() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| {
+            pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()).filter(|v| !v.is_empty())
+        };
+        let default_win = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local")]);
+        let with_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local"), ("BACKPLANE_PREFIX", r"D:\Backplane")]);
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("hub");
+        let homes = vec![home.clone()];
+        assert_eq!(folders_in(true, &default_win, None, homes.clone()), vec![PathBuf::from(r"C:\Users\Ann\AppData\Local\Backplane").join("kicad")]);
+        assert_eq!(folders_in(true, &default_win, Some(r"E:\Guarded"), homes.clone()), vec![PathBuf::from(r"E:\Guarded").join("kicad")]);
+        assert_eq!(folders_in(true, &with_pfx, Some(r"E:\Guarded"), homes.clone()), vec![PathBuf::from(r"D:\Backplane").join("kicad")]);
+        assert_eq!(folders_in(true, &env(&[]), None, homes.clone()), vec![home.join("kicad")]);
+        assert_eq!(folders_in(false, &with_pfx, Some(r"E:\Guarded"), homes), vec![home.join("kicad")]);
     }
 }

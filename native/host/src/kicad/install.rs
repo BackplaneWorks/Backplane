@@ -196,18 +196,40 @@ pub fn none_here() -> String {
     here().and_then(|p| too_old(p, &os_version()))
         .unwrap_or_else(|| format!("No Backplane KiCad is published for this computer ({})", this_computer()))
 }
-/// Where installs go: the folder `ipc::runtime` searches newest first. Windows: %LOCALAPPDATA%\Backplane\kicad, because the hub's home is in the
-/// roaming profile and a runtime of about a gigabyte does not belong there; everywhere else `<home>/kicad`.
+/// Where installs go: the folder `ipc::runtime` searches newest first. Windows: `BACKPLANE_PREFIX\kicad` (or the active guarded install's
+/// `<builds>\kicad`, else `%LOCALAPPDATA%\Backplane\kicad`), because the hub's home is in the roaming profile and a runtime of several
+/// gigabytes does not belong there; everywhere else `<home>/kicad`.
 pub fn parent(home: &Path) -> PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA");
-    // a test never reads or writes the machine's own %LOCALAPPDATA%: only one the test made (under the tests' scratch, `real_hub`) counts, else
-    // beside its temp home (Nov 19: onboard's kept-download test left a fake 3 MB download in the runner's real folder, and the next test's
-    // failed install read as a paused one; on a developer's Windows it would have been continued by a real install)
-    #[cfg(test)] let local = local.filter(|d| { let b = crate::plat::tmp::base(); let (d, b) = (crate::plat::fs::canonicalize(Path::new(d)).unwrap_or_else(|_| d.into()), crate::plat::fs::canonicalize(&b).unwrap_or(b)); d.starts_with(&b) });
-    managed_parent(cfg!(windows), local.as_deref(), home)
+    #[cfg(test)]
+    let env = |k: &str| {
+        if k == "BACKPLANE_BUILDS" { return None }
+        let val = crate::plat::dirs::process_env(k)?;
+        // a test never reads or writes the machine's own %LOCALAPPDATA% or BACKPLANE_PREFIX: only one the test made
+        // (under the tests' scratch, `real_hub`) counts, else beside its temp home (Nov 19: onboard's kept-download test
+        // left a fake 3 MB download in the runner's real folder, and the next test's failed install read as a paused one;
+        // on a developer's Windows it would have been continued by a real install)
+        let b = crate::plat::tmp::base();
+        let p = Path::new(&val);
+        if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return None }
+        let b_canon = crate::plat::fs::canonicalize(&b).unwrap_or_else(|_| b.clone());
+        if !p.starts_with(&b) && !p.starts_with(&b_canon) { return None }
+        let mut anc = p;
+        while !anc.exists() { anc = anc.parent()?; }
+        if !crate::plat::fs::canonicalize(anc).is_ok_and(|c| c.starts_with(&b_canon)) { return None }
+        Some(val)
+    };
+    #[cfg(not(test))]
+    let env = crate::plat::dirs::process_env;
+    let builds = (!cfg!(test)).then(|| crate::plat::dirs::process_env("BACKPLANE_BUILDS")).flatten();
+    managed_parent_in(cfg!(windows), &env, builds.as_deref(), home)
 }
-pub fn managed_parent(windows: bool, local_app_data: Option<&std::ffi::OsStr>, home: &Path) -> PathBuf {
-    match local_app_data.filter(|d| windows && !d.is_empty()) { Some(d) => Path::new(d).join("Backplane").join("kicad"), None => home.join("kicad") }
+pub fn managed_parent_in(windows: bool, env: crate::plat::dirs::Env, builds: Option<&str>, home: &Path) -> PathBuf {
+    if windows {
+        if let Some(root) = crate::plat::dirs::win_local_root_in(env, builds) {
+            return PathBuf::from(root).join("kicad");
+        }
+    }
+    home.join("kicad")
 }
 /// How many times its archive a runtime takes unpacked, for the free-space check before an install (no pin says its unpacked size; the
 /// pin format is not changed for it). Measured on bp.18.0 Linux (5.18×: 807.5 MB archive -> 4.19 GB unpacked with full share/kicad + 3dmodels)
@@ -252,7 +274,7 @@ pub fn free_bytes(dir: &Path) -> Option<u64> {
     #[cfg(not(any(unix, windows)))] { let _ = at; None }
 }
 /// The install's folder as the person reads it in the offer: the home folder as `~` where there is one (Linux, macOS), the full path on
-/// Windows (%LOCALAPPDATA%\Backplane\kicad). Pure.
+/// Windows (`<BACKPLANE_PREFIX>\kicad` or `%LOCALAPPDATA%\Backplane\kicad`). Pure.
 pub fn folder_words(folder: &Path, user_home: Option<&Path>, windows: bool) -> String {
     let f = folder.to_string_lossy().to_string();
     if windows { return f }
@@ -261,7 +283,7 @@ pub fn folder_words(folder: &Path, user_home: Option<&Path>, windows: bool) -> S
 /// The offer at Edit when no KiCad is found (`status` "missing"): published in `kicad.update` as {missing, to, size, mb, folder, admin} (no `offer`: not an update)
 /// for a package this computer has, or {missing, nopackage, words} when none is published for it; None when KiCad is not missing. The
 /// client shows it only after the person's Edit press (kicad_update.rs); only its Install press installs. `admin` is false on every platform: the
-/// install goes into Backplane's own folder (`managed_parent`: %LOCALAPPDATA% on Windows, the hub's home elsewhere). Pure.
+/// install goes into Backplane's own folder (`managed_parent_in`: `BACKPLANE_PREFIX` / `%LOCALAPPDATA%\Backplane` on Windows, the hub's home elsewhere). Pure.
 pub fn missing_offer(p: Option<&Package>, status: &str, folder: &str) -> Option<serde_json::Value> {
     if status != "missing" { return None }
     Some(match p {
@@ -1879,6 +1901,23 @@ cp "{}/$(basename "$1")" "$out"
         assert!(!parent.join(p.version).exists(), "cancelled install must not move runtime into place");
         assert!(!partial(&parent, &p).exists(), "cancelled install removes partial download");
         assert!(!parent.join(format!(".install-{}.lock", p.version)).exists(), "lock removed on cancel");
+    }
+
+    #[test]
+    fn managed_parent_honors_windows_prefix_and_builds_and_keeps_default() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| {
+            pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()).filter(|v| !v.is_empty())
+        };
+        let home = Path::new("/h/hub");
+        let default_win = env(&[("LOCALAPPDATA", r"C:\Users\Some Name\AppData\Local")]);
+        assert_eq!(managed_parent_in(true, &default_win, None, home), PathBuf::from(r"C:\Users\Some Name\AppData\Local\Backplane").join("kicad"));
+        assert_eq!(managed_parent_in(true, &default_win, Some(r"D:\InstalledBP"), home), PathBuf::from(r"D:\InstalledBP").join("kicad"));
+        let with_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Some Name\AppData\Local"), ("BACKPLANE_PREFIX", r"E:\Backplane")]);
+        assert_eq!(managed_parent_in(true, &with_pfx, Some(r"D:\InstalledBP"), home), PathBuf::from(r"E:\Backplane").join("kicad"));
+        let bad_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Some Name\AppData\Local"), ("BACKPLANE_PREFIX", "/e/Backplane")]);
+        assert_eq!(managed_parent_in(true, &bad_pfx, None, home), PathBuf::from(r"C:\Users\Some Name\AppData\Local\Backplane").join("kicad"));
+        assert_eq!(managed_parent_in(true, &env(&[]), None, home), home.join("kicad"));
+        assert_eq!(managed_parent_in(false, &with_pfx, Some(r"D:\InstalledBP"), home), home.join("kicad"));
     }
 
     // ---- the real thing, for CI (windows-latest) and any machine with a network: `cargo test real_ -- --ignored --nocapture --test-threads=1` ----

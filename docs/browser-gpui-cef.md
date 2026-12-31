@@ -7,7 +7,7 @@ build `backplane-gpui` with `--features cef` and put the engine's runtime beside
 ## What the embedded page is
 CEF **in this process** (the `cef` crate, `=154.5.0`, CEF 154.0.34), **windowed**: Chromium draws into its own native child window inside the client's window, and
 nothing is copied. The page (`viewers/cef_page.rs`) places that window over the Browser pane after every frame gpui draws; `viewers/cef_native.rs` is the per-platform part.
-The profile (cookies, storage) is `~/.cache/backplane/cef-gpui-profile` (Windows: `%LOCALAPPDATA%\backplane\cef-gpui-profile`).
+The profile (cookies, storage) is `~/.cache/backplane/cef-gpui-profile` (Windows: `<BACKPLANE_PREFIX>\cef-gpui-profile`, or `%LOCALAPPDATA%\Backplane\cef-gpui-profile` by default; `BACKPLANE_CEF_PROFILE` and `XDG_CACHE_HOME` override it).
 
 | | Linux (X11) | Windows | macOS |
 |---|---|---|---|

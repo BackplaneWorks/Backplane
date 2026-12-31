@@ -1196,7 +1196,12 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
     if beside && pkg.is_none() { return None }
     let Some(p) = pkg else { return Some(row("Install KiCad", &format!("{}. Install KiCad from kicad.org, then set its path above.", crate::files::kicad::install::none_here()), vec![])) };
     let from = from_for(p);
-    let home = i("home"); let into = if home.is_empty() { "Backplane's own folder".to_string() } else { format!("{home}/kicad") };
+    let into = if !i("kicad.folder").is_empty() {
+        i("kicad.folder").to_string()
+    } else {
+        let home = i("home");
+        if home.is_empty() { "Backplane's own folder".to_string() } else { format!("{home}/kicad") }
+    };
     Some(match state {
         "running" => running_row(&format!("Installing Backplane KiCad {}", p.version), &st, p.version, note),
         _ if draft(session, "@kinstall") == "ask" => row("Install Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {from}, checks its checksum and unpacks it into {into}. It needs no administrator password and changes nothing else on this computer.", p.version, crate::files::kicad::install::size_words(p)),

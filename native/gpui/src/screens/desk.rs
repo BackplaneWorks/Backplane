@@ -46,11 +46,14 @@ static WIN_ICON_PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::syn
 fn win_icon_path() -> Option<std::path::PathBuf> {
     WIN_ICON_PATH
         .get_or_init(|| {
-            let dir = std::env::var_os("LOCALAPPDATA")
-                .filter(|v| !v.is_empty())
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join("Backplane");
+            #[cfg(test)]
+            let dir = crate::tmp::base().join("Backplane");
+            #[cfg(not(test))]
+            let dir = crate::plat::win_local_root().unwrap_or_else(|| {
+                let mut d = std::env::temp_dir();
+                d.push("Backplane");
+                d
+            });
             std::fs::create_dir_all(&dir).ok()?;
             let path = dir.join("toast-icon.png");
             let needs_write = std::fs::metadata(&path)

@@ -661,7 +661,7 @@ pub fn run(o: Opts) -> i32 {
     if let Some(p) = &o.pidfile { let _ = fs::write(p, format!("{}\n", std::process::id())); }
     if o.default_home { if let Some(p) = crate::store::pointer() { if let Some(dir) = p.parent() { let _ = fs::create_dir_all(dir); } let _ = fs::write(p, o.home.to_string_lossy().as_bytes()); } }
     let _ = d.put("launch.json", &json!({"home": o.home, "port": o.port, "host": o.host, "builds": o.builds, "log": o.log, "pidfile": o.pidfile, "mem": o.mem, "default": o.default_home, "hubArgs": o.hub_args,
-        "env": std::env::vars().filter(|(k, _)| k.starts_with("BACKPLANE_GUARD_") || ["BACKPLANE_HTTPS_PORT", "BACKPLANE_NO_UPDATE", "BACKPLANE_AGENTS", "BACKPLANE_COPY", "BACKPLANE_SIDE_BY_SIDE"].contains(&k.as_str())).map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<_, _>>()}).to_string());
+        "env": std::env::vars().filter(|(k, _)| k.starts_with("BACKPLANE_GUARD_") || (cfg!(windows) && k.eq_ignore_ascii_case("BACKPLANE_PREFIX")) || ["BACKPLANE_HTTPS_PORT", "BACKPLANE_NO_UPDATE", "BACKPLANE_AGENTS", "BACKPLANE_COPY", "BACKPLANE_SIDE_BY_SIDE"].contains(&k.as_str())).map(|(k, v)| (k, Value::String(v))).collect::<serde_json::Map<_, _>>()}).to_string());
     let b = o.builds.clone().map(Builds);
     let _guard_lock = match o.builds.as_ref() {
         Some(p) => {

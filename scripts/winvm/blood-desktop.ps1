@@ -2,7 +2,7 @@
 param([Parameter(Mandatory)][string]$Board, [ValidateSet('pcb','sch','studio')][string]$Document = 'pcb')
 $ErrorActionPreference = 'Stop'
 # Require discovery from the cut, without a test or developer runtime override.
-foreach ($key in 'BACKPLANE_KICAD_BLOOD','BACKPLANE_KICAD_CLI','BACKPLANE_KICAD_ENGINE','KICAD_CLI','KICAD_BLOOD_LIB','KICAD_API_DESCRIPTOR','BLOOD_KICAD_BRIDGE','BACKPLANE_STEP2GLB') {
+foreach ($key in 'BACKPLANE_PREFIX','BACKPLANE_BUILDS','BACKPLANE_KICAD_BLOOD','BACKPLANE_KICAD_CLI','BACKPLANE_KICAD_ENGINE','KICAD_CLI','KICAD_BLOOD_LIB','KICAD_API_DESCRIPTOR','BLOOD_KICAD_BRIDGE','BACKPLANE_STEP2GLB') {
     Remove-Item "Env:$key" -ErrorAction SilentlyContinue
 }
 $root = (Resolve-Path -LiteralPath (Split-Path -Parent $Board)).Path

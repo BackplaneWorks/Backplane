@@ -19,7 +19,8 @@ impl Default for Disk {
         if std::env::var("BACKPLANE_GPUI_PICTURE_DISK").is_ok_and(|v| v == "0") { return Self::new(None, 0) }
         #[cfg(test)] let dir = Some(crate::tmp::base());
         // not the temporary folder: that one is memory on many Linux machines
-        #[cfg(not(test))] let dir = crate::plat::cache_base();
+        #[cfg(all(not(test), windows))] let dir = crate::plat::backplane_cache_dir().map(|d| d.join("cache"));
+        #[cfg(all(not(test), not(windows)))] let dir = crate::plat::cache_base();
         Self::new(dir, DISK_BYTES)
     }
 }

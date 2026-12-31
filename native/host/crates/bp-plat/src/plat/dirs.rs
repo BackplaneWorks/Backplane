@@ -15,6 +15,54 @@ pub fn process_env(k: &str) -> Option<String> { std::env::var(k).ok().filter(|v|
 pub fn win_abs(p: &str) -> bool { let b = p.as_bytes(); p.starts_with("\\\\") || p.starts_with("//") || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')) }
 fn usable(os: Os, p: &str) -> bool { match os { Os::Windows => win_abs(p), _ => p.starts_with('/') } }
 fn var(os: Os, env: Env, k: &str) -> Option<String> { env(k).filter(|v| usable(os, v)) }
+/// Clean a Windows absolute directory path: trim surrounding whitespace and trailing slashes while preserving drive roots (`D:\`, `\\?\D:\`)
+/// and requiring a complete server + share for UNC paths (`\\server\share` or `\\?\UNC\server\share`).
+/// Verbatim extended-length paths (`\\?\...`) must use backslashes only, matching Windows verbatim path rules.
+pub fn clean_win_dir(p: &str) -> Option<String> {
+    let t = p.trim();
+    if t.is_empty() { return None }
+    let b = t.as_bytes();
+    // Standard drive path: C:\... or C:/...
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\') {
+        let trimmed = t.trim_end_matches(['/', '\\']);
+        if trimmed.len() == 2 {
+            return Some(format!("{trimmed}\\"));
+        }
+        return Some(trimmed.to_string());
+    }
+    // Extended-length Windows verbatim paths: \\?\D:\... or \\?\UNC\server\share... (backslashes only)
+    if let Some(rest) = t.strip_prefix(r"\\?\") {
+        if rest.contains('/') { return None }
+        if rest.as_bytes().get(..4).is_some_and(|h| h.eq_ignore_ascii_case(b"UNC\\")) {
+            let unc = &rest[4..];
+            let mut parts = unc.split('\\');
+            let server = parts.next().unwrap_or("");
+            let share = parts.next().unwrap_or("");
+            if server.is_empty() || share.is_empty() { return None }
+            return Some(t.trim_end_matches('\\').to_string());
+        }
+        let rb = rest.as_bytes();
+        if rb.len() >= 3 && rb[0].is_ascii_alphabetic() && rb[1] == b':' && rb[2] == b'\\' {
+            let rtrim = rest.trim_end_matches('\\');
+            if rtrim.len() == 2 {
+                return Some(format!(r"\\?\{rtrim}\"));
+            }
+            return Some(format!(r"\\?\{rtrim}"));
+        }
+        return None;
+    }
+    // Plain UNC path: \\server\share... or //server/share... (reject bare \\, \\server, \\.\)
+    if let Some(rest) = t.strip_prefix("\\\\").or_else(|| t.strip_prefix("//")) {
+        if rest.starts_with(['.', '?']) { return None }
+        let mut parts = rest.split(['\\', '/']);
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        if server.is_empty() || share.is_empty() { return None }
+        let trimmed = t.trim_end_matches(['/', '\\']);
+        return Some(trimmed.to_string());
+    }
+    None
+}
 /// `parts` under `base`, with the system's separator (a base that ends in one keeps it once).
 pub fn join(os: Os, base: &str, parts: &[&str]) -> String {
     let sep = if os == Os::Windows { '\\' } else { '/' };
@@ -35,22 +83,82 @@ pub fn home() -> Option<String> { home_in(OS, &process_env) }
 /// `home`, or "" (a caller that joins it gets a relative path, never another folder's).
 pub fn home_or_empty() -> String { home().unwrap_or_default() }
 
+/// Default Windows install prefix: `BACKPLANE_PREFIX` when set to a Windows absolute path, else `%LOCALAPPDATA%\Backplane`.
+pub fn win_prefix_in(env: Env) -> Option<String> {
+    if let Some(p) = env("BACKPLANE_PREFIX").and_then(|v| clean_win_dir(&v)) {
+        return Some(p);
+    }
+    env("LOCALAPPDATA")
+        .and_then(|v| clean_win_dir(&v))
+        .map(|l| join(Os::Windows, &l, &["Backplane"]))
+}
+pub fn win_prefix() -> Option<String> { win_prefix_in(&process_env) }
+
+/// Windows install and managed-runtime root:
+/// 1. `BACKPLANE_PREFIX` when set to a Windows absolute path (explicit override, matching Linux/macOS)
+/// 2. `builds` when set to a Windows absolute path (the active guarded install's prefix, e.g. from `--install DIR`)
+/// 3. `%LOCALAPPDATA%\Backplane` (the default)
+pub fn win_local_root_in(env: Env, builds: Option<&str>) -> Option<String> {
+    if let Some(p) = env("BACKPLANE_PREFIX").and_then(|v| clean_win_dir(&v)) {
+        return Some(p);
+    }
+    if let Some(b) = builds.and_then(clean_win_dir) {
+        return Some(b);
+    }
+    env("LOCALAPPDATA")
+        .and_then(|v| clean_win_dir(&v))
+        .map(|l| join(Os::Windows, &l, &["Backplane"]))
+}
+pub fn win_local_root() -> Option<String> {
+    if crate::proc::in_test() { return None }
+    let builds = process_env("BACKPLANE_BUILDS");
+    win_local_root_in(&process_env, builds.as_deref())
+}
+
+/// Windows cache/profile folder for desktop client caches (CEF profile/runtime, studio scratch, picture disk):
+/// `XDG_CACHE_HOME\backplane` when `XDG_CACHE_HOME` is a Windows absolute path, else [`win_local_root_in`],
+/// else `<home>\.cache\backplane`.
+pub fn win_cache_root_in(env: Env, builds: Option<&str>) -> Option<String> {
+    if let Some(x) = env("XDG_CACHE_HOME").and_then(|v| clean_win_dir(&v)) {
+        return Some(join(Os::Windows, &x, &["backplane"]));
+    }
+    win_local_root_in(env, builds)
+        .or_else(|| home_in(Os::Windows, env).map(|h| join(Os::Windows, &h, &[".cache", "backplane"])))
+}
+
 /// Where converted 3D models are kept: `$XDG_CACHE_HOME/backplane-bend/models` when it is set, else the system's own cache folder:
-/// Linux `~/.cache/backplane-bend/models` (XDG), macOS `~/Library/Caches/Backplane/models`, Windows `%LOCALAPPDATA%\Backplane\cache\models`.
+/// Linux `~/.cache/backplane-bend/models` (XDG), macOS `~/Library/Caches/Backplane/models`, Windows `<win_local_root>\cache\models`
+/// (`BACKPLANE_PREFIX`, else guarded install root, else `%LOCALAPPDATA%\Backplane\cache\models`).
 /// With no such folder at all, `tmp` (the system's temp folder, `std::env::temp_dir`, native on every system).
 pub fn models_cache_in(os: Os, env: Env, tmp: &str) -> String {
-    if let Some(x) = var(os, env, "XDG_CACHE_HOME") { return join(os, &x, &["backplane-bend", "models"]) }
+    let xdg = match os {
+        Os::Windows => env("XDG_CACHE_HOME").and_then(|v| clean_win_dir(&v)),
+        _ => var(os, env, "XDG_CACHE_HOME"),
+    };
+    if let Some(x) = xdg { return join(os, &x, &["backplane-bend", "models"]) }
     let home = home_in(os, env);
     match os {
-        Os::Windows => match var(os, env, "LOCALAPPDATA").or_else(|| home.map(|h| join(os, &h, &["AppData", "Local"]))) {
-            Some(l) => join(os, &l, &["Backplane", "cache", "models"]),
+        Os::Windows => match win_local_root_in(env, env("BACKPLANE_BUILDS").as_deref())
+            .or_else(|| home.map(|h| join(os, &h, &["AppData", "Local", "Backplane"])))
+        {
+            Some(root) => join(os, &root, &["cache", "models"]),
             None => join(os, tmp, &["Backplane", "cache", "models"]),
         },
         Os::Mac => match home { Some(h) => join(os, &h, &["Library", "Caches", "Backplane", "models"]), None => join(os, tmp, &["backplane-bend", "models"]) },
         Os::Linux => match home { Some(h) => join(os, &h, &[".cache", "backplane-bend", "models"]), None => join(os, tmp, &["backplane-bend", "models"]) },
     }
 }
-pub fn models_cache() -> String { models_cache_in(OS, &process_env, &std::env::temp_dir().to_string_lossy()) }
+pub fn models_cache() -> String {
+    let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+    if crate::proc::in_test() && OS == Os::Windows {
+        return join(Os::Windows, &tmp, &["Backplane", "cache", "models"]);
+    }
+    let env = |k: &str| {
+        if crate::proc::in_test() && matches!(k, "BACKPLANE_BUILDS" | "BACKPLANE_PREFIX") { return None }
+        process_env(k)
+    };
+    models_cache_in(OS, &env, &tmp)
+}
 
 /// The folders KiCad keeps its settings in (`<root>/<version>/kicad_common.json`), in the order they are read: `KICAD_CONFIG_HOME` (KiCad's own
 /// override), `$XDG_CONFIG_HOME/kicad`, then the system's: Windows `%APPDATA%\kicad`; macOS `~/Library/Preferences/kicad`; Linux `~/.config/kicad`
@@ -136,5 +244,61 @@ mod tests {
         assert_eq!(models_cache_in(Os::Mac, &env(&[]), "/var/folders/x/T/"), "/var/folders/x/T/backplane-bend/models");
         assert!(kicad_config_roots_in(Os::Linux, &env(&[("XDG_CONFIG_HOME", "rel")])).is_empty(), "a relative folder is no folder");
         assert_eq!(join(Os::Linux, "/", &["a"]), "/a");
+    }
+    #[test] fn windows_prefix_and_local_root_honor_backplane_prefix_and_builds() {
+        let base = env(WIN);
+        assert_eq!(win_prefix_in(&base).as_deref(), Some(r"C:\Users\Ann Lee\AppData\Local\Backplane"));
+        assert_eq!(win_local_root_in(&base, None).as_deref(), Some(r"C:\Users\Ann Lee\AppData\Local\Backplane"));
+
+        // Explicit BACKPLANE_PREFIX overrides both builds and LOCALAPPDATA
+        let with_pfx = env(&[
+            ("LOCALAPPDATA", r"C:\Users\Ann Lee\AppData\Local"),
+            ("BACKPLANE_PREFIX", r"  D:\Backplane\  "),
+        ]);
+        assert_eq!(win_prefix_in(&with_pfx).as_deref(), Some(r"D:\Backplane"));
+        assert_eq!(win_local_root_in(&with_pfx, Some(r"E:\Guarded")).as_deref(), Some(r"D:\Backplane"));
+        assert_eq!(models_cache_in(Os::Windows, &with_pfx, r"C:\Temp"), r"D:\Backplane\cache\models");
+
+        // Drive roots, extended-length roots, and UNC shares are preserved
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"D:\")])).as_deref(), Some(r"D:\"));
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", "D:/")])).as_deref(), Some(r"D:\"));
+        assert_eq!(models_cache_in(Os::Windows, &env(&[("BACKPLANE_PREFIX", r"D:\")]), r"C:\Temp"), r"D:\cache\models");
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"\\nas\share\Backplane\")])).as_deref(), Some(r"\\nas\share\Backplane"));
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"\\?\D:\")])).as_deref(), Some(r"\\?\D:\"));
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"\\?\D:\Backplane\")])).as_deref(), Some(r"\\?\D:\Backplane"));
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"\\?\D:\中文\")])).as_deref(), Some(r"\\?\D:\中文"));
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"\\?\UNC\nas\share\Backplane\")])).as_deref(), Some(r"\\?\UNC\nas\share\Backplane"));
+        assert_eq!(win_prefix_in(&env(&[("BACKPLANE_PREFIX", r"\\?\UNC\nas\share\中文\")])).as_deref(), Some(r"\\?\UNC\nas\share\中文"));
+
+        // Active guarded install prefix (from --install DIR / BACKPLANE_BUILDS) is used when BACKPLANE_PREFIX is unset
+        assert_eq!(win_local_root_in(&base, Some(r"D:\CustomBP\")).as_deref(), Some(r"D:\CustomBP"));
+        let with_builds = env(&[("LOCALAPPDATA", r"C:\Users\Ann Lee\AppData\Local"), ("BACKPLANE_BUILDS", r"D:\CustomBP")]);
+        assert_eq!(models_cache_in(Os::Windows, &with_builds, r"C:\Temp"), r"D:\CustomBP\cache\models");
+
+        // Invalid / POSIX / relative / incomplete UNC / forward-slash verbatim BACKPLANE_PREFIX values are ignored on Windows
+        let bad_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Ann Lee\AppData\Local"), ("BACKPLANE_PREFIX", "/d/Backplane")]);
+        assert_eq!(win_prefix_in(&bad_pfx).as_deref(), Some(r"C:\Users\Ann Lee\AppData\Local\Backplane"));
+        assert_eq!(win_local_root_in(&bad_pfx, Some(r"D:\Guarded")).as_deref(), Some(r"D:\Guarded"));
+        for bad in ["relative\\dir", "D:relative", r"\\", "//", r"\\server", r"\\server\", r"\\?\", r"\\?\D:/bad", r"\\?\UNC\server", r"\\.\pipe\x"] {
+            assert_eq!(win_prefix_in(&|k| (k == "BACKPLANE_PREFIX").then(|| bad.to_string())), None, "must reject {bad}");
+        }
+
+        // XDG_CACHE_HOME still beats BACKPLANE_PREFIX for caches on Windows
+        let xdg_win = env(&[
+            ("LOCALAPPDATA", r"C:\Users\Ann Lee\AppData\Local"),
+            ("BACKPLANE_PREFIX", r"D:\Backplane"),
+            ("XDG_CACHE_HOME", r"E:\Cache"),
+        ]);
+        assert_eq!(models_cache_in(Os::Windows, &xdg_win, r"C:\Temp"), r"E:\Cache\backplane-bend\models");
+        assert_eq!(win_cache_root_in(&xdg_win, None).as_deref(), Some(r"E:\Cache\backplane"));
+        assert_eq!(win_cache_root_in(&with_pfx, None).as_deref(), Some(r"D:\Backplane"));
+        assert_eq!(win_cache_root_in(&base, Some(r"D:\CustomBP")).as_deref(), Some(r"D:\CustomBP"));
+        assert_eq!(win_cache_root_in(&base, None).as_deref(), Some(r"C:\Users\Ann Lee\AppData\Local\Backplane"));
+        assert_eq!(win_cache_root_in(&env(&[("USERPROFILE", r"C:\Users\Ann")]), None).as_deref(), Some(r"C:\Users\Ann\.cache\backplane"));
+
+        // Linux and macOS caches are unaffected by BACKPLANE_PREFIX
+        let unix = env(&[("HOME", "/home/ann"), ("BACKPLANE_PREFIX", "/opt/backplane")]);
+        assert_eq!(models_cache_in(Os::Linux, &unix, "/tmp"), "/home/ann/.cache/backplane-bend/models");
+        assert_eq!(models_cache_in(Os::Mac, &env(&[("HOME", "/Users/ann"), ("BACKPLANE_PREFIX", "/opt/backplane")]), "/tmp"), "/Users/ann/Library/Caches/Backplane/models");
     }
 }
