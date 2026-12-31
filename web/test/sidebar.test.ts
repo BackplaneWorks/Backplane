@@ -116,6 +116,14 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(appSrc).toContain("clearSidebarCache(");
   });
 
+  test("reconnecting over a project home keeps the drawer and picker open too", () => {
+    const home = appSrc.slice(appSrc.indexOf("function openProjectHome("), appSrc.indexOf("const quickDesign ="));
+    expect(appSrc).toContain("if (homeProjectId) openProjectHome(homeProjectId, true)");
+    expect(home).toContain("byPage = false");
+    expect(home).toContain("if (!byPage) composer.closeModelPicker()");
+    expect(home).toContain('if (!byPage) sidebarEl.classList.remove("bp-sidebar-open")');
+  });
+
   test("Rich Inbox rows render detail, refs, checks, next, model/swarm meta, and agenda sections", () => {
     expect(inboxMetaParts({ id: "t1", title: "Fix USB", project: "Mainboard", model: "claude-sonnet-4" }))
       .toEqual(["Mainboard", "claude-sonnet-4"]);

@@ -885,16 +885,16 @@ function mountApp(): void {
     }
   }
 
-  function openProjectHome(projectId: string): boolean {
+  function openProjectHome(projectId: string, byPage = false): boolean {
     if (!projectId || !hub.hasFeature("projecthome")) return false;
     closeSwarm();
     voice.cancel();
-    composer.closeModelPicker();
+    if (!byPage) composer.closeModelPicker();
     homeProjectId = projectId;
     const gen = ++homeGen;
     const proj = projectOf(projectId);
     centerEl.classList.add("bp-home-open");
-    sidebarEl.classList.remove("bp-sidebar-open");
+    if (!byPage) sidebarEl.classList.remove("bp-sidebar-open");
     projectHome.show({ id: projectId, title: proj?.title ?? projectId });
     sidebar.setSelectedProject(projectId);
     updateHeader();
@@ -3196,7 +3196,7 @@ function mountApp(): void {
       updateHeader();
     }
     // still on show (nothing else was opened meanwhile): what it says is read again
-    if (homeProjectId) openProjectHome(homeProjectId);
+    if (homeProjectId) openProjectHome(homeProjectId, true);
     if (selectedSwarmId) {
       sidebar.setSelected(`@room:${selectedSwarmId}`);
       swarmView.open(selectedSwarmId);
