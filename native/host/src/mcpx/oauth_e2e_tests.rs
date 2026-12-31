@@ -872,3 +872,100 @@ async fn f019_oauth_tokens_are_origin_bound_and_cleared_on_url_change_remove_and
     // 9. `start_auth` rejects URLs that `url_origin` rejects so sign-in cannot create an unusable token
     assert!(m.oauth.start_auth("bad", "Bad", "https://bad_host.example/mcp", None, CallbackMode::Hub { origin: srv.base() }).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_tokens_are_masked_in_output_but_delivered_unmasked_across_refresh_and_restart() {
+    let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+    crate::settings::mask::forget_retired();
+    let home = vault::test_home("mcpx-oauth-mask-e2e");
+    vault::open(&home);
+
+    let srv = MockOAuthMcpServer::start(true).await;
+    let mk_cfg = || crate::hub::Cfg {
+        home: home.to_path_buf(),
+        version: "0.1.0-dev".into(),
+        commit: "test".into(),
+        listen: "127.0.0.1:3799".into(),
+        os: "linux".into(),
+        arch: "x64".into(),
+    };
+    let hub = Hub::start(mk_cfg(), Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    let m = super::svc::service(&hub, Default::default(), home.to_path_buf());
+    m.change(|l| {
+        l.servers.push(super::model::Server {
+            id: "o1".into(),
+            transport: "http".into(),
+            url: srv.mcp_url(),
+            enabled: true,
+            ..Default::default()
+        });
+        Ok(())
+    }).await.unwrap();
+
+    // 1. Complete OAuth sign-in
+    let (_, auth_url) = m.start_oauth("o1", CallbackMode::Hub { origin: srv.base() }).await.unwrap();
+    let (_, query) = srv.approve_auth_url(&auth_url);
+    assert_eq!(m.oauth.handle_callback_query(&query).await.status, "200 OK");
+
+    let st1 = oauth::load_stored("o1").expect("stored oauth after sign-in");
+    assert!(!st1.access_token.is_empty() && !st1.refresh_token.is_empty());
+    let masked1 = crate::settings::mask::mask(&format!("at={} rt={}", st1.access_token, st1.refresh_token));
+    assert!(!masked1.contains(&st1.access_token), "access_token must be masked: {masked1}");
+    assert!(!masked1.contains(&st1.refresh_token), "refresh_token must be masked: {masked1}");
+
+    // Helper: run a real tools/list call through run_http_io using resolved headers from Mcpx
+    let call_with_headers = |hdrs: Vec<(String, String)>| {
+        let mcp_url = srv.mcp_url();
+        async move {
+            let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
+            let out_clone = out_buf.clone();
+            tokio::task::spawn_blocking(move || {
+                let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}\n";
+                crate::mcpx::run::run_http_io(
+                    std::io::Cursor::new(input.as_bytes()),
+                    BufWriter(out_clone),
+                    "http://127.0.0.1:1/mcp/t1",
+                    "o1",
+                    &mcp_url,
+                    &hdrs,
+                    &[],
+                )
+            }).await.unwrap();
+            let text = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
+            text
+        }
+    };
+
+    // Real call immediately after sign-in must deliver the unmasked Bearer token
+    let s = m.list().get("o1").unwrap().clone();
+    let r1 = m.resolve_with_oauth(&s).await.unwrap();
+    let reply1 = call_with_headers(r1.headers).await;
+    assert!(reply1.contains("search_docs"), "initial call must succeed with real token, got: {reply1}");
+
+    // 2. Force token refresh -> old tokens must stay masked (retired), new tokens must be masked, and call must succeed
+    let tok2 = m.oauth.ensure_fresh_token("o1", &srv.mcp_url(), true).await.unwrap().expect("refreshed token");
+    assert_ne!(tok2, st1.access_token, "refresh must rotate access_token");
+    let st2 = oauth::load_stored("o1").expect("stored oauth after refresh");
+    let masked2 = crate::settings::mask::mask(&format!(
+        "old={} {} new={} {}",
+        st1.access_token, st1.refresh_token, st2.access_token, st2.refresh_token
+    ));
+    assert!(!masked2.contains(&st1.access_token) && !masked2.contains(&st1.refresh_token), "old tokens must stay retired/masked: {masked2}");
+    assert!(!masked2.contains(&st2.access_token) && !masked2.contains(&st2.refresh_token), "new tokens must be masked: {masked2}");
+
+    let r2 = m.resolve_with_oauth(&s).await.unwrap();
+    let reply2 = call_with_headers(r2.headers).await;
+    assert!(reply2.contains("search_docs"), "post-refresh call must succeed with new real token, got: {reply2}");
+
+    // 3. Simulated hub restart: reopen vault & service from disk -> tokens remain masked AND call still succeeds
+    vault::open(&home);
+    let hub2 = Hub::start(mk_cfg(), Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    let m2 = super::svc::service(&hub2, Default::default(), home.to_path_buf());
+    let masked3 = crate::settings::mask::mask(&format!("at={} rt={}", st2.access_token, st2.refresh_token));
+    assert!(!masked3.contains(&st2.access_token) && !masked3.contains(&st2.refresh_token), "tokens must stay masked after restart: {masked3}");
+    let s2 = m2.list().get("o1").unwrap().clone();
+    let r3 = m2.resolve_with_oauth(&s2).await.unwrap();
+    let reply3 = call_with_headers(r3.headers).await;
+    assert!(reply3.contains("search_docs"), "post-restart call must succeed with real token, got: {reply3}");
+}

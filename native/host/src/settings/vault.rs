@@ -210,10 +210,42 @@ fn item_of(m: &Value) -> Item {
     Item { name: s("name"), purpose: s("purpose"), by: s("by"), at: s("at"), used_at: s("usedAt"), used_by: s("usedBy"), iv: s("iv"), ct: s("ct"), value: None }
 }
 
-/// Every value is masked in what agents read; a hub-owned item that is a JSON object (google/store.rs) has its secret field (`refresh`) masked on its own too.
+/// Secret fields inside hub-owned JSON vault items (`hub.google.*`, `hub.mcp.oauth.*`).
+/// Each value of at least `mask::MIN` characters is masked on its own and retired when replaced or removed.
+const RESERVED_JSON_FIELDS: [&str; 4] = ["refresh", "access_token", "refresh_token", "client_secret"];
+
+fn reserved_secrets(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(j) = serde_json::from_str::<Value>(value) {
+        for k in RESERVED_JSON_FIELDS {
+            if let Some(s) = j.get(k).and_then(Value::as_str) {
+                if s.chars().count() >= super::mask::MIN && !out.iter().any(|x| x == s) {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn retire_reserved(old: &str, new: Option<&str>) {
+    let old_fields = reserved_secrets(old);
+    if !old_fields.is_empty() {
+        let new_fields = new.map(reserved_secrets).unwrap_or_default();
+        for f in old_fields {
+            if !new_fields.iter().any(|n| n == &f) { super::mask::retire_hub(&f); }
+        }
+    } else if !old.trim_start().starts_with('{') {
+        super::mask::retire_hub(old);
+    }
+}
+
+/// Every value is masked in what agents read; a hub-owned item that is a JSON object (`hub.google.*`, `hub.mcp.oauth.*`) has each secret field in `RESERVED_JSON_FIELDS` masked on its own too.
 fn publish_masks(v: &Vault) {
     let mut vals: Vec<String> = v.items.iter().filter_map(|i| i.value.clone()).collect();
-    for i in v.items.iter().filter(|i| reserved(&i.name)) { if let Some(r) = i.value.as_deref().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|j| j["refresh"].as_str().map(str::to_string)) { vals.push(r) } }
+    for i in v.items.iter().filter(|i| reserved(&i.name)) {
+        if let Some(t) = i.value.as_deref() { vals.extend(reserved_secrets(t)); }
+    }
     super::mask::set_vault_values(vals);
 }
 
@@ -221,7 +253,7 @@ fn status_of(v: &Vault) -> Value { json!({"key": if v.backend.is_empty() { offer
 
 /// VaultFx.open(home): read the vault and its key once; the status. The hub opens it before any turn resumes.
 pub fn open(home: &Path) -> Value {
-    with(|v| {
+    let st = with(|v| {
         *v = Vault { home: home.to_path_buf(), items: vec![], key: None, backend: String::new(), locked: false, why: String::new(), flush: String::new() };
         let text = match std::fs::read_to_string(spath(v, "vault.json")) {
             Ok(t) => Some(t),
@@ -247,7 +279,9 @@ pub fn open(home: &Path) -> Value {
         if failed > 0 { let n = v.items.len(); lock(v, &format!("{failed} of {n} secrets do not open with the vault's key")); }
         publish_masks(v);
         status_of(v)
-    })
+    });
+    crate::mcpx::svc::scrub_if_running();
+    st
 }
 
 /// The 0.14 import: every secret of another home's vault (`<home>/secrets/vault.json`), opened with that home's own key (its keychain entry is
@@ -283,7 +317,7 @@ fn errs(e: &str) -> String { e.replace(['\r', '\n'], " ").chars().take(200).coll
 /// VaultFx.put: "ok", "committed <why>" or "fail <why>". The caller has checked the name and the value (`secret::bad`). A reserved name is refused.
 pub fn put(name: &str, value: &str, purpose: &str, by: &str) -> String { if reserved(name) { return "fail that name is Backplane's own".into() } put_any(name, value, purpose, by) }
 fn put_any(name: &str, value: &str, purpose: &str, by: &str) -> String {
-    with(|v| {
+    let res = with(|v| {
         if v.locked { return format!("fail the vault is locked: {}", v.why) }
         if !valid_name(name) { return "fail not a secret's name".into() }
         let (key, backend) = match v.key {
@@ -317,10 +351,14 @@ fn put_any(name: &str, value: &str, purpose: &str, by: &str) -> String {
         match write(v, &staged, &backend) {
             Err(e) => format!("fail {}", errs(&e)),
             Ok(outcome) => {
-                if let Some(o) = old.as_ref().and_then(|o| o.value.as_deref()).filter(|o| !reserved(name) && *o != value) { super::mask::retire(o) }
+                if let Some(o) = old.as_ref().and_then(|o| o.value.as_deref()).filter(|o| *o != value) {
+                    if reserved(name) { retire_reserved(o, Some(value)); } else { super::mask::retire(o); }
+                }
                 v.items = staged; v.key = Some(key); v.backend = backend; publish_masks(v); ack(v, outcome) }
         }
-    })
+    });
+    if !res.starts_with("fail ") { crate::mcpx::svc::scrub_if_running(); }
+    res
 }
 
 /// VaultFx.del: "ok", "committed <why>" or "fail <why>". A reserved name is refused (its owner removes it).
@@ -334,7 +372,9 @@ fn del_any(name: &str) -> String {
         match write(v, &staged, &backend) {
             Err(e) => format!("fail {}", errs(&e)),
             Ok(outcome) => {
-                if !reserved(name) { if let Some(o) = v.items.iter().find(|i| i.name == name).and_then(|i| i.value.as_deref()) { super::mask::retire(o) } }
+                if let Some(o) = v.items.iter().find(|i| i.name == name).and_then(|i| i.value.as_deref()) {
+                    if reserved(name) { retire_reserved(o, None); } else { super::mask::retire(o); }
+                }
                 v.items = staged; publish_masks(v); ack(v, outcome)
             }
         }
@@ -656,4 +696,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h);
     }
     #[test] fn the_kill_guard_never_signals_a_pid_of_0_or_1_or_none() { assert!(!kill_group(None, 0)); assert!(!kill_group(Some(0), 0)); assert!(!kill_group(Some(1), 0)); }
+
+    #[test] fn mcp_oauth_tokens_are_masked_and_retired_on_replace_and_delete() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
+        super::super::mask::forget_retired();
+        let h = test_home("mcp-oauth-mask"); open(&h);
+        let at1 = "mcp-at-first-987654321";
+        let rt1 = "mcp-rt-first-987654321";
+        let cs1 = "mcp-cs-first-987654321";
+        let short = "ok12";
+        let blob1 = json!({
+            "access_token": at1,
+            "refresh_token": rt1,
+            "client_secret": cs1,
+            "token_type": short
+        }).to_string();
+        assert_eq!(own_put("hub.mcp.oauth.s1", &blob1, "MCP OAuth"), "ok");
+        let line1 = format!("at={at1} rt={rt1} cs={cs1} word={short}");
+        let m1 = super::super::mask::mask(&line1);
+        assert!(!m1.contains(at1), "access_token must be masked: {m1}");
+        assert!(!m1.contains(rt1), "refresh_token must be masked: {m1}");
+        assert!(!m1.contains(cs1), "client_secret must be masked: {m1}");
+        assert!(m1.contains(short), "short value (<8 chars) must not mask ordinary text: {m1}");
+
+        // Rotate access_token and refresh_token; old tokens must stay masked (retired)
+        let at2 = "mcp-at-second-123456789";
+        let rt2 = "mcp-rt-second-123456789";
+        let blob2 = json!({
+            "access_token": at2,
+            "refresh_token": rt2,
+            "client_secret": cs1
+        }).to_string();
+        assert_eq!(own_put("hub.mcp.oauth.s1", &blob2, "MCP OAuth"), "ok");
+        let line2 = format!("old={at1} {rt1} new={at2} {rt2} cs={cs1}");
+        let m2 = super::super::mask::mask(&line2);
+        assert!(!m2.contains(at1) && !m2.contains(rt1), "rotated-out tokens must stay masked: {m2}");
+        assert!(!m2.contains(at2) && !m2.contains(rt2) && !m2.contains(cs1), "new tokens must be masked: {m2}");
+
+        // Delete item; all tokens must stay masked (retired)
+        assert_eq!(own_del("hub.mcp.oauth.s1"), "ok");
+        let m3 = super::super::mask::mask(&line2);
+        assert!(!m3.contains(at2) && !m3.contains(rt2) && !m3.contains(cs1), "deleted tokens must stay masked: {m3}");
+
+        // Non-JSON reserved item (e.g. hub.account.*) must also be masked and retired on replace/delete
+        let acct1 = "acct-token-alpha-11111";
+        let acct2 = "acct-token-beta-22222";
+        assert_eq!(own_put("hub.account.test1", acct1, "Account"), "ok");
+        assert!(!super::super::mask::mask(acct1).contains("alpha"));
+        assert_eq!(own_put("hub.account.test1", acct2, "Account"), "ok");
+        assert!(!super::super::mask::mask(&format!("{acct1} {acct2}")).contains("alpha"));
+        assert_eq!(own_del("hub.account.test1"), "ok");
+        assert!(!super::super::mask::mask(acct2).contains("beta"));
+
+        // Percent-encoded, base64-encoded, and \/-escaped forms must also be masked
+        let odd = "mcp/tok+val&987654";
+        assert_eq!(own_put("hub.mcp.oauth.s2", &json!({"access_token": odd}).to_string(), "MCP OAuth"), "ok");
+        let b64 = B64.encode(odd.as_bytes());
+        let mixed = format!("raw={odd} pct=mcp%2Ftok%2Bval%26987654 slash=mcp\\/tok+val&987654 b64={b64}");
+        let mm = super::super::mask::mask(&mixed);
+        assert!(!mm.contains("tok+val") && !mm.contains("tok%2Bval") && !mm.contains(&b64), "encoded forms must be masked: {mm}");
+
+        let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test] fn hub_token_rotations_do_not_evict_person_retired_secrets() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
+        super::super::mask::forget_retired();
+        let h = test_home("hub-retire-ring"); open(&h);
+        let person_sec = "person-deleted-secret-9999";
+        assert_eq!(put("my-api-key", person_sec, "API", "person"), "ok");
+        assert_eq!(del("my-api-key"), "ok");
+        assert!(!super::super::mask::mask(person_sec).contains("person-deleted"));
+
+        // 100 MCP OAuth token rotations (> RETIRED_MAX = 64) must not evict the person's retired secret
+        for i in 0..100 {
+            let blob = json!({
+                "access_token": format!("mcp-at-rot-{i:03}-abcdefghij"),
+                "refresh_token": format!("mcp-rt-rot-{i:03}-klmnopqrst"),
+            }).to_string();
+            assert_eq!(own_put("hub.mcp.oauth.s1", &blob, "MCP OAuth"), "ok");
+        }
+        assert!(!super::super::mask::mask(&format!("old={person_sec}")).contains(person_sec), "person's deleted secret must stay masked after 100 hub token rotations");
+        let _ = std::fs::remove_dir_all(&h);
+    }
 }
