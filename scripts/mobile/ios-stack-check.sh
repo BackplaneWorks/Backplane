@@ -26,7 +26,7 @@ if [ $# -gt 1 ]; then # side by side, one of these for each
   for type in "$@"; do n=$((n + 1)); sh "$0" "$APP" "$type" > "$L/$n" 2>&1 & pids="$pids $!"; done
   n=0; for p in $pids; do n=$((n + 1)); wait "$p" || rc=1; cat "$L/$n"; done; rm -rf "$L"; exit $rc
 fi
-U=; trap '[ -n "$U" ] && xcrun simctl delete "$U" >/dev/null 2>&1' EXIT; trap 'exit 130' INT TERM
+U=; CON=; OUT=$(mktemp); trap '[ -n "$CON" ] && kill $CON 2>/dev/null; [ -n "$U" ] && xcrun simctl delete "$U" >/dev/null 2>&1; rm -f "$OUT"' EXIT; trap 'exit 130' INT TERM
 fail() { echo "FAIL $*"; rc=1; }
 for type in "$@"; do
   U=$(xcrun simctl create bp-stack-check "$type" 2>/dev/null) || { fail "$type: no simulator"; U=; continue; }
@@ -43,18 +43,22 @@ json.dump(seed["shell"],open(d+"/shell.json","w")); json.dump(seed["thread"],ope
 PY
       export SIMCTL_CHILD_BACKPLANE_LINK="http://127.0.0.1:9/#token=stack-check"
     fi
-    P=$(xcrun simctl launch "$U" $ID 2>&1); P=${P##*: }
-    case $P in ''|*[!0-9]*) fail "$type, $what: did not launch: $P"; continue ;; esac
+    # its own output, not the system's log: on GitHub's Macs `log show` did not have the app's lines
+    [ -z "$CON" ] || { kill $CON; wait $CON; } 2>/dev/null
+    rm -f "$OUT"; OUT=$(mktemp); xcrun simctl launch --console-pty "$U" $ID > "$OUT" 2>&1 < /dev/null & CON=$!
+    P=; i=0; while [ -z "$P" ] && [ $i -lt 60 ] && kill -0 $CON 2>/dev/null; do
+      sleep 1; i=$((i + 1)); P=$(xcrun simctl spawn "$U" launchctl list 2>/dev/null | awk -v a="UIKitApplication:$ID[" 'index($3, a) == 1 && $1 != "-" { print $1; exit }')
+    done
+    [ -n "$P" ] || { fail "$type, $what: it did not launch, or died at once:"; tail -n 15 "$OUT" | cut -c1-200; continue; }
     # a thread is really open, from what was saved: else this says nothing about it (a busy Mac takes its time to get there)
     i=0; opened=
-    while [ "$what" != fresh ] && [ -z "$opened" ] && [ $i -lt 45 ] && kill -0 "$P" 2>/dev/null; do
-      sleep 1; i=$((i + 1))
-      xcrun simctl spawn "$U" log show --last 5m --style compact --predicate "processIdentifier == $P" 2>/dev/null | grep -q "Backplane open cached=true" && opened=1
+    while [ "$what" != fresh ] && [ -z "$opened" ] && [ $i -lt 180 ] && kill -0 "$P" 2>/dev/null; do
+      sleep 0.5; i=$((i + 1)); grep -q "Backplane open cached=true" "$OUT" && opened=1
     done
     n=0; while [ $n -lt $((SECS * 4)) ] && kill -0 "$P" 2>/dev/null; do sleep 0.25; n=$((n + 1)); done
-    kill -0 "$P" 2>/dev/null || { fail "$type, $what: the app died (see ~/Library/Logs/DiagnosticReports)"; continue; }
+    kill -0 "$P" 2>/dev/null || { fail "$type, $what: the app died (see ~/Library/Logs/DiagnosticReports):"; tail -n 15 "$OUT" | cut -c1-200; continue; }
     if [ "$what" != fresh ] && [ -z "$opened" ]; then
-      fail "$type, $what: the app did not open the saved thread (is stack/open-thread.json still what the app reads?)"; continue
+      fail "$type, $what: the app did not open the saved thread (is stack/open-thread.json still what the app reads?). It said:"; tail -n 15 "$OUT" | cut -c1-200; continue
     fi
     # "Stack  <range> [ 1024K  752K  752K  32K] … thread 0": its size, and what was ever touched of it (resident and swapped)
     line=; i=0
