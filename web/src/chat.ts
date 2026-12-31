@@ -259,10 +259,10 @@ function toMs(ts: number): number {
   return ts < 10_000_000_000 ? ts * 1000 : ts;
 }
 
-function formatTime24(ms: number): string {
+export function formatTime24(ms: number): string {
   if (!ms) return "";
   const d = new Date(toMs(ms));
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 export const FOLD_DETAIL_MAX = 4000;
