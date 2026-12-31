@@ -111,8 +111,9 @@ part of the axis (equal in log f for a frequency axis), so no peak is lost (`ksi
 the netlist, `log: true` ngspice's console. With the person's KiCad holding the project a run is shown in its
 Simulator tab (`show: false` leaves it); the runs of a sweep or a tune never are.
 
-`directives` are netlist lines for the run (`.options`, `.ic`, `.nodeset`, `.include`, `.model`, `.param`); `options`
-are KiCad's netlist options (`{save_all_currents: false}` for a vendor model whose internals have no branch currents).
+Each `directives` entry holds one data line such as `.options`, `.ic`, `.nodeset`, `.model` or `.param`.
+File directives (`.inc`, `.include`, `.lib`) require a runtime advertising `sim-safe-deck` to validate local models.
+The `options` field accepts KiCad's netlist options (`{save_all_currents: false}` for a vendor model whose internals have no branch currents).
 
 A transient that does not converge is run again (`ksim::RETRY`), each attempt on its own, the cheap ones first:
 

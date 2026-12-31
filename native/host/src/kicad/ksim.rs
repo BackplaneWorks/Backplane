@@ -32,7 +32,7 @@ pub const OPS: &[(&str, bool, &str, &str)] = &[
     ("probe", true, "{probe: signals | {pin: \"R1.2\", name}}", "name what to read: signals join the saved analysis' traces and this call's runs; a pin gets a net label first"),
     ("analysis", true, "{analysis: \".ac dec 20 1 1meg\", signals?, tab?} | {analysis: true}", "save the analysis with the design (what the person's Simulator opens with); true reads what is saved"),
     ("run", false, "{run: \".tran 1u 10m\" | true, set?: {R1: \"2k\", \"V1.dc\": 3.3}, signals?, measures?, waves?, directives?, options?, tstart?, max_points?, max_run_points?, retry?, netlist?, log?, timeout?, show?}",
-        "run an analysis (true: the saved one) and answer operating-point values, measures and a line per signal; `set` values are for this run only; `waves: true` (or a point count) adds each signal as a few points; `directives` are netlist lines for this run (.options, .ic, .include, .model), `options` KiCad's netlist options ({save_all_currents: false}); a transient that does not converge is tried again with gear, looser tolerances, then a smaller step (`needed` says which; `retry: false` leaves it); a long transient: `tstart: \"8m\"` keeps only the data from then on (measure the end of a run this way), `timeout` is its limit in seconds (120; the run is stopped there and the answer says how far it was), 200000 points of each signal are read (`thinned` says so; `max_points` for more)"),
+        "run an analysis (true: the saved one) and answer operating-point values, measures and a line per signal; `set` values are for this run only; `waves: true` (or a point count) adds each signal as a few points; `directives` are single data lines for this run (.options, .ic, .model, .param). File directives such as .include require a runtime with sim-safe-deck, `options` KiCad's netlist options ({save_all_currents: false}); a transient that does not converge is tried again with gear, looser tolerances, then a smaller step (`needed` says which; `retry: false` leaves it); a long transient: `tstart: \"8m\"` keeps only the data from then on (measure the end of a run this way), `timeout` is its limit in seconds (120; the run is stopped there and the answer says how far it was), 200000 points of each signal are read (`thinned` says so; `max_points` for more)"),
     ("loopgain", false, "{loopgain: \"U1.2\", run?: \".ac dec 50 1 100meg\", set?, directives?, waves?}", "a feedback loop's gain, broken at a pin (reference.pin number) in the netlist only: crossover frequency, phase margin, gain margin and DC loop gain (Tian's method: voltage and current injection combined, the operating point kept); `waves` adds the curve"),
     ("sweep", false, "{sweep: \"R1\" | \"V1.dc\" | {param: name}, values | from, to, steps?, log? | series, run, measures, set?}", "one run per value, the measures as a table; nothing is written"),
     ("tune", false, "{tune: \"R1\", measure, target, from, to, series?, tol?, max_runs?, run, set?, write?}", "the value that brings a measure to its target (a search over runs), from an E series when named; `write: true` puts it on the schematic"),
@@ -313,12 +313,99 @@ pub fn smaller_step(command: &str) -> String {
     for l in lines { out.push('\n'); out.push_str(l) }
     out
 }
+// Validate the final IPC request, including generated sweep and retry inputs. Only the
+// runtime sees the complete circuit, so file directives need its recursive validation.
+fn sim_field(t: &str) -> Result<(), String> {
+    if t.chars().any(|c| (c.is_control() && c != '\t') || matches!(c, '`' | ';' | '\\')) {
+        return Err("expected one SPICE data line without command syntax".into())
+    }
+    Ok(())
+}
+
+// A model selects an implementation in the solver. Accept literal types for
+// built-in devices and self-contained code models only. Keep in sync with
+// the Backplane-eCAD runtime's data_card policy.
+fn check_model(card: &str) -> Result<(), String> {
+    const TYPES: &[&str] = &[
+        "r", "res", "c", "cap", "l", "ind", "d", "npn", "pnp",
+        "njf", "pjf", "nmf", "pmf", "nhfet", "phfet", "nmos", "pmos", "vdmos",
+        "sw", "csw", "vswitch", "iswitch", "urc", "ltra", "cpl", "txl", "gain",
+        "summer", "mult", "divide", "pwl", "aswitch", "pswitch", "zener", "limiter", "climit",
+        "ilimit", "hyst", "int", "d_dt", "delay", "slew", "sine", "square", "triangle",
+        "oneshot", "s_xfer", "potentiometer", "capacitor", "inductor", "diode", "memristor", "cmeter", "lmeter",
+        "spice2poly", "adc_bridge", "dac_bridge", "bidir_bridge", "d_osc", "d_pwm", "d_buffer", "d_inverter", "d_and",
+        "d_nand", "d_or", "d_nor", "d_xor", "d_xnor", "d_tristate", "d_pullup", "d_pulldown", "d_dff",
+        "d_jkff", "d_tff", "d_srff", "d_dlatch", "d_srlatch", "d_lut", "d_genlut", "d_ram", "d_fdiv",
+        "d_to_real", "real_delay", "real_gain", "real_to_v"
+    ];
+    let mut fields = card.split_ascii_whitespace();
+    let directive = fields.next().unwrap_or("");
+    let name = fields.next().unwrap_or("");
+    let kind = fields.next().unwrap_or("").split('(').next().unwrap_or("").to_ascii_lowercase();
+    if !directive.eq_ignore_ascii_case(".model") || name.is_empty()
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.:+-".contains(&b))
+        || !TYPES.contains(&kind.as_str())
+    {
+        return Err("expected a literal .model name and a supported, self-contained model type".into());
+    }
+    Ok(())
+}
+
+fn simulation_input(msg: &Value, safe_deck: bool) -> Result<(), String> {
+    for d in msg["directives"].as_array().into_iter().flatten() {
+        let line = d.as_str().ok_or("expected a SPICE directive as text")?;
+        sim_field(line)?;
+        let word = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        match word.as_str() {
+            ".option" | ".options" | ".ic" | ".nodeset" | ".param" | ".temp" |
+            ".save" | ".probe" | ".meas" | ".measure" | ".func" | ".global" => (),
+            ".model" => check_model(line)?,
+            ".inc" | ".include" | ".lib" => if !safe_deck {
+                return Err("file directives require an updated Backplane-eCAD runtime with safe model loading".into())
+            },
+            _ => return Err(format!("unsupported SPICE run directive `{word}`")),
+        }
+    }
+    for field in ["signals", "measures"] {
+        for x in msg[field].as_array().into_iter().flatten() {
+            let text = x.as_str().ok_or("expected SPICE signal or measure text")?;
+            sim_field(text)?;
+            if field == "measures" && text.contains(['$', '&', '|', '<', '>']) {
+                return Err("unsupported command syntax in SPICE measure".into())
+            }
+        }
+    }
+    for saved in msg["measurements"].as_array().into_iter().flatten() {
+        let expr = s(saved, "expr");
+        sim_field(expr)?;
+        sim_field(s(saved, "format"))?;
+        if expr.contains(['$', '&', '|', '<', '>']) {
+            return Err("unsupported command syntax in saved SPICE measurement".into())
+        }
+    }
+    for item in msg["overrides"].as_array().into_iter().flatten() {
+        for field in ["reference", "field", "value"] { sim_field(s(item, field))? }
+    }
+    let cmd = s(msg, "command");
+    if !cmd.is_empty() { command_of(cmd)?; }
+    Ok(())
+}
+
 /// An analysis line as ngspice takes it: its leading dot added, its first word one of ngspice's analyses.
 pub fn command_of(text: &str) -> Result<String, String> {
     let t = text.trim(); if t.is_empty() { return Err("an analysis is a line such as \".tran 1u 10m\", \".ac dec 20 1 1meg\", \".op\", \".dc V1 0 5 0.1\"".into()) }
     let t = if t.starts_with('.') { t.to_string() } else { format!(".{t}") };
     let word = t[1..].split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     if !matches!(word.as_str(), "op" | "tran" | "ac" | "dc" | "noise" | "pz" | "tf" | "sp" | "disto" | "sens") { return Err(format!("`.{word}` is not an analysis: .op, .tran, .ac, .dc, .noise, .pz, .tf, .sp (an FFT is a .tran line, then a line \"fft v(out)\")")) }
+    for (i, line) in t.lines().enumerate() {
+        sim_field(line)?;
+        if i > 0 {
+            let word = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+            if !matches!(word.as_str(), "fft" | ".fft" | "linearize") || line.contains(['$', '&', '|', '<', '>']) {
+                return Err("only FFT and linearize may follow a SPICE analysis".into())
+            }
+        }
+    }
     Ok(t)
 }
 /// `set: {R1: "2k", "V1.dc": 3.3}` as overrides: a part's value, or one of its parameters after a dot.
@@ -346,6 +433,9 @@ struct Sim<'a> { c: &'a dyn Call, path: &'a str, ctx: &'a Ctx, doc: Value,
 impl Sim<'_> {
     /// One command; KiCad's task gate (a check or a refill is running) is waited out as `kicad_edit` does.
     async fn call(&self, name: &str, msg: Value) -> Result<Value, String> {
+        if matches!(name, "RunSimulation" | "GetSimulationNetlist" | "SetSimulationSetup") {
+            simulation_input(&msg, self.c.caps().iter().any(|c| c == "sim-safe-deck"))?;
+        }
         let ty = if name.contains('.') { name.to_string() } else { format!("{P}{name}") }; let until = std::time::Instant::now() + kedit::BUSY_WAIT;
         loop { match self.c.call(&ty, msg.clone()).await { Err(e) if kedit::task_busy(&e) && std::time::Instant::now() < until => tokio::time::sleep(kedit::BUSY_STEP).await, r => return r } }
     }
@@ -591,14 +681,18 @@ impl Sim<'_> {
                 }
                 Ok(json!({"source": out})) }
             "probe" => { let t = &op["probe"]; let mut names = refs_of(t); let mut out = json!({});
+                // Check saved setup and incoming traces before creating a persistent label.
+                let setup = self.call("GetSimulationSetup", json!({"document": self.doc})).await?;
+                let saved = setup["setup"]["tabs"].as_array().and_then(|t| t.first());
+                if let Some(tab) = saved { simulation_input(tab, false)? }
+                for trace in &names { sim_field(trace)? }
                 if let Some(pin) = t["pin"].as_str() { let name = t["name"].as_str().ok_or("a probe on a pin needs a name for its net: {pin: \"R1.2\", name: \"MID\"}")?;
+                    sim_field(name)?;
                     self.edit(json!([{"add": [{"label": {"text": name, "at": pin}}]}]), &format!("kicad_sim: probe {name}")).await?;
                     names.push(format!("V({name})")); out["label"] = json!({"text": name, "at": pin}) }
                 if names.is_empty() { return Err("probe names signals (\"V(out)\", [\"V(out)\", \"I(R1)\"]) or a pin to label: {pin: \"R1.2\", name: \"MID\"}".into()) }
                 for n in &names { if !self.probes.iter().any(|p| key(p) == key(n)) { self.probes.push(n.clone()) } }
-                // they join the saved analysis' traces, when one is saved
-                let setup = self.call("GetSimulationSetup", json!({"document": self.doc})).await?;
-                match setup["setup"]["tabs"].as_array().and_then(|t| t.first()) {
+                match saved {
                     Some(tab) => { let mut sigs: Vec<String> = tab["signals"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
                         for n in &names { if !sigs.iter().any(|x| key(x) == key(n)) { sigs.push(n.clone()) } }
                         let r = self.call("SetSimulationSetup", json!({"document": self.doc, "command": s(tab, "command"), "options": tab["options"], "signals": sigs, "measurements": tab["measurements"], "tab": 0})).await?;
@@ -932,6 +1026,42 @@ mod tests {
     }
     fn go(f: &Fake, ops: Value) -> Value { go_in(f, Path::new("/nonexistent-ksim"), ops).0.unwrap_or_else(|e| panic!("{e}")) }
     fn sent(f: &Fake, ty: &str) -> Vec<Value> { f.log.lock().unwrap().iter().filter(|(t, _)| t == ty).map(|(_, m)| m.clone()).collect() }
+    #[test]
+    fn simulation_rejects_commands_before_ipc() {
+        for op in [json!({"run":".op", "directives":[" .CoNtRoL"]}),
+                   json!({"run":".op", "directives":[".include model.lib"]}),
+                   json!({"run":".op", "directives":[".param a=1\n.endc"]}),
+                   json!({"run":".op", "set":{"R1":"10k\r.endc"}}),
+                   json!({"run":".op\n.control"}), json!({"analysis":".op\n.endc"})] {
+            let f = fake();
+            let _ = go_in(&f, Path::new("/x"), json!([op]));
+            assert!(sent(&f, "RunSimulation").is_empty() && sent(&f, "SetSimulationSetup").is_empty(), "{op}");
+        }
+        assert!(simulation_input(&json!({"directives":[".inc x.lib", ".options method=gear"]}), true).is_ok());
+        assert!(command_of(".tran 1u 1m\nfft v(out)").is_ok());
+    }
+    #[test]
+    fn invalid_saved_analysis_leaves_probe_label_unmodified() {
+        let f = fake();
+        f.setup.lock().unwrap().push(json!({"command":".op\n.control", "signals":[]}));
+        let _ = go_in(&f, Path::new("/x"), json!([{"probe":{"pin":"R1.2","name":"MID"}}]));
+        assert_eq!(sent(&f, "GetSimulationSetup").len(), 1);
+        assert!(sent(&f, "CreateItems").is_empty() && sent(&f, "SetSimulationSetup").is_empty());
+    }
+    #[test]
+    fn model_types_and_saved_measurements_are_checked_before_ipc() {
+        for kind in ["d_process", "D_CoSim", "d_source", "d_state", "filesource", "table2d", "table3d", "{type}", "unknown"] {
+            let msg = json!({"directives": [format!(".MODEL test {kind}()")]});
+            for safe in [false, true] { assert!(simulation_input(&msg, safe).is_err()); }
+        }
+        assert!(simulation_input(&json!({"directives":[".model 1N4148 D(Is=1n)", ".model gate d_and"]}), false).is_ok());
+        assert!(simulation_input(&json!({"measurements":[{"expr":"max v(out)", "format":"3V"}]}), false).is_ok());
+        for field in ["expr","format"] {
+            let mut msg = json!({"measurements":[{}]});
+            msg["measurements"][0][field] = json!("value\n.endc");
+            assert!(simulation_input(&msg, false).is_err());
+        }
+    }
     fn near(got: &Value, want: f64, rel: f64) -> bool { got.as_f64().is_some_and(|g| (g - want).abs() <= rel * want.abs()) }
     const FC: f64 = 1591.549430918953; // 1 / (2 pi 10k 10n)
 
@@ -976,7 +1106,7 @@ mod tests {
         assert!(go_in(&fake(), Path::new("/x"), json!([{"run": ".plot x"}])).0.unwrap_err().contains("is not an analysis"));
     }
     #[test] fn a_transient_that_does_not_converge_is_tried_again() {
-        let mut f = fake(); f.mode = "stiff"; let (r, log) = go_in(&f, Path::new("/x"), json!([{"run": ".tran 1u 1m", "signals": "V(out)", "directives": [".include x.lib"], "options": {"save_all_currents": false}, "measures": {"fin": "final V(out)"}}]));
+        let mut f = fake(); f.caps.push("sim-safe-deck".into()); f.mode = "stiff"; let (r, log) = go_in(&f, Path::new("/x"), json!([{"run": ".tran 1u 1m", "signals": "V(out)", "directives": [".include x.lib"], "options": {"save_all_currents": false}, "measures": {"fin": "final V(out)"}}]));
         let out = r.unwrap(); let run = &out["results"][0]["run"];
         assert_eq!((run["needed"].as_str(), run.get("failed"), run["measures"]["fin"].as_f64().map(|v| v > 0.99)), (Some("gear integration with looser tolerances: it did not converge without (.options method=gear itl4=500 gmin=1e-9 abstol=1e-8 vntol=1e-5 rshunt=1e9 reltol=0.01)"), None, Some(true)));
         let sent = sent(&f, "RunSimulation"); assert_eq!((sent.len(), sent[0]["directives"].clone(), sent[1]["directives"].clone(), sent[0]["options"].clone()), (4, json!([".include x.lib"]), json!([".include x.lib", ".options method=gear"]), json!({"save_all_currents": false, "save_all_dissipations": false})));
