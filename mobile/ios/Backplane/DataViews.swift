@@ -178,6 +178,11 @@ struct DataRoot: View {
             }
         }
         .onChange(of: phase) { _, p in
+            #if targetEnvironment(simulator)
+            if p == .background, ProcessInfo.processInfo.environment["BP_STACK_CHECK"] == "1" {
+                NSLog("BP stack background")
+            }
+            #endif
             if p == .background { client.setForeground(false); client.backgroundFlush(); client.terms.pause(); client.voice.background(true) }
             if p == .inactive { client.setForeground(false); client.backgroundFlush() }
             if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }

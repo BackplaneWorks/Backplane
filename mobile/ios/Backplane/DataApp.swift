@@ -67,7 +67,7 @@ private struct GatePreview: View {
                 } else {
                     DataThreadView(client: client, id: "preview")
                         .overlay(alignment: .top) {
-                            if client.gateInterrupted { Text(verbatim: "OK").accessibilityIdentifier("gate.interrupted") }
+                            if client.gateInterrupted { Text(Tr.t("OK")).accessibilityIdentifier("gate.interrupted") }
                         }
                 }
             }

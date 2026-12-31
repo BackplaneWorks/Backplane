@@ -168,6 +168,20 @@ Read from `pingdotgg/t3code` at commit `6592bfc5e8fc3ef9e168e0a714ed82449e1a68db
 Not taken: Blacksmith's hosted runners and sticky disks (we have the hardware), Vite+/pnpm/Turbo caches (there is no JavaScript workspace in this
 tree), and `pull_request_target` helpers (not used here at all, and the workflow check keeps it that way).
 
+## Required iOS check
+
+The GitHub Actions `ios` job runs on every main push and on PRs touching the app,
+wire format, catalogs, fixtures or gate inputs. `scripts/land.sh` checks that
+result on the pushed SHA even when overriding a review requirement. A pending
+check releases the land lock. A skipped check needs a matching negative decision
+from the local planner. A rebase requires a result on the new head.
+
+The automatic uploader can start before CI finishes. Every entry point goes
+through `mobile/ios/build.sh archive`, which runs the same
+`scripts/mobile/ios-ship-gate.sh` as CI before signing. The archive job stages
+its own copy so another upload or simulator build cannot replace the tested
+sources. See [the iOS build guide](ios-build.md) for the device matrix.
+
 ## TestFlight
 
 `testflight.yml` uploads the iOS app with nobody touching it:

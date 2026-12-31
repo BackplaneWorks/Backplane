@@ -16,10 +16,25 @@ echo '{}' > "$repo/i18n/en.json"; echo 'struct App {}' > "$repo/mobile/ios/App.s
 mkdir -p "$repo/test/e2e/ios/stack" "$repo/test/mobile" "$repo/test/fixtures" "$repo/native/host/src/present" "$repo/native/gpui/src/screens"
 touch "$repo/test/fixtures/"{voice-edits,skill_pills}.json "$repo/native/host/src/present/badge.rs" "$repo/native/gpui/src/"{part,screens/timeline}.rs
 touch "$repo/scripts/"{i18n-ios,check-ios-stack}.py
-cat > "$repo/scripts/mobile/ios-ship-gate.sh" <<'SH'
-echo "Simulator gate ran" >> "$HOME/gates"
-[ ! -e "$HOME/fail-sim" ] || { echo "stack exceeded"; exit 42; }
+cp "$ROOT/scripts/mobile/ios-ship-gate.sh" "$repo/scripts/mobile/"
+echo 'echo units >> "$HOME/gates"' > "$repo/scripts/mobile/ios-unit-tests.sh"
+cat > "$bin/xcodebuild" <<'SH'
+#!/bin/sh
+while [ "$1" != -configuration ]; do shift; done
+echo "build $2" >> "$HOME/gates"
+[ ! -e "$HOME/fail-$2-build" ] || { echo "broken build"; exit 65; }
 SH
+cat > "$repo/scripts/mobile/ios-stack-check.sh" <<'SH'
+[ "$#" = 3 ] && [ "$2" = "iPhone 17 Pro" ] && [ "$3" = "iPhone Duo" ] && [ "$LIMIT_KB" = 640 ] || exit 2
+case "$1" in
+  */Debug-iphonesimulator/Backplane.app) config=Debug;;
+  */Release-iphonesimulator/Backplane.app) config=Release;;
+  *) exit 2;;
+esac
+echo "stack $config" >> "$HOME/gates"
+[ ! -e "$HOME/fail-$config-stack" ] || { echo "stack exceeded"; exit 42; }
+SH
+echo 'echo ui >> "$HOME/gates"; echo "UI failed"; exit 1' > "$repo/scripts/mobile/ios-ui-check.sh"
 # Xcode's part: says what it was asked to build, and leaves an archive with dSYMs (or fails when told to)
 cat > "$repo/mobile/ios/build.sh" <<'SH'
 [ "$1" = archive ] || exit 9
@@ -55,12 +70,21 @@ build_of() { sed -n 's/^version [0-9.]*, build number \([0-9]*\)$/\1/p' <<<"$1" 
 
 cp "$repo/mobile/ios/build.sh" "$tmp/fake-build"
 cp "$ROOT/mobile/ios/build.sh" "$repo/mobile/ios/build.sh"
-touch "$home/fail-sim"; echo 999912310000 > "$home/asc-max"
-if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload ignored Simulator failure"; fi
-grep -q "stack exceeded" <<<"$out" || { echo "$out"; fail "gate failure did not reach caller"; }
-[ ! -e "$home/bp-gpui-ios/last-upload" ] && [ ! -e "$home/bp-gpui-ios/last-build-number" ] || fail "failed gate recorded an upload"
+echo 999912310000 > "$home/asc-max"
+for check in Debug-build Debug-stack Release-build Release-stack ui; do
+  : > "$home/gates"; touch "$home/fail-$check"
+  if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload ignored $check"; fi
+  case "$check" in
+    *-build) want="broken build";;
+    *-stack) want="stack exceeded";;
+    ui) want="UI failed";;
+  esac
+  grep -q "$want" <<<"$out" || { echo "$out"; fail "$check failure did not reach caller"; }
+  [ ! -e "$home/bp-gpui-ios/last-upload" ] && [ ! -e "$home/bp-gpui-ios/last-build-number" ] || fail "failed gate recorded an upload"
+  rm "$home/fail-$check"
+done
+[ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug\nbuild Release\nstack Release\nui' ] || fail "missing Simulator coverage"
 mv "$tmp/fake-build" "$repo/mobile/ios/build.sh"
-rm "$home/fail-sim"
 
 # 1. the first upload: the build number is above what App Store Connect holds (far in the future here), the dSYMs are kept
 echo 999912310000 > "$home/asc-max"
