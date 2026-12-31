@@ -408,7 +408,9 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
     // a home move cut short: its own rows, also when the other machine is linked no longer
     let switch: Value = serde_json::from_str(f.info["home.switch"].as_str().unwrap_or("")).unwrap_or(Value::Null);
     let switch_open = !for_mirror && !f.uber && f.home_at.is_empty() && !s(&switch, "link").is_empty();
-    if !linked.is_empty() || made || switch_open || !s(at, "name").is_empty() {
+    // taken back from a machine that is not linked any more: said also when it was the only one
+    let left_behind = !for_mirror && { let rec = parsed(f.info, "home.reclaim"); let from = s(&rec, "from_link"); rec["dismissed"] != true && rec["demoted"] != true && !from.is_empty() && !linked.iter().any(|l| s(l, "id") == from) };
+    if !linked.is_empty() || made || switch_open || !s(at, "name").is_empty() || left_behind {
         if !for_mirror { r.push(head("Your machines")); }
         r.extend(linked_rows_parsed(f, pi, Some(&setup_flags)));
         // the always-on Cloud VM this computer made: how it is, what it costs, Restart, Resize, Delete
@@ -886,6 +888,10 @@ mod tests {
         let rec = json!({"epoch": 2, "from_link": "p9", "from_name": "old-box"}).to_string();
         let after = words("", &d, &inf(json!({"home.reclaim": rec})));
         assert!(after.contains("cannot be stopped from here") && !after.contains("stopped automatically"), "{after}");
+        // it was the only machine: the note is there all the same, until it is dismissed
+        let alone = json!({"me": "desk", "linked": []});
+        assert!(words("", &alone, &inf(json!({"home.reclaim": rec}))).contains("cannot be stopped from here"));
+        assert!(!words("", &alone, &inf(json!({}))).contains("cannot be stopped from here"));
         d["linked"][0]["id"] = json!("p9");
         let linked = words(&home, &d, &info) + &words("", &d, &inf(json!({"home.reclaim": rec})));
         assert!(!linked.contains("cannot be stopped from here") && linked.matches("stopped automatically").count() == 2, "{linked}");

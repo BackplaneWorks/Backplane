@@ -206,8 +206,18 @@ fn side(hub: &Arc<Hub>, own: &crate::state::State) -> Vec<Value> {
     out.hold(&far, &link, json!({"thread":"t","text":"please look","msg":"m1"}), 1).unwrap();
     out.hold_m(&far, &link, "mcp.call", "a1", json!({"tool":"thread_send","from":"here","args":{"text":"hi"}}), 1).unwrap();
     out.hold_m("mover", &link, "home.thread_adopt", "mv1", json!({"thread":"mover"}), 1).unwrap();
+    // another one is on its way at that moment: it comes back when that is over, with its thread's title, although the thread is gone by then
+    out.hold("L2~x", "L2", json!({"thread":"x","text":"other","msg":"o1"}), 1).unwrap();
+    let late = Outbox::open(None); late.hold(&far, &link, json!({"thread":"t","text":"on its way","msg":"m2"}), 1).unwrap();
+    let trips = late.take_due(5); assert_eq!(trips.len(), 1);
+    unlinked(&b.hub, &late, &link, "box").await;
+    assert_eq!((late.items().len(), late.returned().len()), (1, 0), "not touched while it is sent");
     let from = b.hub.store.len();
     unlinked(&b.hub, &out, &link, "box").await;
+    assert_eq!(out.items().len(), 1, "another machine's stays"); let _ = out.remove("L2~x", "o1");
+    b.hub.mirrors().forget(&link); drop(trips);
+    for _ in 0..500 { if late.items().is_empty() { break } tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+    let r = late.returned(); assert_eq!(r.iter().map(|x| (x.title.as_str(), x.text.as_str())).collect::<Vec<_>>(), [(title.as_str(), "on its way")]);
     assert!(out.items().is_empty(), "nothing waits for it any more");
     let r = out.returned(); assert_eq!((r.len(), r[0].title.as_str(), r[0].text.as_str(), r[0].name.as_str()), (1, title.as_str(), "please look", "box"));
     let said: Vec<Value> = b.hub.store.range(from, b.hub.store.len()).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
