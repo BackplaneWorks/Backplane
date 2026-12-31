@@ -450,6 +450,17 @@ mod tests {
                 a.input.update(cx, |i, cx| i.set(String::new(), cx));
                 back(a, cx);
 
+                // The window restarts by itself (an update moved to another build): the words are in the next window's box.
+                let words = "typed before the restart"; // i18n-ok: test
+                typed(a, words, cx); a.texts_put_away(cx);
+                if !drafts::load(&here).values().any(|d| d == words) { wrong.push("restart lost"); } // i18n-ok: test
+                // It could not restart: still in the box, once.
+                a.list_words_stay(cx);
+                if field(a, cx) != words || holds(a, &here, words) { wrong.push("no restart: twice"); } // i18n-ok: test
+                a.texts_put_away(cx); a.drafts = drafts::load(&here); a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                if !returned(a, words, &here, cx) { wrong.push("next window lost"); } // i18n-ok: test
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+
                 // The hub opens a thread: its own draft, and the list's words wait for the list.
                 let words = "typed before a thread"; // i18n-ok: test
                 a.drafts.insert("t9".into(), "its own draft".into()); a.screens.drafts.set("t9", "its own draft"); // i18n-ok: test

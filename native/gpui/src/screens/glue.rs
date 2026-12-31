@@ -362,6 +362,21 @@ impl Backplane {
             self.drafts.insert(super::drafts::LIST.into(), all);
         }
     }
+    /// Every text not sent yet, written before this program ends: the threads' drafts, the rooms', and the words typed on the list, which are nowhere
+    /// but in the box (an update restarts the window by itself, and they were gone).
+    pub(crate) fn texts_put_away(&mut self, cx: &App) {
+        self.list_words_stay(cx); // (put away already: not a second time)
+        self.keep_list_words(cx);
+        self.screens.drafts.flush();
+        self.screens.unsent.flush(); self.screens.unsent_rooms.flush();
+    }
+    /// The program did not end after all: the list's words are still in the box, so they are saved no more and do not come a second time.
+    pub(crate) fn list_words_stay(&mut self, cx: &App) {
+        if self.drafts.get(super::drafts::LIST) != Some(&self.input.read(cx).content.to_string()) { return }
+        self.drafts.remove(super::drafts::LIST);
+        self.screens.drafts.set(super::drafts::LIST, "");
+        self.screens.drafts.kick();
+    }
     /// The uploads the hub lists above the box of the room on screen are over, and its box can post again. False: no room is shown.
     fn room_pictures(&mut self) -> bool {
         let Some(room) = attach::room_target(&self.data["bot"]) else { return false };
