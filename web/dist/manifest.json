@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 968740,
+  "totalAssetGzipBytes": 968748,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1331,7 +1331,7 @@
     "web/src/settings-lazy.ts": "f1e188a2d5e2f9cb1f02ae5dcb9d24983c4a652110ff63b9a7cb322621d37ec8",
     "web/src/settings-model.ts": "102c7943270e8740fe0da8bea708246c0c9c3d309fbcd3a1924e68dd4bb4c4d1",
     "web/src/settings.ts": "2f65f4eff60477493b5a11056acc15f5923346e720f04568986da06d0601d139",
-    "web/src/shell.css": "25709098e4b0b5f6d1c6ba6fd2d8fa0079a5a08d8a90ce354ac8b7aee99babec",
+    "web/src/shell.css": "0df0da0de0f84ee40999f3765fa3324659d44a63abeef7802b2fa49bf5b8b850",
     "web/src/sidebar-design.ts": "31c6f45bd78df62df94b116678aa677ef889409c133c610c0794525960d0a17c",
     "web/src/sidebar-lifecycle.css": "511aeb208cfc44a8ef6b1e1983c2251a548caab4c229449cdb9c22c1d73ddd40",
     "web/src/sidebar-save.ts": "4f0e628b1e60f5bb8f745537916c7a1e56e0d074f206dc6f8d3872bab8608ba9",
@@ -1499,9 +1499,9 @@
       "sha256": "015a21e829cd8ab6ac31dd8c199a948056c7aaee21d23c32a691e17b62887b4a"
     },
     "assets/style.css": {
-      "bytes": 285905,
-      "gzipBytes": 48501,
-      "sha256": "7f60f69a1ffe3c458e817894991e734f4848cd4a7ecb0ae66cfd29a9a8f9c108"
+      "bytes": 285937,
+      "gzipBytes": 48509,
+      "sha256": "e72aefea6c43d091a29bb5688899db064fa7d4f2519aa1fa1a6336ff2a1e0cd8"
     },
     "assets/terminal.js": {
       "bytes": 313879,
