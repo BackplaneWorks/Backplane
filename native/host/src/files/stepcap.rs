@@ -111,8 +111,8 @@ fn local_lock(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
 /// The turn of a thread's steps in this hub, taken here or by the script (`git::step_capture`).
 pub fn turn(name: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> { local_lock(&format!("thread {name}")) }
 /// step.sh's lock file (`<git dir>/backplane-<name>.steps.lock`), removed when dropped. Taken over when its owner is gone, never while it
-/// runs, however slow; ten minutes count where that cannot be told (`exclusive::dead`). Given up after a minute, as the script does (the step
-/// is then left out). Its file work runs on the blocking pool: a busy disk takes seconds for a new file, and a hub worker would wait them out.
+/// runs, however slow; ten minutes count where that cannot be told (`exclusive::dead`). Given up after a minute, as the script does, and at once
+/// where none can be made (the step is then left out). Its file work runs on the blocking pool: a busy disk takes seconds for a new file, and a hub worker would wait them out.
 struct StepLock(PathBuf);
 impl StepLock {
     /// Let go, and the file is gone when this returns: the thread's next step would find it, and wait a turn of `step_lock`'s for nothing.
@@ -122,15 +122,15 @@ impl StepLock {
 impl Drop for StepLock { fn drop(&mut self) { exclusive::release(&self.0) } }
 /// `stale`: a file a killed git left, removed with the lock held.
 async fn step_lock(p: PathBuf, stale: PathBuf) -> Option<StepLock> {
-    enum Look { Mine(StepLock), Cleared, Held }
+    enum Look { Mine(StepLock), Cleared, Held, Never }
     for _ in 0..600 {
         let (p, stale) = (p.clone(), stale.clone());
         // (the lock is made inside the job: nobody left to take it, and it is let go there)
         let look = file_work(move || {
-            if exclusive::take(&p) { let l = StepLock(p); let _ = std::fs::remove_file(&stale); return Look::Mine(l) }
+            match exclusive::try_take(&p) { Ok(true) => { let l = StepLock(p); let _ = std::fs::remove_file(&stale); return Look::Mine(l) } Ok(false) => {} Err(_) => return Look::Never }
             if exclusive::clear(&p, || exclusive::dead(&p, std::time::Duration::from_secs(600)), || {}) { Look::Cleared } else { Look::Held }
         }).await.ok()?;
-        match look { Look::Mine(l) => return Some(l), Look::Cleared => {} Look::Held => tokio::time::sleep(std::time::Duration::from_millis(100)).await }
+        match look { Look::Mine(l) => return Some(l), Look::Cleared => {} Look::Never => return None, Look::Held => tokio::time::sleep(std::time::Duration::from_millis(100)).await }
     }
     None
 }
@@ -237,6 +237,15 @@ mod tests {
             let out = if script { String::from_utf8(std::process::Command::new("sh").args(["-c", STEP, "sh", &top, "th", ""]).output().unwrap().stdout).unwrap() } else { capture(&top, "th").await.unwrap() };
             assert!(out.contains("b.kicad_pcb"), "script {script}, folder {folder}, pid {pid:?}: {out}"); assert!(!lock.exists());
         } } }
+    }
+    /// A read-only project (or a full disk): each step waited a minute for a lock that can never be made, and the next turn with it.
+    #[cfg(unix)] #[tokio::test] async fn a_project_that_cannot_be_written_to_holds_no_step_up() {
+        use std::os::unix::fs::PermissionsExt; const STEP: &str = include_str!("scripts/step.sh");
+        let (_d, top) = crate::files::snapshot::tests::a_repo_git_warns_in("read-only", &["b.kicad_pcb"]).await; let mode = |m| std::fs::set_permissions(format!("{top}/.git"), std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555); if std::fs::write(format!("{top}/.git/x"), "").is_ok() { return } // (root)
+        let began = std::time::Instant::now(); let here = capture(&top, "th").await; let t = top.clone();
+        let there = tokio::task::spawn_blocking(move || std::process::Command::new("sh").args(["-c", STEP, "sh", &t, "th", ""]).output().unwrap()).await.unwrap(); let took = began.elapsed(); mode(0o755);
+        assert_eq!((here.as_deref(), there.stdout.len()), (Some(""), 0)); assert!(took.as_secs() < 30, "{took:?}");
     }
     /// The whole test runs on this one thread: a lock it made or removed itself is one a hub worker waited for.
     #[cfg(unix)] #[tokio::test] async fn steps_take_and_leave_their_lock_off_the_runtimes_workers() {

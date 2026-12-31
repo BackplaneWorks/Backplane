@@ -50,6 +50,7 @@ free() {
   [ $((n % 20)) = 0 ] && old "$lock" 10
 }
 me="$$ $(born $$)"
+[ -w "${lock%/*}" ] || exit 0 # a project that is read-only: no lock can be made there, so there is none to wait for
 n=0; began=$(date +%s)
 until take "$lock"; do
   # one at a time clears it, and looks again first: it may be another's new one by now
