@@ -108,6 +108,14 @@ pub(crate) async fn settle() { for _ in 0..50 { tokio::time::sleep(std::time::Du
     assert_eq!(a.p.signed_in("deliver", &unknown).unwrap_err().body, b"unknown sender");
     let mut nobody = req(now, None, "{}"); nobody.headers[0].1 = "p9".into();
     assert_eq!(a.p.signed_in("deliver", &nobody).unwrap_err().status, "401 Unauthorized", "no secret for that peer lets nothing in");
+    // no such link here: said as that, whatever the clock. One that is linked and signs late, or whose secret only is missing, is told so as before
+    assert_eq!(a.p.signed_in("deliver", &nobody).unwrap_err().body, UNLISTED.as_bytes());
+    let row = |id: &str, revoked: bool| json!({"$":"PeerSet","id":id,"name":"n","url":"http://x:1","revoked":revoked,"at":1});
+    a.hub.commit_many(&[row("p1", false), row("p9", false)]).await.unwrap();
+    for r in [&req(now - 400, None, "{}"), &nobody] { assert_eq!(a.p.signed_in("deliver", r).unwrap_err().body, b"bad or stale signature") }
+    a.hub.commit(&row("p1", true)).await.unwrap();
+    assert_eq!(a.p.signed_in("deliver", &req(now, None, "{ }")).unwrap_err().body, UNLISTED.as_bytes(), "removed, its secret still there");
+    a.hub.commit(&row("p1", false)).await.unwrap();
     // a different kind is a different key: the same signature signs one kind once
     assert!(a.p.signed_in("link", &req(now, None, "{}")).is_ok());
 }

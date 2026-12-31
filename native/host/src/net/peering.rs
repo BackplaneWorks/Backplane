@@ -16,6 +16,8 @@ impl PReq {
     pub fn header(&self, n: &str) -> &str { owner::header(&self.headers, n) }
 }
 
+/// What a machine answers a link it no longer has (only for that, never for a wrong clock or signature). The other end shows it and deletes nothing.
+pub const UNLISTED: &str = "this machine is not linked there any more";
 pub struct Peering {
     pub home: PathBuf, pub reg: Arc<Registry>, pub table: Arc<PeerTable>, pub routes: Arc<AuthRoutes>,
     pub tailnet: bool, pub host: String, pub port: u16, pub via: Mutex<Vec<Value>>,
@@ -75,6 +77,9 @@ impl Peering {
     pub fn signed_in(&self, kind: &str, r: &PReq) -> Result<String, HttpReply> {
         let peer = r.header("x-backplane-peer").to_string();
         if !botnet::safe(&peer) { return Err(text("401 Unauthorized", "unknown sender")) }
+        // a link that was removed here is told apart from a signature that is wrong or late: the other machine can say so (an invite's own
+        // request comes before its link is in the table: it goes on to its signature)
+        if kind != "link" && (self.table.with(|t| t.peer(&peer).is_some_and(|p| p.revoked) || t.gone(&peer) && botnet::peer_secret(&self.home, &peer).is_empty())) { return Err(text("401 Unauthorized", UNLISTED)) }
         if r.body.len() > 262144 { return Err(text("413 Payload Too Large", "at most 256 KB, or 2 MB for a form")) }
         let now = (self.now)();
         let body = String::from_utf8_lossy(&r.body);

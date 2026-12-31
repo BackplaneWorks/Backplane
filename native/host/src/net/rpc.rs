@@ -44,6 +44,7 @@ pub(super) async fn post_once(sync: &FarSync, hub: &Arc<Hub>, link: &str, body: 
 async fn told(hub: &Arc<Hub>, link: &str, r: super::botnet::Resp) -> (u16, String) {
     // the link's own answer says whether that machine is up, at once (the sidebar's "desktop is off"; mirror.rs also asks each minute),
     // unless the peer announced a planned restart (`peer_draining`) whose grace window has not yet expired.
+    if !unavailable(r.code) { hub.mirrors().set_unlisted(link, r.code == 401 && r.body.trim() == super::peering::UNLISTED) }
     let away = unavailable(r.code) && !super::peerws::is_draining(&hub.cfg.home, link);
     hub.mirrors().set_away(link, away); hub.mirrors().publish(hub).await;
     (r.code, r.body)

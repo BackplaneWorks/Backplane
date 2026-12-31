@@ -7371,6 +7371,7 @@ settings.row.last.seen = Visto por última vez: {day}
 settings.row.local.handler = Un controlador local necesita la misma ruta en este equipo.
 settings.row.managed.app = Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope = Backplane y las CLI de agentes, en este equipo y en los emparejados.
+settings.row.no.longer.lists.this.computer = {name} ya no tiene este ordenador en su lista. Aquí no se ha eliminado nada. Quítalo también aquí o vuelve a vincular los dos.
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
