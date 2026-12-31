@@ -2607,7 +2607,7 @@ mod tests {
         ("browser-start", "browser.start"), ("task-budget", "task.budget.default_usd"), ("quota-stop-5h", "quota.stop.five_hour_pct"), ("quota-stop-weekly", "quota.stop.weekly_pct"),
         ("notify-quiet", "notify.quiet"), ("tz-set", "person.tz"), ("tz-auto", "person.tz"), ("mcp-pcbparts", "mcp.pcbparts"), ("mcp-code-run", "harness.code_run"),
         ("mcp-allow", "mcp.agents.p1"), ("skill-allow", "skills.agents.p1"), ("voice-phrases", "voice.cmd.send"), ("voice-always-ignore", "voice.always.ignore"), ("voice-jev-model", "voice.eot.model"),
-        ("device-web-access", "web.enabled"), ("device-web-setup", "web.forwarding"), ("sandbox-add-rw", "sandbox.rw"), ("sandbox-add-ro", "sandbox.ro"), ("sandbox-rm", "sandbox.rw"),
+        ("alwayson-other-stayson", "machine.stays_on"), ("device-web-access", "web.enabled"), ("device-web-setup", "web.forwarding"), ("sandbox-add-rw", "sandbox.rw"), ("sandbox-add-ro", "sandbox.ro"), ("sandbox-rm", "sandbox.rw"),
         ("kicad-path", "kicad.path"), ("freecad-path", "freecad.path"), ("solidcraft-path", "solidcraft.path"), ("tscircuit-path", "tscircuit.path"), ("telemetry-on", "telemetry.share"),
         // several settings at once, each of them registered
         ("plan-guardrail", ""),
