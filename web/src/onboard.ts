@@ -2,7 +2,7 @@
 // 1:1 visual, copy, and state parity with native/gpui/src/screens/onboard.rs.
 // Driven exclusively by the hub presenter (`onboard.view` / `onboard.act` with `{ web: true }`).
 import type { Family } from "./methods";
-import { isImeEvent } from "./dom";
+import { isImeEvent, trapDialog } from "./dom";
 import { catPicker } from "./cat-picker";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import { getLocale, t, trs } from "./i18n";
@@ -1179,6 +1179,7 @@ export function renderOnboardTour(
  */
 export class OnboardOverlay {
   private host: HTMLElement;
+  private releaseTrap: (() => void) | null = null;
   private drafts: Record<string, string> = {};
   private tour: OnboardTour | null = null;
   private resumeBanner: OnboardResumeBanner | null = null;
@@ -1256,6 +1257,8 @@ export class OnboardOverlay {
     this.composing = false;
     clearInterval(this.poll);
     this.poll = undefined;
+    this.releaseTrap?.();
+    this.releaseTrap = null;
     this.host.classList.add("bp-hidden");
     this.host.innerHTML = "";
   }
@@ -1295,9 +1298,14 @@ export class OnboardOverlay {
       clearInterval(this.poll);
       this.poll = undefined;
       this.drawn = "";
+      this.releaseTrap?.();
+      this.releaseTrap = null;
       this.host.classList.add("bp-hidden");
       this.host.innerHTML = "";
       return;
+    }
+    if (!prev && !this.releaseTrap) {
+      this.releaseTrap = trapDialog(this.host, { label: trs("Setup") });
     }
     // Enterprise's form is on step 1: its page opens once the hub has the address, and never from a later step
     if (this.wantOpen && tour.id === "setup" && tour.open_url && isOpenableUrl(tour.open_url)) {

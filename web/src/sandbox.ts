@@ -1,7 +1,7 @@
 // The OS sandbox on the web: Settings → Agents → Sandbox (the hub's rows, `sandbox.page`) and a thread's shield badge with
 // its inspection popover (`sandbox.thread`). The hub decides every word and every state; this file only draws them.
 import { trs } from "./i18n";
-import { isImeEvent } from "./dom";
+import { isImeEvent, trapDialog } from "./dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SHIELD = "M 20 13 C 20 18 16.5 20.5 12.34 21.95 A 1 1 0 0 1 11.67 21.94 C 7.5 20.5 4 18 4 13 L 4 6 A 1 1 0 0 1 5 5 C 7 5 9.5 3.8 11.24 2.28 A 1.17 1.17 0 0 1 12.76 2.28 C 14.51 3.81 17 5 19 5 A 1 1 0 0 1 20 6 Z";
@@ -83,6 +83,7 @@ export class SandboxBadge {
   private busy = false;
   private timer: number | undefined;
   private seq = 0;
+  private releaseTrap: (() => void) | null = null;
 
   constructor(private hooks: SandboxBadgeHooks) {
     this.el = el("div", "bp-menu-wrap bp-sbx-wrap bp-hidden");
@@ -107,8 +108,19 @@ export class SandboxBadge {
   }
 
   isOpen(): boolean { return !this.pop.classList.contains("bp-hidden"); }
-  open(): void { this.pop.classList.remove("bp-hidden"); this.btn.setAttribute("aria-expanded", "true"); this.drawPop(); }
-  close(): void { this.pop.classList.add("bp-hidden"); this.btn.setAttribute("aria-expanded", "false"); }
+  open(): void {
+    this.pop.classList.remove("bp-hidden");
+    this.btn.setAttribute("aria-expanded", "true");
+    this.drawPop();
+    this.releaseTrap?.();
+    this.releaseTrap = trapDialog(this.pop, { modal: false, onEscape: () => this.close() });
+  }
+  close(): void {
+    this.releaseTrap?.();
+    this.releaseTrap = null;
+    this.pop.classList.add("bp-hidden");
+    this.btn.setAttribute("aria-expanded", "false");
+  }
 
   /** Ask soon; many calls within the wait make one request. */
   soon(ms = 600): void {

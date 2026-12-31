@@ -74,3 +74,56 @@ export function safeSlice(s: string, max: number): string {
   const end = max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
   return s.slice(0, end);
 }
+
+const FOCUSABLE = 'button:not(:disabled),[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
+
+const isTextField = (n: HTMLElement): boolean =>
+  n.tagName === "TEXTAREA" || (n.tagName === "INPUT" && !/^(button|checkbox|color|file|radio|range|reset|submit)$/.test((n as HTMLInputElement).type));
+
+/** Shared dialog accessibility & focus trap: sets ARIA role/modal/label, moves focus inside on open
+ *  (skipping text fields on coarse pointers unless `keepTextFocus` is set), keeps Tab inside even after
+ *  inner redraws, forwards Escape when `onEscape` is given, and restores focus to the opener on release. */
+export function trapDialog(
+  box: HTMLElement,
+  opts?: { initialFocus?: HTMLElement | null; onEscape?: () => void; label?: string; modal?: boolean; keepTextFocus?: boolean },
+): () => void {
+  const doc = typeof document !== "undefined" ? document : null;
+  if (!box.getAttribute?.("role")) box.setAttribute?.("role", "dialog");
+  if (opts?.modal !== false) box.setAttribute?.("aria-modal", "true");
+  if (opts?.label && !box.getAttribute?.("aria-label") && !box.getAttribute?.("aria-labelledby")) box.setAttribute?.("aria-label", opts.label);
+  const act = doc?.activeElement as HTMLElement | null;
+  const opener = act?.focus ? act : null;
+  const coarse = typeof window !== "undefined" && Boolean(window.matchMedia?.("(pointer: coarse)").matches);
+  const list = (): HTMLElement[] =>
+    box.querySelectorAll ? Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((n) => n.offsetParent !== null || n === doc?.activeElement) : [];
+  const focusBox = (): void => { if (box.hasAttribute && !box.hasAttribute("tabindex")) box.tabIndex = -1; box.focus?.(); };
+  queueMicrotask(() => {
+    if (box.isConnected === false || box.classList?.contains("bp-hidden") || (doc?.activeElement && box.contains?.(doc.activeElement))) return;
+    const first = opts?.initialFocus && box.contains?.(opts.initialFocus) ? opts.initialFocus : list()[0];
+    if (first?.focus && (!coarse || opts?.keepTextFocus || !isTextField(first))) first.focus();
+    else focusBox();
+  });
+  const onKey = (ev: Event): void => {
+    const e = ev as KeyboardEvent;
+    if (isImeEvent(e) || box.isConnected === false || box.classList?.contains("bp-hidden")) return;
+    const cur = doc?.activeElement ?? null;
+    const inBox = Boolean(cur && box.contains?.(cur));
+    const fellOut = !cur || cur === doc?.body || cur === doc?.documentElement;
+    if (e.key === "Escape" && opts?.onEscape && (inBox || (opts?.modal !== false && fellOut))) { e.preventDefault(); e.stopPropagation(); opts.onEscape(); return; }
+    if (e.key !== "Tab" || (!inBox && !fellOut)) return;
+    const items = list();
+    if (!items.length) { e.preventDefault(); focusBox(); return; }
+    const [first, last] = [items[0], items[items.length - 1]];
+    if (e.shiftKey) { if (fellOut || cur === first || cur === box) { e.preventDefault(); last.focus(); } }
+    else if (fellOut || cur === last) { e.preventDefault(); first.focus(); }
+  };
+  const tgt = doc?.addEventListener ? doc : box;
+  tgt.addEventListener?.("keydown", onKey);
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    tgt.removeEventListener?.("keydown", onKey);
+    if (opener && opener.isConnected !== false && (!doc?.activeElement || doc.activeElement === doc.body || box.contains?.(doc.activeElement))) opener.focus();
+  };
+}
