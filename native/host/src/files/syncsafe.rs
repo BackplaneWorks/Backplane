@@ -241,7 +241,9 @@ fn sweep(dir: &Path) {
 /// that leaves each file whole, the old one or the new one.) A file that is no longer what it was when this began is somebody's save: then nothing is
 /// written. If a name or a folder's flush fails, the previous bytes are put back, but for a file saved again since. The caller holds the folder's guard.
 pub fn write_all_or_none(files: &[(PathBuf, Vec<u8>)]) -> Result<(), NotWritten> {
-    let before: Vec<Option<Vec<u8>>> = files.iter().map(|(p, _)| std::fs::read(p).ok()).collect();
+    let before: Vec<Option<Vec<u8>>> = files.iter().map(|(p, _)| {
+        crate::kept::read(p).map_err(|e| NotWritten::Failed(format!("read {}: {e}", p.display())))
+    }).collect::<Result<_, _>>()?;
     let (mut folders, mut made) = (Folders::default(), std::collections::BTreeSet::new());
     for dir in files.iter().map(|(p, _)| folder(p)).collect::<std::collections::BTreeSet<_>>() {
         sweep(dir);
@@ -264,7 +266,7 @@ pub fn write_all_or_none(files: &[(PathBuf, Vec<u8>)]) -> Result<(), NotWritten>
         #[cfg(test)] tests::before_write(&files[i].0).map_err(|e| failed(i, e))?;
         write_temp(&files[i].0, &temps.0[i], &files[i].1).map_err(|e| failed(i, e))
     }) { undo(0, temps); return Err(NotWritten::Failed(e)) }
-    let changed: Vec<usize> = (0..files.len()).filter(|&i| std::fs::read(&files[i].0).ok() != before[i]).collect();
+    let changed: Vec<usize> = (0..files.len()).filter(|&i| crate::kept::read(&files[i].0).map_or(true, |now| now != before[i])).collect();
     if !changed.is_empty() { undo(0, temps); return Err(NotWritten::Changed(changed)) }
     for i in 0..files.len() {
         if let Err(e) = name(&temps.0[i], &files[i].0) { undo(i, temps); return Err(NotWritten::Failed(failed(i, e))) }
@@ -486,6 +488,18 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(d.join("deep/er/x.sc")).unwrap(), b"x");
     }
 
+    #[cfg(unix)]
+    #[test] fn r120_an_unreadable_original_survives_a_group_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("syncsafe-denied"); let p = d.join("original");
+        std::fs::write(&p, b"mine").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0)).unwrap();
+        if std::fs::read(&p).is_ok() { return } // privileged test process
+        let result = write_all_or_none(&[(p.clone(), b"incoming".to_vec())]);
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(p).unwrap(), b"mine");
+        assert!(result.is_err());
+    }
     #[test] fn a_set_of_writes_that_fails_part_way_is_put_back() {
         let d = crate::plat::tmp::dir("syncsafe-all");
         std::fs::write(d.join("a"), b"old-a").unwrap();
