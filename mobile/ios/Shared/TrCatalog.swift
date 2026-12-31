@@ -7368,6 +7368,8 @@ gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} 
 gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site} にサインインしました。ページを開けます。	Has iniciado sesión en {site}. Ya puedes abrir la página.
 menu.remove.confirm.runs	Click again to stop its agents and commands and remove it	もう一度クリックでエージェントとコマンドを停止して削除	Haz clic de nuevo para detener sus agentes y comandos y quitarlo
 modes.next.turn	Applies from the next turn. Stop this turn to apply it now.	次のターンから適用されます。今すぐ適用するには、このターンを停止してください。	Se aplica desde el próximo turno. Detén este turno para aplicarlo ahora.
+modes.now	Applies now.	今すぐ適用されます。	Se aplica ahora.
+modes.now.refused	Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.	今すぐ適用されます。このターンが終わるまで、承認が必要な操作は拒否されます。次のターンからはエージェントが確認します。	Se aplica ahora. Hasta que termine este turno, se rechaza lo que necesite tu aprobación; desde el próximo turno el agente pregunta.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

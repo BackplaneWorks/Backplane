@@ -74,6 +74,8 @@ pub enum Cmd {
     Interrupt { reply: oneshot::Sender<()> },
     /// The thread panel's Stop on one subagent or background shell: Claude's stop_task for that task, the rest of the turn untouched.
     StopTask { id: String, reply: oneshot::Sender<Result<(), String>> },
+    /// The person tightened the permissions while a turn runs: told to the running process (`mode_tighten`). true: the thread will be told what came of it.
+    Tighten { runtime: String, reply: oneshot::Sender<bool> },
     /// The person answered an ask a driver's process made (providers::AskInfo).
     Answer { ask: String, answer: String },
     /// AgentStop: end the thread's agent process in any state, no events.
@@ -744,6 +746,11 @@ impl Agents {
         self.hub.commit_many(&ev).await.map(|_| ()).map_err(|e| e.to_string())
     }
     pub async fn interrupt(self: &Arc<Self>, thread: &str) -> Result<(), String> { Self::interrupted(self.interrupt_sent(thread)).await }
+    /// `thread.modes` made the permissions tighter: the running turn is told, when its agent can be. false: nobody will say so in the thread, so the caller does.
+    pub async fn tighten(self: &Arc<Self>, thread: &str, runtime: &str) -> bool {
+        let (reply, rx) = oneshot::channel(); if self.actor(thread).try_send(Cmd::Tighten { runtime: runtime.into(), reply }).is_err() { return false }
+        matches!(tokio::time::timeout(MODE_ACK, rx).await, Ok(Ok(true)))
+    }
     /// The Stop is in the thread's queue when this returns: what is sent to the thread from now on comes after it.
     fn interrupt_sent(self: &Arc<Self>, thread: &str) -> Result<oneshot::Receiver<()>, String> {
         let ends = self.ends_of(thread); let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
@@ -1295,7 +1302,7 @@ fn codex_fail_msg(v: &Value) -> &str {
         .or_else(|| v.get("message").and_then(Value::as_str))
         .unwrap_or("")
 }
-struct Live { input: mpsc::Sender<String>, pid: u32, key: String, speed: &'static str, person: bool, _busy: Option<crate::settings::accounts_hub::Busy> }
+struct Live { input: mpsc::Sender<String>, pid: u32, key: String, /** Claude: how much its mode lets it do now (`plan::freedom`), None in plan mode and for the others */ freedom: Option<u8>, /** Claude: it can ask the person (it was not started with Full access) */ asks: bool, /** Claude: its running turn was made tighter than it was started, and it said yes */ tightened: bool, speed: &'static str, person: bool, _busy: Option<crate::settings::accounts_hub::Busy> }
 struct StopWait { stopping: proc::Stopping, _busy: Option<crate::settings::accounts_hub::Busy> }
 impl StopWait { async fn wait_mut(&mut self) { let _ = self.stopping.wait_mut().await; } }
 async fn wait_stop_opt(s: &mut Option<StopWait>) { match s { Some(st) => st.wait_mut().await, None => std::future::pending().await } }
@@ -1388,6 +1395,10 @@ struct Actor {
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
     interrupt_deadline: Option<(u32, Instant)>,
+    /// modes sent into the running turn and not acknowledged yet: the request id, the mode's freedom, until when
+    mode_asked: Vec<(String, u8, Instant)>,
+    /// the message `claude_send` gets next was written into a turn that runs
+    into: bool,
     /// Set when the live Claude process reported that Backplane's own MCP server (`backplane`) failed or
     /// disconnected (e.g. `failedMcpServers` / `deferred_tools_delta` / disconnected tool error). Because Claude
     /// Code does not rediscover a failed HTTP MCP server inside the same process (claude-code#101280), the turn is
@@ -1439,8 +1450,14 @@ fn interrupt_grace() -> Duration {
     Duration::from_millis(ms.max(50))
 }
 /// Whether a Claude stream-json line confirms the CLI acknowledged Stop (so the warm process can be kept). The answer to a withdrawal (rules::withdraw_line), sent ahead of the interrupt, does not.
+/// The request id of a mode sent into a running turn.
+const MODE_RID: &str = "mode-";
+/// Ends the key of a process whose mode was tightened during its turn: no later turn finds that key, so each starts a process of its own.
+const TIGHTER: &str = "|tightened";
+/// How long Claude has to acknowledge it; it answers at once, also while a command runs.
+const MODE_ACK: Duration = Duration::from_secs(3);
 pub(crate) fn interrupt_acked(v: &Value) -> bool {
-    matches!(v["type"].as_str(), Some("control_response" | "result")) && !v["response"]["request_id"].as_str().is_some_and(|r| r.starts_with("drop-"))
+    matches!(v["type"].as_str(), Some("control_response" | "result")) && !v["response"]["request_id"].as_str().is_some_and(|r| r.starts_with("drop-") || r.starts_with(MODE_RID))
 }
 
 fn format_mcp_err(prefix: &str, raw: Option<&str>) -> String {
@@ -1622,7 +1639,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1707,6 +1724,7 @@ impl Actor {
             let look = idle.map(|t| if self.live_proc.is_some() { t.min(Instant::now() + IDLE_LOOK) } else { t });
             let sched_exp = if idle.is_none() && self.live_proc.is_some() { self.sched.next_expiry().filter(|&t| t > Instant::now()) } else { None };
             let tsk = self.task_stops.iter().map(|(_, t)| *t).min(); let held = if self.cx.running { self.tools.due() } else { None };
+            let mode = self.mode_asked.iter().map(|m| m.2).min();
             tokio::select! {
                 c = rx.recv() => match c { None => break, Some(Cmd::Way(c, job)) => { self.wt_job = Some(job); self.cmd(*c).await; self.wt_job = None }, Some(c) => self.cmd(c).await },
                 b = recv_opt(&mut self.lines), if self.lines.is_some() && read => match b {
@@ -1721,6 +1739,7 @@ impl Actor {
                 _ = tokio::time::sleep_until(look.unwrap_or_else(Instant::now).into()), if look.is_some() => { if idle.is_some_and(|t| Instant::now() >= t) && self.reap_idle(&rx).await { break } }
                 _ = tokio::time::sleep_until(sched_exp.unwrap_or_else(Instant::now).into()), if sched_exp.is_some() => {}
                 _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
+                _ = tokio::time::sleep_until(mode.unwrap_or_else(Instant::now).into()), if mode.is_some() => { self.mode_silent(Instant::now()).await }
                 _ = tokio::time::sleep_until(held.unwrap_or_else(Instant::now).into()), if held.is_some() => { self.held_go().await }
                 _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() => { self.beat().await }
             }
@@ -1735,6 +1754,7 @@ impl Actor {
         self.tools.clear();
         self.mail_none();
         self.interrupt_deadline = None;
+        self.mode_asked.clear();
         self.task_stops.clear();
         self.mcp_disconnected = false;
         self.recent_tools.clear();
@@ -1759,6 +1779,7 @@ impl Actor {
         self.tools.clear();
         self.mail_none();
         self.interrupt_deadline = None;
+        self.mode_asked.clear();
         self.task_stops.clear();
         self.mcp_disconnected = false;
         self.recent_tools.clear();
@@ -1920,6 +1941,7 @@ impl Actor {
             Cmd::User { person, msg, text, role, origin, extra, targets, presses, reply } => { self.early = Some(reply); self.late = presses != self.hist_ends.presses.load(Relaxed); let r = self.user(person, msg, text, role, origin, extra, targets).await; self.late = false; self.dials = None; if let Some(re) = self.early.take() { let _ = re.send(r); } }
             Cmd::HaltWait { go, reply } => { self.halt_go(go).await; let _ = reply.send(()); }
             Cmd::Interrupt { reply } => { self.interrupt().await; let _ = reply.send(()); }
+            Cmd::Tighten { runtime, reply } => self.mode_tighten(&runtime, reply).await,
             Cmd::StopTask { id, reply } => {
                 // only a task this thread lists as at work, and only through the process that runs it
                 let listed = self.cx.bg.iter().any(|l| bg::field(l, 0) == bg::clean(&id) && !bg::ended(l));
@@ -2189,7 +2211,7 @@ impl Actor {
         let agent_text = if handed.is_empty() { agent_text } else { format!("{handed}\n\n{agent_text}") };
         let (rm, bot_for_rules) = { let w = self.ag.world().await; (w.rules.clone(), w.bot(&th).to_string()) };
         let agent_text = rules::rules_agent(&rules::rules_block(&rm, &bot_for_rules, &t.project), &agent_text); // Rules.agent: the standing rules come first
-        if codex { let run = if ride.is_empty() { agent_text.clone() } else { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) }; self.codex_run(&t, &cwd, &run).await } else { self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await }
+        if codex { let run = if ride.is_empty() { agent_text.clone() } else { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) }; self.codex_run(&t, &cwd, &run).await } else { self.into = was_running; self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await }
         if std::mem::take(&mut self.cut) { if !auto { self.back.push((text.clone(), false)) } self.owed_back().await; self.stopped_start(if takes_ride { &ride } else { "" }, auto.then_some((msg, text))).await; return Ok(()) }
         if codex { return Ok(()) }
         if let Some((u, _, _)) = self.sent.back().filter(|(_, m, _)| *m == msg) { self.arrive.first.extend(mail.into_iter().map(|(id, text)| (u.clone(), id, text))) }
@@ -2488,7 +2510,7 @@ impl Actor {
                 self.start = driver.speaks_first().then(|| hungstart::Start::new(Instant::now(), self.steering, self.relaunch));
                 self.given.sent("", true); for l in start { let _ = p.input.try_send(l); }
                 let live_key = if driver.persistent() { reuse_key } else { String::new() };
-                if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: live_key, speed: "", person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
+                if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: live_key, freedom: None, asks: true, tightened: false, speed: "", person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
                 if turn_timing_on() { eprintln!("turn-timing: {th} {} cold_spawn total={:.2}ms ctx+mcp={ctx_ms:.2}ms prepare={prep_ms:.2}ms skip_prompt={skip_prompt}", t.provider, t_start.elapsed().as_secs_f64() * 1000.0); } }
             Err(e) => {
                 self.ag.stats.spawn_failures.fetch_add(1, Relaxed);
@@ -2762,7 +2784,7 @@ impl Actor {
 
     /// Claude: the process (started if it is not the right one) takes the message on its input.
     async fn claude_send(&mut self, t: &world::T, cwd: &str, msg: &str, text: &str, agent_text: &str, now: u64) {
-        self.thinking = ThinkingRun::default(); self.cut = false;
+        self.thinking = ThinkingRun::default(); self.cut = false; let into = std::mem::take(&mut self.into);
         if crate::copy::turn_gated(self.pressed) { return } // Copy.turns: nothing but a person's turn writes to an agent on a copy
         let th = self.th.clone(); let (cwd, msg, text, mut agent_text) = (cwd.to_string(), msg.to_string(), text.to_string(), agent_text.to_string());
         // the thread's MCP servers are part of the key: a list changed in Settings > MCP (or by an agent) starts Claude again at its next turn, on the same session
@@ -2798,8 +2820,10 @@ impl Actor {
         // If an earlier Stop is still waiting on a wedged Claude process, kill that process tree immediately so the new message never queues into a blocked stdin.
         let wedged = self.interrupt_deadline.take().is_some();
         let mcp_dead = self.mcp_disconnected && !self.cx.running && !self.cmds.open("");
-        let fresh = !self.person && !self.cmds.open("") && self.ag.recall_on(&th); let mut began = false;
-        if wedged || mcp_dead || fresh || self.live_proc.as_ref().map_or(true, |p| p.person != self.person || (p.key != key && !self.cmds.open(""))) {
+        // a turn made tighter stays with its process to its end, also one without a command open (an older CLI, a turn Claude started by itself): a new process would have the mode set by now
+        let tight = into && self.live_proc.as_ref().is_some_and(|p| p.key.ends_with(TIGHTER));
+        let fresh = !tight && !self.person && !self.cmds.open("") && self.ag.recall_on(&th); let mut began = false;
+        if wedged || mcp_dead || fresh || self.live_proc.as_ref().map_or(true, |p| p.person != self.person || (p.key != key && !tight && !self.cmds.open(""))) {
             if wedged || mcp_dead { self.cmds = cmds::Cmds::new(); self.wait.clear(); }
             self.stop().await; self.lines = None; self.exit = None;
             self.recall_fresh = fresh;
@@ -3122,6 +3146,7 @@ impl Actor {
             }
         }
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed, suggest });
+        let args_ask = args.iter().any(|a| a == "--permission-prompt-tool");
         // the MCP config holds the thread's key, and the system prompt can be ~30 KB: on every platform both go in
         // private run files (0700 dir, 0600 file, removed when the process exits) instead of argv (F-009, #2258)
         let name: String = th.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
@@ -3148,7 +3173,7 @@ impl Actor {
         self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear(); self.arrive = Default::default(); self.resumed = if self.person { String::new() } else { session.clone() }; self.spawn_n += 1;
         self.ag.stats.procs_spawned.fetch_add(1, Relaxed);
-        self.live_proc = Some(Live { input: p.input, pid: p.pid, key, speed, person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
+        self.live_proc = Some(Live { input: p.input, pid: p.pid, key, freedom: (t.interaction != "plan").then(|| crate::commands::plan::freedom(&t.runtime)), asks: args_ask, tightened: false, speed, person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
         Ok(())
     }
 
@@ -3254,6 +3279,37 @@ impl Actor {
 
     /// The wait of a task's own stop is over: one that ended (or left the list) is forgotten; one still at work is marked and the thread says so.
     /// Nothing is killed here: the hub knows the agent's process, not its task's, so ending it takes the whole tree and is the person's press.
+    /// A tighter mode into the running turn of Claude: it holds from its next tool call (tested with the CLI 2.1.356). Only tightening goes in, so never a mode that lets this
+    /// process do more than it may now; and the process is not used for a later turn, whatever is set by then.
+    async fn mode_tighten(&mut self, runtime: &str, reply: oneshot::Sender<bool>) {
+        let to = crate::commands::plan::freedom(runtime);
+        let now = self.mode_asked.last().map(|m| m.1).or(self.live_proc.as_ref().and_then(|p| p.freedom));
+        let (true, false, Some(p), Some(now)) = (self.cx.running, self.codex || self.driver.is_some() || self.person, self.live_proc.as_mut(), now) else { let _ = reply.send(false); return };
+        // this turn may do no more than that already. One made tighter stays so to its end, and the thread shows the looser mode again: that is said (with an answer still to come, then)
+        if to >= now { let _ = reply.send(true); if to > now && p.tightened && self.mode_asked.is_empty() { self.mode_say(crate::commands::plan::NEXT_TURN).await } return }
+        if reply.is_closed() { return }
+        self.rid += 1; let rid = format!("{MODE_RID}{}-{}", now_s(), self.rid);
+        let line = json!({"type":"control_request","request_id":rid,"request":{"subtype":"set_permission_mode","mode":rules::permission(runtime, "default")}}).to_string();
+        let sent = p.input.try_send(line).is_ok(); if sent { if !p.key.ends_with(TIGHTER) { p.key.push_str(TIGHTER) } self.mode_asked.push((rid, to, Instant::now() + MODE_ACK)) }
+        let _ = reply.send(sent);
+    }
+    async fn mode_answered(&mut self, r: &Value) {
+        let Some(i) = self.mode_asked.iter().position(|m| r["request_id"] == m.0.as_str()) else { return }; let (_, to, _) = self.mode_asked.remove(i); // (one that came too late has been said: "from the next turn", which is true too)
+        let looser = self.ag.world().await.threads.get(&self.th).is_some_and(|t| crate::commands::plan::freedom(&t.runtime) > to); // loosened again before this answer came
+        if r["subtype"] != "success" { if !looser { self.mode_say(crate::commands::plan::NEXT_TURN).await } return }
+        let asks = self.live_proc.as_mut().map_or(true, |p| { p.freedom = Some(to); p.tightened = true; p.asks });
+        self.mode_say(if looser { crate::commands::plan::NEXT_TURN } else if asks { crate::commands::plan::NOW } else { crate::commands::plan::NOW_REFUSED }).await
+    }
+    /// No acknowledgement by `t`.
+    async fn mode_silent(&mut self, t: Instant) {
+        let n = self.mode_asked.len(); self.mode_asked.retain(|m| m.2 > t);
+        if self.mode_asked.len() < n { self.mode_say(crate::commands::plan::NEXT_TURN).await }
+    }
+    /// Said while the turn it is about still runs.
+    async fn mode_say(&mut self, text: &str) {
+        if !self.cx.running { return }
+        let (now, n) = (now_s(), self.ag.seq()); let note = crate::commands::plan::mode_note(&self.th, now, n as usize, text); self.commit(vec![note]).await;
+    }
     async fn task_stops_due(&mut self) {
         let t = Instant::now();
         let asked: Vec<String> = self.task_stops.iter().filter(|(_, at)| *at <= t).map(|(id, _)| id.clone()).collect();
@@ -3325,6 +3381,7 @@ impl Actor {
                 }
                 continue;
             }
+            if v["type"] == "control_response" && v["response"]["request_id"].as_str().is_some_and(|r| r.starts_with(MODE_RID)) { self.mode_answered(&v["response"]).await; continue }
             if self.interrupt_deadline.is_some() && interrupt_acked(&v) { self.interrupt_deadline = None }
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
             if self.cx.running && self.thinking.observe(&v, Instant::now(), think_limit) {
@@ -3549,6 +3606,7 @@ impl Actor {
         if self.spawn_n != n0 { return } // what it wrote was its lost session: another process runs the message now (session_lost)
         let gone_pid = self.live_proc.as_ref().map_or(0, |l| l.pid);
         self.interrupt_deadline = None;
+        self.mode_asked.clear(); // a turn that goes on after this has a process of its own, started with the mode as it is set now
         self.mcp_disconnected = false;
         self.recent_tools.clear();
         self.sched.clear(); self.start = None;
@@ -3783,7 +3841,7 @@ mod remake_tests {
         let mut a = super::Actor::new(ag.clone(), "t1".into());
         assert!(!a.can_reap_idle(), "normal actor with no live_proc does not arm idle timer");
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        a.live_proc = Some(super::Live { input: tx, pid: 999_999, key: String::new(), speed: "", person: false, _busy: None });
+        a.live_proc = Some(super::Live { input: tx, pid: 999_999, key: String::new(), freedom: None, asks: true, tightened: false, speed: "", person: false, _busy: None });
         assert!(a.can_reap_idle(), "idle normal actor with live_proc is reapable");
         // Running turn blocks reap
         a.cx.running = true; assert!(!a.can_reap_idle()); a.cx.running = false;

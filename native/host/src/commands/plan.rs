@@ -421,6 +421,10 @@ fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
 }
 /// What a mode tightened during a turn does: said in the thread, where every client shows it.
 pub const NEXT_TURN: &str = "Applies from the next turn. Stop this turn to apply it now.";
+/// Claude took it into the running turn.
+pub const NOW: &str = "Applies now.";
+/// The same for a turn started with Full access: that process cannot ask, so what would need an approval is refused.
+pub const NOW_REFUSED: &str = "Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.";
 pub fn mode_note(th: &str, at: u64, n: usize, text: &str) -> Value { json!({"$":"ActivityLogged","thread":th,"act":hub_id("md", at, n),"tone":"info","kind":"mode","summary":text,"at":at}) }
 /// How much a mode lets an agent do without asking.
 pub fn freedom(runtime: &str) -> u8 { match runtime { "approval-required" => 0, "auto-accept-edits" => 1, "auto" => 2, _ => 3 } }
