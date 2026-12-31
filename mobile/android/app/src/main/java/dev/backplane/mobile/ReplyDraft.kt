@@ -12,8 +12,13 @@ object ReplyDraft {
     /** the message a Reply on this entry answers; null where there is none: not a message, nothing written, or not yet on the hub */
     fun of(id: String, kind: String, text: String, live: Boolean = false): DReplyRef? =
         if ((kind == "user" || kind == "assistant") && !live && id.isNotEmpty() && !id.startsWith("local:") && !id.startsWith("live:") && text.isNotBlank()) DReplyRef(id, text, kind) else null
-    /** the first line that is not blank, 200 characters at most: the strip's line and the bubble's quote (the hub's own, data/mod.rs) */
-    fun firstLine(t: String): String = (t.split("\n").map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "").take(200)
+    /** the first line that is not blank, 200 characters at most without splitting a UTF-16 surrogate pair: the strip's line and the bubble's quote (the hub's own, data/mod.rs) */
+    fun firstLine(t: String): String {
+        val line = t.split("\n").map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return ""
+        if (line.length <= 200) return line
+        val cut = if (Character.isHighSurrogate(line[199])) 199 else 200
+        return line.substring(0, cut)
+    }
     /** the sender: You or Agent */
     fun mine(r: DReplyRef) = r.role == "user"
     /** `message.send`'s `replyTo` */

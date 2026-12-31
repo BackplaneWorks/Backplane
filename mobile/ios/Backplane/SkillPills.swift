@@ -261,7 +261,7 @@ struct MentionToken {
     }
 
     private static func valid(_ c: Character, for sigil: Character) -> Bool {
-        (c.isASCII && (c.isLetter || c.isNumber)) || "_-".contains(c)
+        c.isLetter || c.isNumber || "_-".contains(c)
             || (sigil == "~" && c == ".") || (sigil == "&" && "/.:+[]".contains(c)) || (sigil == "$" && c == ":")
     }
 }

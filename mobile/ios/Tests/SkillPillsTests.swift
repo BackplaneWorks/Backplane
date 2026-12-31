@@ -43,6 +43,8 @@ let second = picked + "%"
 let nextQuery = second + " ~"
 check(query(second)?.sigil == "%" && query(nextQuery)?.sigil == "~", nextQuery, "new token")
 check(query(nextQuery)?.range.lowerBound == query(nextQuery + "w")?.range.lowerBound, nextQuery, "same token")
+for name in ["müller", "Привет", "日本", "한글"] { check(query("see @" + name)?.query == name, name, "a name in another script") }
+check(query("@müller!") == nil, "@müller!", "ends at a sign")
 
 // the $name words of a text
 for c in cases("tokens") {

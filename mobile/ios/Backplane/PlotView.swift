@@ -1055,6 +1055,7 @@ final class PlotCanvas: MTKView {
         let arrows = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
         return arrows.flatMap { input in [UIKeyCommand(input: input, modifierFlags: [], action: #selector(keyPressed(_:))), UIKeyCommand(input: input, modifierFlags: .shift, action: #selector(keyPressed(_:)))] }
             + ["+", "-", "=", "f"].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(keyPressed(_:))) }
+            + ["+", "="].map { UIKeyCommand(input: $0, modifierFlags: .shift, action: #selector(keyPressed(_:))) }
     }
     @objc private func keyPressed(_ key: UIKeyCommand) {
         touchedCamera()

@@ -363,7 +363,7 @@ internal fun mentionToken(field: TextFieldValue): MentionToken? {
         if (sigil.isWhitespace()) break
         if (sigil !in "@>%#&~$") continue
         if (start > 0 && !text[start - 1].isWhitespace() && text[start - 1] !in "([{\"'`,;") continue
-        fun valid(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_-" ||
+        fun valid(c: Char) = c.isLetterOrDigit() || c in "_-" ||
             (sigil == '~' && c == '.') || (sigil == '&' && c in "/.:+[]") || (sigil == '$' && c == ':')
         val query = text.substring(start + 1, caret)
         if (query.length > 64 || !query.all(::valid)) return null

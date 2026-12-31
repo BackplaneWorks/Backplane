@@ -631,6 +631,7 @@ struct McpTextView: UIViewRepresentable {
         init(_ p: McpTextView) { parent = p }
         func textViewDidChange(_ v: UITextView) { parent.text = v.text; v.viewWithTag(77)?.isHidden = !v.text.isEmpty }
         func textView(_ v: UITextView, shouldChangeTextIn range: NSRange, replacementText t: String) -> Bool {
+            guard v.markedTextRange == nil else { return true }
             if parent.lines <= 1, t.contains("\n") {
                 if t == "\n" { v.resignFirstResponder(); return false }
                 // a pasted line break in a one-line box: one line
