@@ -327,9 +327,6 @@ pub async fn apply_or_save_patch(
     new_tid: &str,
     snap: &GitSnapshot,
 ) -> PatchOutcome {
-    if !snap.dirty || snap.patch.is_empty() {
-        return PatchOutcome::Clean;
-    }
     let save_patch = |reason: &str| -> PatchOutcome {
         let dir = home.join("handoffs");
         if std::fs::create_dir_all(&dir).is_err() {
@@ -355,6 +352,11 @@ pub async fn apply_or_save_patch(
 
     if snap.truncated {
         return save_patch("diff exceeded inline limit");
+    }
+    if !snap.dirty { return PatchOutcome::Clean }
+    // A staged file before the first commit has no HEAD to diff against.
+    if snap.patch.is_empty() {
+        return PatchOutcome::Skipped { reason: "Local changes stayed on the first computer.".into() };
     }
     if root.as_os_str().is_empty() || !root.is_dir() {
         return save_patch("destination folder unavailable");
@@ -435,6 +437,17 @@ fn left_there(snap: &GitSnapshot, machine: &str) -> String {
     if snap.untracked.is_empty() { return String::new() }
     let names: Vec<&str> = snap.untracked.iter().map(String::as_str).collect();
     format!("New files that git does not track yet were not carried over, they are still on {}: {}.", if machine.is_empty() { "the first computer" } else { machine }, few(&names))
+}
+/// Either hub may be older. Append the warning on the sending side and
+/// fill it in on receipt only if this exact warning is missing.
+fn move_summary(summary: String, snap: &GitSnapshot, machine: &str) -> String {
+    let mut left = left_there(snap, machine);
+    if left.is_empty() && snap.dirty && snap.patch.is_empty() {
+        left = "Local changes stayed on the first computer.".into();
+    }
+    if left.is_empty() || summary.ends_with(&left) { summary }
+    else if summary.is_empty() { left }
+    else { format!("{summary}\n\n{left}") }
 }
 /// "a, b and 3 more"
 fn few(names: &[&str]) -> String {
@@ -895,7 +908,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
     }
 
     let note = gs(p, "note").to_string();
-    let summary = gs(p, "summary").to_string();
+    let summary = move_summary(gs(p, "summary").to_string(), &git_snap, gs(p, "from_machine"));
     let transcript = gs(p, "transcript").to_string();
     let meta = handoff::MachineMeta {
         from_machine: from_machine.to_string(),
@@ -1164,8 +1177,7 @@ async fn move_local_thread(
     } else {
         GitSnapshot::default()
     };
-    let left = left_there(&git_snap, &here_name);
-    let summary = if left.is_empty() { summary } else if summary.is_empty() { left } else { format!("{summary}\n\n{left}") };
+    let summary = move_summary(summary, &git_snap, &here_name);
 
     let move_id = match &before {
         Some(m) => gs(m, "move_id").to_string(),
@@ -1345,6 +1357,7 @@ async fn finalize_source_thread(
     let suffix = match git_status {
         "applied" => " (patch applied)",
         "saved_patch" => " (patch saved)",
+        "skipped" => " (local changes stayed here)",
         _ => "",
     };
     let summary = if cancelled {
@@ -1575,6 +1588,72 @@ mod tests {
         let s = capture_git(&d).await; assert!(s.dirty && s.truncated && s.files.is_empty(), "{s:?}"); assert!(s.patch.contains("could not read them all (db). They are unchanged on the first computer."), "{}", s.patch);
         let to = apply_or_save_patch(&d, &home, "t", &s).await; assert!(std::fs::read_to_string(to.patch_path()).unwrap().contains("were not carried over"), "{to:?}");
         std::fs::set_permissions(d.join("db"), std::fs::Permissions::from_mode(0o644)).unwrap(); let s = capture_git(&d).await; assert!(!s.truncated && s.patch.contains("+two two") && s.files.len() == 2, "{s:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn r126_move_names_an_unreadable_edit_and_an_untracked_file_once_each() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = crate::plat::tmp::dir("move-unreadable");
+        let home = crate::plat::tmp::dir("move-receiver");
+        let file = src.join("locked.txt");
+        std::fs::write(&file, "one").unwrap();
+        for args in [&["init", "-q"][..], &["add", "locked.txt"],
+            &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base"]] {
+            assert!(git_out(&src, args).await.unwrap().status.success());
+        }
+        std::fs::write(&file, "changed").unwrap();
+        std::fs::write(src.join("new.txt"), "new").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0)).unwrap();
+        if std::fs::File::open(&file).is_ok() { return } // privileged test process
+        let snap = capture_git(&src).await;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(snap.dirty && snap.truncated);
+        let sent = move_summary(String::new(), &snap, "desk");
+        let received = move_summary(sent, &snap, "desk");
+        let outcome = apply_or_save_patch(&home, &home, "t", &snap).await;
+        assert_eq!(outcome.status_word(), "saved_patch");
+        let saved = std::fs::read_to_string(outcome.patch_path()).unwrap();
+        assert_eq!(saved, snap.patch);
+        assert!(saved.contains("could not read") && received.contains("new.txt"));
+        let both = format!("{received}\n{saved}");
+        for name in ["locked.txt", "new.txt"] { assert_eq!(both.matches(name).count(), 1, "{both}"); }
+    }
+
+    #[test]
+    fn r126_move_shows_one_warning_even_when_the_sender_already_named_the_files() {
+        let mut snap = GitSnapshot { dirty: true, untracked: vec!["new.txt".into()], ..Default::default() };
+        for patch in ["", "tracked edits"] {
+            snap.patch = patch.into();
+            let sent = format!("Earlier edits were not carried over.\n\n{}", left_there(&snap, "desk"));
+            assert_eq!(move_summary(sent.clone(), &snap, "desk"), sent);
+            assert_eq!(move_summary("Earlier edits were not carried over.".into(), &snap, "desk"), sent);
+        }
+        let staged = GitSnapshot { dirty: true, ..Default::default() };
+        let sent = move_summary(String::new(), &staged, "desk");
+        assert!(sent.contains("first computer"));
+        assert_eq!(move_summary(sent.clone(), &staged, "desk"), sent);
+    }
+
+    #[tokio::test]
+    async fn r126_move_does_not_call_an_empty_patch_clean_when_files_stayed_behind() {
+        let src = crate::plat::tmp::dir("move-before-first-commit");
+        let dest = crate::plat::tmp::dir("move-dest");
+        let home = crate::plat::tmp::dir("move-home");
+        assert!(git_out(&src, &["init", "-q"]).await.unwrap().status.success());
+        let empty = capture_git(&src).await;
+        assert_eq!(apply_or_save_patch(&dest, &home, "t", &empty).await, PatchOutcome::Clean);
+        std::fs::write(src.join("new.txt"), "only here").unwrap();
+        for staged in [false, true] {
+            if staged { assert!(git_out(&src, &["add", "new.txt"]).await.unwrap().status.success()); }
+            let snap = capture_git(&src).await;
+            assert!(snap.dirty && snap.patch.is_empty());
+            let outcome = apply_or_save_patch(&dest, &home, "t", &snap).await;
+            assert_eq!(outcome.status_word(), "skipped");
+            assert!(outcome.note().contains("first computer"));
+            assert!(!dest.join("new.txt").exists());
+            assert_eq!(std::fs::read(src.join("new.txt")).unwrap(), b"only here");
+        }
     }
 
     #[tokio::test]
