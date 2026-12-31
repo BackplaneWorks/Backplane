@@ -861,6 +861,21 @@ pub fn term_summary(s: &str) -> (String, u32, u32, String) {
     let (c, r) = (clamp(num(xy.next().unwrap_or("")), 20, 200, 80), clamp(num(xy.next().unwrap_or("")), 3, 60, 24));
     (title, c, r, it.collect::<Vec<_>>().join("\n"))
 }
+// Keep the provider's detail, and leave the event used by retry and account selection alone.
+fn error_hint(kind: &str, text: &str) -> Option<&'static str> {
+    match kind {
+        "exit" if text == "agent exited with code 1" => Some("The agent stopped without giving a reason. Retry after checking that the agent runs in a terminal."),
+        "exit" if text.starts_with("agent exited with code 1: error: unknown option") => Some("The agent rejected a launch option. Check its version and update it if needed."),
+        "result" | "api" if text.starts_with("API Error: 401 OAuth token has expired") => Some("Sign in again under Settings → Accounts on the computer running the agent, then retry."),
+        "result" | "api" if text.starts_with("Invalid API key · Please run /login") => Some("Check the selected account in Settings → Accounts on the computer running the agent."),
+        "result" | "api" if text.starts_with("API Error: 403 Your account is not authorized to use this model")
+            || (text.starts_with("API Error: 404 ") && text.contains("not_found_error") && text.contains("model: ")) =>
+            Some("This model is unavailable to this account. Choose another in the model picker."),
+        "result" | "api" if text.starts_with("API Error: getaddrinfo ENOTFOUND") || text.starts_with("API Error: Connection error. connect ENETUNREACH") =>
+            Some("Check your network connection and the provider address, then retry."),
+        _ => None,
+    }
+}
 /// Mob.act.k for an activity that does not fold: its tone, its name and what it says
 pub(crate) fn plain_act(e: &Ent) -> Value {
     plain_act_with_blocks(e, &|t, _| md_blocks(t))
@@ -877,6 +892,10 @@ fn plain_act_with_blocks(e: &Ent, render_blocks: &dyn Fn(&str, bool) -> Vec<Valu
         }
         return out } }
     let text = if e.akind == "result" && e.text.trim().is_empty() { "The turn ended with an error; the agent gave no reason.".to_string() } else if e.role != THINK && e.text == e.akind { String::new() } else { e.text.clone() };
+    let text = match (e.role.as_str(), error_hint(&e.akind, &text)) {
+        ("error", Some(hint)) => format!("{hint}\n\n{text}"),
+        _ => text,
+    };
     let tone = if e.akind == "restart" { "info restart".to_string() } else { e.role.clone() };
     // a review act's summary is JSON for the fold (files/rv.rs): the row says it in words ("Comment", "src/a.rs:12-14: why?")
     let rv = e.role == crate::files::kicad::review::TONE;
@@ -3122,6 +3141,27 @@ pub(super) fn thread_with_projects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_agent_error_points_to_the_next_step_only_on_display() {
+        for (kind, raw, hint) in [
+            ("result", "API Error: getaddrinfo ENOTFOUND api.anthropic.com", "network"),
+            ("result", "API Error: Connection error. connect ENETUNREACH", "network"),
+            ("result", "API Error: 401 OAuth token has expired.", "Settings"),
+            ("result", "Invalid API key · Please run /login", "Settings"),
+            ("result", "API Error: 403 Your account is not authorized to use this model.", "model picker"),
+            ("result", r#"API Error: 404 {"error":{"type":"not_found_error","message":"model: old-v1"}}"#, "model picker"),
+            ("exit", "agent exited with code 1", "Retry"),
+            ("exit", "agent exited with code 1: error: unknown option '--input-format'", "version"),
+        ] {
+            let mut e = Ent { role: "error".into(), akind: kind.into(), id: "e1".into(), msg: false, text: raw.into(), at: 1 };
+            let row = plain_act(&e);
+            let text = row["text"].as_str().unwrap();
+            assert!(text.contains(hint) && text.contains(raw), "{text}");
+            e.role = "info".into();
+            assert_eq!(plain_act(&e)["text"], raw);
+        }
+    }
+
     #[test]
     fn multi_select_redraws_from_the_desktop_lean_state() {
         let mut st = State::new();
