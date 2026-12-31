@@ -1,12 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyFavoriteKeysToSnapshot,
+  applyRuntimeToSnapshot,
   buildPickerViewModel,
+  clearRememberedPermissionMode,
   compactModelLabel,
+  loadRememberedPermissionMode,
   matchesModelQuery,
   MAX_FAVORITES,
+  newThreadCreateParams,
   normalizeFavKey,
+  parsePermissionMode,
   parsePickerResponse,
+  PERMISSION_MODE_STORAGE_KEY,
+  permissionPickParams,
+  saveRememberedPermissionMode,
+  threadRuntimeMode,
   toggleFavoriteKey,
 } from "../src/model-picker-model";
 
@@ -233,5 +242,102 @@ describe("Web model picker & favorites", () => {
     });
     expect(fallback.providers[0]?.models[0]?.note).toBe("Default (recommended) · claude-opus-5-6");
     expect(buildPickerViewModel(fallback, "opus 5.6").groups[0]?.models.map((m) => m.value)).toEqual(["", "opus"]);
+  });
+
+  test("parsePickerResponse parses runtime permission choices, applies updates, and validates remembered mode", () => {
+    const snap = parsePickerResponse({
+      picker: {
+        chip: "claude / opus / high",
+        sections: [
+          { title: "Provider", action: "provider", choices: [{ label: "claude", value: "claude", on: true, ok: true }] },
+          { title: "Model", action: "model", choices: [{ label: "opus", value: "opus", on: true, ok: true }] },
+          {
+            title: "Permissions",
+            action: "runtime",
+            choices: [
+              { label: "Approval required", value: "approval-required", on: true, ok: true, why: "" },
+              { label: "Auto-accept edits", value: "auto-accept-edits", on: false, ok: true, why: "" },
+              { label: "Auto", value: "auto", on: false, ok: true, why: "" },
+              { label: "Full access", value: "full-access", on: false, ok: false, why: "Blocked by policy" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(snap.runtime).toBe("approval-required");
+    expect(snap.permissions).toEqual([
+      { value: "approval-required", label: "Approval required", on: true, ok: true, why: "", note: "" },
+      { value: "auto-accept-edits", label: "Auto-accept edits", on: false, ok: true, why: "", note: "" },
+      { value: "auto", label: "Auto", on: false, ok: true, why: "", note: "" },
+      { value: "full-access", label: "Full access", on: false, ok: false, why: "Blocked by policy", note: "" },
+    ]);
+
+    const vm = buildPickerViewModel(snap, "opus");
+    expect(vm.permissions).toEqual(snap.permissions);
+
+    const updated = applyRuntimeToSnapshot(snap, "auto");
+    expect(updated.runtime).toBe("auto");
+    expect(updated.permissions.find((p) => p.value === "auto")?.on).toBe(true);
+    expect(updated.permissions.find((p) => p.value === "approval-required")?.on).toBe(false);
+    // Hub wire `runtime: ""` represents Full access (state/mod.rs omits default)
+    const fullFromWire = applyRuntimeToSnapshot(updated, "");
+    expect(fullFromWire.runtime).toBe("full-access");
+    expect(fullFromWire.permissions.find((p) => p.value === "full-access")?.on).toBe(true);
+    expect(fullFromWire.permissions.find((p) => p.value === "auto")?.on).toBe(false);
+    // Missing or unrecognized runtime is a no-op
+    expect(applyRuntimeToSnapshot(updated, undefined)).toBe(updated);
+    expect(applyRuntimeToSnapshot(updated, null)).toBe(updated);
+    expect(applyRuntimeToSnapshot(updated, "bogus")).toBe(updated);
+    expect(threadRuntimeMode("")).toBe("full-access");
+    expect(threadRuntimeMode("auto")).toBe("auto");
+    expect(threadRuntimeMode(undefined)).toBeNull();
+    expect(threadRuntimeMode("bogus")).toBeNull();
+
+    // Fallback: GPUI-style `permissions.choices` when no runtime section exists
+    const direct = parsePickerResponse({
+      permissions: {
+        choices: [
+          { label: "Approval required", value: "approval-required", on: false },
+          { label: "Auto", value: "auto", on: true },
+          { label: "Empty", value: "", on: false },
+        ],
+      },
+    });
+    expect(direct.runtime).toBe("auto");
+    expect(direct.permissions.map((p) => p.value)).toEqual(["approval-required", "auto"]);
+
+    // Storage helpers & RPC params (strict validation: "" is never persisted)
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => { map.set(k, v); },
+      removeItem: (k: string) => { map.delete(k); },
+    };
+    expect(loadRememberedPermissionMode(storage)).toBe("");
+    expect(newThreadCreateParams("p1", loadRememberedPermissionMode(storage))).toEqual({ project: "p1" });
+
+    expect(saveRememberedPermissionMode(storage, "invalid")).toBe("");
+    expect(saveRememberedPermissionMode(storage, "")).toBe("");
+    expect(map.has(PERMISSION_MODE_STORAGE_KEY)).toBe(false);
+
+    expect(saveRememberedPermissionMode(storage, "auto")).toBe("auto");
+    expect(loadRememberedPermissionMode(storage)).toBe("auto");
+    expect(newThreadCreateParams("p1", loadRememberedPermissionMode(storage))).toEqual({
+      project: "p1",
+      runtime: "auto",
+    });
+    clearRememberedPermissionMode(storage);
+    expect(loadRememberedPermissionMode(storage)).toBe("");
+
+    expect(parsePermissionMode("  full-access ")).toBe("full-access");
+    expect(parsePermissionMode("")).toBe("");
+    expect(permissionPickParams("t1", "auto-accept-edits")).toEqual({
+      thread: "t1",
+      action: "runtime",
+      value: "auto-accept-edits",
+    });
+    expect(permissionPickParams("", "auto")).toBeNull();
+    expect(permissionPickParams("t1", "")).toBeNull();
+    expect(permissionPickParams("t1", "unknown")).toBeNull();
   });
 });

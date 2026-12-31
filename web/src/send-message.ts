@@ -1,6 +1,7 @@
 import type { EntryItem } from "./chat";
 import type { PendingAttachment } from "./composer";
 import type { SentOnce } from "./sent-once";
+import { PermissionChangeFailedError } from "./model-picker-model";
 import { HubRpcError } from "./ws";
 
 export interface SendVideoAttachment {
@@ -215,6 +216,7 @@ async function deliver(ctx: SendMessageContext, m: OutgoingMessage, before?: Pro
         res = await ctx.rpc<{ entry?: EntryItem }>("message.send", params);
       } catch (e) {
         if (ctx.sent.stands(m.clientId)) break;
+        if (e instanceof PermissionChangeFailedError) throw e;
         // the pictures waited longer than the hub keeps them: once more, a few times at most
         if (e instanceof HubRpcError ? e.code !== "attachment.gone" || ++gone > 3 : false) throw e;
         show(ctx, m, "uploading");

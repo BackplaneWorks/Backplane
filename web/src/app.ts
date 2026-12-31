@@ -77,6 +77,10 @@ import { assetUrl } from "./asset-url";
 import { beginEarlyOpen, EarlyPushBuffer, pickEarlyOpenThread, settleEarlyOpen, type EarlyThreadOpen } from "./reload-open";
 import { ParallelReview } from "./review-together";
 import {
+  MIRROR_PENDING_TTL_MS,
+  PermissionModeController,
+} from "./model-picker-model";
+import {
   parseLocalePref,
   parseThemePref,
   resolveTheme,
@@ -1246,8 +1250,14 @@ function mountApp(): void {
     },
     onRetryLocal: (cid) => {
       const m = outgoing.get(cid);
-      if (m) { void sendAgain(sending, m).then(() => flushOutbox()); return; }
+      if (m) {
+        outgoingGuards.set(m, permissionMode.captureSendGuard(m.thread));
+        void sendAgain(sending, m).then(() => flushOutbox());
+        return;
+      }
+      const queued = outbox.all().find((x) => x.clientId === cid);
       if (outbox.retry(cid)) {
+        if (queued) sendGuards.set(cid, permissionMode.captureSendGuard(queued.thread));
         syncOutboxBubbles(selectedThreadId);
         void flushOutbox();
       }
@@ -1392,6 +1402,26 @@ function mountApp(): void {
   });
 
   let voice: VoiceController;
+  const permissionMode = new PermissionModeController(typeof window !== "undefined" ? window.localStorage : null);
+  const sendGuards = new Map<string, number>();
+  const outgoingGuards = new WeakMap<OutgoingMessage, number>();
+  let mirrorRefreshTimer: number | null = null;
+  function clearMirrorRefreshTimer(): void {
+    if (mirrorRefreshTimer !== null) {
+      window.clearTimeout(mirrorRefreshTimer);
+      mirrorRefreshTimer = null;
+    }
+  }
+  function scheduleMirrorRefresh(tid: string): void {
+    clearMirrorRefreshTimer();
+    if (!permissionMode.hasPendingMirror(tid)) return;
+    mirrorRefreshTimer = window.setTimeout(() => {
+      mirrorRefreshTimer = null;
+      if (selectedThreadId === tid && composer.isModelPickerOpen()) {
+        composer.refreshModelPicker();
+      }
+    }, MIRROR_PENDING_TTL_MS + 50);
+  }
   const composer = new ComposerView(centerEl, {
     onSend: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
@@ -1459,6 +1489,8 @@ function mountApp(): void {
       if (!selectedThreadId) return null;
       return hub.rpc("thread.picker", { thread: selectedThreadId });
     },
+    reconcilePickerSnapshot: (snap) =>
+      selectedThreadId ? permissionMode.reconcilePickerSnapshot(selectedThreadId, snap) : snap,
     onSelectModel: async (provider, model) => {
       if (!selectedThreadId) return;
       const gen = threadGen;
@@ -1501,6 +1533,34 @@ function mountApp(): void {
           composer.showError(e instanceof Error ? e.message : "Could not set effort");
         }
       }
+    },
+    onSelectPermission: async (runtime) => {
+      if (!selectedThreadId) return;
+      const gen = threadGen;
+      const tid = selectedThreadId;
+      const prevRuntime = threads.find((x) => x.id === tid)?.runtime;
+      await permissionMode.select<ThreadItem>({
+        threadId: tid,
+        runtime,
+        previousRuntime: prevRuntime,
+        rpc: (params) => hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
+        isCurrent: () => gen === threadGen && selectedThreadId === tid,
+        onApplied: (thread, applied) => {
+          if (thread) {
+            const idx = threads.findIndex((x) => x.id === thread.id);
+            if (idx >= 0) threads[idx] = thread;
+            else threads.unshift(thread);
+            sidebar.setData(projects, threads, bots, rooms);
+            chat.updateThreadMeta(thread);
+            updateHeader();
+          }
+          composer.syncPickerRuntime(applied);
+          scheduleMirrorRefresh(tid);
+        },
+        onError: (e) => {
+          composer.showError(e instanceof Error ? e.message : "Could not set permissions");
+        },
+      });
     },
     onToggleFavorite: async (provider, model, on) => {
       const res = await hub.rpc<{ favorites?: string[] }>("models.favorite", { provider, model, on });
@@ -1991,6 +2051,9 @@ function mountApp(): void {
     onLogout: () => signOut(() => {
       sidebarSaver.stop();
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
+      clearMirrorRefreshTimer();
+      sendGuards.clear();
+      permissionMode.clearRemembered();
       hub.disconnect();
       window.location.replace("/");
     }),
@@ -3618,7 +3681,8 @@ function mountApp(): void {
   function createThread(projectId: string, select?: (id: string) => Promise<void>): Promise<void> { return newThreads.run(projectId, () => makeThread(projectId, select)); }
   async function makeThread(projectId: string, select?: (id: string) => Promise<void>): Promise<void> {
     try {
-      const res = await hub.rpc<{ thread?: ThreadItem }>("thread.create", { project: projectId });
+      const createParams = await permissionMode.newThreadParams(projectId);
+      const res = await hub.rpc<{ thread?: ThreadItem }>("thread.create", createParams);
       if (res.thread) {
         threads = [res.thread, ...threads.filter((x) => x.id !== res.thread!.id)];
         sidebar.setData(projects, threads, bots, rooms);
@@ -3828,6 +3892,13 @@ function mountApp(): void {
         outbox.markInFlight(it.clientId);
         syncOutboxBubbles(it.thread);
         try {
+          const guard = sendGuards.get(it.clientId) ?? 0;
+          await permissionMode.awaitPendingForThread(it.thread, guard);
+          if (!isOutboxOnline()) {
+            outbox.clearInFlight(it.clientId);
+            syncOutboxBubbles(it.thread);
+            break;
+          }
           const params: Record<string, unknown> = {
             thread: it.thread,
             text: it.text,
@@ -3835,6 +3906,7 @@ function mountApp(): void {
           };
           if (it.replyTo) params.replyTo = { id: it.replyTo.id, text: it.replyTo.text };
           const res = await hub.rpc<{ entry?: EntryItem }>("message.send", params);
+          sendGuards.delete(it.clientId);
           outbox.ack(it.clientId);
           void refreshQueue(it.thread);
           if (selectedThreadId === it.thread) {
@@ -3848,6 +3920,7 @@ function mountApp(): void {
             break;
           }
           const why = e instanceof Error && e.message ? e.message : "Failed to send message";
+          sendGuards.delete(it.clientId);
           outbox.fail(it.clientId, why);
           syncOutboxBubbles(it.thread);
         }
@@ -3868,13 +3941,17 @@ function mountApp(): void {
     outgoing,
     replyLine,
     queuePlainText: (item) => {
+      sendGuards.set(item.clientId, permissionMode.captureSendGuard(item.thread));
       outbox.push(item);
       syncOutboxBubbles(item.thread, true);
       void flushOutbox();
     },
     upsertEntry: (entry) => {
-      const m = entry.localState === "uploading" && entry.clientId ? outgoing.get(entry.clientId) : undefined;
-      if (m) { noteOutgoing(m); entry = { ...m.entry }; }
+      const m = entry.clientId ? outgoing.get(entry.clientId) : undefined;
+      if (m && !outgoingGuards.has(m)) {
+        outgoingGuards.set(m, permissionMode.captureSendGuard(m.thread));
+      }
+      if (entry.localState === "uploading" && m) { noteOutgoing(m); entry = { ...m.entry }; }
       chat.upsertEntry(entry);
     },
     removeEntry: (id) => chat.removeEntry(id),
@@ -3886,7 +3963,15 @@ function mountApp(): void {
       if (entry) keepPictures(m, entry);
       for (const a of m.attachments) if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
     },
-    rpc: (method, params) => hub.rpc(method, params),
+    rpc: async (method, params) => {
+      const tid = typeof params?.thread === "string" ? params.thread : "";
+      const cid = typeof params?.clientId === "string" ? params.clientId : "";
+      if (method === "message.send" && tid) {
+        const m = cid ? outgoing.get(cid) : undefined;
+        await permissionMode.awaitPendingForThread(tid, m ? (outgoingGuards.get(m) ?? 0) : undefined);
+      }
+      return hub.rpc(method, params);
+    },
     refreshQueue: (threadId) => { void refreshQueue(threadId); },
     composer,
     restoreElsewhere: (thread, text, attachments) => {
@@ -3908,6 +3993,7 @@ function mountApp(): void {
     if (!selectedThreadId) return;
     const gen = threadGen;
     const threadId = selectedThreadId;
+    const sendGuard = permissionMode.captureSendGuard(threadId);
     const held = parts({ attachments, videos });
     const refused = (error: unknown) => {
       const here = selectedThreadId === threadId;
@@ -3926,11 +4012,13 @@ function mountApp(): void {
         entry: { id: "", kind: "user", text, at: 0 } };
       if (attachments.length) params.attachments = await picturesFor(m, false);
       try {
+        await permissionMode.awaitPendingForThread(threadId, sendGuard);
         res = await hub.rpc<CommandResult>("composer.run", params);
       } catch (e) {
         // the hub gave up pictures that waited too long, and has made nothing: once more, with them sent up again
         if (!attachments.length || !(e instanceof HubRpcError) || e.code !== "attachment.gone") throw e;
         params.attachments = await picturesFor(m, true);
+        await permissionMode.awaitPendingForThread(threadId, sendGuard);
         res = await hub.rpc<CommandResult>("composer.run", params);
       }
     } catch (e) {
@@ -4106,6 +4194,9 @@ function mountApp(): void {
         webNotifier.clearAll();
         sidebarSaver.stop();
         try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
+        clearMirrorRefreshTimer();
+        sendGuards.clear();
+        permissionMode.clearRemembered();
       }
       voice.lineLost();
       renderConnStatus(state);
@@ -4295,6 +4386,7 @@ function mountApp(): void {
           chat.updateThreadMeta(th);
           updateHeader();
           composer.setState(true, th.state === "working");
+          composer.syncPickerRuntime(permissionMode.reconcileRuntime(th.id, th.runtime));
         }
         scheduleSectionsRefresh();
         break;

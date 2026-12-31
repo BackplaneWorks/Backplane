@@ -222,8 +222,8 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
     let i18n_es = manifest["outputs"]["assets/i18n-es.js"]["gzipBytes"].as_u64().expect("the es catalog");
     let i18n_ja = manifest["outputs"]["assets/i18n-ja.js"]["gzipBytes"].as_u64().expect("the ja catalog");
     assert!(
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - i18n_es - i18n_ja <= 367 * 1024,
-        "web bundle exceeds the 367 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, viewer_css {viewer_css}, settings {settings}, mgmt {mgmt}, i18n_es {i18n_es}, i18n_ja {i18n_ja})",
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - i18n_es - i18n_ja <= 370 * 1024,
+        "web bundle exceeds the 370 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, viewer_css {viewer_css}, settings {settings}, mgmt {mgmt}, i18n_es {i18n_es}, i18n_ja {i18n_ja})",
         gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - i18n_es - i18n_ja
     );
     assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
