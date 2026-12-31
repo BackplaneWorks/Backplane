@@ -3344,9 +3344,11 @@ struct DataThreadView: View {
                 }
             } label: {
                 Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim)
-                    .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel).dTapSquare(ComposerShape.item)
+                    .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .menuOrder(.fixed)
+            .padding(-max(0, 44 - ComposerShape.item) / 2) // (outside: a Menu takes presses in its own bounds only, so a dTapSquare in its label ends at the drawn box)
             .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
         )
     }
@@ -3596,11 +3598,11 @@ struct DIncomingImages: ViewModifier {
 }
 
 extension View {
-    /// A press area 44 pt high around something drawn `height` high, without taking the room for it.
-    /// The same for a square icon.
+    /// A press area 44 pt square around an icon drawn `side` square, without taking the room for it.
     func dTapSquare(_ side: CGFloat) -> some View {
         frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).padding(-max(0, 44 - side) / 2)
     }
+    /// The same for something `height` high.
     func dTapArea(height: CGFloat) -> some View {
         frame(minHeight: 44).contentShape(Rectangle()).padding(.vertical, -max(0, 44 - height) / 2)
     }
