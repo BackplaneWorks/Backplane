@@ -10,8 +10,8 @@ import { loadTerminalChunk } from "./viewer-lazy";
 // @ts-ignore virtual module injected by web/build.ts: the words only this chunk says
 import { CATALOGS } from "virtual:i18n";
 import type { ViewerHostApi } from "../app";
+import { isFilePage, type RailEntry } from "../rail";
 import { HeldModel } from "./byte-patch";
-import type { RailEntry } from "../rail";
 import { decodeCbor, decodePlot2DFrame, isPlotFrame, type BloodFfiScenePayload, type CborValue, type Plot2DFrame, type PlotChunk } from "./cbor";
 import { mountBrowserPane } from "./browser";
 import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from "./panes";
@@ -110,6 +110,11 @@ interface ViewerFilesReply {
   sexcrandr?: boolean;
 }
 
+/** A file the Mech page shows: a CAD file, or a multi-board assembly (the hub makes one model of its boards). */
+export function isMechFile(path: string): boolean {
+  return isSolidCraftCad(path) || path.endsWith(".kicad_mbasm");
+}
+
 export interface RailHas {
   board?: boolean;
   schematic?: boolean;
@@ -119,6 +124,7 @@ export interface RailHas {
 }
 
 export function pageHasBacking(page: string, has: RailHas): boolean {
+  if (has.system === true && isFilePage(page)) return true; // the System page opens its boards and assembly there
   switch (page) {
     case "board":
     case "3d":
@@ -267,6 +273,7 @@ export function mountViewerPane(
   close: () => void;
   reconcileHas: (has: RailHas) => void;
   refreshHeader: () => void;
+  page: () => string;
 } {
   const header = document.createElement("div");
   header.className = "bp-vh";
@@ -1984,7 +1991,21 @@ export function mountViewerPane(
         filesScope = "";
         activePane = mountFilesPane(
           stage,
-          api,
+          {
+            ...api,
+            onPageChange(kind, label, file, path) {
+              if (gen !== watchGen) return;
+              // A tab switch changes the file without starting a new watch.
+              // Keep later header refreshes and reconnects on the active tab.
+              if (path !== selectedPath) {
+                selectedPath = path;
+                filesTarget = path ? { path } : undefined;
+                renderHeader();
+              } else {
+                api.onPageChange?.(kind, label, file, path);
+              }
+            },
+          },
           threadId,
           (kind, relPath) => {
             page = kind;
@@ -2010,6 +2031,12 @@ export function mountViewerPane(
           (rel) => {
             page = "board";
             selectedPath = rel;
+            void startWatch(false);
+          },
+          (rel) => {
+            page = "mech";
+            selectedPath = rel;
+            selectedMech = rel;
             void startWatch(false);
           }
         );
@@ -2097,7 +2124,7 @@ export function mountViewerPane(
       try {
         // an agent's viewer_show (selectedPath) names the file; else the one chosen here (this session, then this browser's last
         // for the thread); the hub's catalog answers with the file it shows: that one if listed, else the project's default
-        if (selectedPath && isSolidCraftCad(selectedPath)) selectedMech = selectedPath;
+        if (selectedPath && isMechFile(selectedPath)) selectedMech = selectedPath;
         const want = selectedMech || keptMech(threadId);
         const ml = await api.hub.rpc<{ parts?: string[]; primary?: string; catalog?: MechCatalog | null }>("mech.list", {
           thread: threadId,
@@ -2108,13 +2135,13 @@ export function mountViewerPane(
         if (mechCat) {
           mechParts = (mechCat.parts || []).map((p) => p.value);
           selectedMech = mechCat.rel || "";
-          if (selectedPath && isSolidCraftCad(selectedPath) && !mechParts.includes(selectedPath)) {
+          if (selectedPath && isMechFile(selectedPath) && !mechParts.includes(selectedPath)) {
             selectedMech = selectedPath;
             mechParts = [selectedPath, ...mechParts];
           }
         } else {
           mechParts = Array.isArray(ml.parts) ? ml.parts : [];
-          if (selectedPath && isSolidCraftCad(selectedPath)) {
+          if (selectedPath && isMechFile(selectedPath)) {
             selectedMech = selectedPath;
             if (!mechParts.includes(selectedPath)) mechParts = [selectedPath, ...mechParts];
           } else if (!selectedMech || !mechParts.includes(selectedMech)) {
@@ -2595,6 +2622,7 @@ export function mountViewerPane(
     refreshHeader() {
       if (page) renderHeader();
     },
+    page: () => page,
     close() {
       watchGen++;
       watchPending = false;

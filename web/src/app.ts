@@ -67,6 +67,8 @@ import {
   railLayoutEntry,
   resolveRailTarget,
   type RailEntry,
+  isFilePage,
+  railShows,
 } from "./rail";
 import { needAfter, needPress } from "./swarm-need";
 import type { SettingsRow } from "./settings";
@@ -111,6 +113,7 @@ import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
 import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
 import { isSolidCraftCad } from "./viewers/files-model";
+import { PaneDestination } from "./viewers/host-pane-state";
 import { mountViewerPane, prefetchViewerPane, ViewerPrefetchGate } from "./viewers/viewer-lazy";
 import { outsideLink } from "./ref-links";
 
@@ -170,6 +173,8 @@ export type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
   close: () => void;
   reconcileHas?: (has: RailHas) => void;
   refreshHeader?: () => void;
+  /** The page it shows now: a file opened from the System page is on another one than the rail's. */
+  page?: () => string;
 };
 
 type SubId = number | string;
@@ -198,6 +203,7 @@ function ageText(ts: number): string {
 
 function hasForKind(has: RailHas | undefined, kind: string): boolean {
   if (!has) return true;
+  if (has.system === true && isFilePage(kind)) return true; // the System page opens its boards and assembly there
   if (kind === "board" || kind === "3d") return has.board !== false;
   if (kind === "schematic") return has.schematic !== false;
   if (kind === "split") return has.board !== false;
@@ -654,7 +660,10 @@ function mountApp(): void {
     return threads.find((x) => x.id === id)?.title?.trim() || "";
   }
   const projectHostThread = new Map<string, string>();
-  const hostPaneState = new Map<string, { primary: string; secondary: string }>();
+  // Each open pane shares its destination with its thread's saved state.
+  const hostPaneState = new Map<string, { primary: PaneDestination; secondary?: PaneDestination }>();
+  let primaryDestination: PaneDestination | undefined;
+  let secondaryDestination: PaneDestination | undefined;
   const draftStore = new DraftStore<PendingAttachment>();
   const askWords = new AskWords(draftStore);
   /** Words typed at a question that was closed without them go into the message field when it is empty. */
@@ -817,10 +826,10 @@ function mountApp(): void {
   function saveHostPaneState(hostId?: string): void {
     const key = hostId || activeViewerThread();
     if (!key) return;
-    if (!activeRailKind && !secondaryRailKind) {
+    if (!primaryDestination) {
       hostPaneState.delete(key);
     } else {
-      hostPaneState.set(key, { primary: activeRailKind, secondary: secondaryRailKind });
+      hostPaneState.set(key, { primary: primaryDestination, secondary: secondaryDestination });
     }
     lookAtBrowser("");
   }
@@ -878,15 +887,15 @@ function mountApp(): void {
       return;
     }
     const saved = hostId ? hostPaneState.get(hostId) : undefined;
-    if (!saved || !saved.primary) {
+    if (!saved) {
       if (activeRailKind || secondaryRailKind) {
         closeSecondaryViewer(false);
         closeViewer(false, false);
       }
       return;
     }
-    openViewer(saved.primary, hostId, undefined, false);
-    if (saved.secondary && saved.secondary !== saved.primary) {
+    openDestination(saved.primary, hostId, false);
+    if (saved.secondary && saved.secondary.rail !== saved.primary.rail) {
       openSecondaryViewer(saved.secondary, hostId, false);
     } else if (secondaryRailKind) {
       closeSecondaryViewer(false);
@@ -1667,7 +1676,7 @@ function mountApp(): void {
         break;
       case "rail":
         if (!selectedThreadId && act.id !== "terminal") break;
-        if (activeRailKind === act.id) closeViewer();
+        if (railShows(viewerController, activeRailKind, act.id)) closeViewer();
         else openViewer(act.id);
         break;
       case "thread-act":
@@ -1823,21 +1832,21 @@ function mountApp(): void {
         }
       }
       if (asSplit && activeRailKind) {
-        if (secondaryRailKind === id) closeSecondaryViewer(true);
-        else if (activeRailKind !== id) openSecondaryViewer(id, hostId, true);
+        if (railShows(secondaryViewerController, secondaryRailKind, id)) closeSecondaryViewer(true);
+        else if (activeRailKind !== id) openSecondaryViewer(new PaneDestination(id), hostId, true);
         return;
       }
-      if (activeRailKind === id) closeViewer(true, true);
+      if (railShows(viewerController, activeRailKind, id)) closeViewer(true, true);
       else openViewer(id, hostId, undefined, true);
       return;
     }
     if (!selectedThreadId) return;
     if (asSplit && activeRailKind) {
-      if (secondaryRailKind === id) closeSecondaryViewer(true);
-      else if (activeRailKind !== id) openSecondaryViewer(id, selectedThreadId, true);
+      if (railShows(secondaryViewerController, secondaryRailKind, id)) closeSecondaryViewer(true);
+      else if (activeRailKind !== id) openSecondaryViewer(new PaneDestination(id), selectedThreadId, true);
       return;
     }
-    if (activeRailKind === id) closeViewer(true, true);
+    if (railShows(viewerController, activeRailKind, id)) closeViewer(true, true);
     else openViewer(id, selectedThreadId, undefined, true);
   }
 
@@ -2499,6 +2508,7 @@ function mountApp(): void {
   function closeSecondaryViewer(persist = true): void {
     if (!secondaryRailKind) return;
     secondaryRailKind = "";
+    secondaryDestination = undefined;
     secondaryViewerEl.classList.add("bp-hidden");
     splitDividerEl.classList.add("bp-hidden");
     secondaryViewerController?.close();
@@ -2510,15 +2520,16 @@ function mountApp(): void {
   function closeViewer(notifyHub = true, persist = true): void {
     railGen++;
     if (secondaryRailKind) {
-      const promoted = secondaryRailKind;
+      const promoted = secondaryDestination ?? new PaneDestination(secondaryRailKind);
       const hostId = activeViewerThread();
       closeSecondaryViewer(false);
       if (hostId) {
-        openViewer(promoted, hostId, undefined, persist);
+        openDestination(promoted, hostId, persist);
         return;
       }
     }
     activeRailKind = "";
+    primaryDestination = undefined;
     viewerFullscreen = false;
     rail.setActive("", "");
     viewerEl.classList.add("bp-hidden");
@@ -2635,6 +2646,11 @@ function mountApp(): void {
     persist = true,
     files?: DesignFiles,
   ): void {
+    openDestination(new PaneDestination(kind, target), overrideThreadId, persist, files);
+  }
+
+  function openDestination(destination: PaneDestination, overrideThreadId: string | undefined, persist: boolean, files?: DesignFiles): void {
+    const { rail: kind, target } = destination;
     const targetThread = overrideThreadId || activeViewerThread();
     if (!targetThread) return;
     if (popout.state()) {
@@ -2654,6 +2670,7 @@ function mountApp(): void {
       closeSecondaryViewer(false);
     }
     activeRailKind = kind;
+    primaryDestination = destination;
     rail.setActive(kind, secondaryRailKind);
     viewerEl.classList.remove("bp-hidden");
     syncRightArea();
@@ -2661,6 +2678,7 @@ function mountApp(): void {
     if (!viewerController) {
       viewerController = mountViewerPane(viewerEl, {
         hub,
+        onPageChange: (page, _label, _file, path) => primaryDestination?.navigate(page, path),
         getThreadId: () => activeViewerThread(),
         closeViewer: () => closeViewer(true, true),
         onError: (msg) => composer.showError(msg),
@@ -2683,12 +2701,13 @@ function mountApp(): void {
       });
     }
     // PR #1367 rule (3): direct destination open replaces active watch without a separate stop first.
-    viewerController.open(kind, targetThread, files ? { ...target, files } : target);
+    viewerController.open(destination.page, targetThread, files ? { ...destination.target, files } : destination.target);
     viewerController.refreshHeader?.();
     scheduleRailRefresh();
   }
 
-  function openSecondaryViewer(kind: string, overrideThreadId?: string, persist = true): void {
+  function openSecondaryViewer(destination: PaneDestination, overrideThreadId?: string, persist = true): void {
+    const kind = destination.rail;
     const targetThread = overrideThreadId || activeViewerThread();
     if (!targetThread || !activeRailKind || kind === activeRailKind) return;
     if (popout.state()) {
@@ -2697,6 +2716,7 @@ function mountApp(): void {
       return;
     }
     secondaryRailKind = kind;
+    secondaryDestination = destination;
     rail.setActive(activeRailKind, secondaryRailKind);
     secondaryViewerEl.classList.remove("bp-hidden");
     splitDividerEl.classList.remove("bp-hidden");
@@ -2705,6 +2725,7 @@ function mountApp(): void {
     if (!secondaryViewerController) {
       secondaryViewerController = mountViewerPane(secondaryViewerEl, {
         hub,
+        onPageChange: (page, _label, _file, path) => secondaryDestination?.navigate(page, path),
         getThreadId: () => activeViewerThread(),
         closeViewer: () => closeSecondaryViewer(true),
         onError: (msg) => composer.showError(msg),
@@ -2714,7 +2735,7 @@ function mountApp(): void {
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, true) } : {}),
       });
     }
-    secondaryViewerController.open(kind, targetThread);
+    secondaryViewerController.open(destination.page, targetThread, destination.target);
     secondaryViewerController.refreshHeader?.();
   }
 
@@ -3010,6 +3031,7 @@ function mountApp(): void {
             thread: earlyId,
             limit: 40,
             have: haveForThread(earlyId),
+            system: true,
             ...askParas(),
           }),
           earlyPushes,
@@ -3363,7 +3385,7 @@ function mountApp(): void {
       const have = haveForThread(threadId);
       let res: ThreadOpenReply;
       try {
-        res = await (preloadedOpen ?? hub.rpc<ThreadOpenReply>("thread.open", { thread: threadId, limit: 40, have, ...askParas() }));
+        res = await (preloadedOpen ?? hub.rpc<ThreadOpenReply>("thread.open", { thread: threadId, limit: 40, have, system: true, ...askParas() }));
       } catch (e) {
         if (preloadedOpen) earlyPushes.clear();
         if (gen === threadGen) {

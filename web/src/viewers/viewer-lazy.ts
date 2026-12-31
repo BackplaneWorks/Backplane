@@ -163,5 +163,6 @@ export function mountViewerPane(
       if (pane) pane.reconcileHas(h); else has = h;
     },
     refreshHeader() { pane?.refreshHeader(); },
+    page: () => pane?.page() ?? "",
   };
 }

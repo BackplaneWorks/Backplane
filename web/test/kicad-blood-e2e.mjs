@@ -1,4 +1,4 @@
-// End-to-end headless browser verification for KiCad Blood Web 2D Editor, SVG EDA icons,
+// End-to-end headless browser verification for Backplane-eCAD Web 2D Editor, SVG EDA icons,
 // interactive editing, and SexyRendr 3D viewer on disposable copies of real KiCad boards.
 //
 // Usage:
@@ -113,7 +113,7 @@ for (const b of boards) {
     $: 'ThreadCreated',
     id: `t-${b.id}`,
     project: `p-${b.id}`,
-    title: `${b.name} KiCad Blood E2E`,
+    title: `${b.name} Backplane-eCAD E2E`,
     env: 'local',
     branch: '',
     worktree: '',
@@ -282,12 +282,12 @@ try {
           const tid = (id) => page.getByTestId(id);
 
           await tid('pair-card').waitFor();
-          await tid('pair-name').fill('KiCad Blood E2E');
+          await tid('pair-name').fill('Backplane-eCAD E2E');
           await tid('pair-request-btn').click();
           await tid('pair-code').waitFor();
           const devPage = await rpc('devices.page', {});
           const row = devPage.result.rows.find(
-            (r) => r.label === 'KiCad Blood E2E' && r.buttons?.some((b) => b.action === 'device-web-approve')
+            (r) => r.label === 'Backplane-eCAD E2E' && r.buttons?.some((b) => b.action === 'device-web-approve')
           );
           await rpc('devices.page.act', row.buttons.find((b) => b.action === 'device-web-approve'));
           await tid('sidebar-list').waitFor();

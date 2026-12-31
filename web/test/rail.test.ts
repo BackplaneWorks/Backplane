@@ -10,6 +10,7 @@ const {
   railBadgeSpec,
   railLayoutEntry,
   railOwnerActive,
+  railShows,
   resolveRailTarget,
   visibleRailEntries,
 } = await import("../src/rail");
@@ -102,4 +103,19 @@ describe("web viewer rail filtering", () => {
 test("Web Split remains available for a standalone PCB", () => {
   expect(pageHasBacking("split", {board:true, schematic:false})).toBe(true);
   expect(pageHasBacking("split", {board:false, schematic:true})).toBe(false);
+});
+
+test("the files of a project of several boards stay open, and System goes back from them", () => {
+  const has = { board: false, schematic: false, mech: false, gerbers: false, system: true };
+  for (const page of ["board", "schematic", "3d", "mech"]) {
+    expect(pageHasBacking(page, has)).toBe(true);
+    expect(pageHasBacking(page, { ...has, system: false })).toBe(false);
+  }
+  expect(pageHasBacking("gerbers", has)).toBe(false);
+  const on = (page: string) => ({ page: () => page });
+  expect(railShows(on("system"), "system", "system")).toBe(true);
+  expect(railShows(on("mech"), "system", "system")).toBe(false);
+  expect(railShows(on(""), "system", "system"), "still loading").toBe(true);
+  expect(railShows(on("mech"), "mech", "mech")).toBe(true);
+  expect(railShows(on("board"), "board", "system")).toBe(false);
 });
