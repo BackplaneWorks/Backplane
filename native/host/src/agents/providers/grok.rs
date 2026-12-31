@@ -16,6 +16,15 @@ pub fn perm(runtime: &str) -> Vec<String> {
 pub fn args(runtime: &str, model: &str, effort: &str) -> Vec<String> {
     let mut v = perm(runtime); if !model.is_empty() { v.push("-m".into()); v.push(model.into()) } v.extend(effort_args(effort)); v.push("stdio".into()); v
 }
+/// What a company's policy takes away, ahead of `agent`: Grok holds a `--deny` rule in every mode, also with `--always-approve`, and in the sessions its agents open.
+/// The model's own service runs the web search, where a rule does not reach: `--disable-web-search` takes that tool out (and the page fetch with it).
+/// `--disallowed-tools` does nothing for `agent stdio`.
+pub fn denied_args(d: &super::Denied) -> Vec<String> {
+    let mut v = vec![];
+    for (no, rule) in [(d.shell, "Bash"), (d.write, "Edit"), (d.search, "WebSearch"), (d.fetch, "WebFetch")] { if no { v.push("--deny".to_string()); v.push(rule.into()) } }
+    if d.search { v.push("--disable-web-search".into()) }
+    v
+}
 /// Grok.asks: whether tool requests go to the person (every mode but full access).
 pub fn asks(runtime: &str) -> bool { matches!(runtime, "approval-required" | "auto-accept-edits" | "auto") }
 /// MS.Proto.gone / install for grok
@@ -34,7 +43,7 @@ impl Driver for GrokDriver {
     fn env(&self, _a: &TurnIn) -> Vec<(String, String)> {
         vec![("GROK_MCP_RECURSIVE_CONFIG_WATCH".into(), "false".into())]
     }
-    fn argv(&self, a: &TurnIn) -> Vec<String> { args(&a.runtime, &a.model, &a.effort) }
+    fn argv(&self, a: &TurnIn) -> Vec<String> { [denied_args(&a.denied), args(&a.runtime, &a.model, &a.effort)].concat() }
     fn start(&mut self, a: &TurnIn) -> Vec<String> {
         self.turn = AcpTurn { cwd: a.cwd.clone(), mcp: a.mcp_url.clone(), prompt: a.prompt.clone(), text: a.text.clone(), session: a.session.clone(), ask: asks(&a.runtime), servers: a.mcp.acp.clone(), model: if a.model == "default" { String::new() } else { a.model.clone() } };
         vec![acp::init()]

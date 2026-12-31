@@ -27,6 +27,15 @@ fn words(v: &[String]) -> String { v.join(" ") }
     crate::mcpx::toml::parse(&of("auto", "", ALL).1).unwrap();
 }
 
+#[test] fn grok_loses_what_the_policy_takes_in_every_mode() {
+    let argv = |m, d| words(&providers::driver("grok").unwrap().driver.argv(&turn(m, d)));
+    assert_eq!(MODES.map(|m| argv(m, NONE)), ["--permission-mode default agent stdio", "--permission-mode acceptEdits agent stdio", "--permission-mode auto agent stdio", "agent --always-approve stdio"]);
+    for m in MODES {
+        assert_eq!(argv(m, ALL), format!("--deny Bash --deny Edit --deny WebSearch --deny WebFetch --disable-web-search {}", argv(m, NONE)));
+        assert_eq!(argv(m, Denied { fetch: true, ..NONE }), format!("--deny WebFetch {}", argv(m, NONE)));
+    }
+}
+
 /// A turn as a routine's message comes, not through `turn.start`.
 async fn go(hub: &Arc<Hub>, ag: &Arc<Agents>, n: usize) {
     let from = len(hub).await; ag.deliver(T1, &format!("m-pa{n}"), "zq go", None, vec![]).await.unwrap();
