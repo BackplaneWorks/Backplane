@@ -869,6 +869,7 @@ struct SolidCore {
     back: raster::Backdrop,
     renderer: RendererMode,
     asked: (usize, usize),
+    asked_draft: bool,
     latest: u64,
     on_screen: u64,
     floor: u64,
@@ -879,7 +880,7 @@ impl SolidCore {
             probe: String::new(), lit: None, mesh: None, key: String::new(), cam: None, touched: false, fit_aspect: 0.0,
             fitted: ([0.0; 3], 0.0), refined: Vec::new(), view_rev: 0, image: None, image_key: String::new(),
             image_size: (0, 0), image_view_rev: 0, image_gen: 0, retired: Vec::new(), frames: 0, born: Vec::new(),
-            parts: (0, 0), prev: None, restored: None, back: raster::Backdrop::DARK, renderer: RendererMode::current(), asked: (0, 0), latest: 0, on_screen: 0, floor: 0,
+            parts: (0, 0), prev: None, restored: None, back: raster::Backdrop::DARK, renderer: RendererMode::current(), asked: (0, 0), asked_draft: false, latest: 0, on_screen: 0, floor: 0,
         }
     }
     /// Retire the current image and clear all image metadata so a new source never paints or caches the previous model's pixels.
@@ -1054,6 +1055,7 @@ impl SolidCore {
         let (mesh, cam) = (self.drawn()?, self.cam?);
         let (w, h) = target_px(panel_wh_sf.0, panel_wh_sf.1, panel_wh_sf.2, draft, draft_scale)?;
         self.asked = (w, h);
+        self.asked_draft = draft;
         Some((self.key.clone(), mesh, cam, self.view_rev, w, h))
     }
 }
@@ -1448,7 +1450,13 @@ impl Render for SolidPage {
         let [pw, ph, sf, _, _] = *self.size.lock().unwrap_or_else(|e| e.into_inner());
         // the model was fitted before the panel's size was known: an untouched camera is fitted again to the real shape
         if let Some(m) = self.core.mesh.clone() { if pw > 0.0 && ph > 0.0 && !self.core.touched && aspect_changed(self.core.fit_aspect, pw / ph) { self.core.fit_aspect = pw / ph; self.core.cam = Some(Camera::fit_to(m.center, m.radius, self.core.fit_aspect)); self.core.fitted = (m.center, m.radius); self.core.bump_view(); self.ask_render(false); } }
-        if self.core.mesh.is_some() { if let Some(want) = target_px(pw, ph, sf, false, self.draft_scale) { if self.drag.is_none() && want != self.core.asked && self.core.asked.0.saturating_mul(2) != want.0 { self.ask_render(false); } } }
+        if self.core.mesh.is_some() && self.drag.is_none()
+            && let Some(want) = target_px(pw, ph, sf, false, self.draft_scale)
+        {
+            // A half-width draft gets its full picture on settle. A move to a 2× screen has no settle.
+            let settling = self.core.asked_draft && self.core.asked.0.saturating_mul(2) == want.0;
+            if want != self.core.asked && !settling { self.ask_render(false); }
+        }
         // the model is here and its first picture is being drawn (a big board on a machine without a usable GPU: a second or two): said, not blank
         let stage = { let t = self.stage_text(); if t.is_empty() && self.core.image.is_none() && self.core.mesh.is_some() { trs(DRAWING) } else { t } };
         let making_other = self.stage.as_ref().is_some_and(|s| s.key != self.core.key);
@@ -1703,6 +1711,48 @@ mod tests {
     }
     fn dummy_img(w: usize, h: usize) -> std::sync::Arc<gpui::RenderImage> {
         super::to_image(vec![0x7fu8; w * h * 4], w, h).unwrap()
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_model_requests_one_picture_per_display_scale_change() {
+        let mut command = crate::screens::size_matrix::child("viewers::solid::tests::moving_the_model_between_screens", &crate::tmp::dir("model-screens"));
+        let out = command.env("BACKPLANE_SOLID_RENDERER", "cpu").output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "a_model_requests_one_picture_per_display_scale_change runs it with its own headless display"]
+    fn moving_the_model_between_screens() {
+        use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, point, size, px};
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(300.)));
+            let handle = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| {
+                cx.new(|cx| {
+                    let mut page = super::SolidPage::new(cx);
+                    page.core.apply_scene("2|/proj|".into(), Some(dummy_layers()), true, true, 0, 0, 0, (400., 300.));
+                    page.inline_controls = false;
+                    page
+                })
+            }).unwrap();
+            let mut prev = 0;
+            let mut got = vec![];
+            for sf in [1., 1.5, 1., 2., 2., 1.25, 1.75, 1.] {
+                gpui::set_headless_scale(sf);
+                gpui::AnyWindowHandle::from(handle).update(cx, |_, w, cx| {
+                    w.bounds_changed(cx);
+                    for _ in 0..8 { w.refresh(); w.draw(cx).clear(); }
+                }).unwrap();
+                handle.update(cx, |page, _, _| {
+                    let n = page.core.latest;
+                    got.push((page.core.asked, n-prev));
+                    prev = n;
+                }).unwrap();
+            }
+            assert_eq!(got, vec![((400,300),1),((600,450),1),((400,300),1),((800,600),1),((800,600),0),((500,375),1),((700,525),1),((400,300),1)]);
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
     }
     #[test] fn a_cached_board_waits_for_a_visible_fallback_viewport() {
         let mut core = super::SolidCore::new();
