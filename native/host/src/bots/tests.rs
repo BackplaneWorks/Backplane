@@ -1689,3 +1689,18 @@ async fn r96_zone_distinguishes_a_typo_from_a_cold_rule() {
     assert!(z.rule("Asia/Tokyo").is_some());
     assert!(sched_text::row(&z,&w.routines["bad"],now_s()).when.contains(bad));
 }
+
+#[tokio::test]
+async fn r96_sleeping_ticker_notices_a_new_appointment() {
+    let (hub,bots,_) = start("routine-clock", "").await;
+    let ada = bot(&hub, "ada").await;
+    bots.start_ticker();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let now = now_s();
+    let events = [json!({"$":"RoutineSet","id":"early","bot":ada,"on":true,"at":now,"prompt":"soon"}),
+        json!({"$":"RoutinePlan","id":"early","once":now+2,"tz":"UTC","kind":"remind","at":now})];
+    hub.commit_many(&events).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5),
+        until(&hub, |l| l.iter().any(|e| e["$"]=="Reminded" && e["id"]=="early"))).await.unwrap();
+    assert_eq!(log(&hub).iter().filter(|e| e["$"]=="RoutineFired" && e["id"]=="early").count(),1);
+}

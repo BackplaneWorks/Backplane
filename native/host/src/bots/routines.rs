@@ -77,6 +77,17 @@ pub(super) fn unknown_zone(zone: &str, lang: &str) -> String {
     crate::present::layout::catalog_text("routine.zone.unknown", lang).unwrap().replace("{zone}", zone)
 }
 
+#[derive(Default)]
+struct ScheduleChanged(tokio::sync::Notify);
+impl crate::api::Observer for ScheduleChanged {
+    fn committed(&self, _: &Arc<crate::hub::Hub>, events: &[Value], _: u32) {
+        if events.iter().any(|e| matches!(e["$"].as_str(), Some("RoutineSet" | "RoutinePlan" | "RoutineDeleted"))) {
+            // A stored permit also covers a commit racing the scan or the sleep.
+            self.0.notify_one();
+        }
+    }
+}
+
 impl Bots {
     // A cold rule cache is not evidence of a typo. Resolve an explicit name
     // before taking the world read lock, including aliases installed by the OS.
@@ -278,16 +289,27 @@ impl Bots {
     /// The minute tick, and a wake for a routine whose time comes between two ticks
     pub fn start_ticker(self: &Arc<Self>) {
         if crate::copy::on() || crate::guard::safe() { return } // nothing runs by itself on a copy of a log, or in safe mode
+        let changed = Arc::new(ScheduleChanged::default());
+        self.hub.register_observer(changed.clone());
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
+            let mut minute = (now_s() / 60 + 1) * 60;
             loop {
                 let Some(b) = me.upgrade() else { return };
-                let now = now_s(); let minute = (now / 60 + 1) * 60;
+                let now = now_s();
+                if minute > now + 60 { minute = (now / 60 + 1) * 60; }
                 let at = match b.soon(now, minute).await { 0 => minute, t => t };
                 drop(b);
-                tokio::time::sleep(std::time::Duration::from_secs(at.saturating_sub(now_s()).max(1))).await;
+                tokio::select! {
+                    _ = changed.0.notified() => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(at.saturating_sub(now_s()))) => {}
+                }
                 let Some(b) = me.upgrade() else { return };
-                b.tick_at(now_s()).await;
+                let now = now_s();
+                // A deadline may already have passed during the commit.
+                b.tick_at(now).await;
+                if now < minute { continue }
+                minute = (now / 60 + 1) * 60;
                 b.mail_due(now_s()).await;
                 b.queues_due().await;
                 b.done_tick().await;
