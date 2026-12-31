@@ -488,12 +488,13 @@ which a sequence number alone would miss.
 - `h` is an opaque string (16 hex characters now); compare it, never parse it. Each `Entry` in these replies carries its own `h`.
 - `have` is an object of the parts held: `{"<key>": "<h>", …}`. Leave out what is not held. Keys are given per method below.
 
-### `thread.open {thread, limit?=40, have?}` (feature `open`; a page holds at most 32 entries, as `thread.entries`: `Model::page`)
+### `thread.open {thread, limit?=40, have?, system?}` (feature `open`; a page holds at most 32 entries, as `thread.entries`: `Model::page`)
 Subscribes to the thread (as `subscribe {topic:"thread"}`) and answers its newest page and its panels in one reply:
 `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h}`.
 - `have` keys: `"@thread"`, `"@ids"`, `"@work"`, `"@queue"`, `"@buy"`, `"@rail"`, and each held entry's id (`"<entryId>": "<h>"`).
 - A field is present only when the client's hash for it differs or is missing; `h` holds every part's hash in the same keys (`{"@thread": …, "@ids": …, …}`), so the
   client stores them for the next `have`. Entries are keyed by their own id and `h`.
+- `system: true`: the app has the System page, so `rail` lists it (as `viewer.rail`).
 - `ids`: the newest page's entry ids, oldest → newest. `entries`: only the entries of that page the client does not hold as they are (new, or changed). The client draws the
   page as `ids` mapped through its held entries and these. `next`: the cursor for older pages (`thread.entries {before}`), as today.
 - `thread`, `work`, `queue`, `buy`, `rail` are what `thread.entries`' `thread`, `thread.work`, `thread.queue`, `thread.buy` and `viewer.rail` answer today. `thread.picker`

@@ -7,7 +7,7 @@ func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } 
 
 Tr.lang = "en"
 let systems = try! JSONDecoder().decode([DBoardSystem].self, from: Data("""
-[{"title":"Stack","sch":"sys.kicad_mbsch","asm":"3d/sys.kicad_mbasm","asm_missing":true,
+[{"title":"Stack","sch":"sys.kicad_mbsch","asm":"3d/sys.kicad_mbasm","asm_missing":true,"asm_rel":"3d/sys.kicad_mbasm",
               "unread":[{"file":"a.kicad_mbsch","why":"cut"},{"file":"b.kicad_mbasm","why":"other"},{"file":"c.kicad_mbasm","why":"closed"}],
               "boards":[{"title":"Main","path":"main/main.kicad_pcb","rel":"main/main.kicad_pcb","placed":2},
                 {"title":"Gone","path":"gone/gone.kicad_pcb","rel":"","missing":true},
@@ -21,6 +21,7 @@ check(b.map(\.name) == ["Main ×2", "Gone", "Far", "Odd"], "names", b.map(\.name
 check(b.map(\.note) == ["", "Missing", "Outside this project's folder", ""], "notes", b.map(\.note))
 check(b[1].path == "gone/gone.kicad_pcb", "a missing board keeps its path", b[1].path)
 check(systems[0].paths == "sys.kicad_mbsch · 3d/sys.kicad_mbasm", "paths", systems[0].paths)
+check(systems.map(\.asmRel) == ["3d/sys.kicad_mbasm", ""], "the assembly opens by its path, and not from a hub that sends none", systems.map(\.asmRel))
 check(systems[0].troubles == [
     "a.kicad_mbsch could not be read: the file is not complete",
     "b.kicad_mbasm could not be read: it is not a multi-board file KiCad can read",

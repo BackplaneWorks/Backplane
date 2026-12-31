@@ -1,4 +1,4 @@
-//! Native zero-wxWidgets KiCad Blood+GPUI embedded viewer adapter for Backplane (`--features kicad-blood`).
+//! Native zero-wxWidgets Backplane-eCAD+GPUI embedded viewer adapter for Backplane (`--features kicad-blood`).
 //!
 //! Replaces `kicad_pane.rs`'s X11/Win32/macOS wxWidgets window-reparenting and XShape hole-cutting
 //! with a direct GPUI `Entity<KicadBloodPane>` drawn inside Backplane's own scene graph and wired

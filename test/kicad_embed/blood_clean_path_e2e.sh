@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify Backplane + KiCad Blood works end-to-end with ZERO regular C++ KiCad installed.
+# Verify Backplane + Backplane-eCAD works end-to-end with ZERO regular C++ KiCad installed.
 # Hides system /usr/bin/kicad{,-cli} via bwrap when present, scrubs PATH/HOME/env, and runs
 # Blood CLI exports + live backplane-hub RPC/MCP checks across disposable copies of real boards.
 #

@@ -6,7 +6,7 @@ layers, stackup) becomes one record with its references resolved, so generated
 names, dictionary numbering and file order do not matter but everything a
 manufacturer would read does. Coordinates must agree within 2 nm.
 
-A copy of KiCad Blood's test/parity/interchange_diff.py (GPL-3.0-or-later), without its default boards.
+A copy of Backplane-eCAD's test/parity/interchange_diff.py (GPL-3.0-or-later), without its default boards.
 
 usage: interchange_diff.py BLOOD_CLI [ipc2581|odb] [-v] BOARD...
 """

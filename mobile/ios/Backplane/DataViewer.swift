@@ -642,7 +642,7 @@ struct DataViewerView: View {
                 case "Diff": DataDiffTab(client: client, thread: thread)
                 case "Review": DataReviewTab(client: client, thread: thread)
                 case "Mech": DataMechTab(client: client, thread: thread, open: target?.tab == "Mech" ? target!.path : nil, go: goLive)
-                case "System": DataSystemTab(systems: files?.systems) { rel in target = ("Board", rel); tab = "Board"; railState = railState.onLocalSelect() }
+                case "System": DataSystemTab(systems: files?.systems, openAssembly: { rel in target = ("Mech", rel); tab = "Mech"; railState = railState.onLocalSelect() }) { rel in target = ("Board", rel); tab = "Board"; railState = railState.onLocalSelect() }
                 case "Files": DataFilesTab(
                     client: client,
                     thread: thread,
@@ -781,9 +781,10 @@ struct DataViewerView: View {
     }
 }
 
-/// The project's multi-board systems as a list: the schematic and the 3D assembly are drawn by the desktop app. A press opens a board.
+/// The project's multi-board systems as a list. A press opens a board, or the 3D assembly on the Mech tab.
 struct DataSystemTab: View {
     let systems: [DBoardSystem]?
+    let openAssembly: (String) -> Void
     let open: (String) -> Void
     var body: some View {
         if let systems {
@@ -793,7 +794,6 @@ struct DataSystemTab: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        Text(Tr.k("gpui.c.system.desktop")).dui(13).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 14).padding(.vertical, 10)
                         ForEach(Array(systems.enumerated()), id: \.offset) { i, s in
                             // One stack for a whole system: a board's row is known by its place, which is the same in each system, and the lazy
                             // stack must not see two rows with one id.
@@ -806,6 +806,13 @@ struct DataSystemTab: View {
                                     if s.boards.isEmpty && s.unread.isEmpty { Text(Tr.k("gpui.c.system.no.boards")).dui(13).foregroundStyle(BackplaneDesign.dim) }
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10)
+                                if !s.asmRel.isEmpty {
+                                    Button { openAssembly(s.asmRel) } label: {
+                                        Text(Tr.k("gpui.c.system.assembly")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.accent)
+                                            .padding(.horizontal, 14).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain).accessibilityIdentifier("data.system.\(i).assembly")
+                                }
                                 ForEach(Array(s.boards.enumerated()), id: \.offset) { _, b in row(b, system: i) }
                             }
                         }

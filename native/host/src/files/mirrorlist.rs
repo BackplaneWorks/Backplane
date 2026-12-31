@@ -32,7 +32,7 @@ pub struct Kind { pub name: &'static str, pub max: usize, pub max_file: u64, pub
 
 /// Which files a cut list keeps: the design documents first, then libraries and models, then outputs and the rest.
 pub fn rank(rel: &str) -> u8 {
-    const DOCS: &[&str] = &[".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_prl", ".kicad_dru", ".kicad_wks", ".sc", ".solidcraft", ".prjpcb", ".pcbdoc", ".schdoc", ".outjob", ".prjpcbstructure", ".fab.json", ".backplane.json"];
+    const DOCS: &[&str] = &[".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_prl", ".kicad_dru", ".kicad_wks", ".kicad_mbsch", ".kicad_mbasm", ".sc", ".solidcraft", ".prjpcb", ".pcbdoc", ".schdoc", ".outjob", ".prjpcbstructure", ".fab.json", ".backplane.json"];
     const MODELS: &[&str] = &[".kicad_sym", ".kicad_mod", ".schlib", ".pcblib", ".intlib", ".step", ".stp", ".stpx", ".stpz", ".stepz", ".step.gz", ".stp.gz", ".osd", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb"];
     let low = rel.to_ascii_lowercase(); let (dirs, name) = low.rsplit_once('/').unwrap_or(("", &low));
     if DOCS.iter().any(|x| name.ends_with(x)) || matches!(name, "fp-lib-table" | "sym-lib-table" | "design-rules") { return 0 }

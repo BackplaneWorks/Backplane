@@ -225,7 +225,7 @@ fn tokio_cmd_inner<S: AsRef<OsStr>>(kind: Kind, program: S, lower_qos: bool) -> 
     c
 }
 
-/// Names a regular kicad-cli for KiCad Blood's CLI to hand work to. No child gets it, the hub's own included: what Blood
+/// Names a regular kicad-cli for Backplane-eCAD's CLI to hand work to. No child gets it, the hub's own included: what Blood
 /// cannot do is said, never done by another KiCad unnoticed.
 const KICAD_BRIDGE: &str = "BLOOD_KICAD_BRIDGE";
 

@@ -10,7 +10,7 @@ import org.junit.Test
 /** The System tab's list from the hub's `viewer.files` reply (`systems`), and its tab from `viewer.rail`. */
 class ViewerSystemTest {
     private val systems = ViewerSystem.parse(JSONArray(
-        """[{"title":"Stack","sch":"sys.kicad_mbsch","asm":"3d/sys.kicad_mbasm","asm_missing":true,
+        """[{"title":"Stack","sch":"sys.kicad_mbsch","asm":"3d/sys.kicad_mbasm","asm_missing":true,"asm_rel":"3d/sys.kicad_mbasm",
               "unread":[{"file":"a.kicad_mbsch","why":"cut"},{"file":"b.kicad_mbasm","why":"other"},{"file":"c.kicad_mbasm","why":"closed"}],
               "boards":[{"title":"Main","path":"main/main.kicad_pcb","rel":"main/main.kicad_pcb","placed":2},
                 {"title":"Gone","path":"gone/gone.kicad_pcb","rel":"","missing":true},
@@ -37,6 +37,7 @@ class ViewerSystemTest {
 
     @Test fun each_file_that_cannot_be_read_says_why() {
         assertEquals("sys.kicad_mbsch · 3d/sys.kicad_mbasm", systems[0].paths)
+        assertEquals("the assembly opens by its path, and not from a hub that sends none", listOf("3d/sys.kicad_mbasm", ""), systems.map { it.asmRel })
         assertEquals(
             listOf(
                 "a.kicad_mbsch could not be read: the file is not complete",

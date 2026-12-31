@@ -2204,6 +2204,21 @@ async fn sidebar_sections_parity_and_shared_join_cache() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// The web client draws the rail that comes with the thread: it lists the System page at once when the client says it has one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_opens_with_the_system_page_in_its_rail() {
+    let t = crate::plat::tmp::dir("open-system"); let root = t.join("sys"); std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("sys.kicad_mbsch"), r#"(kicad_mbsch (title "Rover") (module "main" (pcb "main/main.kicad_pcb")))"#).unwrap();
+    let root = root.to_string_lossy().into_owned();
+    let more = [json!({"$":"ProjectCreated","id":"p9","title":"sys","root":root,"at":1700000040}), json!({"$":"ThreadCreated","id":"t9","project":"p9","title":"Sys","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000041})].map(|l| format!("{l}\n")).concat();
+    let (_h, port) = up_with("open-system", &more).await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let row = |r: &Value| r["result"]["rail"]["rail"].as_array().unwrap().iter().any(|e| e["id"] == "system");
+    let r = ask(&mut ws, 1, "thread.open", json!({"thread":"t9","system":true})).await;
+    assert!(row(&r) && r["result"]["rail"]["has"]["system"] == true, "{r}");
+    let r = ask(&mut ws, 2, "thread.open", json!({"thread":"t9"})).await;
+    assert!(!row(&r), "a client without the page gets no row for it: {r}");
+}
+
 /// A project whose drive is gone: the list of projects comes with every project in it, and its thread opens with the viewer's pages offered. A line answers its
 /// requests one after another, so each of these held everything the page or the phone asked for next.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

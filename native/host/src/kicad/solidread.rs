@@ -3,7 +3,7 @@
 //! into the cache only when it worked. Kinds: 2 a board with its parts, 3 bare, 4 with its outer copper too.
 use super::plot::Plot;
 use super::stepglb::{self, Mesher, Ran};
-use super::{glb, plotgen, solid};
+use super::{glb, plotgen, sexpr, solid};
 
 #[derive(Debug)]
 pub struct Got { pub code: i32, pub text: String, pub plot: Option<Plot> }
@@ -11,6 +11,29 @@ fn fail(text: String) -> Got { Got { code: 3, text, plot: None } }
 
 /// Pv.is_step
 pub fn is_step(p: &str) -> bool { [".step", ".stp", ".STEP", ".STP"].iter().any(|e| p.ends_with(e)) }
+/// A multi-board 3D assembly: its boards, placed by their connectors, become one STEP (the engine's `multiboard export-step`), meshed as any other.
+pub fn is_assembly(p: &str) -> bool { p.ends_with(".kicad_mbasm") }
+/// The board files an assembly places, each once, as absolute paths.
+pub fn assembly_boards(path: &str) -> Vec<std::path::PathBuf> {
+    let Ok(b) = std::fs::read(path) else { return vec![] };
+    if sexpr::forms(&b).is_none() { return vec![] }
+    let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new(""));
+    let mut out: Vec<std::path::PathBuf> = vec![];
+    for i in sexpr::parse(&b).all("board_instance") {
+        let named = i.attr("pcb").trim();
+        if named.is_empty() { continue }
+        let named = if cfg!(windows) { named.to_owned() } else { named.replace('\\', "/") };
+        let p = base.join(named);
+        if !out.contains(&p) { out.push(p) }
+    }
+    out
+}
+/// Why an assembly is not drawn for a project in `root`: a board of it lies outside, links followed. None when all are inside, or there is no root.
+pub fn assembly_refusal(root: &str, path: &str) -> Option<String> {
+    let root = crate::plat::fs::canonicalize(std::path::Path::new(root)).ok().filter(|_| !root.is_empty())?;
+    let out = assembly_boards(path).into_iter().find(|b| crate::plat::fs::canonicalize(b).is_ok_and(|b| !b.starts_with(&root)))?;
+    Some(format!("{} is outside this project's folder, so the assembly is not shown. Move the board into the project or open the project that holds both.", out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+}
 /// SolidCraft designs and non-STEP/GLB CAD/mesh files supported by the desktop SolidCraft pane.
 pub fn is_other_cad(p: &str) -> bool {
     let l = p.to_ascii_lowercase();
@@ -129,13 +152,19 @@ fn cad_to_cached_glb(path: &str) -> Option<String> {
 /// FS.revision with Pv.cache.revision: the exact revision of a file as a name ("" when it has none)
 fn revision(path: &str) -> String {
     use crate::plat::fs::MetadataExt;
-    match std::fs::metadata(path) { Ok(m) => format!("{}.{}.{}.{}.{}.{}.{}", m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()), Err(_) => String::new() }
+    let one = |p: &std::path::Path| match std::fs::metadata(p) { Ok(m) => format!("{}.{}.{}.{}.{}.{}.{}", m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()), Err(_) => String::new() };
+    let own = one(std::path::Path::new(path));
+    if own.is_empty() || !is_assembly(path) { return own }
+    // an assembly's model is as old as its boards: theirs hashed, as a name holds only so many letters
+    let boards: Vec<String> = assembly_boards(path).iter().map(|b| one(b)).collect();
+    format!("{own}.{:08x}", stepglb::fnv(&boards.join("|")))
 }
 /// `name` in the folder `dir`, with the system's separator (a Windows cache is `C:\\...\\models\\name`, one path to the hub and its tools alike)
 fn in_dir(dir: &str, name: &str) -> String { std::path::Path::new(dir).join(name).to_string_lossy().into_owned() }
 /// Pv.step.out, Pv.board.out.recipe: a model's name in the cache, with the source's exact revision unhashed
 pub fn cached(dir: &str, path: &str, rev: &str, step: bool, bare: bool, full: bool) -> String {
     let name = if step { format!("step7p-{}.{rev}.normal.glb", stepglb::fnv(path)) }
+        else if is_assembly(path) { format!("assembly-v1-{}.{rev}.glb", stepglb::fnv(path)) }
         else if full { format!("board-full-outer-v1-{}{}.{rev}.glb", if bare { "bare-" } else { "parts-" }, stepglb::fnv(path)) }
         else { format!("board-{}.{rev}.glb", stepglb::fnv(&format!("{}{path}", if bare { "bare3|" } else { "parts3|" }))) };
     in_dir(dir, &name)
@@ -219,6 +248,7 @@ pub fn stage_name(path: &str) -> String {
 }
 /// Pv.glb.staged: the export, in a folder of its own, promoted to `out` only when it worked; the folder goes either way
 fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, tools: &[Mesher], detail: stepglb::Detail, on: Option<&mut dyn FnMut(Streamed)>) -> Ran {
+    if is_assembly(path) && cli.is_empty() { return Ran { code: 127, out: "a multi-board assembly needs Backplane-eCAD on this machine: install it in Settings, KiCad".into() } }
     if !step && cli.is_empty() { return Ran { code: 127, out: "KiCad is not installed on this machine (no kicad-cli): get it from kicad.org/download or its package manager".into() } }
     if let Some(d) = std::path::Path::new(out).parent() { let _ = std::fs::create_dir_all(d); }
     let Ok(dir) = stepglb::stage(out, "export-") else { return Ran { code: 3, out: "Unable to create model staging directory".into() } };
@@ -231,6 +261,13 @@ fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, 
             stepglb::Event::Part { leaves, glb, .. } => if let Some((tris, faces, same)) = std::fs::read(&glb).ok().and_then(|b| part_tris(&b)) { f(Streamed::Part { tris, faces, same, leaves }) },
         } };
         stepglb::convert_streaming(tools, path, &at, Some(detail), true, Some(&mut each))
+    } else if is_assembly(path) {
+        let solid = dir.join("assembly.step").to_string_lossy().into_owned();
+        let made = stepglb::run_merged(&[cli, "multiboard", "export-step", "-o", &solid, path], true, &super::blood::model_env(cli));
+        if made.code != 0 { made } else {
+            let meshed = stepglb::convert_streaming(tools, &solid, &at, Some(detail), true, None);
+            if meshed.code != 0 { meshed } else { Ran { code: 0, out: made.out } } // what the export warned of is the model's note
+        }
     } else {
         let a = flags(bare, full, &at, path);
         let mut argv = vec![cli]; argv.extend(a.iter().map(String::as_str));
@@ -382,6 +419,33 @@ mod tests {
         assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, false, true), c(format!("board-full-outer-v1-parts-{}.{r}.glb", stepglb::fnv("/p/b.kicad_pcb"))));
         assert_eq!(cached("/c", "/p/a.step", r, true, false, false), c(format!("step7p-{}.{r}.normal.glb", stepglb::fnv("/p/a.step"))));
         assert_eq!(glb_of(2, "/p/own.glb"), "/p/own.glb");
+    }
+    fn assembly(d: &std::path::Path, boards: &[&str]) -> String {
+        let p = d.join("s.kicad_mbasm");
+        let each: String = boards.iter().enumerate().map(|(i, b)| format!("(board_instance \"b{i}\" (pcb \"{b}\"))")).collect();
+        std::fs::write(&p, format!("(kicad_mbasm (version 1) {each})")).unwrap(); p.to_string_lossy().into_owned()
+    }
+    #[test] fn an_assembly_is_made_again_when_one_of_its_boards_changes() {
+        let d = work("mbasm"); std::fs::create_dir(d.join("a")).unwrap();
+        std::fs::write(d.join("a/a.kicad_pcb"), "one").unwrap(); std::fs::write(d.join("b.kicad_pcb"), "one").unwrap();
+        let p = assembly(&d, &["a/a.kicad_pcb", "b.kicad_pcb", "a\\\\a.kicad_pcb"]);
+        assert_eq!(assembly_boards(&p).len(), if cfg!(windows) { 3 } else { 2 }, "a board placed twice counts once");
+        let was = glb_of(2, &p);
+        assert_eq!(was, glb_of(2, &p));
+        std::fs::write(d.join("b.kicad_pcb"), "changed").unwrap();
+        assert_ne!(was, glb_of(2, &p));
+    }
+    #[test] fn an_assembly_with_a_board_outside_the_project_is_refused_by_name() {
+        let d = work("mbasm-out"); std::fs::create_dir(d.join("p")).unwrap();
+        std::fs::write(d.join("far.kicad_pcb"), "x").unwrap(); std::fs::write(d.join("p/in.kicad_pcb"), "x").unwrap();
+        let root = d.join("p"); let r = root.to_string_lossy().into_owned();
+        assert_eq!(assembly_refusal(&r, &assembly(&root, &["in.kicad_pcb", "gone.kicad_pcb"])), None);
+        assert!(assembly_refusal(&r, &assembly(&root, &["in.kicad_pcb", "../far.kicad_pcb"])).unwrap().contains("far.kicad_pcb"));
+    }
+    #[test] fn without_the_engine_an_assembly_says_what_it_needs() {
+        let d = work("mbasm-none"); let p = assembly(&d, &["b.kicad_pcb"]);
+        let g = read_streaming(2, &p, "", &[], &d.join("i").to_string_lossy(), None, false, None);
+        assert!(g.code == 3 && g.text.contains("Backplane-eCAD"), "{g:?}");
     }
     #[test] fn a_steps_mesh_is_found_by_its_content_from_any_copy_and_an_old_name_is_taken_over() {
         let d = crate::plat::tmp::dir("stepc");

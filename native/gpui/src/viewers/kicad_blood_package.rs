@@ -3,7 +3,7 @@
 //! moved with every change. Looked for on this computer's own disk, never where a hub says (a hub may be another machine's).
 use std::path::{Path, PathBuf};
 
-/// The commit of KiCad Blood in this program (build.rs, from Cargo.toml).
+/// The commit of Backplane-eCAD in this program (build.rs, from Cargo.toml).
 pub const COMMIT: &str = env!("BACKPLANE_BLOOD_COMMIT"); // i18n-ok: a build variable
 
 #[derive(Debug, PartialEq, Clone)]

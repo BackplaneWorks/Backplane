@@ -36,7 +36,7 @@ fn take_array(page: &mut Value, key: &str) -> Vec<Value> {
 /// Maximum log delta lines scanned to prove a thread was untouched since `sinceSeq`.
 const THREAD_FAST_SCAN_MAX: u64 = 512;
 
-/// `thread.open {thread, limit?, have?, sinceSeq?, epoch?, paras?}` → `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h?, seq, epoch, unchanged?, paras?}`:
+/// `thread.open {thread, limit?, have?, sinceSeq?, epoch?, paras?, system?}` → `{sub, thread?, ids?, entries, next?, work?, queue?, buy?, rail?, h?, seq, epoch, unchanged?, paras?}`:
 /// subscribes (as `subscribe {topic:"thread"}`) and answers the newest page and the panels, each part only when the client's hash for it differs.
 /// When `epoch` matches `hub.epoch`, `sinceSeq` is valid, the thread is local and idle, and no log line since `sinceSeq` touched `thread`, returns
 /// `{sub, seq, epoch, unchanged: true, entries: []}` immediately without re-reading entries or panels.
@@ -109,7 +109,9 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     let mut panels = serde_json::Map::new();
     for (key, m) in [("work", "thread.work"), ("queue", "thread.queue"), ("buy", "thread.buy"), ("rail", "viewer.rail")] {
         // a panel this thread has none of (no folder for a rail) is null, never a failed open
-        let v = call(hub, c, m, &json!({"thread": th}), is_browser).await.unwrap_or(Value::Null);
+        let mut q = json!({"thread": th});
+        if key == "rail" && p["system"] == true { q["system"] = json!(true) } // the app has the System page (as `viewer.rail`)
+        let v = call(hub, c, m, &q, is_browser).await.unwrap_or(Value::Null);
         panels.insert(key.into(), v);
     }
     let final_seq = hub.store.len() as u64;

@@ -51,6 +51,12 @@ pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
         };
         return Stamp { rev: format!("{}{}", super::gerber::set_stamp_in(std::path::Path::new(a), root), b_rev), ok: true }
     }
+    // an assembly shows its boards: a save of one is a change of it
+    if solidread::is_assembly(path) {
+        let mut own = file_stamp(path);
+        if own.ok { for b in solidread::assembly_boards(path) { own.rev.push_str(&format!("|{}", file_stamp(&b.to_string_lossy()).rev)); } }
+        return own
+    }
     // A formatting-only project save changes a schematic plot too.
     if path.ends_with(".kicad_sch") {
         if let Some(pro) = plotread::schematic_project(std::path::Path::new(path), root) {
@@ -110,6 +116,7 @@ pub fn stage_text(kind: u32, file: &str, native: bool, cached: bool, tools: &[st
     if native { return format!("Making the board's 3D model from {name}…") }
     if cached || path.ends_with(".glb") { return format!("Reading {name}…") }
     if solidread::is_step(path) { return if tool.is_empty() { format!("Meshing {name}…") } else { format!("Meshing {name} with {tool}…") } }
+    if solidread::is_assembly(path) { return format!("Putting the boards of {name} together…") }
     let _ = kind; format!("Exporting the board's 3D model with KiCad (kicad-cli)…")
 }
 /// Whether a failed plot/3D read (`none`) is retryable by the client (missing files, unsupported formats and permission errors are permanent).
@@ -1161,7 +1168,9 @@ impl Plots {
         let f = file.to_string();
         if solid_kind(kind) {
             let infos = self.infos(ky);
-            let (cli, home) = (super::ipc::runtime(hub).await.cli, self.home.clone());
+            let assembly = solidread::is_assembly(file);
+            if let Some(no) = assembly.then(|| solidread::assembly_refusal(root, file)).flatten() { return Some((3, no, None)) }
+            let (cli, home) = (if assembly { super::ipc::assembly_cli(hub).await } else { super::ipc::runtime(hub).await.cli }, self.home.clone());
             // a STEP not meshed yet streams: its parts go out as they are meshed, its whole model after them replaces them. A refined one
             // (zoomed in on) does not: the model on show stays until the finer one replaces it
             let focus = self.st.lock().unwrap().srcs.get(ky).and_then(|s| s.focus);
