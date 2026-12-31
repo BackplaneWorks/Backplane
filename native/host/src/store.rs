@@ -220,6 +220,41 @@ pub fn progress(part: Option<&str>) -> u64 {
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
 struct W { file: Option<File>, size: u64, torn: bool, hot_bad: usize }
 
+fn truncate_append(file: &File, size: u64) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        // An append handle lacks FILE_WRITE_DATA. Reopen the same file,
+        // even if its name has since been given to another file.
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::{Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE}, Storage::FileSystem::*};
+        // SAFETY: the original file stays open, the new handle is owned by File.
+        let h = unsafe { ReOpenFile(file.as_raw_handle(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0) };
+        if h == INVALID_HANDLE_VALUE { return Err(std::io::Error::last_os_error()) }
+        unsafe { File::from_raw_handle(h) }
+    };
+    file.set_len(size)
+}
+
+/// Small one-record journals. The caller serializes writers to its journal.
+/// Even if rollback failed last time, a fragment cannot swallow the next record.
+pub(crate) fn append_record(p: &Path, record: &impl serde::Serialize) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(record)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    line.push(b'\n');
+    let mut f = OpenOptions::new().create(true).read(true).append(true).open(p)?;
+    let size = f.metadata()?.len();
+    if size > 0 {
+        let mut last = [0];
+        f.read_exact_at(&mut last, size - 1)?;
+        if last != [b'\n'] { line.insert(0, b'\n'); }
+    }
+    if let Err(e) = f.write_all(&line) {
+        let _ = truncate_append(&f, size);
+        return Err(e)
+    }
+    f.sync_data()
+}
+
 /// What a read-only store saw at the end of the hot log when it was opened.
 struct Seen { hot: Arc<File>, from: u64, len: usize, sum: u64, held: usize }
 const SEEN_TAIL: u64 = 1 << 20;

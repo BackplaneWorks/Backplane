@@ -8,8 +8,8 @@ use super::ident::BotId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 /// Uniquely identifies an action invocation at both authority and target.
@@ -247,13 +247,9 @@ impl ActionStore {
         let mut records = HashMap::new();
         if p.exists() {
             let f = File::open(&p).map_err(|e| ActionError::Io(e.to_string()))?;
-            for line in BufReader::new(f).lines() {
-                let Ok(line) = line else { break };
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(rec) = serde_json::from_str::<ActionRecord>(trimmed) {
+            for line in BufReader::new(f).split(b'\n') {
+                let line = line.map_err(|e| ActionError::Io(e.to_string()))?;
+                if let Ok(rec) = serde_json::from_slice::<ActionRecord>(&line) {
                     records.insert(rec.key.clone(), rec);
                 }
             }
@@ -275,18 +271,9 @@ impl ActionStore {
         let Some(path) = &self.journal_path else {
             return Ok(());
         };
-        let mut line = serde_json::to_string(rec).map_err(|e| ActionError::Io(e.to_string()))?;
-        line.push('\n');
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|e| ActionError::Io(e.to_string()))?;
-        f.write_all(line.as_bytes())
-            .map_err(|e| ActionError::Io(e.to_string()))?;
-        f.flush().map_err(|e| ActionError::Io(e.to_string()))?;
-        f.sync_data().map_err(|e| ActionError::Io(e.to_string()))?;
-        Ok(())
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+        crate::store::append_record(path, rec).map_err(|e| ActionError::Io(e.to_string()))
     }
 
     #[cfg(test)]
@@ -601,6 +588,25 @@ impl ActionStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_write_keeps_the_next_action_receipt() {
+        use std::io::Write;
+        for fragment in [br#"{"key":"#.as_slice(), b"{\"key\":\"\xc3"] {
+            let d = crate::plat::tmp::dir("actions-full");
+            let p = d.join("actions.jsonl");
+            let mut s = ActionStore::open(&p, 1).unwrap();
+            let k = key("one");
+            s.reserve(k.clone(), 1, digest_input(b"a"), true, None, 2).unwrap();
+            s.mark_running(&k, 1, 3).unwrap();
+            // A receipt stopped in the middle of JSON or a multibyte character.
+            std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(fragment).unwrap();
+            let stopped = s.request_stop(&k, 5).unwrap();
+            let saved = ActionStore::load_snapshot(&p).unwrap().get(&k).unwrap();
+            assert_eq!(saved.state, ActionState::OutcomeUnknown);
+            assert_eq!(saved, stopped);
+        }
+    }
 
     fn key(id: &str) -> ActionKey {
         ActionKey {
