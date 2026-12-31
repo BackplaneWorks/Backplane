@@ -204,6 +204,22 @@ pub struct ZoneOption {
     pub abbr: String,
 }
 
+#[cfg(not(windows))]
+pub(crate) use crate::plat::time::local_tm;
+
+/// Windows only knows the machine clock in local_tm. Apply the same
+/// named zone as Settings before breaking the wall time into UTC fields.
+#[cfg(windows)]
+pub(crate) fn local_tm(zone: &str, at: u64) -> crate::plat::time::Tm {
+    if !zone.is_empty() {
+        let zones = parsed_zones();
+        if let Ok(i) = zones.binary_search_by_key(&zone, |z| z.name) {
+            return crate::plat::time::local_tm("", zones[i].rule.wall(at))
+        }
+    }
+    crate::plat::time::local_tm(zone, at)
+}
+
 struct ParsedZone {
     name: &'static str,
     rule: crate::present::tz::Rule,

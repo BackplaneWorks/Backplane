@@ -152,7 +152,7 @@ pub fn mcp_config(url: &str) -> String { format!("{{\"mcpServers\":{{\"backplane
 /// Agent.key: what a process was started with; a turn asking for another restarts it.
 pub fn agent_key(model: &str, runtime: &str, interaction: &str, think: bool) -> String { format!("{model}|{runtime}|{interaction}{}", if think { "|think" } else { "" }) }
 
-use crate::plat::time::local_tm;
+use crate::settings::zone::local_tm;
 /// Rec.cut: "Backplane restarted at 06:04 during this turn." in the person's zone.
 pub fn clock(zone: &str, at: u64) -> String { let tm = local_tm(zone, at); format!("{:02}:{:02}", tm.tm_hour, tm.tm_min) }
 /// A coming or past time for the timeline: "15:40" today, "Nov 8 15:40" on another day of the same year,
