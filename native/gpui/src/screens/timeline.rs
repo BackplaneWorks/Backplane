@@ -42,6 +42,8 @@ pub struct Registry {
     pub drag_pos: Option<Point<Pixels>>,
     pub drag_scrolling: bool,
     export: Option<(Point<Pixels>, Link, DragOwner)>,
+    /// The link a plain press went down on: where, and the entry it is in. Its release opens it, whatever was redrawn under the pointer since.
+    pressed: Option<(Point<Pixels>, Link, String)>,
     /// The entry being drawn and how many blocks it has had so far: a block's identity is (entry id, index in entry).
     entry_id: String, idx: usize,
     /// The selection as the person made it, by identity; `sel` is that resolved to this frame's ordinals.
@@ -101,7 +103,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             blocks: Vec::new(), dragging: false, entry: 0, click_seq: 0,
-            drag_surface: None, asks_away: vec![], drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false, export: None,
+            drag_surface: None, asks_away: vec![], drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false, export: None, pressed: None,
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
             hover: String::new(), tip: None, design: Default::default(), app: None, cell_row: None, cells: 0,
             seen: Default::default(), by_id: Default::default(),
@@ -372,7 +374,6 @@ impl Registry {
         self.dragging = true; self.drag_surface = Some(rows_only); self.drag_pos = Some(p);
         clicks >= 2 && direct
     }
-    pub fn link_at(&self, pos: Pos) -> Option<&Link> { self.blocks.get(pos.block)?.links.iter().find(|(r, _)| r.contains(&pos.off)).map(|(_, l)| l) }
     /// The chip drawn at `p` in the block of `pos` (a chip is one place to the selection, its start or its end, so its own box says whether the pointer is on it).
     pub fn chip_at(&self, pos: Pos, p: Point<Pixels>) -> Option<(Range<usize>, Bounds<Pixels>, &ChipPaint)> {
         let Some(BlockLayout::Flow(l)) = self.blocks.get(pos.block)?.layout.as_ref() else { return None };
@@ -381,7 +382,10 @@ impl Registry {
     /// The link at `pos`, or the one a chip at `p` stands for (a skill's pill opens its SKILL.md wherever on it the pointer is).
     pub fn link_under(&self, pos: Pos, p: Point<Pixels>) -> Option<&Link> {
         if let Some((range, _, _)) = self.chip_at(pos, p) { return self.blocks.get(pos.block)?.links.iter().find(|(r, _)| *r == range).map(|(_, l)| l) }
-        self.link_at(pos)
+        // by the boxes it is drawn in, as the hand over it is: a caret place is the nearest gap between letters, so it misses a link's last
+        // half letter and gives the empty space beside a link to it
+        let b = self.blocks.get(pos.block)?; let l = b.layout.as_ref()?;
+        b.links.iter().find(|(r, _)| link_boxes(l.range_rects(r)).any(|b| b.contains(&p))).map(|(_, l)| l)
     }
     pub fn copy_span_at(&self, pos: Pos) -> Option<(String, SharedString)> { self.blocks.get(pos.block)?.copy_spans.iter().find(|(r, _, _)| r.contains(&pos.off)).map(|(_, t, id)| (t.clone(), id.clone())) }
 }
@@ -431,6 +435,10 @@ pub fn line_rects(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, left: Pixels, 
     while y < b.y { out.push(Bounds::from_corners(point(left, y), point(right, y + lh))); y += lh; }
     out.push(Bounds::from_corners(point(left, b.y), point(b.x, b.y + lh)));
     out
+}
+/// Where a link drawn in `rects` is pressed: two pixels past its letters at each side, as a named reference's box is drawn.
+fn link_boxes(rects: Vec<Bounds<Pixels>>) -> impl Iterator<Item = Bounds<Pixels>> {
+    rects.into_iter().map(|b| Bounds::from_corners(point(b.left() - px(2.), b.top()), point(b.right() + px(2.), b.bottom())))
 }
 struct Chip { range: Range<usize>, text: SharedString, cmd: bool, is_link: bool, editor_path: Option<String>, id: SharedString, el: Option<AnyElement>, hot: Vec<Bounds<Pixels>>, shown: bool }
 
@@ -549,18 +557,16 @@ impl Element for SelText {
         // the OS I-beam over selectable text, the hand over a link (the later request wins where they overlap)
         let mut out = vec![(window.insert_hitbox(bounds, HitboxBehavior::Normal), CursorStyle::IBeam)];
         let Some(styled) = self.styled.as_ref() else { return out };
-        let layout = styled.layout().clone(); let lh = layout.line_height();
+        let layout = styled.layout().clone();
         {
             let registry = self.reg.borrow();
             for (r, link) in registry.links(&self.id, self.idx) {
-                if let (Some(pa), Some(pb)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) {
-                    let rect = if pa.y == pb.y { Bounds::from_corners(pa, point(pb.x, pb.y + lh)) } else { Bounds::from_corners(point(bounds.left(), pa.y), point(bounds.right(), pb.y + lh)) };
-                    // (check mode: where each link is, for the e2e drivers that click one)
-                    if crate::art::rects_on() {
-                        /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), if pa.y == pb.y { rect } else { Bounds::from_corners(pa, point(bounds.right(), pa.y + lh)) }, window.scale_factor());
-                    }
-                    out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
+                let rects = layout.range_rects(r.clone());
+                // (check mode: where each link is, for the e2e drivers that click one)
+                if crate::art::rects_on() && let Some(first) = rects.first() {
+                    /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), *first, window.scale_factor());
                 }
+                for rect in link_boxes(rects) { out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand)); }
             }
         }
         if art::rects_on() && !self.id.is_empty() && self.kind != Kind::Plain {
@@ -726,6 +732,10 @@ impl BlockLayout {
     }
     pub fn position_for_index(&self, index: usize) -> Option<Point<Pixels>> {
         match self { Self::Text(l) => l.position_for_index(index), Self::Flow(l) => l.position_for_index(index) }
+    }
+    /// The boxes the text of `r` is drawn in, one for each line it is on.
+    pub fn range_rects(&self, r: &Range<usize>) -> Vec<Bounds<Pixels>> {
+        match self { Self::Text(l) => l.range_rects(r.clone()), Self::Flow(l) => flow_range_rects(&l.lines, r, l.line_height) }
     }
 }
 
@@ -1289,7 +1299,7 @@ impl Element for FlowText {
             if crate::art::rects_on() && let Some(first) = rects.first() {
                 /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), *first, window.scale_factor());
             }
-            for rect in rects {
+            for rect in link_boxes(rects) {
                 out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
             }
         }
@@ -2216,7 +2226,12 @@ impl Backplane {
         let picked = self.screens.reg.borrow_mut().press(e.position, pos, e.click_count, e.modifiers.shift, rows_only);
         let link = (e.button == MouseButton::Left && e.click_count == 1 && !e.modifiers.shift)
             .then(|| self.screens.reg.borrow().link_under(pos,e.position).cloned()).flatten();
-        self.screens.reg.borrow_mut().export = link.map(|link| (e.position, link, drag_owner(&self.data)));
+        {
+            let mut r = self.screens.reg.borrow_mut();
+            let entry = r.blocks.get(pos.block).map(|b| b.id.clone()).unwrap_or_default();
+            r.pressed = link.clone().map(|link| (e.position, link, entry));
+            r.export = link.map(|link| (e.position, link, drag_owner(&self.data)));
+        }
         if picked { self.timeline_selection_made(window, cx); }
         self.notify_sel(rows_only, cx);
     }
@@ -2227,7 +2242,7 @@ impl Backplane {
         let pos = self.scoped_pos(e.position, rows_only);
         // a skill's pill says what it is in a tip under it (its name, its description), so the strip that names a link's target stays away
         let tip = pos.and_then(|p| self.screens.reg.borrow().chip_at(p, e.position).and_then(|(_, rect, paint)| paint.tip.clone().map(|t| (rect, t))));
-        let under = if tip.is_some() { String::new() } else { pos.and_then(|p| self.screens.reg.borrow().link_at(p).map(|l| super::linkroute::target(&l.href))).unwrap_or_default() };
+        let under = if tip.is_some() { String::new() } else { pos.and_then(|p| self.screens.reg.borrow().link_under(p, e.position).map(|l| super::linkroute::target(&l.href))).unwrap_or_default() };
         let changed = { let r = self.screens.reg.borrow(); under != r.hover || tip.as_ref().map(|t| t.0) != r.tip.as_ref().map(|t| t.0) };
         if changed { { let mut r = self.screens.reg.borrow_mut(); r.hover = under; r.tip = tip; } self.notify_sel(rows_only, cx); }
     }
@@ -2310,18 +2325,19 @@ impl Backplane {
         self.notify_sel(rows_only, cx);
     }
     pub(crate) fn timeline_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (was, rows_only) = {
+        let (was, rows_only, pressed) = {
             let mut r = self.screens.reg.borrow_mut();
             r.export = None;
+            let pressed = r.pressed.take();
             let was = std::mem::replace(&mut r.dragging, false);
             let rows_only = r.drag_surface.take().unwrap_or(true);
             r.drag_pos = None; r.drag_scrolling = false; r.drag_origin = None;
-            (was, rows_only)
+            (was, rows_only, pressed)
         };
         if !was { return; }
-        // a click without a drag on a link opens it
+        // a click without a drag on a link opens it: the one that was pressed, though the pointer shook or a reply being written moved it since
         let (collapsed, pos) = { let r = self.screens.reg.borrow(); (r.sel.collapsed(), self.scoped_pos(e.position, rows_only)) };
-        let link = pos.filter(|_| collapsed).and_then(|p| self.screens.reg.borrow().link_under(p, e.position).cloned());
+        let link = pressed.filter(|(at, ..)| collapsed && (e.position.x - at.x).abs().max((e.position.y - at.y).abs()) < px(5.));
         // a pill that opens what it names: its bot, thread, project or room, as the card under the message did
         let opens = pos.filter(|_| collapsed && link.is_none()).and_then(|p| self.screens.reg.borrow().chip_at(p, e.position).and_then(|(_, _, paint)| paint.open.clone()));
         if let Some((kind, id)) = opens {
@@ -2330,10 +2346,9 @@ impl Backplane {
             cx.notify();
             return;
         }
-        if let Some(l) = link {
+        if let Some((_, l, entry)) = link {
             { let mut r = self.screens.reg.borrow_mut(); r.hover.clear(); r.tip = None; }
-            // the row the link was pressed in: its `files` decide (the same path may be a link in another row too)
-            let entry = pos.and_then(|p| self.screens.reg.borrow().blocks.get(p.block).map(|b| b.id.clone())).unwrap_or_default();
+            // `entry`: the row the link was pressed in, whose `files` decide (the same path may be a link in another row too)
             self.open_link_in(&l, &entry, cx);
         } else if collapsed && e.click_count == 1 {
             let (seq, span) = { let r = self.screens.reg.borrow(); (r.click_seq, pos.and_then(|p| r.copy_span_at(p))) };
@@ -3097,6 +3112,61 @@ mod copy_tests {
                 every_row(a, cx, kind); every_copy(a, cx, kind);
             }
         });
+    }
+    /// A link opens wherever on its words it is pressed and nowhere else, and the one pressed opens though the text moved before the release.
+    #[test]
+    #[ignore = "run by a_link_opens_where_it_is_drawn in a home of its own"]
+    fn links_in_a_window() {
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(art::Assets).run(move |cx| {
+            art::load_fonts(cx);
+            // an address no client opens: pressing it says so in the window's note, and nothing leaves the test
+            let link = |s: &str| json!({"tag": "a", "href": "x-test:1", "kids": [t(s)]});
+            let long = "a long name ".repeat(30);
+            let data = move |before: &str| json!({"thread": {"id": "t", "title": "Links", "entries": [
+                {"id": "m0", "kind": "assistant", "text": before, "blocks": [n("p", vec![t(before), link("WWWW"), t(" and words after it")])]},
+                {"id": "m1", "kind": "assistant", "text": "", "blocks": [n("p", vec![link("WWWW")])]},
+                {"id": "m2", "kind": "assistant", "text": "", "blocks": [n("p", vec![t("Read "), link(long.trim()), t(" now")])]}]}});
+            let first = data("See ");
+            let window = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.), px(0.)), size(px(900.), px(800.))))), ..Default::default() }, move |w, cx| cx.new(|cx| {
+                let mut a = crate::screens::text_bounds::test_app(w, cx, crate::tmp::dir("links").join("unused"));
+                (a.pair, a.usable, a.sidebar_open, a.selected) = (None, true, false, "t".into());
+                a.timeline.reset(3); a.data = first; a
+            })).unwrap();
+            let draw = |cx: &mut App| cx.update_window(window.into(), |_, w, cx| { w.refresh(); w.draw(cx).clear(); }).unwrap();
+            let boxes = |cx: &mut App, id: &str| window.update(cx, |a, _, _| {
+                let r = a.screens.reg.borrow(); let b = r.blocks.iter().find(|b| b.id == id && !b.links.is_empty()).unwrap();
+                b.layout.as_ref().unwrap().range_rects(&b.links[0].0)
+            }).unwrap();
+            let down = |cx: &mut App, at: Point<Pixels>| { cx.update_window(window.into(), |_, w, cx| w.dispatch_event(gpui::PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }), cx)).unwrap(); };
+            let up = |cx: &mut App, at: Point<Pixels>| {
+                cx.update_window(window.into(), |_, w, cx| w.dispatch_event(gpui::PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, click_count: 1, ..Default::default() }), cx)).unwrap();
+                window.update(cx, |a, _, _| !std::mem::take(&mut a.note).is_empty()).unwrap()
+            };
+            draw(cx); draw(cx);
+            for id in ["m0", "m1", "m2"] {
+                let all = boxes(cx, id); assert_eq!(all.len() > 1, id == "m2", "{id}: {all:?}");
+                for b in &all {
+                    for x in [b.left() + px(1.), b.center().x, b.right() - px(1.)] { let at = point(x, b.center().y); down(cx, at); assert!(up(cx, at), "{id}: {at:?} is on the link {b:?}"); draw(cx); }
+                }
+                let (a, z) = (all[0], *all.last().unwrap());
+                for at in [point(a.left() - px(5.), a.center().y), point(z.right() + px(5.), z.center().y), point(a.left() + px(3.), a.top() - px(5.)), point(z.left() + px(3.), z.bottom() + px(5.))] {
+                    down(cx, at); assert!(!up(cx, at), "{id}: {at:?} is off the link {all:?}"); draw(cx);
+                }
+            }
+            // a reply being written pushes the link away between the press and the release
+            let at = boxes(cx, "m0")[0].center();
+            down(cx, at);
+            window.update(cx, |a, _, _| a.data = data("Some more words came in before it, see ")).unwrap(); draw(cx);
+            assert!(!boxes(cx, "m0")[0].contains(&at)); assert!(up(cx, at), "the link that was pressed");
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach(); // once the loop runs: before it, a quit is lost
+        });
+    }
+    #[test]
+    fn a_link_opens_where_it_is_drawn() {
+        let o = child("screens::timeline::copy_tests::links_in_a_window", &crate::tmp::dir("link-press").join("home")).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
     }
     #[test]
     fn a_row_not_drawn_copies_what_it_shows() {
