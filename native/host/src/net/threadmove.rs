@@ -1030,7 +1030,7 @@ async fn move_local_thread(
                     &move_id,
                     adopt_payload,
                     now_ms(),
-                );
+                ).map_err(|why| json!({"ok": false, "code": "move.failed", "error": why}))?;
                 let at = now_s();
                 let act_id = format!("mv{at}-{}-q", MOVE_SEQ.fetch_add(1, Ordering::Relaxed));
                 let _ = hub

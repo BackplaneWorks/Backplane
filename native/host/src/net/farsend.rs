@@ -216,27 +216,35 @@ impl Outbox {
         let items = path.as_ref().and_then(|p| crate::kept::or_aside(p, |b| serde_json::from_slice::<Vec<Held>>(b).ok())).unwrap_or_default();
         Arc::new(Outbox { path, items: Mutex::new(Kept { v: items, ..Default::default() }), kick: tokio::sync::Notify::new() })
     }
-    fn save(&self, items: &[Held]) {
-        let Some(p) = &self.path else { return };
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, serde_json::to_vec(items).unwrap_or_default()).is_ok() { let _ = std::fs::rename(&tmp, p); }
+    fn save(&self, items: &[Held]) -> Result<(), &'static str> {
+        let Some(p) = &self.path else { return Ok(()) };
+        const ERROR: &str = "Could not save the outgoing queue. Check disk space and try again.";
+        let bytes = serde_json::to_vec(items).map_err(|_| ERROR)?;
+        crate::ckpt::write_atomic(p, &[&bytes]).map_err(|_| ERROR)
     }
     /// Hold a message for `thread` (an id elsewhere) behind `link`; `p` the params as the owner takes them. A message held already (the same id) is held once.
-    pub fn hold(&self, thread: &str, link: &str, p: Value, now: u64) { let msg = p["msg"].as_str().unwrap_or("").to_string(); self.hold_m(thread, link, "turn.start", &msg, p, now) }
+    pub fn hold(&self, thread: &str, link: &str, p: Value, now: u64) -> Result<(), &'static str> { let msg = p["msg"].as_str().unwrap_or("").to_string(); self.hold_m(thread, link, "turn.start", &msg, p, now) }
     /// Hold any request for `link` under the id `msg` (an agent's thread_send, a launch report: `mcp.call`).
-    pub fn hold_m(&self, thread: &str, link: &str, m: &str, msg: &str, p: Value, now: u64) {
-        let msg = msg.to_string();
-        { let mut g = self.items.lock().unwrap(); let v = &mut g.v;
-          if !v.iter().any(|h| h.msg == msg) { v.push(Held { msg, thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: m.into() }); super::bump_enrich_state(); }
-          self.save(v); }
+    pub fn hold_m(&self, thread: &str, link: &str, m: &str, msg: &str, p: Value, now: u64) -> Result<(), &'static str> {
+        {
+            let mut g = self.items.lock().unwrap();
+            if !g.v.iter().any(|h| h.msg == msg) {
+                g.v.push(Held { msg: msg.into(), thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: m.into() });
+                if let Err(e) = self.save(&g.v) { g.v.pop(); return Err(e) }
+                super::bump_enrich_state();
+            }
+        }
         self.kick.notify_one();
+        Ok(())
     }
     /// Take a held message out (Edit, Remove): its text, or why not (it was delivered meanwhile, or is being delivered: its machine may have it already).
     pub fn remove(&self, thread: &str, msg: &str) -> Result<String, &'static str> {
         let mut g = self.items.lock().unwrap(); let k = &mut *g;
         let Some(i) = k.v.iter().position(|h| h.thread == thread && h.msg == msg) else { return Err("it reached its machine already") };
         if k.busy.iter().any(|m| m == msg) { if !k.wanted.iter().any(|m| m == msg) { k.wanted.push(msg.into()) } return Err(ON_ITS_WAY) }
-        let h = k.v.remove(i); self.save(&k.v); super::bump_enrich_state(); Ok(h.text().to_string())
+        let h = k.v.remove(i);
+        if let Err(e) = self.save(&k.v) { k.v.insert(i, h); return Err(e) }
+        super::bump_enrich_state(); Ok(h.text().to_string())
     }
     /// The messages to post now (`due`), each on its way from here until its `Trip` is dropped.
     pub fn take_due(self: &Arc<Self>, now: u64) -> Vec<Trip> {
@@ -258,7 +266,7 @@ impl Outbox {
                     v[i] = h;
                 }
             }
-            self.save(v);
+            if let Err(e) = self.save(v) { eprintln!("outbox: {e}") }
             super::bump_enrich_state();
         }
         // The original MCP call returned "queued". A terminal refusal has no remote
@@ -357,8 +365,8 @@ mod tests {
     #[test] fn the_outbox_keeps_its_messages_across_a_restart_and_holds_one_id_once() {
         let dir = crate::plat::tmp::dir("farsend"); let f = dir.join("far-sends.json");
         let o = Outbox::open(Some(f.clone()));
-        o.hold("L~t", "L", json!({"thread": "t", "text": "one", "msg": "m1"}), 1); o.hold("L~t", "L", json!({"thread": "t", "text": "one", "msg": "m1"}), 2);
-        o.hold("L~t", "L", json!({"thread": "t", "text": "two", "msg": "m2"}), 3);
+        o.hold("L~t", "L", json!({"thread": "t", "text": "one", "msg": "m1"}), 1).unwrap(); o.hold("L~t", "L", json!({"thread": "t", "text": "one", "msg": "m1"}), 2).unwrap();
+        o.hold("L~t", "L", json!({"thread": "t", "text": "two", "msg": "m2"}), 3).unwrap();
         o.answered("m1", 0, "", 4);
         let again = Outbox::open(Some(f.clone())); let items = again.items();
         assert_eq!(items.iter().map(|h| (h.msg.as_str(), h.state.as_str())).collect::<Vec<_>>(), vec![("m1", "away"), ("m2", "")]);
@@ -367,7 +375,7 @@ mod tests {
     }
     #[test] fn a_message_on_its_way_is_not_taken_out_and_can_be_once_it_came_back() {
         let o = Outbox::open(None); let n = now_ms(); let msgs = |v: &[Trip]| v.iter().map(|t| t.item.msg.clone()).collect::<Vec<_>>();
-        for m in ["m1", "m2"] { o.hold("L~t", "L", json!({"thread": "t", "text": m, "msg": m}), n) }
+        for m in ["m1", "m2"] { o.hold("L~t", "L", json!({"thread": "t", "text": m, "msg": m}), n).unwrap() }
         let trip = o.take_due(n); assert_eq!(msgs(&trip), ["m1"]); assert!(o.take_due(n).is_empty(), "one at a time");
         assert_eq!(o.remove("L~t", "m1"), Err(ON_ITS_WAY)); assert_eq!(o.items().len(), 2, "it stays: its machine may run it");
         assert_eq!(o.remove("L~t", "m2").as_deref(), Ok("m2"), "one that waits behind it goes as before");
@@ -375,14 +383,14 @@ mod tests {
         o.answered("m1", 0, "", now_ms()); drop(trip); let next = o.items()[0].next; assert!(next >= n + WANTED_MS, "{next} {n}");
         assert!(o.take_due(n + 6_000).is_empty()); assert_eq!(o.remove("L~t", "m1").as_deref(), Ok("m1"));
         // nobody asked: tried again as ever; a sender that ends without an answer leaves nothing stuck
-        o.hold("L~t", "L", json!({"thread": "t", "text": "x", "msg": "m3"}), n); let trip = o.take_due(n); o.answered("m3", 0, "", n); drop(trip); assert_eq!(o.items()[0].next, n + 1000);
+        o.hold("L~t", "L", json!({"thread": "t", "text": "x", "msg": "m3"}), n).unwrap(); let trip = o.take_due(n); o.answered("m3", 0, "", n); drop(trip); assert_eq!(o.items()[0].next, n + 1000);
         drop(o.take_due(n + 1000)); assert_eq!(msgs(&o.take_due(n + 1000)), ["m3"]);
         // taken by its machine while the person asked: gone, and said so
         let trip = o.take_due(n + 1000); assert_eq!(o.remove("L~t", "m3"), Err(ON_ITS_WAY)); o.answered("m3", 200, r#"{"ok":true}"#, n); drop(trip); assert_eq!(o.remove("L~t", "m3"), Err("it reached its machine already"));
     }
     #[test] fn a_file_that_cannot_be_read_is_kept_beside_the_new_one() {
         let dir = crate::plat::tmp::dir("farsend-bad"); let f = dir.join("far-sends.json"); std::fs::write(&f, b"[{\"msg\":\"m1\"").unwrap();
-        let o = Outbox::open(Some(f.clone())); assert!(o.items().is_empty()); o.hold("L~t", "L", json!({"thread": "t", "text": "new", "msg": "m2"}), 1);
+        let o = Outbox::open(Some(f.clone())); assert!(o.items().is_empty()); o.hold("L~t", "L", json!({"thread": "t", "text": "new", "msg": "m2"}), 1).unwrap();
         assert_eq!(Outbox::open(Some(f)).items().len(), 1); assert_eq!(crate::kept::aside(&dir), [("far-sends.json".to_string(), b"[{\"msg\":\"m1\"".to_vec())]);
     }
 }

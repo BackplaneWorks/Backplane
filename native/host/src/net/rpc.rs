@@ -155,7 +155,8 @@ impl Router {
                 _ => return err(id, "empty or invalid post").pop(),
             }
         }
-        self.out.hold_m(&th, &l, m, &msg, local, farsend::now_ms()); self.work(hub);
+        if let Err(e) = self.out.hold_m(&th, &l, m, &msg, local, farsend::now_ms()) { return err(id, e).pop() }
+        self.work(hub);
         Some(json!({"t":"reply","id":id,"ok":true,"result":{"held":true,"state":"queued"}}))
     }
     /// Typed text for a terminal of another machine: its place in the text is taken here, in the order asked. None for any other request.

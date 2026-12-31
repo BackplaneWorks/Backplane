@@ -1559,14 +1559,14 @@ fn deliver_there(to: &str, link: &str, d: &Value) -> Result<(), String> {
     crate::session::composer::mention::bind_forward(&mut q, d["machineTargets"].is_object());
     q["thread"] = json!(crate::net::far::local(to)); if let Some(o) = q.as_object_mut() { o.remove("via"); }
     let msg = if gs(&q, "msg").is_empty() { format!("hd{}", now_ms()) } else { gs(&q, "msg").to_string() }; q["msg"] = json!(msg);
-    out.hold_m(to, link, "home.deliver", &format!("hd:{msg}"), q, crate::net::farsend::now_ms()); Ok(())
+    out.hold_m(to, link, "home.deliver", &format!("hd:{msg}"), q, crate::net::farsend::now_ms()).map_err(str::to_string)
 }
 /// A held message to its thread on the new home, through the far outbox (it goes when that machine answers, and shows in that thread's strip until it does).
 fn forward(to: &str, link: &str, p: &Value) -> Result<(), String> {
     let Some(out) = crate::net::farsend::global() else { return Err("this hub cannot reach another machine".into()) };
     let mut q = p.clone(); q["thread"] = json!(crate::net::far::local(to));
     if gs(&q, "msg").is_empty() { q["msg"] = json!(format!("hm{}-{}", now_ms(), q.to_string().len())) }
-    out.hold(to, link, q, crate::net::farsend::now_ms()); Ok(())
+    out.hold(to, link, q, crate::net::farsend::now_ms()).map_err(str::to_string)
 }
 /// A move's hold on `threads` toward `link`, as `begin` sets it (the tests set it alone).
 #[cfg(test)] pub(crate) fn hold_for(hub: &Arc<Hub>, link: &str, threads: &[&str]) { let m = Moving { link: link.into(), threads: threads.iter().map(|t| t.to_string()).collect(), held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *hub.home_move.moving.lock().unwrap() = Some(m); }
