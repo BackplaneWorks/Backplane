@@ -3084,11 +3084,12 @@ pub fn rows_with(
     reclaim_confirm: bool,
     home_away: bool,
 ) -> Vec<Value> {
-    rows_with_fleet(uber, at, mv, offer, preflight_json, reclaim_json, reclaim_confirm, home_away, "")
+    rows_with_fleet(uber, at, mv, offer, preflight_json, reclaim_json, reclaim_confirm, home_away, "", &|_| false)
 }
 
 /// Extended Settings → Machines Uberbot rows with live per-machine fleet update state folded
 /// directly into capability-blocked preflight rows (downloading / restarting / reconnecting / errors).
+/// `unlinked`: whether a link is over, here or there: a copy behind it cannot be stopped from here, and nothing says it will be.
 #[allow(clippy::too_many_arguments)]
 pub fn rows_with_fleet(
     uber: bool,
@@ -3100,6 +3101,7 @@ pub fn rows_with_fleet(
     reclaim_confirm: bool,
     home_away: bool,
     fleet_json: &str,
+    unlinked: &dyn Fn(&str) -> bool,
 ) -> Vec<Value> {
     let row = |label: &str, note: &str, b: Vec<Value>| json!({"label": label, "note": note, "buttons": b});
     let btn = |label: &str, v: &str| json!({"label": label, "action": "machine-home", "value": v, "on": false});
@@ -3113,12 +3115,23 @@ pub fn rows_with_fleet(
     let moving = gs(&mv, "state") == "moving";
     let targets: Vec<&Value> = offer.as_array().into_iter().flatten().filter(|l| gs(l, "state") == "paired").collect();
     let has_remote_holder = !gs(&at, "name").is_empty();
+    let holder_unlinked = has_remote_holder && !gs(&at, "link").is_empty() && unlinked(gs(&at, "link"));
 
     if has_remote_holder {
         let holder_name = gs(&at, "name");
         let age = since_words(at["at"].as_u64().unwrap_or(0), now_s());
         let since_part = if age.is_empty() { String::new() } else { format!(" (active since {age})") };
-        let (note, buttons, tone) = if home_away {
+        let (note, buttons, tone) = if holder_unlinked {
+            (
+                format!("Runs on {holder_name}, which is no longer linked to this computer. Reclaim Uberbot to run it here again."),
+                if moving {
+                    vec![]
+                } else {
+                    vec![json!({"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": false})]
+                },
+                Some("warn"),
+            )
+        } else if home_away {
             (
                 format!(
                     "Runs on {holder_name}{since_part}, which is not answering right now. What you send waits here until it reconnects, or reclaim Uberbot on this computer now."
@@ -3152,9 +3165,9 @@ pub fn rows_with_fleet(
         if reclaim_confirm && !moving {
             let mut c = row(
                 &format!("Reclaim Uberbot from {holder_name}?"),
-                &format!(
+                &if holder_unlinked { format!("Uberbot will start running on this computer again from your local history. Anything Uberbot did on {holder_name} since the move will not be brought back. {holder_name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.") } else { format!(
                     "Uberbot will start running on this computer again from your local history. Anything Uberbot did on {holder_name} since the move will not be brought back. When {holder_name} reconnects, its old copy will be stopped automatically so routines never run twice."
-                ),
+                ) },
                 vec![
                     json!({"label": "Confirm reclaim here now", "action": "machine-home-reclaim", "value": "reclaim", "on": true}),
                     json!({"label": "Cancel", "action": "machine-home-reclaim-cancel", "value": "reclaim", "on": false}),
@@ -3411,6 +3424,13 @@ pub fn rows_with_fleet(
                 format!("Old copy on {from_name} stopped"),
                 format!("Uberbot is active on this computer. {from_name} reconnected and its old copy was stopped{detail} so routines cannot run twice. Moving Uberbot back later restores your routines."),
                 "ok",
+                vec![json!({"label": "Dismiss", "action": "machine-home-reclaim-dismiss", "value": "reclaim", "on": false})],
+            )
+        } else if !gs(&rec, "from_link").is_empty() && unlinked(gs(&rec, "from_link")) {
+            (
+                "Uberbot reclaimed on this computer".to_string(),
+                format!("Uberbot is running on this computer again. {from_name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice."),
+                "warn",
                 vec![json!({"label": "Dismiss", "action": "machine-home-reclaim-dismiss", "value": "reclaim", "on": false})],
             )
         } else {

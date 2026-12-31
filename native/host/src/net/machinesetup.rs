@@ -73,6 +73,7 @@ fn destination<'a>(
 fn project(rows: Vec<Value>, panel: &str, home: &str) -> Vec<Value> {
     rows.into_iter()
         .filter_map(|mut row| {
+            if row["removing"] == true { return None } // (a browser removes no machine: it is not asked about it either)
             let sub = row["sub"] == true;
             let bind = |buttons: &mut Vec<Value>| buttons.retain_mut(|b| {
                 let Some(dest) = destination(s(b, "action"), s(b, "value"), panel, home, sub)
