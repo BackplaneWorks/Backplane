@@ -462,7 +462,7 @@ impl DeskState {
             interacted_at_ms: interacted,
             needs_send: false,
         };
-        Some((payload(thread, focused, interacted), next))
+        Some((payload(thread, focused, t_ms.saturating_sub(interacted)), next))
     }
 }
 
@@ -478,8 +478,8 @@ pub fn interaction_due(focused: bool, last_sent_ms: u64, now_ms: u64) -> bool {
     focused && now_ms >= last_sent_ms.saturating_add(INTERACT_THROTTLE_MS)
 }
 /// Build the `desk.look` RPC payload (backward-compatible with hubs that only read `thread` and `focused`).
-pub fn payload(thread: &str, focused: bool, interacted_at_ms: u64) -> Value {
-    json!({"thread": thread, "focused": focused, "interacted_at_ms": interacted_at_ms, "kind": "desktop"})
+pub fn payload(thread: &str, focused: bool, idle_ms: u64) -> Value {
+    json!({"thread": thread, "focused": focused, "idle_ms": idle_ms, "kind": "desktop"})
 }
 /// The thread actually on screen in this window: empty while a project home page, swarm room, settings, or setup covers it.
 pub fn viewed_thread(selected: &str, project_page: bool, swarm_over: bool, settings_open: bool, setup_open: bool) -> String {
@@ -500,7 +500,7 @@ pub fn note_interaction(tx: &tokio::sync::mpsc::Sender<Command>) {
     l.interacted_at_ms = t_ms;
     if !interaction_due(l.focused, l.last_sent_ms, t_ms) { return }
     let thread = l.thread.clone();
-    if tx.try_send(Command::Rpc("desk.look".into(), crate::screens::settings::Secret(payload(&thread, true, t_ms)), "desk")).is_ok() {
+    if tx.try_send(Command::Rpc("desk.look".into(), crate::screens::settings::Secret(payload(&thread, true, 0)), "desk")).is_ok() {
         l.last_sent_ms = t_ms;
     }
 }
@@ -511,12 +511,16 @@ pub fn heartbeat(tx: &tokio::sync::mpsc::Sender<Command>) {
     let mut l = LAST.lock().unwrap();
     if l.said.is_empty() || !l.focused || t_ms < l.last_sent_ms.saturating_add(BEAT_S * 1000) { return }
     let (thread, interacted) = (l.thread.clone(), l.interacted_at_ms);
-    if tx.try_send(Command::Rpc("desk.look".into(), crate::screens::settings::Secret(payload(&thread, true, interacted)), "desk")).is_ok() {
+    if tx.try_send(Command::Rpc("desk.look".into(), crate::screens::settings::Secret(payload(&thread, true, t_ms.saturating_sub(interacted))), "desk")).is_ok() {
         l.last_sent_ms = t_ms;
     }
 }
 
-fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+// Only differences leave the window. Keep zero for "no interaction yet".
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    1 + START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
 
 /// Called while drawing.
 pub fn tick(this: &mut Backplane, window: &mut Window, _cx: &mut Context<Backplane>) {
@@ -872,6 +876,14 @@ mod tests { use super::*;
         let f = json!({"title":"T","body":"B","thread":"t1"});
         assert!(!spec_for_with_linux_actions(&f, "linux", None, false).args.iter().any(|a| a == "--wait" || a.starts_with("--action")));
     }
+    #[test]
+    fn r128_idle_beats_keep_elapsed_time_across_hubs() {
+        let (_, desk) = DeskState::empty().eval("t", true, 1_800_000_000_000).unwrap();
+        let (p, _) = desk.eval("t", true, 1_800_000_180_000).unwrap();
+        assert_eq!(p["idle_ms"], 180_000);
+        assert!(p.get("interacted_at_ms").is_none());
+    }
+
     #[test] fn speaks_on_a_change_and_each_beat_only_while_focused() {
         let s = said("t1", true);
         /* i18n-ok: a name */ assert!(due("", 0, "t1", true, 10), "never spoke");
@@ -884,7 +896,7 @@ mod tests { use super::*;
         let p = payload("t1", true, 123_456);
         assert_eq!(p["thread"], "t1");
         assert_eq!(p["focused"], true);
-        assert_eq!(p["interacted_at_ms"], 123_456);
+        assert_eq!(p["idle_ms"], 123_456);
         assert_eq!(p["kind"], "desktop");
         assert_eq!(viewed_thread("p1|t1", false, false, false, false), "t1");
         assert_eq!(viewed_thread("p1|t1", true, false, false, false), "");
