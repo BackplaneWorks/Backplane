@@ -313,7 +313,9 @@ pub fn progress(part: Option<&str>) -> u64 {
 }
 /// (`BACKPLANE_FAULT=panic-line:<text>`, for test/guard/faults.sh: a fold panics on a line holding the text.)
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
-struct W { file: Option<File>, size: u64, torn: bool, rollback: bool, hot_bad: usize }
+// After the hot swap the old offsets can never be used with a newly opened file.
+enum Resume { Manifest, Marker, Handles }
+struct W { resume: Option<Resume>, file: Option<File>, size: u64, torn: bool, rollback: bool, hot_bad: usize }
 impl W {
     // size includes a possible torn tail found at startup, but never bytes of
     // a failed live append. Only the latter must be removed before writing.
@@ -392,7 +394,7 @@ impl Store {
         let seen = Seen { from: end - len as u64, len, sum: Seen::sum(&hot, end - len as u64, len)?, held: held.len(), hot: hot.clone() };
         let bad = archive.archived_bad() + scan.bad;
         let idx = IdxStore { gen: 0, archive: Arc::new(archive), hot_read: Some(hot), disk, tail: TailSpans::from(scan.tail), recent: Default::default() };
-        Ok(Some(Self::of(path, W { rollback: false, file: None, size: scan.size, torn: scan.torn > 0, hot_bad: scan.bad }, idx, held, scan.torn, bad, Some(seen))))
+        Ok(Some(Self::of(path, W { resume: None, rollback: false, file: None, size: scan.size, torn: scan.torn > 0, hot_bad: scan.bad }, idx, held, scan.torn, bad, Some(seen))))
     }
     /// A read-only store ends here from now on, never past the line it was opened at.
     pub fn end_at(&self, lines: usize) { if self.inner.only.is_some() { let n = self.inner.idx.read().unwrap().len(); self.inner.len.store(lines.min(n), std::sync::atomic::Ordering::Release) } }
@@ -425,7 +427,7 @@ impl Store {
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
         let bad = arch_bad + hot_bad;
         let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail: TailSpans::from(tail), recent: Default::default() };
-        Ok(Self::of(path, W { rollback: false, file: Some(file), size, torn: torn_bytes > 0, hot_bad }, idx_store, held, torn_bytes, bad, None))
+        Ok(Self::of(path, W { resume: None, rollback: false, file: Some(file), size, torn: torn_bytes > 0, hot_bad }, idx_store, held, torn_bytes, bad, None))
     }
     fn of(path: &Path, w: W, idx_store: IdxStore, held: std::collections::HashSet<usize>, torn_bytes: usize, bad: usize, only: Option<Seen>) -> Store {
         let init_len = idx_store.len();
@@ -553,7 +555,7 @@ impl Store {
         if self.inner.only.is_some() { return Ok(0) }
         let (snap_gen, arch_lines, disk_lines, tail_snap, size, hot_bad, hot_read, old_offs_off, old_lens_off) = {
             let w = self.inner.w.lock().unwrap();
-            if w.torn || w.rollback { return Ok(0) }
+            if w.torn || w.rollback || w.resume.is_some() { return Ok(0) }
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let Some(hr) = idx.hot_read.clone() else { return Ok(0) };
             let (dl, oo, lo) = idx.disk.as_ref().map_or((0, 0, 0), |d| (d.lines, d.offs_off, d.lens_off));
@@ -1030,6 +1032,7 @@ impl Store {
     fn append_checked(&self, lines: &[&str], after_sync: impl FnOnce() -> Result<()>) -> Result<usize> {
         prof!("store.append");
         let mut w = prof_lock!("store.write", self.inner.w.lock().unwrap());
+        self.retry_cutover(&mut w)?;
         if w.rollback {
             w.cut_back()?;
             w.rollback = false;
@@ -1066,6 +1069,46 @@ impl Store {
     }
     pub fn append(&self, line: &str) -> Result<()> { self.append_many(&[line]).map(|_| ()) }
 
+    // A second compaction must not overwrite manifest.next while the first still needs it.
+    fn retry_cutover(&self, w: &mut W) -> Result<()> {
+        if w.resume.is_none() { return Ok(()) }
+        self.finish_cutover(w, &mut self.inner.idx.write().unwrap(), #[cfg(test)] None)
+    }
+
+    fn finish_cutover(&self, w: &mut W, idx: &mut IdxStore, #[cfg(test)] crash: Option<archive::CrashPoint>) -> Result<()> {
+        if matches!(w.resume, Some(Resume::Manifest | Resume::Marker)) {
+            let dir = archive::archive_dir(&self.inner.path);
+            if matches!(w.resume, Some(Resume::Manifest)) {
+                #[cfg(test)]
+                if crash == Some(archive::CrashPoint::AfterHotSwapBeforeManifestSwap) {
+                    anyhow::bail!("injected crash: AfterHotSwapBeforeManifestSwap");
+                }
+                // Step B: atomic manifest swap.
+                crate::plat::fs::rename(dir.join(archive::MANIFEST_NEXT), dir.join(archive::MANIFEST_FILE))?;
+                archive::sync_dir_best_effort(&dir);
+                w.resume = Some(Resume::Marker);
+            }
+            #[cfg(test)]
+            if crash == Some(archive::CrashPoint::AfterManifestSwapBeforePendingRemove) {
+                anyhow::bail!("injected crash: AfterManifestSwapBeforePendingRemove");
+            }
+            // Step C: remove commit.pending.
+            let _ = std::fs::remove_file(dir.join(archive::COMMIT_PENDING));
+            archive::sync_dir_best_effort(&dir);
+            w.resume = Some(Resume::Handles);
+        }
+        // Reopen the existing file only. Neither handle may be used with the old layout.
+        let writer = OpenOptions::new().read(true).append(true).open(&self.inner.path)?;
+        #[cfg(test)]
+        if crash == Some(archive::CrashPoint::FailReopen) {
+            anyhow::bail!("injected failure reopening the hot read handle");
+        }
+        if idx.hot_read.is_none() { idx.hot_read = Some(Arc::new(File::open(&self.inner.path)?)); }
+        w.file = Some(writer);
+        w.resume = None;
+        Ok(())
+    }
+
     /// Compact the oldest prefix of active `events.jsonl` into seekable multi-frame zstd segments
     /// under `<home>/events-archive/` using the default environment-aware policy. A home without an archive waits for its first one (`archive::first_waits`),
     /// whatever its size, so a home that is small now has waited long before it is big; and it never gets it in a hub's first minutes (`archive::FIRST_UP`).
@@ -1093,7 +1136,7 @@ impl Store {
     /// - Phase 2 (brief write lock): copy any concurrent appends `[pre_size..w.size)` into `hot_tmp`
     ///   + `sync_all`, write synced `manifest.next` and atomic `commit.pending`, then atomically
     ///   rename `hot_tmp -> events.jsonl` (Step A), `manifest.next -> manifest.json` (Step B),
-    ///   and remove `commit.pending` (Step C), updating in-memory handles & shifted hot spans.
+    ///   and remove `commit.pending` (Step C). The new offsets apply from Step A, even if Step B needs a retry.
     pub fn compact(&self, cfg: &CompactConfig) -> Result<CompactReport> {
         #[cfg(test)]
         { self.compact_impl(cfg, None) }
@@ -1118,7 +1161,8 @@ impl Store {
 
         // Phase 1a: decide cut point under brief lock.
         let (hot_bytes_before, cut_hot_line, cut_byte_offset, start_seg_id, start_global_line, prev_manifest) = {
-            let w = self.inner.w.lock().unwrap();
+            let mut w = self.inner.w.lock().unwrap();
+            self.retry_cutover(&mut w)?;
             if w.torn || w.rollback || w.size <= cfg.trigger_bytes {
                 return Ok(CompactReport {
                     compacted: false,
@@ -1234,7 +1278,6 @@ impl Store {
             let manifest_bytes = serde_json::to_vec(&new_manifest)?;
             let manifest_fnv = crate::ckpt::fnv(&manifest_bytes);
             let manifest_next = arch_dir.join(archive::MANIFEST_NEXT);
-            let manifest_path = arch_dir.join(archive::MANIFEST_FILE);
             let pending_path = arch_dir.join(archive::COMMIT_PENDING);
 
             archive::write_synced_file(&manifest_next, &manifest_bytes)?;
@@ -1254,6 +1297,17 @@ impl Store {
                 new_manifest_fnv: manifest_fnv,
             };
             let pending_bytes = serde_json::to_vec(&pending)?;
+            // Finish fallible index reads before a pending marker could commit this snapshot.
+            let idx = self.inner.idx.read().unwrap();
+            let old_hot_len = idx.hot_len();
+            let mut shifted_tail = idx
+                .hot_range(cut_hot_line, old_hot_len)
+                .ok_or_else(|| anyhow::anyhow!("failed to read remaining hot spans during compaction"))?;
+            drop(idx);
+            for (o, _) in &mut shifted_tail {
+                *o -= cut_byte_offset;
+            }
+
             archive::write_synced_atomic(&pending_path, &pending_bytes)?;
 
             #[cfg(test)]
@@ -1261,16 +1315,7 @@ impl Store {
                 return Err(anyhow::anyhow!("injected crash: AfterPendingBeforeHotSwap"));
             }
 
-            // Capture shifted remaining hot spans before swapping events.jsonl.
             let mut idx = self.inner.idx.write().unwrap();
-            let old_hot_len = idx.hot_len();
-            let mut shifted_tail = idx
-                .hot_range(cut_hot_line, old_hot_len)
-                .ok_or_else(|| anyhow::anyhow!("failed to read remaining hot spans during compaction"))?;
-            for (o, _) in &mut shifted_tail {
-                *o -= cut_byte_offset;
-            }
-
             // Close open handles on events.jsonl before rename (Windows safety); keep idx.disk
             // open until Step A succeeds so a failed rename leaves the Store completely intact.
             w.file = None;
@@ -1295,51 +1340,30 @@ impl Store {
                 let _ = std::fs::remove_file(&hot_tmp_path);
                 archive::sync_dir_best_effort(&arch_dir);
                 archive::sync_dir_best_effort(home);
-                w.file = OpenOptions::new().create(true).read(true).append(true).open(&self.inner.path).ok();
-                if idx.hot_read.is_none() {
-                    idx.hot_read = File::open(&self.inner.path).ok().map(Arc::new);
-                }
+                w.resume = Some(Resume::Handles);
+                self.finish_cutover(&mut w, &mut idx, #[cfg(test)] None)?;
                 return Err(e.into());
             }
             archive::sync_dir_best_effort(home);
 
-            #[cfg(test)]
-            if crash == Some(archive::CrashPoint::AfterHotSwapBeforeManifestSwap) {
-                return Err(anyhow::anyhow!("injected crash: AfterHotSwapBeforeManifestSwap"));
-            }
-
-            // Step B: atomic manifest swap.
-            crate::plat::fs::rename(&manifest_next, &manifest_path)?;
-            archive::sync_dir_best_effort(&arch_dir);
-
-            #[cfg(test)]
-            if crash == Some(archive::CrashPoint::AfterManifestSwapBeforePendingRemove) {
-                return Err(anyhow::anyhow!("injected crash: AfterManifestSwapBeforePendingRemove"));
-            }
-
-            // Step C: remove commit.pending.
-            let _ = std::fs::remove_file(&pending_path);
-            archive::sync_dir_best_effort(&arch_dir);
-
-            // Reopen handles and atomically switch in-memory state in O(1) (preserving warm FrameCache).
-            let new_w_file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .append(true)
-                .open(&self.inner.path)?;
-            let new_hot_read = Arc::new(File::open(&self.inner.path)?);
+            // Step A committed the new layout. Publish it even on a later error,
+            // under both locks, so a retry only has to finish the disk operations.
             let new_archive = idx.archive.with_appended(new_manifest, new_readers);
 
-            w.file = Some(new_w_file);
+            w.resume = Some(Resume::Manifest);
             w.size = new_hot_size;
             w.hot_bad = w.hot_bad.saturating_sub(bad_archived);
 
             idx.gen = idx.gen.wrapping_add(1);
             idx.disk = None;
             idx.archive = new_archive;
-            idx.hot_read = Some(new_hot_read);
+            idx.hot_read = None;
             idx.tail = shifted_tail.into_iter().map(|(o,l)| Span(o,l)).collect();
             self.inner.len.store(idx.len(), std::sync::atomic::Ordering::Release);
+            if let Err(e) = self.finish_cutover(&mut w, &mut idx, #[cfg(test)] crash) {
+                idx.hot_read = File::open(&self.inner.path).ok().map(Arc::new);
+                return Err(e)
+            }
             new_hot_size
         };
 
@@ -1791,12 +1815,83 @@ mod tests {
     }
 
     #[test]
+    fn compact_keeps_serving_after_a_cutover_error() {
+        use archive::CrashPoint::*;
+        let mut failed = vec![];
+        for point in [FailStepARename, AfterHotSwapBeforeManifestSwap, AfterManifestSwapBeforePendingRemove, FailReopen] {
+            let d = tmp_dir("compact-live");
+            let p = d.join("events.jsonl");
+            std::fs::write(&p, synth_log_bytes(180)).unwrap();
+            let s = Store::open(&p).unwrap();
+            let mut expected = s.all();
+            let old_bytes = std::fs::metadata(&p).unwrap().len();
+            assert!(s.compact_with_fault(&small_cfg(), Some(point)).is_err());
+            let swapped = std::fs::metadata(&p).unwrap().len() < old_bytes;
+            assert_eq!(swapped, point != FailStepARename);
+            let live = s.range(0, expected.len()).is_ok_and(|rows| rows == expected);
+            let mut accepted = 0;
+            for i in 0..2 {
+                let extra = format!(r#"{{"$":"X","at":{},"text":"{}"}}"#, 900+i, "x".repeat(5000));
+                match s.append_many(&[&extra]) {
+                    Ok(start) => { assert_eq!(start, expected.len()); expected.push(extra); accepted += 1; }
+                    Err(e) => eprintln!("C46 {point:?} append {i} failed: {e}"),
+                }
+            }
+            let seam = s.range(0, expected.len()).is_ok_and(|rows| rows == expected);
+            if accepted == 2 {
+                assert!(s.compact(&small_cfg()).unwrap().compacted);
+                assert_eq!(s.all(), expected);
+            }
+            drop(s);
+            let again = Store::open(&p).unwrap();
+            let restart = again.all() == expected;
+            eprintln!("C46 {point:?} swapped={swapped} live={live} accepted={accepted} seam={seam} restart={restart} lines={}", again.len());
+            assert!(restart);
+            if !live || accepted != 2 || !seam { failed.push(point); }
+        }
+        assert!(failed.is_empty(), "live store failed after {failed:?}");
+    }
+
+    #[test]
+    fn compact_retries_the_same_manifest_before_another_compaction() {
+        let d = tmp_dir("compact-busy");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(180)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let mut expected = s.all();
+        let dir = archive::archive_dir(&p);
+        let obstacle = dir.join(archive::MANIFEST_FILE);
+        // A real rename failure, still there at the next append and the next compaction.
+        std::fs::create_dir_all(&obstacle).unwrap();
+        assert!(s.compact(&small_cfg()).is_err());
+        let staged = || std::fs::read(dir.join(archive::MANIFEST_NEXT)).unwrap();
+        let first = staged();
+        let cut = s.archived_lines();
+        assert!(cut > 0 && cut < expected.len());
+        assert_eq!(s.range(cut - 1, cut + 1).unwrap(), expected[cut - 1..cut + 1]);
+        let extra = r#"{"$":"X","at":900}"#;
+        assert!(s.append(extra).is_err());
+        assert!(s.compact(&small_cut()).is_err());
+        assert_eq!(staged(), first);
+        assert_eq!(s.all(), expected);
+        std::fs::remove_dir(&obstacle).unwrap();
+        assert!(s.compact(&small_cut()).unwrap().compacted);
+        assert!(s.archived_lines() > cut);
+        s.append(extra).unwrap();
+        expected.push(extra.into());
+        assert_eq!(s.all(), expected);
+        drop(s);
+        assert_eq!(Store::open(&p).unwrap().all(), expected);
+    }
+
+    #[test]
     fn compact_crash_recovery_at_every_point() {
         let crashes = [
             archive::CrashPoint::AfterSegmentsBeforePending,
             archive::CrashPoint::AfterPendingBeforeHotSwap,
             archive::CrashPoint::AfterHotSwapBeforeManifestSwap,
             archive::CrashPoint::AfterManifestSwapBeforePendingRemove,
+            archive::CrashPoint::FailReopen,
         ];
         for (k, cp) in crashes.iter().enumerate() {
             let d = tmp_dir(&format!("compact-crash-{k}"));

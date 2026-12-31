@@ -192,6 +192,7 @@ pub enum CrashPoint {
     FailStepARename,
     AfterHotSwapBeforeManifestSwap,
     AfterManifestSwapBeforePendingRemove,
+    FailReopen,
 }
 
 pub fn archive_dir(log: &Path) -> PathBuf {
