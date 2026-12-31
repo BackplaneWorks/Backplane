@@ -999,8 +999,12 @@ export class Solid3DViewer {
       if (this.bgVao) this.gl.deleteVertexArray(this.bgVao);
       if (this.bgProg) this.gl.deleteProgram(this.bgProg);
       if (this.prog) this.gl.deleteProgram(this.prog);
+      this.gl.getExtension("WEBGL_lose_context")?.loseContext();
+      this.gl = null;
     }
     this.worker?.terminate();
+    this.canvas.width = 0;
+    this.canvas.height = 0;
     this.canvas.remove();
   }
 }
