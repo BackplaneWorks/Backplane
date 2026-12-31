@@ -373,10 +373,9 @@ impl Agents {
             let rows = self.rows_of(thread).await; let l = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned();
             match l {
                 Some(l) if locks::queued_row(&bg::doing(&l)) => { // never launched: its place in the queue goes with its row
-                    if let Some((name, lk)) = self.lock_of(&id).await { if lk.owner() == id { self.lock_free(&name, &id, &mut tells).await; } else { self.lock_leave(&name, &id).await; } }
-                    self.put_rows(thread, &bg::drop(&self.rows_of(thread).await, &id)).await;
-                    work_say = Some(text(&bg::work_title(&l), "cancelled", ""));
-                    (true, json!({"id":id,"state":"cancelled"}))
+                    let ev = vec![self.rows_event(thread, &bg::drop(&rows, &id))]; // one commit with its place: on a full disk both stay, and it is said
+                    let r = match self.lock_of(&id).await { Some((name, lk)) => self.lock_out(&name, lk, &id, ev, &mut tells).await, None => self.stored(ev).await.map_err(|_| locks::UNCHANGED.to_string()) };
+                    match r { Err(e) => fail(&e), Ok(()) => { work_say = Some(text(&bg::work_title(&l), "cancelled", "")); (true, json!({"id":id,"state":"cancelled"})) } }
                 }
                 Some(l) if bg::alive(&l) => { // also one whose time is over: it still runs
                     self.put_rows(thread, &bg::set(&rows, &id, "cancelling")).await;
