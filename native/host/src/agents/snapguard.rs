@@ -112,6 +112,13 @@ pub fn restore_command(text: &str) -> Option<u64> {
     if !rest.starts_with(' ') { return None }
     rest.trim().parse().ok()
 }
+/// Whether pre-turn git snapshotting may be skipped on a new turn: true only for explicitly pinned read-only threads
+/// (`read_only: true`, e.g. delegated validators) where hub/tool guards enforce read-only across turns. Heuristic user
+/// review turns (`"1"`) still snapshot before starting (#1163), and if the user later lifts pinned read-only (`Allow edits`),
+/// `write_guard_within` takes a lazy snapshot before the first write.
+pub(crate) fn skip_preturn_snapshot(review_setting: &str, new_turn: bool) -> bool {
+    new_turn && super::review_mode::is_pinned(review_setting)
+}
 
 impl Agents {
     async fn guard_say(&self, th: &str, tone: &str, summary: String) {
@@ -158,7 +165,19 @@ impl Agents {
     ) -> Result<bool, String> {
         if crate::copy::on() || cwd.is_empty() { return Ok(true) }
         // a bot's own thread or a project-free Quick Chat works in its own folder, never blocked for git, never snapshotted
-        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) } }
+        {
+            let w = self.world().await;
+            if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) }
+            // Explicitly pinned read-only threads (e.g. delegated read-only validators) cannot edit design files;
+            // skipping the pre-turn git snapshot avoids 120s lock timeouts on large repos. If the user later clicks
+            // Allow edits, `write_guard_within` sees empty `g.top` and lazily takes a snapshot before the first write.
+            if skip_preturn_snapshot(&w.setting(&review_key(th)), true) {
+                drop(w);
+                self.close_asks(th, RESTORE_TOOL, RESTORE_NO).await;
+                self.turn_guards.lock().unwrap().insert(th.to_string(), TurnGuard { review: true, ..Default::default() });
+                return Ok(true);
+            }
+        }
         let git = tokio::select! {
             biased;
             _ = ends.stopped_since(stop_gen) => return Ok(false),
@@ -226,6 +245,7 @@ impl Agents {
         if want != cur { let now = now_s(); self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
         if review && !prev { self.guard_say(th, "info", format!("{REVIEW_WHY} Allow edits (over the message box) switches it off, or ask for a change in a message.")).await }
         if new_turn { self.close_asks(th, RESTORE_TOOL, RESTORE_NO).await }
+        if skip_preturn_snapshot(&cur, new_turn) { return TurnGuard { review, ..Default::default() } }
         let root = match reach::design_root(cwd).await { Ok(r) => r, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return TurnGuard { review, ..Default::default() } } };
         if !reach::ask(&root).await.unwrap_or(false) { return TurnGuard { review, ..Default::default() } } // no folder: nothing to snapshot (the turn says why it cannot run there)
         let mut g = TurnGuard { review, ..Default::default() };
@@ -550,6 +570,14 @@ mod tests {
     #[test] fn a_review_may_read_check_and_export_but_not_write() {
         for ty in ["kiapi.common.commands.GetItems", "kiapi.common.commands.GetOpenDocuments", "kiapi.common.commands.OpenDocument", "kiapi.common.commands.SetVisibleLayers", "kiapi.board.commands.RunChecks", "kiapi.common.commands.ExportGerbers"] { assert!(review_allows(ty), "{ty}") }
         for ty in ["kiapi.common.commands.DeleteItems", "kiapi.common.commands.CreateItems", "kiapi.common.commands.UpdateItems", "kiapi.common.commands.SaveDocument", "kiapi.common.commands.BeginCommit", "kiapi.common.commands.RunAction", "kiapi.board.commands.RefillZones", "kiapi.common.commands.SetNetClasses"] { assert!(!review_allows(ty), "{ty}") }
+    }
+
+    #[test] fn pinned_readonly_skips_preturn_snapshot_while_heuristic_review_still_snapshots() {
+        assert!(skip_preturn_snapshot(super::super::review_mode::PINNED, true));
+        assert!(!skip_preturn_snapshot(super::super::review_mode::PINNED, false), "lazy pre-write guard never skips");
+        assert!(!skip_preturn_snapshot("1", true), "heuristic user review keeps #1163 pre-turn snapshot");
+        assert!(!skip_preturn_snapshot("0", true));
+        assert!(!skip_preturn_snapshot("", true));
     }
     #[test] fn pinned_readonly_survives_change_wording_until_unlocked() {
         assert_eq!(review_decision(crate::agents::review_mode::PINNED, true, Some("audit and list what to fix")), (true, crate::agents::review_mode::PINNED));

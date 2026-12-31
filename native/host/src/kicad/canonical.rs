@@ -654,7 +654,22 @@ pub async fn commit_design(root: &str, body: &str, skip: &[String], push: bool, 
         if !untracked.is_empty() {
             let r = git::run_env_in(&top, &["--literal-pathspecs", "add", "-N", "--pathspec-from-file=-", "--pathspec-file-nul"], &[], &untracked_nul).await;
             if r.code != 0 {
-                if filter_existing_untracked(&top, &mut untracked, &mut files)? > 0 {
+                let mut dropped = filter_existing_untracked(&top, &mut untracked, &mut files)?;
+                // Also drop any untracked design path that now matches `.gitignore` / `.git/info/exclude`
+                // so newly ignored scratch folders never abort the entire design commit.
+                if !untracked.is_empty() {
+                    let ci = git::run_env_in(&top, &["check-ignore", "-z", "--stdin"], &[], &nul_paths(&untracked)).await;
+                    if ci.code == 0 {
+                        let ignored: std::collections::HashSet<&str> = ci.out.split('\0').filter(|p| !p.is_empty()).collect();
+                        if !ignored.is_empty() {
+                            let before = untracked.len();
+                            untracked.retain(|p| !ignored.contains(p.as_str()));
+                            files.retain(|p| !ignored.contains(p.as_str()));
+                            dropped += before - untracked.len();
+                        }
+                    }
+                }
+                if dropped > 0 {
                     if files.is_empty() { return Ok(Recorded::default()) }
                     all_nul = nul_paths(&files);
                     untracked_nul = nul_paths(&untracked);
