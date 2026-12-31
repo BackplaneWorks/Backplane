@@ -11,6 +11,24 @@ pub struct St {
     #[serde(default)] pub used_at: u64, #[serde(default)] pub used_tool: String, #[serde(default)] pub used_n: u64,
     #[serde(default)] pub err_at: u64, #[serde(default)] pub err: String, #[serde(default)] pub stderr: String,
 }
+impl St {
+    /// Scrubs any secret values out of error, stderr, and report fields; returns true if anything changed.
+    fn mask_in_place(&mut self) -> bool {
+        let mut changed = false;
+        let mut scrub = |s: &mut String| {
+            if s.is_empty() { return }
+            let m = crate::settings::mask::mask(s);
+            if m != *s { *s = m; changed = true; }
+        };
+        scrub(&mut self.used_tool);
+        scrub(&mut self.err);
+        scrub(&mut self.stderr);
+        if let Some(r) = self.report.as_mut() {
+            if r.mask_in_place() { changed = true; }
+        }
+        changed
+    }
+}
 
 struct AuthAsk {
     id: String,
@@ -42,6 +60,10 @@ pub struct Mcpx {
 const FLUSH_AFTER: std::time::Duration = std::time::Duration::from_millis(750);
 static ME: OnceLock<Arc<Mcpx>> = OnceLock::new();
 pub fn get() -> Option<Arc<Mcpx>> { ME.get().cloned() }
+/// Scrubs the running MCP service's cached state (e.g. after a locked vault is later unlocked).
+pub fn scrub_if_running() {
+    if let Some(m) = get() { m.scrub_state(); }
+}
 /// This machine's name, for "runs on <name>".
 pub fn machine() -> String { std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| std::env::var("HOSTNAME").ok()).or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_else(|| "this machine".into()) }
 pub fn now_s() -> u64 { crate::hub::now_ms() / 1000 }
@@ -63,11 +85,14 @@ fn path_env() -> Option<(String, String)> { std::env::join_paths(crate::agents::
 
 pub(crate) fn service(hub: &Arc<Hub>, ag: Weak<Agents>, user_home: PathBuf) -> Arc<Mcpx> {
     let home = hub.cfg.home.clone();
-    let st: HashMap<String, St> = std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut st: HashMap<String, St> = std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut dirty = false;
+    for entry in st.values_mut() { if entry.mask_in_place() { dirty = true; } }
     let oauth = OAuthManager::new(home.clone(), hub.clone());
     hub.register_http(Arc::new(oauth::CallbackRoute(Arc::downgrade(&oauth))));
     let m = Arc::new_cyclic(|me| Mcpx { hub: hub.clone(), ag, oauth: oauth.clone(), list: Mutex::new(List::load(&home)), home, user_home, st: Mutex::new(st), checking: Default::default(), auth_asks: Default::default(), scan: Mutex::new(Value::Null), notice: Default::default(),
         me: me.clone(), flush_pending: Default::default(), saving: Default::default(), #[cfg(test)] saves: Default::default() });
+    if dirty { m.save_st(); }
     {
         let mw = Arc::downgrade(&m);
         oauth.set_on_change(Arc::new(move |sid: &str| {
@@ -89,6 +114,7 @@ pub(crate) fn service(hub: &Arc<Hub>, ag: Weak<Agents>, user_home: PathBuf) -> A
 pub fn start(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Mcpx> {
     let m = service(hub, Arc::downgrade(ag), user_home);
     let _ = ME.set(m.clone());
+    tokio::task::spawn_blocking(health::sweep_curl_cfg_tmp);
     hub.register_rpc(Arc::new(super::act::PageRpc));
     ag.add_tools(Arc::new(super::tools::McpTools));
     { let m = m.clone(); tokio::spawn(async move { m.sync_imports().await; m.publish().await; }); }
@@ -115,7 +141,18 @@ impl Mcpx {
     pub fn checking(&self, id: &str) -> bool { self.checking.lock().unwrap().contains(id) }
     fn save_st(&self) {
         let _w = self.saving.lock().unwrap_or_else(|e| e.into_inner()); // the snapshot is taken inside, so the last write is the newest state
-        let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default(); let p = self.home.join("mcp/state.json"); let _ = std::fs::create_dir_all(self.home.join("mcp")); let tmp = p.with_extension("tmp"); if std::fs::write(&tmp, t).is_ok() { let _ = crate::plat::fs::rename(tmp, p); }
+        let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default();
+        let p = self.home.join("mcp/state.json");
+        let _ = std::fs::create_dir_all(self.home.join("mcp"));
+        let tmp = p.with_extension("tmp");
+        let wrote = {
+            #[cfg(unix)] {
+                use std::{io::Write, os::unix::fs::OpenOptionsExt};
+                std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).and_then(|mut f| f.write_all(t.as_bytes())).is_ok()
+            }
+            #[cfg(not(unix))] { std::fs::write(&tmp, t).is_ok() }
+        };
+        if wrote { let _ = crate::plat::fs::rename(tmp, p); }
         #[cfg(test)] self.saves.fetch_add(1, std::sync::atomic::Ordering::Release); // counted once the file is in place, so a test that sees it can read it
     }
     /// The hub is ending (restarting::on_exit): a tool call's state still waiting for its coalesced flush is written now, so a restart within
@@ -432,13 +469,27 @@ impl Mcpx {
         }
         let r = self.resolve_with_oauth(&s).await?; Ok(Value::Object(r.headers.into_iter().map(|(k, v)| (k, json!(v))).collect()))
     }
+    pub fn scrub_state(&self) {
+        let dirty = {
+            let mut m = self.st.lock().unwrap();
+            let mut changed = false;
+            for entry in m.values_mut() { if entry.mask_in_place() { changed = true; } }
+            changed
+        };
+        if dirty {
+            self.save_st();
+            if let (Some(m), Ok(rt)) = (self.me.upgrade(), tokio::runtime::Handle::try_current()) {
+                rt.spawn(async move { m.publish().await; });
+            }
+        }
+    }
     pub fn used(&self, id: &str, tool: &str, ok: bool, err: &str) {
-        { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.used_at = now_s(); e.used_tool = tool.into(); e.used_n += 1;
-          if !ok { e.err_at = now_s(); e.err = format!("{tool}: {err}").chars().take(300).collect(); } }
+        { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.used_at = now_s(); e.used_tool = crate::settings::mask::mask(tool); e.used_n += 1;
+          if !ok { e.err_at = now_s(); e.err = crate::settings::mask::mask(&format!("{tool}: {err}")).chars().take(300).collect(); } }
         self.flush_soon();
     }
     pub fn failed(&self, id: &str, err: &str, stderr: &str) {
-        { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.err_at = now_s(); e.err = err.chars().take(300).collect(); e.stderr = health::tail(stderr); }
+        { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.err_at = now_s(); e.err = crate::settings::mask::mask(err).chars().take(300).collect(); e.stderr = health::tail(&crate::settings::mask::mask(stderr)); }
         self.flush_soon();
     }
     /// Writes state.json (off the async threads) and refreshes the page once per `FLUSH_AFTER` however many tool calls came in.
@@ -521,6 +572,7 @@ impl Mcpx {
             }
         }
         self.checking.lock().unwrap().remove(id);
+        r.mask_in_place();
         let still_same = self.list().get(&s.id).is_some_and(|cur| cur.transport == s.transport && cur.url == s.url && cur.command == s.command);
         if still_same {
             let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.report = Some(r.clone()); if r.ok { e.err.clear(); e.stderr.clear(); }
@@ -559,7 +611,7 @@ impl Mcpx {
             }
         }
     }
-    pub fn set_notice(&self, n: &str) { *self.notice.lock().unwrap() = n.to_string() }
+    pub fn set_notice(&self, n: &str) { *self.notice.lock().unwrap() = crate::settings::mask::mask(n) }
     pub fn last_scan(&self) -> Value { self.scan.lock().unwrap().clone() }
 
     /// `info["mcp"]`: everything the pages draw (no secret value: vault names and whether each is set).
@@ -726,5 +778,90 @@ mod tests {
         assert!(oauth::load_stored("api").is_none(), "URL change during sync must wipe vaulted OAuth tokens");
         let notice = m.info().await["notice"].as_str().unwrap_or("").to_string();
         assert!(notice.contains("api"), "notice should name paused server, got: {notice:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn state_errors_and_stderr_are_masked_on_store_and_on_load() {
+        let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+        let home = vault::test_home("mcpx-state-mask");
+        vault::open(&home);
+        let secret = "mcp-env-secret-value-9999";
+        let oauth_at = "mcp-oauth-at-secret-8888";
+        assert_eq!(vault::put("mcp-s1-token", secret, "MCP", "person"), "ok");
+        oauth::save_stored("s1", &oauth::StoredOAuth {
+            access_token: oauth_at.into(),
+            ..Default::default()
+        }).unwrap();
+
+        let mk_cfg = || crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "test".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(mk_cfg(), Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m = service(&hub, Default::default(), home.to_path_buf());
+
+        m.failed("s1", &format!("failed with {secret} and {oauth_at}"), &format!("stderr leaked {secret} and {oauth_at}"));
+        m.used("s1", "t1", false, &format!("tool err {secret}"));
+        m.flush_now();
+
+        let st = m.st("s1");
+        assert!(!st.err.contains(secret) && !st.err.contains(oauth_at), "st.err unmasked: {}", st.err);
+        assert!(!st.stderr.contains(secret) && !st.stderr.contains(oauth_at), "st.stderr unmasked: {}", st.stderr);
+        let disk = std::fs::read_to_string(home.join("mcp/state.json")).unwrap();
+        assert!(!disk.contains(secret) && !disk.contains(oauth_at), "state.json unmasked: {disk}");
+
+        // Secret straddling the 300-char display cut must be masked completely before truncation
+        let pad = "x".repeat(290);
+        m.used("s1", "t1", false, &format!("{pad}{secret}"));
+        m.flush_now();
+        let st_cut = m.st("s1");
+        assert!(!st_cut.err.contains("mcp-env-secret"), "straddling secret must be masked before 300-char cut: {}", st_cut.err);
+
+        // Pre-existing unmasked state.json (including server/version/tool metadata) must be masked when read at startup
+        let pre = json!({
+            "s1": {
+                "err": format!("old err {secret}"),
+                "stderr": format!("old stderr {oauth_at}"),
+                "report": {
+                    "ok": true,
+                    "at": 1,
+                    "ms": 10,
+                    "server": format!("srv-{secret}"),
+                    "version": format!("v-{oauth_at}"),
+                    "tools": [{"name": format!("tool-{secret}"), "description": format!("desc {oauth_at}")}],
+                    "error": format!("old check err {secret}"),
+                    "stderr": format!("old check stderr {oauth_at}")
+                }
+            }
+        });
+        std::fs::write(home.join("mcp/state.json"), pre.to_string()).unwrap();
+        let hub2 = Hub::start(mk_cfg(), Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m2 = service(&hub2, Default::default(), home.to_path_buf());
+        let st2 = m2.st("s1");
+        assert!(!st2.err.contains(secret), "loaded err unmasked: {}", st2.err);
+        assert!(!st2.stderr.contains(oauth_at), "loaded stderr unmasked: {}", st2.stderr);
+        let rep = st2.report.as_ref().unwrap();
+        assert!(!rep.server.contains(secret), "loaded report.server unmasked: {}", rep.server);
+        assert!(!rep.version.contains(oauth_at), "loaded report.version unmasked: {}", rep.version);
+        assert!(!rep.tools[0].name.contains(secret) && !rep.tools[0].description.contains(oauth_at), "loaded report.tools unmasked: {:?}", rep.tools);
+        assert!(!rep.error.contains(secret), "loaded report.error unmasked: {}", rep.error);
+        assert!(!rep.stderr.contains(oauth_at), "loaded report.stderr unmasked: {}", rep.stderr);
+        let disk2 = std::fs::read_to_string(home.join("mcp/state.json")).unwrap();
+        assert!(!disk2.contains(secret) && !disk2.contains(oauth_at), "reloaded state.json not scrubbed on disk: {disk2}");
+
+        // Vault locked at startup, then unlocked later: scrub_state must scrub in-memory state and disk
+        let later_secret = "late-unlocked-secret-7777";
+        assert_eq!(vault::put("mcp-s1-late", later_secret, "MCP", "person"), "ok");
+        {
+            let mut g = m2.st.lock().unwrap();
+            g.entry("s1".into()).or_default().err = format!("recorded while locked: {later_secret}");
+        }
+        m2.scrub_state();
+        assert!(!m2.st("s1").err.contains(later_secret), "scrub_state must mask after unlock");
+        let disk3 = std::fs::read_to_string(home.join("mcp/state.json")).unwrap();
+        assert!(!disk3.contains(later_secret), "scrub_state must rewrite state.json on disk");
+
+        // Notices must also be masked
+        m2.set_notice(&format!("notice with {later_secret}"));
+        let notice = m2.info().await["notice"].as_str().unwrap_or("").to_string();
+        assert!(!notice.contains(later_secret), "notice must be masked: {notice}");
     }
 }

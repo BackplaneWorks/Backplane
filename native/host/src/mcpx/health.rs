@@ -20,6 +20,27 @@ pub struct Report {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub http_status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub www_authenticate: Option<String>,
 }
+impl Report {
+    /// Scrubs any secret values out of every server-controlled string in the report; returns true if anything changed.
+    pub(super) fn mask_in_place(&mut self) -> bool {
+        let mut changed = false;
+        let mut scrub = |s: &mut String| {
+            if s.is_empty() { return }
+            let m = crate::settings::mask::mask(s);
+            if m != *s { *s = m; changed = true; }
+        };
+        scrub(&mut self.server);
+        scrub(&mut self.version);
+        scrub(&mut self.error);
+        scrub(&mut self.stderr);
+        for t in &mut self.tools {
+            scrub(&mut t.name);
+            scrub(&mut t.description);
+        }
+        if let Some(w) = self.www_authenticate.as_mut() { scrub(w); }
+        changed
+    }
+}
 
 pub const TIMEOUT: Duration = Duration::from_secs(90); // a first `npx -y` or `uvx` downloads the package
 const PROTO: &str = "2025-06-18";
@@ -53,7 +74,16 @@ async fn stdio(s: &Resolved) -> Report {
     if !s.cwd.is_empty() { c.current_dir(&s.cwd); }
     let mut ch = match c.spawn() { Ok(ch) => ch, Err(e) => { r.error = format!("could not start {}: {e}", s.command); return r } };
     let (mut cin, cout, mut cerr) = (ch.stdin.take().unwrap(), ch.stdout.take().unwrap(), ch.stderr.take().unwrap());
-    let errt = tokio::spawn(async move { let mut b = Vec::new(); let _ = (&mut cerr).take(1 << 20).read_to_end(&mut b).await; String::from_utf8_lossy(&b).into_owned() });
+    let errt = tokio::spawn(async move {
+        const CAP: usize = 1 << 20;
+        let mut b = Vec::new();
+        let _ = (&mut cerr).take(CAP as u64).read_to_end(&mut b).await;
+        // If stderr hit the cap, drop any partial trailing line/chunk so a secret straddling the cap cannot be left half-masked.
+        if b.len() >= CAP {
+            if let Some(nl) = b.iter().rposition(|&c| c == b'\n') { b.truncate(nl); } else { b.clear(); }
+        }
+        String::from_utf8_lossy(&b).into_owned()
+    });
     let mut answers = vec![];
     let run = async {
         let mut lines = BufReader::new(cout).lines();
@@ -83,7 +113,7 @@ async fn stdio(s: &Resolved) -> Report {
     };
     let timed_out = tokio::time::timeout(TIMEOUT, run).await.is_err();
     let _ = ch.start_kill(); let status = tokio::time::timeout(Duration::from_secs(3), ch.wait()).await.ok().and_then(|s| s.ok());
-    r.stderr = tail(&tokio::time::timeout(Duration::from_secs(2), errt).await.ok().and_then(|x| x.ok()).unwrap_or_default());
+    r.stderr = tail(&crate::settings::mask::mask(&tokio::time::timeout(Duration::from_secs(2), errt).await.ok().and_then(|x| x.ok()).unwrap_or_default()));
     digest(&mut r, &answers);
     if timed_out && !r.ok { r.error = format!("no answer in {} s", TIMEOUT.as_secs()) }
     else if !r.ok && answers.is_empty() { r.error = match status.and_then(|s| s.code()) { Some(c) if c != 0 => format!("it exited with code {c} before it answered"), _ => "it closed its output without answering".into() } }
@@ -92,20 +122,75 @@ async fn stdio(s: &Resolved) -> Report {
 /// The last lines of a stderr, 2000 characters at most.
 pub fn tail(s: &str) -> String { let ls: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect(); let t = ls[ls.len().saturating_sub(12)..].join("\n"); let n = t.chars().count(); if n > 2000 { t.chars().skip(n - 2000).collect() } else { t } }
 
-/// A curl config file (0600, removed after) with the headers, so no header value is on a command line.
-fn curl_cfg(s: &Resolved, extra: &[(String, String)]) -> std::io::Result<tempfile_lite::Tmp> {
+/// A curl config file (0600, in `plat::tmp::base()`, removed on drop) with the headers, so no header value is on a command line.
+fn curl_cfg(s: &Resolved, extra: &[(String, String)]) -> std::io::Result<CurlCfgTmp> {
     let mut body = String::new();
     for (k, v) in s.headers.iter().chain(extra.iter()) { body.push_str(&format!("header = \"{}: {}\"\n", esc(k), esc(v))) }
-    tempfile_lite::Tmp::new(&body)
+    CurlCfgTmp::new("bp-mcpcheck", &body)
 }
 fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " ") }
-mod tempfile_lite {
-    pub struct Tmp(pub std::path::PathBuf);
-    impl Tmp { pub fn new(body: &str) -> std::io::Result<Tmp> {
-        let mut b = [0u8; 8]; crate::plat::fs::random(&mut b)?; let d = std::env::temp_dir().join(format!("bp-mcpcheck-{}", hex::encode(b)));
-        std::fs::create_dir_all(&d)?; #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?; }
-        let p = d.join("h"); std::fs::write(&p, body)?; Ok(Tmp(p)) } }
-    impl Drop for Tmp { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); if let Some(d) = self.0.parent() { let _ = std::fs::remove_dir(d); } } }
+
+/// Shared temporary curl `-K` file helper for `mcpx/health.rs` and `mcpx/run.rs`.
+/// Lives under `plat::tmp::base()` with `0700` dir and `0600` file from creation, named `<prefix>-<pid>-<rand>`
+/// so leftovers from a killed hub or wrapper are swept safely at startup.
+pub(super) struct CurlCfgTmp(pub std::path::PathBuf);
+impl CurlCfgTmp {
+    pub(super) fn new(prefix: &str, body: &str) -> std::io::Result<CurlCfgTmp> {
+        use std::io::Write;
+        let mut b = [0u8; 8];
+        crate::plat::fs::random(&mut b)?;
+        let base = crate::plat::tmp::base();
+        std::fs::create_dir_all(&base)?;
+        let d = base.join(format!("{prefix}-{}-{}", std::process::id(), hex::encode(b)));
+        #[cfg(unix)] {
+            use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+            std::fs::DirBuilder::new().mode(0o700).create(&d)?;
+            let p = d.join("h");
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?.write_all(body.as_bytes())?;
+            Ok(CurlCfgTmp(p))
+        }
+        #[cfg(not(unix))] {
+            std::fs::create_dir_all(&d)?;
+            let p = d.join("h");
+            std::fs::write(&p, body)?;
+            Ok(CurlCfgTmp(p))
+        }
+    }
+}
+impl Drop for CurlCfgTmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        if let Some(d) = self.0.parent() { let _ = std::fs::remove_dir(d); }
+    }
+}
+
+/// Removes `bp-mcpcheck-*` and `bp-mcprun-*` leftovers left behind by a killed hub or wrapper process.
+pub(super) fn sweep_curl_cfg_tmp() {
+    sweep_curl_cfg_tmp_in(&crate::plat::tmp::base());
+}
+
+fn pid_definitely_dead(pid: u32) -> bool {
+    if pid == 0 { return false }
+    #[cfg(unix)] {
+        // Only ESRCH proves the process is gone; EPERM means another user owns a live process.
+        unsafe { libc::kill(pid as i32, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
+    }
+    #[cfg(not(unix))] { !crate::plat::proc::alive(pid) }
+}
+
+fn sweep_curl_cfg_tmp_in(dir: &std::path::Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(s) = name.to_str() else { continue };
+        let Some(rest) = s.strip_prefix("bp-mcpcheck-").or_else(|| s.strip_prefix("bp-mcprun-")) else { continue };
+        // Only remove entries whose `<pid>-<rand>` owner is confirmed dead; skip legacy or uncertain names.
+        let stale = rest
+            .split_once('-')
+            .and_then(|(pid_s, _)| pid_s.parse::<u32>().ok())
+            .is_some_and(pid_definitely_dead);
+        if stale { crate::plat::tmp::rm_tree(&entry.path()); }
+    }
 }
 /// The JSON-RPC messages in an HTTP reply body: one JSON value, or SSE `data:` lines.
 pub fn messages(body: &str) -> Vec<Value> {
@@ -281,7 +366,7 @@ pub fn tool_result(a: &Value) -> Result<Value, String> {
     if let Some(e) = a.get("error") { return Err(e["message"].as_str().unwrap_or("error").to_string()) }
     let r = &a["result"];
     let text = r["content"].as_array().into_iter().flatten().find(|c| c["type"] == "text").and_then(|c| c["text"].as_str()).unwrap_or("");
-    if r["isError"] == true { return Err(if text.is_empty() { "the tool failed".into() } else { text.chars().take(300).collect() }) }
+    if r["isError"] == true { return Err(if text.is_empty() { "the tool failed".into() } else { crate::settings::mask::mask(text).chars().take(300).collect() }) }
     if r["structuredContent"].is_object() { return Ok(r["structuredContent"].clone()) }
     Ok(serde_json::from_str(text).unwrap_or_else(|_| json!(text)))
 }
@@ -523,5 +608,35 @@ mod tests {
         }).await;
         srv.abort();
         run.expect("401 probe test timed out");
+    }
+
+    #[test] fn curl_cfg_tmp_uses_plat_tmp_mode_0600_and_sweeps_dead_pids() {
+        let tmp = CurlCfgTmp::new("bp-mcpcheck", "header = \"Authorization: Bearer secret\"\n").unwrap();
+        assert!(tmp.0.starts_with(crate::plat::tmp::base()), "must live under plat::tmp::base(): {}", tmp.0.display());
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            let fmode = std::fs::metadata(&tmp.0).unwrap().permissions().mode() & 0o777;
+            let dmode = std::fs::metadata(tmp.0.parent().unwrap()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dmode, 0o700, "dir must be 0700");
+            assert_eq!(fmode, 0o600, "file must be 0600");
+        }
+        let path = tmp.0.clone();
+        drop(tmp);
+        assert!(!path.exists() && !path.parent().unwrap().exists(), "Drop must remove file and dir");
+
+        let box_dir = crate::plat::tmp::dir("mcp-sweep-test");
+        let dead1 = box_dir.join("bp-mcpcheck-99999999-deadbeef");
+        let dead2 = box_dir.join("bp-mcprun-99999999-deadbeef");
+        let alive = box_dir.join(format!("bp-mcpcheck-{}-livecafe", std::process::id()));
+        let legacy = box_dir.join("bp-mcpcheck-abcdef1234567890");
+        for d in [&dead1, &dead2, &alive, &legacy] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("h"), "secret").unwrap();
+        }
+        sweep_curl_cfg_tmp_in(&box_dir);
+        assert!(!dead1.exists(), "dead bp-mcpcheck leftover must be swept");
+        assert!(!dead2.exists(), "dead bp-mcprun leftover must be swept");
+        assert!(alive.exists(), "live process temp dir must not be swept");
+        assert!(legacy.exists(), "legacy dir without pid (uncertain owner) must not be swept");
     }
 }

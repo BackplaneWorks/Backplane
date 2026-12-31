@@ -68,38 +68,19 @@ fn headers_from_spec(spec: &Value) -> Vec<(String, String)> {
         .filter_map(|kv| Some((kv[0].as_str()?.to_string(), kv[1].as_str()?.to_string())))
         .collect()
 }
+/// Returns `s` as-is when within `max_chars`; omits overlong text entirely so a secret or multi-word
+/// passphrase straddling the cut can never leave a partial value unmasked at the hub.
+fn cut_safe(s: &str, max_chars: usize) -> String {
+    if s.chars().nth(max_chars).is_some() { String::new() } else { s.to_string() }
+}
+
 fn report_tool_call(hub_url: &str, id: &str, tool: &str, msg: &Value) {
     let ok = msg.get("error").is_none() && msg.pointer("/result/isError") != Some(&Value::Bool(true));
-    let err: String = if ok { String::new() } else { msg.pointer("/error/message").or_else(|| msg.pointer("/result/content/0/text")).and_then(Value::as_str).unwrap_or("").chars().take(300).collect() };
+    let err: String = if ok { String::new() } else { cut_safe(msg.pointer("/error/message").or_else(|| msg.pointer("/result/content/0/text")).and_then(Value::as_str).unwrap_or(""), 4096) };
     tell(hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool, "ok": ok, "error": err}));
 }
 
 fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " ") }
-struct Tmp(std::path::PathBuf);
-impl Tmp {
-    fn new(body: &str) -> std::io::Result<Tmp> {
-        let mut b = [0u8; 8];
-        crate::plat::fs::random(&mut b)?;
-        let d = crate::plat::tmp::base().join(format!("bp-mcprun-{}", hex::encode(b)));
-        std::fs::create_dir_all(&d)?;
-        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?; }
-        let p = d.join("h");
-        #[cfg(unix)] {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?.write_all(body.as_bytes())?;
-        }
-        #[cfg(not(unix))] {
-            std::fs::write(&p, body)?;
-        }
-        Ok(Tmp(p))
-    }
-}
-impl Drop for Tmp {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-        if let Some(d) = self.0.parent() { let _ = std::fs::remove_dir(d); }
-    }
-}
 fn has_header(headers: &[(String, String)], name: &str) -> bool { headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) }
 fn curl_cfg_text(remote_url: &str, headers: &[(String, String)], extra: &[(&str, &str)]) -> String {
     let mut body = format!("url = \"{}\"\n", esc(remote_url));
@@ -223,7 +204,7 @@ fn http_post(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &
     if !has_header(headers, "Accept") { extra.push(("Accept", "application/json, text/event-stream")); }
     if !proto.is_empty() && !has_header(headers, "MCP-Protocol-Version") { extra.push(("MCP-Protocol-Version", proto)); }
     if !sid.is_empty() && !has_header(headers, "Mcp-Session-Id") { extra.push(("Mcp-Session-Id", sid)); }
-    let cfg = Tmp::new(&curl_cfg_text(remote_url, headers, &extra)).map_err(|e| unreachable(e.to_string()))?;
+    let cfg = super::health::CurlCfgTmp::new("bp-mcprun", &curl_cfg_text(remote_url, headers, &extra)).map_err(|e| unreachable(e.to_string()))?;
     let start = Instant::now();
     // no --max-time: that counts the whole call. A line that is gone is found by the keepalive probes.
     let mut child = crate::proc::std_cmd(crate::proc::Kind::Net, "curl")
@@ -583,7 +564,7 @@ pub(crate) fn run_sse_within<R: BufRead, W: Write + Send + 'static>(
             let mut r = BufReader::new(cerr);
             let mut line = String::new();
             while r.read_line(&mut line).ok().filter(|&n| n > 0).is_some() {
-                let trimmed = line.trim_end().chars().take(400).collect::<String>();
+                let trimmed = cut_safe(line.trim_end(), 4096);
                 if !trimmed.is_empty() {
                     let mut t = tail.lock().unwrap();
                     t.push_back(trimmed);
@@ -832,9 +813,46 @@ fn run_stdio(url: &str, id: &str, spec: &Value, off: &[String]) -> i32 {
     // requests in flight we look at the answer of: tools/list (filtered), tools/call (reported)
     let pending: Arc<Mutex<HashMap<String, (String, String)>>> = Default::default();
     let tail: Arc<Mutex<VecDeque<String>>> = Default::default();
-    { let tail = tail.clone(); std::thread::spawn(move || { let mut buf = [0u8; 4096]; let mut err = std::io::stderr(); let mut acc = String::new();
-        loop { match cerr.read(&mut buf) { Ok(0) | Err(_) => break, Ok(n) => { let _ = err.write_all(&buf[..n]); acc.push_str(&String::from_utf8_lossy(&buf[..n]));
-            while let Some(i) = acc.find('\n') { let l: String = acc.drain(..=i).collect(); let mut t = tail.lock().unwrap(); t.push_back(l.trim_end().chars().take(400).collect()); if t.len() > 40 { t.pop_front(); } } } } } }); }
+    {
+        let tail = tail.clone();
+        std::thread::spawn(move || {
+            // Keep child stderr on the masked `backplane/mcp_failed` report path only (never forward raw bytes to inherited stderr).
+            // Accumulate raw bytes through `\n` before UTF-8 conversion so split multibyte sequences stay intact.
+            const LINE_CAP: usize = 16 * 1024;
+            let mut buf = [0u8; 4096];
+            let mut acc: Vec<u8> = Vec::new();
+            let mut drop_line = false;
+            let push_line = |raw: &[u8]| {
+                let s = String::from_utf8_lossy(raw);
+                let trimmed = cut_safe(s.trim_end(), 4096);
+                if !trimmed.is_empty() {
+                    let mut t = tail.lock().unwrap();
+                    t.push_back(trimmed);
+                    if t.len() > 40 { t.pop_front(); }
+                }
+            };
+            loop {
+                match cerr.read(&mut buf) {
+                    Ok(0) | Err(_) => {
+                        if !drop_line && !acc.is_empty() { push_line(&acc); }
+                        break;
+                    }
+                    Ok(n) => {
+                        for &b in &buf[..n] {
+                            if b == b'\n' {
+                                if !drop_line { push_line(&acc); }
+                                acc.clear();
+                                drop_line = false;
+                            } else if !drop_line {
+                                if acc.len() >= LINE_CAP { acc.clear(); drop_line = true; }
+                                else { acc.push(b); }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
     { let (out, pending, off, url, id) = (out.clone(), pending.clone(), off.to_vec(), url.to_string(), id.to_string()); std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break }; if line.trim().is_empty() { continue }
@@ -1225,6 +1243,14 @@ mod tests {
             cfg,
             "url = \"https://example.com/mcp?tok=a\\\"b c\"\nheader = \"Authorization: Bearer x\\\"\\\\y z\"\nheader = \"Accept: application/json\"\n"
         );
+    }
+
+    #[test] fn cut_safe_drops_token_straddling_limit() {
+        assert_eq!(cut_safe("short line", 4096), "short line");
+        let tok = "secret passphrase with spaces 9876543210";
+        let pad = "a".repeat(4085);
+        assert_eq!(cut_safe(&format!("ok {pad} {tok}"), 4096), "", "overlong line with spaces must be omitted whole");
+        assert_eq!(cut_safe(&format!("{}{tok}", "b".repeat(4090)), 4096), "", "overlong line without spaces must be omitted whole");
     }
 
 }

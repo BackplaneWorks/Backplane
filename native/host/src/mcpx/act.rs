@@ -140,6 +140,7 @@ impl RpcHandler for PageRpc {
                     match m.start_oauth(&value, mode).await {
                         Ok((_aid, url)) => { open_url = url; if !from_desktop { m.set_notice("") } }
                         Err(e) => {
+                            let e = crate::settings::mask::mask(&e);
                             if from_desktop { m.set_notice(&e); m.publish().await; }
                             return vec![json!({"t":"reply","id":id,"ok":false,"error":e})]
                         }
@@ -147,7 +148,11 @@ impl RpcHandler for PageRpc {
                 } else {
                     match act(&m, &action, &value, &Ui { get: &get }).await {
                         Ok(patch) => { for (k, v) in patch { if v.is_null() { cleared.push(k.clone()); ui_state.remove(&k); } else { ui_state.insert(k, v); } } if !from_desktop { m.set_notice("") } }
-                        Err(e) => { if from_desktop { m.set_notice(&e); m.publish().await; } return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }
+                        Err(e) => {
+                            let e = crate::settings::mask::mask(&e);
+                            if from_desktop { m.set_notice(&e); m.publish().await; }
+                            return vec![json!({"t":"reply","id":id,"ok":false,"error":e})]
+                        }
                     }
                     if action == "mcp-view" && value == "import" { m.scan_imports().await; }
                 }

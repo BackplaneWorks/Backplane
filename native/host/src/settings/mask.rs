@@ -1,6 +1,7 @@
 //! Sec.mask / Sec.json / Sec.clean: every character inside an occurrence of a stored
 //! value becomes U+2022, the length kept. The values live in one process-wide set the vault and `api.env` feed; only
 //! the masks below read it, and nothing here returns a value.
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -12,6 +13,9 @@ static VAULT: RwLock<Vec<String>> = RwLock::new(Vec::new());
 /// Values of deleted and replaced secrets, the newest last: what was printed while they were stored may still stand in a terminal. In memory only, so nothing of a deleted
 /// secret is kept on the disk; a new start of the hub does not know them.
 static RETIRED: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// Values of rotated or removed hub-owned tokens (MCP OAuth, Google, etc.), kept separate from `RETIRED` so hourly
+/// token refreshes never push a person's own deleted secrets out of memory.
+static RETIRED_HUB: RwLock<Vec<String>> = RwLock::new(Vec::new());
 const RETIRED_MAX: usize = 64;
 static MERGED: RwLock<Option<Arc<Vec<String>>>> = RwLock::new(None);
 static API: Mutex<Option<ApiCache>> = Mutex::new(None);
@@ -20,17 +24,26 @@ struct ApiCache { at: std::time::Instant, mtime: Option<std::time::SystemTime>, 
 /// The vault's open values (called by the vault after every change).
 pub fn set_vault_values(v: Vec<String>) { *VAULT.write().unwrap() = storable(v); rebuild(); }
 
-/// A secret of the person's is gone from the vault (deleted, or another value took its place): it stays masked. Called before `set_vault_values`, so there is no moment without.
-pub fn retire(v: &str) {
+fn push_retired(list: &RwLock<Vec<String>>, v: &str) {
     if v.chars().count() < MIN || !ok(v) { return }
-    let mut r = RETIRED.write().unwrap();
+    let mut r = list.write().unwrap();
     r.retain(|x| x != v); r.push(v.to_string());
     if r.len() > RETIRED_MAX { r.remove(0); }
 }
 
+/// A secret of the person's is gone from the vault (deleted, or another value took its place): it stays masked. Called before `set_vault_values`, so there is no moment without.
+pub fn retire(v: &str) { push_retired(&RETIRED, v); }
+
+/// A hub-owned token (e.g. MCP OAuth access/refresh token) was rotated or removed: kept in its own ring so it never evicts a person's retired secrets.
+pub fn retire_hub(v: &str) { push_retired(&RETIRED_HUB, v); }
+
 /// For tests: as in a new process.
 #[cfg(test)]
-pub(crate) fn forget_retired() { RETIRED.write().unwrap_or_else(|e| e.into_inner()).clear(); rebuild(); }
+pub(crate) fn forget_retired() {
+    RETIRED.write().unwrap_or_else(|e| e.into_inner()).clear();
+    RETIRED_HUB.write().unwrap_or_else(|e| e.into_inner()).clear();
+    rebuild();
+}
 
 /// Sec.vault / Sec.keep: only the values the masks can cover (law sec_vault_valid: every one is `ok`).
 pub fn storable(v: Vec<String>) -> Vec<String> { v.into_iter().filter(|x| ok(x)).collect() }
@@ -41,11 +54,29 @@ pub fn ok(s: &str) -> bool { !s.is_empty() && !s.starts_with(BULLET) }
 /// The `api.env` values (8+ characters, one line), read again at most once a second, when the file changed.
 pub fn set_api_path(path: std::path::PathBuf) { *API.lock().unwrap() = Some(ApiCache { at: std::time::Instant::now() - std::time::Duration::from_secs(5), mtime: None, vals: vec![], path }); rebuild(); }
 
-/// Every form one value is masked in: as it is and, where it differs, JSON-escaped (agent lines and arguments are JSON text, so a
-/// key holding a quote, a backslash or a control character is written escaped there).
+fn encode_uri_component(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() { if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { o.push(b as char) } else { o.push_str(&format!("%{b:02X}")) } }
+    o
+}
+
+/// Every form one value is masked in: as it is, JSON-escaped (including `\/`), percent-encoded (space also as `+`), and base64.
 pub fn forms_of(v: &str) -> Vec<String> {
     let mut out = vec![v.to_string()];
-    if let Ok(j) = serde_json::to_string(v) { let e = j[1..j.len() - 1].to_string(); if e != v { out.push(e) } }
+    let mut push = |s: String| { if !s.is_empty() && !out.contains(&s) { out.push(s) } };
+    if let Ok(j) = serde_json::to_string(v) {
+        let e = j[1..j.len() - 1].to_string();
+        if e.contains('/') { push(e.replace('/', "\\/")); }
+        push(e);
+    }
+    let pc = encode_uri_component(v);
+    if pc != v {
+        push(pc.replace("%20", "+"));
+        push(pc);
+    }
+    if v.len() >= MIN {
+        push(B64.encode(v.as_bytes()));
+    }
     out
 }
 
@@ -83,7 +114,9 @@ pub fn clear_api() { *API.lock().unwrap() = None; rebuild(); }
 fn rebuild() {
     let mut out = MERGED.write().unwrap();
     let api: Vec<String> = API.lock().unwrap().as_ref().map(|c| c.vals.clone()).unwrap_or_default();
-    let mut held = VAULT.read().unwrap().clone(); held.extend(RETIRED.read().unwrap().iter().cloned());
+    let mut held = VAULT.read().unwrap().clone();
+    held.extend(RETIRED.read().unwrap().iter().cloned());
+    held.extend(RETIRED_HUB.read().unwrap().iter().cloned());
     let m = merge(&held, &api);
     *out = Some(Arc::new(m));
 }
@@ -219,12 +252,16 @@ mod tests {
     #[test] fn the_json_escaped_form_of_a_value_is_masked_too() {
         // an api.env key may hold a quote, a backslash, a control character; an agent line is JSON text, where it is written escaped
         let key = "ab\"cd\\ef\tgh-12345";
-        let esc = forms_of(key); assert_eq!(esc.len(), 2); assert_eq!(esc[1], "ab\\\"cd\\\\ef\\tgh-12345");
+        let esc = forms_of(key);
+        let json_form = "ab\\\"cd\\\\ef\\tgh-12345";
+        assert!(esc.iter().any(|s| s == json_form), "missing JSON form in {esc:?}");
+        assert!(esc.iter().any(|s| s.contains("%22") && s.contains("%5C")), "missing percent-encoded form in {esc:?}");
+        assert!(esc.iter().any(|s| s == &B64.encode(key.as_bytes())), "missing base64 form in {esc:?}");
         with_values(&[], || {
             set_vault_values(vec![key.to_string()]);
             let line = json!({"type":"user","message":{"content":key}}).to_string();
-            assert!(line.contains(&esc[1]) && !line.contains(key), "the line holds the escaped form: {line}");
-            let m = mask_owned(line); assert!(!m.contains(&esc[1]) && !m.contains("ab\\\"cd"), "{m}");
+            assert!(line.contains(json_form) && !line.contains(key), "the line holds the escaped form: {line}");
+            let m = mask_owned(line); assert!(!m.contains(json_form) && !m.contains("ab\\\"cd"), "{m}");
             assert!(serde_json::from_str::<Value>(&m).is_ok(), "still JSON: {m}");
         });
     }
