@@ -179,6 +179,7 @@ fn owns_keyboard(active: bool, focused: bool, native_keys: bool) -> bool {
 pub struct Composer {
     pub native_keys: bool,
     focus: FocusHandle,
+    ask_groups: Vec<FocusHandle>,
     ed: Editor,
     pub content: SharedString,
     /// Set by the window each frame: the suggestion popup is showing, so Up/Down/Tab drive it.
@@ -238,7 +239,7 @@ impl Composer {
     /* i18n-ok: key contexts */ pub fn new(cx: &mut Context<Self>) -> Self { Self::with_context(cx, "Composer") }
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
-        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw".into(),
+        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, ask_groups: vec![], focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw".into(),
             ghost: None, rows: Default::default(), measured: Default::default(), bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
             code: ctx == "CodeInput", syntax: Chips::default(), marks: vec![], gutter: 0. }
     }
@@ -389,7 +390,22 @@ impl Composer {
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) { if self.popup_open { cx.emit(ComposerEvent::PopupMove(1)); } else if self.recalling() && recalled_at(self.ed.text(), self.recalled.as_ref()).is_some() { cx.emit(ComposerEvent::Recall(1)); } else { self.vertical(1, false, cx); } }
     /// Up and Down bring back sent messages: the main message box only, while it is empty or shows a recalled message as it was brought back.
     /* i18n-ok: a key context */ fn recalling(&self) -> bool { self.ctx == "Composer" && untouched(self.ed.text(), self.recalled.as_ref()) }
-    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) { if self.code { return self.edit(cx, |e| e.insert("    ")); } if self.popup_open { cx.emit(ComposerEvent::PopupPick); } else if !self.take_ghost(cx) && tabs_between_fields(self.ctx) { window.focus_next(); } }
+    pub(super) fn set_ask_groups(&mut self, groups: Vec<FocusHandle>) {
+        // Even if the cards are the only tab stops, either end returns to the message.
+        self.focus = self.focus.clone().tab_stop(!groups.is_empty());
+        self.ask_groups = groups;
+    }
+    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code { return self.edit(cx, |e| e.insert("    ")); }
+        if self.popup_open { return cx.emit(ComposerEvent::PopupPick); }
+        if self.take_ghost(cx) { return }
+        if tabs_between_fields(self.ctx) { window.focus_next(); }
+        else if let Some(first) = self.ask_groups.first() {
+            first.focus(window);
+            window.focus_next();
+            if !self.ask_groups.iter().any(|h| h.contains_focused(window, cx)) { self.focus.focus(window); }
+        }
+    }
     fn back_tab(&mut self, _: &BackTab, window: &mut Window, _: &mut Context<Self>) { if !self.popup_open && tabs_between_fields(self.ctx) { window.focus_prev(); } }
     fn sel_up(&mut self, _: &SelUp, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, true, cx); }
     fn sel_down(&mut self, _: &SelDown, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, true, cx); }
