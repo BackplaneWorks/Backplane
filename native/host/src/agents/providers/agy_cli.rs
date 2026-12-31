@@ -246,6 +246,28 @@ pub fn resolve(model: &str, effort: &str, bases: &[super::agy::Base]) -> (Option
         None => (Some(model.to_string()), if own.is_some() { None } else { eff }),
     }
 }
+/// The person's own `permissions.deny` in agy's settings.json: a list given with `--settings` takes the place of theirs, so theirs goes along in it.
+/// Their other rules (allow, the shared config's, a project's) stay as they are. A file that cannot be read stops the start: their rules would be lost.
+pub fn own_deny(home: &Path) -> Result<Vec<String>, String> {
+    let p = home.join(".gemini/antigravity-cli/settings.json");
+    let bad = |why: String| format!("your organization's policy adds rules to Antigravity's, and {} cannot be read to keep yours: {why}", p.display());
+    let t = match std::fs::read_to_string(&p) { Ok(t) => t, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]), Err(e) => return Err(bad(e.to_string())) };
+    let t = t.trim_start_matches('\u{feff}').trim(); if t.is_empty() { return Ok(vec![]) }
+    let v: Value = serde_json::from_str(t).map_err(|e| bad(e.to_string()))?;
+    match &v["permissions"]["deny"] {
+        Value::Null => Ok(vec![]),
+        Value::Array(xs) => xs.iter().map(|x| x.as_str().map(str::to_string).ok_or_else(|| bad("a rule is not text".into()))).collect(),
+        _ => Err(bad("permissions.deny is not a list".into())),
+    }
+}
+/// What a company's policy takes away, for this process only. agy holds a deny rule in every mode, also with `--dangerously-skip-permissions`.
+/// It has none for its web search (`search_web`): that one is not enforced here (docs/providers.md).
+pub fn denied_args(d: &super::Denied, own: &[String]) -> Vec<String> {
+    let ours: Vec<String> = [(d.shell, "command(*)"), (d.write, "write_file(*)"), (d.fetch, "read_url(*)")].iter().filter(|(no, _)| *no).map(|(_, r)| r.to_string()).collect();
+    if ours.is_empty() { return vec![] }
+    let mut deny = own.to_vec(); for r in ours { if !deny.contains(&r) { deny.push(r) } }
+    vec!["--settings".into(), json!({"permissions":{"deny":deny}}).to_string()]
+}
 /// The command line after `agy`.
 pub fn args(a: &TurnIn, bases: &[super::agy::Base]) -> Vec<String> {
     let mut v: Vec<String> = ["--print=", "--input-format", "stream-json", "--output-format", "stream-json"].iter().map(|s| s.to_string()).collect();

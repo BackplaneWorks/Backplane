@@ -36,6 +36,17 @@ fn words(v: &[String]) -> String { v.join(" ") }
     }
 }
 
+#[test] fn antigravity_gets_the_policys_rules_beside_the_persons_own() {
+    use providers::agy_cli::{denied_args, own_deny};
+    let d = dir("pa-agy"); let at = d.join(".gemini/antigravity-cli"); std::fs::create_dir_all(&at).unwrap(); let put = |t: &str| std::fs::write(at.join("settings.json"), t).unwrap();
+    assert_eq!(own_deny(&d), Ok(vec![]), "no file");
+    for t in ["", "{}", r#"{"permissions":{"allow":["command(ls)"]}}"#] { put(t); assert_eq!(own_deny(&d), Ok(vec![]), "{t}") }
+    put("\u{feff}{\"permissions\":{\"deny\":[\"read_file(/secret)\",\"command(*)\"]}}"); let own = own_deny(&d).unwrap();
+    assert_eq!(denied_args(&ALL, &own), ["--settings", r#"{"permissions":{"deny":["read_file(/secret)","command(*)","write_file(*)","read_url(*)"]}}"#], "a list given takes the place of theirs");
+    assert!(denied_args(&NONE, &own).is_empty() && denied_args(&Denied { search: true, ..NONE }, &own).is_empty());
+    for t in ["{", r#"{"permissions":{"deny":"x"}}"#, r#"{"permissions":{"deny":[1]}}"#] { put(t); assert!(own_deny(&d).unwrap_err().contains("settings.json"), "{t}: their rules would be lost") }
+}
+
 /// A turn as a routine's message comes, not through `turn.start`.
 async fn go(hub: &Arc<Hub>, ag: &Arc<Agents>, n: usize) {
     let from = len(hub).await; ag.deliver(T1, &format!("m-pa{n}"), "zq go", None, vec![]).await.unwrap();
@@ -49,5 +60,20 @@ fn runs(f: PathBuf) -> Vec<String> { std::fs::read_to_string(f).unwrap_or_defaul
     go(&hub, &ag, 0).await; set_for_test(&home, &[]); go(&hub, &ag, 1).await; set_for_test(&home, &[ToolsFilesWrite]); go(&hub, &ag, 2).await;
     let v = runs(sd.join("argv.log")); assert_eq!(v.len(), 3, "{v:?}");
     for l in &v[..2] { assert!(!l.contains("read-only"), "nothing is denied: {l}") } assert!(v[2].contains("sandbox_mode=read-only"), "{}", v[2]);
+    ag.shutdown();
+}
+
+/// Antigravity's process stays between turns: one started before the policy is not used after it.
+#[tokio::test(flavor = "multi_thread")] async fn a_kept_antigravity_starts_again_when_the_policy_changes() {
+    let (home, work, bin) = (dir("pa-ag-home"), dir("pa-ag-work"), dir("pa-ag-bin")); script(&bin, "sh", "#!/bin/sh\nexec /bin/sh \"$@\"\n");
+    script(&home, "test-agy", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/argv.log\"\nwhile IFS= read -r l; do [ -z \"$l\" ] && continue\n  printf '{\"event\":\"init\",\"conversation_id\":\"c1\",\"init\":{}}\\n{\"event\":\"result\",\"result\":{\"conversation_id\":\"c1\",\"status\":\"SUCCESS\",\"response\":\"done\"}}\\n'\ndone\n");
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap(); std::fs::write(home.join(".gemini/antigravity-cli/settings.json"), r#"{"permissions":{"deny":["read_file(/secret)"]}}"#).unwrap();
+    std::fs::write(home.join("events.jsonl"), base_log(&work, 1, "").replace("\"provider\":\"claude\"", "\"provider\":\"antigravity\"")).unwrap();
+    let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag = Agents::start_host(hub.clone(), Cli::standin(&bin), host::HostInfo { home: home.to_path_buf(), ..Default::default() }).await.unwrap();
+    go(&hub, &ag, 0).await; set_for_test(&home, &[]); go(&hub, &ag, 1).await;
+    let v = runs(home.join("argv.log")); assert_eq!(v.len(), 1, "kept while nothing is denied: {v:?}"); assert!(!v[0].contains("--settings"));
+    set_for_test(&home, &[ToolsShellExec]); for n in 2..4 { go(&hub, &ag, n).await }
+    let v = runs(home.join("argv.log")); assert_eq!(v.len(), 2, "one new process, kept from then on: {v:?}"); assert!(v[1].ends_with(r#"--settings {"permissions":{"deny":["read_file(/secret)","command(*)"]}}"#), "{}", v[1]);
     ag.shutdown();
 }
