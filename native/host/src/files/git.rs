@@ -1052,9 +1052,20 @@ pub async fn dirs_of(cwd: &str) -> Result<Option<Dirs>, Silent> {
 }
 fn dirs_read(cwd: &str, out: &str) -> Option<Dirs> {
     let mut lines = out.lines();
-    let (raw_top, cdup, gd, own, fmt) = (lines.next().unwrap_or(""), lines.next().unwrap_or("").trim(), lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or("").trim());
+    let raw_top = lines.next()?;
+    let cdup = lines.next()?.trim();
+    let mut gd = lines.next()?;
+    // Older Git echoes unknown switches. Its common directory may be
+    // relative to cwd. The next answer is still the absolute per-worktree dir.
+    let legacy = gd == "--path-format=absolute";
+    if legacy { gd = lines.next()?; }
+    let own = lines.next()?;
+    let fmt = match lines.next().unwrap_or("").trim() { "--show-object-format" => "sha1", f => f };
     if raw_top.is_empty() || gd.is_empty() || own.is_empty() { return None }
-    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), real_top: raw_top.to_string(), git_dir: own.to_string(), object_format: fmt.to_string() };
+    let common = if legacy && Path::new(gd).is_relative() {
+        std::fs::canonicalize(Path::new(cwd).join(gd)).ok()?.to_str()?.to_owned()
+    } else { gd.to_string() };
+    let d = Dirs { common, top: logical_top(cwd, cdup, raw_top), real_top: raw_top.to_string(), git_dir: own.to_string(), object_format: fmt.to_string() };
     dirs_keep(cwd, &d, cdup);
     Some(d)
 }
@@ -2208,5 +2219,21 @@ async fn r113_large_diff_lines_use_only_the_existing_display_budget() {
         got.read(tokio::io::BufReader::with_capacity(4093, raw.as_slice()), &mut buf).await;
         assert_eq!(got.end(), expected.end());
         assert!(buf.capacity() <= 2 * Cap::PER, "line buffer grew to {}", buf.capacity());
+    }
+}
+
+#[test]
+fn r126_discovery_old_git_echoes_unrecognized_options() {
+    let root = crate::plat::tmp::dir("legacy-git");
+    let sub = root.join("sub");
+    let own = root.join(".git");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::create_dir(&own).unwrap();
+    for format in ["sha1", "--show-object-format"] {
+        let reply = format!("{}\n../\n--path-format=absolute\n../.git\n{}\n{format}\n", root.display(), own.display());
+        let dirs = dirs_read(sub.to_str().unwrap(), &reply).unwrap();
+        assert_eq!(Path::new(&dirs.git_dir), own);
+        assert_eq!(std::fs::canonicalize(dirs.common).unwrap(), std::fs::canonicalize(&own).unwrap());
+        assert_eq!(dirs.object_format, "sha1");
     }
 }
