@@ -2668,6 +2668,7 @@ gpui.hub = Hub
 gpui.the.hub.is.not.answering = El hub no responde
 gpui.hubbar.far.away = Este ordenador no puede conectar con {machine}. La ventana lo sigue intentando sola.
 gpui.hub.far.away.draft = Este ordenador no puede conectar con {machine}. Borrador guardado; la ventana lo sigue intentando sola.
+gpui.hub.no.answer.for = Sin respuesta desde hace {seconds} s…
 gpui.restart.hub = Reiniciar hub
 gpui.hubbar.starting.phase = El hub está iniciando: {phase}
 gpui.the.hub.is.starting = El hub está iniciando

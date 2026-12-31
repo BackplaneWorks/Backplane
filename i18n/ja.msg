@@ -2690,6 +2690,7 @@ gpui.hub = ハブ
 gpui.the.hub.is.not.answering = ハブが応答しません
 gpui.hubbar.far.away = このコンピューターから {machine} に接続できません。ウィンドウは自動で再接続を続けます。
 gpui.hub.far.away.draft = このコンピューターから {machine} に接続できません。下書きは保存済みです。ウィンドウは自動で再接続を続けます。
+gpui.hub.no.answer.for = {seconds} 秒間応答がありません…
 gpui.restart.hub = ハブを再起動
 gpui.hubbar.starting.phase = ハブを起動しています: {phase}
 gpui.the.hub.is.starting = ハブを起動しています
