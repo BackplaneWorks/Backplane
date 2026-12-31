@@ -161,7 +161,14 @@ pub fn reset_words(text: &str, now: u64, zone: &dyn Fn(&str) -> Option<crate::bo
             let mut it = d.split_whitespace(); let (Some(mo), Some(day)) = (it.next(), it.next()) else { return 0 };
             let Some(mi) = MON.iter().position(|x| mo.starts_with(x)) else { return 0 };
             let Ok(day) = day.parse::<u64>() else { return 0 };
-            let t = at(days(y, mi as u64 + 1, day)); if t + 86400 < now { at(days(y + 1, mi as u64 + 1, day)) } else { t }
+            let t = at(days(y, mi as u64 + 1, day));
+            if t + 86400 < now {
+                at(days(y + 1, mi as u64 + 1, day))
+            } else if t > now + 180 * 86400 {
+                at(days(y.saturating_sub(1), mi as u64 + 1, day))
+            } else {
+                t
+            }
         }
         None => { let today = wall_now / 86400; let t = at(today); if t > now { t } else { at(today + 1) } }
     }
@@ -457,6 +464,17 @@ mod outage_tests {
         assert_eq!(reset_words("You've hit your limit · resets 4:30pm (America/New_York)", now, &ny), 1794087000 + 86400, "passed today: tomorrow");
         assert_eq!(reset_words("You've hit your limit · resets Jan 2, 12am (America/New_York)", now, &ny), 1798866000, "a date already past is next year's");
         for t in ["You've hit your limit", "resets soon (America/New_York)", "resets 3am (Mars/Base)", "resets 13pm (America/New_York)", "resets 3am"] { assert_eq!(reset_words(t, now, &ny), 0, "{t}: no guess") }
+    }
+    #[test] fn reset_words_handles_both_directions_across_the_year_seam() {
+        let ny_rule = ny("America/New_York").unwrap();
+        let dec31_2300 = ny_rule.at(crate::bots::clock::days(2026, 12, 31) * 86400 + 23 * 3600);
+        let dec31_2330 = ny_rule.at(crate::bots::clock::days(2026, 12, 31) * 86400 + 23 * 3600 + 1800);
+        let jan01_0030 = ny_rule.at(crate::bots::clock::days(2027, 1, 1) * 86400 + 1800);
+        let jan01_0300 = ny_rule.at(crate::bots::clock::days(2027, 1, 1) * 86400 + 3 * 3600);
+        // On 31 Dec 2026 23:30 EST (already 2027 in UTC), "Jan 1, 3am" is 3.5 hours ahead (2027), not 364 days ago.
+        assert_eq!(reset_words("You've hit your limit · resets Jan 1, 3am (America/New_York)", dec31_2330, &ny), jan01_0300);
+        // On 1 Jan 2027 00:30 EST, "Dec 31, 11pm" is 90 minutes in the past (2026), not 365 days ahead (2027).
+        assert_eq!(reset_words("You've hit your limit · resets Dec 31, 11pm (America/New_York)", jan01_0030, &ny), dec31_2300);
     }
     #[test] fn a_reading_with_allowance_or_a_completed_turn_ends_a_hold_on_any_login_the_default_too() {
         let now = 100_000;
