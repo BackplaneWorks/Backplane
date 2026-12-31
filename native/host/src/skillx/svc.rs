@@ -388,6 +388,19 @@ fn skill_text(file: &Path) -> (String, Option<String>) {
     (preview, (body.len() <= EDIT_LIMIT).then_some(body))
 }
 
+/// At start: a skill of the registry whose folder is not there, while the one it was to be replaced by an update of lies beside (`commit_staged`): the hub ended between the
+/// two. The newest one goes back; the update can be made again.
+fn put_back(home: &Path, reg: &Registry) {
+    let staging = home.join("skills-staging");
+    for s in &reg.skills {
+        let dest = skill_dir(home, &s.id); if std::fs::symlink_metadata(&dest).is_ok() { continue }
+        let pre = format!("bak-{}-", s.id);
+        let newest = std::fs::read_dir(&staging).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.strip_prefix(&pre)?.parse::<u64>().ok()).max();
+        let Some(at) = newest.filter(|at| staging.join(format!("{pre}{at}")).join("SKILL.md").is_file()) else { continue };
+        if let Err(e) = crate::plat::fs::rename(&staging.join(format!("{pre}{at}")), &dest) { eprintln!("skills: {} could not be put back: {e}", s.id) }
+    }
+}
+
 impl Skillx {
     pub(super) fn new(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
         let home = hub.cfg.home.clone();
@@ -395,6 +408,7 @@ impl Skillx {
             Ok(r) => (r, None, String::new()),
             Err(e) => (Registry::default(), Some(e.clone()), e),
         };
+        if load_error.is_none() && !crate::copy::on() { put_back(&home, &reg) }
         let _ = crate::agents::bundled::install_with_disabled(&home, &reg.disabled_bundled);
         Arc::new(Skillx {
             hub: hub.clone(),
@@ -744,6 +758,19 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[test]
+fn an_update_cut_short_puts_the_skill_back_at_the_next_start() {
+    let home = crate::plat::tmp::dir("skill-back"); let staging = home.join("skills-staging");
+    let put = |d: PathBuf, text: &str| { std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("SKILL.md"), text).unwrap() };
+    let skill = |id: &str| CustomSkill { id: id.into(), name: id.into(), enabled: true, ..Default::default() };
+    let reg = Registry { skills: vec![skill("a"), skill("b"), skill("c")], ..Default::default() }; std::fs::create_dir_all(home.join("skills")).unwrap();
+    put(staging.join("bak-a-100"), "older"); put(staging.join("bak-a-200"), "old"); put(staging.join("bak-a-b-300"), "another skill's");
+    put(skill_dir(&home, "b"), "b as it is"); put(staging.join("bak-b-100"), "b before"); put(staging.join("add-c"), "new c");
+    put_back(&home, &reg); put_back(&home, &reg);
+    assert_eq!(std::fs::read_to_string(skill_md(&home, "a")).unwrap(), "old"); assert_eq!(std::fs::read_to_string(skill_md(&home, "b")).unwrap(), "b as it is"); assert!(!skill_dir(&home, "c").exists());
+    assert!(staging.join("bak-a-100").exists() && staging.join("bak-a-b-300").exists());
 }
 
 #[test]
