@@ -131,7 +131,7 @@ pub fn prepare(home: &Path, room: &str, list: &Value) -> Result<Vec<Value>, &'st
             }
             store(home, room, &bytes)?;
         }
-        meta["name"] = json!(super::attach::safe(
+        meta["name"] = json!(super::attach::shown(
             item["name"].as_str().unwrap_or("image")
         ));
         out.push(meta);

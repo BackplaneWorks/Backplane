@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(post(&home, &[("of", "5000"), ("at", "0")], &[], 0).await.1["have"], 3000);
         // the answer was lost: the same piece again is not a second copy
         for _ in 0..2 { assert_eq!(post(&home, &[("of", "5000"), ("at", "3000")], &pic[3000..], 2000).await.1["have"], 5000); }
-        let file = whole(&home, "t1", &x).unwrap(); assert_eq!(file, format!("{K}-a_b.png"));
+        let file = whole(&home, "t1", &x).unwrap(); assert_eq!(file, format!("{K}-a b.png"));
         assert_eq!(whole(&home, "t2", &x), None, "its own thread only");
         let (to, moved) = take(&home, "t1", &file).unwrap(); assert!(moved); assert_eq!(std::fs::read(&to).unwrap(), pic); assert_eq!(to, attach::dir(&home, "t1").join(&file));
         assert_eq!((whole(&home, "t1", &x), take(&home, "t1", &file).unwrap()), (Some(file.clone()), (to.clone(), false)), "the same send again moves nothing");
