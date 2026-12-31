@@ -32,13 +32,15 @@ Generates IPC-7351B nominal lands, silk (0.2 mm copper clearance + pin 1 dot), a
 | `chip` | `size` `0201`/`0402`/`0603`/`0805`/`1206`/`1210`/`1812`/`2010`/`2512` (or `body [l,w]` + `terminal`), `kind` resistor/capacitor/inductor |
 | `soic`/`sop`/`tssop`/`msop`/`ssop` | `pins` (even), `pitch`, `span` (lead tip-to-tip), `body [w,l]`, `foot` (lead length), `lead` (lead width), `height` |
 | `sot23` | `pins` 3/5/6 (JEDEC defaults; overrides allowed) |
-| `qfn`/`dfn` | `pins` (or `nx`,`ny`), `pitch`, `body [x,y]`, `term` (terminal length), `lead` (width), `ep [w,h]` (last pin) |
+| `qfn`/`dfn` | `pins` (or `nx`,`ny`), `pitch`, `body [x,y]`, `term` (terminal length), `lead` (width), `ep [w,h]` (exposed pad, last pin) |
 | `header` | `rows`, `pins`/`cols`, `pitch` (2.54), `drill`, `pad` (pin 1 square, along rows) |
 | `custom` | `pads: [{number,x,y,w,h,shape: rect|round|roundrect|oct, rotation,hole,slot,plated,layer: top|bottom}]`, `body [w,l]` |
 
+Take dimensions from the datasheet's land pattern or package drawing; any unlisted package uses `custom` with its recommended lands.
+
 ## `schlib`: `{"path", "symbols": [...], "remove": [names]}`
 Fields: `name`, `description`, `designator`, `comment` (default `name`), `footprint` (name or list; auto-links same-call `pcblib` else `footprint_library`), `parameters`.
-Modes: (1) **Pins by side**: `pins: [{number,name,side: left|right|top|bottom,type,part,inverted,clock,hidden,description}]` (100 mil spacing; `{"gap":true,"side":"left"}`; `part` 2,3… multi-part); (2) **Template**: `"template"`: `resistor`|`capacitor`|`inductor`|`diode`(A,K)|`led`; (3) **Pins at points**: `at [x,y]`, `points left|right|up|down`, `length` (200) + `shapes: [{kind: rect(from,to)|line(points)|polygon(points)|arc(center,radius,start,end)|ellipse(center,rx,ry)|text(at,text), filled, part}]`.
+Modes: (1) **Pins by side**: `pins: [{number,name,side: left|right|top|bottom,type,part,inverted,clock,hidden,description}]` (100 mil spacing; `{"gap":true,"side":"left"}`; `part` 2,3… multi-part); (2) **Template**: `"template"`: `resistor`|`capacitor`|`inductor`|`diode`(A,K)|`led`; (3) **Pins at points**: `at [x,y]` (wire end), `points left|right|up|down` (away from body), `length` (200) + `shapes: [{kind: rect(from,to)|line(points)|polygon(points)|arc(center,radius,start,end)|ellipse(center,rx,ry)|text(at,text), filled, part}]`.
 Pin `type`: `input`, `output`, `io`, `passive` (default), `power`, `open_collector`, `open_emitter`, `hiz`.
 
 ## `schdoc`: `{"path", "size", ...}`
@@ -52,5 +54,5 @@ Creates (`A4`..`A0`, `A`..`E`, `Letter`, `Legal`, `Tabloid`) or edits in order:
 Grid: 100 mil, ≥500 mil spacing. Pin ends must hit another pin, wire end, or wire vertex.
 
 ## `project`, live Altium & limits
-`"project": "Board.PrjPcb"` adds written files. If Altium is open locally (`altium` result lines): unsaved target aborts cleanly; clean open target closes/reopens and restores focus; open `.PrjPcb` gets new docs in memory (tell person to save project). **Never** reload via `IServerDocument.DoFileLoad` (duplicates all objects).
+`"project": "Board.PrjPcb"` adds written files. If Altium is open locally (`altium` result lines): unsaved target aborts cleanly (save/close it first, or ask the person); clean open target closes/reopens and restores focus; open `.PrjPcb` gets new docs in memory (tell person to save project). **Never** reload via `IServerDocument.DoFileLoad` (duplicates all objects).
 Limits: no `.PcbDoc` (use `pcb_update_from_sch.pas`), no `.Designator` footprint text, no pad stacks beyond top/mid/bot, no `IntLib`/`DbLib`. Check crowded text with `viewer_show`.
