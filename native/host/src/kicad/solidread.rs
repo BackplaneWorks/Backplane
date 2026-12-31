@@ -1,6 +1,8 @@
 //! A 3D source read to a plot. A .glb is its own model; a board's is exported by the
 //! runtime's kicad-cli and a STEP's meshed by a host tool (kicad/stepglb.rs), each cached by the exact revision of the source and moved
 //! into the cache only when it worked. Kinds: 2 a board with its parts, 3 bare, 4 with its outer copper too.
+#[path = "solidread/plot_disk.rs"]
+mod plot_disk;
 use super::plot::Plot;
 use super::stepglb::{self, Mesher, Ran};
 use super::{glb, plotgen, sexpr, solid};
@@ -404,8 +406,15 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     if let Some(cached_plot) = plot_cache_get(&out, &out_rev, step) {
         return Got { code: 0, text: String::new(), plot: Some(cached_plot) };
     }
+    // Small models cost less to decode than to stage and publish a second file.
+    let disk = (size >= 256 << 10 && !out_rev.is_empty()).then(|| plot_disk::Slot::new(&out, &out_rev, step));
+    if let Some(p) = disk.as_ref().and_then(plot_disk::Slot::load) {
+        plot_cache_put(&out, &out_rev, step, p.clone());
+        return Got { code: 0, text: String::new(), plot: Some(p) };
+    }
     match plot_of(&std::fs::read(&out).unwrap_or_default(), step) {
         Ok(p) => {
+            if let Some(slot) = disk { slot.store(&p); }
             plot_cache_put(&out, &out_rev, step, p.clone());
             Got { code: 0, text: String::new(), plot: Some(p) }
         }
@@ -504,6 +513,31 @@ mod tests {
     fn places(n: usize) -> Vec<[f64; 16]> {
         (0..n).map(|i| { let (s, c) = (i as f64 * 0.37).sin_cos(); let (r, q) = (0.6f64, 0.8f64); let f = if i % 5 == 4 { -1.0 } else { 1.0 };
             [c * f, s * r * f, s * q * f, 0., -s, c * r, c * q, 0., 0., -q, r, 0., i as f64 * 8.0037, (i % 7) as f64 * -3.3, 0.5, 1.] }).collect()
+    }
+    #[test]
+    fn plot_disk_preserves_faces_and_instances_and_rejects_stale_or_corrupt_records() {
+        let dir = work("plot-disk");
+        let file = dir.join("slot");
+        let slot = |rev, step| {
+            let mut s = plot_disk::Slot::new("part.glb", rev, step);
+            s.file = file.to_string_lossy().into_owned(); // force a collision in this temporary cache
+            s
+        };
+        let current = slot("1", true);
+        assert!(current.load().is_none());
+        for flat in [true, false] {
+            let plot = plot_of(&step_glb(&places(40), flat), true).unwrap();
+            current.store(&plot);
+            assert_eq!(current.load(), Some(plot));
+            assert!(slot("2", true).load().is_none());
+            assert!(slot("1", false).load().is_none());
+        }
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[64] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        assert!(current.load().is_none());
+        std::fs::write(&file, &bytes[..35]).unwrap();
+        assert!(current.load().is_none());
     }
     fn corners(so: &super::super::plot::Solid) -> Vec<(u32, [i32; 9])> {
         let (mut at, mut c, mut p) = (0, 0u32, [0i32; 3]);
