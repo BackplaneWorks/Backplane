@@ -142,7 +142,7 @@ pub fn parse_go_duration_ms(s: &str) -> u64 {
 /// unix seconds; 0 when there is none or its zone is not known here (no zone is guessed). A date-less time is the next one to come; a date earlier than now is next year's.
 pub fn reset_words(text: &str, now: u64, zone: &dyn Fn(&str) -> Option<crate::bots::clock::TzRule>) -> u64 {
     use crate::bots::clock::days;
-    let low = text.to_lowercase();
+    let low = text.to_ascii_lowercase();
     let Some(i) = low.rfind("resets ") else { return 0 };
     let rest = &low[i + 7..];
     let (z_name, body) = match (rest.find('('), rest.find(')')) { (Some(a), Some(b)) if b > a => (&text[i + 7 + a + 1..i + 7 + b], rest[..a].trim()), _ => return 0 };
@@ -594,5 +594,13 @@ mod tests {
         let ps = vec![p("g", "gateway"), p("w", "")];
         assert_eq!(super::pick_account(&ps, &none, 1000, "claude", "").unwrap()["id"], "w", "the claude.ai account, never the gateway");
         assert!(super::pick_account(&ps[..1], &none, 1000, "claude", "").is_none());
+    }
+
+    #[test] fn reset_words_handles_length_changing_unicode_without_panic() {
+        let utc = |z: &str| (z == "UTC").then(|| crate::bots::clock::TzRule::parse("UTC0").unwrap());
+        let now = 1_760_000_000u64;
+        // İ (U+0130, 2B -> 3B under Unicode to_lowercase) and K (U+212A, 3B -> 1B) before "resets "
+        assert!(super::reset_words("İ limit · resets Nov 12, 3am (UTC)", now, &utc) > now);
+        assert!(super::reset_words("K limit · resets Nov 12, 3am (UTC)", now, &utc) > now);
     }
 }

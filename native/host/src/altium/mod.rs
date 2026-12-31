@@ -27,7 +27,13 @@ pub fn sheet_file(path: &str) -> String {
     let (Some(dir), Some(name)) = (p.parent(), p.file_name().map(|n| n.to_string_lossy().to_lowercase())) else { return path.to_string() };
     let want = [name.clone(), format!("{name}.schdoc")];
     std::fs::read_dir(dir).ok().and_then(|rd| rd.flatten().find(|e| want.contains(&e.file_name().to_string_lossy().to_lowercase())))
-        .map(|e| { let n = e.file_name().to_string_lossy().into_owned(); let sep = if path.contains('/') { '/' } else { '\\' }; format!("{}{sep}{n}", path[..path.len() - p.file_name().map_or(0, |x| x.len())].trim_end_matches(['/', '\\'])) })
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let sep = if path.contains('/') { '/' } else { '\\' };
+            let trimmed = path.trim_end_matches(['/', '\\']);
+            let base = p.file_name().and_then(|x| x.to_str()).and_then(|f| trimmed.strip_suffix(f)).unwrap_or(trimmed).trim_end_matches(['/', '\\']);
+            format!("{base}{sep}{n}")
+        })
         .unwrap_or_else(|| path.to_string())
 }
 
@@ -337,5 +343,13 @@ mod tests {
         let mut p = Vec::new();
         p.extend_from_slice(&7u32.to_le_bytes()); p.extend_from_slice(b"|NAME=A");
         assert_eq!(pcb_text_records(&p)[0].get("NAME"), "A");
+    }
+    #[test] fn sheet_file_handles_trailing_slash_with_multibyte_name() {
+        let dir = crate::plat::tmp::dir("altium-sheet-name");
+        let file = dir.join("基板.SchDoc");
+        std::fs::write(&file, b"").unwrap();
+        let query = format!("{}/基板/", dir.to_string_lossy());
+        let got = sheet_file(&query);
+        assert!(got.ends_with("/基板.SchDoc"), "got {got}");
     }
 }

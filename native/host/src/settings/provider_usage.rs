@@ -49,7 +49,9 @@ fn agy_minutes(window: &str, name: &str) -> Option<u64> {
     match w.as_str() { "weekly" | "week" => return Some(10080), "daily" | "day" => return Some(1440), "monthly" | "month" => return Some(43_200), _ => {} }
     if let Some(u) = w.chars().last().filter(|_| w.len() > 1) {
         let per = match u { 'm' => 1, 'h' => 60, 'd' => 1440, 'w' => 10080, _ => 0 };
-        if let Some(n) = w[..w.len() - 1].parse::<u64>().ok().filter(|n| per > 0 && *n > 0 && *n <= 100_000) { return Some(n * per) }
+        if per > 0 {
+            if let Some(n) = w.strip_suffix(u).and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0 && *n <= 100_000) { return Some(n * per) }
+        }
     }
     let k = name.to_lowercase();
     if k.contains("five hour") || k.contains("5 hour") || k.contains("5-hour") { Some(300) } else if k.contains("week") { Some(10080) } else if k.contains("day") || k.contains("daily") { Some(1440) } else { None }
@@ -529,4 +531,10 @@ fn r96_a_reset_removes_the_bar_and_a_failed_read_marks_the_rest_old() {
     assert!(snapshot(&kept)[0]["logins"][0]["bars"][0]["text"].as_str().unwrap().contains("last reading"));
     assert_eq!(retain_reading(&kept.to_string(),fail),kept);
     assert_eq!(retain_reading(&kept.to_string(),old.clone()),old);
+}
+
+#[test]
+fn agy_minutes_does_not_panic_on_multibyte_suffix() {
+    assert_eq!(agy_minutes("5分", ""), None);
+    assert_eq!(agy_minutes("5h", ""), Some(300));
 }
