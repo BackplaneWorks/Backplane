@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {} } }));
 
-const { parseQueue, QueueRefreshGate, restoreQueueEdit } = await import("../src/queue-strip");
+const { parseQueue, pressQueue, QueueRefreshGate, restoreQueueEdit } = await import("../src/queue-strip");
 
 describe("queue-strip edit restore and per-thread refresh ordering", () => {
   test("restoreQueueEdit saves edited text into thread A's draftStore when user switched to thread B", () => {
@@ -75,4 +75,18 @@ describe("queue-strip edit restore and per-thread refresh ordering", () => {
     await p1;
     expect(shown).toBeNull();
   });
+});
+
+test("an Edit whose answer was lost with the line gives the words back once the message has left the queue", async () => {
+  const edit = { label: "Edit", action: "q-edit", value: "m1\x1ffirst\nsecond \x1f third" };
+  const line = new Error("the line"), refused = new Error("refused");
+  const rows = (...msgs: string[]) => async () => ({ rows: msgs.map((msg) => ({ msg })), more: "" });
+  const press = (e: Error) => async () => { throw e; };
+  const cut = (e: unknown) => e === line;
+  expect(await pressQueue(edit, async () => ({ text: "answered" }), cut, rows())).toBe("answered");
+  expect(await pressQueue(edit, press(line), cut, rows("m2"))).toBe("first\nsecond \x1f third");
+  expect(await pressQueue({ ...edit, action: "o-edit" }, press(line), cut, rows())).toBe("first\nsecond \x1f third");
+  await expect(pressQueue(edit, press(line), cut, rows("m1"))).rejects.toBe(line); // it still waits there
+  await expect(pressQueue(edit, press(refused), cut, rows())).rejects.toBe(refused);
+  await expect(pressQueue({ ...edit, action: "q-remove" }, press(line), cut, rows())).rejects.toBe(line);
 });
