@@ -162,6 +162,29 @@ describe("Swarm web model and view parity", () => {
       expect(opened).toEqual([ref, target]);
     } finally { view.hide(); }
   });
+  test("reopening a swarm retries an interrupted Add member picker and keeps the role", async () => {
+    const host = document.createElement("div"), tick = () => new Promise(r => setTimeout(r, 5));
+    let asks = 0;
+    const view = new SwarmView(host, {
+      onLoad: async () => parseSwarmBoard(SAMPLE_BOARD),
+      onPost: async () => {}, onAct: async () => {}, onOpenThread: () => {}, onAdd: async () => {},
+      onLoadPicker: async () => {
+        if (++asks === 1) throw new Error("offline");
+        return { sections: [{ action: "provider", choices: [{ value: "codex", label: "Codex" }] }] };
+      },
+    });
+    try {
+      view.open("r1"); await tick();
+      host.querySelector('[data-testid="swarm-add-open"]')!.dispatchEvent(new Event("click"));
+      const role = host.querySelector<HTMLInputElement>(".bp-swarm-add-role")!;
+      role.value = "Reviewer"; role.dispatchEvent(new Event("input"));
+      await tick();
+      view.open("r1"); await tick();
+      expect(asks).toBe(2);
+      expect(host.querySelector('[data-testid="swarm-add-provider-codex"]')).toBeTruthy();
+      expect(host.querySelector<HTMLInputElement>(".bp-swarm-add-role")!.value).toBe("Reviewer");
+    } finally { view.hide(); }
+  });
   test("a room picture whose ask failed is asked for again on the next connection", async () => {
     const asked: string[] = [];
     const view = new SwarmView(document.createElement("div"), {
