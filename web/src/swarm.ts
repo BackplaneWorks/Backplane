@@ -459,7 +459,7 @@ export class SwarmView {
     attach.addEventListener("click", () => pick.click());
     this.inputEl.addEventListener("paste", e => {
       const files = Array.from(e.clipboardData?.files ?? []);
-      if (files.some(f => f.type.startsWith("image/"))) {
+      if (files.some(f => f.type.startsWith("image/")) || (files.length && !e.clipboardData?.getData("text/plain"))) {
         e.preventDefault();
         this.addPictures(files);
       }

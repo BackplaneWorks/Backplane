@@ -138,6 +138,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 import { isAllowedPdfFile, isAllowedVideoFile } from "./video-attach";
 const MAX_ATTACHMENTS = 8;
 const ALLOWED_IMAGE_MIMES = new Set(["image/bmp", "image/x-ms-bmp", "image/tiff", "image/png", "image/jpeg", "image/webp", "image/gif"]);
+const canAttach = (f: File): boolean => ALLOWED_IMAGE_MIMES.has(f.type) || isAllowedVideo(f) || isAllowedPdfFile(f);
 function isAllowedVideo(file: File): boolean {
   return isAllowedVideoFile(file);
 }
@@ -526,19 +527,11 @@ export class ComposerView {
     });
 
     this.textarea.addEventListener("paste", (e) => {
-      const items = e.clipboardData?.items;
-      if (!items) return;
-      const files: File[] = [];
-      for (let i = 0; i < items.length; i++) {
-        if (items[i].kind === "file") {
-          const f = items[i].getAsFile();
-          if (f && (ALLOWED_IMAGE_MIMES.has(f.type) || isAllowedVideo(f) || isAllowedPdfFile(f))) files.push(f);
-        }
-      }
-      if (files.length > 0) {
-        e.preventDefault();
-        void this.addFiles(files);
-      }
+      const data = e.clipboardData, files = Array.from(data?.files ?? []);
+      // text with a file this box cannot take (another program's own format of it) is pasted as text
+      if (!files.length || (data?.getData("text/plain") && !files.some(canAttach))) return;
+      e.preventDefault();
+      this.addFiles(files);
     });
 
     this.textarea.addEventListener("input", () => {
@@ -1736,13 +1729,12 @@ export class ComposerView {
   private addFiles(files: File[]): void {
     if (!this.enabled) return;
     this.clearError();
+    const refused = files.filter((f) => !canAttach(f)).map((f) => f.type && f.name ? `${f.name} (${f.type})` : f.name || f.type).join(", ");
+    const said = refused ? [t("web.composer.unsupported", "Unsupported media type: {type}", { type: refused })] : [];
     for (const file of files) {
       const isVid = isAllowedVideo(file);
       const isPdf = !isVid && isAllowedPdfFile(file);
-      if (!ALLOWED_IMAGE_MIMES.has(file.type) && !isVid && !isPdf) {
-        this.showError(t("web.composer.unsupported", "Unsupported media type: {type}", { type: file.type || file.name }));
-        continue;
-      }
+      if (!canAttach(file)) continue;
       if (this.attachments.length >= MAX_ATTACHMENTS) {
         const limit = document.createElement("div");
         limit.className = "bp-editor-notice bp-limit-notice";
@@ -1776,7 +1768,7 @@ export class ComposerView {
         continue;
       }
       if (file.size > 64 * 1024 * 1024) {
-        this.showError("This image is too large to preview.");
+        said.push(trs("This image is too large to preview."));
         continue;
       }
       // Reserve both the number and the caret synchronously. FileReader may
@@ -1791,6 +1783,8 @@ export class ComposerView {
       image.ready = this.prepareImage(image, file);
       this.cb.onPicture?.(image, true);
     }
+    // after the others are in: every file that is not, by its name
+    if (said.length) this.showError(said.join(" "));
     this.renderAttachments();
   }
 
