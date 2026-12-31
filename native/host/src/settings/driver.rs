@@ -97,6 +97,16 @@ impl World {
     fn tried(&self) -> Vec<String> { serde_json::from_str(&self.get(&tried_key(&self.thread))).unwrap_or_default() }
     fn name(&self, id: &str) -> String { accounts::label(id, &accounts::profile(&self.get("accounts.inventory"), id)) }
     fn zone(&self) -> String { self.get("tz.machine") }
+    // For display only. The short hold after reconnects is ours, not an account reset.
+    fn connection_failed(&self) -> bool {
+        let key = if self.managed() {
+            let (id, epoch) = self.binding();
+            fb::hold_key(&self.provider, &id, epoch)
+        } else { fb::Limit::key(&self.provider) };
+        let Some(raw) = self.settings.get(&key) else { return false };
+        let Ok(o) = serde_json::from_str::<Value>(raw) else { return false };
+        fb::hold_active(&o, self.now) && o["reason"].as_str().is_some_and(|s| s.ends_with(&format!(" (still failing after {} reconnects)", fb::TRANSIENT_TRIES)))
+    }
     /// The settings with `events` applied (the next decision sees the hold just written).
     #[cfg(test)]
     fn clone_at(&self, now: u64) -> World { World { now, thread: self.thread.clone(), provider: self.provider.clone(), model: self.model.clone(), settings: self.settings.clone(), caps: self.caps.clone() } }
@@ -181,6 +191,7 @@ fn held_on(w: &World, lim: &fb::Limit, terminal: bool, original: &str, limit: bo
         end["providerFailure"] = failure;
         ev.push(end); // no reset to wait for: this turn has ended, as far as anyone waiting on it can tell
         ev.push(act_row(th, "warn", "provider-wait", &if known && lim.start { format!("{}. Trying again at {}.", start_failed(&w.provider, &lim.reason), rules::when(&w.zone(), lim.reset, at)) }
+            else if known && !limit { format!("Trying again at {}.", rules::when(&w.zone(), lim.reset, at)) }
             else if known { format!("Provider limit reached; continuing at {} when it resets.", rules::when(&w.zone(), lim.reset, at)) } else { "Provider limit reached and no reset time is known; waiting for you.".to_string() }, at));
         return Verdict { events: ev, drop_turn_end: true, failure: None, act: None };
     }
@@ -230,6 +241,7 @@ fn wait_all(w: &World, profiles: &[Value], from: &str, cur_id: &str, cur_epoch: 
     let say = if let Some((why, _)) = failed.as_ref().filter(|_| until > 0) { let when = rules::when(&w.zone(), until, at);
             if retry { format!("{why}. Trying again at {when}.") } else { format!("{why}, and every other {} account is out. Continuing at {when}, when the first one resets.", w.provider) } }
         else if signin && until == 0 { format!("{}'s sign-in expired and no other {} account can take over. Continuing once you sign in again.", w.name(cur_id), w.provider) }
+        else if until > 0 && w.connection_failed() { format!("No account is available. Trying again at {}.", rules::when(&w.zone(), until, at)) }
         else if until > 0 { format!("Every {} account is out{list}. Continuing at {}, when the first one resets.", w.provider, rules::when(&w.zone(), until, at)) } else { format!("Every {} account is out{list} and no reset time is known. Waiting for you.", w.provider) };
     let mut rec = json!({"target":from,"reset":until,"reason":if signin { "sign-in expired" } else if retry { "could not start here" } else { "account usage limit" }});
     if retry { rec["retry"] = json!(true) }
@@ -361,7 +373,10 @@ fn wait_everything(w: &World, profiles: &[Value], from: &str, cur_id: &str, cur_
     if retry { rec["retry"] = json!(true) }
     let mut events = vec![set(&format!("provider.resume.{th}"), &rec.to_string(), at)];
     if until > 0 {
-        events.push(act_row(th, "warn", "provider-wait", &if retry { format!("{why}. Trying again at {}.", rules::when(&w.zone(), until, at)) } else { format!("{why}. Continuing at {}, when the first one resets.", rules::when(&w.zone(), until, at)) }, at));
+        let say = if w.connection_failed() { format!("No account is available. Trying again at {}.", rules::when(&w.zone(), until, at)) }
+            else if retry { format!("{why}. Trying again at {}.", rules::when(&w.zone(), until, at)) }
+            else { format!("{why}. Continuing at {}, when the first one resets.", rules::when(&w.zone(), until, at)) };
+        events.push(act_row(th, "warn", "provider-wait", &say, at));
     } else {
         events.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at})); // nothing will start it again: its task and launcher hear it stopped
         events.push(act_row(th, "error", "fallback-blocked", &format!("{why} and no reset time is known. Waiting for you."), at));
@@ -562,7 +577,12 @@ pub fn on_transient(w: &World, why: &str, original: &str, jitter: f64) -> Verdic
         let lim = fb::Limit { scope: w.provider.clone(), reason: format!("{} (still failing after {} reconnects)", why.chars().take(300).collect::<String>(), fb::TRANSIENT_TRIES), reset: at + fb::TRANSIENT_HOLD_S, auth: false, start: false };
         let mut v = held_on(w, &lim, true, original, false);
         v.events.insert(0, set(&fb::transient_key(th), "", at));
-        v.events.insert(1, act_row(th, "warn", "reconnect-failed", &format!("{} did not come back after {} reconnects: {}", fb::provider_name(&w.provider), fb::TRANSIENT_TRIES, why.chars().take(200).collect::<String>()), at));
+        let detail = if why.starts_with("API Error: ") && why.to_ascii_lowercase().contains("<html") {
+            "A web page came back instead of a provider reply. Check your network sign-in or proxy.".to_string()
+        } else if why.starts_with("API Error: 529 ") && why.contains("overloaded_error") {
+            "The provider is overloaded (529).".to_string()
+        } else { why.chars().take(200).collect() };
+        v.events.insert(1, act_row(th, "warn", "reconnect-failed", &format!("{} did not come back after {} reconnects: {detail}", fb::provider_name(&w.provider), fb::TRANSIENT_TRIES), at));
         return v
     }
     let delay_ms = fb::transient_delay_ms(n, jitter);
@@ -1891,6 +1911,22 @@ mod tests {
         assert!(got.0.starts_with("Every account is out (Claude). Continuing at "), "{}", got.0);
         assert_eq!((got.1, got.2), (50000, false));
     }
+    #[test]
+    fn a_lost_connection_is_not_an_account_reset() {
+        let w = ordered("claude", "opus", &[("fallback.chain", "claude/opus".into()),
+            ("fallback.transient.t1", json!({"tries":4}).to_string())]);
+        let v = on_transient(&w, "API Error: 502 <html>Sign in first</html>", "task", 0.0);
+        let Next::Wait { events, reset } = next(&w.with(&v.events)) else { panic!("only Claude is available") };
+        assert_eq!(reset, w.now + fb::TRANSIENT_HOLD_S);
+        let text = events.iter().find(|e| e["kind"] == "provider-wait").unwrap()["summary"].as_str().unwrap();
+        assert!(text.contains("Trying again at") && !text.contains("reset"), "{text}");
+        assert!(!v.events[1]["summary"].as_str().unwrap().contains("<html>"));
+        let w = world("claude", "opus", &[("fallback.transient.t1", json!({"tries":4}).to_string())]);
+        let v = on_transient(&w, "API Error: 529 Overloaded", "task", 0.0);
+        assert!(v.act.is_none());
+        assert!(v.events.last().unwrap()["summary"].as_str().unwrap().contains("Trying again at"));
+    }
+
     #[test] fn transient_failures_reconnect_with_backoff_then_go_down_the_order() {
         let goaway = json!({"type":"turn.failed","message":"agent executor error: generating and executing: stream reading error: http2: server sent GOAWAY and closed the connection; LastStreamID=129, ErrCode=NO_ERROR, debug=\"server_shutting_down\""});
         assert!(fb::transient(&goaway).is_some());
