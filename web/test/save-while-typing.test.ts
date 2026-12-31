@@ -350,6 +350,26 @@ describe("files-explorer saveDoc while typing, switching tabs, double Ctrl+S, re
     } finally { env.cleanup(); }
   });
 
+  test("a failed Reload explains why the old edits are still there", async () => {
+    const env = setup({ "a.ts": { text: "first", sha: "old" } });
+    try {
+      await flush();
+      const ed = env.fakeEd.latest();
+      ed.type("mine");
+      ed.triggerSave();
+      env.commitNextSave("conflict");
+      await flush();
+      env.disk.delete("a.ts");
+      const bar = env.stage.querySelector(".bp-fx-conflict")!;
+      bar.querySelectorAll("button").find(b => b.textContent === "Reload")!.click();
+      await flush();
+      expect(env.stage.querySelector(".bp-fx-toast")!.textContent).toContain("no such file");
+      expect(bar.hidden).toBe(false);
+      expect(ed.handle.text()).toBe("mine");
+      expect(ed.handle.dirty()).toBe(true);
+    } finally { env.cleanup(); }
+  });
+
   test("typing during an in-flight save keeps dirty=true, Save enabled, beforeunload active, and blocks 3s poller overwrite", async () => {
     const env = setup({ "a.ts": { text: "v0", sha: "sha-0" } });
     try {
