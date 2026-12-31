@@ -153,9 +153,28 @@ export function iconOf(name: string, dir: boolean, open = false): { glyph: strin
 /** Fuzzy match: every query character in order (case-insensitive). Higher is better; null when it does not match.
  *  Consecutive runs, a match at a word start (after / _ - . or a case change) and a match in the file's own name score more. */
 export function fuzzy(query: string, path: string): { score: number; hits: number[] } | null {
-  const q = query.trim().toLowerCase().replace(/\s+/g, "");
+  const q = query.trim().normalize("NFC").toLowerCase().replace(/\s+/g, "");
   if (!q) return { score: 0, hits: [] };
-  const p = path.toLowerCase();
+  // "\u00fc" is one character to a keyboard and two in a name a Mac wrote: compared in one spelling, the marks counted in the name as it is
+  const f = /^[\0-\x7f]*$/.test(path) ? null : oneSpelling(path);
+  const m = match(q, f ? f.text : path);
+  if (m && f) m.hits = [...new Set(m.hits.flatMap((h) => { const [from, to] = f.at[h]; return Array.from({ length: to - from }, (_, i) => from + i); }))];
+  return m;
+}
+/** The text with each letter in one spelling, and for each of its characters where that letter stands in `s`. */
+function oneSpelling(s: string): { text: string; at: [number, number][] } {
+  let text = "";
+  const at: [number, number][] = [];
+  for (const m of s.matchAll(/(?:[\u1100-\u115f][\u1160-\u11ff]*|[^])\p{M}*/gu)) {
+    const one = m[0].normalize("NFC");
+    text += one;
+    for (let i = 0; i < one.length; i++) at.push([m.index, m.index + m[0].length]);
+  }
+  return { text, at };
+}
+function match(q: string, path: string): { score: number; hits: number[] } | null {
+  // letter by letter, so that a place in `p` is the same place in `path` (one letter's lower case is two)
+  const low = path.toLowerCase(), p = low.length === path.length ? low : Array.from(path, (c) => { const l = c.toLowerCase(); return l.length === c.length ? l : c; }).join("");
   const nameAt = path.lastIndexOf("/") + 1;
   const hits: number[] = [];
   let score = 0, pi = 0, run = 0;

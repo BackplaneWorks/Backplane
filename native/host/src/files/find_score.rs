@@ -3,8 +3,18 @@
 
 /// How well `q` matches a project path, best first: None when it does not. The name containing the text beats the path containing it,
 /// which beats the letters in order (a fuzzy match: "mtrrs" finds firmware/src/motor.rs); an earlier and tighter match ranks higher.
-pub fn fuzzy_score(path: &str, q: &str) -> Option<i64> { score_lower(&path.to_lowercase(), &q.trim().to_lowercase()) }
-/// `fuzzy_score` of a path and a trimmed text that are both in lower case already.
+pub fn fuzzy_score(path: &str, q: &str) -> Option<i64> { 
+    let (mut p, mut t) = (String::new(), String::new());
+    fold(path, &mut p); fold(q.trim(), &mut t); score_lower(&p, &t)
+}
+/// `s` as names are compared, into `out` (emptied first): lower case and one spelling. "ü" is one character to a keyboard, and "u" with two dots
+/// after it in a name a Mac wrote; Korean likewise.
+pub fn fold(s: &str, out: &mut String) {
+    use unicode_normalization::UnicodeNormalization;
+    out.clear();
+    if s.is_ascii() { out.push_str(s); out.make_ascii_lowercase() } else { out.extend(s.to_lowercase().nfc()) }
+}
+/// `fuzzy_score` of a path and a trimmed text that are both `fold`ed already.
 pub fn score_lower(p: &str, q: &str) -> Option<i64> {
     if q.is_empty() { return Some(0) }
     let name = p.rsplit('/').next().unwrap_or(p);

@@ -134,6 +134,23 @@ describe("files-model: explorer actions", () => {
   });
 });
 
+describe("files-model: names in another spelling", () => {
+  test("a name is found in either spelling, given as it is, with the marks on its own letters", () => {
+    for (const nfc of ["d/Größe.txt", "d/한글.md", "d/é.md"]) {
+      const nfd = nfc.normalize("NFD");
+      const first = nfc[2];
+      for (const path of [nfc, nfd]) for (const q of [first, first.normalize("NFD")]) {
+        const got = fuzzyFilter(q, ["x.rs", path]);
+        expect(got.map((m) => m.path)).toEqual([path]);
+        expect(got[0].hits.map((i) => path[i]).join("").normalize("NFC")).toBe(first);
+      }
+    }
+    const nfd = "Größe.txt".normalize("NFD");
+    expect(fuzzyFilter("öße", [nfd])[0].hits.map((i) => nfd[i]).join("").normalize("NFC")).toBe("öße");
+    expect(fuzzyFilter("🔧", ["a🔧.md"])[0].hits).toEqual([1, 2]);
+  });
+});
+
 describe("files-model: the hub's matches in a project with more files than the list here", () => {
   test("a file the list does not hold is found, one both hold shows once", () => {
     const paths = ["a/motor.rs", "a/x.rs"];
