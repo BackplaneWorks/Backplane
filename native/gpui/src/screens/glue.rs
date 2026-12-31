@@ -357,10 +357,21 @@ impl Backplane {
         let sent = super::projects::take_back(&mut self.screens.projects.first_send);
         if sent.is_some() { self.arm_new = None; }
         for words in [sent.filter(|t| *t != text), Some(text)].into_iter().flatten() {
-            let Some(all) = super::drafts::list_words(&self.drafts, &words) else { continue };
-            self.screens.drafts.list_put(&words);
-            self.drafts.insert(super::drafts::LIST.into(), all);
+            self.list_words_wait(&words);
         }
+    }
+    /// The person goes from the list to a thread or a project's page: the words in the box have no thread and wait for the list. Not a refused thread's (they
+    /// are under it), and not those of a Send whose chat is still being made: they go to that chat.
+    pub(crate) fn leave_list(&mut self, cx: &App) {
+        if self.leave_refused_list(cx).is_some() || !self.selected.is_empty() { return }
+        let words = self.input.read(cx).content.to_string();
+        if self.screens.projects.first_send.as_ref().is_none_or(|(_, sent, _)| *sent != words) { self.list_words_wait(&words); }
+    }
+    /// Words of the list, kept under its name until it is on show again.
+    pub(crate) fn list_words_wait(&mut self, words: &str) {
+        let Some(all) = super::drafts::list_words(&self.drafts, words) else { return };
+        self.screens.drafts.list_put(words);
+        self.drafts.insert(super::drafts::LIST.into(), all);
     }
     /// Every text not sent yet, written before this program ends: the threads' drafts, the rooms', and the words typed on the list, which are nowhere
     /// but in the box (an update restarts the window by itself, and they were gone).

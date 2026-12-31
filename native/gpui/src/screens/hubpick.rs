@@ -468,6 +468,22 @@ mod tests {
                 a.list_words_stay(cx); if holds(a, &here, words) || !holds(a, &here, other) { wrong.push("another window's taken out"); } // i18n-ok: test
                 drafts::save(&here, &Default::default()); a.input.update(cx, |i, cx| i.set(String::new(), cx));
 
+                // The person opens a thread from the list: its own draft is in the box, and the list's words are there on the way back.
+                let words = "typed before a press on a thread"; // i18n-ok: test
+                typed(a, words, cx); a.drafts.insert("t8".into(), "its own".into()); a.select_id("t8".into(), cx); assert_eq!(field(a, cx), "its own"); // i18n-ok: test
+                if !holds(a, &here, words) { wrong.push("pressed thread lost"); } // i18n-ok: test
+                a.selected.clear(); a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                if !returned(a, words, &here, cx) { wrong.push("back from a thread lost"); } // i18n-ok: test
+                let words = "typed before a project's page"; // i18n-ok: test
+                typed(a, words, cx); a.open_project("p1".into(), cx); assert_eq!(field(a, cx), "");
+                if !holds(a, &here, words) { wrong.push("project page lost"); } // i18n-ok: test
+                a.project_page = None; if !returned(a, words, &here, cx) { wrong.push("back from a page lost"); } // i18n-ok: test
+                // sent, and the chat is not made yet: the words go to it, not to the list as well
+                typed(a, words, cx); a.do_send(cx); assert!(a.screens.projects.first_send.is_some()); a.select_id("t8".into(), cx);
+                if holds(a, &here, words) { wrong.push("sent words kept"); } // i18n-ok: test
+                (a.screens.projects.first_send, a.arm_new) = (None, None); a.selected.clear();
+                a.input.update(cx, |i, cx| i.set(String::new(), cx));
+
                 // The hub opens a thread: its own draft, and the list's words wait for the list.
                 let words = "typed before a thread"; // i18n-ok: test
                 a.drafts.insert("t9".into(), "its own draft".into()); a.screens.drafts.set("t9", "its own draft"); // i18n-ok: test
