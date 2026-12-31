@@ -4472,6 +4472,13 @@ function mountApp(): void {
   window.addEventListener("keydown", (e) => {
     const key = shortcutKey(e);
     if(e.defaultPrevented||isImeEvent(e)||isAltGr(e))return;
+    if (addProject.isOpen()) {
+      if (e.key === "Escape" || matchesKey(e, "close", "escape")) {
+        e.preventDefault();
+        addProject.escape();
+      }
+      return;
+    }
     if(!settings.isOpen()&&!palette.isOpen()&&!(e.target instanceof Element&&e.target.closest(".cm-editor,.xterm"))){
       if (matchesKey(e, "new-project", "secondary-alt-p")) {
         e.preventDefault();
@@ -4522,7 +4529,6 @@ function mountApp(): void {
       if (!threadMenuPop.classList.contains("bp-hidden")) { threadMenuPop.classList.add("bp-hidden"); threadMenuBtn.focus(); return; }
       if (palette.isOpen()) palette.close();
       else if (composer.isModelPickerOpen()) composer.closeModelPicker();
-      else if (addProject.isOpen()) addProject.escape();
       else if (settings.isOpen()) settings.handleEscape();
       else if (chat.closePlanRevise()) { /* handled by plan revise drawer */ }
       else if (mgmt.isOpen()) mgmt.closePanel();

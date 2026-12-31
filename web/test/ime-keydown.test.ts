@@ -120,6 +120,7 @@ async function withRichDom(fn: () => Promise<void> | void): Promise<void> {
     (globalThis as any).getComputedStyle = () => ({ lineHeight: "20px", paddingTop: "0px", paddingBottom: "0px" });
     (document as any).createElement = (tag: string) => {
       const el: any = origCreate(tag);
+      if (tag === "dialog") { el.showModal = () => {}; el.close = () => {}; }
       if (!el.dataset) el.dataset = {};
       el._allListeners = new Map<string, ((e: any) => void)[]>();
       el.addEventListener = (name: string, fn: (e: any) => void) => {

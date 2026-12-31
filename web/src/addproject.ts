@@ -130,6 +130,7 @@ class FolderBrowser {
     this.upBtn.setAttribute("aria-label", t("web.clone.up", "Up"));
     this.pathInput = el("input", "bp-input bp-fb-path");
     this.pathInput.spellcheck = false;
+    this.pathInput.setAttribute("aria-label", t("gpui.bots.path", "Path"));
     this.pathInput.setAttribute("data-testid", "folder-path");
     this.pathInput.addEventListener("keydown", (e) => {
       if (isImeEvent(e)) return;
@@ -215,7 +216,7 @@ class FolderBrowser {
 }
 
 export class AddProjectDialog {
-  private backdrop: HTMLElement | null = null;
+  private backdrop: HTMLDialogElement | null = null;
   private bodyEl: HTMLElement | null = null;
   private tabsEl: HTMLElement | null = null;
   private mode: Mode = "folder";
@@ -300,6 +301,7 @@ export class AddProjectDialog {
     if (this.destTimer !== null) window.clearTimeout(this.destTimer);
     this.reposTimer = null;
     this.destTimer = null;
+    this.backdrop?.close();
     this.backdrop?.remove();
     this.backdrop = null;
     this.bodyEl = null;
@@ -344,12 +346,17 @@ export class AddProjectDialog {
   // ---- building ----
 
   private build(): void {
-    const backdrop = el("div", "bp-modal-backdrop");
+    const backdrop = el("dialog", "bp-modal-backdrop");
+    backdrop.autofocus = true;
+    backdrop.setAttribute("aria-labelledby", "bp-add-title");
+    backdrop.addEventListener("cancel", (e) => { e.preventDefault(); this.escape(); });
+    backdrop.addEventListener("close", () => { if (this.backdrop === backdrop) this.close(); });
     backdrop.setAttribute("data-testid", "add-project");
     const modal = el("div", "bp-modal bp-ap");
     const head = el("div", "bp-modal-head");
     const h2 = el("h2", "", t("project.create", "New project"));
     const closeBtn = btn("×", "icon", () => this.close());
+    h2.id = "bp-add-title";
     closeBtn.title = t("common.close", "Close");
     closeBtn.setAttribute("aria-label", t("common.close", "Close"));
     head.append(h2, closeBtn);
@@ -360,6 +367,7 @@ export class AddProjectDialog {
     backdrop.addEventListener("mousedown", (e) => { if (e.target === backdrop) this.close(); });
     this.container.appendChild(backdrop);
     this.backdrop = backdrop;
+    backdrop.showModal();
   }
 
   private resetForm(): void {
