@@ -353,6 +353,36 @@ fn restarted(hub: &Hub) { forget_sent(hub); posted::forget(hub) }
 /// 200 newer rows that name the ids too, in two threads.
 async fn newer(hub: &Arc<Hub>, n: usize) { for i in 0..200 { hub.commit(&json!({"$":"MessagePosted","thread":if i % 4 == 0 { "t1" } else { "t2" },"msg":format!("row{n}-{i}"),"role":"assistant","text":"far-1 far-2","at":1700000400 + i})).await.unwrap(); } }
 
+/// The first part of a phone send records an open range. If that write is cut,
+/// the completed post's exact position must still survive a restart.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry88_phone_post_survives_a_short_note() {
+    use crate::store::short_write;
+    if !short_write::child() { return }
+    let (hub, port) = up("sent-full").await;
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    let file = hub.cfg.home.join("sent-ids");
+    let cap = short_write::limit(8);
+    posted::note(&hub, "t2", "far-1").await;
+    drop(cap);
+    let cut = std::fs::metadata(&file).unwrap().len();
+    assert!(cut < 39);
+    let p = json!({"thread":"t2","text":"keep once","clientId":"far-1"});
+    assert_eq!(ask(&mut ws, 1, "message.send", p.clone()).await["ok"], true);
+    assert_eq!(posts(&hub, "t2", "far-1"), 1);
+    let bytes = std::fs::metadata(&file).unwrap().len();
+    newer(&hub, 0).await;
+    restarted(&hub);
+    let found = posted::find(&hub, "t2", "far-1").await.is_some();
+    let retry = ask(&mut ws, 2, "message.send", p).await;
+    let count = posts(&hub, "t2", "far-1");
+    eprintln!("R88phone note={cut} file={bytes} found={found} posts={count}");
+    assert_eq!(retry["ok"], true);
+    assert_eq!((found, count), (true, 1));
+}
+
 /// The answer was lost and the thread went on for long: a second try is the message the thread has (posted.rs), without reading the thread however far
 /// back it is, also after a restart, and with one copy of its picture. The id is another message in another thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_second_try_after_many_rows_is_the_message_already_there() {
