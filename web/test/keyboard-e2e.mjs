@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   plugins: [{
     name: "test-locale",
@@ -57,6 +57,36 @@ try {
   assert.ok(await page.evaluate(() => add.isOpen()));
   await press("Escape");
   console.log("New project keeps the message box out of reach until it closes");
+
+  await page.evaluate(async () => {
+    const { CommandPalette } = await import("/palette.js");
+    window.palette = new CommandPalette(document.querySelector("#root"), {
+      getState: () => ({ projects: [], threads: [], bots: [], railItems: [], commands: [], selectedThreadId: "" }),
+    });
+    palette.open();
+  });
+  const input = page.getByTestId("palette-input");
+  for (const key of ["Shift+Tab", "Tab", "ArrowDown", "ArrowUp"]) {
+    await press(key);
+    assert.ok(await input.evaluate(e => document.activeElement === e), key);
+    const selected = await page.getByRole("option", { selected: true }).getAttribute("id");
+    assert.ok(selected);
+    assert.equal(await input.getAttribute("aria-activedescendant"), selected);
+  }
+  await input.fill("a query");
+  assert.equal(await input.getAttribute("aria-activedescendant"), null);
+  await press("Escape");
+  assert.equal(await page.locator("textarea:focus").count(), 1);
+  await page.evaluate(() => {
+    palette.open();
+    document.querySelector("dialog[open]").close();
+  });
+  await page.waitForFunction(() => !palette.isOpen(), null, { timeout: 1200 });
+  await page.evaluate(() => { palette.open(); palette.close(); palette.open(); });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.ok(await page.evaluate(() => palette.isOpen()));
+  await press("Escape");
+  console.log("Commands holds focus and identifies the selected option");
 } finally {
   await browser.close();
 }
