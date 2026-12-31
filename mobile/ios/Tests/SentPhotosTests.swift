@@ -29,8 +29,36 @@ do { let d = fresh(), s = SentPhotos(dir: d); try? Data("a file where the folder
     check(!s.keep(message("a")) && s.of("h").isEmpty && s.one("a") == nil, "a failed write only means not kept"); s.drop("a"); s.forget("h"); try? fm.removeItem(at: d) }
 do { let d = fresh(), s = SentPhotos(dir: d); s.keep(message("a")); try? fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: d.path); let ok = s.keep(message("b", 2)); try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d.path)
     check(!ok && s.of("h").map(\.clientId) == ["a"], "a folder that takes no more: what is there stays"); try? fm.removeItem(at: d) }
-// the app ended while it was written, or while it was deleted: nothing half comes back, and nothing stays behind
+// A partial restore or an unreadable file must not erase the rest of the message.
+do { let d = fresh(), s = SentPhotos(dir: d); defer { try? fm.removeItem(at: d) }
+    s.keep(message("a")); s.keep(message("b"))
+    for (name, hub) in [("a/message.json", "other"), ("b/0", "h")] {
+        let file = d.appendingPathComponent(name), held = d.appendingPathComponent("held")
+        try fm.moveItem(at: file, to: held)
+        check(!s.of(hub).contains { $0.clientId == String(name.prefix(1)) }, "skip incomplete")
+        try? fm.moveItem(at: held, to: file)
+        check(s.one(String(name.prefix(1))) == message(String(name.prefix(1))), "restored " + name)
+    }
+}
+// Interrupted writes stay hidden.
 do { let d = fresh(), s = SentPhotos(dir: d); for (i, id) in ["a", "b", "c", "d"].enumerated() { s.keep(message(id, i)) }
     try? fm.moveItem(at: d.appendingPathComponent("a"), to: d.appendingPathComponent("a.tmp")); try? fm.removeItem(at: d.appendingPathComponent("b/0")); try? Data(count: 10).write(to: d.appendingPathComponent("c/0"))
-    check(s.of("h").map(\.clientId) == ["d"], "a half one does not come back"); check((try? fm.contentsOfDirectory(atPath: d.path)) == ["d"], "and goes"); try? fm.removeItem(at: d) }
+    check(s.of("h").map(\.clientId) == ["d"], "a half one does not come back"); try? fm.removeItem(at: d) }
+do { let d = fresh(); defer { try? fm.removeItem(at: d) }
+    let day = 86_400.0
+    var clock = Date()
+    let s = SentPhotos(dir: d, cap: 5_000, now: { clock })
+    check(s.keep(message("a", size: 3000)), "seed")
+    let tmp = d.appendingPathComponent("x.tmp"), picture = d.appendingPathComponent("a/0")
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    try Data(count: 2900).write(to: picture)
+    clock = Date().addingTimeInterval(day / 2)
+    check(s.of("h").isEmpty && fm.fileExists(atPath: tmp.path), "young stage stays")
+    clock.addTimeInterval(day)
+    check(!s.keep(message("b", size: 3000)) && !fm.fileExists(atPath: tmp.path), "old stage goes")
+    clock.addTimeInterval(14 * day)
+    check(s.keep(message("b", size: 3000)), "damaged message stops counting")
+    try Data(count: 3000).write(to: picture)
+    check(s.one("a") != nil && !s.keep(message("c", size: 3000)), "restored and counted")
+}
 print("sent photos: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

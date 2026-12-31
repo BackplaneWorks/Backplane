@@ -26,6 +26,7 @@ struct SentPhotos {
     private static let tmp = ".tmp", meta = "message.json", mark = "not-sent"
     let dir: URL
     var cap = Self.cap
+    var now: () -> Date = { Date() }
 
     /// False: not kept (all of them together would be over the cap, or the disk said no); it is sent all the same.
     @discardableResult func keep(_ m: Message) -> Bool {
@@ -49,19 +50,36 @@ struct SentPhotos {
     }
     func drop(_ clientId: String) { try? FileManager.default.removeItem(at: dir.appendingPathComponent(clientId)) }
     func forget(_ hub: String) { for f in folders() where head(f)?.hub == hub { try? FileManager.default.removeItem(at: f) } }
-    /// A hub's, in the order they were sent. What was cut off while it was written, or cannot be read, goes.
+    /// A hub's, in the order they were sent. Skip incomplete messages. A later read may get the whole message back.
     func of(_ hub: String) -> [Message] {
         folders().compactMap { f in
-            guard let h = head(f) else { try? FileManager.default.removeItem(at: f); return nil }
+            guard let h = head(f) else { return nil }
             guard h.hub == hub else { return nil }
-            guard let m = whole(f, h) else { try? FileManager.default.removeItem(at: f); return nil }
-            return m
+            return whole(f, h)
         }.sorted { $0.at < $1.at }
     }
     func one(_ clientId: String) -> Message? { let f = dir.appendingPathComponent(clientId); return head(f).flatMap { whole(f, $0) } }
 
-    private func folders() -> [URL] { ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).map { dir.appendingPathComponent($0) } }
-    private func held() -> Int { folders().reduce(0) { n, f in n + (head(f)?.pictures.reduce(0) { $0 + $1.bytes } ?? 0) } }
+    private func older(_ f: URL, days: Int) -> Bool {
+        guard let date = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+        return now().timeIntervalSince(date) > Double(days) * 86_400
+    }
+    private func folders() -> [URL] {
+        let fm = FileManager.default
+        return ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).compactMap { name in
+            let f = dir.appendingPathComponent(name)
+            if name.hasSuffix(Self.tmp), older(f, days: 1) { try? fm.removeItem(at: f); return nil }
+            return f
+        }
+    }
+    // Keep even a damaged message, but after two weeks only complete messages use the allowance.
+    private func held() -> Int {
+        folders().reduce(0) { n, f in
+            guard let h = head(f) else { return n }
+            if older(f, days: 14), whole(f, h) == nil { return n }
+            return n + h.pictures.reduce(0) { $0 + $1.bytes }
+        }
+    }
     private func head(_ f: URL) -> Message? {
         f.lastPathComponent.hasSuffix(Self.tmp) ? nil : (try? Data(contentsOf: f.appendingPathComponent(Self.meta))).flatMap { try? JSONDecoder().decode(Message.self, from: $0) }
     }
