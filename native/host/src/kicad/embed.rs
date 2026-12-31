@@ -3916,8 +3916,14 @@ impl Actor {
                 }
                 let Some(s) = self.sessions.get_mut(&pro) else { return };
                 // A rejected ShowFrame would leave the pane waiting on a hidden window.
-                if let Some(why) = frame_refused(&kind, &s.caps).or_else(|| show_not_followed(by_actor, &actor, editor, canon_frame(&kind) != s.active, shows_held(&pro))) {
+                let ignored = show_not_followed(by_actor, &actor, editor, canon_frame(&kind) != s.active, shows_held(&pro));
+                if let Some(why) = frame_refused(&kind, &s.caps).or(ignored) {
                     eprintln!("kicad embed: {pro}: KiCad asked to show {kind} ({why}, actor {actor:?}): not followed");
+                    if ignored.is_none() && canon_frame(&kind) == "SIMULATOR" {
+                        *s = s.clone().notice(json!({"kind":"simulation_unavailable", "frame":"SIMULATOR", "error":true, "title":why}));
+                        let snap = s.clone();
+                        self.publish(&snap, None);
+                    }
                     let _ = self.me.send(Msg::ForkSync { pro, gen });
                     return;
                 }
@@ -5626,6 +5632,22 @@ pub fn register_stand_in_route(pro: &str) -> (StandInRouteGuard, mpsc::Unbounded
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn simulator_refusal_is_visible_for_a_persons_request_only() {
+        let (mut a, home) = test_actor().await;
+        let pro = home.join("circuit.kicad_pro").to_string_lossy().into_owned();
+        let mut s = Session::new(&pro, "", "fork", "SCH", 1, 0).ready("", "", 0);
+        s.caps = vec!["sim-frame".into(), "sim-run".into(), "embed-request-actor".into()];
+        a.sessions.insert(pro.clone(), s);
+        let show = |actor: &str| Msg::ForkShowRequested { pro: pro.clone(), gen: 1, kind: "SIMULATOR".into(),
+            item: String::new(), editor: false, actor: actor.into() };
+        a.handle(show("agent"));
+        assert!(a.sessions[&pro].notices.is_empty());
+        a.handle(show(""));
+        assert_eq!(a.sessions[&pro].notices[0]["title"], ks::SIM_REQUIREMENT);
+        assert_eq!(a.sessions[&pro].active, "SCH");
+    }
+
     #[test] fn simulator_frame_requires_safe_simulation_and_an_embeddable_window() {
         let old = ["sim-frame".into(), "sim-run".into()];
         assert_eq!(frame_refused("FK_SIMULATOR", &old), Some(ks::SIM_REQUIREMENT));
