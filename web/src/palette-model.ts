@@ -367,7 +367,7 @@ export function filterPaletteItems(
   search: PaletteSearchResult | null,
   projects: ProjectItem[] = [],
   maxLocal = 10,
-  maxTotal = 14,
+  maxTotal = 30, // the ten rows and every message the hub sends (20)
 ): PaletteItem[] {
   const trimmed = q.trim();
   const empty = trimmed.length === 0;

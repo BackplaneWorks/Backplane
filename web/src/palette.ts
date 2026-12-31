@@ -22,6 +22,9 @@ export interface CommandPaletteCallbacks {
 }
 
 const CJK_RE = /[\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+/** How long rows for the words before stay while the hub looks for the new ones. */
+const KEEP_ROWS_MS = 400;
+
 export function isSearchableQuery(q: string): boolean {
   const t = q.trim();
   const n = Array.from(t).length;
@@ -42,6 +45,11 @@ export class CommandPalette {
   private searchPending = false;
   private searchTimer: number | null = null;
   private searchGen = 0;
+  /** When the rows on screen began to wait for the hub's answer; 0 while they answer the words typed. */
+  private waitingSince = 0;
+  private waitTimer: number | null = null;
+  /** Enter was pressed before the answer came: its first row runs when it is there. */
+  private runWhenFound = false;
   private prevFocus: HTMLElement | null = null;
 
   constructor(root: HTMLElement, cb: CommandPaletteCallbacks) {
@@ -69,6 +77,8 @@ export class CommandPalette {
     this.searchHitsQuery = "";
     this.searchPending = false;
     this.searchGen++;
+    this.listed = [];
+    this.settleWait();
 
     const backdrop = document.createElement("dialog");
     backdrop.addEventListener("cancel", (e) => { e.preventDefault(); this.close(); });
@@ -113,6 +123,7 @@ export class CommandPalette {
     input.addEventListener("input", () => {
       this.query = input.value;
       this.activeIdx = 0;
+      this.runWhenFound = false;
       this.scheduleSearch();
       this.renderList();
     });
@@ -128,19 +139,20 @@ export class CommandPalette {
         this.close();
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        if (this.listed.length > 0) {
+        if (this.listed.length > 0 && !this.waitingSince) {
           this.activeIdx = (this.activeIdx + 1) % this.listed.length;
           this.updateActiveClass(true);
         }
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        if (this.listed.length > 0) {
+        if (this.listed.length > 0 && !this.waitingSince) {
           this.activeIdx = (this.activeIdx - 1 + this.listed.length) % this.listed.length;
           this.updateActiveClass(true);
         }
       } else if (e.key === "Enter") {
         e.preventDefault();
-        this.runAt(this.activeIdx);
+        if (this.waitingSince) this.runWhenFound = true;
+        else this.runAt(this.activeIdx);
       }
     });
 
@@ -161,6 +173,7 @@ export class CommandPalette {
       this.searchTimer = null;
     }
     this.searchGen++;
+    this.settleWait();
     if (this.backdrop) {
       this.backdrop.close();
       this.backdrop.remove();
@@ -199,7 +212,9 @@ export class CommandPalette {
           this.searchPending = false;
           this.searchHits = res;
           this.searchHitsQuery = q;
+          const run = this.runWhenFound;
           this.renderList();
+          if (run) this.runAt(0);
         })
         .catch(() => {
           if (gen !== this.searchGen) return;
@@ -207,6 +222,13 @@ export class CommandPalette {
           this.renderList();
         });
     }, 40);
+  }
+
+  private settleWait(): void {
+    if (this.waitTimer !== null) window.clearTimeout(this.waitTimer);
+    this.waitTimer = null;
+    this.waitingSince = 0;
+    this.runWhenFound = false;
   }
 
   private runAt(index: number): void {
@@ -222,6 +244,18 @@ export class CommandPalette {
     const state = this.cb.getState();
     const trimmed = this.query.trim();
     if (this.searchPending && trimmed.length >= 2 && trimmed !== this.searchHitsQuery) {
+      // The answer mostly comes within a few milliseconds: the rows stay until then, so the list does not blink at every key.
+      const now = Date.now();
+      if (!this.waitingSince) {
+        this.waitingSince = now;
+        this.waitTimer = window.setTimeout(() => this.renderList(), KEEP_ROWS_MS);
+      }
+      if (this.listed.length > 0 && now - this.waitingSince < KEEP_ROWS_MS) {
+        this.updateActiveClass();
+        // a screen reader is not told a row of the words before: Enter does not run it now
+        this.inputEl?.removeAttribute("aria-activedescendant");
+        return;
+      }
       this.listed = [];
       const empty = document.createElement("div");
       empty.className = "bp-palette-empty";
@@ -229,6 +263,7 @@ export class CommandPalette {
       this.listEl.replaceChildren(empty);
       return;
     }
+    this.settleWait();
     const all = buildPaletteItems(state, { t, trs });
     const hits = trimmed === this.searchHitsQuery ? this.searchHits : null;
     this.listed = filterPaletteItems(all, this.query, hits, state.projects);
