@@ -3643,6 +3643,8 @@ impl Actor {
         self.recent_tools.clear();
         self.sched.clear(); self.start = None;
         self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed); let mut held = self.tools.holding(); self.tools.clear(); // no turn's end to come: what waited starts the next one below
+        // The hub is stopping and ended this agent itself: nothing failed. The log keeps the turn as running and the background work as there, so the next start marks both cut and carries them on.
+        if self.ag.stopped.load(Relaxed) { return }
         if self.cx.running && codex_active_writer_conflict(&e.stderr) && self.can_retry_writer_lock() && self.retry_writer_lock().await { return } // transient active-writer lock race on stderr (#2382)
         if self.cx.running && session_gone(&e.stderr) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only
         let mut exit_failure = None;
