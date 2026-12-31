@@ -425,7 +425,11 @@ impl Agents {
             if old && (k != "run" || matches!(seen, Seen::Gone | Seen::Other)) { late.push(id); continue } // (a pid or a file watched that long ago is somebody else's by now)
             if k == "run" && matches!(seen, Seen::Gone | Seen::Other) {
                 let (me, th) = (self.clone(), th.clone()); let (mut status, mut detail) = end_said(&self.hub.cfg.home, &id);
-                if cancel { status = "gone".into() } else if status == "gone" { detail = format!("it was not running when Backplane started again{}{detail}", if detail.is_empty() { "" } else { "\n" }) }
+                if cancel { status = "gone".into() } else if status == "gone" && doing == "launching" {
+                    // no process of it is on file. Its output file is made just before the start: without one it was never started
+                    if job_dir(&self.hub.cfg.home, &id).join("out").exists() { detail = format!("Backplane ended as this was being started: it may never have begun{}{detail}", if detail.is_empty() { "" } else { "\n" }) }
+                    else { status = "it was not started".into(); detail = "Backplane ended before it could start this. Run it again if it is still wanted.".into() }
+                } else if status == "gone" { detail = format!("it was not running when Backplane started again{}{detail}", if detail.is_empty() { "" } else { "\n" }) }
                 tokio::spawn(async move { me.work_end(&th, &id, &status, &detail).await }); continue // of its own: it may wait for the thread's turn to go on
             }
             self.spawn_poll(th.clone(), id, k, target(&l), if timed_out { 0 } else { deadline(&l) }, ident, cancel, old);
