@@ -1,5 +1,5 @@
 #!/bin/sh
-# The native iOS app to TestFlight, from the Mac (~/bp-gpui-ios/ios), signed with the existing App Store credentials (signing.env,
+# The native iOS app to TestFlight, from a private staging directory on the Mac, signed with the existing App Store credentials (signing.env,
 # ~/.bp-sign) and the bundle that builds already go to. Run under the mac-heavy lock.
 #   scripts/ios-archive.sh version   print the resolved MARKETING_VERSION synced with the hub
 #   scripts/ios-archive.sh check     a Release device build with GPUI_NATIVE, no signing, no upload (does it compile?)
@@ -171,7 +171,7 @@ fi
 FORCE=0; [ "${IOS_ARCHIVE_FORCE:-0}" != 1 ] || FORCE=1
 
 # Never rsync into another job's sources while it tests or signs. Keep the repo layout for build.sh archive.
-stage=$(on_mac 'cd ~/bp-gpui-ios && mktemp -d archive.XXXXXXXX')
+stage=$(on_mac 'cd ~/bp-gpui-ios && dir=$(mktemp -d archive.XXXXXXXX) && touch "$dir/.ios-stage" && echo "$dir"')
 printf '%s\n' "$stage" | grep -Eq '^archive[.][[:alnum:]]{8}$' || exit 1
 case "$stage" in *[!a-zA-Z0-9.]*) exit 1;; esac
 trap 'on_mac "rm -rf ~/bp-gpui-ios/$stage"' EXIT
@@ -189,7 +189,13 @@ KEY=$3
 FORCE=$4
 SIGNING=$5
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-cd "$HOME/bp-gpui-ios/$6/mobile/ios" || exit 1
+# Reap only abandoned staging folders created by this script, under the archive lock.
+cd "$HOME/bp-gpui-ios" || exit 1
+for old in archive.????????; do
+  [ "$old" != "$6" ] && [ -d "$old" ] && [ ! -L "$old" ] && [ -f "$old/.ios-stage" ] || continue
+  find "$old" -prune -mtime +1 -exec rm -rf {} \; || exit 1
+done
+cd "$6/mobile/ios" || exit 1
 log=
 asc_env=
 if [ "$SIGNING" != - ]; then

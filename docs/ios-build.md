@@ -37,7 +37,8 @@ iPhone Duo and iPad Pro 13-inch (M4) simulators and the software keyboard.
 It runs the SwiftUI policy, catalog and unit tests, checks both Debug and
 optimized Release launches with a 640 KB stack ceiling, and drives the Debug
 app with XCUITest. The large tablet provides a canvas for the three exact
-Duo frames. Both phones also run at their native size. Missing devices,
+Duo frames. Their top edge stays fixed as the keyboard covers the bottom.
+Both phones also run at their native size. Missing devices,
 missing results and skipped tests fail the gate. The uploaded device archive
 uses the same staged sources, compiled separately for the device SDK.
 
