@@ -21,8 +21,20 @@ enum ThreadFind {
         return "\(n) of \(total)\(more ? "+" : "")"
     }
 
-    /// Whether a query is worth asking the hub for (two characters or more, spaces aside).
-    static func asks(_ q: String) -> Bool { q.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 }
+    private static func isCJK(_ s: String) -> Bool {
+        s.unicodeScalars.contains { sc in
+            let v = sc.value
+            return (0x3040...0x30FF).contains(v) || (0x3130...0x318F).contains(v)
+                || (0x3400...0x9FFF).contains(v) || (0xAC00...0xD7AF).contains(v)
+                || (0xF900...0xFAFF).contains(v) || (0x20000...0x3FFFF).contains(v)
+        }
+    }
+
+    /// Whether a query is worth asking the hub for (two characters or more, or a single CJK/Kana/Hangul character).
+    static func asks(_ q: String) -> Bool {
+        let t = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count >= 2 || (t.count == 1 && isCJK(t))
+    }
 
     /// `text` cut into runs, each with whether it is one of the query's words (any case, every place it occurs), for a snippet with the words in bold.
     static func spans(_ text: String, _ q: String) -> [(String, Bool)] {

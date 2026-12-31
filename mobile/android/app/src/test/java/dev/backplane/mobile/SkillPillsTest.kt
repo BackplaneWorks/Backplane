@@ -40,6 +40,8 @@ class SkillPillsTest {
         assertEquals('%', mentionToken(second)?.sigil)
         assertEquals('~', mentionToken(next)?.sigil)
         assertEquals(mentionToken(next)?.start, mentionToken(field(next.text + "w"))?.start)
+        for (name in listOf("müller", "Привет", "日本", "한글", "٣")) assertEquals(name, mentionToken(field("see @$name"))?.query)
+        assertNull(mentionToken(field("@müller!")))
     }
 
     private val cases: JSONObject by lazy {

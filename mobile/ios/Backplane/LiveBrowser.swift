@@ -371,7 +371,10 @@ private struct BrowserKeys: UIViewRepresentable {
             else if value != BrowserInput.sentinel { keys.send(value.replacingOccurrences(of: BrowserInput.sentinel, with: "")) }
             field.text = BrowserInput.sentinel
         }
-        func textFieldShouldReturn(_ textField: UITextField) -> Bool { keys.press("Enter"); return false }
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            guard textField.markedTextRange == nil else { return true }
+            keys.press("Enter"); return false
+        }
     }
 }
 

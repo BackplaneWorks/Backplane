@@ -14,4 +14,11 @@ class ReplyDraftTest {
         // an outbox written before replies reads back as plain messages
         assertNull(Outbox.decode("""{"v":1,"items":[{"hub":"h","thread":"t1","text":"hi","clientId":"c3"}]}""").item("c3")?.replyTo)
     }
+
+    @Test fun aQuoteIsNotCutInTheMiddleOfAnEmoji() {
+        assertEquals("x".repeat(199), ReplyDraft.firstLine("\n" + "x".repeat(199) + "🚀 and more"))
+        assertEquals("x".repeat(198) + "🚀", ReplyDraft.firstLine("x".repeat(198) + "🚀 and more"))
+        assertEquals("x".repeat(200), ReplyDraft.firstLine("x".repeat(300)))
+        assertEquals("", ReplyDraft.firstLine(" \n "))
+    }
 }
