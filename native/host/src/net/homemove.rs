@@ -697,19 +697,44 @@ pub async fn reconcile_peer(hub: &Arc<Hub>, link: &str) -> Result<Value, String>
     };
     match res {
         Ok(v) => {
-            let mut updated = if rec.is_object() { rec } else { json!({"epoch": epoch, "from_link": link}) };
-            updated["demoted"] = json!(true);
-            updated["demoted_at"] = json!(now_s());
-            updated["retired_bots"] = v.get("retired_bots").cloned().unwrap_or(json!(0));
-            updated["retired_routines"] = v.get("retired_routines").cloned().unwrap_or(json!(0));
-            updated["dismissed"] = json!(false);
+            let updated = told(if rec.is_object() { rec } else { json!({"epoch": epoch, "from_link": link}) }, Some(&v), now_s());
             let _ = hub.commit(&json!({"$":"SettingSet","key":RECLAIM_RECORD_KEY,"value":updated.to_string(),"at":now_s()})).await;
             publish_reclaim_info(hub).await;
             eprintln!("backplane: home move: reconciled stale remote copy on {link} at reclaim epoch {epoch}");
             Ok(v)
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            if rec["demoted"] == true { let _ = hub.commit(&json!({"$":"SettingSet","key":RECLAIM_RECORD_KEY,"value":told(rec, None, now_s()).to_string(),"at":now_s()})).await; }
+            Err(e)
+        }
     }
+}
+
+/// A machine that said it gave up its copy and had no bot to give up is asked again, this long after and at most so many times. A build without the gate of
+/// net/startgate.rs says so while it starts, before it has read its bots, and then runs them for good. The next answer tells the two apart: it had none
+/// ("already"), or it finds them now.
+const SURE_AFTER_S: u64 = 30;
+const SURE_ASKS: u64 = 10;
+/// Whether the machine the home was taken back from is to be told (again). Nothing is asked of one that never had it.
+fn to_tell(rec: &Value, now: u64) -> bool {
+    if gs(rec, "from_link").is_empty() { return false }
+    if rec["demoted"] != true { return true }
+    let n = |k: &str| rec[k].as_u64().unwrap_or(0);
+    rec["sure"] != true && n("retired_bots") == 0 && n("asked") < SURE_ASKS && now.saturating_sub(n("demoted_at")) >= SURE_AFTER_S
+}
+/// The record after that machine's answer (None: it could not be asked again). An answer to a second question that found nothing more leaves what the person reads as it was.
+fn told(mut rec: Value, answer: Option<&Value>, now: u64) -> Value {
+    let again = rec["demoted"] == true;
+    let n = |k: &str| answer.and_then(|v| v[k].as_u64()).unwrap_or(0);
+    if answer.is_some() && (!again || n("retired_bots") > 0) {
+        rec["retired_bots"] = json!(n("retired_bots"));
+        rec["retired_routines"] = json!(n("retired_routines"));
+        rec["dismissed"] = json!(false);
+    }
+    rec["asked"] = json!(if again { rec["asked"].as_u64().unwrap_or(0) + 1 } else { 1 });
+    rec["demoted_at"] = json!(now);
+    if let Some(v) = answer { rec["demoted"] = json!(true); rec["sure"] = json!(!(v["demoted"] == true && v["retired_bots"].as_u64() == Some(0))); }
+    rec
 }
 
 /// Called from `peerws.rs` whenever a `/far/ws` `hello` handshake completes with `link`.
@@ -742,7 +767,7 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
         let pending_demote = local_holds
             && local_epoch > 0
             && gs(&rec, "from_link") == l
-            && rec["demoted"] != true;
+            && to_tell(&rec, now_s());
         let peer_is_stale_holder = local_holds && peer_holds && local_epoch > peer_epoch;
         if pending_demote || peer_is_stale_holder {
             let _ = reconcile_peer(&h, &l).await;
@@ -3512,8 +3537,7 @@ pub fn install(hub: &Arc<Hub>) {
                 let rec = reclaim_record(&h).await;
                 let from_link = gs(&rec, "from_link").to_string();
                 if rec.is_object()
-                    && rec["demoted"] != true
-                    && !from_link.is_empty()
+                    && to_tell(&rec, now_s())
                     && super::peerws::connected(&h.cfg.home, &from_link)
                 {
                     let _ = reconcile_peer(&h, &from_link).await;
@@ -4522,6 +4546,42 @@ mod tests {
         assert!(two.bots_b.world_read().await.bots.values().all(|b| b.deleted), "none of its bots runs on");
         move_to_with(&two.a.hub, &two.link, false).await.expect("a new move after the reclaim");
         two.until("moved", ("", "b-bub")).await;
+    }
+    /// What an older build says while it starts is not the last word; what it says of bots it really gave up, or never had, is.
+    #[test]
+    fn a_machine_that_gave_up_no_bots_is_asked_again_until_it_is_sure_and_not_for_ever() {
+        let none = json!({"ok": true, "demoted": true, "retired_bots": 0, "retired_routines": 0}); let two = json!({"ok": true, "demoted": true, "retired_bots": 2, "retired_routines": 1});
+        let already = json!({"ok": true, "demoted": false, "already_demoted": true}); let old_word = json!({"ok": true});
+        let fresh = || json!({"epoch": 1, "from_link": "L", "demoted": false, "dismissed": false});
+        assert!(!to_tell(&json!({"epoch": 1, "from_link": "", "demoted": true}), 9999) && !to_tell(&Value::Null, 9999), "it never had them: nothing is asked");
+        assert!(to_tell(&fresh(), 100));
+        for sure in [&two, &already, &old_word] { let r = told(fresh(), Some(sure), 100); assert!(r["demoted"] == true && !to_tell(&r, 1_000_000), "{sure}: {r}"); }
+        let r = told(fresh(), Some(&none), 100); assert!(r["demoted"] == true && !to_tell(&r, 129) && to_tell(&r, 130), "{r}");
+        // it finds them now: the person reads it, also when the first word was put away
+        let mut away = r.clone(); away["dismissed"] = json!(true);
+        let found = told(away.clone(), Some(&two), 130); assert!(found["retired_bots"] == 2 && found["retired_routines"] == 1 && found["dismissed"] == false && !to_tell(&found, 1_000_000), "{found}");
+        let had = told(away, Some(&already), 130); assert!(had["dismissed"] == true && !to_tell(&had, 1_000_000), "nothing new to read: {had}");
+        // a record of an older build counts as not sure, and there is an end to it, with an answer each time and with none
+        for answer in [Some(&none), None] {
+            let (mut rec, mut now, mut asked) = (json!({"epoch": 1, "from_link": "L", "demoted": true, "demoted_at": 5, "retired_bots": 0}), 1000, 0);
+            while to_tell(&rec, now) { asked += 1; rec = told(rec, answer, now); now += 60; assert!(asked <= 100) }
+            assert_eq!(asked, 10);
+        }
+    }
+    /// The state an older build left: this computer noted the other copy as given up, and it runs there. The machines see each other: it ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_copy_noted_as_given_up_that_still_runs_ends_when_the_machines_see_each_other() {
+        let mut two = Two::new("cut-5").await; let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+        cut_switch(&two, 2).await; two.break_line(); reclaimed(&two, &turns).await;
+        let (a, b) = (&two.a.hub, &two.b.hub); let epoch = current_reclaim_epoch(a).await;
+        let mut rec = reclaim_record(a).await; for (k, v) in [("demoted", json!(true)), ("demoted_at", json!(1)), ("retired_bots", json!(0)), ("retired_routines", json!(0))] { rec[k] = v; }
+        a.commit(&json!({"$":"SettingSet","key":RECLAIM_RECORD_KEY,"value":rec.to_string(),"at":now_s()})).await.unwrap();
+        b.commit_many(&[json!({"$":"SettingSet","key":RECLAIM_EPOCH_KEY,"value":epoch.to_string(),"at":now_s()}), json!({"$":"SettingSet","key":"home.here","value":"","at":now_s()})]).await.unwrap();
+        assert_eq!(two.ubers().await, ("b-bub".into(), "b-bub".into()), "both run");
+        two.connect().await;
+        two.until("the copy there ends", ("b-bub", "")).await;
+        for _ in 0..200 { if reclaim_record(&two.a.hub).await["sure"] == true { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        let rec = reclaim_record(&two.a.hub).await; assert!(rec["sure"] == true && rec["retired_bots"].as_u64() > Some(0), "{rec}");
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_home_reclaimed_with_the_line_down_stops_the_other_copy_when_they_see_each_other() {
