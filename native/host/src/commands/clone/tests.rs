@@ -132,6 +132,23 @@ async fn clone_of(h: &Arc<Hub>, repo: String, dest: &Path) -> Value {
 fn no_stage(dest: &Path) -> bool { !std::fs::read_dir(dest.parent().unwrap()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".bp-clone-")) }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_clone_cut_short_left_goes_at_the_next_start_and_nothing_else() {
+    let _turn = parent_turn(); let h = hub("stages").await; let fx = crate::plat::tmp::dir("clone-stages");
+    let made = |n: &str| { let d = fx.join(n); std::fs::create_dir_all(d.join("sub")).unwrap(); std::fs::write(d.join("sub/f"), "x").unwrap(); d };
+    let (left, other, mine, target) = (made(".bp-clone-c1-1"), made(".bp-clone-c9-9"), made("project"), made("target"));
+    stage_set(&h, "c1-1", &left.to_string_lossy()).await; stage_set(&h, "c2-1", &mine.to_string_lossy()).await; stage_set(&h, "c3-1", &fx.join(".bp-clone-c3-1").to_string_lossy()).await;
+    #[cfg(unix)] { std::os::unix::fs::symlink(&target, fx.join(".bp-clone-c4-1")).unwrap(); stage_set(&h, "c4-1", &fx.join(".bp-clone-c4-1").to_string_lossy()).await; }
+    stages_left(&h).await;
+    assert!(!left.exists(), "written down and left over"); assert!(other.join("sub/f").exists(), "not written down here"); assert!(mine.join("sub/f").exists(), "not a clone's own name"); assert!(target.join("sub/f").exists(), "behind a link");
+    let open: Vec<String> = h.settings_with_prefix("clone.stage.").await.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, _)| k).collect();
+    assert_eq!(open, if cfg!(unix) { vec!["clone.stage.c4-1".to_string()] } else { vec![] });
+    // one that runs to its end is written down only for as long as it runs
+    let (port, _) = web(&fx).await; repo(&fx, "plain", &[]); let j = clone_of(&h, format!("http://127.0.0.1:{port}/o/plain.git"), &fx.join("out")).await; assert_eq!(j["state"], "done", "{j}");
+    let key = stage_key(j["id"].as_str().unwrap()); for _ in 0..100 { if h.setting(&key).await.unwrap_or_default().is_empty() { break } tokio::time::sleep(std::time::Duration::from_millis(20)).await; }
+    assert_eq!(h.setting(&key).await.unwrap_or_default(), ""); assert!(fx.join("out/part.txt").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_submodule_that_cannot_be_fetched_is_named_and_every_other_one_is_there() {
     let _turn = parent_turn(); let h = hub("subs").await; let fx = crate::plat::tmp::dir("clone-subs"); let (port, asked) = web(&fx).await;
     let at = |p: &str| format!("http://127.0.0.1:{port}/o/{p}.git");
