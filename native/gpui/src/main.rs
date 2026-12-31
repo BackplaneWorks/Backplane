@@ -162,7 +162,7 @@ impl Backplane {
             if changed || (caret_moved && text.contains(['@', '>', '%', '#', '&', '~', '$', '/'])) { this.send_draft_at(text, caret, cx); }
         }).detach();
         cx.subscribe(&input,|this,_,event:&screens::composer::ComposerEvent,cx|this.attach_event(event,cx)).detach();
-        cx.on_app_quit(|this,_|{let told=this.remote_leave();this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();this.screens.unsent_rooms.flush();this.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();told();async{}}).detach();
+        cx.on_app_quit(|this,_|{let told=this.remote_leave();this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();this.screens.unsent.flush(); this.screens.unsent_rooms.flush();this.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();told();async{}}).detach();
         // Closing the window ends the program at once (the window manager's close, Alt+F4): what must not be lost is put away first (the drafts
         // on disk, a screen recording stopped), then the process exits without gpui's teardown, which drew nothing and took a second or two
         // (the renderer's destroy before the window went, every entity's drop). The hub runs on; it sees the socket close.
@@ -197,7 +197,7 @@ impl Backplane {
     }
     fn before_exit(&mut self) {let told=self.remote_leave();self.put_away();told();}
     /// `before_exit` without the word to another machine: for a restart, which may fail and leave this window as it is.
-    fn put_away(&mut self) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();self.screens.unsent_rooms.flush();self.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
+    fn put_away(&mut self) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();self.screens.unsent.flush(); self.screens.unsent_rooms.flush();self.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
         if s!="Connected" {self.screens.projects.launching=None;}
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status

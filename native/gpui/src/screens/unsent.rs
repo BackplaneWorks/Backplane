@@ -48,6 +48,7 @@ pub struct Unsent {
     path: Option<PathBuf>,
     /** the ids this window has seen in its file (rooms: the writer's thread has them) */
     seen: HashSet<String>,
+    dirty: bool, // chat list that could not be saved yet
     seq: u64,
     /** the addresses of the other hubs this window knows (`hubs::others`): a message written for one of them is not sent to this one */
     pub others: Vec<String>,
@@ -173,10 +174,13 @@ fn merged(file: Option<Vec<Item>>, mine: &[Item], seen: &HashSet<String>) -> Vec
     let new: Vec<Item> = mine.iter().filter(|m| !seen.contains(&m.msg) && of(&file, &m.msg).is_none()).cloned().collect();
     file.iter().filter_map(|f| of(mine, &f.msg).or_else(|| (!seen.contains(&f.msg)).then(|| f.clone()))).chain(new).collect()
 }
-fn put(path: &Path, mine: &[Item], seen: &mut HashSet<String>) {
+fn put(path: &Path, mine: &[Item], seen: &mut HashSet<String>) -> bool {
     let _lock = crate::keepfile::locked(path);
     let all = merged(crate::keepfile::read(path, u64::MAX), mine, seen);
-    if crate::keepfile::may_write(path) && write_private(path, &serde_json::to_vec(&all).unwrap_or_default()) { seen.extend(mine.iter().map(|i| i.msg.clone())); }
+    let Ok(bytes) = serde_json::to_vec(&all) else { return false };
+    if !crate::keepfile::may_write(path) || !write_private(path, &bytes) { return false }
+    seen.extend(mine.iter().map(|i| i.msg.clone()));
+    true
 }
 
 impl Unsent {
@@ -190,24 +194,30 @@ impl Unsent {
         let mut u = Self::open(path.clone());
         u.items.retain(|i| i.room.is_some());
         let (tx, rx) = mpsc::channel(); let mut seen = std::mem::take(&mut u.seen);
-        std::thread::spawn(move || while let Ok(first) = rx.recv() {
-            // only the newest list is written, and whoever flushes is answered after it
-            let (mut list, mut acks) = (None, Vec::new());
-            for w in std::iter::once(first).chain(rx.try_iter()) { match w { Write::File(l) => list = Some(l), Write::Flush(a) => acks.push(a) } }
-            if let Some(l) = list { put(&path, &l, &mut seen); }
-            for a in acks { let _ = a.send(()); }
+        std::thread::spawn(move || {
+            // Keep a failed snapshot for flush. A newer list always supersedes it.
+            let mut list = None;
+            while let Ok(first) = rx.recv() {
+                let mut acks = Vec::new();
+                for w in std::iter::once(first).chain(rx.try_iter()) {
+                    match w { Write::File(l) => list = Some(l), Write::Flush(a) => acks.push(a) }
+                }
+                if list.as_deref().is_some_and(|l| put(&path, l, &mut seen)) { list = None; }
+                for a in acks { let _ = a.send(()); }
+            }
         });
         u.writer = Some(tx);
         u
     }
-    /// Wait (up to a second) until the list is in its file: the window closes, or moves to another hub.
-    pub fn flush(&self) {
+    /// Retry a failed save on close or hub switch. Wait up to a second for the room writer.
+    pub fn flush(&mut self) {
+        if self.dirty { self.save(); }
         let (a, r) = mpsc::channel();
         if self.writer.as_ref().is_some_and(|w| w.send(Write::Flush(a)).is_ok()) { let _ = r.recv_timeout(Duration::from_secs(1)); }
     }
     fn save(&mut self) {
         if let Some(w) = &self.writer { let _ = w.send(Write::File(self.items.clone())); return; }
-        if let Some(p) = &self.path { put(p, &self.items, &mut self.seen); }
+        if let Some(p) = &self.path { self.dirty = !put(p, &self.items, &mut self.seen); }
     }
     /// Keep a message for `thread`; its id is made here and kept for every try.
     pub fn push(&mut self, thread: &str, text: &str, now_ms: u64) -> String {
@@ -465,6 +475,32 @@ impl Unsent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn short_write_retries_only_the_latest_unsent_list_at_flush() {
+        for room in [false, true] {
+            let dir = crate::tmp::dir("unsent-full");
+            let file = dir.join("out.json");
+            let tmp = crate::keepfile::temp(&file);
+            let mut u = if room { Unsent::open_rooms(file.clone()) } else { Unsent::open(file.clone()) };
+            let push = |u: &mut Unsent, words: &str| if room {
+                u.push_room("room", words, vec![], 1)
+            } else { u.push("thread", words, 1) };
+            let saved = || Unsent::open(file.clone()).items.into_iter().map(|i| i.text).collect::<Vec<_>>();
+            push(&mut u, "one");
+            u.flush();
+            std::fs::create_dir(&tmp).unwrap(); // refuse all writes to the temporary file
+            let removed = push(&mut u, "two");
+            u.flush();
+            u.remove(&removed);
+            push(&mut u, "three");
+            u.flush();
+            assert_eq!(saved(), ["one"]);
+            std::fs::remove_dir(&tmp).unwrap();
+            u.flush();
+            assert_eq!(saved(), ["one", "three"]);
+        }
+    }
+
     #[test] fn a_message_is_put_together_as_the_hub_does_it() {
         let f = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
         assert_eq!(compose(" hi ", &f(&["/a b.png", "/c.pdf"]), None), "hi\n\n[attachment: /a b.png]\n[attachment: /c.pdf]"); // i18n-ok: test
