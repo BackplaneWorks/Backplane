@@ -1,3 +1,4 @@
+import { closeOutside } from "./backdrop";
 import { t, trs } from "./i18n";
 
 interface Instruction {
@@ -100,6 +101,8 @@ export class ThreadContextDialog {
     head.append(caption, button(t("common.refresh", "Refresh"), () => { void this.load(); }), button(t("common.close", "Close"), () => this.dialog.close()));
     this.dialog.append(head, this.tabs, this.notice, this.body);
     this.dialog.addEventListener("close", () => { this.requestId++; });
+    // in a narrow window a tap beside it closes it, as the other sheets do
+    closeOutside(this.dialog, () => { if (matchMedia("(max-width: 960px)").matches) this.dialog.close(); });
     root.append(this.dialog);
   }
 

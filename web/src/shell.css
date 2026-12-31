@@ -3069,7 +3069,6 @@ body.bp-resizing iframe {
     left: 260px;
     right: 0;
     background: rgba(0, 0, 0, 0.45);
-    pointer-events: none;
   }
   .bp-right-area,
   .bp-right-area.bp-has-viewer,
