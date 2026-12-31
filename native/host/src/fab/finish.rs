@@ -37,7 +37,7 @@ pub fn in_pcb(text: &str) -> Option<String> {
 pub fn of_gerbers(dir: &Path) -> Option<&'static str> {
     let rd = std::fs::read_dir(dir).ok()?;
     let mut jobs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().and_then(|e| e.to_str()) == Some("gbrjob")).collect(); jobs.sort();
-    jobs.iter().find_map(|p| std::fs::read_to_string(p).ok().and_then(|t| in_gbrjob(&t)).and_then(|f| from_kicad(&f)))
+    jobs.iter().find_map(|p| crate::plat::read_text(p).ok().and_then(|t| in_gbrjob(&t)).and_then(|f| from_kicad(&f)))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PcbFinishStamp {

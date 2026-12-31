@@ -32,7 +32,7 @@ const READ_CAP: usize = 1024;
 impl Read {
     fn get(&mut self, p: &Path, at: &str, read: impl FnOnce(&[u8]) -> Vec<String>) -> Vec<String> {
         if let Some((a, v)) = self.of.get(p) { if a == at { return v.clone() } }
-        let Ok(b) = std::fs::read(p) else { return vec![] };
+        let Ok(b) = crate::plat::read_file(p) else { return vec![] };
         #[cfg(test)] { self.reads += 1 }
         let v = read(&b); if self.of.len() >= READ_CAP { self.of.clear() }
         self.of.insert(p.to_path_buf(), (at.to_string(), v.clone())); v

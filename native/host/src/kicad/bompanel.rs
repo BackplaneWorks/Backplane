@@ -230,7 +230,7 @@ pub fn read_sheets(root: &str) -> Vec<bom::Sheet> {
     let (mut todo, mut seen, mut out): (VecDeque<String>, HashSet<String>, Vec<bom::Sheet>) = (VecDeque::from([root.to_string()]), HashSet::from([root.to_string()]), vec![]);
     while let Some(p) = todo.pop_front() {
         if out.len() >= MAX_SHEETS { break }
-        let Ok(bs) = std::fs::read(&p) else { continue };
+        let Ok(bs) = crate::plat::read_file(&p) else { continue };
         for (_, f) in plotread::kids(&p, &bs).sheets { if seen.insert(f.clone()) { todo.push_back(f) } }
         out.push(bom::Sheet { path: p, text: bs });
     }

@@ -33,7 +33,7 @@ fn git_obj(p: &str) -> String {
 pub fn version(path: &str) -> Vec<u8> { version_env(path, &[]) }
 /// The same, with the hub's git settings. A commit word starting with "-" reads as nothing: to `git show` it is an option (--output writes a file).
 pub fn version_env(path: &str, env: &[(&str, &str)]) -> Vec<u8> {
-    if kind_of(path) != 1 { return std::fs::read(path).unwrap_or_default() }
+    if kind_of(path) != 1 { return crate::plat::read_file(path).unwrap_or_default() }
     let obj = git_obj(path);
     if obj.starts_with('-') { return vec![] }
     let o = crate::proc::std_cmd(crate::proc::Kind::Local, "git").arg(format!("--git-dir={}", at(path, '\t', 1))).arg("show").arg(obj).current_dir("/").envs(env.iter().copied())

@@ -58,7 +58,7 @@ pub fn key(dir: &Path, stem: &str, clis: &[(&Path, &str)], settings: &str) -> Op
     for (cli, version) in clis { part("version", version.as_bytes()); part("program", program(cli)?.as_bytes()) }
     part("settings", settings.as_bytes());
     for ext in FILES {
-        match std::fs::read(dir.join(format!("{stem}.{ext}"))) {
+        match crate::plat::read_file(dir.join(format!("{stem}.{ext}"))) {
             Ok(b) => { if ext == "kicad_pcb" && b.windows(7).any(|w| w == b"(face \"") { return None } part(ext, &b) }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => part("none", ext.as_bytes()),
             Err(_) => return None,

@@ -90,7 +90,7 @@ pub async fn write_rules(dru: &Path, pro: &str, pcb: &str, plan: &drc::Plan) -> 
     if crate::copy::on() { return Err(crate::copy::HOME_ONLY.into()) }
     crate::files::kicad::embed::known_name(pro).await?;
     if let Some(route) = crate::files::kicad::embed::gui_route(pro).filter(|r| r.caps.iter().any(|c| c == "rules-merge")) {
-        let text = std::fs::read_to_string(dru).unwrap_or_default();
+        let text = crate::plat::read_text(dru).unwrap_or_default();
         let (mut msg, left) = drc::edit_message(&text, plan);
         if msg["upsert"].as_array().map_or(true, Vec::is_empty) && msg["remove"].as_array().map_or(true, Vec::is_empty) { return Ok(json!({"via": "kicad", "changed": false, "left_out": left})) }
         msg["board"] = setup::spec(pcb);

@@ -177,7 +177,7 @@ pub async fn stock_drc(cache: &Path, runtime_cli: &str, stock: &Path, versions: 
 pub async fn check(hub: &std::sync::Arc<crate::hub::Hub>, pro: &str, pcb: &str, fork: Option<&[Finding]>, run: bool) -> (Vec<Finding>, Vec<String>) {
     let rt = crate::files::kicad::ipc::runtime(hub).await;
     let guard = guarded(&rt.caps, &rt.version);
-    let fills = std::fs::read_to_string(pcb).map(|t| has_fills(&t)).unwrap_or(false);
+    let fills = crate::plat::read_text(pcb).map(|t| has_fills(&t)).unwrap_or(false);
     let stock = if !run { None } else {
         match find(&rt.cli).await {
             None => None,
