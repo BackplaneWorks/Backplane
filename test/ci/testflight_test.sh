@@ -25,14 +25,19 @@ echo "build $2" >> "$HOME/gates"
 [ ! -e "$HOME/fail-$2-build" ] || { echo "broken build"; exit 65; }
 SH
 cat > "$repo/scripts/mobile/ios-stack-check.sh" <<'SH'
-[ "$#" = 3 ] && [ "$2" = "iPhone 17 Pro" ] && [ "$3" = "iPhone Duo" ] && [ "$LIMIT_KB" = 640 ] || exit 2
+[ "$#" = 2 ] && [ "$LIMIT_KB" = 640 ] && [ "$SECS" = 6 ] || exit 2
+case "$2" in
+  "iPhone 17 Pro") device=phone;;
+  "iPhone Duo") device=duo;;
+  *) exit 2;;
+esac
 case "$1" in
   */Debug-iphonesimulator/Backplane.app) config=Debug;;
   */Release-iphonesimulator/Backplane.app) config=Release;;
   *) exit 2;;
 esac
-echo "stack $config" >> "$HOME/gates"
-[ ! -e "$HOME/fail-$config-stack" ] || { echo "stack exceeded"; exit 42; }
+echo "stack $config $device" >> "$HOME/gates"
+[ ! -e "$HOME/fail-$config-$device-stack" ] || { echo "stack exceeded"; exit 42; }
 SH
 echo 'echo ui >> "$HOME/gates"; echo "UI failed"; exit 1' > "$repo/scripts/mobile/ios-ui-check.sh"
 # Xcode's part: says what it was asked to build, and leaves an archive with dSYMs (or fails when told to)
@@ -71,7 +76,7 @@ build_of() { sed -n 's/^version [0-9.]*, build number \([0-9]*\)$/\1/p' <<<"$1" 
 cp "$repo/mobile/ios/build.sh" "$tmp/fake-build"
 cp "$ROOT/mobile/ios/build.sh" "$repo/mobile/ios/build.sh"
 echo 999912310000 > "$home/asc-max"
-for check in Debug-build Debug-stack Release-build Release-stack ui; do
+for check in Debug-build Debug-phone-stack Debug-duo-stack Release-build Release-phone-stack Release-duo-stack ui; do
   : > "$home/gates"; touch "$home/fail-$check"
   if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload ignored $check"; fi
   case "$check" in
@@ -83,7 +88,7 @@ for check in Debug-build Debug-stack Release-build Release-stack ui; do
   [ ! -e "$home/bp-gpui-ios/last-upload" ] && [ ! -e "$home/bp-gpui-ios/last-build-number" ] || fail "failed gate recorded an upload"
   rm "$home/fail-$check"
 done
-[ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug\nbuild Release\nstack Release\nui' ] || fail "missing Simulator coverage"
+[ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug phone\nstack Debug duo\nbuild Release\nstack Release phone\nstack Release duo\nui' ] || fail "missing Simulator coverage"
 mv "$tmp/fake-build" "$repo/mobile/ios/build.sh"
 
 # Only abandoned private stages are removed.

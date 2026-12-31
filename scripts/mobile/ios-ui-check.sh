@@ -13,6 +13,7 @@ trap 'exit 130' INT TERM
 cd "$(dirname "$0")/../../mobile/ios"
 run_ui() {
   model=$1; shift
+  echo "Booting $model for UI tests"
   device=$(xcrun simctl create bp-ship-ui "$model")
   xcrun simctl bootstatus "$device" -b >/dev/null
   result="$work/$device.xcresult"
