@@ -1192,10 +1192,13 @@ pub(crate) async fn design_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Va
 /// A reply's `result`, or its error.
 // File contents and diffs can be large. Transfer the owned payload out of its envelope.
 fn result(mut r: Value) -> Value { r.get_mut("result").map(Value::take).unwrap_or_else(|| json!({})) }
-fn entries_of(text: &str) -> Vec<Value> {
+fn entries_of(text: &str, dir: &str) -> Vec<Value> {
     // the hub's listing: one line per entry, `d` or `f`, a tab, the size, a tab, the name
     text.lines().filter_map(|l| { let mut it = l.splitn(3, '\t'); let (k, size, name) = (it.next()?, it.next()?, it.next()?);
-        Some(json!({"dir":k.starts_with('d'),"size":size.parse::<u64>().unwrap_or(0),"name":name})) }).collect()
+        let mut e = json!({"dir":k.starts_with('d'),"size":size.parse::<u64>().unwrap_or(0),"name":name});
+        // listed, but not to be opened: the word why
+        let why = crate::files::dir::unopenable(&crate::files::fm::join(dir, name)); if !why.is_empty() { e["why"] = json!(why) }
+        Some(e) }).collect()
 }
 async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
     use crate::files::kicad::{boards, gerber, histsteps, project, system};
@@ -1262,8 +1265,8 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let res = result(r);
                 let mut parts = Vec::new();
                 let mut renders = Vec::new();
-                for e in entries_of(machines::listing_of(&res)) {
-                    if e["dir"] == true { continue }
+                for e in entries_of(machines::listing_of(&res), "mech") {
+                    if e["dir"] == true || e["why"].is_string() { continue }
                     let name = s(&e, "name");
                     if name.is_empty() { continue }
                     let full = format!("{}/mech/{name}", root.trim_end_matches('/'));
@@ -1457,7 +1460,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             "viewer.info" => rpc(hub, c, "kicad.info", json!({"key":s(p, "key"),"at":p["at"],"idx":p["idx"]})).await.map(result),
             "files.entries" => {
                 let r = rpc(hub, c, "files.dir", json!({"thread":th,"path":s(p, "path"),"dir":s(p, "path")})).await?; let res = result(r);
-                Ok(json!({"dir":s(p, "path"),"entries":entries_of(machines::listing_of(&res))}))
+                Ok(json!({"dir":s(p, "path"),"entries":entries_of(machines::listing_of(&res), s(p, "path"))}))
             }
             "mech.list" => {
                 // the hub's listing is `cksum` lines (`<crc> <size> <path>`): CAD models and pictures, as paths

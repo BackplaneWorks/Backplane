@@ -1495,7 +1495,10 @@ pub(crate) fn rows_of(text: &str, thread: &str, dir: &str) -> Vec<Value> {
     text.lines().filter_map(|l| {
         let mut it = l.splitn(3, '\t'); let (k, size, n) = (it.next()?, it.next()?.parse::<u64>().unwrap_or(0), it.next()?);
         let value = fm::join(dir, n);
-        Some(if k == "d" {
+        let why = crate::files::dir::unopenable(&value);
+        Some(if !why.is_empty() {
+            json!({"label": n, "action": "", "value": value, "detail": why, "kind": "", "icon": if k == "d" { "folder" } else { icon_of("") }, "down": "", "downName": n})
+        } else if k == "d" {
             json!({"label": n, "action": "fm-cd", "value": value, "detail": "", "kind": "folder", "icon": "folder", "down": down_url(thread, &value, true), "downName": zip_name("", &value)})
         } else {
             let kind = fm::preview(n);

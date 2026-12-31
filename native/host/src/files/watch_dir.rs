@@ -285,8 +285,8 @@ mod tests {
         names.sort_by(|a, b| a.to_string_lossy().encode_utf16().cmp(b.to_string_lossy().encode_utf16()));
         let (mut dirs, mut files, mut nd, mut nf) = (String::new(), String::new(), 0, 0);
         for n in &names {
-            let Some(name) = n.to_str() else { continue };
-            if name.starts_with('.') || (name.starts_with('~') && name.ends_with(".lck")) || name.contains(['\n', '\t', '\r', '\\']) { continue }
+            let name = &dir::said(n).0;
+            if name.starts_with('.') || (name.starts_with('~') && name.ends_with(".lck")) { continue }
             let Ok(lm) = std::fs::symlink_metadata(dir.join(n)) else { continue };
             if lm.is_dir() { if nd < dir::MAX { dirs.push_str(&format!("d\t0\t{name}\n")); nd += 1 } }
             else if lm.is_file() && nf < dir::MAX { files.push_str(&format!("f\t{}\t{name}\n", lm.len())); nf += 1 }
