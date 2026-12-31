@@ -3190,6 +3190,7 @@ struct DataThreadView: View {
                                hintsDismissed = true
                                return true
                            }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() })
+                    .frame(minWidth: 0, maxWidth: .infinity) // (asked for its least and most width it says the one it has: a row would never widen it)
                     .padding(.horizontal, 8).padding(.vertical, 9)
                     .frame(minHeight: 44, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
