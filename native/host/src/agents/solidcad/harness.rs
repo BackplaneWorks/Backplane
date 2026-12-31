@@ -241,6 +241,7 @@ pub fn next_hint(edits_since_look: u32, digest: &Value, has_file: bool) -> Strin
 
 /// A tool definition as agents see it: prefixed, its description capped (the bundled skill and `solidcraft_skill_reference` hold the long form).
 pub const DESC_MAX: usize = 1400;
+const DOCUMENT_LONG: &str = "Target open tab by `document_id`, `tab_id`, file path, or title (default: the active tab)";
 pub fn listed(def: &Value) -> Option<Value> {
     let name = def.get("name").and_then(Value::as_str)?;
     if HIDDEN.contains(&name) || name.contains('.') { return None } // (a plugin's `<plugin>.<entry>` goes through solidcraft_call)
@@ -251,6 +252,10 @@ pub fn listed(def: &Value) -> Option<Value> {
         if desc.len() > DESC_MAX { let cut = (0..=DESC_MAX).rev().find(|i| desc.is_char_boundary(*i)).unwrap_or(0); d["description"] = json!(format!("{}… (more: {PREFIX}skill_reference)", &desc[..cut])); }
     }
     if let Some(o) = d.as_object_mut() { o.remove("title"); o.remove("outputSchema"); }
+    // Upstream repeats this on most tools; every list an agent loads carries each copy.
+    if let Some(t) = d.pointer_mut("/inputSchema/properties/document/description") {
+        if t == DOCUMENT_LONG { *t = json!("open tab: `document_id`, `tab_id`, path or title (default: active)") }
+    }
     if active_design_only(name) {
         // A document override could mutate another tab behind the dirty check and checkpoint.
         if let Some(p) = d["inputSchema"]["properties"].as_object_mut() { p.remove("document"); }
@@ -360,6 +365,11 @@ mod tests {
     #[test]
     fn conjure_tools_use_their_own_session_and_export_guards() {
         let d = listed(&json!({"name":"checkpoint","inputSchema":{"properties":{"name":{},"document":{}}}})).unwrap();
+        let long = listed(&json!({"name":"measure","inputSchema":{"properties":{"document":{"description":DOCUMENT_LONG}}}})).unwrap();
+        assert!(long["inputSchema"]["properties"]["document"]["description"].as_str().unwrap().len() < 80);
+        let own = listed(&json!({"name":"export","inputSchema":{"properties":{"document":{"description":"its own words"},"path":{}}}})).unwrap();
+        assert_eq!(own["inputSchema"]["properties"]["document"]["description"], "its own words");
+        assert!(listed(&json!({"name":"version","inputSchema":{"properties":{}}})).unwrap()["inputSchema"]["properties"].get("document").is_none());
         assert_eq!(d["name"], "solidcraft_session_checkpoint");
         assert!(d["inputSchema"]["properties"].get("document").is_none());
         assert_eq!(upstream(d["name"].as_str().unwrap()), Some("checkpoint"));
