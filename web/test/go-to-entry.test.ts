@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { goToEntry } from "../src/go-to-entry";
-import { filterPaletteItems } from "../src/palette-model";
+import { filterPaletteItems, markRange } from "../src/palette-model";
 
 /** A thread of `n` rows, the newest `page` of them held; `older` reads back `page` rows, or up to the message when the hub can. */
 function thread(n: number, page: number, reads = false) {
@@ -43,6 +43,9 @@ describe("going to a message", () => {
     u.way.older = async (id) => { await older(id); u.leave(); };
     expect(await goToEntry("m5", u.way)).toBe(false);
     expect([t.gone(), u.gone(), u.asked(), u.shown]).toEqual([0, 0, 1, []]);
+  });
+  test("a phrase in quotes is marked by its words", () => {
+    for (const q of ['"purple lattice"', "\u201cpurple lattice\u201d", '"purple']) expect(markRange("the purple lattice", q)).toEqual([4, 10]);
   });
   test("a found message carries where it is, for the palette to open its thread there", () => {
     const rows = filterPaletteItems([], "word", { messages: [{ thread: "t1", msg: "m7", role: "user", text: "a word" }] });

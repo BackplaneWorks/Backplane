@@ -77,7 +77,8 @@ pub fn row_of(rows: &[Value], msg: &str) -> Option<usize> { rows.iter().position
 /// Every place of the words in a message's drawn blocks, in reading order (block, byte range): the whole query's places (case aside), else,
 /// when it is nowhere, its first word's (the hub finds every word, anywhere in the message). Places never overlap.
 pub fn matches_in(blocks: &[&str], q: &str) -> Vec<(usize, std::ops::Range<usize>)> {
-    let q = q.trim();
+    // a phrase in quotes is looked for without them, as the hub does
+    let q = q.trim().trim_matches(['"', '\u{201c}', '\u{201d}', '\u{201e}']);
     let all = |w: &str| blocks.iter().enumerate().flat_map(|(i, t)| find_all_ci_ranges(t, w).into_iter().map(move |r| (i, r))).collect::<Vec<_>>();
     if q.is_empty() { return vec![] }
     let whole = all(q);
@@ -342,6 +343,7 @@ mod r124_find_tests {
         assert_eq!(m_de.len(), 1);
         assert_eq!(&"Hallo Müller!"[m_de[0].1.clone()], "Müller");
 
+        /* i18n-ok: test */ assert_eq!(matches_in(&["the purple lattice"], "\"purple lattice\""), [(0, 4..18)], "a phrase in quotes");
         let m_ru = matches_in(&["Привет мир"], "привет");
         assert_eq!(m_ru.len(), 1);
         assert_eq!(&"Привет мир"[m_ru[0].1.clone()], "Привет");

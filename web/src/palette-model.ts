@@ -146,7 +146,8 @@ function dotClassFor(th: ThreadItem): string {
 }
 
 export function markRange(label: string, q: string): [number, number] | null {
-  const firstWord = q.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  // a phrase in quotes: its first word, without them, as the hub finds it
+  const firstWord = q.trim().replace(/^["\u201c\u201d\u201e]+|["\u201c\u201d]+$/g, "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   if (!firstWord) return null;
   const low = label.toLowerCase();
   if (low.length !== label.length) return null;
