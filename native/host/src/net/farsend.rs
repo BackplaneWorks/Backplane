@@ -79,6 +79,9 @@ pub fn outcome(h: &Held, code: u16, body: &str, now: u64) -> Option<Held> {
         } else {
             body.chars().take(120).collect()
         };
+        if code == 401 && body.trim() == "bad or stale signature" {
+            h.why = "The signature was wrong or too old. Check the clocks on both computers before sending again.".into();
+        }
         h.next = u64::MAX;
     }
     Some(h)
@@ -100,7 +103,8 @@ pub fn due(items: &[Held], now: u64, busy: &[String]) -> Vec<Held> {
     for h in items {
         if h.state == "refused" || seen.contains(&h.thread.as_str()) { continue }
         seen.push(&h.thread);
-        if h.next <= now && !busy.contains(&h.msg) { out.push(h.clone()) }
+        // A retry cannot be farther away than the largest backoff, even on disk.
+        if (h.next <= now || h.next - now > backoff_ms(u32::MAX)) && !busy.contains(&h.msg) { out.push(h.clone()) }
     }
     out
 }
@@ -203,7 +207,7 @@ pub struct Returned { pub msg: String, /** the machine */ pub name: String, /** 
 /// Whether the person wrote this one (not an agent's send, a report or a thread on its move).
 fn persons(h: &Held) -> bool { matches!(h.m.as_str(), "turn.start" | "home.deliver" | "bots.post") && !h.text().trim().is_empty() }
 /// The messages, and under the same lock which of them are on their way to their machine now, and which of those the person asked to take out meanwhile.
-#[derive(Default)] struct Kept { v: Vec<Held>, busy: Vec<String>, wanted: Vec<String> }
+#[derive(Default)] struct Kept { v: Vec<Held>, busy: Vec<String>, wanted: Vec<String>, grace: Vec<(String, std::time::Instant)> }
 /// How long a message the person wanted out while it was on its way stays here before it is tried again, so that asking again finds it.
 const WANTED_MS: u64 = 15_000;
 pub const ON_ITS_WAY: &str = "It is on its way to its machine. Try again in a moment.";
@@ -213,7 +217,7 @@ impl Drop for Trip {
     fn drop(&mut self) {
         { let mut g = self.out.items.lock().unwrap_or_else(|e| e.into_inner()); let k = &mut *g; let msg = &self.item.msg;
           k.busy.retain(|m| m != msg);
-          if k.wanted.contains(msg) { k.wanted.retain(|m| m != msg); if let Some(h) = k.v.iter_mut().find(|h| h.msg == *msg) { h.next = h.next.max(now_ms() + WANTED_MS) } } }
+          if k.wanted.contains(msg) { k.wanted.retain(|m| m != msg); if k.v.iter().any(|h| h.msg == *msg) { k.grace.push((msg.clone(), std::time::Instant::now())); } } }
         self.out.kick.notify_one();
     }
 }
@@ -280,7 +284,11 @@ impl Outbox {
     /// The messages to post now (`due`), each on its way from here until its `Trip` is dropped.
     pub fn take_due(self: &Arc<Self>, now: u64) -> Vec<Trip> {
         let mut g = self.items.lock().unwrap(); let k = &mut *g;
-        let items = due(&k.v, now, &k.busy); k.busy.extend(items.iter().map(|h| h.msg.clone())); drop(g);
+        // A request to remove an in-flight message has a separate, local grace period.
+        k.grace.retain(|(_, at)| at.elapsed().as_millis() < WANTED_MS as u128);
+        let mut items = due(&k.v, now, &k.busy);
+        items.retain(|h| !k.grace.iter().any(|(msg, _)| msg == &h.msg));
+        k.busy.extend(items.iter().map(|h| h.msg.clone())); drop(g);
         items.into_iter().map(|item| Trip { out: self.clone(), item }).collect()
     }
     /// The owner's answer to a post of `msg`.
@@ -421,6 +429,58 @@ impl crate::api::RpcHandler for Rpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn r128_away_after_clock_correction() {
+        for skew in [180_000, 3_600_000, 86_400_000] {
+            let dir = crate::plat::tmp::dir("far-clock");
+            let file = dir.join("held.json");
+            let o = Outbox::open(Some(file.clone()));
+            let now = 1_800_000_000_000;
+            let ahead = now + skew;
+            for msg in ["first", "second"] {
+                o.hold("L~t", "L", json!({"thread":"t","msg":msg,"text":"hello"}), ahead).unwrap();
+            }
+            let trip = o.take_due(ahead);
+            o.answered("first", 0, "", ahead);
+            drop(trip);
+            assert!(o.take_due(ahead + 999).is_empty());
+            drop(o);
+            let o = Outbox::open(Some(file));
+            let first = o.take_due(now);
+            assert_eq!(first.len(), 1);
+            assert_eq!(first[0].item.msg, "first");
+            assert!(o.take_due(now).is_empty());
+            o.answered("first", 200, r#"{"ok":true}"#, now);
+            drop(first);
+            assert_eq!(o.take_due(now)[0].item.msg, "second");
+        }
+    }
+
+    #[test]
+    fn r128_clock_refusal_keeps_words_for_resend() {
+        let o = Outbox::open(None);
+        let now = 1_800_000_000_000;
+        for skew in [3600, 86400] {
+            let put = |text: &str| o.hold("L~t", "L", json!({"thread":"t","msg":"m","text":text}), now).unwrap();
+            put("words");
+            let trip = o.take_due(now);
+            assert_eq!(trip.len(), 1);
+            assert!(!crate::net::sign::fresh(now / 1000 + skew, now / 1000));
+            o.answered("m", 401, "bad or stale signature", now);
+            drop(trip);
+            assert!(rows(&o.items(), "L~t", now)[0]["text"].as_str().unwrap().contains("clock"));
+            let text = o.remove("L~t", "m").unwrap();
+            assert_eq!(text, "words");
+            assert!(crate::net::sign::fresh(now / 1000, now / 1000));
+            put(&text);
+            let trip = o.take_due(now);
+            assert_eq!(trip.len(), 1);
+            o.answered("m", 200, r#"{"ok":true}"#, now);
+            drop(trip);
+            assert!(o.items().is_empty());
+        }
+    }
+
     fn h(msg: &str, th: &str, since: u64) -> Held { Held { msg: msg.into(), thread: th.into(), link: "L".into(), p: json!({"thread": "t", "text": format!("hello {msg}\nmore"), "msg": msg}), since, next: since, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() } }
     #[test] fn taken_goes_refused_stays_with_why_and_busy_or_down_is_tried_again() {
         let a = h("m1", "L~t", 0);
@@ -476,7 +536,7 @@ mod tests {
         assert_eq!(o.remove("L~t", "m1"), Err(ON_ITS_WAY)); assert_eq!(o.items().len(), 2, "it stays: its machine may run it");
         assert_eq!(o.remove("L~t", "m2").as_deref(), Ok("m2"), "one that waits behind it goes as before");
         // its machine was not there: not tried again at once, so asking again takes it out
-        o.answered("m1", 0, "", now_ms()); drop(trip); let next = o.items()[0].next; assert!(next >= n + WANTED_MS, "{next} {n}");
+        o.answered("m1", 0, "", now_ms()); drop(trip); assert!(o.take_due(n + 86_400_000).is_empty(), "a clock jump cannot cancel the grace period");
         assert!(o.take_due(n + 6_000).is_empty()); assert_eq!(o.remove("L~t", "m1").as_deref(), Ok("m1"));
         // nobody asked: tried again as ever; a sender that ends without an answer leaves nothing stuck
         o.hold("L~t", "L", json!({"thread": "t", "text": "x", "msg": "m3"}), n).unwrap(); let trip = o.take_due(n); o.answered("m3", 0, "", n); drop(trip); assert_eq!(o.items()[0].next, n + 1000);
