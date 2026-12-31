@@ -385,6 +385,14 @@ impl RpcHandler for Commands {
                     if let Some(again) = plan(&f, now_s(), id, method, p, &cx) { pl = again }
                 }
             }
+            // Remove project: its agents stop first; other requests go on meanwhile
+            if method == "project.remove" { if let Some(s) = self.agents() {
+                let pid = p["project"].as_str().unwrap_or("");
+                if f.projects.get(pid).is_some_and(|x| !x.removed) {
+                    drop(f); s.project_stop(pid).await; f = self.fold.lock().await;
+                    if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
+                }
+            } }
             // a queued message leaves the queue in the commit in which its agent takes it: on a full disk, or when the hub ends in between, it would be in neither
             let (mut with, mut giving) = (vec![], None);
             if method == "queue.steer" && pl.act.is_some() {
@@ -392,7 +400,10 @@ impl RpcHandler for Commands {
                 self.giving.lock().unwrap_or_else(|e| e.into_inner()).insert(row.clone()); giving = Some(Giving(self, row));
             }
             let tc = std::time::Instant::now();
-            if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})] }
+            if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() {
+                if method == "project.remove" { drop(f); if let Some(s) = self.agents() { s.project_end(p["project"].as_str().unwrap_or("")).await } } // it is still there, and works again
+                return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})]
+            }
             if tc.elapsed() > std::time::Duration::from_secs(2) { eprintln!("commands: {method}: its commit took {} ms", tc.elapsed().as_millis()); }
             // BotFx gone (thread.delete): the thread's browser page closes (the term lane's `browser.close`; no events)
             // the message `queue.steer` gives its agent, and the hold `queue.resume` cleared: that is set again when the agent does not take them
@@ -405,6 +416,7 @@ impl RpcHandler for Commands {
             if let ("thread.settle" | "thread.archive" | "thread.delete", Some(s)) = (method, self.agents()) {
                 let th = p["thread"].as_str().unwrap_or(""); if method == "thread.delete" { s.delete_work(th).await } else { s.settle_work(th).await }
             }
+            if method == "project.remove" { if let Some(s) = self.agents() { s.project_end(p["project"].as_str().unwrap_or("")).await } }
             // BotFx gone (thread.delete): the page closes after the reply, in a task (a slow helper must not hold anything)
             if method == "thread.delete" { if let Some(h) = hub.rpc_for("browser.close") { let (hub, th) = (hub.clone(), p["thread"].as_str().unwrap_or("").to_string()); tokio::spawn(async move { let _ = h.call(&hub, &Caller { gen: String::new(), client: 0 }, &json!(0), "browser.close", &json!({"thread": th})).await; }); } }
             // BotFx scratch (an out, so after the changes): the folder exists before the reply, and before anything runs in it

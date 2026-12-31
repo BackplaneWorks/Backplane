@@ -15,6 +15,9 @@ pub trait Seam: Send + Sync {
     fn start_one<'a>(&'a self, th: &'a str, text: &'a str, with: Vec<serde_json::Value>) -> Fut<'a, Result<(), String>>;
     /// A thread was settled: everything it owns stops (agents/settle.rs).
     fn settle_work<'a>(&'a self, _th: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+    /// The person removes a project: its agents stop before that is logged, and what they own ends after.
+    fn project_stop<'a>(&'a self, _project: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+    fn project_end<'a>(&'a self, _project: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
     /// A thread was deleted: what it owns stops; the threads it launched go on.
     fn delete_work<'a>(&'a self, _th: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
 }
@@ -25,6 +28,8 @@ impl Seam for Arc<crate::agents::Agents> {
     fn steer<'a>(&'a self, th: &'a str, text: &'a str, with: Vec<serde_json::Value>) -> Fut<'a, Result<(), String>> { Box::pin(async move { crate::agents::Agents::steer(self, th, text, with).await }) }
     fn start_one<'a>(&'a self, th: &'a str, text: &'a str, with: Vec<serde_json::Value>) -> Fut<'a, Result<(), String>> { Box::pin(async move { crate::agents::Agents::start_one(self, th, text, with).await }) }
     fn settle_work<'a>(&'a self, th: &'a str) -> Fut<'a, ()> { Box::pin(async move { crate::agents::Agents::settle_work(self, th).await }) }
+    fn project_stop<'a>(&'a self, project: &'a str) -> Fut<'a, ()> { Box::pin(async move { crate::agents::Agents::project_stop(self, project).await }) }
+    fn project_end<'a>(&'a self, project: &'a str) -> Fut<'a, ()> { Box::pin(async move { crate::agents::Agents::project_end(self, project).await }) }
     fn delete_work<'a>(&'a self, th: &'a str) -> Fut<'a, ()> { Box::pin(async move { crate::agents::Agents::delete_work(self, th).await }) }
 }
 

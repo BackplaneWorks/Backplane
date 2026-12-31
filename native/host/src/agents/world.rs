@@ -99,6 +99,9 @@ pub struct T {
     #[serde(default)] pub running_at: u64,
     /// settled and not woken since: nothing the hub does by itself (a report, a wake, a restart) starts it again
     #[serde(default)] pub settled: bool,
+    /// its project was removed while it was there (ProjectRemoved): nothing the hub does by itself starts it, until the person writes to it, the project is added again or
+    /// it moves to another. Never a bot's own thread, nor one made after the removal
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub off: bool,
     /// its worktree job found no repository to branch (WorktreeSkipped): it runs in the project folder, an improvement thread too
     #[serde(default)] pub wt_skipped: bool,
     /// the thread it is a fork of (ThreadForked), "" for none
@@ -575,12 +578,12 @@ impl World {
             }
         }
         match t {
-            "ProjectCreated" => { let id = s("id").to_string(); self.roots.insert(id.clone(), s("root").to_string()); self.projects.insert(id, (s("title").to_string(), false)); }
+            "ProjectCreated" => { let id = s("id").to_string(); if self.projects.get(&id).is_some_and(|p| p.1) { for t in self.threads.values_mut() { if t.project == id { t.off = false } } } self.roots.insert(id.clone(), s("root").to_string()); self.projects.insert(id, (s("title").to_string(), false)); }
             "TurnQueued" => { let th = s("thread").to_string(); let m = s("msg").to_string(); if m.starts_with("handoff:") { self.handoffs.entry(th.clone()).or_default().push((m.clone(), s("text").to_string())) } self.queued.entry(th).or_default().push(m) }
             "QueueTaken" => { let th = s("thread"); self.queued.remove(th); self.handoffs.remove(th); }
             "QueueRemoved" | "QueueTakenOne" => { let th = s("thread"); let m = s("msg"); if let Some(q) = self.queued.get_mut(th) { q.retain(|x| x != m) } if let Some(q) = self.handoffs.get_mut(th) { q.retain(|x| x.0 != m) } }
             "ThreadParentSet" => { let id = s("id").to_string(); let parent = s("parent").to_string(); self.parents.insert(id.clone(), parent.clone()); self.parent_overrides.insert(id.clone(), parent.clone()); self.st.insert(format!("thread.parent.{id}"), parent); } // the newest move wins over an older thread.parent setting (Tree.raw reads the setting first)
-            "ProjectRemoved" => if let Some(p) = self.projects.get_mut(s("id")) { p.1 = true },
+            "ProjectRemoved" => { let id = s("id"); if let Some(p) = self.projects.get_mut(id) { p.1 = true } let bots = &self.bot_of; for (th, t) in self.threads.iter_mut() { if t.project == id && !bots.contains_key(th) { t.off = true } } }
             "BotSet" => { let id = s("id").to_string(); let th = s("thread"); let nm = s("name"); if !th.is_empty() { self.bot_of.insert(th.to_string(), id.clone()); } let old = self.bots.get(&id).cloned(); let (name, thread, _) = old.unwrap_or_default(); self.bots.insert(id, (if nm.is_empty() { name } else { nm.to_string() }, if th.is_empty() { thread } else { th.to_string() }, false)); }
             "BotDeleted" => { let e = self.bots.entry(s("id").to_string()).or_default(); e.2 = true; }
             "RoomSet" => { let id = s("id").to_string(); let nm = s("name"); let gone = self.rooms.get(&id).map_or(true, |r| r.1); let e = self.rooms.entry(id.clone()).or_default(); if !nm.is_empty() { e.0 = nm.to_string() } e.1 = false;
@@ -606,7 +609,7 @@ impl World {
             "ModesSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.runtime = s("runtime").to_string(); x.interaction = s("interaction").to_string(); x.model = s("model").to_string() },
             "SessionSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.session = s("session").to_string() },
             "ThreadRenamed" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let title = s("title"); if has_hardware_intent(title) { x.hardware_intent = true; } x.title = title.to_string(); self.sync_thread_slug(id); } },
-            "ThreadProjectSet" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.project = s("project").to_string(); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); self.sync_thread_slug(id); self.sync_project_resting(id, was_resting); } },
+            "ThreadProjectSet" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.off = false; let was_resting = Self::is_resting_project(x); x.project = s("project").to_string(); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); self.sync_thread_slug(id); self.sync_project_resting(id, was_resting); } },
             "AskOpened" => { self.asks.insert(s("id").to_string(), Ask { thread: s("thread").to_string(), kind: s("kind").to_string(), tool: s("tool").to_string(), detail: s("detail").to_string(), options: s("options").to_string(), wake: v["wake"] == true }); }
             "AskClosed" => if let Some(a) = self.asks.remove(s("id")) { if a.kind == "approval" && s("answer") == "session" && !never_auto_approve(&a.tool) { self.sessions.insert((a.thread, a.tool)); } },
             // an archive is read as a manual settle (state/mod.rs says why); what the thread held goes as before, until it is brought back
@@ -630,6 +633,7 @@ impl World {
                 x.carry_text_last = role == "user" && text.starts_with(CARRY_TEXT);
                 if role == "user" {
                     x.last_user = msg.to_string();
+                    if !msg.starts_with("t:") && !x.carry_text_last { x.off = false } // the person's own: it is in use again
                     if !x.hardware_intent && has_hardware_intent(text) {
                         x.hardware_intent = true;
                     }

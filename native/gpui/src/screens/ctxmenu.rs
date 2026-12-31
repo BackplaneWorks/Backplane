@@ -430,14 +430,16 @@ pub fn disarm(m: &Menu) -> Option<Command> {
     let it = m.items.get(m.armed?)?;
     (it.action == "row-delete").then(|| Command::Action("delete-no".into(), String::new()))
 }
+/// The note of a project's Remove while something of the project runs: its second click says that it stops the agents and commands.
+pub const RUNS: &str = "runs";
 /// What an armed item says (0.14's words).
 pub fn armed_label(it: &Item) -> String {
-    /* i18n-ok: menu labels, tested; drawn through trs in render */ match it.action.as_str() { "row-delete" => "Click again to delete".into(), "proj-remove" => "Click again to remove".into(), _ => format!("Click again to {}", it.label.to_lowercase()) }
+    /* i18n-ok: menu labels, tested; drawn through trs in render */ match it.action.as_str() { "row-delete" => "Click again to delete".into(), "proj-remove" => if it.note.is_empty() { "Click again to remove".into() } else { "Click again to stop its agents and commands and remove it".into() }, _ => format!("Click again to {}", it.label.to_lowercase()) }
 }
 
 /// `armed_label` as drawn: the catalog's words for it, the item's own label translated inside.
 pub fn shown_armed_label(it: &Item) -> String {
-    if !it.note.is_empty() { return format!("{} {}", crate::i18n::trs(&it.note), crate::i18n::trs("Click again to delete")) }
+    if !it.note.is_empty() && it.action != "proj-remove" { return format!("{} {}", crate::i18n::trs(&it.note), crate::i18n::trs("Click again to delete")) }
     match it.action.as_str() { "row-delete" | "proj-remove" => crate::i18n::trs(&armed_label(it)), _ => crate::i18n::tf("gpui.ctx.click.again.to", &[("what", crate::i18n::trs(&it.label).to_lowercase().into())]) }
 }
 
@@ -507,7 +509,7 @@ mod tests {
         assert_eq!(sent(&disarm(&m2)), Some(("delete-no".into(), String::new()))); m2.armed = None; assert!(disarm(&m2).is_none());
         // a project's Remove asks in the menu, the hub hears only the second click
         let mut p = Menu::new(Point::default(), project_items_on("p1", &Value::Null), "ctx");
-        let s = press(&mut p, 5, &Value::Null); assert!(s.send.is_none() && !s.close); assert_eq!(armed_label(&p.items[5]), "Click again to remove"); assert!(disarm(&p).is_none());
+        let s = press(&mut p, 5, &Value::Null); assert!(s.send.is_none() && !s.close); assert_eq!(armed_label(&p.items[5]), "Click again to remove"); p.items[5].note = RUNS.into(); assert_eq!(shown_armed_label(&p.items[5]), "Click again to stop its agents and commands and remove it"); assert!(disarm(&p).is_none());
         let s = press(&mut p, 5, &Value::Null); assert_eq!(sent(&s.send), Some(("proj-remove".into(), "p1".into()))); assert!(s.close);
         // any other item does what it says at once
         let mut m3 = Menu::new(Point::default(), thread_items(&t, "p1"), "ctx"); let s = press(&mut m3, 0, &Value::Null); assert!(s.close && sent(&s.send).unwrap().0 == "row-pin");

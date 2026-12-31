@@ -65,3 +65,81 @@ fn turns(ev: &[Value], th: &str) -> usize { ev.iter().filter(|e| turn_is(e, "run
     assert!(work::ident_alive(&elses) && mine.runs()); assert_eq!(ag.rows_of(OTHER).await.len(), 1);
     let _ = ag.tool_work_cancel(OTHER, &json!({"id":"w-else"})).await; gone(&elses, "the clean-up").await; ag.shutdown(); sd.keep(home); sd.keep(wk);
 }
+
+// ---- Remove project ----
+/// A hub on `log`, with the commands and the bots of the running hub.
+async fn up(home: &Path, sd: &Path) -> (Arc<Hub>, Arc<Agents>, Arc<crate::bots::Bots>) {
+    let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag = Agents::start_with(hub.clone(), Cli::standin(sd)).await.unwrap();
+    let bots = crate::bots::Bots::start_with(hub.clone(), Arc::new(ag.clone())).await; ag.set_mailroom(Arc::new(crate::bots::mail::funnel::Room(Arc::downgrade(&bots))));
+    crate::commands::start_with(hub.clone(), Some(Arc::new(ag.clone()) as Arc<dyn crate::commands::seam::Seam>)); (hub, ag, bots)
+}
+fn swarm_ev() -> String { format!("{}\n", json!({"$":"RoomSet","id":"r1","name":"race","members":format!("thread:{CHILD}"),"ephemeral":false,"closed":false,"kind":"swarm","project":"p1","goal":"g","by":"","state":"","reason":"","at":1700000003})) }
+
+#[tokio::test(flavor = "multi_thread")] async fn removing_a_project_stops_its_agents_their_work_and_its_swarms_and_nothing_goes_on_after_a_restart() {
+    let mut sd = dir("oe3-bin"); perf_standin(&sd, 60); let home = dir("oe3-home"); let wk = dir("oe3-work"); let mut mine = Mine::new(); let file = wk.join("kept.txt"); std::fs::write(&file, "mine").unwrap();
+    std::fs::write(home.join("events.jsonl"), base_log(&wk, 2, &other(&wk)) + &swarm_ev()).unwrap(); let (hub, ag, bots) = up(&home, &sd).await;
+    for th in [T1, CHILD, OTHER] { assert_eq!(rpc(&hub, "turn.start", json!({"thread":th,"text":"zqlong"})).await["ok"], true) }
+    until(&hub, 0, 60, |ev| [T1, CHILD, OTHER].iter().all(|th| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "assistant" && e["thread"] == *th))).await;
+    let (_, a) = runs(&ag, T1, 0).await; let (_, b) = runs(&ag, CHILD, 0).await; let (_, elses) = runs(&ag, OTHER, 0).await;
+    let from = len(&hub).await; assert_eq!(rpc(&hub, "project.remove", json!({"project":"p1"})).await["ok"], true);
+    gone(&a, "a thread's command").await; gone(&b, "a swarm worker's command").await; no_rows(&ag, T1).await; no_rows(&ag, CHILD).await; tokio::time::sleep(Duration::from_secs(1)).await;
+    let ev = log_from(&hub, from).await; let at = |f: &dyn Fn(&Value) -> bool| ev.iter().position(f).unwrap_or_else(|| panic!("{ev:?}")); let removed = at(&|e| is(e, "ProjectRemoved") && e["id"] == "p1");
+    for th in [T1, CHILD] { assert!(at(&|e| turn_is(e, "interrupted") && e["thread"] == th) < removed, "stopped first, then removed"); assert_eq!(turns(&ev, th), 0, "the reports start nothing: {ev:?}"); assert!(!ag.world().await.running(th)) }
+    assert!(ev.iter().any(|e| is(e, "RoomSet") && e["id"] == "r1" && e["state"] == "stopped"), "its swarm is stopped");
+    assert!(ag.world().await.running(OTHER) && work::ident_alive(&elses) && mine.runs(), "another project and the person's own command go on"); assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine"); assert!(ag.removing.lock().unwrap().is_empty());
+    // a hub started on that log: the other project's cut turn goes on, nothing of the removed one does, whatever is sent to it
+    let log: String = hub.store.range(0, usize::MAX).unwrap().iter().map(|l| format!("{l}\n")).collect(); let _ = ag.tool_work_cancel(OTHER, &json!({"id":bg::field(&ag.rows_of(OTHER).await[0], 0)})).await; gone(&elses, "the clean-up").await; ag.shutdown(); drop(bots);
+    let home2 = dir("oe3-home2"); let from = log.lines().count(); std::fs::write(home2.join("events.jsonl"), log).unwrap(); let (hub, ag, bots) = up(&home2, &sd).await;
+    let ev = until(&hub, from, 40, |ev| turns(ev, OTHER) > 0).await; assert!(turns(&ev, OTHER) > 0, "the control: the other project's turn goes on");
+    ag.inbound("user", T1, "t:x:1", "a report", ("x".into(), "thread".into(), String::new()), vec![]).await.unwrap(); tokio::time::sleep(Duration::from_secs(2)).await;
+    let ev = log_from(&hub, from).await; assert_eq!((turns(&ev, T1), turns(&ev, CHILD)), (0, 0), "{ev:?}"); assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["msg"] == "t:x:1"), "it is kept in the thread");
+    // added again, the project works as before
+    assert_eq!(rpc(&hub, "project.create", json!({"path": wk.to_str().unwrap()})).await["ok"], true); assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"zq again"})).await["ok"], true);
+    assert!(turns(&until(&hub, from, 30, |ev| turns(ev, T1) > 0).await, T1) > 0); ag.shutdown(); drop(bots); sd.keep(home); sd.keep(home2); sd.keep(wk);
+}
+
+/// A home from before: its project was removed while an agent worked, and each start took that turn up again.
+#[tokio::test(flavor = "multi_thread")] async fn a_turn_of_a_project_removed_earlier_is_not_taken_up_again_and_its_command_ends() {
+    let mut sd = dir("oe4-bin"); perf_standin(&sd, 1); let home = dir("oe4-home"); let wk = dir("oe4-work"); let (own, _a) = work_over::left(&home, "w-own", "sleep 120", None);
+    let cut = |th: &str| [json!({"$":"MessagePosted","thread":th,"msg":format!("m-{th}"),"role":"user","text":"zq build it","at":1700000100}), json!({"$":"TurnChanged","thread":th,"state":"running","at":1700000100}), json!({"$":"SessionSet","id":th,"session":"s-1","at":1700000100})].iter().map(|e| format!("{e}\n")).collect::<String>();
+    let log = base_log(&wk, 1, &other(&wk)) + &cut(T1) + &cut(OTHER) + &rows_ev(T1, &[work::row("w-own", "watching", "job", "run", "make", &own, 0)]) + &format!("{}\n", json!({"$":"ProjectRemoved","id":"p1","at":1700000200}));
+    let from = log.lines().count(); std::fs::write(home.join("events.jsonl"), log).unwrap(); let (hub, ag, bots) = up(&home, &sd).await;
+    gone(&own, "the removed project's command").await; no_rows(&ag, T1).await; let ev = until(&hub, from, 40, |ev| turns(ev, OTHER) > 0).await; assert!(turns(&ev, OTHER) > 0, "the control: another project's goes on");
+    tokio::time::sleep(Duration::from_secs(1)).await; let ev = log_from(&hub, from).await; assert_eq!(turns(&ev, T1), 0, "{ev:?}"); assert!(ev.iter().any(|e| turn_is(e, "interrupted") && e["thread"] == T1));
+    ag.shutdown(); drop(bots); sd.keep(home); sd.keep(wk);
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn a_removal_that_could_not_be_saved_is_refused_and_the_project_works_on() {
+    let sd = dir("oe5-bin"); perf_standin(&sd, 1); let (hub, ag, _h, _w) = start("oe5", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    crate::commands::start_with(hub.clone(), Some(Arc::new(ag.clone()) as Arc<dyn crate::commands::seam::Seam>));
+    hub.fail_writes.store(true, Relaxed); assert_eq!(rpc(&hub, "project.remove", json!({"project":"p1"})).await["ok"], false); hub.fail_writes.store(false, Relaxed);
+    assert!(ag.removing.lock().unwrap().is_empty()); let from = len(&hub).await;
+    ag.inbound("user", T1, "t:x:1", "zq a report", ("x".into(), "thread".into(), String::new()), vec![]).await.unwrap(); assert!(turns(&until(&hub, from, 30, |ev| turns(ev, T1) > 0).await, T1) > 0); ag.shutdown();
+}
+
+/// Only what was there at the removal rests: a thread the person writes to afterwards is in use again, over a restart too, and a bot's own thread never rests.
+#[tokio::test(flavor = "multi_thread")] async fn a_thread_the_person_writes_to_after_the_removal_and_a_bot_work_as_before() {
+    let mut sd = dir("oe6-bin"); perf_standin(&sd, 1); let home = dir("oe6-home"); let wk = dir("oe6-work"); const BOT: &str = "t1700001002-2";
+    let log = base_log(&wk, 3, "") + &format!("{}\n", json!({"$":"BotSet","id":"b1","name":"Bo","thread":BOT,"look":"","persona":"","at":1700000004})); std::fs::write(home.join("events.jsonl"), log).unwrap();
+    let plain = |home: PathBuf, sd: PathBuf| async move {
+        let hub = Hub::start(Cfg { home, version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap(); let ag = Agents::start_with(hub.clone(), Cli::standin(&sd)).await.unwrap();
+        crate::commands::start_with(hub.clone(), Some(Arc::new(ag.clone()) as Arc<dyn crate::commands::seam::Seam>)); (hub, ag) };
+    let (hub, ag) = plain(home.to_path_buf(), sd.to_path_buf()).await; assert_eq!(rpc(&hub, "project.remove", json!({"project":"p1"})).await["ok"], true);
+    let off = |w: &world::World, th: &str| w.threads[th].off; { let w = ag.world().await; assert_eq!((off(&w, T1), off(&w, CHILD), off(&w, BOT)), (true, true, false)); }
+    let send = |ag: Arc<Agents>, th: &'static str, kind: &'static str, n: u32| async move { ag.inbound("user", th, &format!("t:x:{n}"), "zq report", ("x".into(), kind.into(), String::new()), vec![]).await.unwrap() };
+    let from = len(&hub).await; send(ag.clone(), BOT, "routine", 1).await; assert!(turns(&until(&hub, from, 30, |ev| turns(ev, BOT) > 0).await, BOT) > 0, "a bot's routine starts its turn");
+    // the person writes: its turn runs, and a command that ends later wakes it
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"zq go on"})).await["ok"], true); until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await; assert!(!off(&*ag.world().await, T1));
+    let from = len(&hub).await; assert!(ag.tool_work_run(T1, &json!({"command":"sleep 1","note":"short"})).await.0);
+    let ev = until(&hub, from, 30, |ev| turns(ev, T1) > 0 && ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await; assert!(turns(&ev, T1) > 0, "the command's end wakes it: {ev:?}");
+    // a command of a thread that nobody wrote to since would end at the next start; this one lives, and its end wakes the thread
+    let (id, own) = runs(&ag, T1, 0).await; let row = ag.rows_of(T1).await; assert!(work::ident_alive(&own)); let log: String = hub.store.range(0, usize::MAX).unwrap().iter().map(|l| format!("{l}\n")).collect(); assert_eq!(row.len(), 1);
+    let from = log.lines().count(); let home2 = dir("oe6-home2"); std::fs::write(home2.join("events.jsonl"), log).unwrap(); let (hub2, ag2) = plain(home2.to_path_buf(), sd.to_path_buf()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await; assert!(work::ident_alive(&own), "the command lives over the restart"); assert_eq!(ag2.rows_of(T1).await.len(), 1);
+    assert!(ag2.tool_work_cancel(T1, &json!({"id":id})).await.0); gone(&own, "the clean-up").await; assert!(turns(&until(&hub2, from, 30, |ev| turns(ev, T1) > 0).await, T1) > 0, "its end is told to the agent");
+    let from = len(&hub2).await; send(ag2.clone(), CHILD, "thread", 2).await; tokio::time::sleep(Duration::from_secs(1)).await; assert_eq!(turns(&log_from(&hub2, from).await, CHILD), 0, "the thread nobody wrote to rests");
+    // removed again, it rests again
+    assert_eq!(rpc(&hub2, "project.remove", json!({"project":"p1"})).await["ok"], true); assert!(off(&*ag2.world().await, T1));
+    ag.shutdown(); ag2.shutdown(); sd.keep(home); sd.keep(home2); sd.keep(wk);
+}
