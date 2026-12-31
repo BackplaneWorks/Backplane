@@ -2767,11 +2767,19 @@ async fn sidebar_sections_subcaches_groups_chats_and_pack_reply_parity() {
     }
 
     // 3. Outer miss (different `open` param) reuses both `groups_to` and `chats` subcaches with 100% parity.
-    let g_hits0 = sidebar_groups_to_cache_hits();
-    let c_hits0 = sidebar_chats_cache_hits();
-    let reused = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
-    assert!(sidebar_groups_to_cache_hits() > g_hits0, "expected groups_to subcache hit on outer miss");
-    assert!(sidebar_chats_cache_hits() > c_hits0, "expected chats subcache hit on outer miss");
+    // The look at the project folders goes on beside this, here and in other tests, and its end makes a new key: then once more from cold.
+    let mut reused = Value::Null;
+    let mut hit = (false, false);
+    for _ in 0..20 {
+        let before = (sidebar_groups_to_cache_hits(), sidebar_chats_cache_hits());
+        reused = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+        hit = (sidebar_groups_to_cache_hits() > before.0, sidebar_chats_cache_hits() > before.1);
+        if hit == (true, true) { break }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        sidebar_sections_cache_clear();
+        sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    }
+    assert_eq!(hit, (true, true), "expected a hit in the groups_to and the chats subcache on an outer miss");
 
     sidebar_sections_cache_clear();
     let cold_open = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
