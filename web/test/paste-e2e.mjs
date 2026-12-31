@@ -121,6 +121,12 @@ for (const [name, launch] of browsers) {
     assert.equal(await copied("Second", "answer"), "Second make all answer", "a button inside a paragraph");
     const over = await copied("Before", "all good");
     assert.ok(over.startsWith("Before it\n") && over.endsWith("\nThanks,\nall good") && !/Copy|Reply|python/.test(over), over);
+    // line breaks typed after a message make no empty tail in its bubble
+    const tall = await page.evaluate(() => ["ok", "ok\n\n\n"].map((text) => {
+      chat.setThread({ id: "u" }, [{ id: "u", kind: "user", at: 1700000000000, text }], false, null, null);
+      return document.querySelector("#chat .bp-entry-user .bp-entry-body").getBoundingClientRect().height;
+    }));
+    assert.equal(tall[1], tall[0], "an empty tail under a message");
     console.log(`${name}: ok`);
   } finally {
     await browser.close();
