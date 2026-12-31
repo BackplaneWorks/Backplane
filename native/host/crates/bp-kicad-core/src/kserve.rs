@@ -151,9 +151,18 @@ pub const SIM_REQUIREMENT: &str = "Safe SPICE simulation requires Backplane-eCAD
 pub fn safe_sim(caps: &[String]) -> bool { has(caps, "sim-run") && has(caps, "sim-safe-deck") }
 
 /// Run, collect and stop touch the solver. Setup writes can reload an open simulator.
-/// Allow only known model operations, netlist export and setup reads on older runtimes.
+/// IBIS drivers with measured waveforms can invoke ngspice while building
+/// a model or SPICE netlist, even when the caller only asks for a read.
 pub fn needs_safe_sim(ty: &str, msg: &Value) -> bool {
     let name = last(ty, '.');
+    if name == "RunSchematicJobExportNetlist" {
+        // SchematicNetlistFormat in schematic_jobs.proto. Only known non-SPICE
+        // formats can skip the check, by enum name or wire number.
+        let format = &msg["format"];
+        return !matches!(format.as_u64(), Some(1..=4 | 7 | 8))
+            && !matches!(format.as_str(), Some("SNF_KICAD_XML" | "SNF_KICAD_SEXPR" | "SNF_ORCAD_PCB2"
+                | "SNF_CADSTAR" | "SNF_PADS" | "SNF_ALLEGRO"))
+    }
     // Opening the Simulator initializes ngspice. Check both wire forms of FrameKind.
     if name == "ShowFrame" {
         return msg["kind"] == "FK_SIMULATOR" || msg["kind"].as_f64() == Some(8.0)
@@ -164,9 +173,10 @@ pub fn needs_safe_sim(ty: &str, msg: &Value) -> bool {
         return action == "eeschema.EditorControl.showSimulator"
             || action.starts_with("eeschema.Simulation.") || action.starts_with("eeschema.Simulator.")
     }
-    matches!(name, "RunSimulation" | "GetSimulationResult" | "StopSimulation" | "SetSimulationSetup")
+    matches!(name, "RunSimulation" | "GetSimulationResult" | "StopSimulation" | "SetSimulationSetup"
+        | "GetSimulationModels" | "GetSimulationNetlist")
         || (ty.trim_start_matches('.').starts_with("kiapi.backplane.sim.")
-            && !matches!(name, "GetSimulationModels" | "AssignSimulationModel" | "GetSimulationNetlist" | "GetSimulationSetup"))
+            && !matches!(name, "AssignSimulationModel" | "GetSimulationSetup"))
 }
 
 /// KS.guard: why the hub refuses a command at once ("" when it goes through): bp.3 runtimes wipe a footprint updated without its definition and make hollow symbols from a library id.

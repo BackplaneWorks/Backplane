@@ -404,6 +404,12 @@ mod tests {
             ..Default::default()
         }] };
         let schema = Arc::new(proto::from_bytes(&desc.encode_to_vec()).unwrap());
+        let ibis_requests = [
+            ("kiapi.backplane.sim.GetSimulationModels", None),
+            ("kiapi.backplane.sim.GetSimulationNetlist", None),
+            ("kiapi.schematic.jobs.RunSchematicJobExportNetlist", Some(5)),
+            ("kiapi.schematic.jobs.RunSchematicJobExportNetlist", Some(6)),
+        ];
         let (sock, listener, _dir) = stand_in::sock("sim");
         let srv = tokio::spawn(async move {
             let (mut stream, _) = stand_in::accept(&listener).await;
@@ -417,6 +423,11 @@ mod tests {
                 assert!(bytes.ends_with(expected.as_bytes()), "{expected}");
                 stand_in::write_rep(&mut stream, id, &response).await;
             }
+            for _ in ibis_requests {
+                let (id, bytes) = stand_in::read_req(&mut stream).await.unwrap();
+                assert!(bytes.ends_with(b"GetCapabilities"));
+                stand_in::write_rep(&mut stream, id, &proto::capabilities_reply(&["sim-run"])).await;
+            }
             assert!(stand_in::read_req(&mut stream).await.is_none());
         });
         let (mut conn, mut token) = (None, String::new());
@@ -426,6 +437,13 @@ mod tests {
             let reply = one(&sock, job, &mut conn, &mut token, "test").await;
             assert_eq!(reply["ok"], allowed, "{reply}");
             if !allowed { assert_eq!(reply["error"], kserve::SIM_REQUIREMENT) }
+        }
+        for (ty, format) in ibis_requests {
+            let message = format.map_or_else(|| json!({}), |f| json!({"format":f}));
+            let job = Job { id: json!(1), schema: schema.clone(), ty: ty.into(),
+                timeout: 5000, deadline: tokio::time::Instant::now() + Duration::from_secs(5), message, client: String::new() };
+            let reply = one(&sock, job, &mut conn, &mut token, "test").await;
+            assert_eq!(reply["error"], kserve::SIM_REQUIREMENT, "{ty}");
         }
         drop(conn);
         srv.await.unwrap();

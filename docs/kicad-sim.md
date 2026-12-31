@@ -15,7 +15,11 @@ The GUI and headless IPC routes enforce the same rule for `RunSimulation`, inclu
 Immediately before dispatch the hub asks the connected process for its capabilities on the same socket.
 This also covers `GetSimulationResult` and `StopSimulation`, which can operate on the solver, and
 `SetSimulationSetup`, which can reload a workbook in an open simulator. Older runtimes retain raw model
-queries and assignments, setup reads and netlist export. These operations do not start the solver.
+assignments and setup reads.
+
+Processing measured IBIS waveforms can run ngspice during a read or export. The same check applies to
+`GetSimulationModels`, `GetSimulationNetlist` and SPICE exports through `RunSchematicJobExportNetlist`
+(`SNF_SPICE` and `SNF_SPICE_MODEL`). Only known non-SPICE formats skip the export check.
 
 Opening KiCad's Simulator initializes ngspice. The hub therefore checks simulation actions and requests to open
 the Simulator frame too. The [Simulation tab](embedded-editors.md) additionally needs `sim-frame`. A runtime can
