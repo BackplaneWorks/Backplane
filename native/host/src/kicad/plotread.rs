@@ -217,7 +217,10 @@ pub fn sheet_key(p: &str) -> String {
 }
 fn resolve(parent: &str, f: &str) -> String {
     let raw = if is_abs_any(f) { f.to_string() } else { format!("{}{f}", dir(parent)) };
-    clean_path(&raw)
+    let file = clean_path(&raw);
+    // Match project::abs for native Windows roots. The BOM and review
+    // walkers use the path as the key for sheets already visited.
+    if cfg!(windows) && parent.contains('\\') && !parent.contains('/') { file.replace('/', "\\") } else { file }
 }
 fn sheet_forms<'b>(fs: &'b Option<Vec<&'b [u8]>>) -> impl Iterator<Item = &'b [u8]> + 'b { fs.iter().flatten().copied().filter(|f| head(f) == b"sheet") }
 pub fn kids(file: &str, b: &[u8]) -> Kids {
