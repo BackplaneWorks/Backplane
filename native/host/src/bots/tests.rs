@@ -458,6 +458,27 @@ fn canon(raw: &[Value]) -> Vec<String> {
     assert_eq!(rpc(&hub, "bots.uber_home", json!({})).await["ok"], true); assert_eq!(log(&hub).len(), n + 1, "already the holder: nothing");
 }
 
+#[tokio::test]
+async fn mail_switched_off_while_a_snooze_waits_stays_put() {
+    let (h, bots, _) = start("due-switch", "").await;
+    h.commit_many(&[
+        json!({"$":"SettingSet","key":"mail.on","value":"on","at":1}),
+        json!({"$":"MailMarked","bot":"a","conv":"c","status":"snoozed","until":10,"seen":1,"at":2}),
+    ]).await.unwrap();
+    assert_eq!(bots.world_read().await.mail.due(11).len(), 1);
+    let busy = bots.tx_lock().await;
+    let due = bots.mail_due(11);
+    tokio::pin!(due);
+    tokio::select! { biased; _ = &mut due => panic!("expected the transaction to wait"), _ = std::future::ready(()) => {} }
+    h.commit(&json!({"$":"SettingSet","key":"mail.on","value":"off","at":11})).await.unwrap();
+    drop(busy);
+    due.await;
+    assert_eq!(bots.world_read().await.mail.mark_of("a", "c").status, "snoozed");
+    h.commit(&json!({"$":"SettingSet","key":"mail.on","value":"on","at":12})).await.unwrap();
+    bots.mail_due(12).await;
+    assert_eq!(bots.world_read().await.mail.mark_of("a", "c").status, "unread");
+}
+
 const JS_MAIL1_EVENTS: &str = include_str!("../../../../test/bots/fixtures/js-mail1.jsonl");
 const JS_MAIL1_STEPS: &str = include_str!("../../../../test/bots/fixtures/js-mail1-steps.json");
 

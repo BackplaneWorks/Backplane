@@ -297,15 +297,19 @@ impl Bots {
     /// Mail.due: with the mailroom on, a snooze that is over reopens its conversation unread
     pub async fn mail_due(&self, now: u64) {
         if crate::copy::on() { return }
-        // Snapshot `DiskMap` (O(1) Arc clone) and check `mail.on` OFF `bots.world` and before `tx_lock()`.
+        // Skip the transaction when mail is off. It can also be switched off
+        // while we wait for the transaction, so check again with the due list.
+        let on = |settings: crate::ckpt::DiskMap| settings.get("mail.on").as_deref() == Some("on");
         let settings = { self.world_read().await.settings.clone() };
-        if settings.get("mail.on").as_deref() != Some("on") { return }
+        if !on(settings) { return }
         let _tx = self.tx_lock().await;
-        let evs: Vec<Value> = {
+        let (due, settings) = {
             let w = self.world_read().await;
-            w.mail.due(now).into_iter().map(|m| json!({"$":"MailMarked","bot":m.bot,"conv":m.conv,"status":"unread","seen":m.seen,"until":0,"at":now})).collect()
+            (w.mail.due(now), w.settings.clone())
         };
-        if !evs.is_empty() { if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("mail: {e:#}") } }
+        if due.is_empty() || !on(settings) { return }
+        let evs: Vec<Value> = due.into_iter().map(|m| json!({"$":"MailMarked","bot":m.bot,"conv":m.conv,"status":"unread","seen":m.seen,"until":0,"at":now})).collect();
+        if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("mail: {e:#}") }
     }
     /// The soonest instant after `now`, no later than `until`, a live routine is due (Sched.soon); 0: none
     pub async fn soon(&self, now: u64, until: u64) -> u64 {
