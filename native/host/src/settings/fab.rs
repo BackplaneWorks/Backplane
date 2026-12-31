@@ -681,7 +681,7 @@ fn write_intent(cwd: &Path, text: &str, base: &str) -> Result<(), (&'static str,
     let Ok(now) = crate::kept::text(&f) else { return Err(("The goal was not saved: the file .backplane/intent.md already there cannot be read. Check that you may open it and that it is saved as UTF-8 text, then save again.", None)) };
     let now = now.unwrap_or_default(); let is = intent_base(&now);
     if !base.is_empty() && base != is && now.trim() != text { return Err((INTENT_CHANGED, Some(is))) }
-    let w = || -> std::io::Result<()> { std::fs::create_dir_all(&d)?; std::fs::write(&f, format!("{text}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)) };
+    let w = || -> std::io::Result<()> { std::fs::create_dir_all(&d)?; crate::kept::replace_text(&f, &format!("{text}\n"), Some(0o644)) };
     w().map_err(|_| ("the intent could not be written", None))
 }
 
@@ -732,6 +732,23 @@ mod tests {
         assert_eq!(note(&ps, &prob, true), "No estimate for Main (a.fab.json): too big; odd");
         assert_eq!(note(&ps, &json!({"error":"x"}), true), "", "a failed estimate says its error, not a part problem"); assert_eq!(note(&ps, &Value::Null, false), "");
     }
+    #[cfg(unix)]
+    #[test]
+    fn short_write_preserves_the_goal_and_its_edit_base() {
+        use crate::store::short_write;
+        if !short_write::child() { return }
+        let d = tmp("intent-full");
+        let f = d.join(".backplane/intent.md");
+        write_intent(&d, "old goal", "").unwrap();
+        let base = intent_base("old goal");
+        let cap = short_write::limit(4);
+        assert!(write_intent(&d, "the new goal", &base).is_err());
+        drop(cap);
+        assert_eq!(std::fs::read(&f).unwrap(), b"old goal\n");
+        write_intent(&d, "the new goal", &base).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"the new goal\n");
+    }
+
     #[test] fn a_goal_file_that_cannot_be_read_is_not_written_over() {
         let d = tmp("intent-unread"); let f = d.join(".backplane/intent.md");
         write_intent(&d, "# Goal\na lamp", "").unwrap(); assert_eq!(std::fs::read(&f).unwrap(), b"# Goal\na lamp\n", "no file yet: made");
