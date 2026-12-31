@@ -110,8 +110,29 @@ func alertsDue(now: Double, laterAt: Double) -> Bool { laterAt <= 0 || now < lat
 /// Alerts, offered on Inbox only as an inset rounded card with a close button: Allow alerts shows the system's question, close hides it for a week (DataClient.alertsLater, alertsDue).
 struct DataAlertsBanner: View {
     let client: DataClient
+    @Environment(\.duoDense) private var dense
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// On a short screen: one line where it fits, else the words and the two answers under them, no card.
+    private var short: some View {
+        let words = Text(Tr.t("Bub can alert you when a thread needs you.")).dui(13).foregroundStyle(BackplaneDesign.text)
+        let allow = Button { Task { await client.enablePush(ask: true) } } label: {
+            Text(Tr.t("Allow alerts")).dui(13, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("alerts.allow")
+        let later = Button { client.alertsLater() } label: {
+            Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(Tr.t("Not now")).accessibilityIdentifier("alerts.later")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { words.lineLimit(1).fixedSize(); Spacer(minLength: 0); allow; later }
+            VStack(alignment: .leading, spacing: 0) {
+                words.fixedSize(horizontal: false, vertical: true).padding(.top, 8).padding(.trailing, 12)
+                HStack(spacing: 0) { allow; Spacer(minLength: 0); later }
+            }
+        }
+        .padding(.leading, 12).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.raised)
+    }
     var body: some View {
-        if client.alertsAsk && client.conn == .online {
+        if client.alertsAsk && client.conn == .online, dense, !typeSize.isAccessibilitySize { short }
+        else if client.alertsAsk && client.conn == .online {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "bell.badge").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).padding(.top, 1)

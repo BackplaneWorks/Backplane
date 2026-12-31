@@ -878,7 +878,7 @@ struct DataThreadsView: View {
             List {
                 // At most one promo/permission banner at a time: alerts first, star promo only after alerts is resolved.
                 if client.alertsAsk && client.conn == .online {
-                    DataAlertsBanner(client: client).dataRow(BackplaneDesign.background)
+                    DataAlertsBanner(client: client).environment(\.duoDense, dense || role == .sidebar).dataRow(BackplaneDesign.background)
                 } else {
                     DataStarBanner(client: client).dataRow(BackplaneDesign.background)
                 }
@@ -998,6 +998,14 @@ struct DataThreadsView: View {
         else { DataSectionThread(r: r, showProject: true, faded: faded, sectionId: sectionId, onOpenProject: openProj) { path.append($0) }.farHide(r, client).rowSwipes(r, client).modifier(openRow(r.nav, BackplaneDesign.background)) }
     }
     @ViewBuilder private var allClear: some View {
+        if dense || (role == .sidebar && !typeSize.isAccessibilitySize) {
+            // (the projects it would lead to are right under it, Bub is in the head)
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(BackplaneDesign.ok)
+                Text(Tr.t("All clear")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.dim)
+            }.padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).dataRow(BackplaneDesign.background)
+                .accessibilityElement(children: .combine).accessibilityIdentifier("data.inbox.clear")
+        } else {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(BackplaneDesign.ok)
@@ -1009,6 +1017,7 @@ struct DataThreadsView: View {
                 Button(Tr.t("Open Projects")) { jumpToPane("projects") }.buttonStyle(DButton()).accessibilityIdentifier("data.inbox.bench")
             }.padding(.top, 4)
         }.padding(.horizontal, 14).padding(.vertical, 14).frame(maxWidth: .infinity, alignment: .leading).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.inbox.clear")
+        }
     }
     /// Crew pane rows: Bub, the bots and the rooms, then old chats with no project.
     @ViewBuilder private var crewPaneRows: some View {
@@ -2848,6 +2857,7 @@ struct DataThreadView: View {
             if let t = thread {
                 // the whole line; else a shorter project name; else the state alone: half a screen never cuts every word to "…"
                 ViewThatFits(in: .horizontal) {
+                    if dense, composerWide { threadStatusLine(t, project: .infinity, model: true) }
                     threadStatusLine(t, project: .infinity)
                     threadStatusLine(t, project: 64)
                     threadStatusLine(t, project: 0)
@@ -2856,7 +2866,7 @@ struct DataThreadView: View {
         }
     }
     /// Under the title: the project (at least `project` wide, 0 without it), the state, the connection and the plan.
-    private func threadStatusLine(_ t: DThread, project: CGFloat) -> some View {
+    private func threadStatusLine(_ t: DThread, project: CGFloat, model: Bool = false) -> some View {
         HStack(spacing: 5) {
             if project > 0, let route = projectRoute, let openProj = onOpenProject {
                 Button { openProj(route) } label: {
@@ -2875,6 +2885,7 @@ struct DataThreadView: View {
             Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).layoutPriority(1)
                 .accessibilityIdentifier("data.thread.state")
             threadConnStatus.layoutPriority(1)
+            if model, !chip.isEmpty { Text("· " + DThread.modelChip(chip)).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
             if let pm = DPlanMode.effective(for: t), pm.isActive {
                 Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
                     .accessibilityIdentifier("data.thread.planmode")
@@ -3119,8 +3130,8 @@ struct DataThreadView: View {
         let planPrimary = pm.map { ["armed", "planning", "pending"].contains($0.phase) } ?? false
         return VStack(spacing: 0) {
             DLine().overlay(alignment: .leading) {
-                // a narrow dense composer has no room for the meter: the context fills its top line, the words are in the menu's Usage & Models
-                if dense, !composerWide, let pct = thread?.ctxPct {
+                // a dense composer has no row for the meter: the context fills its top line, the words are in the menu's Usage & Models
+                if dense, let pct = thread?.ctxPct {
                     Rectangle().fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(height: 2)
                         .scaleEffect(x: CGFloat(min(max(pct, 0), 100)) / 100, anchor: .leading).accessibilityHidden(true)
                 }
@@ -3169,6 +3180,7 @@ struct DataThreadView: View {
                 let oneLine = dense && composerWide
                 let line = oneLine ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                 line {
+                if oneLine, !modelLimited { modelIcon }
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in preparePhotos(imgs.count) { imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) } } },
@@ -3189,7 +3201,7 @@ struct DataThreadView: View {
                 if !dense { contextMeter }
                 alwaysOnRow
                 if oneLine {
-                    HStack(spacing: 10) { modelButton; Spacer(minLength: 0); contextMeter }.dChromeCap()
+                    if modelLimited { modelButton.dChromeCap() } // (it says when the limit resets: worth its row)
                 } else { composerActions(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary) }
             }
             .padding(.horizontal, dense ? 10 : 12).padding(.vertical, dense ? 6 : 8)
@@ -3223,11 +3235,23 @@ struct DataThreadView: View {
                         RoundedRectangle(cornerRadius: 2).fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(width: 48 * CGFloat(min(max(pct, 0), 100)) / 100, height: 4)
                     }
                     Text(Tr.android_ctx_pct(pct: String(pct))).dmono(11).monospacedDigit().foregroundStyle(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.dim)
-                    if !dense { Spacer(minLength: 0) }
+                    Spacer(minLength: 0)
                     Text(Tr.t("Usage")).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.dim)
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
-                }.frame(minHeight: dense ? 32 : 24).dTapArea(height: dense ? 32 : 24).dChromeCap()
+                }.frame(minHeight: 24).dTapArea(height: 24).dChromeCap()
             }.buttonStyle(.plain).accessibilityIdentifier("data.thread.ctx")
+        }
+    }
+    private var modelLimited: Bool { DThread.chipResetTime(at: thread?.chipResetAt ?? 0, now: Int(Date().timeIntervalSince1970)) != nil }
+    /// The model in a composer of one line: its maker's mark. Its name is in the status line under the title.
+    @ViewBuilder private var modelIcon: some View {
+        if client.has("picker") || thread?.chip.isEmpty == false {
+            let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
+            Button { modelSheet = true } label: {
+                Group { if pv.isEmpty { Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim) } else { ProviderMark(provider: pv, size: 18) } }
+                    .frame(width: 44, height: 44).dbox(fill: BackplaneDesign.panel).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_model_label(model: DThread.modelChip(chip)))).accessibilityIdentifier("data.thread.model")
         }
     }
     @ViewBuilder private var modelButton: some View {
@@ -3290,7 +3314,7 @@ struct DataThreadView: View {
                     let plain = dense && client.commandOf(text) == nil && !planPrimary
                     Button { send() } label: { if plain { Image(systemName: "arrow.up") } else { Text(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) } }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty || photoPress != nil).accessibilityLabel(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)).accessibilityIdentifier("thread.send")
                 }
-            }.dChromeCap()
+            }.fixedSize().dChromeCap()
         )
     }
     private func composerActions(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
