@@ -1135,6 +1135,36 @@ type Drawn = { rest: string; rows: { row: SectionThreadRow; said: string }[] };
 
 const isProjectRow = (r: SectionProjectRow | SectionThreadRow | SectionAgendaRow): boolean => (r as SectionProjectRow).kind === "project" || Boolean((r as SectionProjectRow).key);
 
+const titleGroups = ".bp-proj-group, .bp-side-inbox";
+const titles = ".bp-thread-title[role=button], .bp-agenda-title[role=button]";
+
+// One Tab stop per list, even for a project with hundreds of threads.
+function startTitles(group: Element): void {
+  const first = group.querySelector<HTMLElement>(titles);
+  if (first) first.tabIndex = 0;
+}
+
+// Only the title is a button. Links and actions in the same row stay independent.
+function titleButton(title: HTMLElement): void {
+  title.tabIndex = -1;
+  // A pointer click must not leave hover actions covering the timestamp.
+  title.addEventListener("click", (e) => { if (e.detail) title.blur(); });
+  title.setAttribute("role", "button");
+  title.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (!e.repeat) title.click();
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const group = title.closest(titleGroups);
+      if (!group) return;
+      e.preventDefault();
+      const items = Array.from(group.querySelectorAll<HTMLElement>(titles));
+      items[items.indexOf(title) + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
+    }
+  });
+}
+
 export class SidebarView {
   private el: HTMLElement;
   /** Which machines' work the list shows (machine-switch.ts); the one control that does. */
@@ -2416,11 +2446,10 @@ export class SidebarView {
 
     el.append(icon, main);
 
-    if (target) {
+    if (target && (!isRoomNav || this.cb.hasRoomView && this.cb.onSelectSwarm)) {
+      titleButton(title);
       if (isRoomNav) {
-        if (this.cb.hasRoomView) {
-          el.addEventListener("click", () => this.cb.onSelectSwarm?.(rawThreadId(target.slice(6))));
-        }
+        el.addEventListener("click", () => this.cb.onSelectSwarm?.(rawThreadId(target.slice(6))));
       } else {
         el.addEventListener("click", () => this.cb.onSelectThread(rawThreadId(target)));
       }
@@ -2464,6 +2493,7 @@ export class SidebarView {
     const pill = statusPillOf(row);
     const acts = this.renderRowActions(row);
 
+    let title: HTMLElement;
     if (isWaitDue) {
       // Compact 2-line due-wait row (zero borders, aligned on 12px gutter):
       // Line 1: project name · right-aligned age
@@ -2472,7 +2502,7 @@ export class SidebarView {
       main.className = "bp-inbox-main";
       const line1 = document.createElement("div");
       line1.className = "bp-wait-due-top";
-      const title = document.createElement("span");
+      title = document.createElement("span");
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled";
       line1.appendChild(title);
@@ -2545,7 +2575,7 @@ export class SidebarView {
         dot.setAttribute("aria-hidden", "true");
         line.appendChild(dot);
       }
-      const title = document.createElement("span");
+      title = document.createElement("span");
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       title.title = row.detail ? `${row.title} — ${row.detail}` : (row.title || "");
@@ -2602,7 +2632,7 @@ export class SidebarView {
         dot.setAttribute("aria-hidden", "true");
         line1.appendChild(dot);
       }
-      const title = document.createElement("div");
+      title = document.createElement("div");
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       line1.appendChild(title);
@@ -2709,7 +2739,7 @@ export class SidebarView {
       dot.setAttribute("aria-hidden", "true");
       el.appendChild(dot);
 
-      const title = document.createElement("div");
+      title = document.createElement("div");
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       el.appendChild(title);
@@ -2754,13 +2784,16 @@ export class SidebarView {
 
     if (!row.off) {
       if (isWaitDue && row.page) {
+        if (this.cb.onOpenProject) titleButton(title);
         el.addEventListener("click", () => this.cb.onOpenProject?.(row.page!));
       } else if (target) {
         if (isRoomNav) {
-          if (this.cb.hasRoomView) {
+          if (this.cb.hasRoomView && this.cb.onSelectSwarm) {
+            titleButton(title);
             el.addEventListener("click", () => this.cb.onSelectSwarm?.(rawThreadId(target.slice(6))));
           }
         } else {
+          titleButton(title);
           el.addEventListener("click", () => this.cb.onSelectThread(rawThreadId(target)));
         }
       }
@@ -3374,6 +3407,7 @@ export class SidebarView {
             addBtn.type = "button";
             addBtn.className = "icon bp-proj-add";
             addBtn.title = t("thread.new", "New thread");
+            addBtn.setAttribute("aria-label", t("android.thread.new.in", "New thread in {project}", { project: proj.title || proj.id }));
             addBtn.textContent = "+";
             addBtn.setAttribute("data-testid", `new-thread-${proj.id}`);
             if (proj.off) addBtn.disabled = true;
@@ -3910,7 +3944,15 @@ export class SidebarView {
       if (!shown) continue;
       const el = this.renderSectionThreadRow(now.rows[i].row, ...shown.how);
       for (const c of ["bp-thread-in-folder", "bp-thread-settled"]) if (shown.el.classList.contains(c)) el.classList.add(c);
+      const focused = document.activeElement?.classList.contains("bp-thread-title") && shown.el.contains(document.activeElement);
+      const prior = shown.el.querySelector<HTMLElement>(titles);
       shown.el.replaceWith(el);
+      // The first available title can change as a machine comes or goes.
+      if (prior?.tabIndex !== -1) {
+        const group = el.closest?.(titleGroups);
+        if (group && !group.querySelector('[role="button"][tabindex="0"]')) startTitles(group);
+      }
+      if (focused) el.querySelector<HTMLElement>(titles)?.focus({ preventScroll: true });
     }
   }
 
@@ -4008,6 +4050,7 @@ export class SidebarView {
         addBtn.type = "button";
         addBtn.className = "icon bp-proj-add";
         addBtn.title = t("thread.new", "New thread");
+        addBtn.setAttribute("aria-label", t("android.thread.new.in", "New thread in {project}", { project: proj.title || proj.id }));
         addBtn.textContent = "+";
         addBtn.setAttribute("data-testid", `new-thread-${proj.id}`);
         addBtn.addEventListener("click", (e) => {
@@ -4036,7 +4079,18 @@ export class SidebarView {
       }
     }
 
+    // A selection also redraws the sidebar. Keep the next Tab in the same pane.
+    const active = document.activeElement;
+    const row = active?.matches?.(".bp-thread-title:focus-visible, .bp-agenda-title:focus-visible") && this.listEl.contains(active)
+      ? active.closest<HTMLElement>("[data-thread-id], [data-agenda-id]") : null;
     this.listEl.replaceChildren(frag);
+    this.listEl.querySelectorAll(titleGroups).forEach(startTitles);
+    if (row) {
+      const pane = row.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId;
+      const within = pane ? `[data-pane-id="${CSS.escape(pane)}"] ` : "";
+      const id = row.dataset.threadId ? `data-thread-id="${CSS.escape(row.dataset.threadId)}"` : `data-agenda-id="${CSS.escape(row.dataset.agendaId!)}"`;
+      this.listEl.querySelector(`${within}[${id}]`)?.querySelector<HTMLElement>(titles)?.focus({ preventScroll: true });
+    }
     this.mountCards();
     // Restore once connected, before another synchronous push can save the new panes at zero.
     this.restorePaneScroll();

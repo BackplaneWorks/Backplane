@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["sidebar", "palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   plugins: [{
     name: "test-locale",
@@ -87,6 +87,33 @@ try {
   assert.ok(await page.evaluate(() => palette.isOpen()));
   await press("Escape");
   console.log("Commands holds focus and identifies the selected option");
+
+  await page.evaluate(async () => {
+    const { SidebarView } = await import("/sidebar.js");
+    window.presses = []; window.redraw = true;
+    const host = document.createElement("div");
+    host.className = "bp-sidebar";
+    document.body.appendChild(host);
+    const sidebar = new SidebarView(host, { onSelectThread: id => { presses.push(id); if (redraw) sidebar.setSelected(id); } });
+    sidebar.setActiveTab("projects");
+    sidebar.setData([{ id: "p", title: "Radio" }], ["Filter", "Motor", ...Array.from({ length: 216 }, (_, i) => "Radio " + i)].map(title =>
+      ({ id: title, title, project: "p", state: "idle", updatedAt: Date.now() })), [], []);
+  });
+  const create = page.getByTestId("new-thread-p");
+  await create.focus();
+  await press("Tab");
+  assert.equal(await page.locator('.bp-thread-title[tabindex="0"]').count(), 1);
+  await press("Enter");
+  await press("ArrowDown");
+  await press("Space");
+  await press("ArrowUp");
+  assert.equal(await page.locator(".bp-thread-title:focus").textContent({ timeout: 1000 }), "Filter");
+  assert.deepEqual(await page.evaluate(() => presses), ["Filter", "Motor"]);
+  assert.equal(await page.getByRole("button", { name: "New thread in Radio" }).count(), 1);
+  await page.evaluate(() => { redraw = false; });
+  await page.getByTestId("thread-row-Filter").locator(".bp-thread-title").click();
+  assert.equal(await page.locator(".bp-thread-title:focus:not(:focus-visible)").count(), 0);
+  console.log("Both thread titles take a key and New thread names its project");
 } finally {
   await browser.close();
 }
