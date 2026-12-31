@@ -251,6 +251,8 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
         v["routines"] = rs.iter().map(|r| {
             let s = super::sched_text::row(&z, r, now);
             let mut row = json!({"id":r.id,"name":r.name,"cron":r.cron,"when":s.when,"prompt":r.prompt,"on":r.on,"last":ago(now, r.last),"ran":ran_text(now, r.last),"kind":s.kind,"label":s.when,"next":s.next_text,"rel":s.rel,"done":s.done});
+            // Only a local row offers another run. Bind both clicks to the same firing.
+            if r.done && r.once > 0 { row["again"] = json!(format!("{}:{}", r.last, r.id)); }
             if !uber {
                 row["running"] = json!(routine_running(busy, r.last, now));
             }

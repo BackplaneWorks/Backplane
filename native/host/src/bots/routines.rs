@@ -228,13 +228,17 @@ impl Bots {
     }
     async fn wake_bot(&self, f: Fired<'_>) { if let Some((_up, k)) = f { let _ = self.inbox_deliver(&k).await; } }
 
-    /// bots.routine_run {routine}: run now; a done or removed routine is not run again
-    pub(super) async fn routine_run(&self, id: &Value, routine: &str) -> Vec<Value> {
+    /// Only the local Run again action supplies the last firing the person saw.
+    pub(super) async fn routine_run(&self, id: &Value, routine: &str, again: Option<u64>) -> Vec<Value> {
         let tx = self.tx_lock().await;
         let now = now_s();
         let (r, is_uber, th) = {
             let w = self.world_read().await;
-            let Some(r) = w.routines.get(routine).cloned().filter(|r| !r.deleted && !r.done) else { return vec![err(id, "That routine is done or removed; edit its time to schedule it again.")] };
+            let Some(r) = w.routines.get(routine).cloned().filter(|r| !r.deleted && match again {
+                None => !r.done,
+                // Under the firing lock, a second press cannot repeat the same slot.
+                Some(last) => r.done && r.once > 0 && r.last == last && now != last,
+            }) else { return vec![err(id, "That routine is done or removed; edit its time to schedule it again.")] };
             let th = w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default();
             let is_uber = w.uber_is(&r.bot);
             (r, is_uber, th)

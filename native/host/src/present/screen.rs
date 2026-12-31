@@ -3207,7 +3207,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.task","p":q}).to_string()}));
             session["rid"]=json!(rid+1);
         },
-        "mem-forget"|"recall-toggle"|"routine-toggle"|"routine-run"|"routine-delete" if bot_page.is_object() => {
+        "mem-forget"|"recall-toggle"|"routine-toggle"|"routine-run"|"routine-again"|"routine-delete" if bot_page.is_object() => {
             let bot=text(&p["target"],"id"); let rid=session["rid"].as_u64().unwrap_or(0);
             let row=bot_page["routines"].as_array().and_then(|rs|rs.iter().find(|r|text(r,"id")==value));
             let (m,q)=match (action,row) {
@@ -3215,6 +3215,10 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 // Settings' infinite context switch (bots/recall): "on" or "off"
                 ("recall-toggle",_)=>("bots.edit",json!({"bot":bot,"recall":if value=="off" {"off"} else {"on"}})),
                 ("routine-toggle",Some(r))=>("bots.routine",json!({"bot":bot,"routine":value,"name":text(r,"name"),"prompt":text(r,"prompt"),"on":r["on"]!=json!(true),"keep":true})),
+                ("routine-again",_) if bot_page["routines"].as_array().is_some_and(|rs|rs.iter().any(|r|r["again"]==value))=>{
+                    let Some((last,routine))=value.split_once(':') else { return refused("action.routine-unknown") };
+                    ("bots.routine_again",json!({"routine":routine,"last":last.parse::<u64>().ok()}))
+                },
                 ("routine-run",_)=>("bots.routine_run",json!({"routine":value})),
                 ("routine-delete",_)=>("bots.routine_delete",json!({"routine":value})),
                 _=>return refused("action.routine-unknown"),

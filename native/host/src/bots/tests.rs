@@ -1761,3 +1761,31 @@ async fn r96_sleeping_ticker_notices_a_new_appointment() {
         until(&hub, |l| l.iter().any(|e| e["$"]=="Reminded" && e["id"]=="early"))).await.unwrap();
     assert_eq!(log(&hub).iter().filter(|e| e["$"]=="RoutineFired" && e["id"]=="early").count(),1);
 }
+
+#[tokio::test]
+async fn r96_only_a_local_press_repeats_a_done_task_once() {
+    let (hub, bots, rec) = start("again-once", "").await;
+    let ada = bot(&hub, "ada").await;
+    hub.commit_many(&[
+        json!({"$":"RoutineSet","id":"one","bot":ada,"name":"once","cron":"","prompt":"task","on":true,"at":10}),
+        json!({"$":"RoutinePlan","id":"one","once":20,"at":10}),
+    ]).await.unwrap();
+    assert_eq!(bots.tick_at(21).await, 1);
+    let p = json!({"routine":"one","last":21});
+    assert_ne!(rpc(&hub, "bots.routine_run", p.clone()).await["ok"], true);
+    let page = super::api::page(&hub, &ada, "routines", 100).await.unwrap();
+    assert_eq!(page["routines"][0]["again"], "21:one");
+    let m = "bots.routine_again";
+    assert!(!crate::net::far::may(m));
+    let mut internal = caller(); internal.client = 0;
+    assert_ne!(hub.rpc_for(m).unwrap().call(&hub,&internal,&json!(1),m,&p).await[0]["ok"],true);
+    let _ = tokio::join!(rpc(&hub,m,p.clone()),rpc(&hub,m,p));
+    assert_eq!(rec.got.lock().unwrap().len(), 2);
+    assert_eq!(bots.tick_at(now_s()+86400).await, 0);
+    let page = super::api::page(&hub, &ada, "routines", now_s()).await.unwrap();
+    let row = &page["routines"][0];
+    assert_eq!(row["done"], true);
+    assert_eq!(row["ran"], "ran just now");
+    assert_eq!(row["next"], "");
+    assert_ne!(row["again"], "21:one");
+}
