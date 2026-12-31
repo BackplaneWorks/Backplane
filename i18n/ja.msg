@@ -7614,3 +7614,5 @@ viewer.live.watch = 見る
 routine.zone.unknown = タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。
 
 settings.update.unchecked = まだ更新を確認していません。
+
+settings.restore.skipped = 無効な設定または未対応の設定があったため、{count} 件をスキップしました。
