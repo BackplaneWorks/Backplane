@@ -311,7 +311,13 @@ enum ModelView {
         return [x(r.minX), y(r.maxY), x(r.maxX), y(r.minY)]
     }
     static func columns(_ m: float4x4) -> [Double] {
-        [m.columns.0, m.columns.1, m.columns.2, m.columns.3].flatMap { [Double($0.x), Double($0.y), Double($0.z), Double($0.w)] }
+        let cols: [SIMD4<Float>] = [m.columns.0, m.columns.1, m.columns.2, m.columns.3]
+        var out: [Double] = []
+        out.reserveCapacity(16)
+        for c in cols {
+            out.append(Double(c.x)); out.append(Double(c.y)); out.append(Double(c.z)); out.append(Double(c.w))
+        }
+        return out
     }
     /// The box round a body's vertices (`x y z nx ny nz` each); empty for none.
     static func bounds(_ verts: [Float], from: Int, count: Int) -> [Float] {

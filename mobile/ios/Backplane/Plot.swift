@@ -1380,7 +1380,10 @@ func plotPick(_ chunks: [PlotChunk], _ q: SIMD2<Float>, _ tol: Float, _ face: [I
         for piece in c.pieces {
             let b = piece.box
             guard q.x >= b.x - tol, q.x <= b.z + tol, q.y >= b.y - tol, q.y <= b.w + tol else { continue }
-            let area = Int(min(max(b.z - b.x, 1) * max(b.w - b.y, 1) / 100, 4e9))
+            let w: Float = max(b.z - b.x, 1)
+            let h: Float = max(b.w - b.y, 1)
+            let scaled: Float = min(w * h / 100, 4e9)
+            let area = Int(scaled)
             guard area < bestArea, c.distance(piece, q.x, q.y) <= tol else { continue }
             bestArea = area
             best = (ci, piece.info)
