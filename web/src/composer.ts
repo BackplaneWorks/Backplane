@@ -468,6 +468,8 @@ export class ComposerView {
     wrap.appendChild(inner);
     container.appendChild(wrap);
 
+    window.addEventListener("resize", () => { if (this.modelPickerOpen) this.fitModelPicker(); });
+
     this.onDocMouseDown = (e: MouseEvent) => {
       if (!this.modelPickerEl.isConnected) {
         document.removeEventListener("mousedown", this.onDocMouseDown);
@@ -935,12 +937,19 @@ export class ComposerView {
     this.modelPickerFocusIdx = -1;
     this.modelSearchInput.value = "";
     this.modelPickerEl.classList.remove("bp-hidden");
+    this.fitModelPicker();
     this.modelBtn.classList.add("is-open");
     this.modelBtn.setAttribute("aria-expanded", "true");
     this.modelPickerLoading = !this.modelPickerSnap;
     this.renderModelPicker(false);
     this.modelSearchInput.focus();
     await this.reloadModelPicker();
+  }
+
+  /** The picker grows upwards from the composer: no higher than the room under the top bar, or its search box is cut off in a low window. */
+  private fitModelPicker(): void {
+    const from = this.modelPickerEl.parentElement?.getBoundingClientRect().top ?? 0;
+    this.modelPickerEl.style.maxHeight = `min(440px, 68vh, ${Math.max(150, Math.floor(from) - 48)}px)`;
   }
 
   private async reloadModelPicker(): Promise<void> {
