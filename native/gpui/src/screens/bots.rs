@@ -362,7 +362,10 @@ fn routines_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
                 .child(div().flex_1())
                 .child(btn(cx, light, format!("rt-on-{i}"), if r["on"] == true { trs("On") } else { trs("Off") }, r["on"] == true, routine_toggle, id.clone()))
                 .child(btn(cx, light, format!("rt-edit-{i}"), trs("Edit"), false, routine_edit, id.clone()))
-                .child(if r["running"] == true { div().id(SharedString::from(format!("rt-running-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs("Running")).into_any_element() } else { btn(cx, light, format!("rt-run-{i}"), trs("Run"), false, routine_run, id.clone()) })
+                .child(if r["running"] == true { div().id(SharedString::from(format!("rt-running-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs("Running")).into_any_element() }
+                    else if r["again"].is_string() { btn(cx, light, format!("rt-run-{i}"), trs("Run again"), false, |v| act("routine-again", v), string(r, "again")) }
+                    else if r["done"] == true { div().into_any_element() }
+                    else { btn(cx, light, format!("rt-run-{i}"), trs("Run"), false, routine_run, id.clone()) })
                 .child(btn(cx, light, format!("rt-del-{i}"), trs("Delete"), false, routine_delete, id)))
             .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(r, "prompt"))).into_any_element()
     }).collect::<Vec<_>>()).into_any_element()

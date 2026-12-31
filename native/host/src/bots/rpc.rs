@@ -947,7 +947,7 @@ impl RpcHandler for Rpc {
     fn hears<'a>(&'a self, room: &'a str, thread: &'a str) -> Fut<'a, bool> {
         Box::pin(async move { let w = self.0.world_read().await; w.room(room).is_some_and(|r| r.members.iter().any(|m| m.strip_prefix(super::world::THREAD) == Some(thread) || w.bot(m).is_some_and(|b| b.thread == thread))) })
     }
-    fn methods(&self) -> &'static [&'static str] { &["bots.create", "bots.edit", "bots.delete", "bots.say", "bots.room", "bots.room_keep", "bots.room_delete", "bots.post", "bots.remember", "bots.forget", "bots.space", "bots.uber", "bots.routine", "bots.routine_delete", "bots.routine_run", "bots.hook", "bots.hook_token", "bots.hook_revoke", "bots.pin", "bots.uber_home", "bots.uber_join", "bots.projects", "bots.project_state", "rules.set", "rules.drop", "board.set", "board.drop"] }
+    fn methods(&self) -> &'static [&'static str] { &["bots.create", "bots.edit", "bots.delete", "bots.say", "bots.room", "bots.room_keep", "bots.room_delete", "bots.post", "bots.remember", "bots.forget", "bots.space", "bots.uber", "bots.routine", "bots.routine_delete", "bots.routine_run", "bots.routine_again", "bots.hook", "bots.hook_token", "bots.hook_revoke", "bots.pin", "bots.uber_home", "bots.uber_join", "bots.projects", "bots.project_state", "rules.set", "rules.drop", "board.set", "board.drop"] }
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let b = &self.0;
@@ -984,7 +984,8 @@ impl RpcHandler for Rpc {
                 "bots.hook" => b.hook_new(id, p).await,
                 "bots.hook_token" => b.hook_token(id, p).await,
                 "bots.hook_revoke" => { let _tx = b.tx_lock().await; let hid = gs(p, "hook"); if !b.world_read().await.hooks.contains_key(hid) { return vec![err(id, "no such webhook")] } let now = now_s(); let r = b.commit_reply(id, vec![json!({"$":"HookSet","id":hid,"bot":"","name":"","revoked":true,"at":now})]).await; super::hooks::forget(&b.hub.cfg.home, hid); r }
-                "bots.routine_run" => b.routine_run(id, gs(p, "routine")).await,
+                "bots.routine_run" => b.routine_run(id, gs(p, "routine"), None).await,
+                "bots.routine_again" if human(who,p).is_some() && p["last"].is_u64() => b.routine_run(id, gs(p,"routine"), p["last"].as_u64()).await,
                 "bots.pin" => b.pin(id, p).await,
                 "bots.uber_home" => b.uber_home(id).await,
                 "bots.uber_join" => b.uber_join(id, gs(p, "uid")).await,
