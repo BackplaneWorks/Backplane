@@ -845,6 +845,14 @@ fn devices_inner(st: &State, session: &Value, info: &Value, with_headings: bool)
         }
     }
     let mut rest = vec![];
+    let err = draft(session, "@revoke.err");
+    if !err.is_empty() { rest.push(row_tone("Revoke", err, "bad")) }
+    for id in list["pendingRevokes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let device = list["devices"].as_array().into_iter().flatten().find(|d| d["id"] == id);
+        let label = device.map_or("Pairing link", |d| s(d, "name"));
+        let action = if device.is_some() { "device-revoke" } else { "device-uninvite" };
+        rest.push(row(label, "Blocked until restart. Save the revocation to keep it blocked.", vec![btn("Try again", action, id, false)]));
+    }
     let e = draft(session, "@lan.err");
     if !e.is_empty() { rest.push(row_tone("Local network", e, "bad")) }
     // the paired devices (a revoked one is kept in the registry, and would only bury these)
@@ -989,8 +997,7 @@ pub fn device_act(action: &str, value: &str) -> Option<Value> {
             };
             json!({"drafts": {"@lan.err": err}})
         }
-        "device-revoke" => { crate::net::start::revoke("revoke", value); json!({}) }
-        "device-uninvite" => { crate::net::start::revoke("uninvite", value); json!({}) }
+        "device-revoke" | "device-uninvite" => json!({"drafts": {"@revoke.err": crate::net::start::revoke(action, value).err().unwrap_or("")}}),
         "device-share-revoke" => json!({"drafts": {"@share.err": crate::files::share::revoke_now(value).err().map_or(String::new(), |e| format!("Could not revoke that share: {e}."))}}),
         _ => return None,
     })
@@ -2685,6 +2692,14 @@ mod tests {
         let f: Vec<_> = r.iter().filter(|x| x["fold"] == true).map(|x| (s(x, "label"), s(x, "note"))).collect();
         assert_eq!(f, [("Set up hub", "127.0.0.1:1 · 1 of 2 done"), ("Set up hub", "127.0.0.1:2 · 1 of 2 done")], "two machines of one name are two folds");
         assert!(r[4..].iter().all(|x| x["adv"] == true) && r.iter().filter(|x| s(&x["buttons"][0], "action") == "machine-steps-hide").count() == 3, "every step keeps its buttons");
+    }
+    #[test] fn unsaved_revocations_show_the_error_and_both_retries() {
+        let rows = devices_inner(&st(&[]), &json!({"drafts":{"@revoke.err":"save failed"}}),
+            &json!({"devices":{"pendingRevokes":["a","b"],"devices":[{"id":"a","name":"Phone","revoked":true}]}}), true);
+        assert!(rows.iter().any(|r| r["tone"] == "bad" && r["note"] == "save failed"));
+        for (action, id) in [("device-revoke","a"), ("device-uninvite","b")] {
+            assert!(rows.iter().any(|r| r["buttons"][0]["action"] == action && r["buttons"][0]["value"] == id));
+        }
     }
     #[test] fn a_used_link_is_left_out_only_when_its_own_device_is_listed() {
         let r = devices_inner(&st(&[]), &json!({"drafts": {}}), &json!({"devices": {"devices": [{"id": "d1", "name": "Phone"}], "invitations": [

@@ -59,11 +59,25 @@ pub fn settle_revoke(hub: &Hub, ar: &dyn AuthRoute, op: &str, j: &serde_json::Va
     hub.close_clients(&close);
     if let Some(link) = unpeer { ar.unpeer(&link) }
 }
-/// Settings → Devices: `op` is "revoke" (a device id) or "uninvite" (an invitation id), acted on as POST /auth/revoke acts on it.
-pub fn revoke(op: &str, id: &str) {
-    let Some(routes) = routes() else { return };
-    let j = if op == "uninvite" { routes.reg.uninvite(id) } else { routes.reg.revoke(id) };
-    if let Some((hub, ar)) = HUB.get().and_then(std::sync::Weak::upgrade).and_then(|h| h.auth_route().map(|a| (h, a))) { settle_revoke(&hub, ar.as_ref(), op, &j) }
+pub fn revoke(action: &str, id: &str) -> Result<(), &'static str> {
+    let hub = HUB.get().and_then(std::sync::Weak::upgrade).ok_or("Device registry unavailable.")?;
+    revoke_on(&hub, action, id)
+}
+
+pub(super) fn revoke_on(hub: &Hub, action: &str, id: &str) -> Result<(), &'static str> {
+    let reg = registry(&hub.cfg.home).ok_or("Device registry unavailable.")?;
+    let ar = hub.auth_route().ok_or("Device registry unavailable.")?;
+    let (op, j) = match action {
+        "device-uninvite" => ("uninvite", reg.uninvite(id)),
+        "device-revoke" => ("revoke", reg.revoke(id)),
+        _ => return Err("Unknown device action."),
+    };
+    settle_revoke(hub, ar.as_ref(), op, &j);
+    match j["error"].as_str() {
+        Some("storage_unavailable") => Err("Could not save the revocation. Free disk space or check file permissions and retry before restarting the hub."),
+        Some(_) => Err("Could not find that device or pairing link."),
+        None => Ok(()),
+    }
 }
 
 /// `tailnet`: this hub uses Tailscale (started without --no-tailscale): it names itself by its MagicDNS name and pairs with
@@ -141,6 +155,48 @@ pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: b
 mod tests {
     use super::*;
     use crate::api::Pairing;
+    #[tokio::test]
+    async fn revoke_write_failure_closes_now_reports_and_retries() {
+        use crate::{api::{Caller, RpcHandler}, hub::{Cfg, Out}, net::devicespage::DevicesPage, presenter::Canned};
+        use serde_json::json;
+        let dir = crate::plat::tmp::dir("net-revoke-write");
+        std::fs::write(dir.join("token"), "roottoken").unwrap();
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let (reg, routes) = open(&dir, "127.0.0.1", 3799).unwrap();
+        hub.set_pairing(reg.clone(), Arc::new(Wired { routes, hub: Arc::downgrade(&hub) }));
+        let caller = Caller { gen: "test".into(), client: 1 };
+        for (client, action) in [(81, "device-revoke"), (82, "device-uninvite"), (83, "device-uninvite")] {
+            let inv = reg.create(&["https://example.com".to_string()]);
+            let code = inv["code"].as_str().unwrap();
+            let used = client != 83;
+            let mut outbox = hub.attach(client);
+            let dev = if used { reg.enroll("test", code, "Phone") } else { json!({}) };
+            let token = dev["token"].as_str().unwrap_or("");
+            if used { assert_eq!(reg.resolve(token, client, "/ws"), token); }
+            let id = if action == "device-revoke" { &dev["id"] } else { &inv["id"] };
+            let params = json!({"action":action,"value":id});
+            let file = dir.join("devices-v1.json");
+            let saved = dir.join("saved");
+            std::fs::rename(&file, &saved).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            let reply = DevicesPage.call(&hub, &caller, &json!(1), "devices.page.act", &params).await;
+            assert_eq!(reply[0]["ok"], false);
+            assert!(reply[0]["error"].as_str().unwrap().contains("save the revocation"));
+            assert_eq!(&reg.list()["pendingRevokes"][0], id);
+            if used {
+                assert!(matches!(outbox.try_recv(), Ok(Out::Close)));
+                assert!(!reg.active(client));
+                assert!(!reg.holds(token));
+            } else { assert_eq!(reg.enroll("test", code, "Phone")["error"], "revoked_code"); }
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::rename(saved, file).unwrap();
+            assert_eq!(DevicesPage.call(&hub, &caller, &json!(2), "devices.page.act", &params).await[0]["ok"], true);
+            assert!(reg.list()["pendingRevokes"].is_null());
+            let disk = Registry::open(&dir, "roottoken").unwrap();
+            if used { assert!(!disk.holds(token)); }
+            else { assert_eq!(disk.enroll("test", code, "Phone")["error"], "revoked_code"); }
+        }
+    }
     /// The Settings door and the HTTP door share `settle_revoke`: a device's live connection is told to close, on either kind of revoke, and a used machine invite's link goes.
     #[tokio::test] async fn pair_settings_revoke_closes_the_devices_connection_and_removes_the_link() {
         use crate::{hub::{Cfg, Out}, presenter::Canned};
