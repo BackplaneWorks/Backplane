@@ -22,7 +22,7 @@ Board := PCBServer.GetPCBBoardByPath(Path);          // IPCB_Board (must be load
 Prj.DM_AddSourceDocument(Path);
 ```
 Never target `DM_FocusedDocument`, `GetCurrentPCBBoard`, `GetCurrentSchDocument`, or `Client.CurrentView`.
-**Save pitfall**: only `SD.DoFileSave('')` writes background docs; `DoFileSave(SD.Kind)`, `DoSafeChangeFileNameAndSave` (existing docs), and `WorkspaceManager:SaveObject` silently write nothing (first two clear `Modified`).
+**Save pitfall**: only `SD.DoFileSave('')` writes background docs; `DoFileSave(SD.Kind)`, `DoSafeChangeFileNameAndSave` (existing docs), and `WorkspaceManager:SaveObject` silently write nothing (first two clear `Modified`). Check the file's mtime after saving if in doubt.
 
 ## Compiled project (netlist & ERC)
 ```pascal
@@ -42,17 +42,17 @@ Units: `MilsToCoord`/`CoordToMils` (`MMsToCoord`/`CoordToMMs`); `Point(X,Y)` →
 - Props: Component (`Designator.Text`, `Comment.Text`, `LibReference`, `SourceLibraryName`, `Location`, `Orientation` `eRotate0/90/180/270`, `MoveByXY`, `MoveToXY`, `RotateBy90`); Footprint (`eImplementation`, `ModelType='PCBLIB'`, `IsCurrent` → `ModelName`); Wire (`VerticesCount`, `Vertex(1..N)`, `InsertVertex`, `SetState_Vertex`); Label/Power (`Text`, `Location`, `Style:=ePowerGndPower`, `ShowNetName`, `Orientation`).
 ```pascal
 SchServer.ProcessControl.PreProcess(Sch, '');
-// modify: SCHM_BeginModify / SCHM_EndModify to Obj.I_ObjectAddress (c_BroadCast, c_NoEventData)
+// modify: SchServer.RobotManager.SendMessage(Obj.I_ObjectAddress, c_BroadCast, SCHM_BeginModify/SCHM_EndModify, c_NoEventData)
 // add: SchServer.SchObjectFactory(eWire, eCreate_Default) -> Sch.RegisterSchObjectInContainer(Obj)
-//   + SendMessage(Sch.I_ObjectAddress, c_BroadCast, SCHM_PrimitiveRegistration, Obj.I_ObjectAddress)
-// delete: Sch.RemoveSchObject(Obj) + same SCHM_PrimitiveRegistration
+//   + SchServer.RobotManager.SendMessage(Sch.I_ObjectAddress, c_BroadCast, SCHM_PrimitiveRegistration, Obj.I_ObjectAddress)
+// delete: Sch.RemoveSchObject(Obj) + same SchServer.RobotManager.SendMessage(..., SCHM_PrimitiveRegistration, ...)
 SchServer.ProcessControl.PostProcess(Sch, ''); Sch.GraphicallyInvalidate;
 ```
 Background-safe. `LoadComponentFromLibrary(LibRef, LibPath)`: register → `MoveToXY` → set `SourceLibraryName` (else `*`) → set fresh 8-char `UniqueId` inside `SCHM_BeginModify`/`EndModify` (shared `UniqueId` merges parts; `Sch:ResetUniqueIds` raises a dialog). `.SchLib`: `Lib.SchLibIterator_Create`.
 
 ## Board objects
 Units: `MMsToCoord`/`CoordToMMs`, `MilsToCoord`/`CoordToMils`; absolute coords relative to `Board.XOrigin, Board.YOrigin`.
-- Iterators: `Board.BoardIterator_Create` (`AddFilter_ObjectSet`, `AddFilter_LayerSet(AllLayers)`, `AddFilter_Method(eProcessAll)`); `Board.SpatialIterator_Create` (`AddFilter_Area(X1,Y1,X2,Y2)`); `Board.GetPcbComponentByRefDes('R1')`.
+- Iterators: `It := Board.BoardIterator_Create` (`AddFilter_ObjectSet`, `AddFilter_LayerSet(AllLayers)`, `AddFilter_Method(eProcessAll)`, `FirstPCBObject`/`NextPCBObject`, `Board.BoardIterator_Destroy(It)`); `SIt := Board.SpatialIterator_Create` (`AddFilter_Area(X1,Y1,X2,Y2)`, `Board.SpatialIterator_Destroy(SIt)`); `Board.GetPcbComponentByRefDes('R1')`.
 - Kinds: `eComponentObject`, `eTrackObject`, `eArcObject`, `eViaObject`, `ePadObject`, `eFillObject`, `eRegionObject`, `ePolyObject`, `eTextObject`, `eNetObject`, `eRuleObject`, `eViolationObject`, `eComponentBodyObject`, `eConnectionObject`.
 - Layers: `eTopLayer`, `eBottomLayer`, `eMidLayer1..`, `eTopOverlay`, `eBottomOverlay`, `eMechanical1..`; `Layer2String(L)`.
 - Props: Component (`Name.Text`, `Comment.Text`, `Pattern`, `x`, `y`, `Rotation`, `Layer`, `MoveToXY`); Track (`X1 Y1 X2 Y2 Width Layer Net`); Via (`x y Size HoleSize LowLayer HighLayer Net`); Pad (`Name`, `Component`, `Net`, `x`, `y`); Any (`Descriptor`, `Net`, `InPolygon`, `BoundingRectangle`).
@@ -81,9 +81,11 @@ SD := Client.OpenNewDocument('SCHLIB', '', 'X.SchLib', False); SD.DoSafeChangeFi
 // Symbol: eSchComponent (CurrentPartID:=1; DisplayMode:=0; PartCount:=1; LibReference; Designator.Text; Comment.Text)
 //   + ePin (Designator, Name, Electrical: eElectricInput/Output/IO/Passive/Power/OpenCollector/OpenEmitter/HiZ, PinLength, Location, Orientation, OwnerPartId, OwnerPartDisplayMode)
 //   + Comp.AddSchImplementation (ModelName, ModelType:='PCBLIB', AddDataFileLink('FP','Lib.PcbLib','PCBLIB'), IsCurrent:=True)
-//   -> Lib.AddSchComponent(Comp) + SCHM_PrimitiveRegistration
+//   -> Lib.AddSchComponent(Comp); SchServer.RobotManager.SendMessage(nil, c_BroadCast, SCHM_PrimitiveRegistration, Comp.I_ObjectAddress);
+//   Lib.RemoveSchComponent(Old);
 // Footprint: FP := PCBServer.CreatePCBLibComp; FP.Name := 'FP'; FP.Height := ...; Lib.RegisterComponent(FP);
 //   FP.AddPCBObject(Pad) + PCBM_BoardRegisteration on FP.I_ObjectAddress
+//   Lib.GetComponentByName('FP'); Lib.RemoveComponent(FP); Lib.CurrentComponent := FP;
 //   Body := PCBObjectFactory(eComponentBodyObject,...); Body.SetOutlineContour(PCBContourFactory);
 //   Body.Model := Body.ModelFactory_CreateExtruded(MinZ,MaxZ,Color) // or ModelFactory_FromFilename(Step,False) + SetState_FromModel
 ```
@@ -96,9 +98,9 @@ SD := Client.OpenNewDocument('SCHLIB', '', 'X.SchLib', False); SD.DoSafeChangeFi
 - **Outline**: draw mechanical tracks, select only them, run `PCB:PlaceBoardOutline` `MODE=BOARDOUTLINE_FROM_SEL_PRIMS` (direct `Board.BoardOutline` edits do nothing).
 - **Pad nets**: must call both `Pad.Net := Net` and `Net.AddPCBObject(Pad)` or net vanishes on reload.
 - **Selection**: `Obj.Selected := True` (`Board.SelectecObjectCount`); `PCB:RunQuery` `Apply=True|Expr=...|Select=True|Mask=False|Zoom=False`; `PCB:DeSelect` `Scope=All`.
-- **Situs**: `PCB:Autoroute` `Action=Start` (modal), `BetweenSelectedComponents`, `OnSelectedComponents`. Selective nets: add priority-1 `eRule_RoutingLayers` (`Scope1Expression := 'Not (InNet(''A'') or InNet(''B''))'`, all `RoutingLayers[L]:=False`), route, delete rule. Unrouted = `eConnectionObject`.
+- **Situs**: `PCB:Autoroute` `Action=Start` (modal), `BetweenSelectedComponents`, `OnSelectedComponents` (no dialog). Avoid `Net`/`Connection`/`Component`/`Area` (interactive: wait for click) and `NetClass`/`ComponentClass` (chooser dialog). Selective nets: add priority-1 `eRule_RoutingLayers` (`Scope1Expression := 'Not (InNet(''A'') or InNet(''B''))'`, all `RoutingLayers[L]:=False`), route, delete rule. Unrouted = `eConnectionObject`.
 - **ActiveRoute** (`ActiveRouteOptions:ActiveRouteCmd`/`PCB:AutorouteEx`): needs mouse selection + panel `.scmd`.
-- **Polygon**: `ePolyObject` (`Layer`, `Net`, `PolyHatchStyle:=ePolySolid`, `PourOver`, `RemoveDead`, `PointCount:=N`, `Segments[0..N]` `TPolySegment`/`ePolySegmentLine` closed) → add → `Poly.Rebuild` (repour inside `PCBM_BeginModify`/`EndModify`).
+- **Polygon**: `ePolyObject` (`Layer`, `Net`, `PolyHatchStyle:=ePolySolid`, `PourOver`, `RemoveDead`, `PointCount:=N`, `Segments[0..N]:=Seg` where `Seg:=TPolySegment; Seg.Kind:=ePolySegmentLine; Seg.vx/vy`, last closing on first) → add → `Poly.Rebuild` (repour inside `PCBM_BeginModify`/`EndModify`).
 - **`BpExpect` dialogs**:
   - ECO: `"Component Links"` (if unlinked) → `"Engineering Change Order"` (`Validate Changes`, `Execute Changes`, `Close`); single-button `"Information"` auto-clicked; `pcb_update_from_sch.pas` fails unsaved if diffs remain.
   - Situs: `"Situs Routing Strategies"` (`Route All`).

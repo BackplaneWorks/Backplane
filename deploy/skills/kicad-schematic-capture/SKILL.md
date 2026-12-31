@@ -11,7 +11,7 @@ All ops run via `kicad_edit {path, ops}` on root `.kicad_sch` (or a sub-sheet's 
 
 ## Wiring rules (hard)
 - **Never use `global_label` on any sheet** (not between blocks, not for power).
-- Wire nearby pins, passives, pull-ups/downs, and decoupling directly. Use local `label` for cross-sheet-block signals (matching names connect on that sheet).
+- Wire nearby pins, passives, pull-ups/downs, and decoupling directly. Use local `label` for signals between blocks on the same sheet (matching names connect on that sheet only).
 - Use `bus` + `bus_entry` breakouts (locally labelled member wires) for SPI, I2C, UART, GPIO banks, address/data, and multi-channel groups.
 - Route inter-sheet signals via parent `sheet` pins + matching child `hierarchical_label` (and hierarchical buses).
 - Give every rail a KiCad power symbol via `power` (`power:GND`, `power:+3V3`, `power:+5V`, `power:VDD`, `power:VBUS`)—never text labels.
@@ -23,12 +23,12 @@ All ops run via `kicad_edit {path, ops}` on root `.kicad_sch` (or a sub-sheet's 
 3. **Partition 5–10 blocks** in signal-flow order (power entry → regulators → MCU/main IC → peripherals → connectors), main part at `[0, 0]`.
 4. **Save `plan.json` beside the schematic and pass by path (`plan: "/abs/.../plan.json"`)** instead of re-sending large inline JSON on every call. Check incrementally with `{plan_check: {plan, expect, partial: true}}`.
 5. **Final offline check**: `{plan_check: {plan, expect}}` → `PLAN CLEAN` (`clean: true`). Fix every `text_tight` and easily cured `wire_cross`/`wire_detour`/`wire_long` advice. (`layout: true` shows block sizes/rows; `nets: true` dumps netlist.)
-6. **Draw in one commit**: `{plan_apply: {plan, expect}}` (`create: true` for new file; `clear: false` keeps existing content). Refused atomically on any finding.
+6. **Draw in one commit**: `{plan_apply: {plan, expect}}` (`create: true` for new file; on an existing sheet it clears the old drawing by default—pass `clear: false` to keep it). Refused atomically on any finding.
 7. **Verify saved file**: ensure zero `global_label`s → `{audit: {}}` (`AUDIT CLEAN`, 0 ERC errors/warnings) → `{nets: {expect}}` (`NETLIST MATCHES`).
 8. **Render only when clean**: `{render: {}}` returns full sheet + zoomed block PNGs. Inspect every image; fix issues in `plan.json` and re-`plan_apply` (avoid ad-hoc `move`/`add` patches that next `plan_apply` wipes).
 9. **Report**: path, ERC, netlist match, visual check, and any liberties/pin-type edits.
 
-## Plan schema (details & worked patterns in `references/plan-format.md`)
+## Plan schema (read `references/plan-format.md` before your first block)
 ```json
 {
   "paper": "auto", "title": "Board", "rev": "A", "company": "...", "comments": ["summary"],

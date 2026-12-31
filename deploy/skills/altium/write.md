@@ -29,16 +29,16 @@ Generates IPC-7351B nominal lands, silk (0.2 mm copper clearance + pin 1 dot), a
 
 | `package` | fields (mm) |
 |---|---|
-| `chip` | `size` `"0201"`..`"2512"` (or `body [l,w]` + `terminal`), `kind` resistor/capacitor/inductor |
-| `soic`/`sop`/`tssop`/`msop`/`ssop` | `pins` (even), `pitch`, `span`, `body [w,l]`, `foot`, `lead`, `height` |
+| `chip` | `size` `0201`/`0402`/`0603`/`0805`/`1206`/`1210`/`1812`/`2010`/`2512` (or `body [l,w]` + `terminal`), `kind` resistor/capacitor/inductor |
+| `soic`/`sop`/`tssop`/`msop`/`ssop` | `pins` (even), `pitch`, `span` (lead tip-to-tip), `body [w,l]`, `foot` (lead length), `lead` (lead width), `height` |
 | `sot23` | `pins` 3/5/6 (JEDEC defaults; overrides allowed) |
-| `qfn`/`dfn` | `pins` (or `nx`,`ny`), `pitch`, `body [x,y]`, `term`, `lead`, `ep [w,h]` (last pin) |
+| `qfn`/`dfn` | `pins` (or `nx`,`ny`), `pitch`, `body [x,y]`, `term` (terminal length), `lead` (width), `ep [w,h]` (last pin) |
 | `header` | `rows`, `pins`/`cols`, `pitch` (2.54), `drill`, `pad` (pin 1 square, along rows) |
 | `custom` | `pads: [{number,x,y,w,h,shape: rect|round|roundrect|oct, rotation,hole,slot,plated,layer: top|bottom}]`, `body [w,l]` |
 
 ## `schlib`: `{"path", "symbols": [...], "remove": [names]}`
 Fields: `name`, `description`, `designator`, `comment` (default `name`), `footprint` (name or list; auto-links same-call `pcblib` else `footprint_library`), `parameters`.
-Modes: (1) **Pins by side**: `pins: [{number,name,side: left|right|top|bottom,type,part,inverted,clock,hidden,description}]` (100 mil spacing; `{"gap":true,"side":"left"}`; `part` 2,3… multi-part); (2) **Template**: `"template"`: `resistor`|`capacitor`|`inductor`|`diode`(A,K)|`led`; (3) **Pins at points**: `at [x,y]`, `points left|right|up|down`, `length` (200) + `shapes: [{kind: rect|line|polygon|arc|ellipse|text, filled, part}]`.
+Modes: (1) **Pins by side**: `pins: [{number,name,side: left|right|top|bottom,type,part,inverted,clock,hidden,description}]` (100 mil spacing; `{"gap":true,"side":"left"}`; `part` 2,3… multi-part); (2) **Template**: `"template"`: `resistor`|`capacitor`|`inductor`|`diode`(A,K)|`led`; (3) **Pins at points**: `at [x,y]`, `points left|right|up|down`, `length` (200) + `shapes: [{kind: rect(from,to)|line(points)|polygon(points)|arc(center,radius,start,end)|ellipse(center,rx,ry)|text(at,text), filled, part}]`.
 Pin `type`: `input`, `output`, `io`, `passive` (default), `power`, `open_collector`, `open_emitter`, `hiz`.
 
 ## `schdoc`: `{"path", "size", ...}`
