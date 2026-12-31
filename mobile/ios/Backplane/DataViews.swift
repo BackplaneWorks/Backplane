@@ -3879,6 +3879,9 @@ struct DataEntryRow: View {
                         Button(Tr.t("Restore"), role: .destructive) { Task { await client.restore(thread, r) } }
                         Button(Tr.t("Cancel"), role: .cancel) {}
                     } message: { r in Text(r.info + "\n" + Tr.t("Restoring makes a new commit. The project as it is now is kept as a commit too.")) }
+                    if !entry.launched.isEmpty {
+                        DataLaunchedPills(client: client, thread: thread, items: entry.launched)
+                    }
                     HStack(spacing: 6) {
                         // spoken: the mic, and how sure the engine was (edited when typed in); just sent by voice: Undo, for a moment
                         if let v = entry.voice {
@@ -3917,6 +3920,9 @@ struct DataEntryRow: View {
                         DataFileChip(name: f.name)
                         DFileActions(file: file, thread: thread)
                     }
+                }
+                if !entry.launched.isEmpty {
+                    DataLaunchedPills(client: client, thread: thread, items: entry.launched)
                 }
                 if !entry.live { HStack(spacing: 8) { Text(dStamp(entry.at)).dmono(12).foregroundStyle(BackplaneDesign.faint) }.dChromeCap() }
             }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { if !selecting { menu() } }.modifier(DReplySwipe(ref: replyRef, on: !selecting, reply: reply))
@@ -4118,6 +4124,37 @@ struct DataPushBar: View {
 
 /// A mailroom push card: one update, or a burst of them in one card. A hairline card on the panel colour, a small square and a word for what it
 /// is, the hub's Markdown drawn as a reply's is (never a raw mark), its links as pills that wrap, and one line once it was read.
+struct DataLaunchedPills: View {
+    let client: DataClient
+    let thread: String
+    let items: [DLaunchedThread]
+    var body: some View {
+        let pills = DLaunchedThread.dedupe(items)
+        if !pills.isEmpty {
+            FlowRow(spacing: 6) {
+                ForEach(pills) { item in
+                    Button {
+                        let raw = item.openUrl
+                        if let u = URL(string: raw) ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) {
+                            client.openLink(u, thread: thread)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.accent)
+                            Text(item.displayLabel).dmono(11).lineLimit(1).truncationMode(.tail)
+                            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold)).opacity(0.7)
+                        }
+                        .foregroundStyle(BackplaneDesign.text)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                        .contentShape(Capsule())
+                    }.buttonStyle(.plain).accessibilityIdentifier("data.entry.launched")
+                }
+            }.padding(.top, 2)
+        }
+    }
+}
+
 struct DataPushCard: View {
     let client: DataClient
     let thread: String

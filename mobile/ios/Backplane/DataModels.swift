@@ -145,6 +145,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var term: DTermInfo?   // a chat terminal (feature `terms`, kind "term")
     var handoff: DHandoff?   // a `/give` received (kind "handoff"): its card
     var push: DPush?         // mailroom push notification card (data/1 `push`)
+    var launched: [DLaunchedThread] = []   // threads kicked off by `thread_launch` in this turn (data/1 `launched`)
     var attachments: [DAttachment] = []
     var images: [String] = []   // the images a reply names (feature replyImages): drawn where they are named, read with message.image
     var replyTo: DReplyTo?   // the person's reply to a message (data/1 `replyTo`): the chip over the bubble
@@ -163,7 +164,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var localImages: [Data] = []   // the pictures of a message this phone is sending (JPEG), shown before the hub has them
     var attached: [DAttachedFile] = []   // the files (not pictures) a person's message carries (data/1 `attached`): chips in the bubble
     var replyParam: [String: String]?   // the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
-    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs, links, imageEntry }
+    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, launched, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs, links, imageEntry }
     init(id: String, kind: String, text: String, at: Int, clientId: String? = nil, live: Bool = false) {
         self.id = id; self.kind = kind; self.text = text; self.at = at; self.clientId = clientId; self.live = live
     }
@@ -179,6 +180,7 @@ struct DEntry: Codable, Equatable, Identifiable {
         term = try? c.decode(DTermInfo.self, forKey: .term)
         handoff = try? c.decode(DHandoff.self, forKey: .handoff)
         push = try? c.decode(DPush.self, forKey: .push)
+        launched = DLaunchedThread.dedupe((try? c.decode([DLaunchedThread].self, forKey: .launched)) ?? [])
         attachments = (try? c.decode([DAttachment].self, forKey: .attachments)) ?? []
         attached = (try? c.decode([DAttachedFile].self, forKey: .attached)) ?? []
         images = (try? c.decode([String].self, forKey: .images)) ?? []
@@ -195,6 +197,56 @@ struct DEntry: Codable, Equatable, Identifiable {
     }
     /// The message's reference words of every kind by the word as written (docs/PHONE-DATA.md, Pills).
     var pills: [String: DWordRef] { refs.isEmpty ? [:] : Dictionary(refs.map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }
+}
+
+/// A thread kicked off by `thread_launch` during a turn (data/1 `launched`), shown as a compact clickable pill.
+struct DLaunchedThread: Codable, Equatable, Hashable, Identifiable {
+    var threadId: String
+    var title: String = ""
+    var projectId: String = ""
+    var projectName: String = ""
+    var machine: String = ""
+    var label: String = ""
+    var url: String = ""
+    var replyTo: String = ""
+    var at: Int = 0
+    var id: String { threadId }
+    enum CodingKeys: String, CodingKey { case threadId, title, projectId, projectName, machine, label, url, replyTo, at }
+    init(threadId: String, title: String = "", projectId: String = "", projectName: String = "", machine: String = "", label: String = "", url: String = "", replyTo: String = "", at: Int = 0) {
+        self.threadId = threadId; self.title = title; self.projectId = projectId; self.projectName = projectName
+        self.machine = machine; self.label = label; self.url = url; self.replyTo = replyTo; self.at = at
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        threadId = c.str(.threadId); title = c.str(.title); projectId = c.str(.projectId); projectName = c.str(.projectName)
+        machine = c.str(.machine); label = c.str(.label); url = c.str(.url); replyTo = c.str(.replyTo); at = c.int(.at)
+    }
+    var displayLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        let p = projectName.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "%"))
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base: String = (!p.isEmpty && !t.isEmpty) ? "%\(p) · \(t)" : (!t.isEmpty ? t : (!p.isEmpty ? "%\(p) · \(tid)" : tid))
+        let m = machine.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "~"))
+        return m.isEmpty ? base : "\(base) · ~\(m)"
+    }
+    var openUrl: String {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        return u.isEmpty ? "backplane://thread/\(threadId.trimmingCharacters(in: .whitespacesAndNewlines))" : u
+    }
+    static func dedupe(_ items: [DLaunchedThread]) -> [DLaunchedThread] {
+        var seen: Set<String> = []
+        var out: [DLaunchedThread] = []
+        for item in items {
+            let tid = item.threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !tid.isEmpty, seen.insert(tid).inserted else { continue }
+            var clean = item
+            clean.threadId = tid
+            out.append(clean)
+        }
+        return out
+    }
 }
 
 /// A resolved word of a message or a draft (data/1 `refs`, `mentions.resolve`; docs/PHONE-DATA.md, Pills): `word` is the word as written with its

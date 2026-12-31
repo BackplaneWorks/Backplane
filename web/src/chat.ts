@@ -151,6 +151,8 @@ export interface EntryHandoff {
   git_status?: string;
   patch_path?: string;
 }
+import { dedupeLaunchedThreads, type LaunchedThread } from "./launched";
+export { dedupeLaunchedThreads, launchedThreadLabel, type LaunchedThread } from "./launched";
 export interface EntryItem {
   id: string;
   h?: string;
@@ -174,6 +176,7 @@ export interface EntryItem {
   tool?: EntryTool;
   ask?: EntryAsk;
   push?: EntryPush;
+  launched?: LaunchedThread[];
   replyTo?: { id: string; quote: string };
   refs?: MessageRef[];
   /** What `message.image` is asked with for a message of a linked machine. */
@@ -1835,6 +1838,7 @@ export class ChatView {
       e.files?.length ?? 0,
       e.refs?.length ?? 0,
       e.replyTo?.id ?? "",
+      e.launched?.map((l) => `${l.threadId}:${l.label ?? l.title}`).join(",") ?? "",
       e.push ? `push:${JSON.stringify(e.push.items.map(i => i.project))}:${e.push.acked ? 1 : 0}:${this.expandedPush.has(e.id) ? 1 : 0}:${this.expandedPush.has(`acked:${e.id}`) ? 1 : 0}:${Array.from(this.expandedPush).filter((k) => k.startsWith(`${e.id}:`)).length}` : "",
       delState,
       canDel,
@@ -2752,6 +2756,34 @@ export class ChatView {
         imgs.appendChild(frame);
       }
       row.appendChild(imgs);
+    }
+
+    const launched = dedupeLaunchedThreads(entry.launched);
+    if (launched.length > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "bp-launched-row" + (entry.kind === "user" ? " is-user" : "");
+      wrap.setAttribute("data-testid", "entry-launched-row");
+      for (const item of launched) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bp-push-pill bp-launched-pill";
+        btn.setAttribute("data-testid", "entry-launched-pill");
+        btn.setAttribute("data-thread-id", item.threadId);
+        btn.title = item.label;
+        const branch = makeTinyIcon(["M6 3v12", "M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6z", "M18 9a9 9 0 0 1-9 9"]);
+        branch.classList.add("bp-launched-branch");
+        const word = document.createElement("span");
+        word.className = "bp-push-link-word";
+        word.textContent = item.label;
+        const arrow = makeTinyIcon(["M7 17 17 7", "M7 7h10v10"]);
+        btn.append(branch, word, arrow);
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this.cb.onOpenLink?.(item.url);
+        });
+        wrap.appendChild(btn);
+      }
+      row.appendChild(wrap);
     }
 
     row.appendChild(this.makeEntryActions(entry, entry.kind === "user", prevUserAt));
