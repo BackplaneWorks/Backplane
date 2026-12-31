@@ -25,7 +25,7 @@ A tracked export is stored in git again at every change and sent to viewers. Mea
 - Repeated parts: instances of one linked `.sc`. Repeated features: patterns. Never copied bodies.
 - Several parameters: one `solidcraft_batch {coalesce_parameters:true}`, so one rebuild.
 - Small replies: `verbose:false`, `solidcraft_measure {summary:true}`, `solidcraft_body_topology {faces:"cylinders"}` for holes, `solidcraft_inspect_design {timeline:"summary", bodies:"names"}`, sketches by name only.
-- Pictures: only the `views` that show the change. No PNGs in the project unless asked.
+- Pictures: only the `views` that show the change. `solidcraft_screenshot` with `source:"model", grid:false` (the grid made one iso view 553 KB instead of 31). No PNGs in the project unless asked.
 
 ## Loop
 
