@@ -20,12 +20,19 @@ fn mine() -> &'static str { static M: std::sync::OnceLock<String> = std::sync::O
 #[cfg(windows)] fn born(pid: u32) -> Option<String> { crate::plat::proc::start_time(pid).map(|t| t.to_string()) }
 
 /// Makes the lock file with this hub's name in it; false when there is one already.
-pub fn take(p: &Path) -> bool {
-    use std::io::Write;
+pub fn take(p: &Path) -> bool { try_take(p).unwrap_or(false) }
+/// `take`, with an error where no lock can be made at all (a project that is read-only, a full disk): waiting for it would bring nothing.
+pub fn try_take(p: &Path) -> std::io::Result<bool> {
+    use std::io::{ErrorKind, Write};
     #[cfg(test)] crate::agents::proc::tests::note(p, "write");
-    let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).open(p) else { return false };
-    if writeln!(f, "{}", mine()).is_err() { drop(f); let _ = std::fs::remove_file(p); return false }
-    true
+    let mut f = match std::fs::OpenOptions::new().write(true).create_new(true).open(p) {
+        Ok(f) => f,
+        // (Windows refuses a name whose file is just being removed: that one is there still)
+        Err(e) if e.kind() == ErrorKind::AlreadyExists || cfg!(windows) && e.kind() == ErrorKind::PermissionDenied => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if let Err(e) = writeln!(f, "{}", mine()) { drop(f); let _ = std::fs::remove_file(p); return Err(e) }
+    Ok(true)
 }
 /// Lets go of a lock of `take`'s, when it is still this hub's.
 pub fn release(p: &Path) {
