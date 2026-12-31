@@ -12,6 +12,9 @@ mod uplink;
 pub struct Requests<S> {
     socket: S,
     greeted: bool,
+    /** when the hub was last heard on this connection, and what is waited for (silence.rs) */
+    pub heard: Option<crate::silence::Heard>,
+    pub silence: crate::silence::Silence,
     z: Option<uplink::Encoder>,
     unsendable: std::collections::VecDeque<u64>,
 }
@@ -23,7 +26,7 @@ pub const TEXT_MAX: usize = REQUEST_MAX - (32 << 10);
 /// The longest draft the hub is told of: its request carries it twice (the action's value and the session's).
 pub const DRAFT_MAX: usize = 200 << 10;
 impl<S> Requests<S> {
-    pub fn new(socket: S) -> Self { Self { socket, greeted: false, z: None, unsendable: Default::default() } }
+    pub fn new(socket: S) -> Self { Self { socket, greeted: false, heard: None, silence: Default::default(), z: None, unsendable: Default::default() } }
     pub fn extended(&self) -> bool { self.z.is_some() }
     /// The answer to a request that was too large to send, as the hub would have refused it: whoever asked hears of it the way of any refusal.
     pub fn refusal(&mut self) -> Option<Value> {
@@ -54,7 +57,9 @@ impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::
         if let (Some(z), Message::Binary(b)) = (&mut self.z, &m) {
             /* i18n-ok: connection errors, logged */ m=Message::Binary(z.frame(b).ok_or_else(||anyhow::anyhow!("view uplink compression failed"))?.into());
         }
+        let pong = matches!(m, Message::Pong(_));
         self.socket.send(m).await?;
+        if let (false, Some(heard)) = (pong, &self.heard) { self.silence.sent(tokio::time::Instant::now(), heard.at()); }
         Ok(())
     }
 }

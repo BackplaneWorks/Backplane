@@ -12,6 +12,7 @@ mod delta;
 mod json_budget;
 mod hub;
 mod reconnect;
+mod silence;
 mod presses;
 mod i18n;
 #[cfg(test)]
@@ -76,7 +77,7 @@ use script::{Pending,Step};
 use hub::{Command,Event};
 actions!(backplane,[Send,ClosePopup,CopySelection,SelectAllKey,ToggleSidebarKey,FocusSearchKey,OpenPaletteKey,FindInThreadKey]);
 pub struct Backplane { pub pair:Option<screens::pair::Ui>, pub paired:bool, /** the hubs this device knows (the first is in use) */ pub hubs:Vec<hubs::Hub>, /** the sidebar picker's menu is open */ pub hub_menu:bool, /** this window has a hub to go back to from the pairing form */ pub has_hub:bool,
-    pub input:Entity<screens::composer::Composer>, data:Value, status:String, /** when a connection that was up was lost, until it is back: drawn once it lasts (reconnect.rs `quiet`) */ lost:Option<Instant>, error:String, note:String,
+    pub input:Entity<screens::composer::Composer>, data:Value, status:String, /** when a connection that was up was lost, until it is back: drawn once it lasts (reconnect.rs `quiet`) */ lost:Option<Instant>, /** the connection is open and the hub has not said a word for so many seconds after it was asked something (silence.rs) */ silent:Option<u64>, error:String, note:String,
     tx:tokio::sync::mpsc::Sender<Command>, selected:String,
     /// Set on the list after a refusal, while what is typed there still belongs to the thread left.
     refused_list:Option<screens::drafts::RefusedList>,
@@ -172,7 +173,7 @@ impl Backplane {
         // keep focused desk.look fresh without waking any UI repaint while an agent thinks silently past WINDOW_S
         {let tx_beat=tx.clone();let bg=cx.background_executor().clone();cx.background_executor().spawn(async move{loop{bg.timer(Duration::from_secs(screens::desk::BEAT_S)).await;if tx_beat.is_closed(){break}screens::desk::heartbeat(&tx_beat);}}).detach();}
         {closing::asks_in(window,cx.entity().downgrade());let weak=cx.entity().downgrade();window.on_window_should_close(cx,move|_,cx|{if weak.update(cx,|this,cx|this.close_window(cx)).is_err(){std::process::exit(0)}false});}
-        Self{pair,paired,hubs:hubs::load(),hub_menu:false,has_hub,input,data:Value::Null,status:"Connecting…".into(),lost:None,note:String::new(),error:art::assets_missing().unwrap_or_default(),tx,selected:String::new(),refused_list:None,drafts:saved,sent_wait:None,started,usable:false,first_frame:false,script_done:false,timeline:ListState::new(0,ListAlignment::Bottom,px(screens::timeline::LIST_OVERDRAW)),cats:art::Cats::new(),links_sent:false,links_last:String::new(),sidebar_open:local.sidebar_open,models_pending:false,local,project_page:None,arm_new:None,echo_seq:0,thread_cache:ThreadCache::default(),thread_source:"hub",confirm:None,ack_pending:None,recording:None,ui_epoch:0,controls:Vec::new(),ctl_last:String::new(),probes_last:String::new(),last_layout:String::new(),win_op:None,wake_at:None,reconnected:false,had_hello:false,hub_update_timer:false,app_update_timer:false,hub_upd_ready:false,click_info:None,timing:None,applied_at:None,apply_ms:0.0,render_us:0,swatches,gallery,fonts,theme_override:theme.as_deref().map(|t|t=="light"),script_window:window.window_handle(),steps,pending:None,seq:0,want_focus:false,script_total,screens:{let mut s=screens::Screens::new(cx,target,drafts_path);s.elsewhere=elsewhere;s}}
+        Self{pair,paired,hubs:hubs::load(),hub_menu:false,has_hub,input,data:Value::Null,status:"Connecting…".into(),lost:None,silent:None,note:String::new(),error:art::assets_missing().unwrap_or_default(),tx,selected:String::new(),refused_list:None,drafts:saved,sent_wait:None,started,usable:false,first_frame:false,script_done:false,timeline:ListState::new(0,ListAlignment::Bottom,px(screens::timeline::LIST_OVERDRAW)),cats:art::Cats::new(),links_sent:false,links_last:String::new(),sidebar_open:local.sidebar_open,models_pending:false,local,project_page:None,arm_new:None,echo_seq:0,thread_cache:ThreadCache::default(),thread_source:"hub",confirm:None,ack_pending:None,recording:None,ui_epoch:0,controls:Vec::new(),ctl_last:String::new(),probes_last:String::new(),last_layout:String::new(),win_op:None,wake_at:None,reconnected:false,had_hello:false,hub_update_timer:false,app_update_timer:false,hub_upd_ready:false,click_info:None,timing:None,applied_at:None,apply_ms:0.0,render_us:0,swatches,gallery,fonts,theme_override:theme.as_deref().map(|t|t=="light"),script_window:window.window_handle(),steps,pending:None,seq:0,want_focus:false,script_total,screens:{let mut s=screens::Screens::new(cx,target,drafts_path);s.elsewhere=elsewhere;s}}
     }
     /// What the window's close keeps before the process exits: the drafts written (bounded, normally a few ms) and a screen recording ended.
     /// (KiCad's holders first: out of every container before the process ends, kicad_pane::release_all)
@@ -233,6 +234,7 @@ impl Backplane {
         let quiet=matches!(event,Event::BrowserShot(..));
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
         if matches!(&event,Event::Error(_))||matches!(&event,Event::Status(s) if s!="Connected"){self.voice_mic_down(cx);self.screens.folder_waits.lost();self.screens.popup_fast=None;self.screens.mgmt.plan_ui.note_pending = None;screens::codeedit::cut(self);self.screens.plots.mounted().for_each(|p|p.markup.cut());self.first_cut();} // i18n-ok: protocol status
+        if matches!(&event,Event::Status(_)|Event::Error(_)) {self.silent=None;}
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
                 self.lost=Some(Instant::now());
@@ -529,6 +531,7 @@ impl Backplane {
             Event::Probe(slot,m) if slot>=3=>{ screens::plotview::frame_on(self,slot-3,&m); cx.notify(); }
             Event::Probe(slot,m)=>{ eprintln!("GPUI_LOG {}",serde_json::json!({"event":"probe_lit","slot":slot,"n":m.len()})); let pv=self.screens.pv(slot); if (pv.picked.is_some() || !pv.probe_at.ends_with('\u{1}')) && pv.lit.len()<20000 { pv.lit.extend(m); } cx.notify(); }
             Event::Status(s)=>self.connection_status(s),
+            Event::Silent(secs)=>self.silent=secs,
             Event::Accepted if self.sent_wait.take().is_some()=>{self.voice_sent(cx);self.timeline_to_end();},
             Event::Accepted=>{self.empty_box(cx);self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),

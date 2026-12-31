@@ -2667,6 +2667,7 @@ gpui.hub = Hub
 gpui.the.hub.is.not.answering = The hub is not answering
 gpui.hubbar.far.away = This computer cannot reach {machine}. The window tries again by itself.
 gpui.hub.far.away.draft = This computer cannot reach {machine}. Draft kept; the window tries again by itself.
+gpui.hub.no.answer.for = No answer for {seconds} s…
 gpui.restart.hub = Restart hub
 gpui.hubbar.starting.phase = The hub is starting: {phase}
 gpui.the.hub.is.starting = The hub is starting

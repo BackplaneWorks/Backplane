@@ -498,6 +498,14 @@ pub(crate) fn is_dismissible_error(error: &str) -> bool {
     !error.is_empty() && error != crate::hub::disconnected_text()
 }
 
+/// The words at the foot of the sidebar. A connection on which the hub has gone silent is not called Connected.
+fn foot_words(status: &str, quiet: bool, silent: Option<u64>) -> String {
+    match silent {
+        Some(secs) if status == "Connected" => crate::i18n::tf("gpui.hub.no.answer.for", &[("seconds", secs.into())]), // i18n-ok: protocol status
+        _ if quiet => trs("Connected"),
+        _ => trs(status),
+    }
+}
 /// The words of the line over the message box. The lost link to a hub on another machine (`far`: its short name) is said as that: starting Backplane
 /// again on this computer would not bring it back.
 fn error_words(error: &str, far: Option<&str>) -> String {
@@ -2309,7 +2317,7 @@ impl Render for Backplane {
                     .child(div().flex_1().min_h_0().child(sidebar_el))
                     // this app beside its hub: a newer build waiting (Restart to update), or the two versions apart (selfupdate.rs)
                     .children(crate::selfupdate::notice(cx, light))
-                    .child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else if quiet { trs("Connected") } else { trs(&self.status) }))
+                    .child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else { foot_words(&self.status, quiet, self.silent) }))
                     // held Ctrl: the short legend over the sidebar's foot (0.14's keys-legend)
                     .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(crate::screens::hints::legend(cx, light, &self.local))))
                 // the open sidebar's right edge: drag to resize, double click for the default (screens/viewer.rs side_handle); no width of its own
@@ -2918,6 +2926,12 @@ mod home_tests {
         assert!(!super::is_dismissible_error(""));
         assert!(!super::is_dismissible_error(&crate::hub::disconnected_text()));
         assert!(super::is_dismissible_error("The hub refused it: that folder is not in this project"));
+    }
+    #[test]
+    fn a_silent_connection_is_not_called_connected() {
+        assert_eq!(super::foot_words("Connected", false, None), "Connected");
+        let words = super::foot_words("Connected", false, Some(6)); assert!(words.contains('6') && words != "Connected", "{words}");
+        assert_eq!(super::foot_words("Connecting…", false, Some(6)), "Connecting…", "the link is known to be gone: that is said"); assert_eq!(super::foot_words("Disconnected", true, None), "Connected");
     }
     #[test]
     fn a_lost_far_machine_is_named_and_no_restart_is_advised() {
