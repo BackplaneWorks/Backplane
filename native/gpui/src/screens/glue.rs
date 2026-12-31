@@ -1,6 +1,6 @@
 //! The few places where the window hands control to the screens: all of Backplane's screen-specific
 //! methods live here so main.rs keeps one call at each seam.
-use super::{asks, attach::{self, DEFAULT_CAP}, composer::ComposerEvent, history, place, timeline};
+use super::{attach::{self, DEFAULT_CAP}, composer::ComposerEvent, history, place, timeline};
 use crate::{hub::Command, Backplane};
 use gpui::*;
 use serde_json::Value;
@@ -378,6 +378,7 @@ impl Backplane {
     pub(crate) fn texts_put_away(&mut self, cx: &App) {
         self.list_words_stay(cx); // (put away already: not a second time)
         self.keep_list_words(cx);
+        super::asks::save_boxes(self, cx);
         self.screens.drafts.flush();
         self.screens.unsent.flush(); self.screens.unsent_rooms.flush();
     }
@@ -400,7 +401,7 @@ impl Backplane {
         }
         true
     }
-    /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft; open asks get their boxes.
+    /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft.
     pub(crate) fn picture_arrived(&mut self, selected: &str, cx: &mut Context<Self>) {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
         if !self.room_pictures() && !selected.is_empty() { self.screens.attacher.show(selected); }
@@ -441,7 +442,6 @@ impl Backplane {
         self.place_restore(selected);
         super::viewer::sync_shelf(self);
         super::viewer::sync_asked(self, selected, cx);
-        asks::sync(self, cx);
         super::order::sync(self, cx);
         self.apply_pending_notify_target(selected, cx);
     }

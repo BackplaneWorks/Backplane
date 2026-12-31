@@ -645,7 +645,14 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     assert_eq!(spec.choices.len(), 2);
     assert_eq!((spec.choices[0].label.as_str(), spec.choices[0].description.as_str()), ("USB-C", "reversible"));
     assert_eq!(spec.choices[1].label.as_str(), "Micro");
-    rpc(&hub, "ask.answer", json!({"id":ask["id"],"answer":"USB-C"})).await;
+    // The window can lose the line before it hears whether its answer arrived.
+    let p = json!({"id":ask["id"],"answer":"USB-C","receipt":true});
+    let (first, retry) = tokio::join!(rpc(&hub, "ask.answer", p.clone()), rpc(&hub, "ask.answer", p));
+    assert!(first["ok"] == true && retry["ok"] == true);
+    assert_ne!(first["result"]["alreadyClosed"] == true, retry["result"]["alreadyClosed"] == true);
+    assert_eq!(log_from(&hub, from).await.iter().filter(|e| is(e, "AskClosed") && e["id"] == ask["id"]).count(), 1);
+    let other = rpc(&hub, "ask.answer", json!({"id":ask["id"],"answer":"Micro","receipt":true})).await;
+    assert_eq!(other["result"]["alreadyClosed"], true);
     let v: Value = serde_json::from_str(&h.await.unwrap().1).unwrap(); assert_eq!(serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["updatedInput"]["answers"]["Which port?"], "USB-C");
     assert!(log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["summary"] == "Which port? → USB-C"));
     // ExitPlanMode: denied at once with the note, the plan is an ask the person answers
