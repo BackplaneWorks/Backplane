@@ -2023,7 +2023,7 @@ fn attachment_get(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let id = s(p, "id");
     let Some((th, file)) = id.split_once('~') else { return Err(err("unknown attachment")) };
     let clean = |x: &str| !x.is_empty() && x.len() <= 220 && x.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)) && !x.starts_with('.');
-    if !clean(th) || !clean(file) { return Err(err("unknown attachment")) }
+    if !clean(th) || !crate::files::attach::stored_ok(file) { return Err(err("unknown attachment")) }
     let path = hub.cfg.home.join("attachments").join(th).join(file);
     let meta = std::fs::metadata(&path).map_err(|_| err("unknown attachment"))?;
     if !meta.is_file() || meta.len() as usize > MAX_ATTACH_BYTES { return Err(err("unknown attachment")) }
