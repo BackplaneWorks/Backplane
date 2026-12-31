@@ -188,6 +188,13 @@ pub fn again(hub: &Arc<Hub>, th: &str, root: &str, prefer: &str, src: &str) {
 }
 #[allow(clippy::too_many_arguments)]
 async fn job(copy: bool, hub: Arc<Hub>, fold: Option<Arc<tokio::sync::Mutex<super::fold::Fold>>>, th: String, root: String, mode: String, src: String, provider: String, binding: String, opts: Opts, making: Option<Making>) {
+        if !copy {
+            if let Err(why) = crate::files::history_guard::check(&hub, &th, None).await {
+                if let Some(m) = &making { m.failed(&why) }
+                let _ = hub.commit_many(&note(&hub, &th, "error", why).await).await;
+                return;
+            }
+        }
         let mut opts = opts;
         if opts.base.is_empty() && !opts.prefer.is_empty() && !copy && git::run_ro(&root, &["rev-parse", "--verify", "-q", &format!("refs/heads/{}^{{commit}}", opts.prefer)]).await.code == 0 { opts.base = opts.prefer.clone() }
         let named = !opts.base.is_empty();

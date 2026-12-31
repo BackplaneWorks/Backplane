@@ -755,3 +755,40 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
     assert!(ev2.iter().any(|e| turn_is(e, "completed")), "subsequent turn should succeed: {ev2:?}");
     ag.shutdown();
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn r152_reset_during_turn_allows_queue_and_routine_but_not_a_later_swap() {
+    let bin = dir("reset-bin");
+    let (hub, ag, _home, work) = start("reset", |w| {
+        git_out(w, &["init","-q"]);
+        git_out(w, &["commit","--allow-empty","-qm","first"]);
+        base_log(w, 1, "")
+    }, |w| {
+        let reset = format!(r#"    if [ ! -e "{0}/.reset" ]; then
+      cd "{0}" && mv .git .reset && git init -q && git -c user.name=t -c user.email=t@t commit --allow-empty -qm reset || exit 1
+    fi
+    case "$line" in *edit*"#, w.display());
+        script(&bin, "claude", &DOER.replace("    case \"$line\" in *edit*", &reset));
+        Cli::standin(&bin)
+    }).await;
+    crate::commands::start_with(hub.clone(), Some(Arc::new(ag.clone())));
+    assert!(turn(&hub, "start over").await.iter().any(|e| turn_is(e, "completed")));
+    assert_eq!(git_out(&work, &["log","-1","--format=%s"]).trim(), "reset");
+    let from = len(&hub).await;
+    hub.commit(&json!({"$":"TurnQueued","thread":T1,"msg":"next","text":"next","at":5})).await.unwrap();
+    assert_eq!(rpc(&hub,"queue.resume",json!({"thread":T1})).await["ok"], true);
+    let done = |ev: &[Value]| ev.iter().any(|e| turn_is(e, "completed"));
+    assert!(done(&until(&hub, from, 15, done).await));
+    let from = len(&hub).await;
+    ag.deliver(T1, "routine", "routine", None, vec![]).await.unwrap();
+    assert!(done(&until(&hub, from, 15, done).await));
+    std::fs::rename(work.join(".git"), work.join(".previous")).unwrap();
+    git_out(&work, &["init","-q"]);
+    git_out(&work, &["commit","--allow-empty","-qm","other"]);
+    hub.commit(&json!({"$":"TurnQueued","thread":T1,"msg":"waiting","text":"waiting","at":6})).await.unwrap();
+    let from = len(&hub).await;
+    assert!(ag.start_queued(T1, "waiting").await.unwrap_err().contains("different Git history"));
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "QueueTaken")));
+    assert!(ag.deliver(T1, "later", "later", None, vec![]).await.unwrap_err().contains("different Git history"));
+    ag.shutdown();
+}

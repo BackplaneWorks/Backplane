@@ -670,7 +670,7 @@ async fn short(top: &str, c: &str) -> String { g_ro(top, &["rev-parse", "--short
 
 /// A snapshot taken.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct Snap { pub top: String, pub turn: u64, pub commit: String, pub reference: String, /** a new commit was made (the tree was dirty) */ pub made: bool, pub on_branch: bool, pub skipped: Vec<String> }
+pub struct Snap { pub history: String, pub top: String, pub turn: u64, pub commit: String, pub reference: String, /** a new commit was made (the tree was dirty) */ pub made: bool, pub on_branch: bool, pub skipped: Vec<String> }
 impl Snap {
     pub fn line(&self) -> String {
         let place = if self.on_branch { "on the branch" } else { "on its own ref; your branch is untouched" };
@@ -819,27 +819,27 @@ async fn snapshot_held(
     }
 
     let turn = reference.rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0);
-    Ok(Snap { top: top.to_string(), turn, commit: short_id, reference: reference.to_string(), made, on_branch, skipped: big })
+    Ok(Snap { history: format!("{full} {}", st.head), top: top.to_string(), turn, commit: short_id, reference: reference.to_string(), made, on_branch, skipped: big })
 }
 /// Fallback path if `git status --porcelain=v2` returns non-zero.
 async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &str, off_branch: bool, owned_repo: bool, safe: &[(String, String)]) -> Result<Snap, String> {
     let mine = owned_repo && !off_branch;
     let on_branch = mine && g_ro(top, &["symbolic-ref", "-q", "HEAD"]).await.code == 0;
-    let (commit, made, skipped) = if on_branch {
+    let (commit, made, skipped, base) = if on_branch {
         let before = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.answer().to_string();
         let first = before.is_empty();
         let (c, big) = commit_all(top, msg, first).await?;
         let after = g_ro(top, &["rev-parse", "HEAD"]).await.answer().to_string();
-        (c, after != before, big)
+        (c, after != before, big, before)
     } else {
         let (tree, big) = work_tree(top, &git::b64url(thread)).await?;
         let head = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.answer().to_string();
         let same = !head.is_empty() && g_ro(top, &["rev-parse", &format!("{head}^{{tree}}")]).await.answer() == tree;
-        if same { (head.clone(), false, big) } else {
+        if same { (head.clone(), false, big, head) } else {
             let m2 = with_note(top, &tree, msg, safe).await;
             let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", &m2, tree.as_str()];
             if !head.is_empty() { a.extend(["-p", head.as_str()]) }
-            (ok(g_fast(top, &a).await, "commit-tree")?, true, big)
+            (ok(g_fast(top, &a).await, "commit-tree")?, true, big, head)
         }
     };
     let full = g_ro(top, &["rev-parse", &commit]).await.answer().to_string();
@@ -852,7 +852,7 @@ async fn snapshot_held_fallback(top: &str, thread: &str, reference: &str, msg: &
     );
     ok(ref_res, "update-ref")?;
     let turn = reference.rsplit('/').next().and_then(|n| n.parse().ok()).unwrap_or(0);
-    Ok(Snap { top: top.to_string(), turn, commit: short_id, reference: reference.to_string(), made, on_branch, skipped })
+    Ok(Snap { history: format!("{full} {base}"), top: top.to_string(), turn, commit: short_id, reference: reference.to_string(), made, on_branch, skipped })
 }
 
 /// The files of a commit's tree (repo-relative).

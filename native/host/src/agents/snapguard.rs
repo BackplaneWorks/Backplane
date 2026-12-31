@@ -26,7 +26,7 @@ pub const GIT_MISSING: &str = "Not started: git is not installed on this compute
 #[cfg(test)]
 pub fn is_guard_event(e: &Value) -> bool {
     (e["$"] == "ActivityLogged" && e["kind"] == "git" && e["act"].as_str().is_some_and(|a| a.starts_with("sg")))
-        || (e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("review.ro.") || k.starts_with("restore.ask.")))
+        || (e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("review.ro.") || k.starts_with("restore.ask.") || k.starts_with("git.history.") || k.starts_with("git.confirm.")))
 }
 /// Timeout for the git availability probe before write_guard / turn_guard_start.
 pub const GIT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -89,6 +89,8 @@ pub struct TurnGuard {
     /// the repository's top and the turn's snapshot ("" when there is none)
     pub top: String, pub turn: u64, pub reference: String,
     pub review: bool, pub wrote: bool,
+    // Only a live turn in this project's own repository can accept a reset.
+    pub(super) history: Option<(String, String, String)>,
 }
 
 /// Whether the next turn is a review: a request for one starts it, and it lasts through the follow-ups until a message asks for a change.
@@ -257,13 +259,17 @@ impl Agents {
         } else { AbortOnDrop(None) };
         let r = self.take_snapshot(th, &root).await;
         drop(_say);
-        if let Some((top, turn, reference)) = r { g = TurnGuard { top, turn, reference, ..g } }
+        if let Some(mut snap) = r {
+            snap.review = review;
+            if !new_turn { snap.history = None }
+            g = snap;
+        }
         g
     }
 
-    /// The folder `root` made a repository if it is in none, and its work tree snapshotted for `th`'s next turn: (top, turn, reference), None when
+    /// The folder `root` made a repository if it is in none, and its work tree snapshotted for `th`'s next turn: a turn guard, None when
     /// there is no repository or no snapshot (said in the thread).
-    async fn take_snapshot(self: &Arc<Self>, th: &str, root: &str) -> Option<(String, u64, String)> {
+    pub(super) async fn take_snapshot(self: &Arc<Self>, th: &str, root: &str) -> Option<TurnGuard> {
         let uh = std::path::PathBuf::from(&self.host.user_home);
         let off = self.off_branch().await;
         let r = root.to_string();
@@ -277,7 +283,33 @@ impl Agents {
         let (t, h) = (top.clone(), th.to_string());
         match reach::apart(&top, move || async move { sn::snapshot_next(&t, &h, |turn| sn::snap_msg(&h, turn, &title, ""), off).await }).await.unwrap_or_else(|s| Err(s.into())) {
             // every turn's snapshot is logged, a quiet line (present::thread::quiet_act): the person's message offers Restore to before this from it
-            Ok(s) => { self.guard_say(th, "info", s.line()).await; Some((top, s.turn, s.reference)) }
+            Ok(s) => {
+                // A bot or reparented thread can work in an unrelated repository.
+                let project = {
+                    let m = self.hub.model().await;
+                    m.threads.get(th).filter(|t| !t.deleted).and_then(|t| m.projects.get(&t.project)
+                        .filter(|p| !p.removed).map(|p| (t.project.clone(), p.root.clone())))
+                };
+                let now = now_s();
+                let mut events = vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("sg", now, self.seq_n()),"tone":"info","kind":"git","summary":s.line(),"at":now})];
+                let mut guard = TurnGuard { top, turn: s.turn, reference: s.reference, ..Default::default() };
+                if let Some((p, dir)) = project {
+                    use crate::files::{git::dirs_of, history_guard};
+                    if let (Ok(Some(actual)), Ok(Some(owner))) = (dirs_of(&guard.top).await, dirs_of(&dir).await) {
+                        if actual.common == owner.common {
+                            let key = history_guard::history(&p);
+                            let mut known = self.hub.setting(&key).await.unwrap_or_default();
+                            if known.is_empty() {
+                                known = history_guard::remember(&s.history, "");
+                                events.push(history_guard::setting(&key, &known));
+                            }
+                            guard.history = Some((p, dir, known));
+                        }
+                    }
+                }
+                self.commit_events(events).await;
+                Some(guard)
+            }
             Err(e) => { self.guard_say(th, "warn", format!("No snapshot before this turn: {e}")).await; None }
         }
     }
@@ -464,11 +496,13 @@ impl Agents {
         let pend = self.pending_ev(th, 0, ask, now).await;
         self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
         if answer != RESTORE_YES { self.guard_say(th, "info", "Kept this turn's changes. The snapshot from before it stays: /restore brings it back.".into()).await; return Ok(()) }
+        crate::files::history_guard::check(&self.hub, th, None).await?;
         let (top, turn) = at.split_once('\n').map(|(a, b)| (a.to_string(), b.parse().unwrap_or(0))).unwrap_or_default();
         self.restore_turn(th, &top, turn).await.map(|_| ())
     }
     /// `/restore [turn]`: the thread's project back to before that turn (0: its last), said in the thread.
     pub async fn restore_command(self: &Arc<Self>, th: &str, turn: u64) -> Result<(), String> {
+        crate::files::history_guard::check(&self.hub, th, None).await?;
         let cwd = self.world().await.cwd(th);
         let top = match reach::design_root(&cwd).await { Ok(r) => sn::top_of(&r).await, Err(s) => Err(s) };
         // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
@@ -490,6 +524,7 @@ impl Agents {
     /// the thread's snapshot whose commit is `commit`.
     pub async fn restore_pressed(self: &Arc<Self>, th: &str, turn: u64, commit: &str) -> Result<(), String> {
         if turn > 0 { return self.restore_command(th, turn).await }
+        crate::files::history_guard::check(&self.hub, th, None).await?;
         let cwd = self.world().await.cwd(th);
         let top = sn::top_of(&reach::design_root(&cwd).await?).await?.ok_or("this project is not a git repository")?;
         let c = commit.trim();
