@@ -374,6 +374,15 @@ pub fn told_as(helper: Option<&str>, big: Option<&Big>, why: Why, cap: &str) -> 
 #[cfg(target_os = "linux")]
 pub fn kills(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok()) }
 
+/// How many processes the kernel has killed for memory in this process's own cgroup, where what it starts without a scope runs. None: not known here.
+pub fn own_kills() -> Option<u64> {
+    #[cfg(target_os = "linux")] {
+        let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?; let own = cg.lines().find_map(|l| l.strip_prefix("0::/"))?;
+        return kills(&std::fs::read_to_string(std::path::Path::new("/sys/fs/cgroup").join(own).join("memory.events")).ok()?)
+    }
+    #[cfg(not(target_os = "linux"))] None
+}
+
 /// The slice's cgroup folder, known once the first scope in it was found (`watch_k`).
 static SLICE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 /// How full the slice every agent shares is, in percent of its cap, counting only what the kernel cannot drop: page cache and reclaimable
