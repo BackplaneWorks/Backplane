@@ -3,7 +3,7 @@
 # in a made-up repository and home, with stand-ins for the Mac's tools (uname, lockf, ditto), for Xcode's part (mobile/ios/build.sh) and for App
 # Store Connect (python3 asc_builds.py). Nothing is built, signed or uploaded. What is checked: the build number always goes up, the same sources
 # are never uploaded twice (whichever of the two automatic paths comes second), a forced upload still goes, the dSYMs are kept, and a signing.env
-# given for one run is gone after it.
+# given for one run is gone after it. Then scripts/ios-testflight-auto.sh, the path from the machine that builds main, with a stand-in for the upload.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/testflight.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
@@ -120,4 +120,47 @@ c=$(find "$home/bp-gpui-ios/dsyms" -name '*.dSYMs.zip' | wc -l); [ "$c" = 20 ] |
 
 # the workflow's own upload settings: Xcode sends the symbols with the build
 grep -q '<key>uploadSymbols</key><true/>' "$ROOT/mobile/ios/build.sh" || fail "mobile/ios/build.sh must upload symbols"
+
+# 9. ios-testflight-auto.sh: a change goes up without a wait, merges that land during an upload go up together in the next, and nothing else uploads
+a="$tmp/auto"; mkdir -p "$a/src/scripts" "$a/src/mobile/ios" "$a/dev"; git init -q --bare -b main "$a/origin.git"
+cp "$ROOT/scripts/ios-testflight-auto.sh" "$a/src/scripts/"
+printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$a/src/scripts/bp-lock.sh"   # bp-lock.sh NAME -- CMD...
+chmod +x "$a/src/scripts/"*
+git -C "$a/src" init -q -b main; git -C "$a/src" remote add origin "$a/origin.git"
+cat > "$a/merge" <<'SH'
+#!/bin/sh
+# merge FILE TEXT: a commit on origin's main
+cd "$(dirname "$0")/src" && echo "$2" > "$1" && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm "$2" && git push -q origin main
+SH
+chmod +x "$a/merge"; merge() { "$a/merge" "$@"; }
+# the upload: records the commit it was given; $AUTO/during runs once in the middle of it; $AUTO/fail fails it
+cat > "$a/upload" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = upload ] || { echo '{"processing": "VALID"}'; exit 0; }
+git -C "$TESTFLIGHT_WT" rev-parse HEAD >> "$AUTO/uploads"
+[ ! -e "$AUTO/fail" ] || exit 1
+if [ -e "$AUTO/during" ]; then mv "$AUTO/during" "$AUTO/during.ran"; . "$AUTO/during.ran"; fi
+echo "version 1.0.0, build number $(wc -l < "$AUTO/uploads" | tr -d ' ')"
+SH
+chmod +x "$a/upload"; : > "$a/uploads"
+auto() { env AUTO="$a" GPUI_DEV_DIR="$a/dev" TESTFLIGHT_WT="$a/wt" TESTFLIGHT_ARCHIVE="$a/upload" timeout 60 "$a/src/scripts/ios-testflight-auto.sh" "$@"; }
+head_of() { git -C "$a/src" rev-parse HEAD; }
+ups() { wc -l < "$a/uploads" | tr -d ' '; }
+merge mobile/ios/App.swift one
+auto run >/dev/null || fail "auto: the first start"; [ "$(ups)" = 0 ] || fail "auto: a first start must only seed"
+merge README.md two; auto run >/dev/null || fail "auto: run"; [ "$(ups)" = 0 ] || fail "auto: a commit outside the app uploaded"
+merge mobile/ios/App.swift three; first=$(head_of)
+echo '"$AUTO/merge" mobile/ios/App.swift four; "$AUTO/merge" README.md five; "$AUTO/merge" mobile/ios/App.swift six' > "$a/during"
+out=$(auto run) || { echo "$out"; fail "auto: an upload (a wait before it runs into the timeout)"; }
+[ "$(cat "$a/uploads")" = "$first"$'\n'"$(head_of)" ] || { echo "$out"; fail "auto: want the change, then the three merges during its upload as one"; }
+auto run >/dev/null || fail "auto: run"; [ "$(ups)" = 2 ] || fail "auto: an uploaded tip went up again"
+# a failed tip is not tried again by itself; now tries it, seed skips a change, status says where it stands
+merge mobile/ios/App.swift seven; : > "$a/fail"; auto run >/dev/null; auto run >/dev/null; [ "$(ups)" = 3 ] || fail "auto: a failed tip must be tried once"
+rm "$a/fail"; auto now >/dev/null || fail "auto: now"; [ "$(ups)" = 4 ] || fail "auto: now must try a failed tip again"
+merge mobile/ios/App.swift eight; auto seed >/dev/null || fail "auto: seed"; auto run >/dev/null; [ "$(ups)" = 4 ] || fail "auto: a seeded tip uploaded"
+out=$(auto status); grep -qx "not running" <<<"$out" && grep -q "^uploaded: $(head_of | cut -c1-10)" <<<"$out" || { echo "$out"; fail "auto: status"; }
+# ensure: the same run, detached
+merge mobile/ios/App.swift nine; auto ensure || fail "auto: ensure"
+for _ in $(seq 1 100); do [ "$(cat "$a/dev/.testflight-uploaded")" = "$(head_of)" ] && break; sleep 0.1; done
+[ "$(ups)" = 5 ] || fail "auto: ensure did not upload"; flock "$a/dev/.testflight.lock" true
 echo "testflight_test: ok"
