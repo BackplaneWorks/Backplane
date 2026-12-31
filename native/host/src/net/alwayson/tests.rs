@@ -185,6 +185,48 @@ async fn a_hub_nobody_can_reach_gets_its_calls_over_its_own_poll_within_seconds(
     assert!(tunnel::ends().call("pnobody0123456789", "GET", "/x", "", "").await.is_none());
 }
 
+/// What a polling hub says it has in hand: nothing at first, a call it took for as long as that runs here, and nothing again once its answer is delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_poll_names_the_calls_that_are_in_hand() {
+    use crate::api::{HttpHandler, HttpReply};
+    let hub_of = |tag: &'static str| async move {
+        let home = dir(tag); std::fs::write(home.join("token"), format!("token-{tag}-0123456789")).unwrap();
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        (Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap(), home)
+    };
+    let ((a, _ha), (b, _hb)) = (hub_of("got-a").await, hub_of("got-b").await);
+    // B only writes down what comes, and gives the first poll a call
+    #[derive(Default)] struct Book(std::sync::Mutex<Vec<Value>>);
+    struct End(Arc<Book>);
+    impl HttpHandler for End {
+        fn routes(&self) -> &'static [&'static str] { &["/far/tunnel"] }
+        fn own_auth(&self) -> bool { true }
+        fn call<'a>(&'a self, _h: &'a Arc<Hub>, r: &'a crate::auth::Req) -> Fut<'a, HttpReply> { Box::pin(async move {
+            let p: Value = serde_json::from_slice(&r.body).unwrap(); let first = { let mut g = self.0.0.lock().unwrap(); g.push(p.clone()); g.len() == 1 };
+            if !first { tokio::time::sleep(std::time::Duration::from_millis(100)).await }
+            let requests = if first { json!([{"id": 7, "method": "POST", "path": "/slow", "headers": [], "body": ""}]) } else { json!([]) };
+            HttpReply { status: "200 OK", ctype: "application/json".into(), extra: String::new(), body: json!({"requests": requests}).to_string().into_bytes() }
+        }) }
+    }
+    // A runs it until it is let go
+    struct Slow(Arc<tokio::sync::Semaphore>);
+    impl HttpHandler for Slow {
+        fn routes(&self) -> &'static [&'static str] { &["/slow"] }
+        fn own_auth(&self) -> bool { true }
+        fn call<'a>(&'a self, _h: &'a Arc<Hub>, _r: &'a crate::auth::Req) -> Fut<'a, HttpReply> { Box::pin(async move { let _ = self.0.acquire().await.unwrap(); HttpReply::text("200 OK", "done") }) }
+    }
+    let (book, go) = (Arc::new(Book::default()), Arc::new(tokio::sync::Semaphore::new(0)));
+    b.register_http(Arc::new(End(book.clone()))); a.register_http(Arc::new(Slow(go.clone())));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let door = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    tokio::spawn(public::accept(b.clone(), l));
+    tunnel::start(&a, Arc::new(move || vec![("pgot0123456789abc".to_string(), door.clone(), "ab".repeat(32))]), Arc::new(|| Box::pin(async { "http://127.0.0.1:9".to_string() })));
+    let polls = || book.0.lock().unwrap().iter().filter(|p| p["wait"] == true).map(|p| p["got"].clone()).collect::<Vec<_>>();
+    assert!(until(|| polls().len() >= 3).await); let p = polls(); assert_eq!(p[0], json!([]), "a new hub has nothing in hand"); assert!(p[1..].iter().all(|g| *g == json!([7])), "{p:?}");
+    go.add_permits(1);
+    assert!(until(|| polls().last() == Some(&json!([]))).await, "answered: no longer in hand");
+    assert_eq!(book.0.lock().unwrap().iter().filter(|p| p["replies"][0]["id"] == 7 && p["replies"][0]["code"] == 200).count(), 1, "and it ran once");
+}
+
 /// One-way linking: hub A is reachable only on its own loopback (no tailnet, no BACKPLANE_URL), hub B only on its public door. A pairs with
 /// B's code through the door: it announces "reach me over my reverse link" (peering::TUNNEL_URL) instead of a loopback address B could never
 /// use, the pairing is approved on B, A joins, and A's poll carries B's calls to A from then on.
