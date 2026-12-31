@@ -919,6 +919,7 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
 /// (skip-worktree) that differs is written or removed too, unless it was changed on disk: that is in no checkpoint, so nothing is done then.
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
     let dirs = match dirs_of(cwd).await { Ok(Some(d)) => d, Ok(None) => return "error: not a git repository".into(), Err(s) => return format!("error: {s}") };
+    if let Err(e) = check_operation(cwd, &dirs.git_dir, false).await { return format!("error: {e}") }
     if let Err(e) = super::snapshot::put_cut_back(&dirs.top).await { return format!("error: {e}. No file was changed.") }
     let _l = super::snapshot::repo_lock(&dirs.top).await; let safe = safe_env(cwd).await;
     let go: std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + '_>> = Box::pin(async {

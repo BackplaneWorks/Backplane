@@ -963,6 +963,7 @@ fn some(names: &[String]) -> String { let n = names.len().min(5); format!("{}{}"
 /// else nothing is.
 pub async fn restore(top: &str, thread: &str, to_ref: &str, what: &str, off_branch: bool) -> Result<Restored, String> {
     if crate::copy::on() { return Err("a hub on a copy restores nothing".into()) }
+    git::check_operation(top, &git::own_git_dir(top).await?, false).await?;
     let to = ok(git::run_ro(top, &["rev-parse", "--verify", &format!("{to_ref}^{{commit}}")]).await, "rev-parse")?;
     let back = put_cut_back(top).await.map_err(|e| format!("{e}. No file was changed."))?;
     let before = snapshot(top, thread, &format!("{to_ref}-before-restore"), &format!("Backplane: snapshot before restoring {what}"), off_branch).await
