@@ -93,7 +93,7 @@ pub async fn act(s: &Arc<Skillx>, action: &str, value: &str, ui: &Ui<'_>) -> Res
                     // A stale editor must not write a preview over a larger or unreadable file.
                     let current = std::fs::read_to_string(&md_path).map_err(|e| format!("Could not read SKILL.md: {e}"))?;
                     if current.len() > svc::EDIT_LIMIT { return Err("SKILL.md is too large to edit here.".into()) }
-                    std::fs::write(&md_path, md.as_bytes()).map_err(|e| e.to_string())?;
+                    crate::kept::replace_text(&md_path, &md, None).map_err(|e| e.to_string())?;
                     Ok(detect_scripts(&dir))
                 }).await.unwrap_or_else(|_| Err("Failed to write SKILL.md".into()))?;
                 next.scripts = scripts;
@@ -235,4 +235,29 @@ impl RpcHandler for PageRpc {
             vec![json!({"t": "reply", "id": id, "ok": true, "rows": rows, "ui": ui_state})]
         })
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn short_write_preserves_the_edited_skill() {
+    use crate::store::short_write;
+    if !short_write::child() { return }
+    let home = crate::plat::tmp::dir("skill-full");
+    let hub = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    let agents = crate::agents::Agents::start_host(hub.clone(), crate::agents::proc::Cli::standin(&home.join("bin")),
+        crate::agents::host::HostInfo { home: home.to_path_buf(), ..Default::default() }).await.unwrap();
+    let s = Skillx::new(&hub, &agents, home.to_path_buf());
+    s.change(|r| { r.skills.push(CustomSkill { id: "sample".into(), name: "Sample".into(), ..Default::default() }); Ok(()) }).await.unwrap();
+    let file = skill_md(&home, "sample");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "original instructions").unwrap();
+    let ui = Ui { get: &|k| (k == "skbody").then(|| "new instructions".to_string()) };
+    let cap = short_write::limit(5);
+    let saved = act(&s, "skill-save", "sample", &ui).await;
+    drop(cap);
+    assert!(saved.is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "original instructions");
+    act(&s, "skill-save", "sample", &ui).await.unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("new instructions"));
+    agents.shutdown();
 }
