@@ -567,3 +567,18 @@ impl super::seam::Seam for Slow {
         let d: Value = serde_json::from_str(e[0]["data"].as_str().unwrap()).unwrap(); ids.insert(d["id"].as_str().unwrap().to_string()); }
     assert_eq!(ids.len(), 6, "{ids:?}");
 }
+
+// A mode tightened while a turn runs: the thread says when it applies. Loosened, unchanged, or with no turn running: no word
+#[tokio::test] async fn a_mode_tightened_during_a_turn_says_when_it_applies() {
+    let h = hub("tighter").await; mk(&h, "md1").await;
+    let said = |e: &[Value]| e.iter().filter(|x| x["$"] == "ActivityLogged" && x["kind"] == "mode").map(|x| (x["thread"].as_str().unwrap().to_string(), x["summary"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+    let set = |r: &str| json!({"thread":"md1","runtime":r}); let one = vec![("md1".to_string(), "Applies from the next turn. Stop this turn to apply it now.".to_string())];
+    let (e, r) = ask(&h, "thread.modes", set("approval-required")).await; assert_eq!(r, ok()); assert!(said(&e).is_empty(), "no turn runs: {e:?}"); ask(&h, "thread.modes", set("full-access")).await;
+    h.commit(&json!({"$":"TurnChanged","thread":"md1","state":"running","at":9})).await.unwrap();
+    for (to, says) in [("auto", true), ("auto", false), ("auto-accept-edits", true), ("approval-required", true), ("auto-accept-edits", false), ("full-access", false), ("approval-required", true)] {
+        let (e, r) = ask(&h, "thread.modes", set(to)).await; assert_eq!(r, ok()); assert_eq!(e[0]["runtime"], to); assert_eq!(said(&e), if says { one.clone() } else { vec![] }, "{to}: {e:?}");
+    }
+    let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","interaction":"plan"})).await; assert_eq!(said(&e), one, "plan mode changes nothing");
+    let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","interaction":"default"})).await; assert!(said(&e).is_empty());
+    let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","model":"sonnet"})).await; assert!(said(&e).is_empty(), "another model is no mode");
+}

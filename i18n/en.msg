@@ -7559,3 +7559,4 @@ update.do.install = Restart & install
 gpui.appupdate.progress = {percent}% · {done} of {total} MB
 gpui.browser.signin.ready = Signed in to {site}. You can open the page now.
 menu.remove.confirm.runs = Click again to stop its agents and commands and remove it
+modes.next.turn = Applies from the next turn. Stop this turn to apply it now.

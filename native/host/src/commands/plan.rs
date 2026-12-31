@@ -414,8 +414,16 @@ fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     let mut ev = vec![json!({"$":"ModesSet","id":th,"runtime":runtime_of(&s(p, "runtime", &rt)),"interaction":if s(p, "interaction", &im) == "plan" { "plan" } else { "default" },"model":model,"at":at})];
     if p.get("interaction").is_some() && !f.setting(&format!("plan.once.{th}")).is_empty() { ev.push(json!({"$":"SettingSet","key":format!("plan.once.{th}"),"value":"","at":at})) }
     if p.get("model").is_some() { ev.extend(hold(f, &th, at)) }
+    // a turn keeps the mode it was started with: tightened while one runs, the thread says so. Loosened, nothing the person fears happens meanwhile
+    let to = ev[0].clone(); let tighter = freedom(to["runtime"].as_str().unwrap_or("")) < freedom(&rt) || (to["interaction"] == "plan" && im != "plan");
+    if tighter && t.turn == "running" { ev.push(mode_note(&th, at, f.n(), NEXT_TURN)) }
     done(ev, id)
 }
+/// What a mode tightened during a turn does: said in the thread, where every client shows it.
+pub const NEXT_TURN: &str = "Applies from the next turn. Stop this turn to apply it now.";
+pub fn mode_note(th: &str, at: u64, n: usize, text: &str) -> Value { json!({"$":"ActivityLogged","thread":th,"act":hub_id("md", at, n),"tone":"info","kind":"mode","summary":text,"at":at}) }
+/// How much a mode lets an agent do without asking.
+pub fn freedom(runtime: &str) -> u8 { match runtime { "approval-required" => 0, "auto-accept-edits" => 1, "auto" => 2, _ => 3 } }
 
 // ---- handing a conversation over --------------------------------------------------------------------
 
@@ -425,8 +433,8 @@ pub(crate) fn hand_line(l: &Line) -> String {
     if l.msg { format!("{}: {}", match l.role.as_str() { "user" => "User", "assistant" => "Assistant", _ => "Note" }, cut(&l.text, 4000)) }
     else { format!("Tool {}{}: {}", l.kind, if l.role == "error" { " (failed)" } else { "" }, cut(&l.text, 300)) }
 }
-/// A row Backplane writes when a thread changes agent or account ("Now on codex", the fallback order's line): nothing an agent did.
-fn switch_note(l: &Line) -> bool { !l.msg && matches!(l.kind.as_str(), "provider" | "fallback" | "account") }
+/// A row Backplane writes when a thread changes agent, account or mode ("Now on codex", the fallback order's line): nothing an agent did.
+fn switch_note(l: &Line) -> bool { !l.msg && matches!(l.kind.as_str(), "provider" | "fallback" | "account" | "mode") }
 /// Hand.text: why it is here, the newest entries that fit the budget (oldest first), how many older ones were left out, and where it ends.
 /// `es` newest first.
 pub fn hand_text(why: &str, es: &[Line], th: &str) -> String {

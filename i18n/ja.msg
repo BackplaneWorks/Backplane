@@ -7582,3 +7582,4 @@ update.do.install = 再起動してインストール
 gpui.appupdate.progress = {percent}% · {done} / {total} MB
 gpui.browser.signin.ready = {site} にサインインしました。ページを開けます。
 menu.remove.confirm.runs = もう一度クリックでエージェントとコマンドを停止して削除
+modes.next.turn = 次のターンから適用されます。今すぐ適用するには、このターンを停止してください。
