@@ -91,12 +91,18 @@ pub fn on_exit() {
     if *ran { return }
     *ran = true;
     prof_only! { let _ = bp_prof::flush_now(); }
-    if let Some(ag) = AGENTS.get().and_then(|m| m.lock().ok()?.as_ref().and_then(Weak::upgrade)) {
-        ag.shutdown();
-    }
+    let agents = AGENTS.get().and_then(|m| m.lock().ok()?.as_ref().and_then(Weak::upgrade));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    if let Some(ag) = &agents { ag.shutdown(); }
     crate::term::browser::begin_shutdown();
     if let Some(m) = crate::mcpx::svc::get() { m.flush_now(); } // a tool call's coalesced state.json write still waiting (#2010)
     announce();
+    // The signal thread only. All actors share one deadline including the client flush.
+    if let Some(ag) = agents {
+        while Arc::strong_count(&ag.draining) > 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     crate::tray::shutdown();
     crate::files::kicad::embed::shutdown_all();
     crate::solidcraft::embed::shutdown_all();
