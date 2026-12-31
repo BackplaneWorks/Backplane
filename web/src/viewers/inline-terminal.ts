@@ -5,6 +5,7 @@
 
 import { restCaret } from "./terminal-caret";
 import { ReadPlace } from "./terminal-place";
+import { termKeys } from "./terminal-keys";
 import { Terminal } from "../../vendor/xterm/xterm.js";
 import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import type { HubClient } from "../ws";
@@ -289,6 +290,8 @@ export function mountInlineTerminalCard(
   const stopCaret = restCaret(host);
   const place = new ReadPlace(term);
   const notice = new TerminalNotice(host, term);
+  const keys = termKeys(card, host, term);
+  card.append(keys.el);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   // Shift+Esc returns focus to composer, matching GPUI `term.rs`.
@@ -345,7 +348,7 @@ export function mountInlineTerminalCard(
   const dataDisp = term.onData((data: string) => {
     if (!alive || !ready || !data || !isTermLive(stateStr)) return;
     place.drop();
-    void opts.hub.rpc("term.write", { key: opts.key, b: encodeBase64Utf8(data) }).catch(() => {});
+    void opts.hub.rpc("term.write", { key: opts.key, b: encodeBase64Utf8(keys.typed(data)) }).catch(() => {});
   });
 
   const held = new HeldOutput();
@@ -476,6 +479,7 @@ export function mountInlineTerminalCard(
       if (copyTimer) window.clearTimeout(copyTimer);
       resizeObs.disconnect();
       dataDisp.dispose();
+      keys.destroy();
       unsub();
       stateOff();
       stopCaret();

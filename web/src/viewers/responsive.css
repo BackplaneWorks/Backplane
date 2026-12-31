@@ -485,6 +485,7 @@ html.light .bp-v-overlay {
 }
 
 .bp-term-host {
+  box-sizing: content-box; /* xterm's fit takes the height it is told: with the padding in it, the last row was cut */
   flex: 1 1 auto;
   min-height: 0;
   padding: 6px;
@@ -509,6 +510,15 @@ html.light .bp-v-overlay {
   font-size: 12px;
 }
 .bp-term-line[hidden] { display: none; }
+
+/* the keys a phone's keyboard does not have (viewers/terminal-keys.ts); a card in the messages shows them while it has the focus */
+.bp-term-keys { display: none; flex: 0 0 auto; border-top: 1px solid var(--rule); background: var(--panel); overflow-x: auto; }
+@media (pointer: coarse) {
+  :is(.bp-term-pane, .bp-machine-terminal) > .bp-term-keys, .bp-inline-term:focus-within:not(.is-ended) > .bp-term-keys { display: flex; }
+}
+.bp-term-keys button { flex: 1 0 auto; min-width: 30px; height: 40px; padding: 0 4px; border: 0; background: none; color: var(--text); font: 13px var(--mono); touch-action: manipulation; }
+.bp-term-keys button:active { background: var(--raise); }
+.bp-term-keys button[aria-pressed="true"] { background: var(--accent); color: var(--bg); }
 
 .bp-term-host .xterm {
   height: 100%;
