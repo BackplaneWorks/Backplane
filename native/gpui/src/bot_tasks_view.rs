@@ -99,22 +99,41 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (y, m, d)
 }
 
-/// Format an epoch-ms timestamp as a compact localized date+time (`Dec 12 14:00` / `12月12日 14:00`).
-pub fn format_datetime_ms(ms: i64) -> String {
-    let secs = ms.div_euclid(1_000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let h = rem / 3_600;
-    let min = (rem % 3_600) / 60;
-    let (_, m, d) = civil_from_days(days);
+fn format_datetime_parts(y: i32, m: u32, d: u32, h: u32, min: u32, now_year: i32) -> String {
+    let other_year = y != now_year;
     match i18n::active_lang() {
-        i18n::Lang::Ja => format!("{m}月{d}日 {h:02}:{min:02}"), // i18n-ok: ja date format
-        i18n::Lang::Es => format!("{d}/{m} {h:02}:{min:02}"), // i18n-ok: es date format
+        i18n::Lang::Ja => {
+            if other_year { format!("{y}年{m}月{d}日 {h:02}:{min:02}") } // i18n-ok: ja date format
+            else { format!("{m}月{d}日 {h:02}:{min:02}") } // i18n-ok: ja date format
+        }
+        i18n::Lang::Es => {
+            if other_year { format!("{d}/{m}/{y} {h:02}:{min:02}") } // i18n-ok: es date format
+            else { format!("{d}/{m} {h:02}:{min:02}") } // i18n-ok: es date format
+        }
         i18n::Lang::En => {
             let mon = MONTHS_EN.get((m.saturating_sub(1)) as usize).copied().unwrap_or("Jan"); // i18n-ok: English month fallback
-            format!("{mon} {d} {h:02}:{min:02}") // i18n-ok: en date format
+            if other_year { format!("{mon} {d} {y} {h:02}:{min:02}") } // i18n-ok: en date format
+            else { format!("{mon} {d} {h:02}:{min:02}") } // i18n-ok: en date format
         }
     }
+}
+
+/// Pure testable variant of [`format_datetime_ms`] using an explicit `now_ms` and fixed UTC offset in seconds.
+pub fn format_datetime_ms_in_offset(ms: i64, now_ms: i64, offset_secs: i64) -> String {
+    let local_secs = ms.div_euclid(1_000) + offset_secs;
+    let days = local_secs.div_euclid(86_400);
+    let rem = local_secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let (ny, _, _) = civil_from_days((now_ms.div_euclid(1_000) + offset_secs).div_euclid(86_400));
+    format_datetime_parts(y as i32, m, d, (rem / 3_600) as u32, ((rem % 3_600) / 60) as u32, ny as i32)
+}
+
+/// Format an epoch-ms timestamp as a compact localized date+time in the viewer's local zone
+/// (`Dec 12 14:00` / `12月12日 14:00`, adding the year only when it differs from the current local year).
+pub fn format_datetime_ms(ms: i64) -> String {
+    let (y, m, d, h, min) = crate::plat::local_ymdhm(ms);
+    let now_year = crate::plat::local_now().0;
+    format_datetime_parts(y, m, d, h, min, now_year)
 }
 
 /// Extract placeholder names `{name}` from the English catalog entry for `key`.
@@ -490,6 +509,31 @@ mod tests {
             assert_eq!(m.actions.len(), 1);
             assert_eq!(m.actions[0].0, "check_result");
             assert!(!m.status.contains("m-lab"));
+        });
+    }
+
+    #[test]
+    fn format_datetime_shows_year_only_when_different_in_viewers_zone() {
+        use super::format_datetime_ms_in_offset;
+        // 2026-12-31 23:30 EST == 2027-01-01 04:30 UTC (still 2026 in NY, already 2027 in UTC)
+        let now_ny_2026 = 1_798_777_800_000_i64;
+        let dec30_2026 = 1_798_657_500_000_i64; // 2026-12-30 14:05 EST / 19:05 UTC
+        let jan01_2027 = 1_798_781_400_000_i64; // 2027-01-01 00:30 EST / 05:30 UTC
+        let est = -5 * 3_600;
+
+        i18n::with_lang("en", || {
+            assert_eq!(format_datetime_ms_in_offset(dec30_2026, now_ny_2026, est), "Dec 30 14:05");
+            assert_eq!(format_datetime_ms_in_offset(jan01_2027, now_ny_2026, est), "Jan 1 2027 00:30");
+            assert_eq!(format_datetime_ms_in_offset(dec30_2026, now_ny_2026, 0), "Dec 30 2026 19:05");
+            assert_eq!(format_datetime_ms_in_offset(jan01_2027, now_ny_2026, 0), "Jan 1 05:30");
+        });
+        i18n::with_lang("es", || {
+            assert_eq!(format_datetime_ms_in_offset(dec30_2026, now_ny_2026, est), "30/12 14:05");
+            assert_eq!(format_datetime_ms_in_offset(jan01_2027, now_ny_2026, est), "1/1/2027 00:30");
+        });
+        i18n::with_lang("ja", || {
+            assert_eq!(format_datetime_ms_in_offset(dec30_2026, now_ny_2026, est), "12月30日 14:05");
+            assert_eq!(format_datetime_ms_in_offset(jan01_2027, now_ny_2026, est), "2027年1月1日 00:30");
         });
     }
 
