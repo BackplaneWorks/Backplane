@@ -86,9 +86,15 @@ done
 [ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug\nbuild Release\nstack Release\nui' ] || fail "missing Simulator coverage"
 mv "$tmp/fake-build" "$repo/mobile/ios/build.sh"
 
+# Only abandoned private stages are removed.
+stages="$home/bp-gpui-ios"
+mkdir -p "$stages"/archive.{aaaaaaaa,bbbbbbbb,cccccccc}
+touch "$stages"/archive.{aaaaaaaa,bbbbbbbb}/.ios-stage
+touch -d '4 days ago' "$stages"/archive.{aaaaaaaa,cccccccc}
 # 1. the first upload: the build number is above what App Store Connect holds (far in the future here), the dSYMs are kept
 echo 999912310000 > "$home/asc-max"
 out=$(arch) || { echo "$out"; fail "the first upload"; }
+[ ! -e "$stages/archive.aaaaaaaa" ] && [ -d "$stages/archive.bbbbbbbb" ] && [ -d "$stages/archive.cccccccc" ] || fail "archive cleanup"
 n1=$(build_of "$out"); [ "$n1" = 999912310001 ] || { echo "$out"; fail "build number $n1, want one above App Store Connect's 999912310000"; }
 grep -qx "0.17.2 999912310001 MACTEAM" "$home/archived" || fail "build.sh did not get the version, the build number and the Mac's signing.env"
 z="$home/bp-gpui-ios/dsyms/Backplane-0.17.2-$n1.dSYMs.zip"; [ -f "$z" ] || fail "no dSYMs kept at $z"
@@ -204,4 +210,22 @@ out=$(auto status); grep -qx "not running" <<<"$out" && grep -q "^uploaded: $(he
 merge mobile/ios/App.swift nine; auto ensure || fail "auto: ensure"
 for _ in $(seq 1 100); do [ "$(cat "$a/dev/.testflight-uploaded")" = "$(head_of)" ] && break; sleep 0.1; done
 [ "$(ups)" = 5 ] || fail "auto: ensure did not upload"; flock "$a/dev/.testflight.lock" true
+# A failing gate must not strand a newer tip that arrived while the lock was held.
+merge mobile/ios/App.swift ten
+echo '"$AUTO/merge" mobile/ios/App.swift eleven; exit 1' > "$a/during"
+if auto run >/dev/null; then fail "lost failure when a newer revision arrived"; fi
+[ "$(ups)" = 7 ] && [ "$(cat "$a/dev/.testflight-uploaded")" = "$(head_of)" ] || fail "failed upload stranded next revision"
+
+# Cancellation must stop the detached test process before the ship gate returns.
+cat > "$repo/scripts/mobile/ios-unit-tests.sh" <<'SH'
+trap 'echo stopped > "$HOME/stopped"; exit 1' TERM
+echo started > "$HOME/started"
+while :; do sleep 1; done
+SH
+HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" &
+gate_pid=$!
+for _ in $(seq 1 100); do [ ! -f "$home/started" ] || break; sleep 0.05; done
+kill -TERM "$gate_pid"
+if wait "$gate_pid"; then fail "cancelled gate succeeded"; fi
+[ -f "$home/stopped" ] || fail "detached test survived cancellation"
 echo "testflight_test: ok"

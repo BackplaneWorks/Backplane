@@ -86,11 +86,13 @@ if [ "$MODE" = now ]; then fetch; t=$(tip); [ -n "$t" ] || { echo "no $RM/$BR" >
   export IOS_ARCHIVE_FORCE=1   # changed or not, and whether or not these sources went up before (scripts/ios-archive.sh)
   upload "$t"; rc=$?; [ "$rc" = 0 ] || printf '%s\n' "$t" > "$BAD"; exit "$rc"; fi
 
+result=0
 while :; do
   fetch; t=$(tip); u=$(cat "$UP" 2>/dev/null); bad=$(cat "$BAD" 2>/dev/null)
   [ -n "$t" ] || { say "no $RM/$BR"; exit 1; }
   if [ -z "$u" ]; then printf '%s\n' "$t" > "$UP"; say "first start: seeded at $(short "$t"), nothing uploaded"; exit 0; fi
-  [ "$t" != "$u" ] && [ "$t" != "$bad" ] && changed "$u" "$t" || exit 0
+  [ "$t" != "$u" ] && [ "$t" != "$bad" ] && changed "$u" "$t" || exit "$result"
   say "$BR $(short "$t") changes the iOS app since $(short "$u")"
-  upload "$t" || { printf '%s\n' "$t" > "$BAD"; exit 1; }
+  # Another tip may have arrived while ensure saw the lock held, even when this tip failed.
+  upload "$t" || { printf '%s\n' "$t" > "$BAD" || exit 1; result=1; }
 done
