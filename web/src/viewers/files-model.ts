@@ -10,6 +10,12 @@ export function ext(name: string): string {
   return i <= 0 ? "" : b.slice(i + 1).toLowerCase();
 }
 export function baseName(path: string): string { return path.slice(path.lastIndexOf("/") + 1); }
+/** The project file a page's picture names: `%20` is a space there, the rest of an address is no name. */
+export function pageAsset(page: string, src: string): string {
+  let rel = src.split(/[?#]/)[0];
+  try { rel = decodeURIComponent(rel); } catch { /* no escapes: the name as it is */ }
+  return joinPath(parentOf(page), rel);
+}
 export function parentOf(path: string): string { const i = path.lastIndexOf("/"); return i < 0 ? "" : path.slice(0, i); }
 export function joinPath(dir: string, name: string): string { return dir ? `${dir}/${name}` : name; }
 

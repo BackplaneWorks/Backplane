@@ -14,7 +14,7 @@ import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
 import {
   badgeOf, baseName, dragPayload, ext, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
-  cellValue, isTextKind, loadIfChanged, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type Loaded, type MenuItem, type ViewerKind,
+  cellValue, isTextKind, loadIfChanged, pageAsset, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, withHits, type DiffMode, type Loaded, type MenuItem, type ViewerKind,
 } from "./files-model";
 import { mountMediaPlayer, type MediaPlayerHandle } from "./media-player";
 import { mountArchiveView, mountFontView, mountHexView, mountHtmlView, mountJsonView, rangeSource, type RichView } from "./rich-views";
@@ -908,7 +908,7 @@ export function mountFilesExplorer(
           if (gen !== bodyGen) return;
         }
         rich = mountHtmlView(body, d.text, {
-          resolve: (src) => `/files/get?thread=${encodeURIComponent(threadId)}&path=${encodeURIComponent(normalizeRel(joinPath(parentOf(d.path), src.split(/[?#]/)[0])))}&inline=1`,
+          resolve: (src) => `/files/get?thread=${encodeURIComponent(threadId)}&path=${encodeURIComponent(normalizeRel(pageAsset(d.path, src)))}&inline=1`,
           openLink: api.openLink ? (href) => api.openLink?.(href) : undefined,
         });
         drawStatus(d, d.truncated ? "Showing the first part" : "");

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isImportOnlyStep, badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, loadIfChanged, nameProblem, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
+import { isImportOnlyStep, badgeOf, cellValue, compareCells, dragPayload, fuzzyFilter, handoffOf, loadIfChanged, nameProblem, pageAsset, parseCsv, sepOf, sortedOrder, viewerOf, withHits } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
   test("packed and XML STEP sources cannot be overwritten by a plain export", () => {
@@ -131,6 +131,14 @@ describe("files-model: explorer actions", () => {
     expect(badgeOf({ "a.rs": "?" }, "a.rs")?.title).toBe("Untracked");
     expect(badgeOf({ src: "•" }, "src")?.letter).toBe("•");
     expect(badgeOf({}, "x")).toBeNull();
+  });
+});
+
+describe("files-model: a page's pictures", () => {
+  test("an address is read as the file it names, once", () => {
+    expect(pageAsset("doc/index.html", "a%20b%C3%A4.png?v=1#x")).toBe("doc/a bä.png");
+    expect(pageAsset("index.html", "img/a%2520b.png")).toBe("img/a%20b.png");
+    expect(pageAsset("index.html", "100%.png")).toBe("100%.png");
   });
 });
 
