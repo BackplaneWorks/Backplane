@@ -2579,6 +2579,7 @@ export class SidebarView {
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       title.title = row.detail ? `${row.title} — ${row.detail}` : (row.title || "");
+      if (pill) title.setAttribute("aria-description", [trs(pill.label), row.say, row.detail].filter(Boolean).join(" — "));
       line.appendChild(title);
       if (row.project && !row.chat && (row.title || "").length <= 20) {
         if (row.projectId && this.cb.onOpenProject) {
