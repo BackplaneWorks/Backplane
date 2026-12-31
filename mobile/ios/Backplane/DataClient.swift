@@ -2677,6 +2677,7 @@ final class DataClient {
     }
     #if DEBUG
     #if targetEnvironment(simulator)
+    @ObservationIgnored weak var gatePosition: DPrependPosition?
     var gateInterrupted = false
     @ObservationIgnored private var gateReads = 0
 

@@ -3069,6 +3069,9 @@ struct DataThreadView: View {
 
     private func threadAppeared() {
         #if DEBUG
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["BP_GATE_SCENE"] == "scroll" { client.gatePosition = prependPosition }
+        #endif
         client.agentLive.act(thread: id)
         #endif
         let had = !(client.entries[id] ?? []).isEmpty
@@ -5831,6 +5834,26 @@ struct DataPendingPics: View {
     }
 }
 
+#if DEBUG && targetEnvironment(simulator)
+/// XCTest waits for scrolling to stop before injecting its next touch. Activate the
+/// actual Latest button while its list is still decelerating, on the main actor.
+private struct FlingActivation: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration).buttonStyle(.plain)
+            .task { @MainActor in
+                guard let position = DataClient.shared.gatePosition else { return }
+                while !Task.isCancelled {
+                    if position.isDecelerating {
+                        configuration.trigger()
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+            }
+    }
+}
+#endif
+
 /// A sibling of the viewport, so the last row remains fully readable.
 struct ChatDock<Row: Identifiable>: ViewModifier where Row.ID == String {
     let atEnd: Bool
@@ -5855,7 +5878,11 @@ struct ChatDock<Row: Identifiable>: ViewModifier where Row.ID == String {
             .overlay(Capsule().strokeBorder(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
             .frame(minHeight: 44).contentShape(Rectangle())
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .buttonStyle(FlingActivation())
+        #else
         .buttonStyle(.plain)
+        #endif
         .accessibilityLabel(Tr.t("Jump to the end"))
         .accessibilityValue(unread > 0 ? String(unread) : "")
         .accessibilityIdentifier("data.\(tag).bottom")
