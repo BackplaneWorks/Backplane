@@ -638,6 +638,11 @@ fn canon(text: &str, ss: &[Found]) -> String { // a bare plugin skill word becom
     text.split('\n').map(|l| l.split(' ').map(|w| { let n = mention_name(w); match lookup(ss, &n) { Some(f) if !n.is_empty() && f.name != n => format!("${}{}", f.name, &w[1 + n.len()..]), _ => w.to_string() } }).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
 }
 
+/// The skill folders Claude loads as plugins: Backplane's and KiStack's, none for a mail run, which lists no CAD skills.
+pub fn plugins_for(thread: &str, own: Vec<String>) -> Vec<String> { if crate::state::is_mail_run_id(thread) { vec![] } else { own } }
+/// Backplane's and KiStack's own skills for a Claude started without them as plugins (a mail run): one the text names is read from its file.
+pub fn unlisted(ss: &mut [Found]) { for f in ss { if f.kind == Kind::Hub && (f.kistack || f.scope == "Bundled") { f.kind = Kind::HubLocal } } }
+
 /// The text a turn gets: `$name` of a skill the provider loads itself is made real (Claude `/name`; Codex keeps its own `$name`), and any other found skill is named in a leading
 /// note that has the agent read its SKILL.md first. Words that name no skill stay as written.
 pub fn prepare(text: &str, ss: &[Found], provider: &str, isolated: bool) -> String {
@@ -799,6 +804,13 @@ mod tests {
             assert!(x.contains("mine") && x.contains(&format!("{} more are not listed here", 200 - shown)), "{x}");
             assert!(if frontier { x.contains("harness_guide(\"skills\")") } else { x.contains("They are in `/hub/bundled/skills`") }, "{x}");
         }
+    }
+    #[test] fn a_mail_run_loads_no_plugins_and_reads_a_named_skill_from_its_file() {
+        assert_eq!((plugins_for("run1700-1", vec!["/k".into()]).len(), plugins_for("mailcoord-1", vec!["/k".into()]).len(), plugins_for("t1700-1", vec!["/k".into()]).len()), (0, 0, 1));
+        let mut ss = vec![Found { name: "fab-spec".into(), bare: "fab-spec".into(), description: "Fab.".into(), path: "/b/skills/fab-spec/SKILL.md".into(), group: String::new(), kind: Kind::Hub, provider: String::new(),
+            model_pattern: String::new(), model: true, user: true, scope: "Bundled", kistack: false, enabled: true, projects: vec![], bots: None, custom: false }];
+        assert!(!prepare("use $fab-spec now", &ss, "claude", false).contains("SKILL.md"), "loaded by Claude itself");
+        unlisted(&mut ss); assert!(prepare("use $fab-spec now", &ss, "claude", false).contains("/b/skills/fab-spec/SKILL.md"));
     }
     #[test] fn every_provider_place_is_read_with_its_source() {
         let t = tmp("places"); let (home, proj) = (t.join("h"), t.join("h/work/proj"));

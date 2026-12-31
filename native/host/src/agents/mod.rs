@@ -420,6 +420,7 @@ impl Agents {
             )
         };
         let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
+        let mail = crate::state::is_mail_run_id(th);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
         let (machines, tasks) = if fresh { Default::default() } else { self.dynamic_context(th).await };
         let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text, machines).await;
@@ -441,7 +442,9 @@ impl Agents {
                 };
                 context::ClaudeFiles::configured(version, &settings)
             } else { context::ClaudeFiles::default() };
-            context::Prompt::build_scoped_tiered(base, &env, &cwd, &provider, &model, &project, &bot_id, isolated, claude, tier, include_cad_skills)
+            let mut p = context::Prompt::build_scoped_tiered(base, &env, &cwd, &provider, &model, &project, &bot_id, isolated, claude, tier, include_cad_skills);
+            if mail { p.index.clear() } // a mail run gets no list of skills: one the person names is still read (`$name`)
+            p
         }).await.unwrap_or_default()
     }
     pub async fn prompt_for(&self, th: &str, cwd: &str) -> String {
@@ -474,6 +477,7 @@ impl Agents {
         let turn_hw = turn_text.is_some_and(|text| if is_bot {
             prompt::has_hardware_intent(&skills::own_words(text))
         } else { prompt::has_hardware_intent(text) });
+        let mail = crate::state::is_mail_run_id(th);
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
         if let Some(k) = self.refresh_kicad_env().await { host.kicad = k; }
@@ -496,8 +500,8 @@ impl Agents {
             let altium_installed = host.altium_available();
             let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
                 // Keep `<kistack_skills>` in the base prompt on standard tier, and on frontier CAD/greenfield/hardware-intent turns.
-                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent });
-            (text, include_hardware)
+                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent, mail });
+            (text, include_hardware && !mail)
         }).await.unwrap_or_default()
     }
     /// PendingChanged: the number of open asks on a thread, written after an ask opens or closes (`extra` asks counted on top).
@@ -2961,8 +2965,8 @@ impl Actor {
         let bound = { let raw = self.ag.hub.setting(&crate::settings::accounts::binding_key(&th, "claude")).await.unwrap_or_default(); !serde_json::from_str::<Value>(&raw).ok().map_or(String::new(), |b| b["id"].as_str().unwrap_or("").to_string()).is_empty() };
         let isolated = self.person || bound; // an account profile or the person mode runs Claude without the person's own skills and plugins
         let line = { let (text2, cwd2, host, uuid2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone()); // Media.claude: images read, `$skill` mentions made real
-            let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
-            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; inputs::claude_line_blocks(&body, &uuid2, pri) }).await.unwrap_or_default() };
+            let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) }; let mail = crate::state::is_mail_run_id(&th);
+            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); let mut ss = skills::for_thread(&ss, "claude", &model, &project2, &bot2); if mail { skills::unlisted(&mut ss) } skills::prepare(&text2, &ss, "claude", isolated) } else { text2.clone() }; inputs::claude_line_blocks(&body, &uuid2, pri) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) {
             self.cmds = self.cmds.sent(&uuid); self.given.sent(&uuid, !busy);
@@ -3231,7 +3235,7 @@ impl Actor {
             }
         }
         dirs.push(self.ag.host.home.join("attachments").to_string_lossy().into_owned());
-        let plugins = own;
+        let plugins = skills::plugins_for(&th, own);
         let inv = self.ag.world().await.setting("accounts.inventory").to_string();
         let base_info = speed::info_now_arc();
         let eff_info = crate::present::keys::info_for_profile("claude", &routed_id, &inv, &base_info);

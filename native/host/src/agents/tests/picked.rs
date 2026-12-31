@@ -55,6 +55,21 @@ async fn same_twice(name: &str, before: &[(&str, &str)], after: &[(&str, &str)])
         for t in ["kicad_edit", "viewer_render"] { assert!(tools.iter().any(|x| x == t), "{n}: {t}") }
     }
 }
+/// A mail run starts without CAD text, CAD schemas and Backplane's plugins; a skill the message names is read from its file, and every tool stays listed.
+#[tokio::test(flavor = "multi_thread")] async fn a_mail_run_starts_without_the_cad_texts() {
+    let sd = dir("pick-mail-bin"); script(&sd, "claude", &KEEPS.replacen("last=\"\";", "printf '%s\\n' \"$@\" > \"$0.a$n\"; last=\"\";", 1).replacen("*'\"type\":\"user\"'*)", "*'\"type\":\"user\"'*) printf '%s\\n' \"$l\" > \"$0.l$n\";", 1));
+    let run = "run1700-1";
+    let (hub, ag, _h, work) = start("pick-mail", |w| { put(w, "notes.txt", "x"); put(w, ".backplane/intent.md", HARDWARE); let l = opus(base_log(w, 1, "")); let (head, th) = l.split_once('\n').unwrap(); format!("{head}\n{th}{}", th.replace(T1, run)) }, |_| Cli::standin(&sd)).await;
+    let cwd = work.to_string_lossy().into_owned(); let mcp = ag.mcp.get().unwrap();
+    assert!(ag.prompt_for(T1, &cwd).await.contains("<cad>"));
+    let (own, mail) = (mcp.list_tools(&ag, T1).await, mcp.list_tools(&ag, run).await);
+    assert!(eager(&own).contains(&"kicad_edit")); for t in ["kicad_edit", "viewer_render", "solidcraft_look"] { assert!(!eager(&mail).contains(&t), "{t}") }
+    for t in &own { assert!(mail.iter().any(|m| m["name"] == t["name"]), "{} is not listed", t["name"]) }
+    turn(&hub, run, "m-one").await; let p = std::fs::read_to_string(sd.join("claude.p1")).unwrap(); let args = std::fs::read_to_string(sd.join("claude.a1")).unwrap();
+    assert!(!p.contains("<cad>") && !p.contains("<kistack_skills") && !p.contains("<available_skills>") && p.contains("Never write a KiCad file"), "{p}");
+    assert!(!args.contains("--plugin-dir"), "{args}");
+    ag.shutdown();
+}
 /// The thread's own words and real design files switch the CAD text on in a code project too, and every tool stays on its list.
 #[tokio::test(flavor = "multi_thread")] async fn own_words_and_design_files_still_count_in_a_code_project() {
     let sd = dir("pick-own-bin"); script(&sd, "claude", KEEPS); let t2 = "t1700001001-1";
