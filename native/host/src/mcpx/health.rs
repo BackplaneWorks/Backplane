@@ -54,6 +54,18 @@ pub fn digest(r: &mut Report, answers: &[Value]) {
         if let Some(e) = a.get("error") { r.error = format!("initialize failed: {}", e["message"].as_str().unwrap_or("")); return }
         r.server = a.pointer("/result/serverInfo/name").and_then(Value::as_str).unwrap_or("").into(); r.version = a.pointer("/result/serverInfo/version").and_then(Value::as_str).unwrap_or("").into();
     } else { if r.error.is_empty() { r.error = "it did not answer initialize".into() } return }
+    // A server can offer only resources or prompts. If it advertised tools, an
+    // empty list is fine, but a disconnect or a malformed answer is not a list.
+    if by(1).and_then(|a| a.pointer("/result/capabilities/tools")).is_some() {
+        match by(2) {
+            None => { r.error = "No answer to tools/list. Check that the server is still running, then press Test.".into(); return }
+            Some(a) if a.get("error").is_none() && !a.pointer("/result/tools").is_some_and(Value::is_array) => {
+                r.error = "Invalid answer to tools/list. Check the server version, then press Test.".into();
+                return
+            }
+            _ => {}
+        }
+    }
     match by(2) { Some(a) if a.get("error").is_none() => r.tools = a.pointer("/result/tools").and_then(Value::as_array).into_iter().flatten().map(|t| Tool { name: t["name"].as_str().unwrap_or("").into(), description: t["description"].as_str().unwrap_or("").lines().next().unwrap_or("").chars().take(200).collect() }).collect(),
         Some(a) => { r.error = format!("tools/list failed: {}", a["error"]["message"].as_str().unwrap_or("")); return } None => {} }
     r.resources = by(3).and_then(|a| a.pointer("/result/resources")).and_then(Value::as_array).map_or(0, Vec::len);
@@ -453,6 +465,21 @@ async fn sse(s: &Resolved) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ready_needs_the_promised_tool_list() {
+        let init = json!({"id":1,"result":{"capabilities":{"tools":{}}}});
+        for answers in [vec![init.clone()], vec![init.clone(), json!({"id":2,"result":"oops"})]] {
+            let mut r = Report::default();
+            digest(&mut r, &answers);
+            assert!(!r.ok && r.error.contains("tools/list"), "{r:?}");
+        }
+        for answers in [vec![json!({"id":1,"result":{"capabilities":{}}})], vec![init, json!({"id":2,"result":{"tools":[]}})]] {
+            let mut r = Report::default();
+            digest(&mut r, &answers);
+            assert!(r.ok && r.tools.is_empty(), "{r:?}");
+        }
+    }
+
     /// A real stdio server, written here as a shell script: initialize, then tools/list with two tools.
     #[cfg(unix)] #[tokio::test] async fn a_stdio_server_is_started_and_listed() {
         let d = crate::plat::tmp::dir("mcpx-h"); let f = d.join("srv.sh");
