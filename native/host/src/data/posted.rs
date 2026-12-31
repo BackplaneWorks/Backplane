@@ -49,11 +49,11 @@ fn parse(l: &[u8]) -> Option<(u64, At)> {
     Some((u64::from_str_radix(&l[..16], 16).ok()?, At::of((l[17..27].parse().ok()?, l[28..].parse().ok()?))))
 }
 
-struct List { cap: usize, map: HashMap<u64, At>, order: VecDeque<u64>, path: Option<PathBuf>, file: Option<std::fs::File>, lines: usize }
+struct List { cap: usize, map: HashMap<u64, At>, order: VecDeque<u64>, path: Option<PathBuf>, file: Option<std::fs::File>, lines: usize, torn: bool }
 impl List {
     /// `path` None: in memory only. `len`: the log's length when this hub started.
     fn open(path: Option<PathBuf>, len: u32, cap: usize) -> List {
-        let mut l = List { cap, map: HashMap::new(), order: VecDeque::new(), path: None, file: None, lines: 0 };
+        let mut l = List { cap, map: HashMap::new(), order: VecDeque::new(), path: None, file: None, lines: 0, torn: false };
         let Some(path) = path else { return l };
         let old = std::fs::read(&path).unwrap_or_default();
         for x in old.split(|b| *b == b'\n') { if x.is_empty() { continue } l.lines += 1; if let Some((h, at)) = parse(x) { l.keep(h, at) } }
@@ -76,7 +76,12 @@ impl List {
     /// (the file is made with the first line, not by a hub that has nothing to note)
     fn add(&mut self, s: &str) {
         if self.file.is_none() { self.file = self.path.as_deref().and_then(append_to) }
-        if let Some(f) = &mut self.file { let _ = f.write_all(s.as_bytes()); }
+        if let Some(f) = &mut self.file {
+            // A short note must not swallow the completed post's line. A blank
+            // line is harmless if the failed write put down no bytes at all.
+            if self.torn && f.write_all(b"\n").is_err() { return }
+            self.torn = f.write_all(s.as_bytes()).is_err();
+        }
     }
     /// The file with one line for each id known, put in the old one's place.
     fn write_new(&mut self) {
