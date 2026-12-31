@@ -586,11 +586,35 @@ struct DPresenceArg: Codable, Hashable {
 }
 
 /// Cached `DateFormatter` and `Calendar` store keyed by `(language/locale, form, timeZone.identifier)` so scrolling 2,000 rows
-/// never allocates a `DateFormatter` per row.
-private enum StampFormatCache {
+/// never allocates a `DateFormatter` per row. Cleared on locale (12/24-hour clock, region) and system time zone changes.
+enum StampFormatCache {
     private static let lock = NSLock()
     private static var calendars: [String: Calendar] = [:]
     private static var formatters: [String: DateFormatter] = [:]
+    private static func clear() {
+        lock.lock()
+        formatters.removeAll()
+        calendars.removeAll()
+        lock.unlock()
+    }
+
+    private static let observers: [NSObjectProtocol] = {
+        let nc = NotificationCenter.default
+        return [
+            nc.addObserver(forName: NSLocale.currentLocaleDidChangeNotification, object: nil, queue: nil) { _ in clear() },
+            nc.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: nil) { _ in clear() },
+        ]
+    }()
+
+    static var cachedFormatterCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return formatters.count
+    }
+
+    static var cachedCalendarCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return calendars.count
+    }
 
     private static func calendar(for timeZone: TimeZone) -> Calendar {
         let id = timeZone.identifier
@@ -602,6 +626,7 @@ private enum StampFormatCache {
     }
 
     static func formatDateTime(_ d: Date, locale: Locale, timeZone: TimeZone, now: Date) -> String {
+        _ = observers
         lock.lock(); defer { lock.unlock() }
         let cal = calendar(for: timeZone)
         let otherYear = cal.component(.year, from: d) != cal.component(.year, from: now)
@@ -622,6 +647,7 @@ private enum StampFormatCache {
     }
 
     static func formatStamp(_ d: Date, lang: String, timeZone: TimeZone, now: Date) -> String {
+        _ = observers
         lock.lock(); defer { lock.unlock() }
         let cal = calendar(for: timeZone)
         let form: String
