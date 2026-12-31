@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 966638,
+  "totalAssetGzipBytes": 966681,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1390,8 +1390,8 @@
     "web/src/viewers/terminal-state.ts": "1285eb49d44951ac08f6e0c90c0a1e4aedea24b4b0ac6a9afa8415a9b235a0bb",
     "web/src/viewers/terminal.ts": "4fb4434ec56340f03ecef0bd1652590a5a46db5a2e116120c3df1200e8c77288",
     "web/src/viewers/viewer-lazy.ts": "05eb93fa9623d42cd04eac130bcb8d8058052a0a9aa82435f011e6a7c88a3e83",
-    "web/src/viewers/viewer-pane.ts": "852ef749487b81e8369c446d6ec31a4cfe455fa931d4032ed9875a74a1874550",
-    "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
+    "web/src/viewers/viewer-pane.ts": "5a8d7438dc2b35d0212df37a45549078bb67450828f9fcca11bf92e977dc2f10",
+    "web/src/viewers/viewer-tools.ts": "79345fd5aa6803d67c793f33067c29faf3573284848f41d5387432ae6c13e2a9",
     "web/src/voice.ts": "31d87500f041fb58c0ac8548f544dbf26f0cbba6af783e574afb4a33a3928831",
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
     "web/src/wasm.ts": "f77819882ff394b07fc7a9062710809a900c4a98927b381b0590a33e19592bc1",
@@ -1492,7 +1492,7 @@
     "assets/solid3d.js": {
       "bytes": 23098,
       "gzipBytes": 8023,
-      "sha256": "7ede6084e9501c20a9e24d2764f602466270ba9ef3f3d7ccf66e4015bf7d9bfb"
+      "sha256": "015a21e829cd8ab6ac31dd8c199a948056c7aaee21d23c32a691e17b62887b4a"
     },
     "assets/style.css": {
       "bytes": 284435,
@@ -1535,9 +1535,9 @@
       "sha256": "2d9e224c833152e195e1a4bea1d74fcb54a54b1e92dd525ae6687c52fb8a30fa"
     },
     "assets/viewer-pane.js": {
-      "bytes": 245914,
-      "gzipBytes": 83120,
-      "sha256": "ac969a7f1196faff7726a9179b73a485767fce778269ef85b04d3042d69fd734"
+      "bytes": 246031,
+      "gzipBytes": 83163,
+      "sha256": "67475de877d4f52a1dc72ea43e31a469d43779bb72a8b36f49cd89bc8c4a1d8f"
     },
     "assets/wasm.css": {
       "bytes": 15137,
