@@ -40,7 +40,7 @@ Descarga `backplane-<tag>-windows-x64-native.zip`, extrae **todo** el archivo en
 
 Para mover las compilaciones, actualizaciones, runtimes gestionados (KiCad, SolidCraft, tscircuit), herramientas, descargas, cachés y el perfil CEF del navegador de escritorio fuera de `C:`, define `BACKPLANE_PREFIX` con una carpeta absoluta dedicada de Windows (por ejemplo `D:\Backplane`, no una raíz de disco ni una carpeta compartida) antes de instalar y ejecutar, o instala con `backplane-gpui.exe --install D:\Backplane` e inicia `D:\Backplane\backplane.exe` (pasar una carpeta personalizada a `--install` no modifica el acceso del menú Inicio; define `BACKPLANE_PREFIX` y ejecuta `--install` sin argumento, o usa el aviso inicial de instalación, para actualizarlo también). Por defecto `BACKPLANE_PREFIX` es `%LOCALAPPDATA%\Backplane`, separado de `BACKPLANE_HOME` (la carpeta de datos del hub y su perfil del navegador, por defecto `%APPDATA%\Backplane\hub`). Para reubicar una instalación existente, detén el hub en ejecución (`backplane.exe hub stop`), instala en la nueva ruta (con `BACKPLANE_PREFIX` definido para actualizar el acceso del menú Inicio) e inicia `<nueva-ruta>\backplane.exe` para que el guardián, las actualizaciones y los runtimes usen la nueva carpeta.
 
-Para quitar Backplane: sal de la app y detén el hub (`%LOCALAPPDATA%\Backplane\backplane.exe hub stop`, o `<BACKPLANE_PREFIX>\backplane.exe hub stop`), luego borra el acceso del menú Inicio `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Backplane.lnk` y la carpeta dedicada de instalación (`%LOCALAPPDATA%\Backplane` o `BACKPLANE_PREFIX`). Si tu carpeta contiene archivos de otros programas, borra solo los archivos y subcarpetas de Backplane (`builds`, `CURRENT`, `BAD`, `app-update`, `backplane.exe`, `kicad`, `solidcraft`, `tscircuit`, `tools`, `downloads`, `altium`, `cache`, `cef-gpui-profile`, `cef-runtime`, `chrome`, `toast-icon.png`). Tus proyectos, hilos y ajustes permanecen en la carpeta de datos del hub, `%APPDATA%\Backplane\hub` (o `BACKPLANE_HOME`, y los ajustes de la ventana en `%APPDATA%\backplane-gpui`); bórralos también para eliminarlo todo.
+Consulta [Desinstalar Backplane](#desinstalar-backplane) antes de quitar archivos.
 
 ## Desde 0.14
 
@@ -67,19 +67,33 @@ El hub conserva el archivo `<home>/token` existente byte a byte, incluido un enl
 
 Un token faltante se crea de forma exclusiva con modo 0600, sin requerir enlaces duros. Una creación interrumpida deja `token.backplane-creating` y rechaza el arranque. Conserva ambos archivos y recupera la credencial original antes de resolver ese marcador; no borres un token existente para silenciar el error. El bloqueo normal de la carpeta home serializa el arranque. Los sistemas de archivos deben admitir creación exclusiva y vaciado a disco (*file flushing*); en Unix también se comprueba el vaciado de directorio. La durabilidad ante cortes de energía en Windows, el comportamiento nativo de ACL y las garantías de sistemas de archivos en red requieren validación por plataforma.
 
-Para desinstalar, cierra Backplane y detén el guardián con `backplane hub stop`. En macOS, mueve **Backplane** de Aplicaciones a la Papelera. Elimina los archivos instalados con los comandos siguientes.
+## Desinstalar Backplane
 
-Para una instalación personalizada, sustituye tus rutas `BACKPLANE_PREFIX`, `BACKPLANE_BIN` y `XDG_DATA_HOME` en los comandos de abajo.
+Guarda el trabajo y espera a que terminen las tareas en segundo plano. Usa **Quit Backplane** en la bandeja o la barra de menús. Cerrar la ventana deja el hub en marcha. Para detener un hub local desde la terminal, usa `backplane hub stop` antes de quitar el programa. En Windows puedes ejecutar `"%LOCALAPPDATA%\Backplane\backplane.exe" hub stop` en el símbolo del sistema si lo instalaste allí, o el mismo comando con tu carpeta de `BACKPLANE_PREFIX`.
+
+**Conserva tus datos.** Los proyectos quedan en las carpetas que elegiste. El hub guarda los hilos, ajustes y claves en `~/.backplane/hub` (Linux), `~/Library/Application Support/Backplane/hub` (macOS), `%APPDATA%\Backplane\hub` (Windows) o tu carpeta personalizada `BACKPLANE_HOME`. Al reinstalar, usa la misma carpeta para recuperar esos datos. Conserva también la configuración de la ventana y los borradores, en Windows en `%APPDATA%\backplane-gpui`.
+
+Comprueba cada ruta antes de mover archivos a la papelera. Si compartes una carpeta con otros programas o con tus propios archivos, quita solo los elementos que reconozcas como parte de la instalación.
+
+- **AUR**. Usa el gestor de paquetes.
+- **Windows**. La instalación desde el ZIP no se registra en Aplicaciones instaladas. Quita el acceso `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Backplane.lnk` y los archivos del programa en `%LOCALAPPDATA%\Backplane` o en tu carpeta de `BACKPLANE_PREFIX`. Si esa carpeta contiene archivos de otros programas, quita solo los de Backplane: `builds`, `CURRENT`, `BAD`, `app-update`, `backplane.exe`, `kicad`, `solidcraft`, `tscircuit`, `tools`, `downloads`, `altium`, `cache`, `cef-gpui-profile`, `cef-runtime`, `chrome`, `toast-icon.png`. Revisa aparte la carpeta donde extrajiste el ZIP.
+- **macOS**. Mueve Backplane.app desde Aplicaciones o `~/Applications` a la papelera. Queda la instalación de usuario del paso siguiente.
+- **Linux y macOS**. Revisa `~/.local/share/backplane` (programa y versiones), `~/.local/bin/backplane` y `~/.local/bin/backplane-app`. En Linux revisa también `~/.local/share/applications/backplane.desktop` y `~/.local/share/icons/hicolor/scalable/apps/backplane-desktop.svg`. Si personalizaste la instalación, busca esos elementos en las rutas de `BACKPLANE_PREFIX`, `BACKPLANE_BIN` y `XDG_DATA_HOME`.
+
+Solo para la instalación predeterminada de Linux o macOS, comprueba que estas rutas solo contienen archivos del instalador. Estos comandos eliminan todas las versiones instaladas. Si elegiste una carpeta personalizada o compartes alguna de estas rutas, revísala a mano y quita solo los archivos que reconozcas como parte de Backplane.
 
 ```sh
-rm -rf ~/.local/share/backplane
+rm -rf ~/.local/share/backplane/builds
+rm -f ~/.local/share/backplane/CURRENT ~/.local/share/backplane/backplane
 rm -f ~/.local/bin/backplane ~/.local/bin/backplane-app
-rm -f ~/.local/share/applications/backplane.desktop \
-  ~/.local/share/icons/hicolor/scalable/apps/backplane-desktop.svg
-rm -rf ~/Applications/Backplane.app   # macOS
 ```
 
-Tus hilos, ajustes y claves permanecen en la carpeta home (`~/.backplane/hub`, o `~/Library/Application Support/Backplane/hub` en macOS); bórrala también para empezar de cero. Una instalación mediante paquete (el paquete de AUR) se desinstala desde su gestor de paquetes.
+Solo en Linux, quita también la entrada del menú y el icono predeterminados.
+
+```sh
+rm -f ~/.local/share/applications/backplane.desktop
+rm -f ~/.local/share/icons/hicolor/scalable/apps/backplane-desktop.svg
+```
 
 ## Solución de problemas
 
