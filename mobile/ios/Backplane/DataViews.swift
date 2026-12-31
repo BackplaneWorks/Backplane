@@ -81,8 +81,8 @@ struct DataRoot: View {
         _path = State(initialValue: initialPath)
     }
 
-    var body: some View {
-        Group {
+    private var rootContent: AnyView {
+        AnyView(Group {
             if demoMode && (client.links.isEmpty || client.needsRepair) {
                 DemoWorkspaceView { demoMode = false }
             } else if client.links.isEmpty || client.needsRepair {
@@ -129,6 +129,17 @@ struct DataRoot: View {
         .environment(\.locale, Tr.locale)
         .environment(\.backplaneLanguage, Tr.lang)
         .task {
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["BP_STACK_CHECK"] == "1" {
+                Task { @MainActor in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        guard UIApplication.shared.applicationState == .active else { continue }
+                        NSLog("BP stack ready %@", client.links.isEmpty ? "fresh" : "paired")
+                    }
+                }
+            }
+            #endif
             if !client.links.isEmpty, client.conn == .offline { client.connect() }
             #if DEBUG
             // a check without hands: BACKPLANE_SELECT opens a thread, or a page by @name
@@ -172,6 +183,11 @@ struct DataRoot: View {
             if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }
         }
         .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
+        )
+    }
+
+    var body: some View {
+        rootContent
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
         .safeAreaInset(edge: .top, spacing: 0) { if !client.streamer { DLinkNote(client: client) } }
@@ -1788,6 +1804,14 @@ struct DataNewThreadSheet: View {
         endWanted = true
         defer { wants.send() }
         if let s = probe?.scroller {
+            #if DEBUG && targetEnvironment(simulator)
+            let flinging = s.isDecelerating
+            defer {
+                if flinging && !s.isDecelerating && abs(s.contentOffset.y + s.bounds.height - s.adjustedContentInset.bottom - s.contentSize.height) <= 1 {
+                    DataClient.shared.gateInterrupted = true
+                }
+            }
+            #endif
             return ThreadScrollLogic.LatestJump.interrupt(touching: s.isTracking || s.isDragging, cancelPan: {
                 // Stop the current recognizer, including its eventual fling.
                 // Re-enable immediately so the very next drag can take over.
@@ -3236,6 +3260,9 @@ struct DataThreadView: View {
             .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         }
         .onGeometryChange(for: ComposerShape.Room.self) { ComposerShape.room($0.size.width) } action: { room = $0 }
+        #if DEBUG && targetEnvironment(simulator)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("gate.composer")
+        #endif
         .chatSurface(BackplaneDesign.background))
     }
     // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)

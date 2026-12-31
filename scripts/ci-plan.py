@@ -37,8 +37,12 @@ STACKS = {
     "guard": ["native/guard/**", "native/host/src/update/**", "native/host/vendor/ed25519-compact/**"],
     "android": ["mobile/android/**", "test/mobile/**", "i18n/**", "scripts/i18n-android.py", "scripts/check-android-i18n.py", "scripts/i18n-check.py"],
     "windows": ["native/host/**", "native/gpui/**", "skills/**", "assets/**", "test/windows/**"],
-    "ios": ["mobile/ios/**", "scripts/mobile/ios-unit-tests.sh", "scripts/mobile/ios-stack-check.sh", "test/e2e/ios/stack/**", "i18n/**", "scripts/i18n-check.py", "scripts/i18n-ios.py", "scripts/check-ios-i18n.py",
-            "test/mobile/**", "test/fixtures/voice-edits.json"],
+    "ios": ["mobile/ios/**", "mobile/shared/**", "schema/**", "i18n/**", "scripts/i18n-*.py",
+            "scripts/check-ios-*.py", "scripts/mobile/ios-*.sh", "scripts/ios-*.sh", "scripts/mobile/asc_builds.py",
+            ".github/workflows/testflight.yml", "test/e2e/ios/**", "test/mobile/**", "test/fixtures/**",
+            "test/ci/testflight_test.sh", "native/host/src/data/**", "native/host/src/present/**",
+            "native/host/src/presenter.rs", "native/host/src/wire/**", "native/host/src/wire_dict.rs",
+            "native/gpui/src/part.rs", "native/gpui/src/screens/timeline.rs"],
 }
 
 # Our machines, by the labels their runners register with (scripts/runners/setup-*). `backplane` is the CI fleet; a release or signing runner never has it.

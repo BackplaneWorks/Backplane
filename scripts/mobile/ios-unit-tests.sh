@@ -10,6 +10,8 @@ fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); S=$ROOT/mobile/ios/Backplane; T=$ROOT/mobile/ios/Tests
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
+python3 -I "$ROOT/scripts/check-ios-stack.py"
+
 # Run the 3 independent i18n checks concurrently.
 python3 "$ROOT/scripts/i18n-check.py" >"$W/i18n-1.log" 2>&1 & p1=$!
 python3 "$ROOT/scripts/i18n-ios.py" --check >"$W/i18n-2.log" 2>&1 & p2=$!

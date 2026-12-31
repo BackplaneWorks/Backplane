@@ -65,6 +65,8 @@ mut ci.yml 's.replace("group: ci-${{ github.event.pull_request.number || github.
 # the hub's tests: an upload from the job that runs in place
 mut ci-hub.yml 's.replace("      - name: build and test\n", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n      - name: build and test\n")'
 # TestFlight archiving before the app's tests ran
+mut ci.yml 's.replace("scripts/mobile/ios-ship-gate.sh", "true")'
+mut ci.yml 's.replace("  ios:\n    needs: plan", "  ios:\n    continue-on-error: true\n    needs: plan")'
 mut testflight.yml 's.replace("lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-unit-tests.sh", "true")'
 # ci-watchdog security guardrails
 mut ci-watchdog.yml 's.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1)'
