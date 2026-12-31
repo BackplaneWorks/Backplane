@@ -237,6 +237,15 @@ async fn small_binary_patch(root: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// The changed files git cannot read, as " (a, b)", "" when it is something else; None when the changes can be read after all (a file was just being replaced).
+async fn unreadable(root: &Path) -> Option<String> {
+    if diff_out(root, &["HEAD"]).await.is_some_and(|d| d.is_empty()) { return None }
+    let top = top_of(root).await; let names = diff_out(root, &["--name-only", "-z", "HEAD"]).await.unwrap_or_default();
+    let shut: Vec<String> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).map(|n| String::from_utf8_lossy(n).into_owned())
+        .filter(|n| std::fs::symlink_metadata(top.join(n)).is_ok_and(|m| !m.is_symlink() && !m.is_dir() && (!m.is_file() || std::fs::File::open(top.join(n)).is_err()))).collect();
+    Some(if shut.is_empty() { String::new() } else { format!(" ({})", few(&shut.iter().map(String::as_str).collect::<Vec<_>>())) })
+}
+
 /// Capture git branch, base commit, uncommitted diff (capped to `MAX_PATCH_BYTES`), and untracked files.
 pub async fn capture_git(root: &Path) -> GitSnapshot {
     if root.as_os_str().is_empty() || !root.is_dir() {
@@ -274,11 +283,16 @@ pub async fn capture_git(root: &Path) -> GitSnapshot {
     }
 
     let diff_bytes = match small_binary_patch(root).await {
-        Some(bytes) => bytes,
-        None => diff_out(root, &["HEAD"]).await.unwrap_or_default(),
+        Some(bytes) => Some(bytes),
+        None => diff_out(root, &["HEAD"]).await,
     };
+    // git ends the whole diff at one changed file it cannot read (a container's): with nothing in it, the other hub would take the thread's work for none
+    let unread = if diff_bytes.is_none() && !base_sha.is_empty() { unreadable(root).await } else { None };
+    let diff_bytes = diff_bytes.unwrap_or_default();
     let dirty = !diff_bytes.is_empty() || !status_out.is_empty();
-    let (patch, truncated) = if diff_bytes.len() > MAX_PATCH_BYTES {
+    let (patch, truncated) = if let Some(why) = unread {
+        (format!("The changes were not carried over: git could not read them all{why}. They are unchanged on the first computer.\n"), true)
+    } else if diff_bytes.len() > MAX_PATCH_BYTES {
         let s = String::from_utf8_lossy(&diff_bytes[..MAX_PATCH_BYTES]).into_owned();
         (s, true)
     } else {
@@ -1548,6 +1562,19 @@ mod tests {
         assert_eq!(find("example.org/b/board", "example.org/a/board"), "c");
         assert_eq!(find("example.org/b/board", "example.org/a/other"), "b");
         assert_eq!(find("", ""), "a");
+    }
+
+    /// git ends its diff at one changed file it may not read: the thread arrived without any of its work, as if there were none.
+    #[cfg(unix)] #[tokio::test]
+    async fn a_move_with_a_changed_file_that_cannot_be_read_says_that_the_work_stayed() {
+        use std::os::unix::fs::PermissionsExt; let d = crate::plat::tmp::dir("tm-closed"); let home = crate::plat::tmp::dir("tm-closed-home");
+        let git = |a: &[&str]| { let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).current_dir(&*d).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); };
+        git(&["init", "-q"]); assert!(capture_git(&d).await.patch.is_empty(), "no commit yet: as before");
+        for f in ["a.txt", "db"] { std::fs::write(d.join(f), "one\n").unwrap() } git(&["add", "."]); git(&["commit", "-qm", "i"]);
+        for f in ["a.txt", "db"] { std::fs::write(d.join(f), "two two\n").unwrap() } std::fs::set_permissions(d.join("db"), std::fs::Permissions::from_mode(0)).unwrap(); if std::fs::File::open(d.join("db")).is_ok() { return }
+        let s = capture_git(&d).await; assert!(s.dirty && s.truncated && s.files.is_empty(), "{s:?}"); assert!(s.patch.contains("could not read them all (db). They are unchanged on the first computer."), "{}", s.patch);
+        let to = apply_or_save_patch(&d, &home, "t", &s).await; assert!(std::fs::read_to_string(to.patch_path()).unwrap().contains("were not carried over"), "{to:?}");
+        std::fs::set_permissions(d.join("db"), std::fs::Permissions::from_mode(0o644)).unwrap(); let s = capture_git(&d).await; assert!(!s.truncated && s.patch.contains("+two two") && s.files.len() == 2, "{s:?}");
     }
 
     #[tokio::test]
