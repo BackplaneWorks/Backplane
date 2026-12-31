@@ -253,6 +253,19 @@ const DEAF: &str = "#!/bin/sh\nsleep 600\n";
     assert!(!proc::alive(pid), "the agent outlived shutdown"); assert!(!proc::alive(kid), "the agent's child outlived shutdown");
 }
 
+/// A message from another machine that a hub had in its log when it ended without an answer comes again after the restart: it is there once, and no agent gets it
+/// again for that. One that was not in the log is posted. (data/posted.rs notes the number before the message is posted, on the disk.)
+#[tokio::test(flavor = "multi_thread")] async fn a_message_sent_again_after_the_hub_ended_is_in_the_log_once() {
+    let sd = dir("again-bin"); script(&sd, "claude", "#!/bin/sh\ncat >> \"$0.in\"\n");
+    let (hub, ag, _h, _w) = start("again", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    crate::data::posted::note(&hub, T1, "far-in").await; // the hub ends right after this message is in its log: no `done`
+    hub.commit(&json!({"$":"MessagePosted","thread":T1,"msg":"far-in","role":"user","text":"zq in","at":5})).await.unwrap();
+    crate::data::posted::note(&hub, T1, "far-out").await; // and this one never got there
+    ag.shutdown(); assert!(hub.start_gate.ending());
+    crate::data::posted::forget(&hub); // the next hub reads the numbers from the disk
+    assert!(crate::data::posted::find(&hub, T1, "far-in").await.is_some(), "known after the restart"); assert!(crate::data::posted::find(&hub, T1, "far-out").await.is_none(), "not in the log: it is posted");
+}
+
 // Claude Code's own prediction (`prompt_suggestion`, after the result) is kept for the thread's empty box until the next turn; it starts no turn, and none is kept with the setting off
 #[tokio::test(flavor = "multi_thread")] async fn claudes_predicted_prompt_is_kept_until_the_next_turn() {
     let sd = dir("suggest-bin");

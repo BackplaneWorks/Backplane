@@ -852,3 +852,34 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     assert_eq!((t.status, h.status, l1.status), ("200 OK", "200 OK", "200 OK")); assert_eq!(rec.seen().iter().filter(|(m, _)| m == "turn.start").count(), 1, "once");
     assert_eq!(send(turn("m1")).await.status, "200 OK"); assert_eq!(rec.seen().iter().filter(|(m, _)| m == "turn.start").count(), 1, "and never twice");
 }
+
+/// A hub that ends has closed its agents. A person's message from another machine is then "not ready" and stays with its sender, whether it comes after that
+/// or was under way; only that case changes: a thread that is busy or full says so as before, and so does an ending hub of anything that is no message.
+#[tokio::test] async fn a_machine_that_ends_leaves_a_message_with_its_sender() {
+    struct Says(Mutex<&'static str>, std::sync::atomic::AtomicUsize);
+    impl RpcHandler for Says {
+        fn methods(&self) -> &'static [&'static str] { &["turn.start", "thread.rename"] }
+        fn call<'a>(&'a self, h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> { Box::pin(async move {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst); let e = *self.0.lock().unwrap(); if e == "ends" { h.start_gate.end(); return vec![json!({"t":"reply","id":id,"ok":false,"error":crate::agents::UNSURE})] }
+            vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }) }
+    }
+    let says = Arc::new(Says(Mutex::new(""), Default::default())); let ran = || says.1.load(std::sync::atomic::Ordering::SeqCst);
+    let (a, fa) = side("end-owner", true, false).await; a.hub.register_rpc(says.clone());
+    let (b, _) = side("end-asks", false, false).await; let l = link(&b, &a, true).await;
+    let send = async |n: &str, m: &str| serve_authenticated(false, &fa, &a.hub, &l, json!({"n": n, "id": 0, "m": m, "p": {"thread": "t", "id": "t", "title": "x", "msg": n, "text": "hello"}}).to_string().as_bytes()).await;
+    let held = || farsend::Held { msg: "m".into(), thread: "t".into(), link: l.clone(), p: json!({}), since: 0, next: 0, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() };
+    let after = |r: &HttpReply| farsend::outcome(&held(), r.status[..3].parse().unwrap(), &String::from_utf8_lossy(&r.body), 1000).unwrap();
+    // it goes on: every refusal is the owner's answer, as before
+    for (n, why) in [("b1", crate::agents::NO_ACTOR), ("b2", crate::agents::UNSURE), ("b3", "too many messages are waiting for this thread")] {
+        *says.0.lock().unwrap() = why; let r = send(n, "turn.start").await; let h = after(&r);
+        assert_eq!((r.status, h.state.as_str(), h.why.as_str()), ("200 OK", "refused", why));
+    }
+    // it ends while the message is with its agent
+    *says.0.lock().unwrap() = "ends"; let r = send("e1", "turn.start").await; assert!(is_not_ready(&r), "{}", r.status);
+    let h = after(&r); assert_eq!((h.state.as_str(), h.next), ("away", 1000 + farsend::backoff_ms(1)), "the sender keeps it and tries again");
+    // and what comes after that: no agent is asked
+    *says.0.lock().unwrap() = crate::agents::NO_ACTOR; let n = ran();
+    for n in ["e2", "e1"] { assert!(is_not_ready(&send(n, "turn.start").await), "{n}"); }
+    assert_eq!(ran(), n);
+    assert_eq!(send("e4", "thread.rename").await.status, "200 OK", "anything else is answered as before");
+}

@@ -1,8 +1,9 @@
 //! While this hub starts, its linked machines reach it before its agents and bots are there: the connection to them is made early. What such a machine
 //! asks then of a thread or of the uberbot's home would get the answer of a hub without agents: a message was kept and no turn ever started for it, and
 //! a machine asked to give up its old copy of the uberbot found none and said it was done. Such a request waits here until the start is over, and when
-//! that takes longer it is told "not ready" (503), which every sender knows from a machine that is off.
-use std::time::Duration;
+//! that takes longer it is told "not ready" (503), which every sender knows from a machine that is off. At the other end, once this hub has closed its
+//! agents to end, a person's message gets the same answer at once (`ending`): "busy" was final for the sender, and the message was never sent again.
+use std::{sync::atomic::{AtomicBool, Ordering::SeqCst}, time::Duration};
 use tokio::sync::watch;
 
 /// How long one request waits for the start: well under the 20 s after which the asking hub takes the line for broken.
@@ -11,8 +12,8 @@ const HOLD: Duration = Duration::from_secs(10);
 const MOST: Duration = Duration::from_secs(900);
 
 /// Open unless a start closed it: only the program's own start does (main.rs).
-pub struct Gate(watch::Sender<bool>);
-impl Default for Gate { fn default() -> Gate { Gate(watch::channel(true).0) } }
+pub struct Gate(watch::Sender<bool>, AtomicBool);
+impl Default for Gate { fn default() -> Gate { Gate(watch::channel(true).0, AtomicBool::new(false)) } }
 /// Held by the start. Dropped, the gate is open: at the end of the start, and also when a part of it fails, panics or never gives it on.
 pub struct Starting(watch::Sender<bool>);
 impl Drop for Starting { fn drop(&mut self) { self.0.send_replace(true); } }
@@ -23,6 +24,9 @@ impl Gate {
         let tx = self.0.clone(); tokio::spawn(async move { tokio::time::sleep(most).await; tx.send_replace(true); }); // (a part that hangs holds `Starting` for ever)
         Starting(self.0.clone())
     }
+    /// This hub's agents are closed for good: it ends (`Agents::shutdown`).
+    pub fn end(&self) { self.1.store(true, SeqCst) }
+    pub fn ending(&self) -> bool { self.1.load(SeqCst) }
     /// Whether the start is over, waited for as long as a request may.
     pub async fn passed(&self) -> bool { let mut rx = self.0.subscribe(); let r = tokio::time::timeout(HOLD, rx.wait_for(|open| *open)).await; matches!(r, Ok(Ok(_))) }
 }
