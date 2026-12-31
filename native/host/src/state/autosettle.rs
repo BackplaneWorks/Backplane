@@ -38,7 +38,7 @@ fn get_prefixed<'a>(st: &'a State, pre: &str, th: &str, kbuf: &mut String) -> &'
 fn num_setting_ref(st: &State, pre: &str, th: &str, kbuf: &mut String) -> u64 {
     nat_read(get_prefixed(st, pre, th, kbuf)).unwrap_or(0)
 }
-fn seed_for_ref<'a>(st: &'a State, th: &str, workers: &FastMap<&str, &str>, kbuf: &mut String) -> Cow<'a, str> {
+fn seed_for_ref<'a>(st: &'a State, th: &str, kbuf: &mut String) -> Cow<'a, str> {
     let v = get_prefixed(st, "autosettle.seed.", th, kbuf);
     if !v.is_empty() {
         return Cow::Borrowed(v);
@@ -46,7 +46,15 @@ fn seed_for_ref<'a>(st: &'a State, th: &str, workers: &FastMap<&str, &str>, kbuf
     if improvement(th) {
         Cow::Owned(format!("improvement-request-{}", &th[12..]))
     } else {
-        Cow::Owned(seed_id(workers.contains_key(th), th))
+        Cow::Owned(seed_id(is_task_child_any(st, th), th))
+    }
+}
+#[inline]
+fn is_task_child_any(st: &State, th: &str) -> bool {
+    if th.is_empty() {
+        st.tasks.values().any(|(_, c, _, _)| c.is_empty())
+    } else {
+        st.pebble.is_task_child(th)
     }
 }
 /// Auto.direct.seed: the seed message is not the person's own word
@@ -58,14 +66,13 @@ fn launch_by<'a>(st: &'a State, th: &str) -> &'a str { st.pebble.launch_parent(t
 struct ParsedWake<'a> {
     th: &'a str,
     id: &'a str,
-    kind: String,
-    target: String,
+    kind: &'a str,
+    target: &'a str,
     /// `u64::MAX` when `"created"` is absent or invalid (matching `gnat(&o, "created", ...)`).
     created: u64,
 }
 
 pub struct Index<'a> {
-    workers: FastMap<&'a str, &'a str>,
     owned: FastSet<Cow<'a, str>>,
     work: FastSet<&'a str>,
     working: FastSet<&'a str>,
@@ -145,13 +152,9 @@ fn working_ids<'a>(st: &'a State, mut handoff: impl FnMut(&'a str)) -> FastSet<&
 /// Auto.index: workers (tasks' children), the threads that hold something open, and the owners those pull in
 pub fn index<'a>(st: &'a State) -> Index<'a> {
     let mut live: FastSet<Cow<'a, str>> = FastSet::default();
-    let mut parents: FastMap<&'a str, &'a str> = FastMap::with_capacity_and_hasher(st.tasks.len(), Default::default());
-    for (id, (p, c, terminal, _)) in &st.tasks {
-        if !(*terminal && st.ext.delivered.contains(id)) {
-            live.insert(Cow::Borrowed(c.as_str()));
-            live.insert(Cow::Borrowed(p.as_str()));
-        }
-        parents.insert(c.as_str(), p.as_str());
+    for (p, c) in st.pebble.undelivered_tasks() {
+        live.insert(Cow::Borrowed(c));
+        live.insert(Cow::Borrowed(p));
     }
     let mut kbuf = String::with_capacity(64);
     // locks: holder and waiters (O(active_locks) via PebbleIndex)
@@ -185,31 +188,24 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
         }
     }
     // wake subscriptions: thread waits link, work waits keep the subscriber live while the work runs, unknown kinds hold
-    let mut links: FastMap<String, Vec<String>> = FastMap::default();
+    let mut links: FastMap<&'a str, Vec<&'a str>> = FastMap::default();
     let mut parsed_wakes: Vec<ParsedWake<'a>> = Vec::new();
     if st.pebble.has_any_wakes_by() {
         for th in st.pebble.wakes_by_nonempty() {
             let v = get_prefixed(st, "wakes.by.", th, &mut kbuf);
             if v.is_empty() { continue }
             for id in lines(v) {
-                kbuf.clear();
-                kbuf.push_str("wake.");
-                kbuf.push_str(id);
-                let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
-                let (kind, target, by) = (gstr(&o, "kind", ""), gstr(&o, "target", ""), gstr(&o, "by", ""));
+                let (kind, target, by, created) = match st.pebble.parsed_wake(id) {
+                    Some(w) => (w.kind.as_str(), w.target.as_str(), w.by.as_str(), w.created),
+                    None => ("", "", "", u64::MAX),
+                };
                 match kind {
-                    "thread" => links.entry(target.to_string()).or_default().insert(0, by.to_string()),
-                    "work" => if work.contains(target) && !by.is_empty() { live.insert(Cow::Owned(by.to_string())); },
+                    "thread" => links.entry(target).or_default().insert(0, by),
+                    "work" => if work.contains(target) && !by.is_empty() { live.insert(Cow::Borrowed(by)); },
                     "file" | "pr" => {}
-                    _ => if !by.is_empty() { live.insert(Cow::Owned(by.to_string())); }
+                    _ => if !by.is_empty() { live.insert(Cow::Borrowed(by)); }
                 }
-                parsed_wakes.push(ParsedWake {
-                    th,
-                    id,
-                    kind: kind.to_string(),
-                    target: target.to_string(),
-                    created: gnat(&o, "created", u64::MAX),
-                });
+                parsed_wakes.push(ParsedWake { th, id, kind, target, created });
             }
         }
     }
@@ -218,14 +214,14 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
     while let Some(id) = pending.pop() {
         if id.is_empty() || owned.contains(id.as_ref()) { continue }
         let by = launch_by(st, id.as_ref());
-        let par = if !by.is_empty() { by } else { parents.get(id.as_ref()).copied().unwrap_or("") };
+        let par = if !by.is_empty() { by } else { st.pebble.task_parent_of_child(id.as_ref()).unwrap_or("") };
         if !par.is_empty() { pending.push(Cow::Borrowed(par)); }
         if let Some(ns) = links.remove(id.as_ref()) {
-            pending.extend(ns.into_iter().map(Cow::Owned));
+            pending.extend(ns.into_iter().map(Cow::Borrowed));
         }
         owned.insert(id);
     }
-    Index { workers: parents, owned, work, working, parsed_wakes }
+    Index { owned, work, working, parsed_wakes }
 }
 
 /// Auto.allow: a completed, idle, read, reported, quiet thread on the active shelf with no override settles
@@ -260,11 +256,11 @@ impl SettleCfg {
 }
 
 #[inline]
-fn worker(st: &State, th: &str, ix: &Index) -> bool {
+fn worker(st: &State, th: &str) -> bool {
     th.starts_with("run")
         || th.starts_with("mailcoord-")
         || improvement(th)
-        || ix.workers.contains_key(th)
+        || is_task_child_any(st, th)
         || !launch_by(st, th).is_empty()
         || st.pebble.has_thread_parent(th)
 }
@@ -305,13 +301,13 @@ fn snooze(st: &State, th: &str) -> u64 { st.snooze_until.get(th).copied().unwrap
 fn due_or_next_cfg(st: &State, th: &str, t: &Thread, now: u64, ix: &Index, cfg: &SettleCfg, kbuf: &mut String) -> (bool, u64) {
     if !(t.turn == Turn::Completed && shelf_of(t) == Shelf::Active && t.override_ == Override::None) { return (false, u64::MAX) }
     if t.pending > 0 || ix.owned.contains(th) { return (false, u64::MAX) }
-    let w = worker(st, th, ix);
+    let w = worker(st, th);
     let window = if w {
         if cfg.idle == 0 { return (false, u64::MAX) }
         if st.pebble.is_autosettle_unread(th) {
             let sum = st.ext.sum.get(th);
             let personal = sum.is_some_and(|s| !s.person.is_empty() && {
-                let seed = seed_for_ref(st, th, &ix.workers, kbuf);
+                let seed = seed_for_ref(st, th, kbuf);
                 s.person.iter().any(|id| direct_seed(id, true, &seed))
             });
             if personal { return (false, u64::MAX) }
@@ -416,8 +412,8 @@ fn changes_with_due_indexed(st: &State, now: u64, ix: &Index<'_>) -> (Vec<Value>
             retired = shelf_of(t) == Shelf::Settled && t.turn == Turn::Completed && !ix.owned.contains(w.th);
             last_th = Some(w.th);
         }
-        let kind = w.kind.as_str();
-        let target = w.target.as_str();
+        let kind = w.kind;
+        let target = w.target;
         let active = wake_active_kind(kind, target, &ix.work, &ix.owned);
         let created_or_now = if w.created == u64::MAX { now } else { w.created };
         let old = window > 0 && now >= created_or_now.saturating_add(window);
@@ -864,6 +860,173 @@ mod tests {
             d_ref.as_secs_f64() * 1e3 / iters as f64,
             d_opt.as_secs_f64() * 1e3 / iters as f64,
             d_ref.as_secs_f64() / d_opt.as_secs_f64().max(1e-9),
+        );
+    }
+
+    #[test]
+    fn autosettle_undelivered_tasks_wakes_and_told_isolation() {
+        let mut core = super::super::policy::Core::new();
+        core.st.lean = false;
+        core.st.apply_line(r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1}"#);
+        core.st.apply_line(r#"{"$":"SettingSet","key":"settle.idle.minutes","value":"15","at":1}"#);
+        core.st.apply_line(r#"{"$":"SettingSet","key":"settle.personal.minutes","value":"15","at":1}"#);
+        for id in ["parent", "child1", "child2", "waker"] {
+            core.st.apply_line(&format!(
+                r#"{{"$":"ThreadCreated","id":"{id}","project":"p1","title":"T","at":10}}"#
+            ));
+            core.st.apply_line(&format!(
+                r#"{{"$":"MessagePosted","thread":"{id}","msg":"a-{id}","role":"assistant","text":"ok","at":11}}"#
+            ));
+            core.st.apply_line(&format!(
+                r#"{{"$":"TurnChanged","thread":"{id}","state":"completed","at":12}}"#
+            ));
+            core.st.apply_line(&format!(
+                r#"{{"$":"SettingSet","key":"autosettle.read.{id}","value":"a-{id}","at":12}}"#
+            ));
+        }
+
+        let norm = |(evs, due): (Vec<Value>, u64)| -> (Vec<String>, u64) {
+            let mut s: Vec<String> = evs.into_iter().map(|e| e.to_string()).collect();
+            s.sort();
+            (s, due)
+        };
+
+        // 1. Undelivered task holds parent and child1 alive until BOTH terminal AND delivered.
+        core.st.apply_line(r#"{"$":"TaskDelegated","task":"tk1","parent":"parent","child":"child1","depth":1,"at":15}"#);
+        assert_eq!(core.st.pebble.undelivered_tasks().count(), 1);
+        assert_eq!(norm(changes_with_due(&core.st, 50_000)), norm(ref_changes_with_due(&core.st, 50_000)));
+        let evs = changes(&core.st, 50_000);
+        assert!(!evs.iter().any(|e| e["id"] == "parent" || e["id"] == "child1"));
+
+        // Terminal but not delivered yet -> still undelivered.
+        core.st.apply_line(r#"{"$":"TaskStateSet","task":"tk1","state":"done","summary":"ok","at":16}"#);
+        assert_eq!(core.st.pebble.undelivered_tasks().count(), 1);
+        assert_eq!(norm(changes_with_due(&core.st, 50_000)), norm(ref_changes_with_due(&core.st, 50_000)));
+
+        // Delivered -> removed from undelivered_tasks, parent & child1 can settle.
+        core.st.apply_line(r#"{"$":"TaskDelivered","task":"tk1","at":17}"#);
+        assert_eq!(core.st.pebble.undelivered_tasks().count(), 0);
+        assert_eq!(norm(changes_with_due(&core.st, 50_000)), norm(ref_changes_with_due(&core.st, 50_000)));
+
+        // 2. Out-of-order TaskDelivered before TaskStateSet(done).
+        core.st.apply_line(r#"{"$":"TaskDelegated","task":"tk2","parent":"parent","child":"child2","depth":1,"at":18}"#);
+        core.st.apply_line(r#"{"$":"TaskDelivered","task":"tk2","at":19}"#);
+        assert_eq!(core.st.pebble.undelivered_tasks().count(), 1, "still non-terminal");
+        core.st.apply_line(r#"{"$":"TaskStateSet","task":"tk2","state":"done","summary":"ok","at":20}"#);
+        assert_eq!(core.st.pebble.undelivered_tasks().count(), 0, "now terminal+delivered");
+        assert_eq!(norm(changes_with_due(&core.st, 50_000)), norm(ref_changes_with_due(&core.st, 50_000)));
+
+        // 3. Wakes of various kinds + serde round-trip + rebuild_pebble_index.
+        core.st.apply_line(r#"{"$":"WakeSet","id":"w1","by":"waker","kind":"work","target":"job-x","at":100}"#);
+        core.st.apply_line(r#"{"$":"WakeSet","id":"w2","by":"waker","kind":"thread","target":"child1","at":100}"#);
+        core.st.apply_line(r#"{"$":"WakeSet","id":"w3","by":"waker","kind":"file","target":"a.rs","at":100}"#);
+        assert_eq!(norm(changes_with_due(&core.st, 500)), norm(ref_changes_with_due(&core.st, 500)));
+        assert_eq!(norm(changes_with_due(&core.st, 50_000)), norm(ref_changes_with_due(&core.st, 50_000)));
+
+        let raw = serde_json::to_string(&core.st).unwrap();
+        let mut st2: State = serde_json::from_str(&raw).unwrap();
+        st2.rebuild_pebble_index();
+        assert_eq!(norm(changes_with_due(&st2, 500)), norm(ref_changes_with_due(&st2, 500)));
+        assert_eq!(norm(changes_with_due(&st2, 50_000)), norm(ref_changes_with_due(&st2, 50_000)));
+
+        // 4. `told.*` writes must bump `told_rev` ONLY and NOT bump `tick_rev`.
+        let tick_rev_before = core.st.tick_rev;
+        let told_rev_before = core.st.told_rev;
+        core.st.apply_line(r#"{"$":"SettingSet","key":"told.k1000-1","value":"1","at":1000}"#);
+        assert_eq!(core.st.tick_rev, tick_rev_before, "told.* must not invalidate autosettle tick_rev");
+        assert_ne!(core.st.told_rev, told_rev_before, "told.* must bump told_rev");
+        // Prime Core::tick memo at t=200 (before settle deadline), then write another told.* and verify tick works cleanly.
+        assert!(core.tick(200).is_empty());
+        core.st.apply_line(r#"{"$":"SettingSet","key":"told.k1001-2","value":"1","at":1001}"#);
+        assert_eq!(core.st.tick_rev, tick_rev_before);
+        assert!(core.tick(200).is_empty());
+    }
+
+    #[test]
+    #[ignore = "production-scale microbenchmark"]
+    fn bench_policy_tick_told_churn_scale() {
+        let mut core = super::super::policy::Core::new();
+        let now = 20_000_000u64;
+        core.st.apply_line(r#"{"$":"SettingSet","key":"autosettle.version","value":"1","at":1}"#);
+        core.st.apply_line(r#"{"$":"SettingSet","key":"settle.idle.minutes","value":"15","at":1}"#);
+        for i in 0..905u64 {
+            let tid = format!("tk-{i}");
+            core.st.apply_line(&format!(
+                r#"{{"$":"TaskDelegated","task":"{tid}","parent":"p0","child":"c{i}","depth":1,"at":100}}"#
+            ));
+            core.st.apply_line(&format!(
+                r#"{{"$":"TaskStateSet","task":"{tid}","state":"done","summary":"ok","at":101}}"#
+            ));
+            core.st.apply_line(&format!(
+                r#"{{"$":"TaskDelivered","task":"{tid}","at":102}}"#
+            ));
+        }
+        for i in 0..77u64 {
+            core.st.apply_line(&format!(
+                r#"{{"$":"WakeSet","id":"w-{i}","by":"th-{i}","kind":"file","target":"f{i}.rs","at":100}}"#
+            ));
+        }
+        for i in 0..2000u64 {
+            core.st.apply_line(&format!(
+                r#"{{"$":"SettingSet","key":"told.k{}-{i}","value":"1","at":1}}"#,
+                now - 100 - i
+            ));
+        }
+        core.st.rebuild_pebble_index();
+        // Prime autosettle memo
+        let _ = core.tick(now);
+
+        let iters = 200u64;
+        // Measure `autosettle::index` (old vs new)
+        let t_idx0 = std::time::Instant::now();
+        let mut idx_acc = 0usize;
+        for _ in 0..iters {
+            // Simulate old index: scan all 905 tasks + parse 77 wakes via serde_json
+            let mut parents: FastMap<&str, &str> = FastMap::with_capacity_and_hasher(core.st.tasks.len(), Default::default());
+            for (id, (p, c, term, _)) in &core.st.tasks {
+                if !(*term && core.st.ext.delivered.contains(id)) { idx_acc += 1; }
+                parents.insert(c.as_str(), p.as_str());
+            }
+            for th in core.st.pebble.wakes_by_nonempty() {
+                for wid in lines(&core.st.get(&format!("wakes.by.{th}"), "")) {
+                    let o = parse_or_null(&core.st.get(&format!("wake.{wid}"), ""));
+                    idx_acc += gstr(&o, "kind", "").len();
+                }
+            }
+            idx_acc += parents.len();
+        }
+        let d_idx_ref = t_idx0.elapsed();
+
+        let t_idx1 = std::time::Instant::now();
+        let mut idx_opt_acc = 0usize;
+        for _ in 0..iters {
+            let ix = index(&core.st);
+            idx_opt_acc += ix.parsed_wakes.len() + ix.owned.len();
+        }
+        let d_idx_opt = t_idx1.elapsed();
+        assert!(idx_acc > 0 && idx_opt_acc > 0);
+
+        // Measure `Core::tick` after a `told.*` write at cap=2000 (2001 -> prune 1)
+        let t_tick = std::time::Instant::now();
+        let mut pruned = 0usize;
+        for i in 0..iters {
+            core.st.apply_line(&format!(
+                r#"{{"$":"SettingSet","key":"told.k{}-new-{i}","value":"1","at":{}}}"#,
+                now + i, now + i
+            ));
+            let evs = core.tick(now + i);
+            pruned += evs.len();
+            for e in evs { core.st.apply(&e); }
+        }
+        let d_tick_opt = t_tick.elapsed();
+        assert_eq!(pruned, iters as usize);
+
+        eprintln!(
+            "BENCH autosettle::index (905 delivered tasks, 77 wakes): ref={:.2}us/op opt={:.2}us/op speedup={:.1}x | Core::tick on told.* cap-churn: {:.2}us/op",
+            d_idx_ref.as_secs_f64() * 1e6 / iters as f64,
+            d_idx_opt.as_secs_f64() * 1e6 / iters as f64,
+            d_idx_ref.as_secs_f64() / d_idx_opt.as_secs_f64().max(1e-9),
+            d_tick_opt.as_secs_f64() * 1e6 / iters as f64,
         );
     }
 }

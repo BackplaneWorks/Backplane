@@ -203,7 +203,10 @@ pub fn mail_posted(st: &mut State, id: &str, to: &str, kind: &str, at: u64) {
     if kind != "launch" { return }
     let e = st.ext.reports.entry(format!("{}\t{}", link_from(id), to)).or_insert(0); *e = (*e).max(at);
 }
-pub fn delivered(st: &mut State, task: &str) { st.ext.delivered.insert(task.to_string()); }
+pub fn delivered(st: &mut State, task: &str) {
+    st.ext.delivered.insert(task.to_string());
+    st.pebble.on_task_delivered(task);
+}
 
 #[cfg(test)]
 mod tests {

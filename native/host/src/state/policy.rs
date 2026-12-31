@@ -162,7 +162,7 @@ struct TickMemo { state_id: u64, tick_rev: u64, next_due_s: u64 }
 #[derive(Clone, Copy)]
 struct ToldMemo { state_id: u64, told_rev: u64, next_due_s: u64 }
 #[derive(Default)]
-struct TickMemos { tick: Option<TickMemo>, told: Option<ToldMemo> }
+struct TickMemos { auto: Option<TickMemo>, told: Option<ToldMemo> }
 
 /// What `Core::derive` makes of a batch, in log order (see there)
 pub struct Derived { pub end: Vec<Value>, pub after: Vec<Value> }
@@ -230,40 +230,51 @@ impl Core {
     }
     pub fn tick(&self, now_s: u64) -> Vec<Value> {
         let (sid, tick_rev, told_rev) = (self.st.state_id.0, self.st.tick_rev, self.st.told_rev);
-        let mut told_memo_due: Option<u64> = None;
+        let (mut auto_hit, mut told_hit) = (false, false);
         if let Ok(g) = self.tick_memo.lock() {
-            if let Some(m) = g.tick {
+            if let Some(m) = g.auto {
                 if m.state_id == sid && m.tick_rev == tick_rev && now_s < m.next_due_s {
-                    return vec![];
+                    auto_hit = true;
                 }
             }
             if let Some(tm) = g.told {
                 if tm.state_id == sid && tm.told_rev == told_rev && now_s < tm.next_due_s {
-                    told_memo_due = Some(tm.next_due_s);
+                    told_hit = true;
                 }
             }
         }
-        let (mut v, mut next_due) = autosettle::tick_with_due(&self.st, now_s);
-        let (told_ev, told_due) = match told_memo_due {
-            Some(due) => (vec![], due),
-            None => {
-                let (ev, due) = turnend::told_prune_with_due(&self.st, now_s);
-                if ev.is_empty() {
-                    if let Ok(mut g) = self.tick_memo.lock() {
-                        g.told = Some(ToldMemo { state_id: sid, told_rev, next_due_s: due });
-                    }
+        if auto_hit && told_hit {
+            return vec![];
+        }
+        let (auto_ev, input_ev) = if auto_hit {
+            (Vec::new(), Vec::new())
+        } else {
+            let (ae, auto_due) = autosettle::tick_with_due(&self.st, now_s);
+            let ie = turnend::input_prune(&self.st, now_s);
+            if ae.is_empty() && ie.is_empty() {
+                if let Ok(mut g) = self.tick_memo.lock() {
+                    g.auto = Some(TickMemo { state_id: sid, tick_rev, next_due_s: auto_due });
                 }
-                (ev, due)
             }
+            (ae, ie)
         };
-        v.extend(told_ev);
-        next_due = next_due.min(told_due);
-        v.extend(turnend::input_prune(&self.st, now_s));
-        if v.is_empty() {
-            if let Ok(mut g) = self.tick_memo.lock() {
-                g.tick = Some(TickMemo { state_id: sid, tick_rev, next_due_s: next_due });
+        let told_ev = if told_hit {
+            Vec::new()
+        } else {
+            let (te, told_due) = turnend::told_prune_with_due(&self.st, now_s);
+            if te.is_empty() {
+                if let Ok(mut g) = self.tick_memo.lock() {
+                    g.told = Some(ToldMemo { state_id: sid, told_rev, next_due_s: told_due });
+                }
             }
+            te
+        };
+        if auto_ev.is_empty() && told_ev.is_empty() && input_ev.is_empty() {
+            return Vec::new();
         }
+        let mut v = auto_ev;
+        v.extend(told_ev);
+        v.extend(input_ev);
         v
     }
 }

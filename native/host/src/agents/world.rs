@@ -123,6 +123,41 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String,
     /** its agent ended its turn on "awaiting person": the answer is a message that wakes the thread, so the card needs nothing in memory and outlives a restart */ #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub wake: bool }
 
+/// Lazily populated `Arc<HashSet<String>>` snapshot of all active project threads (`project == None`)
+/// so concurrent `agents.world.read()` callers hit the cache in O(1) with a single `Arc::clone`
+/// instead of cloning thousands of thread IDs under lock.
+#[derive(Default)]
+struct ActivePageCache(std::sync::Mutex<Option<std::sync::Arc<std::collections::HashSet<String>>>>);
+impl Clone for ActivePageCache {
+    fn clone(&self) -> Self {
+        let v = self.0.lock().ok().and_then(|g| g.clone());
+        Self(std::sync::Mutex::new(v))
+    }
+}
+impl ActivePageCache {
+    #[inline]
+    fn invalidate(&mut self) {
+        if let Ok(slot) = self.0.get_mut() {
+            *slot = None;
+        }
+    }
+    fn get_or_build(
+        &self,
+        build: impl FnOnce() -> std::collections::HashSet<String>,
+    ) -> std::sync::Arc<std::collections::HashSet<String>> {
+        if let Ok(g) = self.0.lock() {
+            if let Some(ref arc) = *g {
+                return std::sync::Arc::clone(arc);
+            }
+        }
+        let built = std::sync::Arc::new(build());
+        if let Ok(mut g) = self.0.lock() {
+            *g = Some(std::sync::Arc::clone(&built));
+        }
+        built
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, /** secondary index of non-empty `bg.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) bg_nonempty: HashMap<String, String>, /** secondary index of non-empty `watch.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) watch_nonempty: HashMap<String, String>, /** secondary index of all `thread.parent.<th >` overrides (including empty `""` which detaches from `parents`) */ #[serde(skip)] pub(crate) parent_overrides: HashMap<String, String>, /** secondary index of non-idle named locks so `locks_tick`/`locks_extend`/`lock_of` are O(active) instead of scanning every historical lock in `locks.names` */ #[serde(skip)] pub(crate) active_locks: std::collections::HashSet<String>, /** secondary index of threads whose `turn == "running"` so `GET /dev/turns` is O(running) instead of scanning all threads twice */ #[serde(skip)] pub(crate) running_threads: std::collections::HashSet<String>, /** secondary index of live (non-archived, non-deleted) threads whose `turn == "failed"` so `account_retry_failed` is O(failed) instead of scanning all threads */ #[serde(skip)] pub(crate) failed_threads: std::collections::HashSet<String>, /** secondary index of `limit.claude.*` settings so `World::cx` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) claude_limits: HashMap<String, String>,     /** secondary index of `rule.*` settings so turn start and `rule_refusal` never scan `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) rules: HashMap<String, String>,
     /** secondary O(1) slug -> thread_ids index for live non-archived project threads (`refs::find`) */ #[serde(skip)] pub(crate) thread_slug_ready: bool,
@@ -130,7 +165,10 @@ pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): 
     #[serde(skip)] thread_slug_of: HashMap<String, String>,
     /** secondary O(non_resting_project) index for `Agents::thread_page` (`want_settled == false`) */ #[serde(skip)] pub(crate) non_resting_project_ready: bool,
     #[serde(skip)] pub(crate) non_resting_project_threads: std::collections::HashSet<String>,
+    #[serde(skip)] pub(crate) non_resting_by_project: HashMap<String, std::collections::HashSet<String>>,
+    #[serde(skip)] non_resting_project_of: HashMap<String, String>,
     #[serde(skip)] pub(crate) resting_project_count: usize,
+    #[serde(skip)] active_all_cache: ActivePageCache,
     seen: usize }
 
 const KEYS: &[&str] = &["sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "restart.retry.", "provider.resume.", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "ask.last.", "work.last.", "plan.once.", "plan.ask.once."];
@@ -177,22 +215,29 @@ impl World {
         }
     }
     fn update_bg_nonempty(&mut self, th: &str, val: &str) {
-        if !val.trim().is_empty() {
-            self.bg_nonempty.insert(th.to_string(), val.to_string());
+        let changed = if !val.trim().is_empty() {
+            self.bg_nonempty.insert(th.to_string(), val.to_string()).is_none()
         } else {
-            self.bg_nonempty.remove(th);
+            self.bg_nonempty.remove(th).is_some()
+        };
+        if changed {
+            self.active_all_cache.invalidate();
         }
     }
     fn update_watch_nonempty(&mut self, th: &str, val: &str) {
-        if !val.trim().is_empty() {
-            self.watch_nonempty.insert(th.to_string(), val.to_string());
+        let changed = if !val.trim().is_empty() {
+            self.watch_nonempty.insert(th.to_string(), val.to_string()).is_none()
         } else {
-            self.watch_nonempty.remove(th);
+            self.watch_nonempty.remove(th).is_some()
+        };
+        if changed {
+            self.active_all_cache.invalidate();
         }
     }
     fn rebuild_bg_live(&mut self) {
         self.bg_live_threads.clear();
         self.bg_nonempty.clear();
+        self.active_all_cache.invalidate();
         for (k, v) in self.st.entries_with_prefix("bg.") {
             if let Some(th) = k.strip_prefix("bg.") {
                 if !bg_live(&v).is_empty() {
@@ -325,11 +370,19 @@ impl World {
     }
     pub(crate) fn rebuild_non_resting_project_index(&mut self) {
         self.non_resting_project_threads.clear();
+        self.non_resting_by_project.clear();
+        self.non_resting_project_of.clear();
         self.resting_project_count = 0;
+        self.active_all_cache.invalidate();
         for (id, t) in &self.threads {
             if t.deleted || t.project.is_empty() { continue }
             if !t.settled && !t.archived {
                 self.non_resting_project_threads.insert(id.clone());
+                self.non_resting_by_project
+                    .entry(t.project.clone())
+                    .or_default()
+                    .insert(id.clone());
+                self.non_resting_project_of.insert(id.clone(), t.project.clone());
             } else {
                 self.resting_project_count += 1;
             }
@@ -338,14 +391,37 @@ impl World {
     }
     fn sync_project_resting(&mut self, id: &str, was_resting: bool) {
         if !self.non_resting_project_ready { return }
-        let (now_non_resting, now_resting) = match self.threads.get(id) {
-            Some(t) => (Self::is_non_resting_project(t), Self::is_resting_project(t)),
-            None => (false, false),
+        let (new_proj, now_resting) = match self.threads.get(id) {
+            Some(t) => (
+                Self::is_non_resting_project(t).then_some(t.project.as_str()),
+                Self::is_resting_project(t),
+            ),
+            None => (None, false),
         };
-        if now_non_resting {
-            self.non_resting_project_threads.insert(id.to_string());
-        } else {
-            self.non_resting_project_threads.remove(id);
+        let old_proj = self.non_resting_project_of.get(id).map(String::as_str);
+        if old_proj != new_proj {
+            if let Some(old_p) = self.non_resting_project_of.remove(id) {
+                if let Some(set) = self.non_resting_by_project.get_mut(&old_p) {
+                    set.remove(id);
+                    if set.is_empty() {
+                        self.non_resting_by_project.remove(&old_p);
+                    }
+                }
+            }
+            if let Some(p) = new_proj {
+                self.non_resting_project_threads.insert(id.to_string());
+                self.non_resting_by_project
+                    .entry(p.to_string())
+                    .or_default()
+                    .insert(id.to_string());
+                self.non_resting_project_of.insert(id.to_string(), p.to_string());
+            } else {
+                self.non_resting_project_threads.remove(id);
+            }
+            self.active_all_cache.invalidate();
+        } else if self.bg_nonempty.contains_key(id) || self.watch_nonempty.contains_key(id) {
+            // A settled/archived/deleted thread with bg/watch rows may have changed `deleted` or `project`.
+            self.active_all_cache.invalidate();
         }
         if was_resting != now_resting {
             if now_resting {
@@ -355,45 +431,60 @@ impl World {
             }
         }
     }
-    /// O(non_resting_project + bg/watch) snapshot of non-resting threads for `Agents::thread_page`
-    /// when `want_settled == false`, avoiding scanning 10k+ empty-project mail runs and settled threads.
+    /// O(1) cached (for `project == None`) or O(|active in project| + |bg/watch|) snapshot of
+    /// non-resting threads for `Agents::thread_page` when `want_settled == false`, avoiding
+    /// scanning 10k+ threads or cloning thousands of thread IDs under `agents.world.read()`.
     pub(crate) fn active_ids_for_page(
         &self,
         project: Option<&str>,
-        skip_id: impl Fn(&str) -> bool,
-    ) -> (bool, std::collections::HashSet<String>) {
+    ) -> (bool, std::sync::Arc<std::collections::HashSet<String>>) {
+        static EMPTY: std::sync::OnceLock<std::sync::Arc<std::collections::HashSet<String>>> =
+            std::sync::OnceLock::new();
+        let empty = || std::sync::Arc::clone(EMPTY.get_or_init(|| std::sync::Arc::new(std::collections::HashSet::new())));
+
         if self.non_resting_project_ready && project != Some("") {
             if self.resting_project_count == 0 {
-                return (false, std::collections::HashSet::new());
+                return (false, empty());
             }
-            let mut active = std::collections::HashSet::with_capacity(
-                if project.is_none() { self.non_resting_project_threads.len() } else { 32 }
-                    + self.bg_nonempty.len()
-                    + self.watch_nonempty.len(),
-            );
-            for id in &self.non_resting_project_threads {
-                if skip_id(id) { continue }
-                if let Some(p) = project {
-                    if !self.threads.get(id).is_some_and(|t| t.project == p) { continue }
+            if let Some(p) = project {
+                let proj_set = self.non_resting_by_project.get(p);
+                let mut active = std::collections::HashSet::with_capacity(
+                    proj_set.map_or(0, std::collections::HashSet::len)
+                        + self.bg_nonempty.len()
+                        + self.watch_nonempty.len(),
+                );
+                if let Some(set) = proj_set {
+                    active.extend(set.iter().cloned());
                 }
-                active.insert(id.clone());
+                for id in self.bg_nonempty.keys().chain(self.watch_nonempty.keys()) {
+                    let Some(t) = self.threads.get(id) else { continue };
+                    if !t.deleted && t.project == p {
+                        active.insert(id.clone());
+                    }
+                }
+                return (true, std::sync::Arc::new(active));
             }
-            for id in self.bg_nonempty.keys().chain(self.watch_nonempty.keys()) {
-                if skip_id(id) { continue }
-                let Some(t) = self.threads.get(id) else { continue };
-                if t.deleted { continue }
-                if !project.map_or(!t.project.is_empty(), |p| t.project == p) { continue }
-                active.insert(id.clone());
-            }
-            return (true, active);
+            let cached = self.active_all_cache.get_or_build(|| {
+                let mut active = std::collections::HashSet::with_capacity(
+                    self.non_resting_project_threads.len()
+                        + self.bg_nonempty.len()
+                        + self.watch_nonempty.len(),
+                );
+                active.extend(self.non_resting_project_threads.iter().cloned());
+                for id in self.bg_nonempty.keys().chain(self.watch_nonempty.keys()) {
+                    let Some(t) = self.threads.get(id) else { continue };
+                    if !t.deleted && !t.project.is_empty() {
+                        active.insert(id.clone());
+                    }
+                }
+                active
+            });
+            return (true, cached);
         }
         let mut any_resting = false;
         let mut active = std::collections::HashSet::new();
         for (id, t) in &self.threads {
             if t.deleted || !project.map_or(!t.project.is_empty(), |p| t.project == p) {
-                continue;
-            }
-            if skip_id(id) {
                 continue;
             }
             if (!t.settled && !t.archived)
@@ -405,7 +496,7 @@ impl World {
                 any_resting = true;
             }
         }
-        (any_resting, active)
+        (any_resting, std::sync::Arc::new(active))
     }
     pub fn running_count(&self) -> usize { self.running_threads.len() }
     pub fn running_thread_ids(&self) -> impl Iterator<Item = &str> {
@@ -907,7 +998,7 @@ mod tests {
                 .map(|(id, _)| id)
                 .collect();
             let matched = hits.len();
-            let (has_resting, active_ids) = world.active_ids_for_page(project, |id| caller.is_empty() && crate::state::is_mail_run_id(id));
+            let (has_resting, active_ids) = world.active_ids_for_page(project);
             if has_resting {
                 hits.retain(|id| active_ids.contains(*id));
             }
@@ -982,7 +1073,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         let mut opt_cnt = 0usize;
         for _ in 0..iters {
-            let (_, active) = w.active_ids_for_page(None, |_| false);
+            let (_, active) = w.active_ids_for_page(None);
             opt_cnt += active.len();
         }
         let d_opt = t1.elapsed();
@@ -994,6 +1085,128 @@ mod tests {
             d_ref.as_secs_f64() * 1e6 / iters as f64,
             d_opt.as_secs_f64() * 1e6 / iters as f64,
             d_ref.as_secs_f64() / d_opt.as_secs_f64().max(1e-9),
+        );
+    }
+
+    #[test]
+    fn active_ids_for_page_cache_invalidation_and_per_project() {
+        let mut w = World::default();
+        for l in [
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"A","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"S","at":1}"#,
+            r#"{"$":"ThreadSettled","id":"t2","at":2}"#,
+            r#"{"$":"ThreadCreated","id":"t3","project":"p2","title":"B","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t4","project":"p1","title":"S2","at":1}"#,
+            r#"{"$":"ThreadSettled","id":"t4","at":2}"#,
+        ] {
+            w.apply(l);
+        }
+        // Repeated `project == None` reads hit the cached `Arc` (same pointer).
+        let (r1, a1) = w.active_ids_for_page(None);
+        let (r2, a2) = w.active_ids_for_page(None);
+        assert!(r1 && r2);
+        assert!(std::sync::Arc::ptr_eq(&a1, &a2), "unfiltered active set must be cached as Arc");
+        assert!(a1.contains("t1") && a1.contains("t3") && !a1.contains("t2"));
+
+        // Per-project query returns only that project's active threads.
+        let (_, p1_set) = w.active_ids_for_page(Some("p1"));
+        assert!(p1_set.contains("t1") && !p1_set.contains("t2") && !p1_set.contains("t3"));
+
+        // Adding bg work on settled thread t2 invalidates cache and includes t2.
+        w.apply(r#"{"$":"WorkSet","thread":"t2","kind":"bg","rows":"j1\trunning","at":3}"#);
+        let (_, a3) = w.active_ids_for_page(None);
+        assert!(!std::sync::Arc::ptr_eq(&a1, &a3));
+        assert!(a3.contains("t2"));
+        let (_, p1_bg) = w.active_ids_for_page(Some("p1"));
+        assert!(p1_bg.contains("t2"));
+
+        // Deleting settled thread with bg work invalidates cache and removes t2.
+        w.apply(r#"{"$":"ThreadDeleted","id":"t2","at":4}"#);
+        let (_, a4) = w.active_ids_for_page(None);
+        assert!(!a4.contains("t2"));
+        let (_, p1_del) = w.active_ids_for_page(Some("p1"));
+        assert!(!p1_del.contains("t2"));
+
+        // Moving active thread t3 from p2 -> p1 updates both `non_resting_by_project` and cache.
+        w.apply(r#"{"$":"ThreadProjectSet","id":"t3","project":"p1","at":5}"#);
+        let (_, p1_moved) = w.active_ids_for_page(Some("p1"));
+        let (_, p2_moved) = w.active_ids_for_page(Some("p2"));
+        assert!(p1_moved.contains("t3") && !p2_moved.contains("t3"));
+    }
+
+    #[test]
+    #[ignore = "production-scale microbenchmark"]
+    fn bench_active_ids_for_page_4386_active_scale() {
+        let mut w = World::default();
+        // 16,197 threads: 4,386 active project threads across 20 projects, 6,000 settled, 5,811 mail runs
+        for i in 0..5811u64 {
+            w.apply(&format!(r#"{{"$":"ThreadCreated","id":"run-{i}","project":"","title":"R","at":1}}"#));
+        }
+        for i in 0..6000u64 {
+            let p = format!("p{}", i % 20);
+            w.apply(&format!(r#"{{"$":"ThreadCreated","id":"ts-{i}","project":"{p}","title":"S","at":1}}"#));
+            w.apply(&format!(r#"{{"$":"ThreadSettled","id":"ts-{i}","at":2}}"#));
+        }
+        for i in 0..4386u64 {
+            let p = format!("p{}", i % 20);
+            w.apply(&format!(r#"{{"$":"ThreadCreated","id":"ta-{i}","project":"{p}","title":"A","at":1}}"#));
+        }
+        assert_eq!(w.threads.len(), 16_197);
+        assert_eq!(w.non_resting_project_threads.len(), 4_386);
+
+        let iters = 200;
+        // 1. project == None: old (clone 4,386 strings) vs new (Arc::clone cache hit)
+        let t0 = std::time::Instant::now();
+        let mut old_all = 0usize;
+        for _ in 0..iters {
+            let mut active = std::collections::HashSet::with_capacity(w.non_resting_project_threads.len());
+            for id in &w.non_resting_project_threads { active.insert(id.clone()); }
+            old_all += active.len();
+        }
+        let d_old_all = t0.elapsed();
+
+        let _ = w.active_ids_for_page(None); // warm cache
+        let t1 = std::time::Instant::now();
+        let mut new_all = 0usize;
+        for _ in 0..iters {
+            let (_, active) = w.active_ids_for_page(None);
+            new_all += active.len();
+        }
+        let d_new_all = t1.elapsed();
+        assert_eq!(old_all, 4386 * iters);
+        assert_eq!(new_all, 4386 * iters);
+
+        // 2. project == Some("p0"): old (scan all 4,386 + probe threads) vs new (per-project index)
+        let t2 = std::time::Instant::now();
+        let mut old_p0 = 0usize;
+        for _ in 0..iters {
+            let mut active = std::collections::HashSet::with_capacity(32);
+            for id in &w.non_resting_project_threads {
+                if w.threads.get(id).is_some_and(|t| t.project == "p0") {
+                    active.insert(id.clone());
+                }
+            }
+            old_p0 += active.len();
+        }
+        let d_old_p0 = t2.elapsed();
+
+        let t3 = std::time::Instant::now();
+        let mut new_p0 = 0usize;
+        for _ in 0..iters {
+            let (_, active) = w.active_ids_for_page(Some("p0"));
+            new_p0 += active.len();
+        }
+        let d_new_p0 = t3.elapsed();
+        assert_eq!(old_p0, new_p0);
+
+        eprintln!(
+            "BENCH active_ids_for_page (16197 threads, 4386 active): None ref={:.2}us/op opt={:.3}us/op speedup={:.1}x | Some(p0) ref={:.2}us/op opt={:.2}us/op speedup={:.1}x",
+            d_old_all.as_secs_f64() * 1e6 / iters as f64,
+            d_new_all.as_secs_f64() * 1e6 / iters as f64,
+            d_old_all.as_secs_f64() / d_new_all.as_secs_f64().max(1e-9),
+            d_old_p0.as_secs_f64() * 1e6 / iters as f64,
+            d_new_p0.as_secs_f64() * 1e6 / iters as f64,
+            d_old_p0.as_secs_f64() / d_new_p0.as_secs_f64().max(1e-9),
         );
     }
 

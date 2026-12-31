@@ -381,7 +381,6 @@ pub(crate) fn setting_affects_tick(k: &str) -> bool {
         || k.starts_with("wake.")
         || k.starts_with("wakes.")
         || k.starts_with("project.dormant.")
-        || k.starts_with("told.")
 }
 
 #[inline]
@@ -1513,15 +1512,16 @@ impl State {
             changed
         };
         if !changed { return }
-        let affects_tick = if let Some(tid) = k.strip_prefix("autosettle.quiet.") {
-            self.pebble.has_settle_cand(tid)
+        if k.starts_with("told.") {
+            self.told_rev = self.told_rev.wrapping_add(1);
         } else {
-            setting_affects_tick(k)
-        };
-        if affects_tick {
-            self.tick_rev = self.tick_rev.wrapping_add(1);
-            if k.starts_with("told.") {
-                self.told_rev = self.told_rev.wrapping_add(1);
+            let affects_tick = if let Some(tid) = k.strip_prefix("autosettle.quiet.") {
+                self.pebble.has_settle_cand(tid)
+            } else {
+                setting_affects_tick(k)
+            };
+            if affects_tick {
+                self.tick_rev = self.tick_rev.wrapping_add(1);
             }
         }
         let old_thread_parent = k.strip_prefix("thread.parent.").and_then(|cid| self.pebble.thread_parent(cid).map(str::to_string));
@@ -2869,7 +2869,8 @@ impl State {
                 }
                 let before = fam::ext::task_before(self, task);
                 self.tasks.insert(task.into(), (parent.into(), child.into(), false, TaskSt::Queued));
-                let old = self.pebble.on_task(task, parent, child, false);
+                let delivered = self.ext.delivered.contains(task);
+                let old = self.pebble.on_task(task, parent, child, false, delivered);
                 if let Some((old_p, old_c)) = old {
                     if !old_p.is_empty() && old_p != parent {
                         let on = self.pebble.has_active_task(&old_p);
@@ -2909,7 +2910,8 @@ impl State {
                 {
                     sidebar_skip = true;
                 }
-                let old = self.pebble.on_task(task, &p, &c, term);
+                let delivered = self.ext.delivered.contains(task);
+                let old = self.pebble.on_task(task, &p, &c, term, delivered);
                 if let Some((old_p, old_c)) = old {
                     if !old_p.is_empty() && old_p != p { let on = self.pebble.has_active_task(&old_p); self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on); }
                     if !old_c.is_empty() && old_c != c { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&old_c, self); self.set_thread_bit(&old_c, PB_NON_BOT_TASK_CHILD, nb); self.sync_settle_cand(&old_c); }
