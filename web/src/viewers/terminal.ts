@@ -15,6 +15,7 @@ import { NO_LINE, SHELL_ENDED, TerminalNotice } from "./terminal-line";
 import type { ViewerHostApi } from "../app";
 import { restCaret } from "./terminal-caret";
 import { ReadPlace } from "./terminal-place";
+import { termKeys } from "./terminal-keys";
 import { prefillText } from "../copy-kind";
 
 /** Run in terminal (md.ts): what waits to be typed into the chat's shell, set on `window` by the app (this pane is its own chunk). */
@@ -203,6 +204,8 @@ export function mountTerminalPane(
   const stopCaret = restCaret(host);
   const place = new ReadPlace(term);
   const notice = new TerminalNotice(host, term);
+  const keys = termKeys(root, host, term);
+  root.append(keys.el);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   function syncSessionSelect(): void {
@@ -252,7 +255,7 @@ export function mountTerminalPane(
   const dataDisp = term.onData((data: string) => {
     if (!alive || !sw.canSendInput() || !data) return;
     place.drop();
-    void api.hub.rpc("term.write", { key: sw.activeKey, b: encodeBase64Utf8(data) }).catch(() => {});
+    void api.hub.rpc("term.write", { key: sw.activeKey, b: encodeBase64Utf8(keys.typed(data)) }).catch(() => {});
   });
 
   // A shell's answer may come late: who types in another field by then keeps it, or the rest of a message would go to the shell.
@@ -583,6 +586,7 @@ export function mountTerminalPane(
       if (fitRaf) cancelAnimationFrame(fitRaf);
       resizeObs.disconnect();
       dataDisp.dispose();
+      keys.destroy();
       unsub();
       stateOff();
       stopCaret();
@@ -630,6 +634,8 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   const stopCaret = restCaret(host);
   const place = new ReadPlace(term);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
+  const keys = termKeys(dialog, host, term);
+  dialog.append(keys.el);
   let session = "", generation = 0, ready = false, ended = false;
   const fail = (message: unknown) => {
     ready = false;
@@ -695,8 +701,9 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   const held = new HeldOutput();
   let writes = Promise.resolve();
   let queued = 0;
-  term.onData((input) => {
-    if (!ready || !input) return;
+  term.onData((typed) => {
+    if (!ready || !typed) return;
+    const input = keys.typed(typed);
     place.drop();
     const bytes = new TextEncoder().encode(input).length;
     if (queued + bytes > 65536) { status.textContent = "Input buffer full"; return; }
@@ -728,7 +735,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   dialog.addEventListener("close", () => {
     ++generation;
     ready = false;
-    observer.disconnect(); off(); stateOff(); stopCaret(); term.dispose(); dialog.remove();
+    observer.disconnect(); off(); stateOff(); stopCaret(); keys.destroy(); term.dispose(); dialog.remove();
     if (session) {
       void hub.rpc("term.stop", { key: session }).catch(() => {}).finally(() => {
         void hub.rpc("term.unwatch", { key: session }).catch(() => {});

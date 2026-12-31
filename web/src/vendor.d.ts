@@ -19,6 +19,7 @@ declare module "*/vendor/xterm/xterm.js" {
     };
     readonly modes?: {
       readonly bracketedPasteMode?: boolean;
+      readonly applicationCursorKeysMode?: boolean;
     };
     constructor(options?: Record<string, unknown>);
     loadAddon(addon: unknown): void;
@@ -28,6 +29,7 @@ declare module "*/vendor/xterm/xterm.js" {
     write(data: string | Uint8Array, done?: () => void): void;
     scrollToLine(y: number): void;
     paste(data: string): void;
+    input(data: string, user?: boolean): void;
     getSelection(): string;
     onData(listener: (data: string) => void): IDisposable;
     dispose(): void;
