@@ -330,32 +330,59 @@ fn is_cad_or_order_skill(name: &str) -> bool {
     ) || name.starts_with("kicad-")
 }
 
+/// Where a skill's file is: the folder that holds it (`<folder>/<dir>/SKILL.md`) and the skill's own directory in it; a file kept otherwise is ("", whole path).
+fn place(path: &str) -> (&str, &str) {
+    let cut = |p: &str| p.rfind(['/', '\\']);
+    let Some(dir) = ["/SKILL.md", "\\SKILL.md"].iter().find_map(|e| path.strip_suffix(*e)) else { return ("", path) };
+    match cut(dir) { Some(i) if i > 0 => (&dir[..i], &dir[i + 1..]), _ => ("", path) }
+}
+
+/// `<available_skills>`: the skills this provider does not load itself, each folder named once. The project's and the person's own come before Backplane's;
+/// what does not fit is counted and the way to it named, never left out in silence.
 pub fn prompt_index_for_tier(ss: &[Found], provider: &str, isolated: bool, frontier: bool, include_cad: bool) -> String {
     let mut ordered: Vec<&Found> = ss.iter().filter(|f| f.enabled && f.model && !native(f, provider, isolated)).collect();
     if frontier && !include_cad {
         ordered.retain(|f| !f.kistack && !is_cad_or_order_skill(&f.name));
     }
-    ordered.sort_by_key(|f| if f.scope == "Project" { 0 } else if f.custom { 1 } else if f.scope == "Bundled" { 2 } else { 3 });
-    let mut lines = String::new();
+    let rank = |f: &Found| if f.scope == "Project" { 0u8 } else if f.custom { 1 } else if f.scope != "Bundled" { 2 } else { 3 };
+    // a folder's skills stand together, where its first one would
+    let mut first: HashMap<(u8, &str), usize> = HashMap::new();
+    for (i, f) in ordered.iter().enumerate() { first.entry((rank(f), place(&f.path).0)).or_insert(i); }
+    ordered.sort_by_key(|f| { let r = rank(f); (r, first[&(r, place(&f.path).0)]) });
+    let safe = |s: String| s.replace('<', "\\u003c").replace('>', "\\u003e");
     let cap = if frontier { 6 * 1024 } else { 16 * 1024 };
-    for f in ordered {
-        let entry = if frontier {
+    let (mut lines, mut folder, mut shown) = (String::new(), "", 0);
+    for f in &ordered {
+        let (dir, own) = place(&f.path);
+        // the file's directory is said only where the skill's name does not
+        let at = if own == f.name { "" } else { own };
+        let mut entry = if dir == folder { String::new() } else if dir.is_empty() { "By whole path:\n".to_string() } else { safe(format!("In `{dir}`:\n")) };
+        if frontier {
             let desc: String = f.description.chars().take(110).collect();
-            format!("- {}: {} (`{}`)", f.name, desc.trim(), f.path)
+            entry += &format!("- {}: {}", f.name, desc.trim());
+            if !at.is_empty() { entry += &format!(" (`{at}`)") }
         } else {
             let description: String = f.description.chars().take(300).collect();
-            json!({"name":f.name, "description":description, "path":f.path}).to_string()
-                .replace('<', "\\u003c").replace('>', "\\u003e")
-        };
+            let mut row = json!({"name":f.name, "description":description});
+            if !at.is_empty() { row["path"] = json!(at) }
+            entry += &safe(row.to_string());
+        }
         if lines.len() + entry.len() > cap { break }
-        lines.push_str(&entry);
-        lines.push('\n');
+        lines.push_str(&entry); lines.push('\n');
+        folder = dir; shown += 1;
     }
-    if lines.is_empty() { lines } else if frontier {
-        format!("<available_skills>\nRead a skill's file before applying it:\n{lines}</available_skills>")
-    } else {
-        format!("<available_skills>\nRead the matching skill file completely before applying it.\n{lines}</available_skills>")
+    if ordered.is_empty() { return String::new() }
+    let left = &ordered[shown..];
+    if !left.is_empty() {
+        lines += &if frontier { format!("{} more are not listed here: `harness_guide(\"skills\")` names them all.\n", left.len()) } else {
+            let mut dirs: Vec<&str> = vec![];
+            for f in left { let d = place(&f.path).0; let d = if d.is_empty() { f.path.as_str() } else { d }; if !dirs.contains(&d) { dirs.push(d) } }
+            let more = dirs.len().saturating_sub(8); dirs.truncate(8);
+            safe(format!("{} more are not listed here; the head of each SKILL.md says what it is for. They are in {}{}.\n", left.len(), dirs.iter().map(|d| format!("`{d}`")).collect::<Vec<_>>().join(", "), if more > 0 { format!(" and {more} other places") } else { String::new() }))
+        };
     }
+    let how = if frontier { "Read a skill's file before applying it" } else { "Read the matching skill file completely before applying it" };
+    format!("<available_skills>\n{how}: `<folder>/<name>/SKILL.md`, or with the directory given after it in place of the name.\n{lines}</available_skills>")
 }
 
 pub fn scan_all(env: &Env, cwd: &str) -> Vec<Found> {
@@ -753,6 +780,26 @@ mod tests {
         assert_eq!(found, ["$one", "$four:ok"]);
     }
 
+    #[test] fn the_index_names_a_folder_once_puts_the_persons_own_first_and_says_what_it_leaves_out() {
+        let f = |name: &str, path: &str, scope: &'static str| Found { name: name.into(), bare: name.into(), description: format!("Use for {name}."), path: path.into(), group: String::new(), kind: Kind::HubLocal, provider: String::new(),
+            model_pattern: String::new(), model: true, user: true, scope, kistack: false, enabled: true, projects: vec![], bots: None, custom: false };
+        let mut ss = vec![f("ours-a", "/hub/bundled/skills/ours-a/SKILL.md", "Bundled"), f("mine", "/home/u/.agents/skills/mine/SKILL.md", "User"), f("ours-b", "/hub/bundled/skills/ours-b/SKILL.md", "Bundled"),
+            f("theirs", "/work/p/.agents/skills/other-dir/SKILL.md", "Project"), f("note", "/work/p/note.md", "Project")];
+        for frontier in [true, false] {
+            let x = prompt_index_for_tier(&ss, "x", false, frontier, true);
+            for d in ["/hub/bundled/skills", "/home/u/.agents/skills"] { assert_eq!(x.matches(d).count(), 1, "{x}") }
+            let at = |w: &str| x.find(w).unwrap_or_else(|| panic!("{w}: {x}"));
+            assert!(at("theirs") < at("mine") && at("mine") < at("ours-a") && at("ours-a") < at("ours-b"), "{x}");
+            assert!(x.contains("other-dir") && x.contains("/work/p/note.md") && !x.contains("more are not listed"), "{x}");
+        }
+        for i in 0..200 { ss.push(f(&format!("big-{i:03}"), &format!("/hub/bundled/skills/big-{i:03}/SKILL.md"), "Bundled")); ss.last_mut().unwrap().description = "x".repeat(300); }
+        for frontier in [true, false] {
+            let x = prompt_index_for_tier(&ss, "x", false, frontier, true);
+            let shown = x.matches("big-").count(); assert!(shown > 10 && shown < 200, "{shown}");
+            assert!(x.contains("mine") && x.contains(&format!("{} more are not listed here", 200 - shown)), "{x}");
+            assert!(if frontier { x.contains("harness_guide(\"skills\")") } else { x.contains("They are in `/hub/bundled/skills`") }, "{x}");
+        }
+    }
     #[test] fn every_provider_place_is_read_with_its_source() {
         let t = tmp("places"); let (home, proj) = (t.join("h"), t.join("h/work/proj"));
         put(&home, ".claude/skills/unslop/SKILL.md", &sk("unslop", "cut the filler")); put(&proj, ".claude/skills/local/SKILL.md", &sk("local", "project one"));
