@@ -437,11 +437,12 @@ async fn account(s: &S, n: usize, private: usize) {
         m.threads.insert(id, crate::model::ThreadMeta { project: format!("p{}", i % 7), title: format!("## **Thread** [{i}](https://example.com/{i}) `x`"), turn: if i % 997 == 500 { "running" } else { "completed" }.into(),
             activity: if i % 53 == 52 { 0 } else { 5_000_000_000 - (i / 3) as u64 }, archived: i % 11 == 10, deleted: i % 13 == 12, ..Default::default() });
     }
+    m.rebuild_secondary_indexes();
 }
 #[tokio::test] async fn a_glance_cleans_only_the_titles_it_shows_and_a_hidden_thread_gives_its_place_to_the_next() {
     let s = setup("glance-titles").await;
     for (n, private) in [(1_000, 0), (1_000, 20), (14_000, 20)] {
-        { let mut m = s.hub.model.write().await; m.threads.retain(|id, _| !id.starts_with('g') && !id.starts_with("mailcoord-x-")); }
+        { let mut m = s.hub.model.write().await; m.threads.retain(|id, _| !id.starts_with('g') && !id.starts_with("mailcoord-x-")); m.rebuild_secondary_indexes(); }
         account(&s, n, private).await;
         push::CLEANED.with(|c| c.set(0));
         let g = glance(&s.hub).await;

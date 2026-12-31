@@ -11,7 +11,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 
 pub const TOP: u64 = 140737488355328; // Q.top: no bound
@@ -651,6 +651,16 @@ pub struct Model {
     /// Kept in exact sync across `ThreadCreated`, `ThreadProjectSet`, `WorktreeSet`, `ThreadDeleted`,
     /// and checkpoint load so `files::share::refresh` never scans `threads` under `model.read`.
     pub active_worktrees: HashMap<String, usize>,
+    /// Non-deleted threads with `!t.project.is_empty()`, grouped by `t.project` (empty buckets removed).
+    pub threads_by_project: HashMap<String, HashSet<String>>,
+    /// Non-deleted threads with `t.pending > 0`.
+    pub pending_threads: HashSet<String>,
+    /// Exact count of non-deleted threads with `!t.project.is_empty() && !crate::state::is_mail_run_id(id)`.
+    pub non_deleted_non_mail_project_count: usize,
+    /// Non-deleted threads with `!t.project.is_empty() && id.starts_with("mailcoord-")`.
+    pub non_deleted_mailcoord_project_threads: HashSet<String>,
+    /// Non-deleted, non-archived threads with `t.activity > 0`, ordered by `(t.activity, id)`.
+    pub recent_activity: BTreeSet<(u64, String)>,
     pub projects: HashMap<String, ProjectMeta>,
     /// Monotonic in-memory revision bumped only when a project root or thread worktree/deleted state
     /// read by `files::share::refresh` changes (never serialized; zero checkpoint impact).
@@ -678,6 +688,11 @@ impl Default for Model {
             threads: HashMap::new(),
             active_turns: HashSet::new(),
             active_worktrees: HashMap::new(),
+            threads_by_project: HashMap::new(),
+            pending_threads: HashSet::new(),
+            non_deleted_non_mail_project_count: 0,
+            non_deleted_mailcoord_project_threads: HashSet::new(),
+            recent_activity: BTreeSet::new(),
             projects: HashMap::new(),
             share_roots_rev: next_share_roots_rev(),
             settings: BTreeMap::new(),
@@ -1138,18 +1153,188 @@ impl Model {
         let (own, sent) = (read_index(&h["own"])?, read_index(&h["sent"])?);
         if at != flen { return None }
         let disk = DiskModel { file, settings_off, settings_end, settings_count, settings_idx, all_off, all_len, own, sent };
-        let active_turns: HashSet<String> = meta.threads.iter()
-            .filter(|(_, th)| !th.deleted && (th.turn == "running" || th.turn == "failed"))
-            .map(|(k, _)| k.clone())
-            .collect();
-        let mut active_worktrees: HashMap<String, usize> = HashMap::new();
-        for th in meta.threads.values() {
-            if !th.deleted && !th.worktree.is_empty() {
-                *active_worktrees.entry(th.worktree.clone()).or_insert(0) += 1;
+        let mut model = Model {
+            next_ord: h["next_ord"].as_u64()? as u32,
+            lines: lines as u32,
+            disk: Some(std::sync::Arc::new(disk)),
+            all: vec![],
+            own: HashMap::new(),
+            sent: HashMap::new(),
+            own_mat: HashSet::new(),
+            sent_mat: HashSet::new(),
+            folds: meta.folds,
+            threads: meta.threads,
+            active_turns: HashSet::new(),
+            active_worktrees: HashMap::new(),
+            threads_by_project: HashMap::new(),
+            pending_threads: HashSet::new(),
+            non_deleted_non_mail_project_count: 0,
+            non_deleted_mailcoord_project_threads: HashSet::new(),
+            recent_activity: BTreeSet::new(),
+            projects: meta.projects,
+            share_roots_rev: next_share_roots_rev(),
+            settings: BTreeMap::new(),
+            dead: vec![],
+        };
+        model.rebuild_secondary_indexes();
+        Some(model)
+    }
+    /// Rebuild all purely in-memory secondary indexes from `self.threads` in a single O(N) pass.
+    pub fn rebuild_secondary_indexes(&mut self) {
+        self.active_turns.clear();
+        self.active_worktrees.clear();
+        self.threads_by_project.clear();
+        self.pending_threads.clear();
+        self.non_deleted_non_mail_project_count = 0;
+        self.non_deleted_mailcoord_project_threads.clear();
+        self.recent_activity.clear();
+        for (id, th) in &self.threads {
+            if th.deleted {
+                continue;
+            }
+            if th.turn == "running" || th.turn == "failed" {
+                self.active_turns.insert(id.clone());
+            }
+            if !th.worktree.is_empty() {
+                *self.active_worktrees.entry(th.worktree.clone()).or_insert(0) += 1;
+            }
+            if !th.project.is_empty() {
+                self.threads_by_project
+                    .entry(th.project.clone())
+                    .or_default()
+                    .insert(id.clone());
+                if !crate::state::is_mail_run_id(id) {
+                    self.non_deleted_non_mail_project_count += 1;
+                }
+                if id.starts_with("mailcoord-") {
+                    self.non_deleted_mailcoord_project_threads.insert(id.clone());
+                }
+            }
+            if th.pending > 0 {
+                self.pending_threads.insert(id.clone());
+            }
+            if !th.archived && th.activity > 0 {
+                self.recent_activity.insert((th.activity, id.clone()));
             }
         }
-        Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
-            folds: meta.folds, threads: meta.threads, active_turns, active_worktrees, projects: meta.projects, share_roots_rev: next_share_roots_rev(), settings: BTreeMap::new(), dead: vec![] })
+    }
+    #[inline]
+    fn index_thread_secondary(&mut self, id: &str, th: &ThreadMeta) {
+        if th.deleted {
+            return;
+        }
+        if !th.project.is_empty() {
+            self.threads_by_project
+                .entry(th.project.clone())
+                .or_default()
+                .insert(id.to_string());
+            if !crate::state::is_mail_run_id(id) {
+                self.non_deleted_non_mail_project_count += 1;
+            }
+            if id.starts_with("mailcoord-") {
+                self.non_deleted_mailcoord_project_threads.insert(id.to_string());
+            }
+        }
+        if th.pending > 0 {
+            self.pending_threads.insert(id.to_string());
+        }
+        if !th.archived && th.activity > 0 {
+            self.recent_activity.insert((th.activity, id.to_string()));
+        }
+    }
+    #[inline]
+    fn unindex_thread_secondary(&mut self, id: &str, th: &ThreadMeta) {
+        if th.deleted {
+            return;
+        }
+        if !th.project.is_empty() {
+            if let Some(bucket) = self.threads_by_project.get_mut(&th.project) {
+                bucket.remove(id);
+                if bucket.is_empty() {
+                    self.threads_by_project.remove(&th.project);
+                }
+            }
+            if !crate::state::is_mail_run_id(id) {
+                self.non_deleted_non_mail_project_count =
+                    self.non_deleted_non_mail_project_count.saturating_sub(1);
+            }
+            if id.starts_with("mailcoord-") {
+                self.non_deleted_mailcoord_project_threads.remove(id);
+            }
+        }
+        if th.pending > 0 {
+            self.pending_threads.remove(id);
+        }
+        if !th.archived && th.activity > 0 {
+            self.recent_activity.remove(&(th.activity, id.to_string()));
+        }
+    }
+    #[inline]
+    fn update_recent_activity(&mut self, id: &str, old_act: u64, new_act: u64, deleted: bool, archived: bool) {
+        if deleted || archived || old_act == new_act {
+            return;
+        }
+        if old_act > 0 {
+            self.recent_activity.remove(&(old_act, id.to_string()));
+        }
+        if new_act > 0 {
+            self.recent_activity.insert((new_act, id.to_string()));
+        }
+    }
+    #[cfg(test)]
+    pub fn assert_secondary_indexes_consistent(&self) {
+        let mut exp_active_turns: HashSet<String> = HashSet::new();
+        let mut exp_active_worktrees: HashMap<String, usize> = HashMap::new();
+        let mut exp_by_project: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut exp_pending: HashSet<String> = HashSet::new();
+        let mut exp_non_mail_proj_count: usize = 0;
+        let mut exp_mailcoord_proj: HashSet<String> = HashSet::new();
+        let mut exp_recent: BTreeSet<(u64, String)> = BTreeSet::new();
+        for (id, th) in &self.threads {
+            if th.deleted {
+                continue;
+            }
+            if th.turn == "running" || th.turn == "failed" {
+                exp_active_turns.insert(id.clone());
+            }
+            if !th.worktree.is_empty() {
+                *exp_active_worktrees.entry(th.worktree.clone()).or_insert(0) += 1;
+            }
+            if !th.project.is_empty() {
+                exp_by_project.entry(th.project.clone()).or_default().insert(id.clone());
+                if !crate::state::is_mail_run_id(id) {
+                    exp_non_mail_proj_count += 1;
+                }
+                if id.starts_with("mailcoord-") {
+                    exp_mailcoord_proj.insert(id.clone());
+                }
+            }
+            if th.pending > 0 {
+                exp_pending.insert(id.clone());
+            }
+            if !th.archived && th.activity > 0 {
+                exp_recent.insert((th.activity, id.clone()));
+            }
+        }
+        assert!(
+            self.threads_by_project.values().all(|s| !s.is_empty()),
+            "threads_by_project must not retain empty buckets"
+        );
+        assert_eq!(self.active_turns, exp_active_turns, "active_turns mismatch");
+        assert_eq!(self.active_worktrees, exp_active_worktrees, "active_worktrees mismatch");
+        assert_eq!(self.threads_by_project, exp_by_project, "threads_by_project mismatch");
+        assert_eq!(self.pending_threads, exp_pending, "pending_threads mismatch");
+        assert_eq!(
+            self.non_deleted_non_mail_project_count,
+            exp_non_mail_proj_count,
+            "non_deleted_non_mail_project_count mismatch"
+        );
+        assert_eq!(
+            self.non_deleted_mailcoord_project_threads,
+            exp_mailcoord_proj,
+            "non_deleted_mailcoord_project_threads mismatch"
+        );
+        assert_eq!(self.recent_activity, exp_recent, "recent_activity mismatch");
     }
     #[inline]
     fn inc_worktree(&mut self, wt: &str) {
@@ -1204,14 +1389,30 @@ impl Model {
                 let th_id = t(&e.id);
                 let wt = t(&e.worktree);
                 self.active_turns.remove(&th_id);
-                let old = self.threads.insert(th_id, ThreadMeta { project: t(&e.project), title: t(&e.title), env: t(&e.env), branch: t(&e.branch), worktree: wt.clone(),
-                    provider: t(&e.provider), model: t(&e.model), turn: "idle".into(), created: e.at.unwrap_or(0), activity: e.at.unwrap_or(0), ..Default::default() });
+                let new_th = ThreadMeta {
+                    project: t(&e.project),
+                    title: t(&e.title),
+                    env: t(&e.env),
+                    branch: t(&e.branch),
+                    worktree: wt.clone(),
+                    provider: t(&e.provider),
+                    model: t(&e.model),
+                    turn: "idle".into(),
+                    created: e.at.unwrap_or(0),
+                    activity: e.at.unwrap_or(0),
+                    ..Default::default()
+                };
+                let old = self.threads.insert(th_id.clone(), new_th);
                 let mut wt_changed = !wt.is_empty();
                 if let Some(prev) = old {
+                    self.unindex_thread_secondary(&th_id, &prev);
                     if !prev.deleted && !prev.worktree.is_empty() {
                         self.dec_worktree(&prev.worktree);
                         wt_changed = true;
                     }
+                }
+                if let Some(cur) = self.threads.get(&th_id).cloned() {
+                    self.index_thread_secondary(&th_id, &cur);
                 }
                 self.inc_worktree(&wt);
                 if wt_changed {
@@ -1221,42 +1422,101 @@ impl Model {
             }
             "ThreadRenamed" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.title = t(&e.title) } return }
             "ThreadProjectSet" => {
-                let old_live_wt = if let Some(th) = self.threads.get_mut(&t(&e.id)) {
-                    th.project = t(&e.project);
+                let th_id = t(&e.id);
+                let new_proj = t(&e.project);
+                let change = if let Some(th) = self.threads.get_mut(&th_id) {
+                    let old_proj = std::mem::replace(&mut th.project, new_proj.clone());
                     th.env = "local".into();
                     th.branch.clear();
-                    if !th.worktree.is_empty() {
-                        let old = std::mem::take(&mut th.worktree);
-                        Some((old, !th.deleted))
+                    let old_wt = if !th.worktree.is_empty() {
+                        Some(std::mem::take(&mut th.worktree))
                     } else {
                         None
-                    }
+                    };
+                    Some((old_proj, old_wt, !th.deleted))
                 } else {
                     None
                 };
-                if let Some((old_wt, was_live)) = old_live_wt {
-                    if was_live {
-                        self.dec_worktree(&old_wt);
+                if let Some((old_proj, old_wt, is_live)) = change {
+                    if is_live && old_proj != new_proj {
+                        if !old_proj.is_empty() {
+                            if let Some(bucket) = self.threads_by_project.get_mut(&old_proj) {
+                                bucket.remove(&th_id);
+                                if bucket.is_empty() {
+                                    self.threads_by_project.remove(&old_proj);
+                                }
+                            }
+                        }
+                        if !new_proj.is_empty() {
+                            self.threads_by_project
+                                .entry(new_proj.clone())
+                                .or_default()
+                                .insert(th_id.clone());
+                        }
+                        let had_proj = !old_proj.is_empty();
+                        let has_proj = !new_proj.is_empty();
+                        if had_proj != has_proj {
+                            if !crate::state::is_mail_run_id(&th_id) {
+                                if has_proj {
+                                    self.non_deleted_non_mail_project_count += 1;
+                                } else {
+                                    self.non_deleted_non_mail_project_count =
+                                        self.non_deleted_non_mail_project_count.saturating_sub(1);
+                                }
+                            }
+                            if th_id.starts_with("mailcoord-") {
+                                if has_proj {
+                                    self.non_deleted_mailcoord_project_threads.insert(th_id);
+                                } else {
+                                    self.non_deleted_mailcoord_project_threads.remove(&th_id);
+                                }
+                            }
+                        }
                     }
-                    self.share_roots_rev = next_share_roots_rev();
+                    if let Some(old_wt) = old_wt {
+                        if is_live {
+                            self.dec_worktree(&old_wt);
+                        }
+                        self.share_roots_rev = next_share_roots_rev();
+                    }
                 }
                 return;
             }
             "TurnChanged" => {
                 let th_id = t(&e.thread);
-                if let Some(th) = self.threads.get_mut(&th_id) {
+                let act_change = if let Some(th) = self.threads.get_mut(&th_id) {
+                    let old_act = th.activity;
                     th.turn = t(&e.state);
                     th.activity = e.at.unwrap_or(th.activity);
                     th.turn_seq = seq;
                     if !th.deleted && (th.turn == "running" || th.turn == "failed") {
-                        self.active_turns.insert(th_id);
+                        self.active_turns.insert(th_id.clone());
                     } else {
                         self.active_turns.remove(&th_id);
+                    }
+                    Some((old_act, th.activity, th.deleted, th.archived))
+                } else {
+                    None
+                };
+                if let Some((old_act, new_act, deleted, archived)) = act_change {
+                    self.update_recent_activity(&th_id, old_act, new_act, deleted, archived);
+                }
+                return;
+            }
+            "PendingChanged" => {
+                let th_id = t(&e.thread);
+                if let Some(th) = self.threads.get_mut(&th_id) {
+                    th.pending = e.count.unwrap_or(0);
+                    if !th.deleted {
+                        if th.pending > 0 {
+                            self.pending_threads.insert(th_id);
+                        } else {
+                            self.pending_threads.remove(&th_id);
+                        }
                     }
                 }
                 return;
             }
-            "PendingChanged" => { if let Some(th) = self.threads.get_mut(&t(&e.thread)) { th.pending = e.count.unwrap_or(0) } return }
             "SessionSet" => { if let Some(th) = self.threads.get_mut(&t(&e.id)) { th.session = t(&e.session) } return }
             "WorktreeSet" => {
                 let wt_change = if let Some(th) = self.threads.get_mut(&t(&e.id)) {
@@ -1285,21 +1545,24 @@ impl Model {
             "ThreadArchived" => return,
             "ThreadDeleted" => {
                 let th_id = t(&e.id);
-                let removed_wt = if let Some(th) = self.threads.get_mut(&th_id) {
-                    let wt = if !th.deleted && !th.worktree.is_empty() {
-                        Some(th.worktree.clone())
+                let prev_live = if let Some(th) = self.threads.get_mut(&th_id) {
+                    if !th.deleted {
+                        let snap = th.clone();
+                        th.deleted = true;
+                        self.active_turns.remove(&th_id);
+                        Some(snap)
                     } else {
                         None
-                    };
-                    th.deleted = true;
-                    self.active_turns.remove(&th_id);
-                    wt
+                    }
                 } else {
                     None
                 };
-                if let Some(wt) = removed_wt {
-                    self.dec_worktree(&wt);
-                    self.share_roots_rev = next_share_roots_rev();
+                if let Some(snap) = prev_live {
+                    self.unindex_thread_secondary(&th_id, &snap);
+                    if !snap.worktree.is_empty() {
+                        self.dec_worktree(&snap.worktree);
+                        self.share_roots_rev = next_share_roots_rev();
+                    }
                 }
                 return;
             }
@@ -1311,7 +1574,8 @@ impl Model {
         let is_assistant_msg = &*e.t == "MessagePosted"
             && e.role.as_deref() == Some("assistant")
             && e.text.as_deref().is_some_and(|s| !s.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t')));
-        if let Some(th) = self.threads.get_mut(&thread) {
+        let act_change = if let Some(th) = self.threads.get_mut(&thread) {
+            let old_act = th.activity;
             th.activity = e.at.unwrap_or(th.activity); th.last_entry = id.clone();
             if is_user_msg {
                 th.last_user_msg = id.clone();
@@ -1319,6 +1583,12 @@ impl Model {
             } else if is_assistant_msg {
                 push_recent_seq(&mut th.recent_assistant_seqs, seq);
             }
+            Some((old_act, th.activity, th.deleted, th.archived))
+        } else {
+            None
+        };
+        if let Some((old_act, new_act, deleted, archived)) = act_change {
+            self.update_recent_activity(&thread, old_act, new_act, deleted, archived);
         }
         self.next_ord += 1;
         let ent = Ent { seq, ord: self.next_ord };
@@ -2294,6 +2564,81 @@ mod tests {
             fast_elapsed,
             full_elapsed.as_secs_f64() / fast_elapsed.as_secs_f64().max(1e-9),
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn secondary_indexes_parity_across_mutations_and_checkpoint() {
+        let d = crate::plat::tmp::dir("model-secondary-indexes");
+        let p = d.join("events.jsonl");
+        let events = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}),
+            json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/p2","at":1}),
+            // Normal, mailcoord, mail-run, projectless, and zero-activity threads
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":10}),
+            json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"T2","at":0}),
+            json!({"$":"ThreadCreated","id":"t3","project":"","title":"Projectless","at":20}),
+            json!({"$":"ThreadCreated","id":"mailcoord-bot1","project":"p1","title":"Coord","at":30}),
+            json!({"$":"ThreadCreated","id":"run-123","project":"p1","title":"Run","at":40}),
+            json!({"$":"ThreadCreated","id":"run456","project":"p2","title":"Run2","at":50}),
+            // Move projects: p1 -> p2, empty -> p2, p2 -> empty, mailcoord p1 -> empty -> p2
+            json!({"$":"ThreadProjectSet","id":"t1","project":"p2","at":51}),
+            json!({"$":"ThreadProjectSet","id":"t3","project":"p2","at":52}),
+            json!({"$":"ThreadProjectSet","id":"t3","project":"","at":53}),
+            json!({"$":"ThreadProjectSet","id":"mailcoord-bot1","project":"","at":54}),
+            json!({"$":"ThreadProjectSet","id":"mailcoord-bot1","project":"p2","at":55}),
+            // Pending changes: 0 -> 2 -> 0, and non-zero kept
+            json!({"$":"PendingChanged","thread":"t1","count":2,"at":56}),
+            json!({"$":"PendingChanged","thread":"t2","count":1,"at":57}),
+            json!({"$":"PendingChanged","thread":"t1","count":0,"at":58}),
+            // TurnChanged & activity updates (including 0 -> >0 and >0 -> >0)
+            json!({"$":"TurnChanged","thread":"t2","state":"running","at":60}),
+            json!({"$":"TurnChanged","thread":"t1","state":"failed","at":70}),
+            json!({"$":"TurnChanged","thread":"t1","state":"completed","at":80}),
+            // MessagePosted / ActivityLogged / Reminded updating activity
+            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":90}),
+            json!({"$":"ActivityLogged","thread":"t2","act":"a1","tone":"tool","kind":"Read","summary":"read","at":100}),
+            json!({"$":"Reminded","thread":"t2","id":"r1","text":"ping","at":110}),
+            // Overwrite existing thread via ThreadCreated
+            json!({"$":"ThreadCreated","id":"t2","project":"p2","title":"T2 replaced","at":120}),
+            // Delete thread (including removing last thread from a project bucket p1)
+            json!({"$":"ThreadDeleted","id":"run-123","at":130}),
+            json!({"$":"ThreadDeleted","id":"run-123","at":131}), // idempotent
+            // Mutations after delete must not re-index
+            json!({"$":"TurnChanged","thread":"run-123","state":"running","at":132}),
+            json!({"$":"PendingChanged","thread":"run-123","count":3,"at":133}),
+            json!({"$":"ThreadProjectSet","thread":"run-123","project":"p2","at":134}),
+            json!({"$":"MessagePosted","thread":"run-123","msg":"m2","role":"user","text":"ghost","at":135}),
+        ];
+        let mut live = Model::default();
+        let mut raw = String::new();
+        for (i, ev) in events.iter().enumerate() {
+            let line = ev.to_string();
+            raw.push_str(&line);
+            raw.push('\n');
+            live.apply_line((i + 1) as u32, &line);
+            live.assert_secondary_indexes_consistent();
+        }
+        // Bucket p1 should be gone now that all its threads moved or were deleted
+        assert!(!live.threads_by_project.contains_key("p1"));
+        assert!(live.threads_by_project.contains_key("p2"));
+
+        std::fs::write(&p, raw).unwrap();
+        let s = Store::open(&p).unwrap();
+        let built = Model::build(&s).unwrap();
+        built.assert_secondary_indexes_consistent();
+
+        // Save checkpoint (unchanged format) and reload: secondary indexes rebuilt cleanly on load
+        assert!(built.save(&s).unwrap());
+        let mut loaded = Model::load(&s).expect("checkpoint must load");
+        loaded.assert_secondary_indexes_consistent();
+
+        // Verify archived flag handling via rebuild_secondary_indexes
+        loaded.threads.get_mut("t1").unwrap().archived = true;
+        loaded.rebuild_secondary_indexes();
+        loaded.assert_secondary_indexes_consistent();
+        assert!(!loaded.recent_activity.iter().any(|(_, id)| id == "t1"));
+
         let _ = std::fs::remove_dir_all(&d);
     }
 

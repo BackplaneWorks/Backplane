@@ -190,6 +190,242 @@ fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
     }
 }
 
+/// Visibility rule set for `thread_page_query`.
+enum PageVis {
+    Filter(crate::agents::mailroom::VisibilityFilter),
+    Ids(Vec<String>),
+    NoMailroom,
+}
+
+struct ThreadPageQueryResult {
+    total: usize,
+    hidden: usize,
+    rows: Vec<ListRow>,
+}
+
+/// Pure under-lock query for `thread_page_with_active`, using `Model` secondary indexes
+/// (`threads_by_project`, `active_turns`, `pending_threads`, `non_deleted_non_mail_project_count`,
+/// `non_deleted_mailcoord_project_threads`) to avoid O(|threads|) scans under `model.read()`.
+/// Returns `Err(private_check)` when `mailcoord-*` candidates need off-lock mailroom resolution.
+#[allow(clippy::too_many_arguments)]
+fn thread_page_query(
+    m: &crate::model::Model,
+    vis: &PageVis,
+    caller: &str,
+    project: Option<&str>,
+    turn: &str,
+    query: &str,
+    want_settled: bool,
+    has_resting: bool,
+    active_ids: &std::collections::HashSet<String>,
+    offset: usize,
+    limit: usize,
+) -> Result<ThreadPageQueryResult, Vec<String>> {
+    let matches_filter = |id: &str, t: &crate::model::ThreadMeta| {
+        !t.deleted
+            && project.map_or(!t.project.is_empty(), |p| t.project == p)
+            && (!caller.is_empty() || !crate::state::is_mail_run_id(id))
+            && (turn.is_empty() || turn == t.turn)
+            && (query.is_empty()
+                || contains_ci(id, query)
+                || contains_ci(&t.title, query))
+    };
+    let mut private_check: Vec<String> = Vec::new();
+    let (matched, mut hits): (usize, Vec<(&String, &crate::model::ThreadMeta)>) = match vis {
+        PageVis::Ids(ids) => {
+            let mut v: Vec<(&String, &crate::model::ThreadMeta)> = ids
+                .iter()
+                .filter_map(|id| m.threads.get_key_value(id).filter(|(k, t)| matches_filter(k, t)))
+                .collect();
+            let matched = v.len();
+            if has_resting {
+                v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+            }
+            (matched, v)
+        }
+        PageVis::Filter(f) => {
+            if let Some(p) = project.filter(|p| !p.is_empty()) {
+                let mut v = Vec::new();
+                if let Some(bucket) = m.threads_by_project.get(p) {
+                    for id in bucket {
+                        let Some((k, t)) = m.threads.get_key_value(id.as_str()) else { continue };
+                        if !matches_filter(k, t) { continue }
+                        if f.needs_private_check(k) {
+                            private_check.push(k.clone());
+                        } else if f.is_visible(k) {
+                            v.push((k, t));
+                        }
+                    }
+                }
+                if !private_check.is_empty() { return Err(private_check) }
+                let matched = v.len();
+                if has_resting {
+                    v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+                }
+                (matched, v)
+            } else if project.is_none() && (turn == "running" || turn == "failed") {
+                let mut v = Vec::new();
+                for id in &m.active_turns {
+                    let Some((k, t)) = m.threads.get_key_value(id.as_str()) else { continue };
+                    if !matches_filter(k, t) { continue }
+                    if f.needs_private_check(k) {
+                        private_check.push(k.clone());
+                    } else if f.is_visible(k) {
+                        v.push((k, t));
+                    }
+                }
+                if !private_check.is_empty() { return Err(private_check) }
+                let matched = v.len();
+                if has_resting {
+                    v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+                }
+                (matched, v)
+            } else if project.is_none() && !want_settled && has_resting && query.is_empty() && turn.is_empty() {
+                if !caller.is_empty() {
+                    for id in &m.non_deleted_mailcoord_project_threads {
+                        if f.needs_private_check(id) {
+                            private_check.push(id.clone());
+                        }
+                    }
+                }
+                if !private_check.is_empty() { return Err(private_check) }
+                let mut matched = m.non_deleted_non_mail_project_count;
+                for id in &f.deny_extra {
+                    if f.allow_runs.contains(id) { continue }
+                    if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && !t.project.is_empty() && !crate::state::is_mail_run_id(id)) {
+                        matched = matched.saturating_sub(1);
+                    }
+                }
+                if let Some(ref shared) = f.deny_shared {
+                    for id in shared.iter() {
+                        if f.allow_runs.contains(id) || f.deny_extra.contains(id) { continue }
+                        if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && !t.project.is_empty() && !crate::state::is_mail_run_id(id)) {
+                            matched = matched.saturating_sub(1);
+                        }
+                    }
+                }
+                if !caller.is_empty() {
+                    for id in &f.allow_runs {
+                        if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && !t.project.is_empty() && crate::state::is_mail_run_id(id)) {
+                            matched += 1;
+                        }
+                    }
+                }
+                let mut seen: crate::state::FastSet<&str> = Default::default();
+                let mut v = Vec::new();
+                for id_str in active_ids.iter().map(String::as_str)
+                    .chain(m.active_turns.iter().map(String::as_str))
+                    .chain(m.pending_threads.iter().map(String::as_str))
+                {
+                    if !seen.insert(id_str) { continue }
+                    if let Some((k, t)) = m.threads.get_key_value(id_str) {
+                        if matches_filter(k, t)
+                            && f.is_visible(k)
+                            && (t.turn == "running" || t.pending > 0 || active_ids.contains(k.as_str()))
+                        {
+                            v.push((k, t));
+                        }
+                    }
+                }
+                (matched, v)
+            } else {
+                let mut v = Vec::new();
+                for (id, t) in &m.threads {
+                    if !matches_filter(id, t) { continue }
+                    if f.needs_private_check(id) {
+                        private_check.push(id.clone());
+                    } else if f.is_visible(id) {
+                        v.push((id, t));
+                    }
+                }
+                if !private_check.is_empty() { return Err(private_check) }
+                let matched = v.len();
+                if has_resting {
+                    v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+                }
+                (matched, v)
+            }
+        }
+        PageVis::NoMailroom => {
+            if let Some(p) = project.filter(|p| !p.is_empty()) {
+                let mut v: Vec<(&String, &crate::model::ThreadMeta)> = m.threads_by_project
+                    .get(p)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| m.threads.get_key_value(id.as_str()))
+                    .filter(|(k, t)| !crate::state::is_mail_run_id(k) && matches_filter(k, t))
+                    .collect();
+                let matched = v.len();
+                if has_resting {
+                    v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+                }
+                (matched, v)
+            } else if project.is_none() && (turn == "running" || turn == "failed") {
+                let mut v: Vec<(&String, &crate::model::ThreadMeta)> = m.active_turns
+                    .iter()
+                    .filter_map(|id| m.threads.get_key_value(id.as_str()))
+                    .filter(|(k, t)| !crate::state::is_mail_run_id(k) && matches_filter(k, t))
+                    .collect();
+                let matched = v.len();
+                if has_resting {
+                    v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+                }
+                (matched, v)
+            } else if project.is_none() && !want_settled && has_resting && query.is_empty() && turn.is_empty() {
+                let matched = m.non_deleted_non_mail_project_count;
+                let mut seen: crate::state::FastSet<&str> = Default::default();
+                let mut v = Vec::new();
+                for id_str in active_ids.iter().map(String::as_str)
+                    .chain(m.active_turns.iter().map(String::as_str))
+                    .chain(m.pending_threads.iter().map(String::as_str))
+                {
+                    if !seen.insert(id_str) { continue }
+                    if let Some((k, t)) = m.threads.get_key_value(id_str) {
+                        if !crate::state::is_mail_run_id(k)
+                            && matches_filter(k, t)
+                            && (t.turn == "running" || t.pending > 0 || active_ids.contains(k.as_str()))
+                        {
+                            v.push((k, t));
+                        }
+                    }
+                }
+                (matched, v)
+            } else {
+                let mut v: Vec<(&String, &crate::model::ThreadMeta)> = m.threads
+                    .iter()
+                    .filter(|(id, t)| !crate::state::is_mail_run_id(id) && matches_filter(id, t))
+                    .collect();
+                let matched = v.len();
+                if has_resting {
+                    v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+                }
+                (matched, v)
+            }
+        }
+    };
+    let total = hits.len();
+    // Partition at both page boundaries. Only sort and clone the selected metadata.
+    let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
+        b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0))
+    };
+    let start = offset.min(total);
+    if start > 0 && start < total {
+        hits.select_nth_unstable_by(start, cmp);
+    }
+    let window = &mut hits[start..];
+    if window.len() > limit {
+        window.select_nth_unstable_by(limit, cmp);
+    }
+    let end = window.len().min(limit);
+    let window = &mut window[..end];
+    window.sort_unstable_by(cmp);
+    Ok(ThreadPageQueryResult {
+        total,
+        hidden: matched.saturating_sub(total),
+        rows: window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect(),
+    })
+}
+
 impl Agents {
     pub fn seq_n(&self) -> u64 { self.seq() }
     pub fn gen_of(&self, thread: &str) -> Option<String> { self.gens.lock().unwrap().get(thread).cloned() }
@@ -307,30 +543,41 @@ impl Agents {
                     || contains_ci(&t.title, &query))
         };
         // Snapshot visibility rules before reading the model: never hold model.read across mailroom/world awaits.
-        enum Vis {
-            Filter(crate::agents::mailroom::VisibilityFilter),
-            Ids(Vec<String>),
-            NoMailroom,
-        }
         let room_opt = self.mailroom();
         let mut vis = if let Some(ref room) = room_opt {
             if let Some(f) = room.visibility_for(caller).await {
-                Vis::Filter(f)
+                PageVis::Filter(f)
             } else {
                 // Fallback for test doubles that only override `hidden`/`filter_visible`:
                 // apply scope + turn + query before cloning IDs.
                 let ids = {
                     let m = self.hub.model().await;
-                    m.threads
-                        .iter()
-                        .filter(|(id, t)| matches_filter(id, t))
-                        .map(|(id, _)| id.clone())
-                        .collect()
+                    if let Some(p) = project.filter(|p| !p.is_empty()) {
+                        m.threads_by_project
+                            .get(p)
+                            .into_iter()
+                            .flatten()
+                            .filter(|id| m.threads.get(id.as_str()).is_some_and(|t| matches_filter(id, t)))
+                            .cloned()
+                            .collect()
+                    } else if project.is_none() && (turn == "running" || turn == "failed") {
+                        m.active_turns
+                            .iter()
+                            .filter(|id| m.threads.get(id.as_str()).is_some_and(|t| matches_filter(id, t)))
+                            .cloned()
+                            .collect()
+                    } else {
+                        m.threads
+                            .iter()
+                            .filter(|(id, t)| matches_filter(id, t))
+                            .map(|(id, _)| id.clone())
+                            .collect()
+                    }
                 };
-                Vis::Ids(room.filter_visible(caller, ids).await)
+                PageVis::Ids(room.filter_visible(caller, ids).await)
             }
         } else {
-            Vis::NoMailroom
+            PageVis::NoMailroom
         };
         // Read before the model: the two locks are never held together.
         // Invert the snapshot when `settled` is false: collect only the small active/non-resting
@@ -344,71 +591,39 @@ impl Agents {
             w.active_ids_for_page(project)
         };
         let (total, hidden, rows) = loop {
-            let mut private_check: Vec<String> = Vec::new();
             let res = {
                 let m = self.hub.model().await;
-                let mut hits: Vec<(&String, &crate::model::ThreadMeta)> = match &vis {
-                    Vis::Filter(f) => {
-                        let mut v = Vec::new();
-                        for (id, t) in &m.threads {
-                            if !matches_filter(id, t) {
-                                continue;
-                            }
-                            if f.needs_private_check(id) {
-                                private_check.push(id.clone());
-                            } else if f.is_visible(id) {
-                                v.push((id, t));
+                thread_page_query(
+                    &m,
+                    &vis,
+                    caller,
+                    project,
+                    turn,
+                    &query,
+                    want_settled,
+                    has_resting,
+                    &active_ids,
+                    page.offset,
+                    page.limit,
+                )
+            };
+            match res {
+                Ok(done) => break (done.total, done.hidden, done.rows),
+                Err(private_check) => {
+                    // Rare path: resolve only the handful of `mailcoord-*` private back-office candidates off `model.read`.
+                    if let (Some(room), PageVis::Filter(f)) = (&room_opt, &mut vis) {
+                        let kept: std::collections::HashSet<String> = room
+                            .filter_visible(caller, private_check.clone())
+                            .await
+                            .into_iter()
+                            .collect();
+                        for id in private_check {
+                            if kept.contains(&id) {
+                                f.allow_runs.insert(id);
+                            } else {
+                                f.deny_extra.insert(id);
                             }
                         }
-                        v
-                    }
-                    Vis::Ids(ids) => ids
-                        .iter()
-                        .filter_map(|id| m.threads.get(id).filter(|t| matches_filter(id, t)).map(|t| (id, t)))
-                        .collect(),
-                    Vis::NoMailroom => m
-                        .threads
-                        .iter()
-                        .filter(|(id, t)| !crate::state::is_mail_run_id(id) && matches_filter(id, t))
-                        .collect(),
-                };
-                if !private_check.is_empty() {
-                    None
-                } else {
-                    let matched = hits.len();
-                    if has_resting {
-                        hits.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(*id));
-                    }
-                    let total = hits.len();
-                    // Partition at both page boundaries. Only sort and clone the selected metadata.
-                    let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
-                        b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0))
-                    };
-                    let start = page.offset.min(total);
-                    if start > 0 && start < total { hits.select_nth_unstable_by(start, cmp); }
-                    let window = &mut hits[start..];
-                    if window.len() > page.limit { window.select_nth_unstable_by(page.limit, cmp); }
-                    let end = window.len().min(page.limit);
-                    let window = &mut window[..end];
-                    window.sort_unstable_by(cmp);
-                    Some((total, matched - total, window.iter().map(|(id, t)| ListRow::from_meta(id, t)).collect()))
-                }
-            };
-            if let Some(done) = res {
-                break done;
-            }
-            // Rare path: resolve only the handful of `mailcoord-*` private back-office candidates off `model.read`.
-            if let (Some(room), Vis::Filter(f)) = (&room_opt, &mut vis) {
-                let kept: std::collections::HashSet<String> = room
-                    .filter_visible(caller, private_check.clone())
-                    .await
-                    .into_iter()
-                    .collect();
-                for id in private_check {
-                    if kept.contains(&id) {
-                        f.allow_runs.insert(id);
-                    } else {
-                        f.deny_extra.insert(id);
                     }
                 }
             }
@@ -1088,6 +1303,259 @@ mod threads_json_tests {
         eprintln!(
             "BENCH agents.world write-lock hold (64 x 100KB MessagePosted = 6.4MB): before(256-line)={old_ms:.3}ms -> after(64KB max chunk)={max_new_ms:.3}ms ({:.1}x lower max hold)",
             old_ms / max_new_ms.max(0.001)
+        );
+    }
+
+    /// Brute-force reference implementation of `thread_page_query` scanning all `m.threads`.
+    #[allow(clippy::too_many_arguments)]
+    fn ref_thread_page_query(
+        m: &crate::model::Model,
+        vis: &PageVis,
+        caller: &str,
+        project: Option<&str>,
+        turn: &str,
+        query: &str,
+        has_resting: bool,
+        active_ids: &std::collections::HashSet<String>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<ThreadPageQueryResult, Vec<String>> {
+        let matches_filter = |id: &str, t: &crate::model::ThreadMeta| {
+            !t.deleted
+                && project.map_or(!t.project.is_empty(), |p| t.project == p)
+                && (!caller.is_empty() || !crate::state::is_mail_run_id(id))
+                && (turn.is_empty() || turn == t.turn)
+                && (query.is_empty()
+                    || contains_ci(id, query)
+                    || contains_ci(&t.title, query))
+        };
+        let mut private_check = Vec::new();
+        let mut hits: Vec<(&String, &crate::model::ThreadMeta)> = match vis {
+            PageVis::Filter(f) => {
+                let mut v = Vec::new();
+                for (id, t) in &m.threads {
+                    if !matches_filter(id, t) { continue }
+                    if f.needs_private_check(id) {
+                        private_check.push(id.clone());
+                    } else if f.is_visible(id) {
+                        v.push((id, t));
+                    }
+                }
+                v
+            }
+            PageVis::Ids(ids) => ids
+                .iter()
+                .filter_map(|id| m.threads.get_key_value(id).filter(|(k, t)| matches_filter(k, t)))
+                .collect(),
+            PageVis::NoMailroom => m
+                .threads
+                .iter()
+                .filter(|(id, t)| !crate::state::is_mail_run_id(id) && matches_filter(id, t))
+                .collect(),
+        };
+        if !private_check.is_empty() {
+            return Err(private_check);
+        }
+        let matched = hits.len();
+        if has_resting {
+            hits.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
+        }
+        let total = hits.len();
+        let cmp = |a: &(&String, &crate::model::ThreadMeta), b: &(&String, &crate::model::ThreadMeta)| {
+            b.1.activity.cmp(&a.1.activity).then_with(|| a.0.cmp(b.0))
+        };
+        hits.sort_unstable_by(cmp);
+        let start = offset.min(total);
+        let end = (start + limit).min(total);
+        Ok(ThreadPageQueryResult {
+            total,
+            hidden: matched.saturating_sub(total),
+            rows: hits[start..end].iter().map(|(id, t)| ListRow::from_meta(id, t)).collect(),
+        })
+    }
+
+    #[test]
+    fn thread_page_query_parity_across_all_modes_and_visibility() {
+        let mut m = crate::model::Model::default();
+        // Mix of normal threads across projects, empty-project, deleted, running, failed, pending,
+        // mail runs (run-* / run0*), mailcoord-* (allowed, denied, unresolved private_check).
+        let specs: Vec<(&str, &str, &str, &str, u64, u64, bool)> = vec![
+            ("t-a1", "p1", "Alpha one", "running", 0, 500, false),
+            ("t-a2", "p1", "Beta two", "completed", 2, 400, false),
+            ("t-a3", "p1", "Alpha resting", "completed", 0, 300, false),
+            ("t-a4", "p1", "Failed task", "failed", 0, 450, false),
+            ("t-del", "p1", "Deleted Alpha", "running", 1, 999, true),
+            ("t-b1", "p2", "Alpha p2", "completed", 0, 350, false),
+            ("t-b2", "p2", "Denied shared", "completed", 0, 340, false),
+            ("t-b3", "p2", "Denied extra", "running", 0, 330, false),
+            ("t-b4", "p2", "Denied both", "completed", 0, 320, false),
+            ("t-b5", "p2", "Allowed over deny", "completed", 0, 310, false),
+            ("t-empty", "", "No project", "running", 1, 600, false),
+            ("run-1", "p1", "Mail run allowed", "completed", 0, 410, false),
+            ("run-2", "p1", "Mail run hidden", "running", 0, 420, false),
+            ("run99", "p2", "Mail run2 allowed", "running", 0, 430, false),
+            ("mailcoord-allow", "p1", "Coord allowed", "completed", 0, 440, false),
+            ("mailcoord-deny", "p1", "Coord denied", "running", 0, 445, false),
+            ("mailcoord-check", "p2", "Coord needs check", "completed", 0, 446, false),
+            ("mailcoord-del", "p2", "Coord deleted", "completed", 0, 447, true),
+            ("mailcoord-noproj", "", "Coord noproj", "completed", 0, 448, false),
+        ];
+        for (id, proj, title, turn, pending, act, deleted) in specs {
+            m.threads.insert(id.into(), crate::model::ThreadMeta {
+                project: proj.into(),
+                title: title.into(),
+                turn: turn.into(),
+                pending,
+                activity: act,
+                deleted,
+                ..Default::default()
+            });
+        }
+        m.rebuild_secondary_indexes();
+        m.assert_secondary_indexes_consistent();
+
+        let mut active_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        active_ids.insert("t-b1".into());
+        active_ids.insert("run-1".into());
+        active_ids.insert("mailcoord-allow".into());
+        active_ids.insert("t-del".into());
+
+        let mut shared = std::collections::HashSet::new();
+        shared.insert("t-b2".into());
+        shared.insert("t-b4".into());
+        shared.insert("t-b5".into());
+        shared.insert("t-del".into());
+        shared.insert("t-empty".into());
+        shared.insert("nonexistent".into());
+        let shared = Arc::new(shared);
+
+        let make_filter = |resolve_check: bool| {
+            let mut f = crate::agents::mailroom::VisibilityFilter {
+                allow_runs: ["run-1", "run99", "mailcoord-allow", "t-b5", "t-del", "t-empty"]
+                    .into_iter().map(String::from).collect(),
+                deny_shared: Some(shared.clone()),
+                deny_extra: ["t-b3", "t-b4", "mailcoord-deny", "run-2", "t-del"]
+                    .into_iter().map(String::from).collect(),
+            };
+            if resolve_check {
+                f.deny_extra.insert("mailcoord-check".into());
+            }
+            f
+        };
+
+        let all_ids: Vec<String> = m.threads.keys().cloned().collect();
+        let vis_cases = vec![
+            ("filter_unresolved", PageVis::Filter(make_filter(false))),
+            ("filter_resolved", PageVis::Filter(make_filter(true))),
+            ("no_mailroom", PageVis::NoMailroom),
+            ("ids", PageVis::Ids(all_ids)),
+        ];
+
+        for (vname, vis) in &vis_cases {
+            for caller in ["", "caller-1"] {
+                for project in [None, Some("p1"), Some("p2"), Some("p_missing"), Some("")] {
+                    for turn in ["", "running", "failed", "completed"] {
+                        for query in ["", "alpha"] {
+                            for (want_settled, has_resting) in [(false, true), (false, false), (true, false)] {
+                                let got = thread_page_query(&m, vis, caller, project, turn, query, want_settled, has_resting, &active_ids, 0, 50);
+                                let exp = ref_thread_page_query(&m, vis, caller, project, turn, query, has_resting, &active_ids, 0, 50);
+                                match (got, exp) {
+                                    (Err(mut gp), Err(mut ep)) => {
+                                        gp.sort();
+                                        ep.sort();
+                                        assert_eq!(gp, ep, "private_check mismatch: vis={vname} caller={caller:?} project={project:?} turn={turn:?} query={query:?} settled={want_settled} resting={has_resting}");
+                                    }
+                                    (Ok(g), Ok(e)) => {
+                                        let g_rows: Vec<_> = g.rows.iter().map(|r| (&r.id, &r.project, &r.turn, r.activity, r.pending)).collect();
+                                        let e_rows: Vec<_> = e.rows.iter().map(|r| (&r.id, &r.project, &r.turn, r.activity, r.pending)).collect();
+                                        assert_eq!(
+                                            (g.total, g.hidden, g_rows),
+                                            (e.total, e.hidden, e_rows),
+                                            "result mismatch: vis={vname} caller={caller:?} project={project:?} turn={turn:?} query={query:?} settled={want_settled} resting={has_resting}"
+                                        );
+                                    }
+                                    (g, e) => panic!(
+                                        "Err/Ok mismatch: vis={vname} caller={caller:?} project={project:?} turn={turn:?} query={query:?} settled={want_settled} resting={has_resting}: got_err={} exp_err={}",
+                                        g.is_err(), e.is_err()
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Run with: `scripts/cargo-q test --release --offline perf_bench_thread_page_query_16k -- --ignored --nocapture`
+    #[test]
+    #[ignore = "perf microbenchmark; run with --ignored --nocapture"]
+    fn perf_bench_thread_page_query_16k() {
+        let mut m = crate::model::Model::default();
+        let n_threads = 16_241usize;
+        let n_projects = 117usize;
+        for i in 0..n_threads {
+            let id = format!("t-{i:05}");
+            let turn = if i < 6 { "running" } else if i < 10 { "failed" } else { "completed" };
+            let pending = if i == 12 || i == 13 { 1 } else { 0 };
+            m.threads.insert(id, crate::model::ThreadMeta {
+                project: format!("p-{:03}", i % n_projects),
+                title: format!("Thread #{i} hardware design review"),
+                turn: turn.into(),
+                pending,
+                activity: 1_700_000_000 - i as u64,
+                ..Default::default()
+            });
+        }
+        m.rebuild_secondary_indexes();
+        let active_ids: std::collections::HashSet<String> = (0..24).map(|i| format!("t-{i:05}")).collect();
+        let vis = PageVis::Filter(crate::agents::mailroom::VisibilityFilter::default());
+        let iters = 50;
+
+        // Case 1: single project (`project = Some("p-000")`)
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(ref_thread_page_query(&m, &vis, "caller", Some("p-000"), "", "", true, &active_ids, 0, 50).unwrap().total);
+        }
+        let c1_old = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(thread_page_query(&m, &vis, "caller", Some("p-000"), "", "", false, true, &active_ids, 0, 50).unwrap().total);
+        }
+        let c1_new = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Case 2: cross-project active (`project = None, want_settled = false, has_resting = true`)
+        let t2 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(ref_thread_page_query(&m, &vis, "caller", None, "", "", true, &active_ids, 0, 50).unwrap().total);
+        }
+        let c2_old = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t3 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(thread_page_query(&m, &vis, "caller", None, "", "", false, true, &active_ids, 0, 50).unwrap().total);
+        }
+        let c2_new = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Case 3: cross-project running (`project = None, turn = "running"`)
+        let t4 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(ref_thread_page_query(&m, &vis, "caller", None, "running", "", false, &active_ids, 0, 50).unwrap().total);
+        }
+        let c3_old = t4.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t5 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(thread_page_query(&m, &vis, "caller", None, "running", "", true, false, &active_ids, 0, 50).unwrap().total);
+        }
+        let c3_new = t5.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH thread_page_query (16,241 threads, 117 projects):\n\
+             - Case 1 (project=Some):         {c1_old:.3} ms -> {c1_new:.3} ms ({:.1}x faster)\n\
+             - Case 2 (cross-proj active):    {c2_old:.3} ms -> {c2_new:.3} ms ({:.1}x faster)\n\
+             - Case 3 (turn=running):         {c3_old:.3} ms -> {c3_new:.3} ms ({:.1}x faster)",
+            c1_old / c1_new.max(0.0001),
+            c2_old / c2_new.max(0.0001),
+            c3_old / c3_new.max(0.0001),
         );
     }
 }

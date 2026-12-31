@@ -158,6 +158,53 @@ async fn shell_snaps(hub: &Hub, all_ids: &[String]) -> HashMap<String, ThreadSna
     snaps
 }
 
+const SHELL_PROJ_CHUNK: usize = 16;
+
+async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u64)> {
+    if proj_ids.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<(String, u32, u64)> = Vec::new();
+    'retry: for attempt in 0..2 {
+        out.clear();
+        let mut lines = None;
+        for (chunk_i, chunk) in proj_ids.chunks(SHELL_PROJ_CHUNK).enumerate() {
+            if chunk_i > 0 {
+                tokio::task::yield_now().await;
+            }
+            let base_pidx = (chunk_i * SHELL_PROJ_CHUNK) as u32;
+            let g = hub.model().await;
+            if attempt == 0 && lines.is_some_and(|n| n != g.lines) {
+                continue 'retry;
+            }
+            lines = Some(g.lines);
+            for (offset, pid) in chunk.iter().enumerate() {
+                if pid.is_empty() || pid == crate::sidebar::SCRATCH {
+                    continue;
+                }
+                let pidx = base_pidx + offset as u32;
+                let Some(tids) = g.threads_by_project.get(pid.as_str()) else {
+                    continue;
+                };
+                for id in tids {
+                    if crate::state::is_mail_run_id(id) {
+                        continue;
+                    }
+                    let Some(t) = g.threads.get(id.as_str()) else {
+                        continue;
+                    };
+                    if t.deleted || t.archived {
+                        continue;
+                    }
+                    out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
+                }
+            }
+        }
+        break;
+    }
+    out
+}
+
 /// `shell.sync {have?, settled?=25, open?, sinceSeq?, epoch?}` → `{projects?, threads?, sections?, removed?, h?, sub, seq, epoch, unchanged?}`:
 /// the sidebar in one reply, and a `lists` subscription. Per project its active and pinned threads and its newest `settled` settled ones; an idle child
 /// (a subagent, a subthread) only with its parent listed. A project goes again, with all of its listed threads, only when the hash of the two together
@@ -178,7 +225,12 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         && held(&have, "@sections").is_some()
         && held(&have, "@open") == Some(open_hash.as_str())
     {
-        let any_running = hub.model().await.threads.values().any(|t| !t.deleted && t.turn == "running");
+        let any_running = {
+            let m = hub.model().await;
+            m.active_turns
+                .iter()
+                .any(|id| m.threads.get(id).is_some_and(|t| !t.deleted && t.turn == "running"))
+        };
         if !any_running && hub.store.len() as u64 == cur_seq {
             subs.next += 1;
             subs.subs.push((subs.next, Topic::Lists));
@@ -218,22 +270,7 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         }
     }
 
-    let local_raw: Vec<(String, u32, u64)> = if proj_idx.is_empty() {
-        Vec::new()
-    } else {
-        let g = hub.model().await;
-        let mut out: Vec<(String, u32, u64)> = Vec::new();
-        for (id, t) in &g.threads {
-            if t.deleted || t.archived || t.project.is_empty() || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
-                continue;
-            }
-            let Some(&pidx) = proj_idx.get(t.project.as_str()) else {
-                continue;
-            };
-            out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
-        }
-        out
-    };
+    let local_raw: Vec<(String, u32, u64)> = shell_local_raw(hub, &proj_ids).await;
 
     // Collect local active/settled thread keys per requested project in one state pass, moving `id`
     // out of `local_raw` (zero duplicate String clones under `state.read`).
@@ -600,5 +637,170 @@ mod tests {
             assert_eq!(built.rows.len(), 600);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shell_local_raw_chunked_parity_and_concurrent_retry() {
+        let dir = crate::plat::tmp::dir("shell-local-raw-parity");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let mut batch = Vec::new();
+        let mut proj_ids = Vec::new();
+        for p in 0..40usize {
+            let pid = format!("p-{p:02}");
+            batch.push(json!({"$":"ProjectCreated","id":pid,"title":format!("P{p}"),"root":format!("/w/{pid}"),"at":1}));
+            proj_ids.push(pid);
+        }
+        proj_ids.push(crate::sidebar::SCRATCH.to_string());
+        for i in 0..400usize {
+            let pid = if i % 25 == 0 {
+                String::new()
+            } else if i % 23 == 0 {
+                crate::sidebar::SCRATCH.to_string()
+            } else {
+                format!("p-{:02}", i % 40)
+            };
+            let tid = if i % 19 == 0 {
+                format!("run-{i}")
+            } else if i % 29 == 0 {
+                format!("mailcoord-b-{i}")
+            } else {
+                format!("t-{i:04}")
+            };
+            batch.push(json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("T{i}"),"at":100 + i as u64}));
+            if i % 17 == 0 {
+                batch.push(json!({"$":"ThreadDeleted","id":tid,"at":1000 + i as u64}));
+            }
+        }
+        hub.commit_many(&batch).await.unwrap();
+
+        // Mark one thread archived directly and rebuild indexes to verify archived exclusion too.
+        {
+            let mut m = hub.model.write().await;
+            m.threads.get_mut("t-0001").unwrap().archived = true;
+            m.rebuild_secondary_indexes();
+        }
+
+        let proj_idx: HashMap<&str, u32> = proj_ids.iter().enumerate().map(|(i, p)| (p.as_str(), i as u32)).collect();
+        let mut expected: Vec<(String, u32, u64)> = {
+            let g = hub.model().await;
+            g.threads
+                .iter()
+                .filter_map(|(id, t)| {
+                    if t.deleted || t.archived || t.project.is_empty() || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
+                        return None;
+                    }
+                    let &pidx = proj_idx.get(t.project.as_str())?;
+                    Some((id.clone(), pidx, ms(t.activity.max(t.created))))
+                })
+                .collect()
+        };
+        let mut got = shell_local_raw(&hub, &proj_ids).await;
+        expected.sort();
+        got.sort();
+        assert_eq!(got, expected);
+
+        // Verify retry on concurrent write between chunks: thread moved from p-39 to p-00 while reader yielded.
+        let read = shell_local_raw(&hub, &proj_ids);
+        tokio::pin!(read);
+        tokio::select! { biased; _ = &mut read => panic!("expected chunk yield"), _ = std::future::ready(()) => {} }
+        hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-00","at":2000})).await.unwrap();
+        let after = read.await;
+        assert!(after.iter().any(|(id, pidx, _)| id == "t-0039" && *pidx == 0));
+        assert!(!after.iter().any(|(id, pidx, _)| id == "t-0039" && *pidx == 39));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Run with: `scripts/cargo-q test --release --offline perf_bench_shell_sync_16k -- --ignored --nocapture`
+    #[test]
+    #[ignore = "perf microbenchmark; run with --ignored --nocapture"]
+    fn perf_bench_shell_sync_16k() {
+        let mut m = crate::model::Model::default();
+        let n_projects = 117usize;
+        let n_threads = 16_241usize;
+        let mut proj_ids = Vec::with_capacity(n_projects);
+        let mut proj_idx = HashMap::with_capacity(n_projects);
+        for p in 0..n_projects {
+            let pid = format!("p-{p:03}");
+            proj_ids.push(pid.clone());
+            proj_idx.insert(pid, p as u32);
+        }
+        for i in 0..n_threads {
+            let id = format!("t-{i:05}");
+            let turn = if i < 6 { "running" } else { "completed" };
+            m.threads.insert(id, crate::model::ThreadMeta {
+                project: format!("p-{:03}", i % n_projects),
+                title: format!("Thread {i}"),
+                turn: turn.into(),
+                created: 1_700_000_000 - i as u64,
+                activity: 1_700_000_000 - i as u64,
+                ..Default::default()
+            });
+        }
+        m.rebuild_secondary_indexes();
+
+        let iters = 50;
+        // 1. any_running check: full scan vs active_turns
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(m.threads.values().any(|t| !t.deleted && t.turn == "running"));
+        }
+        let run_old = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(m.active_turns.iter().any(|id| m.threads.get(id).is_some_and(|t| !t.deleted && t.turn == "running")));
+        }
+        let run_new = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. local_raw: unbroken full scan vs max single chunk (16 projects) via threads_by_project
+        let t2 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut out = Vec::new();
+            for (id, t) in &m.threads {
+                if t.deleted || t.archived || t.project.is_empty() || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
+                    continue;
+                }
+                if let Some(&pidx) = proj_idx.get(t.project.as_str()) {
+                    out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
+                }
+            }
+            std::hint::black_box(out);
+        }
+        let raw_old = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let mut max_chunk_ms = 0.0f64;
+        for _ in 0..iters {
+            for (chunk_i, chunk) in proj_ids.chunks(SHELL_PROJ_CHUNK).enumerate() {
+                let base_pidx = (chunk_i * SHELL_PROJ_CHUNK) as u32;
+                let tc = std::time::Instant::now();
+                let mut out = Vec::new();
+                for (offset, pid) in chunk.iter().enumerate() {
+                    let pidx = base_pidx + offset as u32;
+                    if let Some(tids) = m.threads_by_project.get(pid.as_str()) {
+                        for id in tids {
+                            if crate::state::is_mail_run_id(id) { continue }
+                            if let Some(t) = m.threads.get(id.as_str()) {
+                                if !t.deleted && !t.archived {
+                                    out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
+                                }
+                            }
+                        }
+                    }
+                }
+                std::hint::black_box(out);
+                max_chunk_ms = max_chunk_ms.max(tc.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        eprintln!(
+            "BENCH shell_sync (16,241 threads, 117 projects):\n\
+             - any_running:                  {run_old:.3} ms -> {run_new:.4} ms ({:.1}x faster)\n\
+             - local_raw max lock hold:      {raw_old:.3} ms -> {max_chunk_ms:.3} ms ({:.1}x lower max hold across {} chunks)",
+            run_old / run_new.max(0.00001),
+            raw_old / max_chunk_ms.max(0.0001),
+            proj_ids.chunks(SHELL_PROJ_CHUNK).count(),
+        );
     }
 }

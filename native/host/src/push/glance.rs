@@ -74,10 +74,10 @@ struct GlanceRaw {
 
 /// Under-lock extraction for `build_snapshot`:
 /// - Collects `rows` (`running || asks > 0`) in O(|active_turns| + |open|) instead of scanning all 15k threads.
-/// - When `need_recent` is false (`Snapshot::Island`), skips the full `m.threads` scan completely and only
+/// - When `need_recent` is false (`Snapshot::Island`), skips `recent_activity` completely and only
 ///   collects project titles referenced by `rows`.
-/// - When `need_recent` is true (`Snapshot::All`), rejects threads below `cutoff_activity` via an integer
-///   compare before checking `deleted`/`archived`/`turn`/`open`, deferring `plain()` formatting off-lock.
+/// - When `need_recent` is true (`Snapshot::All`), walks `m.recent_activity` in reverse (~`RECENT_CAP` items)
+///   with exact tie-breaking at `cutoff_activity`, deferring `plain()` formatting off-lock.
 fn collect_glance_raw(m: &crate::model::Model, open: &HashMap<&str, u64>, need_recent: bool) -> GlanceRaw {
     let mut rows = Vec::with_capacity(m.active_turns.len() + open.len());
     let mut seen_rows: crate::state::FastSet<&str> = crate::state::FastSet::with_capacity_and_hasher(m.active_turns.len() + open.len(), Default::default());
@@ -100,30 +100,28 @@ fn collect_glance_raw(m: &crate::model::Model, open: &HashMap<&str, u64>, need_r
         }
     }
     let recent = if need_recent {
-        let mut top_recent: Vec<(u64, &str, &crate::model::ThreadMeta)> = Vec::with_capacity(RECENT_CAP * 2);
-        let mut cutoff_activity: u64 = 0;
+        let mut top_recent: Vec<(u64, &str, &crate::model::ThreadMeta)> = Vec::with_capacity(RECENT_CAP);
+        let mut cutoff_activity: Option<u64> = None;
         let cmp_recent = |a: &(u64, &str, &crate::model::ThreadMeta), b: &(u64, &str, &crate::model::ThreadMeta)| {
             b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1))
         };
         let has_seen = !seen_rows.is_empty();
-        for (id, t) in &m.threads {
-            let act = t.activity;
-            if act == 0 || act < cutoff_activity { continue }
-            if t.deleted || t.archived { continue }
+        for (act, id) in m.recent_activity.iter().rev() {
+            if let Some(cutoff) = cutoff_activity {
+                if *act < cutoff {
+                    break;
+                }
+            }
             if has_seen && seen_rows.contains(id.as_str()) { continue }
-            if t.turn == "running" { continue }
-            top_recent.push((act, id.as_str(), t));
-            if top_recent.len() >= RECENT_CAP * 2 {
-                top_recent.select_nth_unstable_by(RECENT_CAP - 1, cmp_recent);
-                cutoff_activity = top_recent[RECENT_CAP - 1].0;
-                top_recent.truncate(RECENT_CAP);
+            let Some(t) = m.threads.get(id.as_str()) else { continue };
+            if t.deleted || t.archived || t.turn == "running" { continue }
+            top_recent.push((*act, id.as_str(), t));
+            if cutoff_activity.is_none() && top_recent.len() >= RECENT_CAP {
+                cutoff_activity = Some(*act);
             }
         }
-        if top_recent.len() > RECENT_CAP {
-            top_recent.select_nth_unstable_by(RECENT_CAP - 1, cmp_recent);
-            top_recent.truncate(RECENT_CAP);
-        }
         top_recent.sort_unstable_by(cmp_recent);
+        top_recent.truncate(RECENT_CAP);
         top_recent
             .into_iter()
             .map(|(_, id, t)| (id.to_string(), t.title.clone(), t.project.clone(), t.activity, t.turn_seq))
@@ -407,6 +405,7 @@ mod tests {
                 ..Default::default()
             });
         }
+        m.rebuild_secondary_indexes();
         open.insert("t0050", 2);
         open.insert("t0051", 1);
 
@@ -435,27 +434,25 @@ mod tests {
     #[ignore]
     fn perf_bench_glance_collect_14k() {
         let mut m = crate::model::Model::default();
-        for p in 0..109 {
+        for p in 0..117 {
             m.projects.insert(format!("p{p:03}"), crate::model::ProjectMeta {
                 title: format!("Project {p:03} Hardware & Firmware"),
                 root: format!("/w/p{p:03}"),
                 ..Default::default()
             });
         }
-        for i in 0..15_231u64 {
+        for i in 0..16_241u64 {
             let id = format!("t{i:05}");
-            if i < 6 {
-                m.active_turns.insert(id.clone());
-            }
             m.threads.insert(id, crate::model::ThreadMeta {
                 title: format!("Investigate latency spike #{i} on backplane hub worker pool"),
-                project: format!("p{:03}", i % 109),
+                project: format!("p{:03}", i % 117),
                 activity: 1_700_000_000 - i * 17,
                 turn_seq: (i % 1000) as u32,
                 turn: if i < 6 { "running" } else { "completed" }.into(),
                 ..Default::default()
             });
         }
+        m.rebuild_secondary_indexes();
         let open = HashMap::new();
         let iters = 50;
         let t0 = std::time::Instant::now();
@@ -486,7 +483,7 @@ mod tests {
         let total_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
         eprintln!(
-            "BENCH GLANCE (15,231 threads, 109 projects):\n\
+            "BENCH GLANCE (16,241 threads, 117 projects):\n\
              - legacy (under model.read):        {legacy_ms:.3} ms\n\
              - new under-lock (All):             {lock_all_ms:.3} ms ({:.1}x faster lock hold)\n\
              - new under-lock (Island):          {lock_island_ms:.3} ms ({:.1}x faster lock hold)\n\
