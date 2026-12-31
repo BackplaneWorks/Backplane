@@ -590,6 +590,7 @@ async fn wrapper_hub(m: Arc<super::svc::Mcpx>, live: bool) -> String {
                     Some("backplane/mcp_auth_refresh") => tokio::time::timeout(
                         Duration::from_secs(10), m.auth_for_call(&thread, &rpc["params"], live),
                     ).await.unwrap().unwrap(),
+                    Some("backplane/mcp_may") => m.may(&thread, rpc["params"]["id"].as_str().unwrap(), rpc["params"]["tool"].as_str().unwrap_or("")).await,
                     Some("backplane/mcp_used") => json!({}),
                     _ => panic!("unexpected RPC: {}", rpc["method"]),
                 };

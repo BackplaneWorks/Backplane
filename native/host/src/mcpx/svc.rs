@@ -400,6 +400,15 @@ impl Mcpx {
             })
         }
     }
+    /// The bridge's ask before each tool call (`backplane/mcp_may`): `{no: why}` when the person has turned the server or the tool off since the bridge started, or the
+    /// server is not for this thread any more. `{}`: go on.
+    pub async fn may(&self, thread: &str, id: &str, tool: &str) -> Value {
+        match self.active_server(thread, id).await {
+            None => json!({"no": format!("{id} was turned off, or is no longer one of this thread's MCP servers (Settings > MCP). Go on without it.")}),
+            Some(s) if s.disabled_tools.iter().any(|t| t == tool) => json!({"no": format!("{tool} is turned off for this server in Backplane's Settings > MCP")}),
+            Some(_) => json!({}),
+        }
+    }
     /// The wrapper's ask (`backplane/mcp_spec`): only for a server this thread gets.
     pub async fn spec(&self, thread: &str, id: &str) -> Result<Value, String> {
         let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers (Settings > MCP)"))?;
