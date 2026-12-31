@@ -7,11 +7,26 @@ import { assetUrl } from "../asset-url";
 
 type Mount = (container: HTMLElement, api: ViewerHostApi) => Required<ReturnType<ViewerMountFn>>;
 type Load = (attempt: number) => Promise<{ mountViewerPane: Mount }>;
+type TermMod = { mountTerminalPane?: (s: HTMLElement, a: ViewerHostApi, t: string, l: boolean) => { setTheme(light: boolean): void; destroy(): void } };
+type TermLoad = (attempt: number) => Promise<TermMod>;
 
 let attempts = 0;
 let loaded: Promise<Mount> | null = null;
 /** Each try has a name of its own (the part after # is not sent): a browser may keep a failed import and answer it from memory. */
 const fetchChunk: Load = (attempt) => import(/* @vite-ignore */ assetUrl("viewer-pane.js", attempt ? String(attempt) : ""));
+
+let termAttempts = 0;
+let termLoaded: Promise<TermMod> | null = null;
+const fetchTermChunk: TermLoad = (attempt) => import(/* @vite-ignore */ assetUrl("terminal.js", attempt ? String(attempt) : ""));
+
+export function loadTerminalChunk(load: TermLoad = fetchTermChunk): Promise<TermMod> {
+  if (!termLoaded) {
+    const p = load(termAttempts++);
+    termLoaded = p;
+    p.catch(() => { if (termLoaded === p) termLoaded = null; });
+  }
+  return termLoaded;
+}
 
 function loadPane(load: Load): Promise<Mount> {
   if (!loaded) {
@@ -56,8 +71,14 @@ export class ViewerPrefetchGate {
   }
 }
 
-/** `ready` runs once the pane's own elements are in `container`. `load` is the tests'. */
-export function mountViewerPane(container: HTMLElement, api: ViewerHostApi, ready?: () => void, load: Load = fetchChunk): ReturnType<Mount> {
+/** `ready` runs once the pane's own elements are in `container`. `load` and `termLoad` are the tests'. */
+export function mountViewerPane(
+  container: HTMLElement,
+  api: ViewerHostApi,
+  ready?: () => void,
+  load: Load = fetchChunk,
+  termLoad: TermLoad = fetchTermChunk,
+): ReturnType<Mount> {
   let pane: ReturnType<Mount> | null = null;
   let waiting: Parameters<ReturnType<Mount>["open"]> | null = null;
   let has: RailHas | null = null;
@@ -131,6 +152,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi, read
       if (pane) { pane.open(kind, threadId, target); return; }
       waiting = [kind, threadId, target];
       has = null;
+      if (kind === "terminal") void loadTerminalChunk(termLoad).catch(() => {});
       start();
     },
     close() {

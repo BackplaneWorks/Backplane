@@ -28,19 +28,22 @@ const turn = async (): Promise<void> => { for (let i = 0; i < 6; i++) await Prom
 let copy = 0;
 async function rig() {
   const modLazy = await import(`../src/viewers/viewer-lazy.ts?${copy++}`) as typeof import("../src/viewers/viewer-lazy");
-  const { mountViewerPane, prefetchViewerPane, shouldPrefetchViewer, ViewerPrefetchGate } = modLazy;
+  const { mountViewerPane, prefetchViewerPane, shouldPrefetchViewer, ViewerPrefetchGate, loadTerminalChunk } = modLazy;
   const did: string[] = [], tries: Array<{ n: number; ok: () => void; fail: (e?: Error) => void }> = [];
+  const termTries: Array<{ n: number; ok: () => void; fail: (e?: Error) => void }> = [];
   let onState: (s: string) => void = () => {}, now = "reconnecting";
   const api = { hub: { getState: () => now, onState: (f: (s: string) => void) => { onState = f; } }, closeViewer: () => { did.push("closed"); } };
   const mod = { mountViewerPane: (c: El) => {
     c.replaceChildren(new El("real"));
     return { open: (...a: unknown[]) => { did.push(`open ${a.map((x) => JSON.stringify(x) ?? "-").join(" ")}`); }, close: () => { did.push("close"); }, reconcileHas: (h: unknown) => { did.push(`has ${JSON.stringify(h)}`); }, refreshHeader: () => { did.push("header"); } };
   } };
+  const termMod = { mountTerminalPane: () => ({ setTheme() {}, destroy() {} }) };
   const load = (n: number) => new Promise((ok, no) => { tries.push({ n, ok: () => ok(mod), fail: (e = new TypeError("gone")) => no(e) }); });
+  const termLoad = (n: number) => new Promise((ok, no) => { termTries.push({ n, ok: () => ok(termMod), fail: (e = new TypeError("term gone")) => no(e) }); });
   const el = new El("div");
-  const mount = (c = el) => mountViewerPane(c as never, api as never, () => { did.push("ready"); }, load as never);
+  const mount = (c = el) => mountViewerPane(c as never, api as never, () => { did.push("ready"); }, load as never, termLoad as never);
   const prefetch = (conn?: { saveData?: boolean; effectiveType?: string } | null) => prefetchViewerPane(load as never, conn);
-  return { el, did, tries, mount, prefetch, shouldPrefetchViewer, ViewerPrefetchGate, state: (s: string) => { now = s; onState(s); } };
+  return { el, did, tries, termTries, termLoad, loadTerminalChunk, mount, prefetch, shouldPrefetchViewer, ViewerPrefetchGate, state: (s: string) => { now = s; onState(s); } };
 }
 
 describe("the viewer pane's chunk", () => {
@@ -170,7 +173,31 @@ describe("the viewer pane's chunk", () => {
     expect(pane).toMatch(/from\s*"\.\/app\.js"/);
     expect(app).toContain("web.clone.retry");
     expect(pane).not.toContain("web.clone.retry");
+    expect(pane).not.toContain("terminal.js");
     expect(pane.length).toBeLessThan(300_000);
+  });
+
+  test("opening Terminal before viewer-pane loads starts terminal.js in parallel; if early load fails, pane's first try uses a new attempt name and works", async () => {
+    const pane = r.mount();
+    pane.open("board", "t1");
+    expect(r.termTries.length).toBe(0);
+
+    pane.open("terminal", "t1");
+    expect(r.tries.length).toBe(1);
+    expect(r.termTries.length).toBe(1);
+    expect(r.termTries[0].n).toBe(0);
+
+    // Early terminal.js load fails before viewer-pane.js finishes
+    r.termTries[0].fail();
+    await turn();
+
+    // viewer-pane.js finishes and its own first loadTerminalChunk() call uses attempt #1 (a new name) and succeeds
+    r.tries[0].ok();
+    await turn();
+    const p2 = r.loadTerminalChunk(r.termLoad as never);
+    expect(r.termTries.map((x) => x.n)).toEqual([0, 1]);
+    r.termTries[1].ok();
+    expect((await p2).mountTerminalPane).toBeDefined();
   });
 
   test("idle prefetch shares its in-flight fetch with a press and skips saveData / 2g lines", async () => {
