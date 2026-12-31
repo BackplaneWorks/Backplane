@@ -60,24 +60,58 @@ async fn probe(root: &str, known: &str) -> Option<Answer> {
 /// pressed Send, for this thread, old history, path and replacement HEAD.
 pub async fn check(hub: &Arc<Hub>, th: &str, confirm: Option<&str>) -> Result<(), String> {
     if crate::copy::on() || th.contains('~') { return Ok(()) }
-    let (project, root) = {
+    let (project, root, worktree) = {
         let m = hub.model().await;
         let Some(t) = m.threads.get(th) else { return Ok(()) };
         let Some(p) = m.projects.get(&t.project) else { return Ok(()) };
         if p.removed || t.project.contains('~') || !std::path::Path::new(&p.root).is_absolute() { return Ok(()) }
-        (t.project.clone(), p.root.clone())
+        (t.project.clone(), p.root.clone(), t.worktree.clone())
     };
-    verify(hub, &project, &root, Some(th), confirm).await
+    if !worktree.is_empty() && matches!(reach::ask_for(&worktree, reach::SOON).await, Ok(true)) {
+        let dir = worktree.clone();
+        let broken = reach::apart(&worktree, move || async move {
+            let wt = std::path::Path::new(&dir);
+            let Ok(link) = std::fs::read_to_string(wt.join(".git")) else { return false };
+            link.trim_end().strip_prefix("gitdir: ").is_some_and(|d|
+                std::fs::metadata(wt.join(d)).is_err_and(|e| e.kind()==std::io::ErrorKind::NotFound))
+        }).await;
+        // A pruned entry may be irreparable. Warn once and leave the folder usable.
+        if let Ok(broken) = broken {
+            let key = format!("git.link.{th}");
+            let warned = hub.setting(&key).await.unwrap_or_default();
+            if broken && warned != worktree {
+                super::note(hub, th, "warn", &format!("The Git worktree link for {worktree} is broken. Run git worktree repair from the project folder.")).await;
+                let _ = hub.commit(&setting(&key, &worktree)).await;
+            } else if !broken && !warned.is_empty() {
+                let _ = hub.commit(&setting(&key, "")).await;
+            }
+        }
+    }
+    verify(hub, &project, &root, Some(th), confirm).await.map(|_| ())
 }
 
-pub async fn verify(hub: &Arc<Hub>, project: &str, root: &str, th: Option<&str>, confirm: Option<&str>) -> Result<(), String> {
+// The second press is valid only for this hub, project, destination and
+// observed history. A different choice or a restart cancels the offer.
+fn repeat_move(hub: &Hub, project: &str, ticket: String) -> bool {
+    use std::{collections::HashMap, sync::{LazyLock, Mutex}, time::Instant};
+    type Offers = HashMap<(std::path::PathBuf, String), (String, Instant)>;
+    static OFFERS: LazyLock<Mutex<Offers>> = LazyLock::new(Default::default);
+    let mut offers = OFFERS.lock().unwrap_or_else(|e| e.into_inner());
+    offers.retain(|_,(_,at)| at.elapsed().as_secs() < 300);
+    let key = (hub.cfg.home.clone(), project.to_string());
+    if offers.remove(&key).is_some_and(|(previous,_)| previous == ticket) { return true }
+    offers.insert(key, (ticket, Instant::now()));
+    false
+}
+
+pub async fn verify(hub: &Arc<Hub>, project: &str, root: &str, th: Option<&str>, confirm: Option<&str>) -> Result<Option<Value>, String> {
     let key = history(project);
-    let Some(old) = hub.setting(&key).await.filter(|s| !s.is_empty()) else { return Ok(()) };
-    if !matches!(reach::ask_for(root, reach::SOON).await, Ok(true)) { return Ok(()) }
+    let Some(old) = hub.setting(&key).await.filter(|s| !s.is_empty()) else { return Ok(None) };
+    if !matches!(reach::ask_for(root, reach::SOON).await, Ok(true)) { return Ok(None) }
     let (dir, ids) = (root.to_string(), old.clone());
     let result = reach::apart(root, move || async move { probe(&dir, &ids).await }).await;
     let (head, reason) = match result.ok().flatten() {
-        None => return Ok(()),
+        None => return Ok(None),
         Some(Answer::Known(replacement)) => {
             if let Some(t) = th {
                 if let Some(id) = replacement {
@@ -86,19 +120,24 @@ pub async fn verify(hub: &Arc<Hub>, project: &str, root: &str, th: Option<&str>,
                 }
                 if notice(hub,t).await.is_some() { let _ = hub.commit(&setting(&pending(t), "")).await; }
             }
-            return Ok(())
+            return Ok(None)
         }
         Some(Answer::Absent) => (String::new(), format!("{root} has no Git history any more. Is the drive connected?")),
         Some(Answer::Other(head)) => (head, format!("{root} has a different Git history."))
     };
-    let Some(t) = th else { return Err(reason) };
+    let Some(t) = th else {
+        if repeat_move(hub, project, json!([root,old,head]).to_string()) {
+            return Ok(Some(setting(&key, &head)))
+        }
+        return Err(format!("{reason} Choose this folder again within five minutes to confirm the move."))
+    };
     let ticket = json!([project,root,old,head]).to_string();
     let current = notice(hub,t).await;
     if current.as_deref() != Some(&ticket) {
         hub.commit(&setting(&pending(t), &ticket)).await.map_err(|e| e.to_string())?;
     } else if confirm == Some(&ticket) {
         hub.commit_many(&[setting(&key, &head), setting(&pending(t), "")]).await.map_err(|e| e.to_string())?;
-        return Ok(())
+        return Ok(None)
     }
     Err(format!("{reason} If this is the right folder, send a message again to confirm."))
 }
