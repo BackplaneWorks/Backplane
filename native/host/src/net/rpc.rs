@@ -110,9 +110,16 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
                 break;
             }
             let (code, text) = post(&sync, &hub, &link, &body).await;
-            if code != 200 { failed += 1; if failed > 4 || code == 403 || code == 404 { break } tokio::time::sleep(std::time::Duration::from_secs(2)).await; continue }
+            // A sign-in page can also be a 200. Only a real pull, even
+            // one with no frames this time, clears the failure count.
+            let reply = if code == 200 { serde_json::from_str::<Value>(&text).ok() } else { None };
+            let Some(v) = reply.filter(|v| v["frames"].is_array()) else {
+                failed += 1;
+                if failed > 4 || code == 403 || code == 404 { break }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                continue;
+            };
             failed = 0;
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             for f in super::farview::frames_of(&v) { match f { crate::hub::Out::Value(j) => { hub.push(client, term_here(j, &link)); } crate::hub::Out::Raw(b) => { hub.push_raw(client, b); } crate::hub::Out::Close => {} } }
             if v["gone"] == true { break }
         }
