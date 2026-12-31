@@ -949,8 +949,8 @@ pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
                 if !leave.is_empty() { seq(run_idx_in(top, idx, &["update-index", "--force-remove", "-z", "--stdin"], &nul_list(&leave)).await, false)?; now = seq(run_idx(top, idx, &["write-tree"]).await, false)?; }
             }
         }
-        super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
-        Ok(String::new())
+        let (_, _, left) = super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
+        Ok(super::snapshot::unsaved_note(&left))
     });
     flat(with_safe_env(&dirs.top, safe.clone(), go).await)
 }
