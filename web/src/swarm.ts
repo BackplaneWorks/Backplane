@@ -502,6 +502,8 @@ export class SwarmView {
     const changed = this.roomId !== roomId;
     this.roomId = roomId;
     const g = ++this.gen;
+    // Reopening invalidates the pending picker reply too. Ask again on the new connection.
+    if (!this.addAgents) { this.addAgentsFor = ""; this.addKey = ""; }
     if (changed) {
       this.resetComposer();
       this.inputEl.value = this.cb.drafts?.get(draftKey(roomId)) ?? "";
