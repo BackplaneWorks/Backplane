@@ -718,6 +718,7 @@ fn hold_is_start(w: &World, provider: &str, model: &str, account: Option<(&str, 
 
 /// The reset a waiting thread was waiting for has come: it goes on where it can, which is not always where it was (the earliest reset may be another account's). Nothing free: it waits on, said once.
 pub(crate) async fn resume_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, mut ev: Vec<Value>, now_s: u64) {
+    if ag.rests(th).await { return rest_waits(ag, now_s).await }
     let hub = ag.hub.clone();
     let (provider, model) = { let m = hub.model().await; match m.threads.get(th) { Some(t) => (t.provider.clone(), t.model.clone()), None => return } };
     let mut w = world_of(&hub, th, provider, model).await;
@@ -820,7 +821,7 @@ pub(crate) async fn signed_in(ag: &Arc<Agents>, profile: &str, now_s: u64) -> us
         if raw.is_empty() { continue }
         let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         if rec["signin"].as_str() != Some(profile) { continue }
-        if !signin_ready(&resume_facts(&hub, &th).await, &rec, profile) { continue }
+        if ag.rests(&th).await || !signin_ready(&resume_facts(&hub, &th).await, &rec, profile) { continue }
         let chosen = hub.setting(&accounts::chosen_key(&th, &provider)).await.unwrap_or_default();
         let c: Value = serde_json::from_str(&chosen).unwrap_or(Value::Null);
         if c["by"] == "person" && c["id"] == profile { let _ = hub.commit_many(&[set(&accounts::chosen_key(&th, &provider), &accounts::chosen_show(profile, epoch, "person", c["who"].as_str().unwrap_or(""), now_s), now_s)]).await; }
@@ -1373,7 +1374,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
             let asked = fb::Target::parse(&intent); let model = if asked.provider == to.provider { asked.model.clone() } else { to.model.clone() };
             let was_start = hold_is_start(&w, &to.provider, &model, account.as_ref().map(|(i, e)| (i.as_str(), *e))).unwrap_or(false);
             let target_lbl = w.target_name(&fb::Target { provider: to.provider.clone(), model: model.clone() }, &account);
-            let say = if was_start { format!("Back on {target_lbl}: trying it again") } else { format!("Back on {target_lbl}: it has reset") };
+            let say = if back_unsaid(ag, &th).await { String::new() } else if was_start { format!("Back on {target_lbl}: trying it again") } else { format!("Back on {target_lbl}: it has reset") };
             if let Err(e) = ask(hub, "fallback.switch", json!({"thread":th,"provider":to.provider,"model":model,"say":say})).await { eprintln!("driver: {th}: could not go back up the order: {e}"); continue }
             dirty = true;
             switched.insert(th.clone());
@@ -1553,7 +1554,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, ag: Option<&Agents>, now_s: u64) {
         let name = accounts::label(&id, &accounts::profile(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""), &id));
         let hold_rec = serde_json::from_str::<Value>(&get(&fb::hold_key(&provider, &id, epoch))).unwrap_or(Value::Null);
         let was_start = hold_rec["start"] == true && fb::hold_end(&hold_rec) == fb::hold_until(&get, &provider, &id, epoch, &model);
-        let say = if was_start { format!("Back on {name}: trying it again") } else { format!("Back on {name}: it has reset") };
+        let say = if back_unsaid(ag, &th).await { String::new() } else if was_start { format!("Back on {name}: trying it again") } else { format!("Back on {name}: it has reset") };
         if let Err(e) = ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return","say":say})).await { eprintln!("driver: {th}: could not go back to its account: {e}"); continue }
         dirty = true;
         // its hold is over (its reset came): the record goes, so nothing that starts a turn reads it as out any more
@@ -1612,7 +1613,32 @@ async fn resume_facts(hub: &Arc<Hub>, th: &str) -> ResumeFacts {
 pub struct ResumeTicker;
 /// The ready resumes: `(record key, thread, whether a failed start is tried again rather than a limit reset)`. Reads only.
 pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String, bool)> {
-    let recs: Vec<(String, String)> = match crate::statehost::with_state_of(hub, |st| {
+    let mut out = vec![];
+    for (k, raw) in waits(hub).await {
+        if raw.is_empty() { continue }
+        let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let reset = rec["reset"].as_u64().unwrap_or(0);
+        if reset == 0 || now_s < reset { continue }
+        let th = k.trim_start_matches("provider.resume.").to_string();
+        if resume_ready(&resume_facts(hub, &th).await, &rec, now_s) { out.push((k, th, rec["retry"] == true)) }
+    }
+    out
+}
+/// Threads of a removed project start nothing by themselves: a wait for a reset or a sign-in ends, and the thread, whose last line said when it goes on, says that it does not.
+pub(crate) async fn rest_waits(ag: &Arc<Agents>, now_s: u64) {
+    for (k, raw) in waits(&ag.hub).await {
+        let th = k.trim_start_matches("provider.resume.");
+        if raw.is_empty() || !ag.rests(th).await { continue }
+        let seq = ag.hub.revision().await;
+        let _ = ag.hub.commit_many(&[set(&k, "", now_s), json!({"$":"ActivityLogged","thread":th,"act":crate::agents::lines::hub_id("rest", now_s, seq),"tone":"info","kind":"provider-resume","summary":RESTS_SAY,"at":now_s})]).await;
+    }
+}
+/// A thread at rest goes back to its account all the same, for the person's next message, but without a line: its last word stays that it does not continue (`RESTS_SAY`).
+async fn back_unsaid(ag: Option<&Agents>, th: &str) -> bool { match ag { Some(a) => a.rests(th).await, None => false } }
+pub const RESTS_SAY: &str = "This thread does not continue by itself: its project was removed from Backplane. Send a message to go on.";
+/// Every `provider.resume.<thread>` record: (key, value).
+async fn waits(hub: &Arc<Hub>) -> Vec<(String, String)> {
+    match crate::statehost::with_state_of(hub, |st| {
         if !st.pebble.has_any_provider_resume() {
             return Vec::new();
         }
@@ -1629,17 +1655,7 @@ pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String, b
     }) {
         Some(v) => v,
         None => hub.settings_with_prefix("provider.resume.").await.into_iter().collect(),
-    };
-    let mut out = vec![];
-    for (k, raw) in recs {
-        if raw.is_empty() { continue }
-        let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
-        let reset = rec["reset"].as_u64().unwrap_or(0);
-        if reset == 0 || now_s < reset { continue }
-        let th = k.trim_start_matches("provider.resume.").to_string();
-        if resume_ready(&resume_facts(hub, &th).await, &rec, now_s) { out.push((k, th, rec["retry"] == true)) }
     }
-    out
 }
 /// One tick: `deliver(thread, message id, retry, events)` runs each ready resume (production: `Agents::deliver`). A copy delivers nothing.
 pub async fn run_resumes<F, Fut>(copy: bool, hub: &Arc<Hub>, now_s: u64, deliver: F) where F: Fn(String, String, bool, Vec<Value>) -> Fut, Fut: std::future::Future<Output = ()> {
@@ -1657,6 +1673,7 @@ impl Ticker for ResumeTicker {
         Box::pin(async move {
             if crate::copy::on() { return vec![] }
             let Some(ag) = crate::agents::handle() else { return vec![] };
+            rest_waits(&ag, now_s).await; // of a project removed before a hub did this, or as one ended
             run_resumes(false, hub, now_s, |th, msg, retry, ev| { let ag = ag.clone(); async move { resume_on(&ag, &th, &msg, retry, ev, now_s).await } }).await;
             sweep_holds(hub, now_s).await; returns(hub, Some(&ag), now_s).await;
             vec![]

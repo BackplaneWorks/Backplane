@@ -71,7 +71,7 @@ impl Agents {
         if crate::copy::on() { return }
         let removed = self.world().await.projects.get(project).is_some_and(|p| p.1);
         self.removing.lock().unwrap().remove(project); if !removed { return }
-        self.project_agents(project).await;
+        self.project_agents(project).await; crate::settings::driver::rest_waits(self, super::now_s()).await;
         let ths: Vec<String> = { let w = self.world().await; let held: HashSet<&String> = w.watch_nonempty.keys().chain(w.tasks.values().filter(|k| !k.terminal()).map(|k| &k.parent)).collect();
             w.threads.iter().filter(|(th, t)| t.project == project && (held.contains(th) || !t.settled && !t.archived && !t.deleted)).map(|(th, _)| th.clone()).collect() };
         for th in ths { self.delete_work(&th).await }
