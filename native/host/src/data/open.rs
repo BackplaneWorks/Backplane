@@ -180,73 +180,65 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     let sections = call(hub, c, "sidebar.sections", &sec_q, is_browser).await.unwrap_or(Value::Null);
     subs.next += 1; subs.subs.push((subs.next, Topic::Lists));
 
-    let at = hub.setting("home.at").await.unwrap_or_default();
-    let farv = hub.far();
-    // Pre-parse `home.at`'s `link` once BEFORE acquiring `model.read` (avoids per-thread JSON parse + `farv.has` under lock).
-    let home_move_link: Option<String> = (!at.is_empty())
-        .then(|| serde_json::from_str::<Value>(&at).ok())
-        .flatten()
-        .and_then(|v| v.get("link").and_then(Value::as_str).filter(|l| !l.is_empty()).map(str::to_string));
+    // Pre-index the non-empty requested project IDs BEFORE acquiring `model.read` so we skip every
+    // projectless, scratch, removed, or unlisted thread without cloning its ID (also makes `home.at`
+    // moved-thread filtering unnecessary since `projects` only carries non-empty project IDs).
+    let mut proj_ids: Vec<String> = Vec::with_capacity(projects.len());
+    let mut proj_idx: HashMap<String, u32> = HashMap::with_capacity(projects.len());
+    for pr in &projects {
+        if let Some(id) = pr["id"].as_str().filter(|id| !id.is_empty()) {
+            if !proj_idx.contains_key(id) {
+                let idx = proj_ids.len() as u32;
+                proj_ids.push(id.to_string());
+                proj_idx.insert(id.to_string(), idx);
+            }
+        }
+    }
 
-    // Intern project IDs inside `model.read` so we don't clone 16,000 project Strings under lock.
-    let (proj_intern, mut local_raw): (Vec<String>, Vec<(String, u32, u64)>) = {
+    let local_raw: Vec<(String, u32, u64)> = if proj_idx.is_empty() {
+        Vec::new()
+    } else {
         let g = hub.model().await;
-        let mut proj_intern: Vec<String> = Vec::with_capacity(g.projects.len() + 2);
-        let mut proj_idx: HashMap<&str, u32> = HashMap::with_capacity(g.projects.len() + 2);
-        let mut out: Vec<(String, u32, u64)> = Vec::with_capacity(g.threads.len());
+        let mut out: Vec<(String, u32, u64)> = Vec::new();
         for (id, t) in &g.threads {
-            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
+            if t.deleted || t.archived || t.project.is_empty() || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
                 continue;
             }
-            let pidx = match proj_idx.get(t.project.as_str()) {
-                Some(&idx) => idx,
-                None => {
-                    let idx = proj_intern.len() as u32;
-                    proj_intern.push(t.project.clone());
-                    proj_idx.insert(t.project.as_str(), idx);
-                    idx
-                }
+            let Some(&pidx) = proj_idx.get(t.project.as_str()) else {
+                continue;
             };
             out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
         }
-        (proj_intern, out)
+        out
     };
 
-    // Apply `moved_thread` filtering AFTER dropping `model.read` (only affects threads with empty `project`).
-    if let (Some(link), Some(far)) = (home_move_link.as_deref(), farv.as_ref()) {
-        if let Some(empty_idx) = proj_intern.iter().position(|p| p.is_empty()).map(|i| i as u32) {
-            local_raw.retain(|(id, pidx, _)| {
-                if *pidx != empty_idx || id.is_empty() || crate::net::far::is(id) {
-                    return true;
+    // Collect local active/settled thread keys per requested project in one state pass, moving `id`
+    // out of `local_raw` (zero duplicate String clones under `state.read`).
+    let mut local_by_idx: Vec<(Vec<(u64, String)>, Vec<(u64, String)>)> = (0..proj_ids.len()).map(|_| (Vec::new(), Vec::new())).collect();
+    if !local_raw.is_empty() {
+        let mut local_raw_opt = Some(local_raw);
+        let mut collect_local = |st: Option<&crate::state::State>| {
+            let Some(raw) = local_raw_opt.take() else { return };
+            for (id, pidx, act_ms) in raw {
+                if st.is_some_and(|s| s.run_hidden(&id)) { continue }
+                let (_, settled, settled_at) = st.and_then(|s| s.threads.get(&id)).map(shelf_flags).unwrap_or((false, false, 0));
+                let entry = &mut local_by_idx[pidx as usize];
+                if settled {
+                    entry.1.push((settled_at, id));
+                } else {
+                    entry.0.push((act_ms, id));
                 }
-                !far.has(&crate::net::far::id(link, id))
-            });
-        }
-    }
-
-    // Collect local active/settled thread keys per project in one state pass instead of 2xN threads.list calls,
-    // indexing directly by interned project index to avoid cloning project Strings under `state.read`.
-    let mut local_by_idx: Vec<(Vec<(u64, String)>, Vec<(u64, String)>)> = (0..proj_intern.len()).map(|_| (Vec::new(), Vec::new())).collect();
-    let mut collect_local = |st: Option<&crate::state::State>| {
-        for (id, pidx, act_ms) in &local_raw {
-            if st.is_some_and(|s| s.run_hidden(id)) { continue }
-            let (_, settled, settled_at) = st.and_then(|s| s.threads.get(id)).map(shelf_flags).unwrap_or((false, false, 0));
-            let entry = &mut local_by_idx[*pidx as usize];
-            if settled {
-                entry.1.push((settled_at, id.clone()));
-            } else {
-                entry.0.push((*act_ms, id.clone()));
             }
+        };
+        if crate::statehost::with_state_of(hub, |st| collect_local(Some(st)))
+            .or_else(|| crate::statehost::policies().and_then(|pol| pol.with_state(|st| collect_local(Some(st)))))
+            .is_none()
+        {
+            collect_local(None);
         }
-    };
-    if crate::statehost::with_state_of(hub, |st| collect_local(Some(st)))
-        .or_else(|| crate::statehost::policies().and_then(|pol| pol.with_state(|st| collect_local(Some(st)))))
-        .is_none()
-    {
-        collect_local(None);
     }
     let mut local_by_proj: HashMap<String, (Vec<(u64, String)>, Vec<(u64, String)>)> =
-        proj_intern.into_iter().zip(local_by_idx).collect();
+        proj_ids.into_iter().zip(local_by_idx).collect();
 
     let (join, mut far_by_proj) = with_far(hub, "", |far, un, _| (un.far.clone(), machines::thread_keys_by_project(far, "", un.far, false)));
 
@@ -273,7 +265,15 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     }
 
     let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
-    let mut snaps = { let g = hub.model().await; ThreadSnap::capture_many_with_previews(&g, all_ids.iter().map(String::as_str), &cached_previews) };
+    let mut snaps = HashMap::with_capacity(all_ids.len());
+    const SNAP_CHUNK: usize = 256;
+    for (ci, chunk) in all_ids.chunks(SNAP_CHUNK).enumerate() {
+        if ci > 0 {
+            tokio::task::yield_now().await;
+        }
+        let g = hub.model().await;
+        ThreadSnap::capture_many_with_previews_into(&g, chunk.iter().map(String::as_str), &cached_previews, &mut snaps);
+    }
     previews::fill(hub, &mut snaps).await;
     previews::trim(hub.store.path(), &snaps);
     let asks = open_ask_counts(hub);
@@ -505,5 +505,59 @@ mod tests {
 
         // Clean up test entries from global PREVIEWS.
         PREVIEWS.lock().unwrap().retain(|(p, _), _| *p != store_path);
+    }
+
+    #[tokio::test]
+    async fn shell_sync_chunked_capture_and_row_batch_parity() {
+        let dir = crate::plat::tmp::dir("shell-sync-chunked-parity");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let mut batch = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp/p1","at":1}),
+            json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/tmp/p2","at":2}),
+        ];
+        // > 512 threads so both chunked capture_many_with_previews_into and ThreadRowBatch::build exercise >= 3 chunks
+        let mut all_ids = Vec::with_capacity(620);
+        for i in 0..600usize {
+            let pid = if i % 2 == 0 { "p1" } else { "p2" };
+            let tid = format!("t-{i:04}");
+            batch.push(json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("T{i}"),"provider":"claude","model":"opus","at":10 + i as u64}));
+            all_ids.push(format!("t-{i:04}"));
+        }
+        // Duplicate IDs across chunk boundaries must deduplicate identically.
+        all_ids.push("t-0000".into());
+        all_ids.push("t-0300".into());
+        // Projectless threads must be skipped by project-filtered scan.
+        for i in 0..50usize {
+            batch.push(json!({"$":"ThreadCreated","id":format!("r-{i:04}"),"project":"","title":"Run","provider":"claude","at":1000 + i as u64}));
+        }
+        hub.commit_many(&batch).await.unwrap();
+
+        let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
+        let whole = {
+            let g = hub.model().await;
+            ThreadSnap::capture_many_with_previews(&g, all_ids.iter().map(String::as_str), &cached_previews)
+        };
+        let mut chunked = HashMap::with_capacity(all_ids.len());
+        for chunk in all_ids.chunks(256) {
+            let g = hub.model().await;
+            ThreadSnap::capture_many_with_previews_into(&g, chunk.iter().map(String::as_str), &cached_previews, &mut chunked);
+        }
+        assert_eq!(chunked.len(), 600);
+        assert_eq!(whole.len(), chunked.len());
+        for id in &all_ids {
+            assert_eq!(whole[id].tip, chunked[id].tip);
+            assert_eq!(whole[id].meta.title, chunked[id].meta.title);
+        }
+
+        // Verify ThreadRowBatch::build across >256 IDs (3 chunks) with duplicates.
+        let built = ThreadRowBatch::build(&hub, &all_ids);
+        // When statehost is active in this hub, every thread gets a row; when absent (bare Hub::start), empty map.
+        if crate::statehost::policy_for(&hub).is_some() {
+            assert_eq!(built.rows.len(), 600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

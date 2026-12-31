@@ -439,23 +439,29 @@ impl Bots {
         if crate::copy::on() || crate::guard::safe() {
             return;
         }
-        let (settings, uber_thread, focus_snap) = {
+        // Snapshot `DiskMap` (O(1) Arc clone) and parse `FocusSettings` OFF `bots.world` so the
+        // minute tick performs zero `DiskMap` `pread`s while holding `bots.world`.
+        let raw_settings = { self.world_read().await.settings.clone() };
+        let settings = {
+            let e = raw_settings.get(SETTING_ENABLED).map(|s| s.into_owned()).unwrap_or_else(|| "off".to_string());
+            let s = raw_settings.get(SETTING_SOLO_CALENDAR).map(|s| s.into_owned()).unwrap_or_else(|| "off".to_string());
+            let r = raw_settings.get(SETTING_RHYTHM).map(|s| s.into_owned()).unwrap_or_else(|| "adaptive".to_string());
+            FocusSettings::from_lookup(|k| match k {
+                SETTING_ENABLED => Some(e.as_str()),
+                SETTING_SOLO_CALENDAR => Some(s.as_str()),
+                SETTING_RHYTHM => Some(r.as_str()),
+                _ => None,
+            })
+        };
+        if !settings.is_adaptive() {
+            return;
+        }
+        let (uber_thread, focus_snap) = {
             let w = self.world_read().await;
-            let settings = {
-                let e = w.setting(SETTING_ENABLED, "off");
-                let s = w.setting(SETTING_SOLO_CALENDAR, "off");
-                let r = w.setting(SETTING_RHYTHM, "adaptive");
-                FocusSettings::from_lookup(|k| match k {
-                    SETTING_ENABLED => Some(e.as_str()),
-                    SETTING_SOLO_CALENDAR => Some(s.as_str()),
-                    SETTING_RHYTHM => Some(r.as_str()),
-                    _ => None,
-                })
-            };
-            if !settings.is_adaptive() || !w.holder_me() {
+            if !w.holder_me() {
                 return;
             }
-            (settings, w.triage_thread(), w.focus.clone())
+            (w.triage_thread(), w.focus.clone())
         };
         let (urgent_d, stale_c) = decay_candidates(&focus_snap, now);
         let (rhythm, tb_decay_n, morning_ev, eod_ev) = with_state(&self.hub, |st| {

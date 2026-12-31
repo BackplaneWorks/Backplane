@@ -294,14 +294,14 @@ impl ThreadSnap {
         }
         out
     }
-    /// Captures thread snapshots under `model.read` using pre-snapshotted `cached_previews`
+    /// Captures thread snapshots under `model.read` into `out` using pre-snapshotted `cached_previews`
     /// with ZERO `PREVIEWS` locking and ZERO `PathBuf` allocations.
-    pub(super) fn capture_many_with_previews<'a>(
+    pub(super) fn capture_many_with_previews_into<'a>(
         m: &crate::model::Model,
         ids: impl IntoIterator<Item = &'a str>,
         cached_previews: &HashMap<String, ((usize, u32, usize, u32), String)>,
-    ) -> HashMap<String, Self> {
-        let mut out = HashMap::new();
+        out: &mut HashMap<String, Self>,
+    ) {
         for id in ids {
             if out.contains_key(id) { continue }
             let Some(t) = m.threads.get(id).filter(|t| !t.deleted) else { continue };
@@ -310,6 +310,16 @@ impl ThreadSnap {
             let preview_snap = if preview.is_none() { Some(m.preview_snap(id)) } else { None };
             out.insert(id.to_string(), Self { meta: t.clone(), tip, preview, preview_snap });
         }
+    }
+    /// Captures thread snapshots under `model.read` using pre-snapshotted `cached_previews`
+    /// with ZERO `PREVIEWS` locking and ZERO `PathBuf` allocations.
+    pub(super) fn capture_many_with_previews<'a>(
+        m: &crate::model::Model,
+        ids: impl IntoIterator<Item = &'a str>,
+        cached_previews: &HashMap<String, ((usize, u32, usize, u32), String)>,
+    ) -> HashMap<String, Self> {
+        let mut out = HashMap::new();
+        Self::capture_many_with_previews_into(m, ids, cached_previews, &mut out);
         out
     }
     pub(super) fn capture_many<'a>(store_path: &std::path::Path, m: &crate::model::Model, ids: impl IntoIterator<Item = &'a str>) -> HashMap<String, Self> {
@@ -380,51 +390,58 @@ pub(super) struct ThreadRowBatch {
 }
 
 impl ThreadRowBatch {
-    /// Reads per-thread policy/signal/combo state for all local `ids` under one state lock pass.
+    /// Reads per-thread policy/signal/combo state for all local `ids` in bounded `state.read` chunks
+    /// (at most 256 IDs per lock hold so large `shell.sync` / `threads.list` batches never starve `state.write`).
     pub(super) fn build(hub: &Hub, ids: &[String]) -> Self {
+        const CHUNK: usize = 256;
         let models_info = Some(crate::settings::models::info_value());
         if ids.is_empty() {
             return Self { rows: HashMap::new(), models_info };
         }
-        let now_s = crate::hub::now_ms() / 1000;
-        let build_st = |st: &crate::state::State| {
-            let mut combo = crate::present::keys::ComboCache::new(st, now_s);
-            let mut rows = HashMap::with_capacity(ids.len());
-            let mut kbuf = String::with_capacity(64);
-            let suggest_enabled = crate::present::suggest::on(
-                st.settings.get(crate::present::suggest::ON).map(String::as_str).unwrap_or(""),
-            );
-            let get_prefixed = |prefix: &str, id: &str, kbuf: &mut String| -> String {
-                kbuf.clear();
-                kbuf.push_str(prefix);
-                kbuf.push_str(id);
-                st.settings.get(kbuf.as_str()).cloned().unwrap_or_default()
-            };
-            for id in ids {
-                if rows.contains_key(id) { continue }
-                let t_opt = st.threads.get(id);
-                let (pinned, settled, settled_at) = t_opt.map(shelf_flags).unwrap_or((false, false, 0));
-                let model = t_opt.map_or(String::new(), |t| t.model.clone());
-                let effort = get_prefixed("effort.", id, &mut kbuf);
-                let runtime = st.runtime.get(id).cloned().unwrap_or_default();
-                let plan_mode = crate::present::keys::plan_mode_with_buf(st, id, &mut kbuf);
-                let (combo_short, chip_reset_at) = combo.short_and_reset_for(st, id, &mut kbuf);
-                let status = t_opt.map_or("", |t| crate::signal::display_name_of_thread(st, crate::signal::of_thread_ref(st, id, t), id, t)).to_string();
-                let pin_order = if pinned { crate::sidebar::pin_place(st, id) } else { 0 };
-                let swarm = st.swarm_of.get(id).cloned().unwrap_or_default();
-                let speed = get_prefixed("speed.", id, &mut kbuf);
-                let parent = get_prefixed("thread.parent.", id, &mut kbuf);
-                let fork_of = get_prefixed("fork.", id, &mut kbuf);
-                let usage = get_prefixed("usage.", id, &mut kbuf);
-                let suggest = crate::present::suggest::shown_with_buf(st, id, suggest_enabled, &mut kbuf).unwrap_or("").to_string();
-                let run_hidden = crate::state::is_mail_run_id(id) || st.run_hidden(id);
-                rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, chip_reset_at, status, pin_order, swarm, speed, parent, fork_of, usage, suggest, run_hidden });
-            }
-            rows
+        let Some(policy) = crate::statehost::policy_for(hub) else {
+            return Self { rows: HashMap::new(), models_info };
         };
-        let rows = crate::statehost::policy_for(hub)
-            .and_then(|p| p.with_state(build_st))
-            .unwrap_or_default();
+        let now_s = crate::hub::now_ms() / 1000;
+        let mut rows = HashMap::with_capacity(ids.len());
+        let mut kbuf = String::with_capacity(64);
+        for chunk in ids.chunks(CHUNK) {
+            let filled = policy.with_state(|st| {
+                let mut combo = crate::present::keys::ComboCache::new(st, now_s);
+                let suggest_enabled = crate::present::suggest::on(
+                    st.settings.get(crate::present::suggest::ON).map(String::as_str).unwrap_or(""),
+                );
+                let get_prefixed = |prefix: &str, id: &str, kbuf: &mut String| -> String {
+                    kbuf.clear();
+                    kbuf.push_str(prefix);
+                    kbuf.push_str(id);
+                    st.settings.get(kbuf.as_str()).cloned().unwrap_or_default()
+                };
+                for id in chunk {
+                    if rows.contains_key(id) { continue }
+                    let t_opt = st.threads.get(id);
+                    let (pinned, settled, settled_at) = t_opt.map(shelf_flags).unwrap_or((false, false, 0));
+                    let model = t_opt.map_or(String::new(), |t| t.model.clone());
+                    let effort = get_prefixed("effort.", id, &mut kbuf);
+                    let runtime = st.runtime.get(id).cloned().unwrap_or_default();
+                    let plan_mode = crate::present::keys::plan_mode_with_buf(st, id, &mut kbuf);
+                    let (combo_short, chip_reset_at) = combo.short_and_reset_for(st, id, &mut kbuf);
+                    let status = t_opt.map_or("", |t| crate::signal::display_name_of_thread(st, crate::signal::of_thread_ref(st, id, t), id, t)).to_string();
+                    let pin_order = if pinned { crate::sidebar::pin_place(st, id) } else { 0 };
+                    let swarm = st.swarm_of.get(id).cloned().unwrap_or_default();
+                    let speed = get_prefixed("speed.", id, &mut kbuf);
+                    let parent = get_prefixed("thread.parent.", id, &mut kbuf);
+                    let fork_of = get_prefixed("fork.", id, &mut kbuf);
+                    let usage = get_prefixed("usage.", id, &mut kbuf);
+                    let suggest = crate::present::suggest::shown_with_buf(st, id, suggest_enabled, &mut kbuf).unwrap_or("").to_string();
+                    let run_hidden = crate::state::is_mail_run_id(id) || st.run_hidden(id);
+                    rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, chip_reset_at, status, pin_order, swarm, speed, parent, fork_of, usage, suggest, run_hidden });
+                }
+            });
+            if filled.is_none() {
+                rows.clear();
+                break;
+            }
+        }
         Self { rows, models_info }
     }
 

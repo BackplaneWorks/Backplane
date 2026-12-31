@@ -234,10 +234,18 @@ pub fn outbox_from_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Vec<
     v.sort_by(|a, b| a.1["at"].as_u64().cmp(&b.1["at"].as_u64()).then(a.1["n"].as_u64().cmp(&b.1["n"].as_u64())).then(a.0.cmp(&b.0))); v
 }
 /// A swarm's usage with what the members elsewhere used (`room.xused.<room>.<link>`, as each machine last reported it).
-pub fn used_all(w: &World, room: &str) -> Budget {
-    let mut u = w.room_used.get(room).copied().unwrap_or_default();
-    for (_, v) in w.settings.entries_with_prefix(&format!("room.xused.{room}.")) { if let Ok(b) = serde_json::from_str::<Budget>(&v) { u.turns += b.turns; u.tokens += b.tokens } }
+/// Off-lock variant: reads `DiskMap` outside `bots.world`.
+pub fn used_all_with_settings(mut u: Budget, settings: &crate::ckpt::DiskMap, room: &str) -> Budget {
+    for (_, v) in settings.entries_with_prefix(&format!("room.xused.{room}.")) {
+        if let Ok(b) = serde_json::from_str::<Budget>(&v) {
+            u.turns += b.turns;
+            u.tokens += b.tokens;
+        }
+    }
     u
+}
+pub fn used_all(w: &World, room: &str) -> Budget {
+    used_all_with_settings(w.room_used.get(room).copied().unwrap_or_default(), &w.settings, room)
 }
 
 impl Bots {
