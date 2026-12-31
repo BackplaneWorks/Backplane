@@ -997,6 +997,14 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-entry-del-ask { display: inline-flex; align-items: center; gap: 8px; }
 .bp-entry-del-go { color: var(--bad); }
 @media (hover: none) { .bp-entry-del { visibility: visible; } }
+/* a finger gets more room than the mouse: padding, taken back by the margin, so nothing moves */
+@media (pointer: coarse) {
+  .bp-entry-act { padding: 6px 5px 14px; margin: -6px -5px -14px; }
+  .bp-entry-act.bp-entry-del { padding: 6px 22px 14px 7px; margin: -6px -20px -14px -5px; }
+  .bp-entry-foot.user .bp-entry-del { padding: 6px 7px 14px 22px; margin: -6px -5px -14px -20px; }
+  .bp-proj-head .bp-proj-add { padding: 4px 12px 4px 10px; margin: -3px -8px -3px -6px; }
+  .bp-swarm-chip .bp-swarm-chip-rm { padding: 0 12px 0 9px; margin: -3px -9px -3px -6px; }
+}
 .bp-entry-time { color: var(--faint); overflow-wrap: anywhere; }
 .bp-reply-quote { overflow-wrap: anywhere; font-size: 11px; color: var(--dim); border-left: 2px solid var(--line); padding-left: 8px; cursor: pointer; }
 .bp-reply-quote:hover { color: var(--text); }
