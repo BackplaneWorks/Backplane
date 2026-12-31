@@ -7568,6 +7568,10 @@ thread.delete.terms = Terminals open in it are closed too.
 # ---- iPhone Duo: the sidebar and the viewer beside an open thread (iOS) ----
 duo.sidebar.hide = Hide sidebar
 duo.sidebar.show = Show sidebar
+duo.split = Viewer height
+duo.split.high = Large
+duo.split.low = Small
+duo.split.half = Half
 duo.viewer.close = Close viewer
 viewer.box = Box select
 viewer.box.attach = Attach selection

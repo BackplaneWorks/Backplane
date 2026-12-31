@@ -7591,6 +7591,10 @@ thread.delete.terms = 開いているターミナルも閉じます。
 # ---- iPhone Duo: the sidebar and the viewer beside an open thread (iOS) ----
 duo.sidebar.hide = サイドバーを隠す
 duo.sidebar.show = サイドバーを表示
+duo.split = ビューアの高さ
+duo.split.high = 大
+duo.split.low = 小
+duo.split.half = 半分
 duo.viewer.close = ビューアを閉じる
 viewer.box = 範囲選択
 viewer.box.attach = 選択を添付

@@ -118,6 +118,7 @@ run room-posting RoomPostingTests.swift "" RoomPosting.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift
+run duo-split DuoSplitTests.swift "" DuoSplit.swift
 run box-select BoxSelectTests.swift "" BoxSelect.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
 run settings-model SettingsModelTests.swift "" SettingsModel.swift
