@@ -163,7 +163,7 @@ impl Backplane {
             if changed || (caret_moved && text.contains(['@', '>', '%', '#', '&', '~', '$', '/'])) { this.send_draft_at(text, caret, cx); }
         }).detach();
         cx.subscribe(&input,|this,_,event:&screens::composer::ComposerEvent,cx|this.attach_event(event,cx)).detach();
-        cx.on_app_quit(|this,_|{let told=this.remote_leave();this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.screens.drafts.flush();this.screens.unsent.flush(); this.screens.unsent_rooms.flush();this.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();told();async{}}).detach();
+        cx.on_app_quit(|this,cx|{let told=this.remote_leave();this.studio_close();crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();this.texts_put_away(cx);this.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();told();async{}}).detach();
         // Closing the window ends the program at once (the window manager's close, Alt+F4): what must not be lost is put away first (the drafts
         // on disk, a screen recording stopped), then the process exits without gpui's teardown, which drew nothing and took a second or two
         // (the renderer's destroy before the window went, every entity's drop). The hub runs on; it sees the socket close.
@@ -181,7 +181,7 @@ impl Backplane {
     /// Unsaved KiCad work is asked about first (closing.rs): the window then stays until the answer.
     pub fn close_window(&mut self,cx:&mut Context<Self>) {
         let me=cx.entity().downgrade();if !closing::free(cx,move|cx|{let _=me.update(cx,|this,cx|this.close_window(cx));}){return}
-        let t=Instant::now();self.before_exit();
+        let t=Instant::now();self.before_exit(cx);
         script::metric(self.started,"close",serde_json::json!({"put_away_ms":(t.elapsed().as_secs_f64()*1e6).round()/1e3}));std::process::exit(0)}
     /// The hub answered (at start, and after each restart): when an update moved the install to another build (launch::moved_build), this window is
     /// the old build's program, so it puts its drafts away and starts the new one with the same arguments, as closing and opening it would.
@@ -191,14 +191,14 @@ impl Backplane {
         let Some(app)=std::env::current_exe().ok().and_then(|me|launch::moved_build(&me)) else {return false};
         if closing::asking()||!closing::unsaved(cx).is_empty(){return false}
         /* i18n-ok: a log line */ eprintln!("GPUI_LOG {}",serde_json::json!({"moved_build":app.display().to_string()}));
-        self.put_away();
+        self.put_away(cx);
         let args:Vec<String>=std::env::args().skip(1).collect();
         /* i18n-ok: an env name */ let mut c=std::process::Command::new(&app);c.args(crate::hubs::relaunch_with(&args,&crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
-        match c.spawn(){Ok(_)=>{self.remote_leave()();std::process::exit(0)}Err(e)=>{screens::waiting_files::stay();self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
+        match c.spawn(){Ok(_)=>{self.remote_leave()();std::process::exit(0)}Err(e)=>{screens::waiting_files::stay();self.list_words_stay(cx);self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
-    fn before_exit(&mut self) {let told=self.remote_leave();self.put_away();told();}
+    fn before_exit(&mut self,cx:&App) {let told=self.remote_leave();self.put_away(cx);told();}
     /// `before_exit` without the word to another machine: for a restart, which may fail and leave this window as it is.
-    fn put_away(&mut self) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();self.screens.unsent.flush(); self.screens.unsent_rooms.flush();self.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
+    fn put_away(&mut self,cx:&App) {self.studio_close();prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.texts_put_away(cx);self.screens.imp.settle();crate::screens::small_files::flush();crate::screens::waiting_files::close();/* after the drafts: it may wait for a slow desktop */#[cfg(target_os="linux")]screens::waiters::stop();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
         if s!="Connected" {self.screens.projects.launching=None;}
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
@@ -571,8 +571,8 @@ impl Backplane {
                 return;
             }
             let me=cx.entity().downgrade();if !closing::free(cx,move|cx|{let _=me.update(cx,|this,cx|this.local_press("app-restart","",cx));}){return}
-            self.put_away();
-            let end=selfupdate::restart(||self.remote_leave()());if end.is_err(){screens::waiting_files::stay();}
+            self.put_away(cx);
+            let end=selfupdate::restart(||self.remote_leave()());if end.is_err(){screens::waiting_files::stay();self.list_words_stay(cx);}
             match end{
                 Ok(())=>std::process::exit(0),
                 Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{self.note=crate::i18n::trs("Close other Backplane windows first to update.");cx.notify();}
