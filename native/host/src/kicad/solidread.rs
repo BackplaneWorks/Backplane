@@ -166,52 +166,39 @@ fn revision(path: &str) -> String {
 }
 /// `name` in the folder `dir`, with the system's separator (a Windows cache is `C:\\...\\models\\name`, one path to the hub and its tools alike)
 fn in_dir(dir: &str, name: &str) -> String { std::path::Path::new(dir).join(name).to_string_lossy().into_owned() }
-/// Pv.step.out, Pv.board.out.recipe: a model's name in the cache, with the source's exact revision unhashed
-pub fn cached(dir: &str, path: &str, rev: &str, step: bool, bare: bool, full: bool) -> String {
-    let name = if step { format!("step7p-{}.{rev}.normal.glb", stepglb::fnv(path)) }
-        else if is_assembly(path) { format!("assembly-v1-{}.{rev}.glb", stepglb::fnv(path)) }
+#[path = "solidread/step_cache.rs"]
+mod step_cache;
+
+/// Board exports depend on the revision and export recipe.
+fn cached(dir: &str, path: &str, rev: &str, bare: bool, full: bool) -> String {
+    let name = if is_assembly(path) { format!("assembly-v1-{}.{rev}.glb", stepglb::fnv(path)) }
         else if full { format!("board-full-outer-v1-{}{}.{rev}.glb", if bare { "bare-" } else { "parts-" }, stepglb::fnv(path)) }
         else { format!("board-{}.{rev}.glb", stepglb::fnv(&format!("{}{path}", if bare { "bare3|" } else { "parts3|" }))) };
     in_dir(dir, &name)
 }
-/// Pv.solid.out: where a model's GLB comes from. A STEP's is named by its content (`step_by_content`), so every copy of a part (the same
-/// file in each of a project's worktrees) finds the mesh made once; one meshed under 0.14's name (path and revision) is taken over.
 pub fn glb_of(kind: u32, path: &str) -> String { glb_at(kind, path, None) }
-/// `glb_of` at a detail: a STEP refined around a box (`stepglb::Detail::refined`) is a mesh of its own beside the first, named by the box.
+/// A STEP shares its mesh with identical copies using the same converter and detail.
+/// Unreadable or changing inputs have no cache path.
 pub fn glb_at(kind: u32, path: &str, fine: Option<[f64; 6]>) -> String {
-    if path.ends_with(".glb") { return path.to_string() }
-    if let (Some(b), true) = (fine, is_step(path)) {
-        let dir = stepglb::cache_dir();
-        let tag = stepglb::fnv(&b.map(|v| format!("{v:.3}")).join(","));
-        if let Some(own) = step_by_content(&dir, path) { return own.replace(".normal.glb", &format!(".fine-{tag:08x}.glb")) }
-    }
+    if path.to_ascii_lowercase().ends_with(".glb") { return path.to_string() }
     let dir = stepglb::cache_dir();
-    let legacy = cached(&dir, path, &revision(path), is_step(path), kind == 3, kind == 4);
-    if !is_step(path) { return legacy }
-    let Some(own) = step_by_content(&dir, path) else { return legacy };
-    if !stepglb::have(&own) && stepglb::have(&legacy) { take_over(&legacy, &own) }
-    own
+    if is_step(path) {
+        return step_cache::model(&dir, path, fine.map_or(stepglb::NORMAL, stepglb::Detail::refined)).unwrap_or_default()
+    }
+    cached(&dir, path, &revision(path), kind == 3, kind == 4)
 }
-/// A STEP's mesh in the cache by the file's content: the sha256 of its bytes, read once a revision of the file (memoized by its exact
-/// revision for the process).
-fn step_by_content(dir: &str, path: &str) -> Option<String> {
-    use sha2::{Digest, Sha256};
-    static KEYS: std::sync::Mutex<Option<std::collections::HashMap<(String, String), String>>> = std::sync::Mutex::new(None);
-    let at = (path.to_string(), revision(path));
-    if at.1.is_empty() { return None }
-    if let Some(k) = KEYS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&at)) { return Some(in_dir(dir, &format!("step7-{k}.normal.glb"))) }
-    let bytes = std::fs::read(path).ok()?;
-    let k: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    let mut g = KEYS.lock().unwrap_or_else(|e| e.into_inner()); let m = g.get_or_insert_with(Default::default);
-    if m.len() > 4096 { m.clear() }
-    m.insert(at, k.clone());
-    Some(in_dir(dir, &format!("step7-{k}.normal.glb")))
+
+fn mesh_step(path: &str, out: &str, tools: &[Mesher], detail: stepglb::Detail, on: Option<&mut dyn FnMut(Streamed)>) -> Option<Ran> {
+    if out.is_empty() { return Some(Ran { code: 3, out: format!("Could not read {path} as STEP") }) }
+    step_cache::produce(out, || export(true, false, false, path, out, "", tools, detail, on))
 }
-/// A mesh made under its old name, given its content name too: a hard link, else a copy put in place whole.
-fn take_over(from: &str, to: &str) {
-    if std::fs::hard_link(from, to).is_ok() { return }
-    let tmp = format!("{to}.{}.part", std::process::id());
-    if std::fs::copy(from, &tmp).is_err() || crate::plat::fs::rename(&tmp, to).is_err() { let _ = std::fs::remove_file(&tmp); }
+
+pub(super) fn render_step(dir: &str, path: &str, tools: &[Mesher]) -> Result<String, String> {
+    let out = step_cache::model(dir, path, stepglb::NORMAL).ok_or_else(|| format!("Could not read {path} as STEP"))?;
+    if let Some(r) = mesh_step(path, &out, tools, stepglb::NORMAL, None) {
+        if r.code != 0 { return Err(r.out.trim().to_owned()) }
+    }
+    Ok(out)
 }
 /// Pv.solid.known: the size of a model's GLB when it is already there, else 0
 pub fn known(kind: u32, path: &str) -> u64 { std::fs::metadata(glb_of(kind, path)).map(|m| m.len()).unwrap_or(0) }
@@ -278,7 +265,10 @@ fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, 
         let mut argv = vec![cli]; argv.extend(a.iter().map(String::as_str));
         stepglb::run_merged(&argv, true, &super::blood::model_env(cli))
     };
-    let r = stepglb::publish(r, &stage, out);
+    // An edit during conversion must never publish the next revision under the old digest.
+    let r = if step && r.code == 0 && std::path::Path::new(out).parent().and_then(|d| step_cache::model(d.to_str()?, path, detail)).as_deref() != Some(out) {
+        Ran { code: 3, out: format!("{path} changed during conversion") }
+    } else { stepglb::publish(r, &stage, out) };
     let _ = std::fs::remove_dir_all(&dir);
     r
 }
@@ -326,8 +316,7 @@ pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> {
 pub fn warm(path: &str, tools: &[Mesher]) -> bool {
     if !is_step(path) || std::fs::metadata(path).map_or(true, |m| m.len() > 48 << 20) { return false }
     let out = glb_of(2, path);
-    if stepglb::have(&out) { return false }
-    export(true, false, false, path, &out, "", tools, stepglb::NORMAL, None).code == 0
+    mesh_step(path, &out, tools, stepglb::NORMAL, None).is_some_and(|r| r.code == 0)
 }
 /// Bounded in-memory LRU cache of decoded `Plot`s keyed by `(glb_path, file_revision, step)`.
 /// Eliminates repeated GLB disk reads, glTF parsing, decimation, and zigzag encoding on warm reopens
@@ -395,7 +384,7 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     let out = glb_at(kind, &model_path, fine);
     let detail = fine.map_or(stepglb::NORMAL, stepglb::Detail::refined);
     let made = !isglb && !stepglb::have(&out);
-    let r = if !made { Ran::default() } else { export(step, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
+    let r = if !made { Ran::default() } else if step { mesh_step(path, &out, tools, detail, on).unwrap_or_default() } else { export(false, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
     if r.code != 0 { return fail(format!("3D export failed: {}", r.out.trim().chars().take(600).collect::<String>())) }
     plotgen::write_infos(infos, &if isglb || step { String::new() } else { kept_note(&out, made.then_some(r.out.as_str())) });
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
@@ -419,10 +408,9 @@ mod tests {
     #[test] fn a_model_is_cached_by_its_exact_revision_and_recipe() {
         let r = "1.2.3.4.5.6.7";
         let c = |n: String| in_dir("/c", &n);
-        assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, false, false), c(format!("board-{}.{r}.glb", stepglb::fnv("parts3|/p/b.kicad_pcb"))));
-        assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, true, false), c(format!("board-{}.{r}.glb", stepglb::fnv("bare3|/p/b.kicad_pcb"))));
-        assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, false, true), c(format!("board-full-outer-v1-parts-{}.{r}.glb", stepglb::fnv("/p/b.kicad_pcb"))));
-        assert_eq!(cached("/c", "/p/a.step", r, true, false, false), c(format!("step7p-{}.{r}.normal.glb", stepglb::fnv("/p/a.step"))));
+        assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, false), c(format!("board-{}.{r}.glb", stepglb::fnv("parts3|/p/b.kicad_pcb"))));
+        assert_eq!(cached("/c", "/p/b.kicad_pcb", r, true, false), c(format!("board-{}.{r}.glb", stepglb::fnv("bare3|/p/b.kicad_pcb"))));
+        assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, true), c(format!("board-full-outer-v1-parts-{}.{r}.glb", stepglb::fnv("/p/b.kicad_pcb"))));
         assert_eq!(glb_of(2, "/p/own.glb"), "/p/own.glb");
     }
     fn assembly(d: &std::path::Path, boards: &[&str]) -> String {
@@ -452,15 +440,16 @@ mod tests {
         let g = read_streaming(2, &p, "", &[], &d.join("i").to_string_lossy(), None, false, None);
         assert!(g.code == 3 && g.text.contains("Backplane-eCAD"), "{g:?}");
     }
-    #[test] fn a_steps_mesh_is_found_by_its_content_from_any_copy_and_an_old_name_is_taken_over() {
-        let d = crate::plat::tmp::dir("stepc");
-        for w in ["a/mech", "b/mech"] { std::fs::create_dir_all(d.join(w)).unwrap(); std::fs::write(d.join(w).join("lid.step"), b"ISO-10303-21; lid").unwrap(); }
-        let (a, b) = (d.join("a/mech/lid.step").to_string_lossy().into_owned(), d.join("b/mech/lid.step").to_string_lossy().into_owned());
-        let dir = d.join("cache").to_string_lossy().into_owned(); std::fs::create_dir_all(&dir).unwrap();
-        let (ca, cb) = (step_by_content(&dir, &a).unwrap(), step_by_content(&dir, &b).unwrap());
-        assert_eq!(ca, cb, "two worktrees' copies: one mesh");
-        let legacy = cached(&dir, &a, &revision(&a), true, false, false); std::fs::write(&legacy, b"glb").unwrap();
-        take_over(&legacy, &ca); assert_eq!(std::fs::read(&cb).unwrap(), b"glb", "0.14's mesh serves the copy too");
+    #[test] fn renders_reuse_the_viewers_mesh_across_worktrees() {
+        let d = work("step-render");
+        let dir = d.to_str().unwrap();
+        let a = d.join("a.step");
+        let b = d.join("b.step");
+        std::fs::write(&a, b"ISO-10303-21; lid").unwrap();
+        std::fs::copy(&a, &b).unwrap();
+        let mesh = step_cache::model(dir, a.to_str().unwrap(), stepglb::NORMAL).unwrap();
+        std::fs::write(&mesh, b"glb").unwrap();
+        assert_eq!(render_step(dir, b.to_str().unwrap(), &[]).unwrap(), mesh);
     }
     #[test] fn what_a_boards_export_warned_of_is_still_told_when_the_model_comes_from_the_cache() {
         let d = work("note"); let out = d.join("board-1.glb").to_string_lossy().into_owned();

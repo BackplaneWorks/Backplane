@@ -107,23 +107,12 @@ pub fn load_tris(path: &str, cache: &str, tools: &[Mesher]) -> Result<Vec<glb::T
     Ok(ts)
 }
 
-/// Parts.out: where the model's GLB is kept (a .glb is its own)
-fn glb_path(src: &str, cache: &str) -> String {
-    use crate::plat::fs::MetadataExt;
-    if src.ends_with(".glb") { return src.to_string() }
-    let size = std::fs::metadata(src).map_or("0".to_string(), |m| format!("{}.{}", m.len() as u32, m.mtime() as u32));
-    std::path::Path::new(cache).join(format!("{}.glb", stepglb::fnv(&format!("step3|{src}|{size}")))).to_string_lossy().into_owned()
-}
-/// Parts.glb: the model's GLB, from the cache, else converted into it; Err: why it cannot be ("" for a GLB that is not there)
+/// Render the viewer's normal-detail mesh, including its placed instances.
 fn model_glb(src: &str, cache: &str, tools: &[Mesher]) -> Result<String, String> {
-    let out = glb_path(src, cache);
-    if stepglb::have(&out) { return Ok(out) }
-    if src.ends_with(".glb") { return Err(String::new()) }
-    let dir = stepglb::stage(&out, "part.").map_err(|e| format!("could not make a folder beside {out}: {e}"))?;
-    let from = dir.join("model.glb");
-    let r = stepglb::publish(stepglb::convert(tools, src, &from.to_string_lossy(), Some(stepglb::NORMAL), false), &from, &out);
-    let _ = std::fs::remove_dir_all(&dir);
-    if r.code == 0 { Ok(out) } else { Err(r.out.trim().to_string()) }
+    if src.to_ascii_lowercase().ends_with(".glb") {
+        return stepglb::have(src).then(|| src.to_owned()).ok_or_else(String::new)
+    }
+    super::solidread::render_step(cache, src, tools)
 }
 /// Render.write and Render.publish: the file appears whole or not at all
 fn write(path: &str, bs: &[u8]) -> bool {
