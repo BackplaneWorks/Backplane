@@ -84,7 +84,17 @@ pub(super) fn unknown_zone(zone: &str, lang: &str) -> String {
 }
 
 #[derive(Default)]
-struct ScheduleChanged(tokio::sync::Notify);
+pub(crate) struct ScheduleChanged(tokio::sync::Notify);
+impl ScheduleChanged {
+    /// Compare consecutive samples so a busy runtime, a backward adjustment or
+    /// a clock that keeps ticking during suspend does not look like a wake.
+    pub(crate) fn check_clock(&self, last: &mut (u64, std::time::Instant), now: (u64, std::time::Instant)) {
+        let (wall, elapsed) = std::mem::replace(last, now);
+        if now.0.saturating_sub(wall) as u128 > now.1.duration_since(elapsed).as_millis() + 60_000 {
+            self.0.notify_one();
+        }
+    }
+}
 impl crate::api::Observer for ScheduleChanged {
     fn committed(&self, _: &Arc<crate::hub::Hub>, events: &[Value], _: u32) {
         if events.iter().any(|e| matches!(e["$"].as_str(), Some("RoutineSet" | "RoutinePlan" | "RoutineDeleted"))) {
@@ -329,7 +339,10 @@ impl Bots {
     /// The minute tick, and a wake for a routine whose time comes between two ticks
     pub fn start_ticker(self: &Arc<Self>) {
         if crate::copy::on() || crate::guard::safe() { return } // nothing runs by itself on a copy of a log, or in safe mode
-        let changed = Arc::new(ScheduleChanged::default());
+        self.start_ticker_with(now_s);
+    }
+    pub(super) fn start_ticker_with(self: &Arc<Self>, now_s: impl Fn() -> u64 + Send + 'static) {
+        let changed = self.hub.schedule_changed.clone();
         self.hub.register_observer(changed.clone());
         let me = Arc::downgrade(self);
         tokio::spawn(async move {
@@ -348,6 +361,8 @@ impl Bots {
                 let now = now_s();
                 // A deadline may already have passed during the commit.
                 b.tick_at(now).await;
+                // A jump of over a minute crosses this deadline too. If an edit
+                // or the timer got here first, do the minute work only once.
                 if now < minute { continue }
                 minute = (now / 60 + 1) * 60;
                 b.mail_due(now_s()).await;
@@ -361,5 +376,24 @@ impl Bots {
                 b.focus_tick(now_s()).await;
             }
         });
+    }
+}
+
+#[tokio::test]
+async fn wake_soon_only_signals_once_for_excess_wall_time() {
+    use std::time::{Duration, Instant};
+    use futures_util::FutureExt;
+    let changed = ScheduleChanged::default();
+    let start = Instant::now();
+    let mut last = (900_000, start);
+    for (wall, elapsed, signalled) in [
+        (800_000, 1, false), // set back
+        (920_000, 121, false), // elapsed time kept going too
+        (981_000, 122, false), // exactly 60 s beyond elapsed time
+        (1_042_001, 123, true),
+        (1_043_001, 124, false),
+    ] {
+        changed.check_clock(&mut last, (wall, start + Duration::from_secs(elapsed)));
+        assert_eq!(changed.0.notified().now_or_never().is_some(), signalled);
     }
 }

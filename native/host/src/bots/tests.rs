@@ -1789,3 +1789,54 @@ async fn r96_only_a_local_press_repeats_a_done_task_once() {
     assert_eq!(row["next"], "");
     assert_ne!(row["again"], "21:one");
 }
+
+#[tokio::test]
+async fn wake_soon_runs_the_routine_and_ends_the_snooze_on_one_clock_sample() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::{Duration, Instant};
+    for (jump, minute_races) in [(8 * 3600, false), (120, false), (8 * 3600, true)] {
+        let (hub, bots, _) = start("wake-soon", "").await;
+        let ada = bot(&hub, "ada").await;
+        let before = 1_800_000_000u64; // exactly on a minute
+        let plan = |id: &str| [
+            json!({"$":"RoutineSet","id":id,"bot":ada,"on":true,"at":before,"prompt":"soon"}),
+            json!({"$":"RoutinePlan","id":id,"once":before+90,"tz":"UTC","kind":"remind","at":before}),
+        ];
+        hub.commit_many(&plan("first")).await.unwrap();
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":"mail.on","value":"on","at":before}),
+            json!({"$":"MailMarked","bot":ada,"conv":"c","status":"snoozed","until":before+90,"seen":1,"at":before}),
+        ]).await.unwrap();
+        let wall = Arc::new(AtomicU64::new(before));
+        let (send, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let clock = wall.clone();
+        bots.start_ticker_with(move || {
+            let now = clock.load(Relaxed);
+            let _ = send.send(now);
+            now
+        });
+        // Wait for the initial deadline calculation. The ticker now sleeps for a minute.
+        for _ in 0..3 { assert_eq!(reads.recv().await, Some(before)); }
+        let mut last = (before * 1000, Instant::now());
+        wall.store(before + jump, Relaxed);
+        if minute_races {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(60)).await;
+            tokio::time::resume();
+        }
+        let sample = ((before + jump) * 1000, last.1 + Duration::from_millis(500));
+        hub.schedule_changed.check_clock(&mut last, sample);
+        if minute_races { hub.commit_many(&plan("edit")).await.unwrap(); }
+        let count = |l: &[Value]| (
+            l.iter().filter(|e| e["$"] == "RoutineFired").count(),
+            l.iter().filter(|e| e["$"] == "MailMarked" && e["status"] == "unread").count(),
+        );
+        let expected = (if minute_races { 2 } else { 1 }, 1);
+        tokio::time::timeout(Duration::from_secs(5), until(&hub, |l| count(l) == expected)).await.unwrap();
+        let lines = log(&hub);
+        for id in if minute_races { vec!["first", "edit"] } else { vec!["first"] } {
+            assert_eq!(lines.iter().filter(|e| e["$"] == "RoutineFired" && e["id"] == id).count(), 1);
+        }
+        assert_eq!(count(&lines), expected);
+    }
+}

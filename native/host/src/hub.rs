@@ -69,6 +69,7 @@ pub struct Hub {
     incoming: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String, u64)>>>,
     /// The threads whose agent compacts its conversation now: their "Working" row says so. Memory only, and never past the turn or the process.
     compacts: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub(crate) schedule_changed: Arc<crate::bots::routines::ScheduleChanged>,
     pub window_bin: std::sync::OnceLock<PathBuf>,
     /// The hub's one account manager (settings/accounts_hub.rs `manager`): opened by whichever needs it first, the agents' recovery or settings::start, so neither waits on the other.
     pub voice_service: std::sync::OnceLock<Arc<crate::voice::session::Voice>>,
@@ -356,7 +357,7 @@ impl Hub {
         let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
             paras: Default::default(), news: Default::default(),
-            compacts: Default::default(),
+            compacts: Default::default(), schedule_changed: Default::default(),
             start_gate: Default::default(), quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub)); crate::data::posted::Posted::open(&hub);
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has

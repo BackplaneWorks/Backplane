@@ -143,7 +143,14 @@ pub fn start(hub: Arc<Hub>) {
     TERMS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), t.clone());
     // a skipped client gets its snapshot even when the terminal prints nothing more
     { let t = t.clone(); tokio::spawn(async move { let mut iv = tokio::time::interval(TURN); iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay); let mut n = 0u64;
-    loop { iv.tick().await; t.catch_up().await; t.age().await; n += 1; if n % 4 == 0 { t.save_dirty().await } } }); }
+    // This tick runs even without a terminal. Check for suspend here so the
+    // scheduler needs no extra timer while the machine is idle.
+    let mut last = (crate::hub::now_ms(), std::time::Instant::now());
+    loop {
+        iv.tick().await;
+        t.hub.schedule_changed.check_clock(&mut last, (crate::hub::now_ms(), std::time::Instant::now()));
+        t.catch_up().await; t.age().await; n += 1; if n % 4 == 0 { t.save_dirty().await }
+    } }); }
     hub.register_rpc(Arc::new(TermRpc(t)));
     browser::start(&hub);
 }
