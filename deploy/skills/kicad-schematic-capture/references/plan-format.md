@@ -23,7 +23,7 @@ Units: **whole grid units = 1.27 mm (50 mil)**, x right, y **down**. `{pins: "Li
 
 ## Wires, power, labels & flags
 - **wires**: `[["C1.1","C2.1"], ["C2.1",[84,42],"U1.4"], [[40,77],[62,77],"U1.16"]]`. Auto square corners & junction dots (crossings don't connect). End **at** pin tips (never over a pin); no collinear overlaps; avoid symbol bodies/text.
-- **power**: `[{"pin":"C1.2","net":"GND"}, {"pin":"U3.2","net":"GND","stub":3,"drop":2}, {"at":[40,38],"net":"VBUS"}]` or short map `{"C1.2":"GND"}`. Ground/negative rails point down, others up. Uses `power:<net>` if present else generic rail symbol. Leave 4 units free above rails / below GND.
+- **power**: `[{"pin":"C1.2","net":"GND"}, {"pin":"U3.2","net":"GND","stub":3,"drop":2}, {"at":[40,38],"net":"VBUS"}]` or short map `{"C1.2":"GND"}`. Ground/negative rails point down, others up; side pins use an L-stub (`stub` & `drop` default to 2). Uses `power:<net>` if present else generic rail symbol. Leave 4 units free above rails / below GND.
 - **labels**: `[{"pin":"U1.1","net":"UART_TX","stub":4}, {"at":[112,58],"net":"I2C_SDA","dir":"right"}]` or short map `{"U1.1":"UART_TX"}`. Text length ≈ `0.9 × chars` units. **Never `global_label`** (`"global": true` rejected). Always local; match names on both ends; rails use `power`, never labels. Buses (`bus`/`bus_entry`) & hierarchical interfaces (`sheet`/`hierarchical_label`) are applied via separate KiCad ops outside `plan.json` and re-checked with `audit` + `nets`.
 - **flags**: `[x, y]` on a **free wire stretch** (not on a power-symbol pin, 4 units free above), only for nets flagged `needs_pwr_flag`.
 

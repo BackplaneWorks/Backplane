@@ -68,7 +68,7 @@ PCBServer.PostProcess; Board.GraphicallyInvalidate;
 
 ## Rules, DRC & processes
 - Rules (`eRuleObject`): `Name`, `RuleKind` (`eRule_Clearance`, `eRule_ShortCircuit`, `eRule_MaxMinWidth`, `eRule_MaxMinHoleSize`, `eRule_HoleToHoleClearance`), `Enabled`, `DRCEnabled`, `IsUnary`, `Descriptor`, `Scope1Includes(P)`, `CheckBinaryScope(P1,P2)`, `ActualCheck(P1,P2|nil)` → `IPCB_Violation` (`Descriptor`, `Rule`, `Primitive1`, `Primitive2`). Skip `InPolygon` pour regions (keep tracks).
-- Processes (`ResetParameters; AddStringParameter(K,V); RunProcess('Server:Process');`, defs in `<Altium>\System\*.rcs`):
+- Processes (`ResetParameters; AddStringParameter(K,V); RunProcess('Server:Process');` — acts on the **focused** document unless its parameters name one; defs in `<Altium>\System\*.rcs`):
   - `WorkspaceManager:GenerateReport` `Action=Run|ObjectKind=OutputBatch|OutputMedium=<container>` — headless Gerber/drill/ODB (~3s; avoid `OpenOutput<N>=1`).
   - `WorkspaceManager:Print` `Action=PublishToPDF|ObjectKind=OutputBatch|OutputMedium=PDF|DisableDialog=True` — broken headlessly.
   - `WorkspaceManager:Compare` `ObjectKind=Project|Action=UpdateMe` (board front; sch: `Action=UpdateOther|Index=1`) — modal ECO (`pcb_update_from_sch.pas`).
