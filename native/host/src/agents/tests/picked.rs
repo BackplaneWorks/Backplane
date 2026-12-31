@@ -55,6 +55,27 @@ async fn same_twice(name: &str, before: &[(&str, &str)], after: &[(&str, &str)])
         for t in ["kicad_edit", "viewer_render"] { assert!(tools.iter().any(|x| x == t), "{n}: {t}") }
     }
 }
+/// A thread that names no model gets the text of the model its CLI runs, the same at its second start; where that is not known, and in a session from before, the long one.
+#[tokio::test(flavor = "multi_thread")] async fn no_model_named_means_the_one_the_account_runs() {
+    let sd = dir("pick-model-bin"); script(&sd, "claude", KEEPS);
+    let inv = |label: &str| json!({"$":"SettingSet","key":"accounts.inventory","value":json!({"profiles":[{"id":"a1","provider":"claude","state":"connected","epoch":1,"catalog":[{"id":"default","label":label},{"id":"opus"}]}]}).to_string(),"at":1700000003});
+    let bind = json!({"$":"SettingSet","key":format!("account.thread.{T1}.claude"),"value":json!({"id":"a1","epoch":1}).to_string(),"at":1700000003});
+    let (hub, ag, _h, work) = start("pick-model", |w| { put(w, "Cargo.toml", "[package]"); base_log(w, 1, &lines(&[inv("Default (recommended) \u{b7} claude-opus-5-6"), bind])) }, |_| Cli::standin(&sd)).await;
+    let cwd = work.to_string_lossy().into_owned(); let short = |p: &str| p.contains("<runtime>") && !p.contains("<backplane_user_input>");
+    assert!(short(&ag.prompt_for(T1, &cwd).await), "the account's default is a frontier model");
+    ag.pick_at_start(T1, &cwd, "", ("claude", ""), "a1", true).await;
+    assert_eq!(ag.world().await.setting(&crate::agents::pick::key(T1)), "code|claude|claude-opus-5-6");
+    let one = ag.prompt_for(T1, &cwd).await;
+    // the account's default becomes another model, and the session goes on: the same bytes
+    hub.commit(&inv("Default (recommended) \u{b7} claude-haiku-4-5")).await.unwrap(); hub.commit(&json!({"$":"SessionSet","id":T1,"session":"s1","at":1700000006})).await.unwrap();
+    ag.pick_at_start(T1, &cwd, "s1", ("claude", ""), "a1", true).await; assert_eq!(ag.prompt_for(T1, &cwd).await, one);
+    // a new session is chosen for anew; a session with nothing kept has the long text it began with
+    hub.commit(&json!({"$":"SessionSet","id":T1,"session":"","at":1700000007})).await.unwrap(); ag.pick_at_start(T1, &cwd, "", ("claude", ""), "a1", true).await;
+    assert!(!short(&ag.prompt_for(T1, &cwd).await));
+    hub.commit(&inv("Default (recommended) \u{b7} claude-opus-5-6")).await.unwrap(); hub.commit(&json!({"$":"SettingSet","key":crate::agents::pick::key(T1),"value":"","at":1700000008})).await.unwrap();
+    hub.commit(&json!({"$":"SessionSet","id":T1,"session":"s-old","at":1700000009})).await.unwrap(); assert!(!short(&ag.prompt_for(T1, &cwd).await));
+    ag.shutdown();
+}
 /// A mail run starts without CAD text, CAD schemas and Backplane's plugins; a skill the message names is read from its file, and every tool stays listed.
 #[tokio::test(flavor = "multi_thread")] async fn a_mail_run_starts_without_the_cad_texts() {
     let sd = dir("pick-mail-bin"); script(&sd, "claude", &KEEPS.replacen("last=\"\";", "printf '%s\\n' \"$@\" > \"$0.a$n\"; last=\"\";", 1).replacen("*'\"type\":\"user\"'*)", "*'\"type\":\"user\"'*) printf '%s\\n' \"$l\" > \"$0.l$n\";", 1));

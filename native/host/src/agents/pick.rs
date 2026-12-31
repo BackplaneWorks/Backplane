@@ -2,6 +2,7 @@
 //! that changed between two turns would change the start of every request, and the provider would read the whole conversation anew instead of
 //! from its cache. A thread whose session began before there was such a record goes on as it did then: no record is the choice with nothing set.
 use super::prompt;
+use serde_json::{json, Value};
 use std::path::Path;
 
 pub const KEY: &str = "prompt.pick.";
@@ -14,11 +15,22 @@ pub struct Pick {
     pub code: bool,
     /// The empty folder or the intent file asked for the CAD text: it stays when the folder fills with code or the file changes.
     pub hw: bool,
+    /// For a thread that names no model: the provider and the model its CLI was going to run, where that could be known ("" else).
+    pub provider: String,
+    pub model: String,
 }
 impl Pick {
     /// The setting's value; "" when nothing is set (no event is written for it).
-    pub fn text(&self) -> String { if self.code { "code".into() } else if self.hw { "hw".into() } else { String::new() } }
-    pub fn read(s: &str) -> Pick { Pick { code: s == "code", hw: s == "hw" } }
+    pub fn text(&self) -> String {
+        let kind = if self.code { "code" } else if self.hw { "hw" } else { "" };
+        if !self.model.is_empty() { format!("{kind}|{}|{}", self.provider, self.model) } else { kind.into() }
+    }
+    pub fn read(s: &str) -> Pick {
+        let mut p = s.splitn(3, '|'); let kind = p.next().unwrap_or("");
+        Pick { code: kind == "code", hw: kind == "hw", provider: p.next().unwrap_or("").into(), model: p.next().unwrap_or("").into() }
+    }
+    /// The model the text is chosen by: the thread's own; it names none: the one kept for this provider.
+    pub fn runs<'a>(&'a self, provider: &str, model: &'a str) -> &'a str { if model.is_empty() && self.provider == provider { &self.model } else { model } }
     /// The choice in force: the one kept; none kept in a session under way: the one with nothing set; before a session: what it would be now.
     pub fn now(kept: &str, begun: bool, fresh: impl FnOnce() -> Pick) -> Pick { if begun || !kept.is_empty() { Pick::read(kept) } else { fresh() } }
     /// Chosen from the project's folder as it is now. Reads the disk.
@@ -26,7 +38,7 @@ impl Pick {
         let cad = prompt::read_cad(main);
         let code = cad.code;
         let designs = cad.has_kicad() || cad.has_altium() || !cad.canonical.pro.is_empty() || prompt::has_mech_files(main);
-        Pick { code, hw: !code && !designs && (!is_bot && prompt::is_greenfield_project(main) || prompt::intent_md_has_hardware_intent(main)) }
+        Pick { code, hw: !code && !designs && (!is_bot && prompt::is_greenfield_project(main) || prompt::intent_md_has_hardware_intent(main)), ..Pick::default() }
     }
 }
 
@@ -59,14 +71,54 @@ pub fn is_code(root: &Path) -> bool {
     manifest
 }
 
+/// The model a picker's label of Claude's default names: "Default (recommended) · claude-opus-5-6".
+fn of_label(about: &Value) -> String {
+    about["claude"]["labels"]["default"].as_str().and_then(|l| l.rsplit_once(" \u{b7} ")).map(|x| x.1.trim()).filter(|m| m.starts_with("claude-") && !m.contains(char::is_whitespace)).unwrap_or("").into()
+}
+/// The model the settings files Claude reads name, the closest first: a file's `ANTHROPIC_MODEL`, then `env`'s (this process's), then a file's `model`.
+fn of_settings(files: &[std::path::PathBuf], env: &str) -> String {
+    let vs: Vec<Value> = files.iter().filter_map(|f| serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()).collect();
+    let one = |s: Option<&str>| s.map(str::trim).filter(|m| !m.is_empty() && *m != "default").map(str::to_string);
+    vs.iter().find_map(|v| one(v["env"]["ANTHROPIC_MODEL"].as_str())).or_else(|| one(Some(env))).or_else(|| vs.iter().find_map(|v| one(v["model"].as_str()))).unwrap_or_default()
+}
+
 impl super::Agents {
+    /// The model a thread that names none will run, "" where it cannot be known. `account`: the saved account it runs under ("": the CLI's own login), whose
+    /// default is the one its own catalog names; `isolated`: Claude does not read the person's settings.
+    async fn default_model(&self, provider: &str, cwd: &str, account: &str, isolated: bool) -> String {
+        if provider != "claude" { return String::new() }
+        if !account.is_empty() {
+            let inv: Value = serde_json::from_str(&self.world().await.setting("accounts.inventory")).unwrap_or_default();
+            let row = inv["profiles"].as_array().into_iter().flatten().find(|p| p["id"] == account && p["provider"] == "claude").and_then(|p| p["catalog"].as_array()?.iter().find(|c| c["id"] == "default").cloned());
+            return of_label(&json!({"claude":{"labels":{"default":row.unwrap_or_default()["label"]}}}))
+        }
+        if !isolated {
+            let live = !self.cli.test_mode();
+            let user = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|_| live).map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&self.host.user_home).join(".claude"));
+            let files = [Path::new(cwd).join(".claude/settings.local.json"), Path::new(cwd).join(".claude/settings.json"), user.join("settings.json")];
+            let env = if live { std::env::var("ANTHROPIC_MODEL").unwrap_or_default() } else { String::new() };
+            let set = tokio::task::spawn_blocking(move || of_settings(&files, &env)).await.unwrap_or_default();
+            if !set.is_empty() { return set }
+        }
+        of_label(&crate::settings::models::info_value()["about"])
+    }
+    /// The model the thread's instructions are chosen by: its own, or what its CLI runs when it names none (`Pick::now`'s rule for which answer counts).
+    pub(super) async fn model_that_runs(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> String {
+        if !model.is_empty() { return model.into() }
+        let (kept, begun, bound) = { let w = self.world().await; (w.setting(&key(th)).to_string(), w.threads.get(th).is_some_and(|t| !t.session.is_empty()), w.setting(&crate::settings::accounts::binding_key(th, provider)).to_string()) };
+        if begun || !kept.is_empty() { return Pick::read(&kept).runs(provider, "").into() }
+        let account = serde_json::from_str::<Value>(&bound).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
+        self.default_model(provider, cwd, &account, isolated).await
+    }
     /// Before a process starts: a new session is chosen for and the choice kept; one that is resumed keeps what it has.
-    pub(super) async fn pick_at_start(&self, th: &str, cwd: &str, session: &str) {
+    pub(super) async fn pick_at_start(&self, th: &str, cwd: &str, session: &str, (provider, model): (&str, &str), account: &str, isolated: bool) {
         if !session.is_empty() { return }
-        let is_bot = !self.world().await.bot(th).is_empty(); let cwd = cwd.to_string();
-        let new = tokio::task::spawn_blocking(move || Pick::of_folder(&crate::files::kicad::canonical::main_of(&cwd), is_bot)).await.unwrap_or_default().text();
+        let is_bot = !self.world().await.bot(th).is_empty(); let runs = if model.is_empty() { self.default_model(provider, cwd, account, isolated).await } else { String::new() }; let cwd = cwd.to_string();
+        let mut new = tokio::task::spawn_blocking(move || Pick::of_folder(&crate::files::kicad::canonical::main_of(&cwd), is_bot)).await.unwrap_or_default();
+        if !runs.is_empty() { new.provider = provider.into(); new.model = runs }
+        let new = new.text();
         if self.world().await.setting(&key(th)) != new {
-            let ev = serde_json::json!({"$":"SettingSet","key":key(th),"value":new,"at":super::now_s()});
+            let ev = json!({"$":"SettingSet","key":key(th),"value":new,"at":super::now_s()});
             if let Err(e) = self.hub.commit(&ev).await { eprintln!("agents: a thread's prompt choice was not kept: {e:#}") }
         }
     }
@@ -93,17 +145,28 @@ mod tests {
         assert!(!is_code(Path::new("/nowhere/at/all")));
     }
     #[test] fn a_choice_reads_back_and_nothing_set_is_no_value() {
-        for p in [Pick::default(), Pick { code: true, hw: false }, Pick { code: false, hw: true }] { assert_eq!(Pick::read(&p.text()), p) }
+        for p in [Pick::default(), Pick { provider: "claude".into(), model: "claude-opus-5-6".into(), ..Pick::default() }, Pick { code: true, provider: "claude".into(), model: "m|x".into(), ..Pick::default() }, Pick { code: true, ..Pick::default() }, Pick { hw: true, ..Pick::default() }] { assert_eq!(Pick::read(&p.text()), p) }
         assert_eq!(Pick::default().text(), "");
+    }
+    #[test] fn the_default_model_is_read_from_the_settings_and_the_label() {
+        let label = |l: &str| of_label(&json!({"claude":{"labels":{"default":l}}}));
+        assert_eq!(label("Default (recommended) \u{b7} claude-opus-5-6"), "claude-opus-5-6");
+        for l in ["Claude Code's own default", "Default \u{b7} the best model", ""] { assert_eq!(label(l), "", "{l}") }
+        let d = crate::plat::tmp::dir("pick-settings"); let f = |n: &str| d.join(n);
+        put(&d, "near", r#"{"model":"default"}"#); put(&d, "far", r#"{"model":"sonnet"}"#); put(&d, "env", r#"{"model":"sonnet","env":{"ANTHROPIC_MODEL":"claude-opus-5-6"}}"#); put(&d, "bad", "{");
+        assert_eq!(of_settings(&[f("near"), f("bad"), f("none"), f("far")], ""), "sonnet"); assert_eq!(of_settings(&[f("far")], "opus"), "opus");
+        assert_eq!(of_settings(&[f("env")], "haiku"), "claude-opus-5-6"); assert_eq!(of_settings(&[f("near")], ""), "");
+        let p = Pick { provider: "claude".into(), model: "claude-opus-5-6".into(), ..Pick::default() };
+        assert_eq!((p.runs("claude", ""), p.runs("codex", ""), p.runs("claude", "haiku")), ("claude-opus-5-6", "", "haiku"));
     }
     #[test] fn the_intent_file_counts_unless_the_project_is_plainly_code() {
         const HW: &str = "# Goal\nA KiCad PCB with an RP2040.\n";
         assert!(prompt::has_hardware_intent(HW));
         let d = crate::plat::tmp::dir("pick-intent"); put(&d, ".backplane/intent.md", HW); put(&d, "notes.txt", "x");
-        assert_eq!(Pick::of_folder(&d.to_string_lossy(), false), Pick { code: false, hw: true }, "only its intent file");
+        assert_eq!(Pick::of_folder(&d.to_string_lossy(), false), Pick { hw: true, ..Pick::default() }, "only its intent file");
         let c = crate::plat::tmp::dir("pick-intent-code"); put(&c, ".backplane/intent.md", HW); put(&c, "Cargo.toml", "[package]");
-        assert_eq!(Pick::of_folder(&c.to_string_lossy(), false), Pick { code: true, hw: false });
+        assert_eq!(Pick::of_folder(&c.to_string_lossy(), false), Pick { code: true, ..Pick::default() });
         let e = crate::plat::tmp::dir("pick-empty");
-        assert_eq!((Pick::of_folder(&e.to_string_lossy(), false), Pick::of_folder(&e.to_string_lossy(), true)), (Pick { code: false, hw: true }, Pick::default()), "an empty folder, and a bot's");
+        assert_eq!((Pick::of_folder(&e.to_string_lossy(), false), Pick::of_folder(&e.to_string_lossy(), true)), (Pick { hw: true, ..Pick::default() }, Pick::default()), "an empty folder, and a bot's");
     }
 }
