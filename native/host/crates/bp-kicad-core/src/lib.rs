@@ -19,6 +19,7 @@ pub mod ksim_wave;
 pub mod locks;
 pub mod mem;
 pub mod mesh;
+pub mod meshpack;
 pub mod nng;
 pub mod plot;
 pub mod png;

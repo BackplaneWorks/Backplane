@@ -10,6 +10,7 @@ use crate::i18n::{t, tf, trs};
 use super::raster;
 #[cfg(test)] use super::raster::render;
 #[path = "../../../host/crates/bp-kicad-core/src/unfold.rs"] #[allow(dead_code)] mod unfold;
+#[path = "../../../host/crates/bp-kicad-core/src/meshpack.rs"] #[allow(dead_code)] mod meshpack;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Condvar, Mutex};
 
 pub const MAX_TRIANGLES: usize = (64 << 20) / 84;
@@ -395,18 +396,47 @@ pub fn read_frame(b: &[u8]) -> Option<Vec<(String, Item)>> {
     Some(read_frame_ref(b)?.into_iter().map(|(k, v)| (k.to_string(), v.into_owned())).collect())
 }
 #[derive(Debug, PartialEq)]
-pub enum SolidFrame { Model(String, Mesh), /// why there is no model (the hub's `none`), its `retryable` flag and its `big` one (refused for its
+pub enum SolidFrame { Model(String, Arc<Mesh>), /// why there is no model (the hub's `none`), its `retryable` flag and its `big` one (refused for its
     /// size, so the page offers "Load it anyway"); the previous model stays
     Note(String, String, Option<bool>, bool), Bad(String),
     /// the parts of the model start again: `of` instances will come
     Parts(String, u32),
     /// one part model at its instances (placed), and how many instances have now come
-    Part(String, Mesh, u32),
+    Part(String, Arc<Mesh>, u32),
     /// what the hub is doing to make the model (`text`, "" when done), for how long already and about how long it took the last time (ms, 0 unknown)
     Stage(String, String, u64, u64) }
 pub(crate) fn is_solid_key(k: &str) -> bool { k.starts_with("2|") || k.starts_with("3|") || k.starts_with("4|") }
 /// A solid frame as the page uses it; None when the bytes are not a solid frame at all.
 pub fn parse_frame(b: &[u8]) -> Option<SolidFrame> {
+    parse_with_cache(b, None)
+}
+
+// The hub replays layers after a switch or edit. Keep only weak references so
+// the page still controls mesh lifetimes. Reusing its Arc also preserves the
+// GPU upload and the CPU drawer's incremental prefix. Hash the entire frame:
+// placements, face boundaries and picking refs all affect the decoded mesh.
+#[derive(Default)]
+struct MeshCache(std::collections::HashMap<[u8; 32], std::sync::Weak<Mesh>>);
+impl MeshCache {
+    fn decode(cache: Option<&mut Self>, frame: &[u8], build: impl FnOnce() -> Result<Mesh, String>) -> Result<Arc<Mesh>, String> {
+        let Some(cache) = cache else { return build().map(Arc::new) };
+        let digest = ring::digest::digest(&ring::digest::SHA256, frame);
+        let id: [u8; 32] = digest.as_ref().try_into().unwrap();
+        if let Some(mesh) = cache.0.get(&id).and_then(std::sync::Weak::upgrade) {
+            return Ok(mesh);
+        }
+        let mesh = Arc::new(build()?);
+        const LIMIT: usize = 4096;
+        if cache.0.len() >= LIMIT {
+            cache.0.retain(|_, m| m.strong_count() > 0);
+            if cache.0.len() >= LIMIT { cache.0.clear(); }
+        }
+        cache.0.insert(id, Arc::downgrade(&mesh));
+        Ok(mesh)
+    }
+}
+
+fn parse_with_cache(b: &[u8], cache: Option<&mut MeshCache>) -> Option<SolidFrame> {
     let f = read_frame_ref(b)?;
     let get = |k: &str| f.iter().find(|(n, _)| *n == k).map(|(_, v)| v);
     let key = match get("key") { Some(ItemRef::Text(k)) => *k, _ => return None };
@@ -421,29 +451,48 @@ pub fn parse_frame(b: &[u8]) -> Option<SolidFrame> {
         return Some(SolidFrame::Stage(key, (*text).to_string(), ms("ms"), ms("about")))
     }
     if let Some(ItemRef::Parts(of)) = get("parts") { return Some(SolidFrame::Parts(key, *of)) }
+    // meshes the hub packed for this window (`pack: true`, hub.rs): the frame's bytes are read as the mesh they stand for
+    let packed = matches!(get("packed"), Some(ItemRef::Int(1)));
+    let count = match get("n") { Some(ItemRef::Int(n)) if *n >= 0 && *n as usize <= MAX_TRIANGLES => *n as u32, _ => 0 };
+    let bytes = |k: &str, un: &dyn Fn(&[u8]) -> Option<Vec<u8>>| match get(k) {
+        Some(ItemRef::Bytes(b)) if packed => un(b).map(|b| Some(std::borrow::Cow::Owned(b))),
+        Some(ItemRef::Bytes(b)) => Some(Some(std::borrow::Cow::Borrowed(*b))),
+        _ => Some(None),
+    };
+    /* i18n-ok: the note is drawn through note_words */ let invalid = || "Invalid or oversized model".to_string();
+    let unpack = || bytes("mesh", &|b| meshpack::unpack(count, b)).flatten().ok_or_else(invalid);
     if let Some(ItemRef::Text(_id)) = get("part") {
-        /* i18n-ok: the note is drawn through note_words */ let (Some(ItemRef::Bytes(mesh)), Some(ItemRef::Bytes(at))) = (get("mesh"), get("at")) else { return Some(SolidFrame::Bad("part without its model".into())) };
+        /* i18n-ok: the note is drawn through note_words */ let (Some(ItemRef::Bytes(_)), Some(ItemRef::Bytes(at))) = (get("mesh"), get("at")) else { return Some(SolidFrame::Bad("part without its model".into())) };
         /* i18n-ok: the note is drawn through note_words */ let n = match get("n") { Some(ItemRef::Int(n)) if *n > 0 => *n as usize, _ => return Some(SolidFrame::Bad("missing triangle count".into())) };
         let done = match get("done") { Some(ItemRef::Int(d)) if *d >= 0 => (*d).min(u32::MAX as i64) as u32, _ => 0 };
         let runs = match get("faces") { Some(ItemRef::Bytes(b)) => *b, _ => &[] };
         // each instance's reference (one an instance, or none of them: a list of another length names nothing)
         let refs: Vec<String> = match get("refs") { Some(ItemRef::Array(a)) if a.len().saturating_mul(48) == at.len() => a.iter().map(|r| match r { ItemRef::Text(t) => (*t).to_string(), _ => String::new() }).collect(), _ => Vec::new() };
-        return Some(match decode_part_faces(n, mesh, at, runs) { Ok(mut m) => { m.refs = refs; SolidFrame::Part(key, m, done) } Err(e) => SolidFrame::Bad(e) })
+        return Some(match MeshCache::decode(cache, b, || {
+            let mut m = decode_part_faces(n, &unpack()?, at, runs)?;
+            m.refs = refs;
+            Ok(m)
+        }) { Ok(m) => SolidFrame::Part(key, m, done), Err(e) => SolidFrame::Bad(e) })
     }
-    let Some(ItemRef::Bytes(mesh)) = get("mesh") else { return None }; // a note about the parts is not a model
+    let Some(ItemRef::Bytes(_)) = get("mesh") else { return None }; // a note about the parts is not a model
     let count = match get("n") { Some(ItemRef::Int(n)) if *n >= 0 => *n as usize, _ => 0 };
     let runs = match get("faces") { Some(ItemRef::Bytes(b)) => *b, _ => &[] };
-    let whole = match get("same") {
-        Some(ItemRef::Bytes(same)) => match unfold::unfold(&unfold::Short { n: count as u32, d: mesh.to_vec(), faces: runs.to_vec(), same: same.to_vec() }, MAX_TRIANGLES) {
-            Some(w) => Some(w),
-            /* i18n-ok: the note is drawn through note_words */ None => return Some(SolidFrame::Bad("Invalid or oversized model".into())),
-        },
-        _ => None,
-    };
-    let (n, mesh, runs) = whole.as_ref().map_or((count, *mesh, runs), |(n, d, f)| (*n as usize, d.as_slice(), f.as_slice()));
-    /* i18n-ok: the note is drawn through note_words */ if n == 0 { return Some(SolidFrame::Bad("missing triangle count".into())) }
-    let without = match get("without") { Some(ItemRef::Text(w)) => LeftOut::of(w), _ => LeftOut::Nothing };
-    Some(match decode_mesh_faces(n, mesh, runs) { Ok(mut m) => { m.without = without; SolidFrame::Model(key, m) } Err(e) => SolidFrame::Bad(e) })
+    Some(match MeshCache::decode(cache, b, || {
+        let mesh = unpack()?;
+        let whole = match bytes("same", &meshpack::unpack_same).ok_or_else(invalid)? {
+            Some(same) => match unfold::unfold(&unfold::Short { n: count as u32, d: mesh.to_vec(), faces: runs.to_vec(), same: same.to_vec() }, MAX_TRIANGLES) {
+                Some(w) => Some(w),
+                None => return Err(invalid()),
+            },
+            _ => None,
+        };
+        let (n, mesh, runs) = whole.as_ref().map_or((count, &*mesh, runs), |(n, d, f)| (*n as usize, d.as_slice(), f.as_slice()));
+        /* i18n-ok: the note is drawn through note_words */ if n == 0 { return Err("missing triangle count".into()) }
+        let without = match get("without") { Some(ItemRef::Text(w)) => LeftOut::of(w), _ => LeftOut::Nothing };
+        let mut m = decode_mesh_faces(n, mesh, runs)?;
+        m.without = without;
+        Ok(m)
+    }) { Ok(m) => SolidFrame::Model(key, m), Err(e) => SolidFrame::Bad(e) })
 }
 
 // ---- the camera: free orbit ------------------------------------------------------------------------------------
@@ -644,12 +693,12 @@ impl Scene {
     /// One frame onto the scene: whether the model changed (and whether the board did, and the parts started again), or a message for the page.
     fn take(&mut self, f: SolidFrame, board: &mut bool, reset: &mut bool) -> Result<bool, SolidFrame> {
         match f {
-            SolidFrame::Model(key, m) => { self.key = key; self.board = Some(Arc::new(m)); self.parts.clear(); self.done = 0; self.of = 0; *board = true; *reset = true; Ok(true) }
+            SolidFrame::Model(key, m) => { self.key = key; self.board = Some(m); self.parts.clear(); self.done = 0; self.of = 0; *board = true; *reset = true; Ok(true) }
             SolidFrame::Parts(key, of) => {
                 if key != self.key && self.board.is_some() { return Ok(false) } // another model's parts: not under this board
                 self.key = key; self.parts.clear(); self.done = 0; self.of = of; *reset = true; Ok(true)
             }
-            SolidFrame::Part(key, m, done) => { if key != self.key { return Ok(false) } self.parts.push(Arc::new(m)); self.done = done.min(self.of.max(done)); Ok(true) }
+            SolidFrame::Part(key, m, done) => { if key != self.key { return Ok(false) } self.parts.push(m); self.done = done.min(self.of.max(done)); Ok(true) }
             SolidFrame::Note(key, why, retryable, big) => { if key != self.key { *self = Scene { key: key.clone(), ..Default::default() } } Err(SolidFrame::Note(key, why, retryable, big)) }
             other => Err(other),
         }
@@ -718,6 +767,12 @@ impl Drawer {
     /// The layers as one mesh for the CPU's drawing: the one made last when they are its layers, that one with the new layers appended when
     /// they are its layers and more (parts arriving: not every layer copied again a part), else made again.
     fn cpu_mesh(&mut self, model: &Layers) -> Option<Arc<Mesh>> {
+        // An ungrouped whole model already draws fully opaque to the fade
+        // system. Avoid duplicating its triangles, normals and colors.
+        if model.parts.is_empty() && let Some(board) = &model.board && board.groups.is_empty() {
+            self.cpu = None;
+            return Some(board.clone());
+        }
         let list = model.list();
         let same = |of: &[std::sync::Weak<Mesh>], n: usize| of.len() <= list.len() && n == of.len() && of.iter().zip(&list).all(|(w, l)| std::sync::Weak::as_ptr(w) == Arc::as_ptr(l.0));
         let made = self.cpu.as_ref().is_some_and(|(of, _)| same(of, list.len()));
@@ -746,7 +801,7 @@ impl Worker {
         let slot: Arc<(Mutex<Pending>, Condvar)> = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let ticket = Arc::new(AtomicU64::new(0));
         let (s2, g2) = (slot.clone(), ticket.clone());
-        std::thread::Builder::new().name("solid-render".into()).spawn(move || { let (mut drawer, mut scene) = (Drawer::default(), Scene::default()); loop {
+        std::thread::Builder::new().name("solid-render".into()).spawn(move || { let (mut drawer, mut scene, mut cache) = (Drawer::default(), Scene::default(), MeshCache::default()); loop {
             let (frames, render) = { let (m, cv) = &*s2; let mut p = m.lock().unwrap_or_else(|e| e.into_inner());
                 while p.frames.is_empty() && p.render.is_none() && !p.shutdown && !p.forget { p = cv.wait(p).unwrap_or_else(|e| e.into_inner()); }
                 if p.shutdown { return }
@@ -755,7 +810,7 @@ impl Worker {
             let (mut changed, mut board, mut reset) = (false, false, false);
             for bytes in &frames {
                 if bytes.len() > BUILDING_BYTES { if let Some(k) = peek_key(bytes) { if tx.send_blocking(Msg::Building(k)).is_err() { return } } }
-                let Some(f) = parse_frame(bytes) else { continue };
+                let Some(f) = parse_with_cache(bytes, Some(&mut cache)) else { continue };
                 match scene.take(f, &mut board, &mut reset) { Ok(c) => changed |= c, Err(f) => if tx.send_blocking(Msg::Mesh(f)).is_err() { return } }
             }
             if changed {
@@ -943,6 +998,20 @@ impl SolidCore {
 
     fn apply_scene(&mut self, key: String, mesh: Option<Arc<Layers>>, board: bool, reset: bool, groups: usize, done: u32, of: u32, panel_wh: (f32, f32)) -> SceneResult {
         if key != self.key { self.switch_source_reset(); }
+        // A replay of the same whole model can keep its settled pixels.
+        // Layered models may still be fading. Resizes are handled in render().
+        if board && key == self.key && self.restored.is_none()
+            && self.image_view_rev == self.view_rev && self.latest == self.on_screen
+            && !self.asked_draft && self.image_size == self.asked
+            && image_matches_key(&key, &self.image_key, self.image.is_some())
+            && let (Some(old), Some(new)) = (&self.mesh, &mesh)
+            && old.parts.is_empty() && new.parts.is_empty()
+            && let (Some(a), Some(b)) = (&old.board, &new.board)
+            && Arc::ptr_eq(a, b)
+        {
+            self.parts = (done, of);
+            return SceneResult { clear_building_stage: true, clear_stage: true, clear_failed: true, clear_note: true, should_render: false, notify: true };
+        }
         // a model brought back stays until the hub's stream of it has caught up (no parts going and fading in again)
         if key == self.key && let Some(g) = self.restored {
             if groups < g && !(of > 0 && done >= of) && mesh.is_some() {
@@ -1558,7 +1627,7 @@ mod tests {
         assert!(!super::note_keeps_model("", "2|/b|"));
     }
     // not `use super::*`: that glob brings gpui's own `test` attribute macro into scope and #[test] then expands into itself
-    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, LeftOut, Mesh, Scene, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part, unfold};
+    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, LeftOut, Mesh, Scene, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part, meshpack, unfold};
     use std::sync::Arc;
     
     fn put(out: &mut Vec<u8>, mut v: u32) { loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { out.push(b); return } out.push(b | 0x80); } }
@@ -1633,6 +1702,78 @@ mod tests {
     fn parts_frame(key: &str, of: u8) -> Vec<u8> { let mut f = vec![0xa2]; cbor_text(&mut f, "key"); cbor_text(&mut f, key); cbor_text(&mut f, "parts"); f.push(0xa2); cbor_text(&mut f, "of"); f.push(of); cbor_text(&mut f, "rev"); cbor_text(&mut f, "1.2.3"); f }
     const ID: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     fn at(m: &Mesh, d: [f32; 3]) -> Arc<Mesh> { let mut m = m.clone(); for t in &mut m.tris { for k in 0..9 { t[k] += d[k % 3] } } m.center = add(m.center, d); Arc::new(m) }
+    #[test]
+    fn replay_reuses_only_live_identical_layers() {
+        let mut cache = super::MeshCache::default();
+        let mut frame = part_frame("2|b|", &cube(), &[ID], 1);
+        frame[0] = 0xa7;
+        cbor_text(&mut frame, "refs"); frame.push(0x81); cbor_text(&mut frame, "R1");
+        let mut read = |bytes: &[u8]| {
+            let Some(SolidFrame::Part(_, mesh, _)) = super::parse_with_cache(bytes, Some(&mut cache)) else { panic!() };
+            mesh
+        };
+        let first = read(&frame);
+        assert!(Arc::ptr_eq(&first, &read(&frame)));
+        *frame.last_mut().unwrap() = b'2';
+        let edited = read(&frame);
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert_eq!(edited.refs, ["R2"]);
+        let weak = Arc::downgrade(&edited);
+        drop(edited);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(read(&frame).refs, ["R2"]);
+    }
+
+    #[test]
+    #[ignore = "manual timing with an optional bp-plot --frame file"]
+    fn measure_model_replay() {
+        let frame = std::env::var_os("BP_SOLID_FRAME").map(|f| std::fs::read(f).unwrap())
+            .unwrap_or_else(|| super::super::demo::sphere_frame(200_000).0);
+        let mut cache = super::MeshCache::default();
+        let start = std::time::Instant::now();
+        let Some(SolidFrame::Model(_, original)) = parse_frame(&frame) else { panic!() };
+        let baseline = start.elapsed();
+        let start = std::time::Instant::now();
+        let Some(SolidFrame::Model(_, first)) = super::parse_with_cache(&frame, Some(&mut cache)) else { panic!() };
+        let cold = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            let Some(SolidFrame::Model(_, next)) = super::parse_with_cache(&frame, Some(&mut cache)) else { panic!() };
+            assert!(Arc::ptr_eq(&first, &next));
+        }
+        let replay = start.elapsed() / 20;
+        let cam = Camera::fitted(&first);
+        let start = std::time::Instant::now();
+        let combined = Layers::of(Some(original), vec![]).unwrap().combined().unwrap();
+        let copy = start.elapsed();
+        let start = std::time::Instant::now();
+        let pixels = render(&combined, &cam, 800, 600, 1, &|| true).unwrap();
+        let draw = start.elapsed();
+        let layers = Layers::of(Some(first.clone()), vec![]).unwrap();
+        let start = std::time::Instant::now();
+        let shared = Drawer::default().cpu_mesh(&layers).unwrap();
+        let reuse = start.elapsed();
+        let start = std::time::Instant::now();
+        let current = render(&shared, &cam, 800, 600, 1, &|| true).unwrap();
+        let current_draw = start.elapsed();
+        assert!(pixels == current);
+        let mut core = super::SolidCore::new();
+        let Some(SolidFrame::Model(key, _)) = super::parse_with_cache(&frame, Some(&mut cache)) else { panic!() };
+        let show = |c: &mut super::SolidCore, m| {
+            c.apply_scene(key.clone(), Some(Arc::new(m)), true, true, 0, 0, 0, (800., 600.)).should_render
+        };
+        assert!(show(&mut core, layers));
+        let (_, _, _, rev, w, h) = core.prepare_render((800., 600., 1.), false, 1.).unwrap();
+        core.latest = 1;
+        assert!(core.apply_image(1, key.clone(), rev, super::to_image(current, w, h).unwrap(), w, h));
+        let start = std::time::Instant::now();
+        for _ in 0..20 {
+            let Some(SolidFrame::Model(_, next)) = super::parse_with_cache(&frame, Some(&mut cache)) else { panic!() };
+            assert!(!show(&mut core, Layers::of(Some(next), vec![]).unwrap()));
+        }
+        eprintln!("{} triangles, {} bytes, baseline {baseline:?}, cold {cold:?}, replay {replay:?}, copy {copy:?}, reuse {reuse:?}, render {draw:?} / {current_draw:?}, replay through scene {:?}", first.tris.len(), frame.len(), start.elapsed() / 20);
+    }
+
     #[test] fn a_model_with_its_equal_parts_once_reads_as_the_whole_one() {
         let vu = |o: &mut Vec<u8>, mut z: u32| { while z >= 128 { o.push((z & 127) as u8 | 128); z >>= 7 } o.push(z as u8) };
         let mut mesh = vec![]; vu(&mut mesh, 0xff0000); for v in [0i32, 0, 0, 5000, 0, 0, -5000, 7000, 90] { vu(&mut mesh, ((v << 1) ^ (v >> 31)) as u32) }
@@ -1649,10 +1790,26 @@ mod tests {
         assert!(matches!(&short, Some(SolidFrame::Model(_, m)) if m.tris.len() == 3), "{short:?}");
         assert_eq!(short, parse_frame(&frame(3, &d, &faces, None)));
         assert!(matches!(parse_frame(&frame(0, &[], &[], Some(&same[..40]))), Some(SolidFrame::Bad(_))));
+        // the same frames with their meshes packed; cut, they are no model
+        let packed = |mut f: Vec<u8>| { f[0] += 1; cbor_text(&mut f, "packed"); f.push(1); f };
+        let (pd, ps) = (meshpack::pack(3, &d, &faces).unwrap(), meshpack::pack_same(&same).unwrap());
+        assert_eq!(parse_frame(&packed(frame(3, &pd, &faces, None))), short);
+        let indexed = packed(frame(0, &meshpack::pack(0, &[], &[]).unwrap(), &[], Some(&ps)));
+        let mut cache = super::MeshCache::default();
+        let first = super::parse_with_cache(&indexed, Some(&mut cache));
+        assert_eq!(first, short);
+        let replay = super::parse_with_cache(&indexed, Some(&mut cache));
+        assert!(matches!((first, replay), (Some(SolidFrame::Model(_, a)), Some(SolidFrame::Model(_, b))) if Arc::ptr_eq(&a, &b)));
+        let at: Vec<u8> = ID.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let part = |mesh: &[u8]| { let mut f = frame(3, mesh, &faces, None); f[0] += 2; cbor_text(&mut f, "part"); cbor_text(&mut f, "step1"); cbor_text(&mut f, "at"); bytes(&mut f, &at); f };
+        assert!(matches!(parse_frame(&part(&d)), Some(SolidFrame::Part(..)))); assert_eq!(parse_frame(&packed(part(&pd))), parse_frame(&part(&d)));
+        for bad in [packed(frame(3, &pd[..pd.len() - 1], &faces, None)), packed(frame(3, &d, &faces, None)), packed(frame(0, &[], &[], Some(&ps[..40]))), packed(part(&pd[..9]))] { assert!(matches!(parse_frame(&bad), Some(SolidFrame::Bad(_)))) }
     }
     #[test] fn the_cpu_mesh_grows_by_the_parts_that_came_and_is_the_same_as_made_whole() {
         let m = mesh(); let (a, b, c) = (at(&m, [0.0; 3]), at(&m, [3.0, 0.0, 0.0]), at(&m, [0.0, 7.0, 0.0]));
         let mut d = Drawer::default();
+        let single = Layers::of(Some(a.clone()), vec![]).unwrap();
+        assert!(Arc::ptr_eq(&a, &d.cpu_mesh(&single).unwrap()));
         let made = d.cpu_mesh(&Layers::of(None, vec![a.clone(), b.clone()]).unwrap()).unwrap();
         let grown = Layers::of(None, vec![a.clone(), b.clone(), c.clone()]).unwrap();
         let now = d.cpu_mesh(&grown).unwrap();
@@ -1684,8 +1841,8 @@ mod tests {
         let Some(SolidFrame::Part(_, lone, _)) = parse_frame(&g) else { panic!() }; assert!(lone.refs.is_empty());
         // the board: a slab under the first instance and one off to the side
         let m = mesh(); let board = { let mut b = (*at(&m, [0.0, 0.0, -20.0])).clone(); let side = at(&m, [60.0, 0.0, -20.0]); b.tris.extend_from_slice(&side.tris); b.normals.extend_from_slice(&side.normals); b.colors.extend_from_slice(&side.colors); b.center = [35.0, -5.0, -15.0]; b.radius = 60.0; Arc::new(b) };
-        let l = Layers::of(Some(board.clone()), vec![Arc::new(part)]).unwrap();
-        assert!(has_refs(&l) && !has_refs(&Layers::of(None, vec![Arc::new(lone)]).unwrap()), "only a model that names its parts is picked on");
+        let l = Layers::of(Some(board.clone()), vec![part]).unwrap();
+        assert!(has_refs(&l) && !has_refs(&Layers::of(None, vec![lone]).unwrap()), "only a model that names its parts is picked on");
         let down = [0.0, 0.0, -1.0];
         assert_eq!(pick(&l, [5.0, -5.0, 100.0], down), Some("R1".into()), "the part, though the board is under it");
         assert_eq!(pick(&l, [35.0, -5.0, 100.0], down), Some("U2".into()), "the second instance of the same model is its own part");
@@ -1753,6 +1910,24 @@ mod tests {
             assert_eq!(got, vec![((400,300),1),((600,450),1),((400,300),1),((800,600),1),((800,600),0),((500,375),1),((700,525),1),((400,300),1)]);
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });
+    }
+    #[test]
+    fn only_a_settled_unchanged_whole_model_keeps_its_pixels() {
+        let mut core = super::SolidCore::new();
+        let model = dummy_layers();
+        let show = |c: &mut super::SolidCore, m| {
+            c.apply_scene("2|demo".into(), Some(m), true, true, 0, 0, 0, (80., 60.)).should_render
+        };
+        assert!(show(&mut core, model.clone()));
+        let (key, _, _, rev, w, h) = core.prepare_render((80., 60., 1.), false, 1.).unwrap();
+        core.latest = 1;
+        assert!(core.apply_image(1, key, rev, dummy_img(w, h), w, h));
+        assert!(!show(&mut core, model.clone()));
+        core.bump_view();
+        assert!(show(&mut core, model));
+        core.latest = 2;
+        assert!(core.apply_image(2, core.key.clone(), core.view_rev, dummy_img(w, h), w, h));
+        assert!(show(&mut core, dummy_layers()));
     }
     #[test] fn a_cached_board_waits_for_a_visible_fallback_viewport() {
         let mut core = super::SolidCore::new();

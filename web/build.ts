@@ -554,7 +554,7 @@ async function buildInto(outDir: string): Promise<void> {
   const entrypoints = [join(SRC_DIR, "app.ts")];
   const wasmEntry = join(SRC_DIR, "wasm.ts");
   if (existsSync(wasmEntry)) entrypoints.push(wasmEntry);
-  const workerEntry = join(SRC_DIR, "viewers/mesh-worker.ts");
+  const workerEntry = join(SRC_DIR, "workers/mesh-worker.ts");
   if (existsSync(workerEntry)) entrypoints.push(workerEntry);
   // the side explorer's editor (CodeMirror 6, vendored): its own lazy chunk, loaded when a text file first opens
   const editorEntry = join(SRC_DIR, "viewers/editor.ts");

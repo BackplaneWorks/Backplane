@@ -2,6 +2,8 @@
 // Mirrors native/gpui/src/viewers/solid.rs (decode_mesh_faces, decode_part_faces)
 // and native/gpui/src/viewers/raster.rs (smooth_normals_in).
 
+import { unpackMesh, unpackSame } from "./mesh-pack";
+
 const MAX_TRIANGLES = Math.floor((64 << 20) / 84);
 const CREASE_COS = 0.574;
 
@@ -52,20 +54,6 @@ function decodeFaceIds(runs: Uint8Array | undefined, n: number): Int32Array | nu
     face++;
   }
   return pos === n ? out : null;
-}
-
-function cornerAngle(
-  ox: number, oy: number, oz: number,
-  ax: number, ay: number, az: number,
-  bx: number, by: number, bz: number
-): number {
-  const u1x = ax - ox, u1y = ay - oy, u1z = az - oz;
-  const u2x = bx - ox, u2y = by - oy, u2z = bz - oz;
-  const crx = u1y * u2z - u1z * u2y;
-  const cry = u1z * u2x - u1x * u2z;
-  const crz = u1x * u2y - u1y * u2x;
-  const d = u1x * u2x + u1y * u2y + u1z * u2z;
-  return Math.atan2(Math.sqrt(crx * crx + cry * cry + crz * crz), d);
 }
 
 function isUniformRigid(
@@ -122,15 +110,19 @@ export function computeSmoothNormals(
     const lenSq = nx * nx + ny * ny + nz * nz;
     const c0 = t * 3;
     if (lenSq > 1e-24) {
-      const inv = 1 / Math.sqrt(lenSq);
+      const area2 = Math.sqrt(lenSq);
+      const inv = 1 / area2;
       faceN[c0] = nx * inv;
       faceN[c0 + 1] = ny * inv;
       faceN[c0 + 2] = nz * inv;
+      // Reuse |e1 x e2| = area2 for all 3 corners: zero extra cross products, zero extra sqrt, and ang2 = PI - ang0 - ang1
+      const a0 = Math.atan2(area2, e1x * e2x + e1y * e2y + e1z * e2z);
+      const a1 = Math.atan2(area2, -(e1x * (cx - bx) + e1y * (cy - by) + e1z * (cz - bz)));
+      ang[c0] = a0;
+      ang[c0 + 1] = a1;
+      const a2 = Math.PI - a0 - a1;
+      ang[c0 + 2] = a2 > 0 ? a2 : 0;
     }
-
-    ang[c0] = cornerAngle(ax, ay, az, bx, by, bz, cx, cy, cz);
-    ang[c0 + 1] = cornerAngle(bx, by, bz, cx, cy, cz, ax, ay, az);
-    ang[c0 + 2] = cornerAngle(cx, cy, cz, ax, ay, az, bx, by, bz);
 
     for (let k = 0; k < 3; k++) {
       const c = c0 + k;
@@ -173,21 +165,38 @@ export function computeSmoothNormals(
     const k = c - t * 3;
     const fBase = t * 3;
     const ownX = faceN[fBase], ownY = faceN[fBase + 1], ownZ = faceN[fBase + 2];
+    const o = t * 9 + k * 3;
     const v = vid[c];
     const lo = start[v];
     const hi = start[v + 1];
+    const deg = hi - lo;
+    if (deg <= 1 || deg > 64 || ownX * ownX + ownY * ownY + ownZ * ownZ <= 0) {
+      out[o] = ownX;
+      out[o + 1] = ownY;
+      out[o + 2] = ownZ;
+      continue;
+    }
     let ax = 0, ay = 0, az = 0;
-    if (hi - lo <= 64 && ownX * ownX + ownY * ownY + ownZ * ownZ > 0) {
-      const ownFace = faces ? faces[t] : 0;
+    if (faces) {
+      const ownFace = faces[t];
+      for (let j = lo; j < hi; j++) {
+        const d = around[j];
+        const dt = (d / 3) | 0;
+        if (faces[dt] === ownFace) {
+          const dfBase = dt * 3;
+          const w = ang[d];
+          ax += faceN[dfBase] * w;
+          ay += faceN[dfBase + 1] * w;
+          az += faceN[dfBase + 2] * w;
+        }
+      }
+    } else {
       for (let j = lo; j < hi; j++) {
         const d = around[j];
         const dt = (d / 3) | 0;
         const dfBase = dt * 3;
         const fx = faceN[dfBase], fy = faceN[dfBase + 1], fz = faceN[dfBase + 2];
-        const blend = faces
-          ? faces[dt] === ownFace
-          : fx * ownX + fy * ownY + fz * ownZ >= CREASE_COS;
-        if (blend) {
+        if (fx * ownX + fy * ownY + fz * ownZ >= CREASE_COS) {
           const w = ang[d];
           ax += fx * w;
           ay += fy * w;
@@ -196,7 +205,6 @@ export function computeSmoothNormals(
       }
     }
     const accSq = ax * ax + ay * ay + az * az;
-    const o = t * 9 + k * 3;
     if (accSq > 1e-20) {
       const inv = 1 / Math.sqrt(accSq);
       out[o] = ax * inv;
@@ -525,22 +533,250 @@ export function decodePart(n: number, bytes: Uint8Array, atBytes: Uint8Array, ru
   return { positions, normals, colors, triCount: total };
 }
 
+export interface PackedSubBatch {
+  positions: Float32Array;
+  normals: Int16Array;
+  colors: Uint8Array;
+  vertCount: number;
+}
+
+export interface PackedBatch {
+  opaque: PackedSubBatch | null;
+  translucent: PackedSubBatch | null;
+}
+
+function packSnorm16(v: number): number {
+  const q = Math.round(v * 32767);
+  return q > 32767 ? 32767 : q < -32767 ? -32767 : q;
+}
+
+/**
+ * Split decoded triangles into opaque (TT == 0) and translucent (TT > 0) GPU-ready sub-batches
+ * off the main thread, quantizing normals to snorm16 (Int16Array, 50% smaller VRAM/upload) and
+ * expanding per-triangle colors to per-vertex RGBA Uint8Array.
+ */
+export function packGpuBatch(
+  positions: Float32Array,
+  normals: Float32Array,
+  triColors: Uint32Array
+): PackedBatch {
+  const count = triColors.length;
+  let solid = 0;
+  for (let i = 0; i < count; i++) if ((triColors[i] >>> 24) === 0) solid++;
+  // Most models fit one pass. In that case transfer the original position buffer.
+  const batch = (n: number): PackedSubBatch | null => n === 0 ? null : {
+    positions: n === count ? positions : new Float32Array(n * 9),
+    normals: new Int16Array(n * 9),
+    colors: new Uint8Array(n * 12),
+    vertCount: n * 3,
+  };
+  const opaque = batch(solid);
+  const translucent = batch(count - solid);
+  let oi = 0, ti = 0;
+  for (let t = 0; t < count; t++) {
+    const c = triColors[t];
+    const clear = c >>> 24;
+    const dst = clear ? translucent! : opaque!;
+    const index = clear ? ti++ : oi++;
+    if (dst.positions !== positions) {
+      for (let j = 0; j < 9; j++) dst.positions[index * 9 + j] = positions[t * 9 + j];
+    }
+    for (let j = 0; j < 9; j++) dst.normals[index * 9 + j] = packSnorm16(normals[t * 9 + j]);
+    for (let v = 0; v < 3; v++) {
+      const d = index * 12 + v * 4;
+      dst.colors[d] = c >>> 16;
+      dst.colors[d + 1] = c >>> 8;
+      dst.colors[d + 2] = c;
+      dst.colors[d + 3] = 255 - clear;
+    }
+  }
+  return { opaque, translucent };
+}
+
+/**
+ * Direct instanced decoder for solid frames carrying `same` (equal parts written once):
+ * skips unfold()'s varint re-encode/re-decode completely and computes smooth normals ONCE per
+ * template (when placements are uniform-scale rigid/reflected), stamping instances directly into
+ * the final output buffers.
+ */
+export function decodeSolidWithSame(
+  nLone: number,
+  lone: Uint8Array,
+  runs: Uint8Array | undefined,
+  same: Uint8Array
+) {
+  const bad = () => new Error("Invalid or oversized model");
+  if (nLone > MAX_TRIANGLES || lone.length < nLone * 10) throw bad();
+
+  const dv = new DataView(same.buffer, same.byteOffset, same.byteLength);
+  interface SameEntry {
+    tn: number;
+    places: number;
+    matsOff: number;
+    meshOff: number;
+    meshLen: number;
+    faceOff: number;
+    faceLen: number;
+  }
+  const entries: SameEntry[] = [];
+  let totalTris = nLone;
+  let at = 0;
+  while (at < same.length) {
+    if (at + 16 > same.length) throw bad();
+    const tn = dv.getUint32(at, true);
+    const places = dv.getUint32(at + 4, true);
+    const meshLen = dv.getUint32(at + 8, true);
+    const faceLen = dv.getUint32(at + 12, true);
+    at += 16;
+    if (tn === 0 || places === 0) throw bad();
+    totalTris += tn * places;
+    if (totalTris > MAX_TRIANGLES || at + places * 48 + meshLen + faceLen > same.length) throw bad();
+    const matsOff = at;
+    const meshOff = matsOff + places * 48;
+    const faceOff = meshOff + meshLen;
+    at = faceOff + faceLen;
+    for (let k = 0; k < places; k++) {
+      const mOff = matsOff + k * 48;
+      for (let i = 0; i < 12; i++) {
+        if (!Number.isFinite(dv.getFloat32(mOff + i * 4, true))) throw bad();
+      }
+    }
+    entries.push({ tn, places, matsOff, meshOff, meshLen, faceOff, faceLen });
+  }
+  if (totalTris === 0) throw bad();
+
+  const positions = new Float32Array(totalTris * 9);
+  const normals = new Float32Array(totalTris * 9);
+  const colors = new Uint32Array(totalTris);
+  let loX = Infinity, loY = Infinity, loZ = Infinity;
+  let hiX = -Infinity, hiY = -Infinity, hiZ = -Infinity;
+
+  let outTri = 0;
+  if (nLone > 0) {
+    const loneRes = decodeSolid(nLone, lone, runs);
+    positions.set(loneRes.positions, 0);
+    normals.set(loneRes.normals, 0);
+    colors.set(loneRes.colors, 0);
+    const loneLen = nLone * 9;
+    for (let i = 0; i < loneLen; i += 3) {
+      const x = loneRes.positions[i], y = loneRes.positions[i + 1], z = loneRes.positions[i + 2];
+      if (x < loX) loX = x;
+      if (y < loY) loY = y;
+      if (z < loZ) loZ = z;
+      if (x > hiX) hiX = x;
+      if (y > hiY) hiY = y;
+      if (z > hiZ) hiZ = z;
+    }
+    outTri = nLone;
+  } else if (lone.length > 0) {
+    throw bad();
+  }
+
+  for (const e of entries) {
+    const partMesh = same.subarray(e.meshOff, e.meshOff + e.meshLen);
+    const partAt = same.subarray(e.matsOff, e.matsOff + e.places * 48);
+    const partFaces = e.faceLen > 0 ? same.subarray(e.faceOff, e.faceOff + e.faceLen) : undefined;
+    const partRes = decodePart(e.tn, partMesh, partAt, partFaces);
+    const pOff = outTri * 9;
+    positions.set(partRes.positions, pOff);
+    normals.set(partRes.normals, pOff);
+    colors.set(partRes.colors, outTri);
+    const pLen = partRes.positions.length;
+    for (let i = 0; i < pLen; i += 3) {
+      const x = partRes.positions[i], y = partRes.positions[i + 1], z = partRes.positions[i + 2];
+      if (x < loX) loX = x;
+      if (y < loY) loY = y;
+      if (z < loZ) loZ = z;
+      if (x > hiX) hiX = x;
+      if (y > hiY) hiY = y;
+      if (z > hiZ) hiZ = z;
+    }
+    outTri += partRes.triCount;
+  }
+
+  const center: [number, number, number] = [
+    (loX + hiX) * 0.5,
+    (loY + hiY) * 0.5,
+    (loZ + hiZ) * 0.5,
+  ];
+  const dx = hiX - loX, dy = hiY - loY, dz = hiZ - loZ;
+  const radius = Math.max(Math.sqrt(dx * dx + dy * dy + dz * dz) * 0.5, 1e-3);
+  return { positions, normals, colors, center, radius, triCount: totalTris };
+}
+
+/** Decompress gzip/deflate/deflate-raw wire payloads off-thread via native DecompressionStream. */
+export async function maybeDecompress(bytes: Uint8Array | undefined, enc?: string): Promise<Uint8Array | undefined> {
+  if (!bytes || !enc) return bytes;
+  const fmt =
+    enc === "gzip" || enc === "deflate" || enc === "deflate-raw"
+      ? enc
+      : enc === "auto" && bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b
+        ? "gzip"
+        : null;
+  if (!fmt) return bytes;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(`Compressed mesh (${fmt}) requires DecompressionStream`);
+  }
+  const ds = new DecompressionStream(fmt);
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  void writer.write(copy).then(() => writer.close());
+  const buf = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(buf);
+}
+
+function collectTransfers(packed: PackedBatch): Transferable[] {
+  const transfers: Transferable[] = [];
+  for (const pass of [packed.opaque, packed.translucent]) {
+    if (pass) transfers.push(pass.positions.buffer, pass.normals.buffer, pass.colors.buffer);
+  }
+  return transfers;
+}
+
 if (typeof self !== "undefined") {
-  self.onmessage = (ev: MessageEvent) => {
+  self.onmessage = async (ev: MessageEvent) => {
     const msg = ev.data;
     try {
+      const enc: string | undefined = typeof msg.enc === "string" ? msg.enc : undefined;
+      if (msg.packed && msg.n > MAX_TRIANGLES) throw new Error("Invalid or oversized model");
+      const rawMesh = enc ? ((await maybeDecompress(msg.mesh, enc)) ?? msg.mesh) : msg.mesh;
+      const mesh = msg.packed ? unpackMesh(msg.n, rawMesh) : rawMesh;
+      const faces = enc && msg.faces ? await maybeDecompress(msg.faces, enc) : msg.faces;
       if (msg.kind === "solid") {
-        const whole = msg.same ? unfold(msg.n, msg.mesh, msg.faces ?? new Uint8Array(0), msg.same) : msg;
-        const res = decodeSolid(whole.n, whole.mesh, whole.faces);
+        const rawSame = enc && msg.same ? await maybeDecompress(msg.same, enc) : msg.same;
+        const same = msg.packed && rawSame ? unpackSame(rawSame) : rawSame;
+        const res = same
+          ? decodeSolidWithSame(msg.n, mesh, faces, same)
+          : decodeSolid(msg.n, mesh, faces);
+        const packed = packGpuBatch(res.positions, res.normals, res.colors);
         (self as unknown as Worker).postMessage(
-          { id: msg.id, kind: "solid", key: msg.key, ...res },
-          [res.positions.buffer, res.normals.buffer, res.colors.buffer]
+          {
+            id: msg.id,
+            kind: "solid",
+            key: msg.key,
+            packed,
+            center: res.center,
+            radius: res.radius,
+            triCount: res.triCount,
+          },
+          collectTransfers(packed)
         );
       } else if (msg.kind === "part") {
-        const res = decodePart(msg.n, msg.mesh, msg.at, msg.faces);
+        const res = decodePart(msg.n, mesh, msg.at, faces);
+        const packed = packGpuBatch(res.positions, res.normals, res.colors);
         (self as unknown as Worker).postMessage(
-          { id: msg.id, kind: "part", key: msg.key, partId: msg.partId, refs: msg.refs, done: msg.done, ...res },
-          [res.positions.buffer, res.normals.buffer, res.colors.buffer]
+          {
+            id: msg.id,
+            kind: "part",
+            key: msg.key,
+            partId: msg.partId,
+            refs: msg.refs,
+            done: msg.done,
+            packed,
+            triCount: res.triCount,
+          },
+          collectTransfers(packed)
         );
       }
     } catch (err) {

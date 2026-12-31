@@ -1,6 +1,8 @@
 """Run with python3 test_materials.py /path/to/backplane-step2glb."""
 import json
+import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -59,6 +61,11 @@ def convert(tool, styles):
         subprocess.run([tool, src, dest, "--parts", tmp], check=True, stdout=subprocess.PIPE)
         result = materials(dest)
         assert result == materials(Path(tmp) / "0000.glb")
+        part = Path(tmp) / "0000.glb"
+        part.unlink()
+        subprocess.run([tool, src, dest, "--parts", tmp], check=True, capture_output=True,
+                       env=dict(os.environ, BACKPLANE_STEP_PROGRESSIVE="1"))
+        assert not part.exists() and materials(dest) == result
         return result
 
 
@@ -91,7 +98,9 @@ def check_places(tool):
     fixture = Path(__file__).resolve().parents[2] / "test/files/fixtures/mesh/box_two_opacities.step"
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / "out.glb"
-        subprocess.run([tool, fixture, dest, "--parts", tmp], check=True, capture_output=True)
+        subprocess.run([tool, fixture, dest, "--parts", tmp], check=True, capture_output=True,
+                       env=dict(os.environ, BACKPLANE_STEP_PROGRESSIVE="1"))
+        assert (Path(tmp) / "0000.glb").exists()
         data = dest.read_bytes()
     size, = struct.unpack_from("<I", data, 12)
     model = json.loads(data[20:20+size])
@@ -102,7 +111,83 @@ def check_places(tool):
     assert seen == {0: 1, 20: 1, 40: 0.25, 60: 0.25}, seen
 
 
+def many_cylinders(n):
+    """One solid whose shell is n cylinders of radius 3, 20 mm apart: 3n faces, enough for the mesher to split it."""
+    fixture = Path(__file__).resolve().parents[2] / "test/files/fixtures/mesh/cylinder_r3.step"
+    head, data = fixture.read_text().split("DATA;", 1)
+    data, end = data.rsplit("ENDSEC;", 1)
+    shell = re.search(r"#(\d+)\s*=\s*CLOSED_SHELL\('',\(([^)]*)\)\);", data)
+    faces = [int(f) for f in re.findall(r"#(\d+)", shell[2])]
+    text = data.replace(shell[0], "")
+    for i in range(1, n):
+        def moved(m):
+            x, y, z = m[2].split(",")
+            return f"{m[1]}({float(x) + 20 * i},{y},{z})"
+        copy = re.sub(r"(CARTESIAN_POINT\('[^']*',)\(([^,()]*,[^,()]*,[^,()]*)\)", moved, data.replace(shell[0], ""))
+        # only the shape's own entities: a second product would be a second part
+        keep = reachable(copy, faces)
+        text += "".join(re.sub(r"#(\d+)", lambda m: f"#{int(m[1]) + 1000 * i}", e) + "\n" for e in keep)
+    every = ",".join(f"#{f + 1000 * i}" for i in range(n) for f in faces)
+    text += f"#{shell[1]}=CLOSED_SHELL('',({every}));\n"
+    return head + "DATA;" + text + "ENDSEC;" + end
+
+
+def reachable(data, roots):
+    entity = {int(m[1]): m[0] for m in re.finditer(r"#(\d+)\s*=[^;]*;", data)}
+    seen, todo = set(), list(roots)
+    while todo:
+        k = todo.pop()
+        if k not in seen:
+            seen.add(k)
+            todo += [int(r) for r in re.findall(r"#(\d+)", entity[k].split("=", 1)[1])]
+    return [entity[k] for k in sorted(seen)]
+
+
+def shape(file):
+    """Triangles, signed volume and B-rep faces of a GLB."""
+    data = file.read_bytes()
+    size, = struct.unpack_from("<I", data, 12)
+    model, bin = json.loads(data[20:20+size]), data[28+size:]
+    count, volume, faces = 0, 0.0, 0
+    for prim in model["meshes"][0]["primitives"]:
+        def read(accessor, kind, width):
+            a = model["accessors"][accessor]
+            at = model["bufferViews"][a["bufferView"]]["byteOffset"]
+            return struct.unpack_from(f"<{a['count'] * width}{kind}", bin, at)
+        p, i = read(prim["attributes"]["POSITION"], "f", 3), read(prim["indices"], "I", 1)
+        faces += len(prim["extras"]["faces"])
+        for t in range(0, len(i), 3):
+            (a, b, c), (d, e, f), (g, h, k) = (p[3*v:3*v+3] for v in i[t:t+3])
+            volume += (a * (e*k - f*h) + b * (f*g - d*k) + c * (d*h - e*g)) / 6
+        count += len(i) // 3
+    return count, volume, faces
+
+
+def check_split(tool):
+    """A solid of many faces is healed and meshed in runs: no face lost or turned, and the same triangles as each part alone."""
+    def run(text, *more):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "test.step"
+            src.write_text(text)
+            args = ["--linear", "0.002", "--relative", "--angular", "0.2", *more]
+            subprocess.run([tool, src, src.with_suffix(".glb"), *args], check=True, capture_output=True)
+            return shape(src.with_suffix(".glb"))
+    n = 80
+    one, one_volume, one_faces = run(many_cylinders(1), "--full")
+    all_, volume, faces = run(many_cylinders(n), "--full")
+    assert one_faces == 3 and faces == 3 * n, faces
+    assert all_ == n * one, (all_, one)
+    assert one_volume > 0 and abs(volume / (n * one_volume) - 1) < 1e-3, (volume, one_volume)
+    # In a model 1.6 m long, a 6 mm cylinder needs fewer triangles; it keeps its faces and all but a little of its volume.
+    seen, volume, faces = run(many_cylinders(n))
+    assert faces == 3 * n and seen < all_ / 1.5, (seen, all_)
+    assert abs(volume / (n * one_volume) - 1) < 0.03, volume
+    # Alone it fills the view, and is meshed as before.
+    assert run(many_cylinders(1))[0] == one
+
+
 if __name__ == "__main__":
     check(sys.argv[1])
+    check_split(sys.argv[1])
     check_places(sys.argv[1])
-    print("STEP materials passed for streamed and final GLBs")
+    print("STEP materials, places and split solids passed")

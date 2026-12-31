@@ -184,6 +184,48 @@ pub fn short_frame(key: &str, so: &Solid, s: &Short) -> Vec<u8> {
     o
 }
 
+/// The bytes of one CBOR item of these frames from `at`: its head's major and number, and where it ends.
+fn item(b: &[u8], at: usize) -> Option<(u8, usize, usize)> {
+    let h = *b.get(at)?; let (major, low) = (h >> 5, h & 31);
+    let w = match low { 0..=23 => 0, 24 => 1, 25 => 2, 26 => 4, _ => return None };
+    let n = if w == 0 { low as usize } else { b.get(at + 1..at + 1 + w)?.iter().fold(0, |n, x| n << 8 | *x as usize) };
+    let from = at + 1 + w;
+    let end = match major {
+        0 | 1 => from,
+        2 | 3 => from.checked_add(n).filter(|e| *e <= b.len())?,
+        4 | 5 => { let mut e = from; for _ in 0..n * (major as usize - 3) { e = item(b, e)?.2 } e }
+        _ => return None,
+    };
+    Some((major, n, end))
+}
+/// A model's or part's frame (`solid_frame`, `short_frame`, `part_frame`) for a client that reads packed meshes: `mesh` and `same` in
+/// meshpack.rs's form, `packed: 1` saying so, and a whole model's `id`, since the client cannot count it from these bytes. None when the frame
+/// has no mesh that packs, or packing gains nothing: the frame goes as it is.
+pub fn packed_frame(b: &[u8]) -> Option<Vec<u8>> {
+    let (5, pairs, _) = item(b, 0)? else { return None };
+    let mut at = 1 + if b[0] & 31 < 24 { 0 } else { 1usize << (b[0] & 3) };
+    let mut all: Vec<(&[u8], &[u8], &[u8])> = vec![]; // each pair as written, then the key's own bytes and the value's
+    for _ in 0..pairs {
+        let (_, kn, k) = item(b, at)?; let (vm, vn, v) = item(b, k)?;
+        all.push((&b[at..v], &b[(k - kn.min(k - at))..k], if matches!(vm, 2 | 3) { &b[v - vn..v] } else { &b[k..v] })); at = v;
+    }
+    let get = |k: &str| all.iter().find(|p| p.1 == k.as_bytes()).map(|p| p.2);
+    let (mesh, runs) = (get("mesh")?, get("faces").unwrap_or(&[]));
+    let n = item(get("n")?, 0)?.1 as u32;
+    let small = super::meshpack::pack(n, mesh, runs)?;
+    let same = match get("same") { Some(s) => Some(super::meshpack::pack_same(s)?), None => None };
+    if small.len() + same.as_ref().map_or(0, Vec::len) >= mesh.len() + get("same").map_or(0, <[u8]>::len) { return None }
+    let id = get("part").is_none() && get("id").is_none();
+    let mut o = Vec::with_capacity(b.len() - mesh.len() + small.len() + 64);
+    head(&mut o, 5, pairs as u32 + 1 + id as u32);
+    for p in &all { match p.1 {
+        b"mesh" => { text(&mut o, "packed"); uint(&mut o, 1); if id { text(&mut o, "id"); hex16(&mut o, mesh_id(mesh)) } text(&mut o, "mesh"); bytes(&mut o, &small) }
+        b"same" => { text(&mut o, "same"); bytes(&mut o, same.as_deref()?) }
+        _ => o.extend_from_slice(p.0),
+    } }
+    Some(o)
+}
+
 /// A piece of a `patch_frame`: `Copy(at, n)` of the frame the client holds, or new bytes.
 pub enum Op<'a> { Copy(u32, u32), New(&'a [u8]) }
 /// A model's frame as a patch of the one sent before it: `{1: "plot", 31: key, hash, patch: [at, n | bytes, ...]}`, `hash` that of the whole new frame.
@@ -224,6 +266,29 @@ mod tests {
     use super::*;
     fn ch(sig: u32, d: &[u8], info: &str) -> Chunk { Chunk { sig, layer: 5, color: 0xff00, alpha: 200, mode: 1, width: 500, d: d.to_vec(), info: info.into() } }
     // law plot_delta_exact: what the phone rebuilds from the delta is exactly the new plot, whatever it held
+    #[test] fn a_packed_frame_is_the_frame_with_its_meshes_packed() {
+        use super::super::meshpack::{unpack, unpack_same};
+        let mut d = vec![]; for i in 0..200u32 { d.extend([if i == 0 { 5 } else { 0 }, 2, 0, 0, 0, 2, 0, 1, 1, 0]) }
+        let so = Solid { n: 200, b: [1, 2, 3, 4, 5, 6], d: d.clone(), faces: vec![100, 100], without: "lettering", short: None };
+        let count = |f: &[u8]| (item(f, 0).unwrap().1, item(f, 0).unwrap().2);
+        let field = |f: &[u8], k: &str| { let mut key = vec![]; text(&mut key, k); let at = f.windows(key.len()).position(|w| w == key).unwrap() + key.len(); let (m, n, e) = item(f, at).unwrap(); if m == 2 || m == 3 { f[e - n..e].to_vec() } else { f[at..e].to_vec() } };
+        let whole = solid_frame("2|k", &so); let f = packed_frame(&whole).unwrap();
+        assert_eq!(count(&f), (count(&whole).0 + 2, f.len())); assert!(f.len() < whole.len());
+        assert_eq!(field(&f, "id"), format!("{:016x}", mesh_id(&d)).into_bytes());
+        for k in ["box3", "n", "faces", "without"] { assert_eq!(field(&f, k), field(&whole, k), "{k}") }
+        let back = unpack(200, &field(&f, "mesh")).unwrap(); assert_eq!(mesh_box(200, &back), mesh_box(200, &d));
+        let part = part_frame_faces("2|k", "step1", 200, &d, &[[0.5; 12]; 2], &["R1".into(), "a\"é".into()], 2, &[200, 0].map(|_: i32| 100));
+        let f = packed_frame(&part).unwrap(); assert_eq!(count(&f), (count(&part).0 + 1, f.len()));
+        for k in ["at", "refs", "done", "part"] { assert_eq!(field(&f, k), field(&part, k), "{k}") }
+        let mut same: Vec<u8> = [200, 1, d.len() as u32, 0].iter().flat_map(|w: &u32| w.to_le_bytes()).collect(); same.extend([0; 48]); same.extend(&d);
+        let sh = Short { n: 0, d: vec![], faces: vec![], same };
+        let f = packed_frame(&short_frame("2|k", &so, &sh)).unwrap(); assert_eq!(count(&f).1, f.len());
+        assert_eq!(unpack_same(&field(&f, "same")).unwrap().len(), sh.same.len());
+        assert_eq!(field(&f, "id"), format!("{:016x}", mesh_id(&d)).into_bytes());
+        // no mesh, and one that is not `n` triangles: as they are
+        assert!(packed_frame(&parts_frame("2|k", 3, "r")).is_none() && packed_frame(b"part").is_none() && packed_frame(&[]).is_none());
+        assert!(packed_frame(&solid_frame("2|k", &Solid { n: 3, ..so })).is_none());
+    }
     #[test] fn plot_delta_exact() {
         let all: Vec<Chunk> = (0..6).map(|i| ch(i, &[i as u8; 3], "i")).collect();
         let sets: Vec<Vec<usize>> = vec![vec![], vec![0, 1, 2], vec![2, 1, 0], vec![0, 0, 3], vec![5], vec![4, 3, 2, 1, 0, 5]];

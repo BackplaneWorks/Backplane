@@ -1,7 +1,7 @@
 //! core/plot's solids in Rust: a 3D model's triangles for the phones' 3D view, in board axes (x, y as on the board, z up) and 10
 //! micrometre units: each triangle is the XOR of its colour with the one before, then its 9 coordinates as zigzag deltas, varints.
 //! Grid.thin is the vertex clustering the phones and the web get a model through. The same bytes as `Line.solid`'s `m` line.
-use super::{fl, glb::{Same, Tri3}, plot::{mesh_box, unfold, Plot, Rect, Short, Solid}, plotgen::zig, schematic::um};
+use super::{fl, glb::{Same, Tri3}, plot::{mesh_box, unfold, Plot, Rect, Short, Solid}, plotgen::zig};
 
 /// Solid.most: the biggest GLB the hub reads into a solid. reader took about 300 bytes of memory per byte; this reader does
 /// not, but the limit is the product's rule and its words, so the same models show.
@@ -74,12 +74,20 @@ pub fn thin_by(ts: Vec<Tri3>, cells: f32) -> Vec<Tri3> {
     let (dx, dy, dz) = (d(0), d(1), d(2));
     let s = (dx * dx + (dy * dy + dz * dz)).sqrt() / cells;
     if !(s > 0.0) { return ts }
-    thin_with_bounds(&ts, lo, hi, cells)
+    if ts.len() < 2 * BATCH || ts.len() > STEP_TRIS { return thin_with_bounds(&ts, lo, hi, cells) }
+    use rayon::prelude::*;
+    ts.par_chunks(BATCH).map(|chunk| thin_with_bounds(chunk, lo, hi, cells)).collect::<Vec<_>>().concat()
 }
+
+const BATCH: usize = 16_384;
 
 fn num(o: &mut Vec<u8>, mut z: u32) { while z >= 128 { o.push((z & 127) as u8 | 128); z >>= 7 } o.push(z as u8) }
 /// SE.u: a glTF coordinate (metres, y up) in 10 micrometre units
-fn unit(m: f32) -> u32 { um(m * 100.0) }
+fn unit(m: f32) -> u32 {
+    // Same half-up rounding as um. The cast in to_u32 already truncates a positive magnitude.
+    let n = fl::to_u32(m.abs() * 100.0 * 1000.0 + 0.5);
+    if m < 0.0 { n.wrapping_neg() } else { n }
+}
 /// Each triangle's corners in the wire's integers (board axes, 10 micrometre units), as `of` writes them, and its colour: a part frame
 /// of these with the identity placement draws exactly where `of`'s model does (a STEP's streamed parts, then its whole model).
 pub fn ints(ts: &[Tri3]) -> impl Iterator<Item = ([i32; 9], u32)> + '_ {
@@ -101,9 +109,28 @@ pub fn part_mesh(ts: &[Tri3]) -> (u32, Vec<u8>) {
 }
 /// Solid.of: a model's triangles as a solid; None for no triangles (Line.solid prints nothing for one)
 pub fn of(ts: &[Tri3]) -> Option<Solid> {
+    if ts.len() < 2 * BATCH { return encode(ts, None) }
+    use rayon::prelude::*;
+    // Seed each run from the preceding triangle. Ordered concatenation gives
+    // exactly the serial byte stream, including colour changes at boundaries.
+    let runs: Vec<_> = ts.par_chunks(BATCH).enumerate().map(|(i, chunk)| {
+        encode(chunk, ts[..i * BATCH].last()).unwrap()
+    }).collect();
+    let mut out = Solid { n: ts.len() as u32, b: runs[0].b, d: Vec::with_capacity(runs.iter().map(|r| r.d.len()).sum()), faces: vec![], without: "", short: None };
+    for run in runs {
+        out.d.extend_from_slice(&run.d);
+        for k in 0..3 {
+            out.b[k] = (out.b[k] as i32).min(run.b[k] as i32) as u32;
+            out.b[k+3] = (out.b[k+3] as i32).max(run.b[k+3] as i32) as u32;
+        }
+    }
+    Some(out)
+}
+
+fn encode(ts: &[Tri3], previous: Option<&Tri3>) -> Option<Solid> {
     if ts.is_empty() { return None }
     let mut d = Vec::with_capacity(ts.len() * 16);
-    let (mut px, mut py, mut pz, mut c) = (0u32, 0u32, 0u32, 0u32);
+    let (mut px, mut py, mut pz, mut c) = previous.map_or((0, 0, 0, 0), |t| (unit(t.c[0]), unit(t.c[2]), unit(t.c[1]), t.color));
     let mut b: Option<[i32; 6]> = None; // SE.box compares as two's complement (Box.lt)
     for t in ts {
         num(&mut d, t.color ^ c); c = t.color;
@@ -172,6 +199,19 @@ mod tests {
         assert!(fits_asked(MOST + 1, false, true) && fits_asked(MOST_ASKED, false, true) && !fits_asked(MOST_ASKED + 1, true, true) && !fits_asked(MOST + 1, false, false));
         assert_eq!(big_for(73 << 20, true, false), "This 3D model is too big to show here (73 MB; the hub reads models up to 64 MB)");
         assert!(is_big(&big_for(MOST_ASKED + 1, false, true)) && !is_big("3D export failed: x"));
+    }
+    #[test] fn parallel_runs_match_one_serial_mesh() {
+        for v in [0., -0.000005, 0.000005, -1.5, 4., 42950., f32::NAN, f32::INFINITY] {
+            assert_eq!(unit(v), super::super::schematic::um(v * 100.0));
+        }
+        let ts: Vec<_> = (0..3 * BATCH + 7).map(|i| {
+            let x = (i / BATCH) as f32 - 1.;
+            tri([x, -1., 0.], [x, 2., 0.], [x, 0., 3.], i as u32)
+        }).collect();
+        let (lo, hi) = bounds(&ts);
+        assert_eq!(thin(ts.clone()), thin_with_bounds(&ts, lo, hi, 4000.));
+        let (a, b) = (of(&ts).unwrap(), encode(&ts, None).unwrap());
+        assert_eq!((a.n, a.b, a.d), (b.n, b.b, b.d));
     }
     #[test] fn a_solid_codes_colours_by_xor_and_points_by_zigzag_deltas() {
         let t = [tri([0.001, 0.002, 0.003], [0.002, 0.002, 0.003], [0.001, -0.002, 0.003], 0xff0000), tri([0.0; 3], [0.0; 3], [0.0; 3], 0xff0001)];
