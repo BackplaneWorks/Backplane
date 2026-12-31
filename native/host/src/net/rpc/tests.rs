@@ -826,3 +826,29 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     }
     assert_eq!(rec.seen().len(), 2, "both tilde-path requests reached local handler");
 }
+// ---- a hub that still starts (net/startgate.rs) ----
+/// The machine is linked before its agents and bots are there. A message, a list nobody answers yet and a request about the uberbot's home that come then
+/// run once, when the start is over; while it goes on they are told "not ready", which leaves nothing behind and which the sender's outbox tries again.
+/// What a part that is there already answers, and a thread's move, do not wait.
+#[tokio::test] async fn a_machine_that_still_starts_does_what_it_is_asked_when_its_start_is_over() {
+    let (early, rec) = (Rec::new(&["thread.rename"]), Rec::new(&["turn.start", "fs.list"]));
+    let (a, fa) = side("gate-owner", true, false).await; a.hub.register_rpc(early.clone());
+    let (b, _) = side("gate-asks", false, false).await; let l = link(&b, &a, true).await;
+    let turn = |msg: &str| json!({"n": format!("n-{msg}"), "id": 0, "m": "turn.start", "p": {"thread": "t", "msg": msg, "text": "hello"}}).to_string();
+    let send = async |body: String| serve_authenticated(false, &fa, &a.hub, &l, body.as_bytes()).await;
+    let home = json!({"n": "h1", "id": 0, "m": "home.state", "p": {}}).to_string(); let ping = json!({"n": "h2", "id": 0, "m": "home.ping", "p": {}}).to_string();
+    let start = a.hub.start_gate.close();
+    let read = json!({"n": "r1", "id": 0, "m": "fs.list", "p": {"thread": "t"}}).to_string();
+    let rename = json!({"n": "r2", "id": 0, "m": "thread.rename", "p": {"thread": "t", "id": "t", "title": "x"}}).to_string();
+    let mv = json!({"n": "r3", "id": 0, "m": "home.thread_pull", "p": {}}).to_string();
+    let n0 = a.hub.store.len(); let t0 = std::time::Instant::now();
+    assert_eq!((send(rename).await.status, early.seen().len()), ("200 OK", 1), "a part that is there answers");
+    assert_eq!((send(ping).await.status, send(mv).await.status), ("200 OK", "200 OK"), "and whether it is there, and a move");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(8), "none of them waited");
+    let (t, h, l1) = tokio::join!(send(turn("m1")), send(home.clone()), send(read.clone()));
+    assert!([&t, &h, &l1].iter().all(|r| is_not_ready(r)), "{} {} {}", t.status, h.status, l1.status); assert!(unavailable(503) && a.hub.store.len() == n0, "nothing was kept of the message");
+    // the same request again, under the same number, while the start comes to its end
+    let (t, h, l1, _) = tokio::join!(send(turn("m1")), send(home), send(read), async { tokio::time::sleep(std::time::Duration::from_millis(300)).await; a.hub.register_rpc(rec.clone()); assert_eq!(rec.seen().len(), 0); drop(start) });
+    assert_eq!((t.status, h.status, l1.status), ("200 OK", "200 OK", "200 OK")); assert_eq!(rec.seen().iter().filter(|(m, _)| m == "turn.start").count(), 1, "once");
+    assert_eq!(send(turn("m1")).await.status, "200 OK"); assert_eq!(rec.seen().iter().filter(|(m, _)| m == "turn.start").count(), 1, "and never twice");
+}

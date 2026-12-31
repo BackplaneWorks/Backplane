@@ -682,6 +682,11 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     let Ok(o) = serde_json::from_slice::<Value>(body) else { return HttpReply::text("400 Bad Request", "not JSON") };
     sync.once.run(&link, &o, body, Box::pin(serve_own(sync, hub, link.clone(), &o))).await
 }
+/// What a request that needs the agents or the bots is told while this hub starts: nothing was done, ask again. The sender takes it for a machine that is off.
+fn not_ready() -> HttpReply { HttpReply { status: "503 Service Unavailable", ctype: "text/plain".into(), extra: NOT_READY.into(), body: b"not ready: this machine is starting".to_vec() } }
+#[cfg(test)] pub(super) fn not_ready_for_tests() -> HttpReply { not_ready() }
+const NOT_READY: &str = "Retry-After: 2\r\n";
+pub(super) fn is_not_ready(r: &HttpReply) -> bool { r.status.starts_with("503") && r.extra == NOT_READY }
 /// The request `o` of the owner's own machine `link`, run here.
 async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value) -> HttpReply {
     let m = o["m"].as_str().unwrap_or("");
@@ -737,6 +742,8 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
     }
     if m == "bots.mesh_code" { return super::mesh::serve_code(sync, hub, &o.get("p").cloned().unwrap_or(Value::Null)).await }
     if m == "ring.front" { return json_reply(&crate::bots::front::serve(hub, &link, &p).await) }
+    // (whether that machine is there may be asked at any time, and a thread moves without them; everything else of the home needs the bots)
+    if m.starts_with("home.") && !matches!(m, "home.ping" | "home.ring" | "home.thread_adopt" | "home.thread_pull") || m == "bot.stage.delta" { if !hub.start_gate.passed().await { return not_ready() } }
     if m.starts_with("home.") || m == "bot.stage.delta" { return json_reply(&super::homemove::serve(hub, &link, m, &p).await) }
     // the owner's sync accounts (settings/accounts_sync.rs): only ever between the owner's own machines (checked above)
     if m == "accounts.sync" || m == "accounts.drop" { return json_reply(&crate::settings::accounts_sync::serve(hub, &link, m, &p).await) }
@@ -774,6 +781,8 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
     // as a local client's request (Far.client), here and never onward: the reply frame is the answer
     let msg = if m == "turn.start" { p["msg"].as_str().unwrap_or("").to_string() } else { String::new() };
     if taken_before(&link, &msg) { return json_reply(&json!({"t":"reply","id":0,"ok":true})) }
+    // (no part of this hub answers `m` yet: it would be "unknown", and a message would be taken by the hub itself, with nobody to start its turn)
+    if hub.rpc_for(m).is_none() && !hub.start_gate.passed().await { return not_ready() }
     let mut c = Conn { local_view_socket: false, sent: vec![], client: hub.fresh_client(), gen: "far".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
     let t0 = std::time::Instant::now();
     let out = hub.request_here(&mut c, &json!({"id": 0, "m": m, "p": p})).await;

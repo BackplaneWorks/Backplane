@@ -69,7 +69,7 @@ pub mod rpc;
 pub mod settings_backup;
 pub mod settings_sync;
 pub mod sign;
-pub mod start;
+pub mod start; pub mod startgate;
 pub mod tailnet;
 
 /// Monotonic generation bumped whenever net/peering/outbox/draining/home-move/log-level state

@@ -776,6 +776,8 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
 /// Guards against an unrelated paired peer demoting a home that did not come from it (requires
 /// `home.here.from == link` or a matching Uberbot `uid`).
 async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, expected_uid: &str, holder_mid: &str, holder_name: &str) -> Result<Value, String> {
+    // (no bots to be seen is not no bots: the other machine asks again, and this one has them after a start that went well)
+    if crate::bots::api::of(hub).is_none() && crate::guard::bots_away() { return Err("the bots are not running there".into()) }
     let _guard = hub.home_move.ownership.lock().await;
     let local_epoch = current_reclaim_epoch(hub).await;
     if epoch < local_epoch {

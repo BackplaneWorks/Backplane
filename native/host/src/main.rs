@@ -334,6 +334,7 @@ async fn run(a: Args) -> Result<()> {
     present::sections::begin_unread(&hub).await; // before the next line's mark
     present::fleet::prompts::grandfather_existing_pairs(&hub).await;
     startup::mark("session started");
+    let starting = hub.start_gate.close(); // linked machines reach this hub from the next step on; opened when `starting` goes, however the start ends
     // pairing and the /auth routes, before the listener accepts (net lane)
     let _routes = net::start::start_full(&hub, &a.host, a.port, a.tailscale, a.https);
     startup::mark("net started");
@@ -382,6 +383,7 @@ async fn run(a: Args) -> Result<()> {
     if let Some(l) = late {
         let (h, p) = (hub.clone(), _policies.clone());
         l.end(move |r| async move {
+            let _starting = starting; // (until the agents and the bots are there)
             let ag = match r { Ok(a) => a, Err(e) => { guard::degraded("agents", &format!("{e:#}")); return false } };
             agents_up(&h, &ag);
             settings::with_agents(&h, &ag);
@@ -391,7 +393,7 @@ async fn run(a: Args) -> Result<()> {
             }
             true
         });
-    }
+    } else { drop(starting) }
     let _ = serving.set(hub.clone());
     tray::start(hub.clone());
     #[cfg(all(test, unix))]
