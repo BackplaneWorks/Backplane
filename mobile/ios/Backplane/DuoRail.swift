@@ -131,6 +131,8 @@ struct DuoSplitHandle: View {
     @State private var drag: CGFloat?
 
     static let hit = CGSize(width: 96, height: 44)
+    /// How much of it lies over the viewer: a list's last row and a board's tools are there. The middle of the stacked thread's title bar is free.
+    private static let above: CGFloat = 16
 
     var body: some View {
         let at = min(max((drag ?? 0) + edge, DuoLayout.paneMin), max(layout.size.height - DuoLayout.mainMin, 0))
@@ -142,7 +144,7 @@ struct DuoSplitHandle: View {
             }
             Capsule().fill(drag == nil ? BackplaneDesign.dim : BackplaneDesign.accent).frame(width: 36, height: 5)
                 .padding(3).background(BackplaneDesign.panel, in: Capsule())
-                .frame(width: Self.hit.width, height: Self.hit.height, alignment: .bottom)
+                .padding(.top, Self.above - 5.5).frame(width: Self.hit.width, height: Self.hit.height, alignment: .top)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
                     .onChanged { drag = $0.translation.height }
@@ -152,8 +154,7 @@ struct DuoSplitHandle: View {
                         rest(DuoSplit.snapped(edge: to, crease: layout.crease.from, height: layout.size.height, paneMin: DuoLayout.paneMin, mainMin: DuoLayout.mainMin))
                     })
                 .onTapGesture(count: 2) { rest(nil) }
-                // more of it over the viewer than over the thread's title bar, whose buttons it must not take
-                .offset(x: middle - Self.hit.width / 2, y: (drag == nil ? edge : at) - Self.hit.height + 6)
+                .offset(x: middle - Self.hit.width / 2, y: (drag == nil ? edge : at) - Self.above)
                 .accessibilityElement().accessibilityLabel(Tr.k("duo.split"))
                 .accessibilityValue(Tr.k(split == nil ? "duo.split.half" : (split ?? 0) < 0.5 ? "duo.split.low" : "duo.split.high"))
                 .accessibilityAdjustableAction { d in rest(DuoSplit.stepped(split, larger: d == .increment)) }

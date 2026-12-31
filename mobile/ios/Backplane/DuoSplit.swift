@@ -37,9 +37,13 @@ enum DuoRailOrder {
         return kept + now.filter { !had.contains($0) }
     }
 
-    /// Two letters for a title: the first of its first two words, or the first two of its only one.
+    /// Words that tell no title from another ("Fix the board" is FB).
+    private static let small: Set<String> = ["a", "an", "the", "of", "to", "in", "on", "for", "and", "el", "la", "los", "las", "un", "una", "de", "del", "en", "y"]
+
+    /// Two letters for a title: the first of its first two words that say something, or the first two of its only one.
     static func initials(_ title: String) -> String {
-        let words = title.split { !$0.isLetter && !$0.isNumber }
+        let all = title.split { !$0.isLetter && !$0.isNumber }, telling = all.filter { !small.contains($0.lowercased()) }
+        let words = telling.isEmpty ? all : telling
         guard let a = words.first else { return "#" }
         // a word of a script without spaces says enough with one character
         if let s = a.unicodeScalars.first, s.value >= 0x2E80 { return String(a.prefix(1)) }
