@@ -795,6 +795,12 @@ impl Backplane {
             });
         }).detach();
     }
+    /// Another connection: a page on its way was asked for on the last one and does not come. It is asked for again when the reader is near it; the rows
+    /// held and the pages read stay.
+    pub(crate) fn history_lost(&mut self) {
+        self.screens.paging = None;
+        self.screens.paging_cursor = None;
+    }
     /// Retry a failed older-history fetch (invoked by the non-intrusive top retry chip).
     pub(crate) fn retry_older(&mut self, cx: &mut Context<Self>) {
         self.screens.paging_error = None;

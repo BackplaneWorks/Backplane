@@ -237,6 +237,49 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_history_page_lost_with_its_connection_is_asked_for_again() {
+        let tmp = crate::tmp::dir("page-lost");
+        let o = crate::screens::size_matrix::child("list_wheel::tests::page_lost_in_a_window", &tmp).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by a_history_page_lost_with_its_connection_is_asked_for_again in a home of its own"]
+    fn page_lost_in_a_window() {
+        use crate::hub::{Command, Event};
+        use serde_json::json;
+        enable_headless_windows();
+        let token = crate::tmp::dir("page-lost-window").join("unused");
+        Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+            crate::art::load_fonts(cx);
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+            cx.open_window(WindowOptions::default(), move |w, cx| cx.new(|cx| {
+                let mut app = crate::screens::text_bounds::test_app(w, cx, token);
+                app.tx = tx;
+                app.data = json!({"thread":{"id":"thread","historyOlder":"older","entries":[{"id":"a"},{"id":"b"}]}});
+                app.timeline.reset(2);
+                app.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                app.screens.pages_read.insert("newer".into());
+                let mut asked = || std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|c| match c { Command::History(c) => Some(c), _ => None }).collect::<Vec<_>>();
+                app.history_want(cx);
+                assert_eq!(asked(), ["older"]);
+                app.history_want(cx);
+                assert!(asked().is_empty(), "it is on its way");
+                app.receive(Event::Hello, cx);
+                app.history_want(cx);
+                assert_eq!(asked(), ["older"], "the page went with the connection");
+                app.history_want(cx);
+                assert!(asked().is_empty(), "once on each connection");
+                assert!(app.screens.pages_read.contains("newer"));
+                assert_eq!(app.data["thread"]["entries"].as_array().unwrap().len(), 2, "the rows held stay");
+                app
+            })).unwrap();
+            println!("ALL SAID");
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
     /// Rows of these heights in a pane of 100 px with 4 above and below, and where each was drawn last
     struct Few(ListState, Rc<RefCell<Vec<f32>>>, Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>);
     impl Render for Few {
