@@ -39,6 +39,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("bots/catrig.rs", "include", "the rigs a phone draws, answered when asked for; the fold's of_event() reads none of them"),
     ("model.rs", "file::voice/mark.rs", "shows a spoken message's words when a row is read (parse_row); the fold keeps line numbers, never a row"),
     ("model.rs", "crate::plat::fs", "FileExt::read_exact_at for disk-backed model.bin reads; no fold logic"),
+    ("model.rs", "crate::state::is_mail_run_id", "maintains in-memory non_deleted_non_mail_project_count secondary index (rebuilt on Model::load); nothing from it is saved in the checkpoint"),
     ("commands/fold.rs", "crate::settings::fallback::hold_key", "the key prefix a query (holds_of) reads by, when asked; the fold stores each logged key as it came"),
     ("state/policy.rs", "crate::lockorder", "which locks this thread holds, judged in debug and test builds; it hands the guard on as it is"),
     ("state/host.rs", "crate::guard", "guard::Folding marks a fold in progress for /healthz; it reads nothing and decides nothing"),
