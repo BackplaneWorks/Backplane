@@ -1,3 +1,4 @@
+import { selectionText } from "./selection-text";
 import { ChatFeed } from "./chat-feed";
 import { isImeEvent, pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
@@ -402,22 +403,9 @@ function attachTimelineCopyHandler(scrollEl: HTMLElement): void {
     if (singleWord) {
       textOut = singleWord;
     } else {
-      const frag = range.cloneContents();
-      const chips = frag.querySelectorAll(".bp-ref-chip[data-ref-word]");
-      const noCopy = frag.querySelectorAll("[data-bp-no-copy]");
-      if (chips.length === 0 && noCopy.length === 0) return;
-      for (const el of noCopy) {
-        el.remove();
-      }
-      for (const chip of chips) {
-        const raw = chip.getAttribute("data-ref-word") || chip.textContent || "";
-        chip.replaceWith(document.createTextNode(raw));
-      }
-      const entries = frag.querySelectorAll(".bp-entry");
-      for (let i = 1; i < entries.length; i++) {
-        entries[i].before(document.createTextNode("\n"));
-      }
-      textOut = frag.textContent ?? "";
+      const said = selectionText(range);
+      if (said === null) return;
+      textOut = said;
     }
     if (e.clipboardData) {
       e.preventDefault();
