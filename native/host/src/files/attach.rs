@@ -74,7 +74,8 @@ pub fn rehome(home: &std::path::Path, from: &str, to: &str, path: &str) -> Strin
     let own = p.parent() == Some(dir(home, from).as_path()) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     let Some(name) = p.file_name().filter(|_| own) else { return path.into() };
     let new = d.join(name);
-    let there = std::fs::create_dir_all(&d).and_then(|()| std::fs::hard_link(p, &new).or_else(|_| std::fs::copy(p, &new).map(|_| ())));
+    use crate::plat::fs::DirBuilderExt;
+    let there = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).and_then(|()| std::fs::hard_link(p, &new).or_else(|_| std::fs::copy(p, &new).map(|_| ())));
     if there.is_ok() { new.to_string_lossy().into_owned() } else { path.into() }
 }
 /// Att.mb: the limit in MB for the setting's text ("" or anything not a count: the default; 0 -> 1; over the ceiling -> the ceiling).
@@ -101,11 +102,14 @@ pub async fn receive<R: AsyncRead + Unpin>(home: &std::path::Path, thread: &str,
     let cap = max_bytes(lim).min(transport_max);
     if len > cap { return ("413 Payload Too Large", failure(thread, "upload.cap", &(cap / 1048576).to_string())) }
     let d = dir(home, thread);
-    if let Err(e) = tokio::fs::create_dir_all(&d).await { return ("500 Internal Server Error", failed_plain(thread, &e.to_string())) }
+    let mut dirs = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    dirs.mode(0o700);
+    if let Err(e) = dirs.recursive(true).create(&d).await { return ("500 Internal Server Error", failed_plain(thread, &e.to_string())) }
     let path = d.join(stored(key, name));
     // O_NOFOLLOW: a link at the target is never followed, the open fails (500) and nothing is written; a plain file there is truncated and replaced
     #[cfg(unix)]
-    let opened = tokio::fs::OpenOptions::new().write(true).create(true).truncate(true).custom_flags(crate::plat::fs::O_NOFOLLOW).open(&path).await;
+    let opened = tokio::fs::OpenOptions::new().mode(0o600).write(true).create(true).truncate(true).custom_flags(crate::plat::fs::O_NOFOLLOW).open(&path).await;
     #[cfg(windows)]
     let opened = {
         let target = path.clone();

@@ -10,6 +10,7 @@ pub use archive::{ArchiveStats, CompactConfig, CompactReport};
 
 use anyhow::{Context, Result};
 use serde::de::IgnoredAny;
+use crate::plat::fs::{OpenOptionsExt, DirBuilderExt};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use crate::plat::fs::FileExt;
@@ -54,9 +55,9 @@ fn note_bad(log: &Path, at: u64, body: &[u8]) {
     let Some(q) = quarantine_dir(log) else { return };
     let f = q.join("bad-lines.jsonl");
     if std::fs::read_to_string(&f).unwrap_or_default().contains(&format!("\"offset\":{at},")) { return }
-    let _ = std::fs::create_dir_all(&q);
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&q);
     let head: String = String::from_utf8_lossy(&body[..body.len().min(4096)]).into_owned();
-    if let Ok(mut w) = OpenOptions::new().create(true).append(true).open(&f) { let _ = writeln!(w, "{}", serde_json::json!({"offset": at, "len": body.len(), "head": head})); }
+    if let Ok(mut w) = OpenOptions::new().mode(0o600).create(true).append(true).open(&f) { let _ = writeln!(w, "{}", serde_json::json!({"offset": at, "len": body.len(), "head": head})); }
     eprintln!("store: a line at byte {at} of the log is not JSON: skipped, noted in quarantine/bad-lines.jsonl");
 }
 
@@ -352,7 +353,7 @@ pub(crate) fn append_record(p: &Path, record: &impl serde::Serialize) -> std::io
     let mut line = serde_json::to_vec(record)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     line.push(b'\n');
-    let mut f = OpenOptions::new().create(true).read(true).append(true).open(p)?;
+    let mut f = OpenOptions::new().mode(0o600).create(true).read(true).append(true).open(p)?;
     let size = f.metadata()?.len();
     if size > 0 {
         let mut last = [0];
@@ -427,7 +428,7 @@ impl Store {
             let s = scan(path, f, size, hot_bad, true)?;
             (tail, size, torn_bytes, hot_bad) = (s.tail, s.size, s.torn, s.bad);
         }
-        let file = OpenOptions::new().create(true).read(true).append(true).open(path).with_context(|| format!("append {}", path.display()))?;
+        let file = OpenOptions::new().mode(0o600).create(true).read(true).append(true).open(path).with_context(|| format!("append {}", path.display()))?;
         let hot_read = Arc::new(File::open(path)?);
         let held = held_lines(path);
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
@@ -475,8 +476,8 @@ impl Store {
         if self.inner.only.is_some() { eprintln!("store: line {} of the log broke a fold", at + 1); return } // the hub that owns the log finds it and writes it down
         eprintln!("store: line {} of the log broke a fold: quarantined, the fold goes on", at + 1);
         let Some(q) = quarantine_dir(&self.inner.path) else { return };
-        let _ = std::fs::create_dir_all(&q);
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(q.join("lines.jsonl")) { let _ = writeln!(f, "{}", serde_json::json!({"line": at + 1, "text": line})); }
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&q);
+        if let Ok(mut f) = OpenOptions::new().mode(0o600).create(true).append(true).open(q.join("lines.jsonl")) { let _ = writeln!(f, "{}", serde_json::json!({"line": at + 1, "text": line})); }
         if let Some(f) = ON_QUARANTINE.get() { f(at + 1) }
     }
     /// The model may have quarantined a record after reading this batch.
@@ -578,7 +579,7 @@ impl Store {
             for &b in bytes { sum ^= b as u64; sum = sum.wrapping_mul(0x100000001b3); }
         };
         let path = Self::index_path(&self.inner.path);
-        if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
+        if let Some(d) = path.parent() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?; }
         let old_disk = if disk_lines > 0 { Some(File::open(&path)?) } else { None };
         let mut buf = vec![0u8; 256 * 1024];
         // Pass 1: checksum
@@ -601,7 +602,7 @@ impl Store {
         );
         let tmp = path.with_extension(format!("tmp{}", std::process::id()));
         let write_res = (|| -> std::io::Result<()> {
-            let mut out = std::io::BufWriter::with_capacity(256 * 1024, File::create(&tmp)?);
+            let mut out = std::io::BufWriter::with_capacity(256 * 1024, OpenOptions::new().write(true).truncate(true).create(true).mode(0o600).open(&tmp)?);
             out.write_all(header.as_bytes())?;
             if let Some(ref f) = old_disk {
                 let mut rem = (disk_lines as u64) * 8;
@@ -1274,6 +1275,15 @@ impl Store {
                 let src = File::open(&self.inner.path)?;
                 archive::copy_range(&src, &mut hot_tmp, pre_size, w.size)?;
             }
+            #[cfg(unix)]
+            let mode = archive::history_mode(&self.inner.path)?;
+            // Replacement of a shared log must not lock out its existing readers.
+            // Keep the temporary file private until the complete tail is written.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                hot_tmp.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            }
             hot_tmp.sync_all()?;
             let new_hot_size = w.size - cut_byte_offset;
             let (hot_head_fnv, hot_head_len) = archive::head_fingerprint(&hot_tmp, new_hot_size)?;
@@ -1286,6 +1296,11 @@ impl Store {
             let pending_path = arch_dir.join(archive::COMMIT_PENDING);
 
             archive::write_synced_file(&manifest_next, &manifest_bytes)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&manifest_next, std::fs::Permissions::from_mode(mode))?;
+            }
             // Persist directory entries for hot_tmp and manifest.next before writing commit.pending.
             archive::sync_dir_best_effort(home);
             archive::sync_dir_best_effort(&arch_dir);
@@ -1731,6 +1746,27 @@ mod tests {
         for day in 0..=8 { assert!(!s.compact_due(&waiting_cfg(), now + day * DAY, UP).unwrap().compacted, "too small"); }
         for i in 0..200 { s.append(&format!("{{\"$\":\"X\",\"text\":\"{}\",\"at\":{i}}}", "y".repeat(80))).unwrap(); }
         assert!(s.compact_due(&waiting_cfg(), now + 400 * DAY, UP).unwrap().compacted, "the first round that finds it big");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r152_compaction_preserves_the_existing_log_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o600, 0o640, 0o644] {
+            let d = tmp_dir("compact-mode");
+            let p = d.join("events.jsonl");
+            std::fs::write(&p, synth_log_bytes(250)).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            let store = Store::open(&p).unwrap();
+            assert!(store.compact(&small_cfg()).unwrap().compacted);
+            assert_eq!(p.metadata().unwrap().permissions().mode() & 0o777, mode);
+            let dir = archive::archive_dir(&p);
+            let read = mode & 0o044;
+            assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700 | read | (read >> 2));
+            for name in [archive::MANIFEST_FILE.to_owned(), archive::seg_filename(1), archive::idx_filename(1)] {
+                assert_eq!(dir.join(&name).metadata().unwrap().permissions().mode() & 0o777, mode, "{name}");
+            }
+        }
     }
 
     #[test]

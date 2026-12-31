@@ -261,7 +261,18 @@ fn ensure_hub_home_dir(home: &std::path::Path) -> std::io::Result<()> {
         }
         match std::fs::DirBuilder::new().mode(0o700).create(home) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && home.is_dir() => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && home.is_dir() => {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                // Only prepare a still-empty directory owned by this account.
+                // Set permissions through the open handle, never a replacement path.
+                let dir = std::fs::File::open(home)?;
+                let meta = dir.metadata()?;
+                if meta.uid() == crate::plat::effective_uid() && meta.mode() & 0o777 != 0o700
+                    && std::fs::read_dir(home)?.next().is_none() {
+                    dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+                }
+                Ok(())
+            },
             Err(e) => Err(e),
         }
     }
@@ -278,6 +289,8 @@ async fn run(a: Args) -> Result<()> {
     if let Err(why) = copy::side_by_side_gate(copy::on(), copy::side_by_side_requested()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
     if copy::on() { eprintln!("{}", copy::NOTE); }
     ensure_hub_home_dir(&a.home)?;
+    #[cfg(unix)]
+    if let Some(warning) = settings::diagnostics::home_warning(&a.home) { eprintln!("backplane-hub: {warning}"); }
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
     eprintln!("backplane-hub: {}", handoff_line(handoff_wanted()));
@@ -813,3 +826,42 @@ mod alloc;
 mod memory_meter;
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
 mod memory_bench;
+
+#[cfg(unix)]
+#[test]
+fn r152_only_private_empty_homes_are_prepared() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = crate::plat::tmp::dir("fresh-home");
+    let mode = || std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    ensure_hub_home_dir(d.path()).unwrap();
+    assert_eq!(mode(), 0o700);
+    std::fs::write(d.join("existing"), "keep").unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    ensure_hub_home_dir(d.path()).unwrap();
+    assert_eq!(mode(), 0o755);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn r152_history_and_uploaded_file_are_private_even_in_an_existing_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = crate::plat::tmp::dir("home-modes");
+    let d = home.path();
+    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = d.join("events.jsonl");
+    let _store = crate::store::Store::open(&log).unwrap();
+    ensure_hub_home_dir(d).unwrap();
+    assert!(settings::diagnostics::home_warning(d).unwrap().contains("chmod 700"));
+    let mut bytes = &b"demo"[..];
+    let (code, _) = files::attach::receive(d, "t1", "x", "sample", 4, "", 1024, &mut bytes).await;
+    assert_eq!(code, "200 OK");
+    let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(d), 0o755);
+    assert_eq!(mode(&log), 0o600);
+    assert_eq!(mode(&d.join("attachments")), 0o700);
+    assert_eq!(mode(&d.join("attachments/t1")), 0o700);
+    assert_eq!(mode(&d.join("attachments/t1/x-sample")), 0o600);
+    let (_, _, tmp) = crate::store::archive::create_hot_tmp(&log).unwrap();
+    assert_eq!(mode(&tmp), 0o600);
+}
