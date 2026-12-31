@@ -172,7 +172,7 @@ struct View {
     left:Option<String>,
     /// "Not now" for the view wanted: when it is asked for again, and how often it was.
     again:Option<tokio::time::Instant>, asked_again:usize,
-    restored:Restore, saved:Option<Value>, drawn:bool, outgoing:HashMap<u64,bool>, rpc_names:BTreeMap<u64,String>, dirty:bool, controls:HashMap<u64,Control>, sent:BTreeMap<u64,std::time::Instant>, req_draft:BTreeMap<u64,String>, offered:BTreeMap<u64,String>, bases:delta::Bases,
+    restored:Restore, saved:Option<Value>, drawn:bool, outgoing:HashMap<u64,bool>, rpc_names:BTreeMap<u64,String>, dirty:bool, controls:HashMap<u64,Control>, sent:BTreeMap<u64,std::time::Instant>, req_draft:BTreeMap<u64,String>, offered:BTreeMap<u64,String>, bases:delta::Bases, /** the connection tried beside one gone silent */ second:crate::second::Second,
     /// The history page on its way (request id, cursor), and one waiting for the view's requests to settle: its picture must carry their session.
     paging:Option<(u64,String)>, want_pages:VecDeque<String>,
     /// The hub holds an older page for this view (a view.page with a cursor went out, the one back to the newest not yet): every request sent
@@ -250,7 +250,7 @@ impl View {
     fn new(config:&Config)->Self {let mut v=Self::fresh(config);let reopen=crate::local::Local::load().default_view!="list"; let saved_view=crate::screens::place::take_view(); if let (true,Some((target,session)))=(reopen,saved_view){v.target=target;v.session=crate::screens::place::opened_session(&session,millis());v.restored=Restore::First;}v}
     fn fresh(config:&Config)->Self {Self {launcher:config.launched,at:None,left:None,again:None,asked_again:0,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
-        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),waits:VecDeque::new(),ends:Default::default(),files:None,req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_pages:VecDeque::new(),older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),draft_reqs:Default::default(),as_drawn:Default::default(),greeted:None,follow:Follow::default(),waits:VecDeque::new(),ends:Default::default(),files:None,req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default(),second:crate::second::Second::new()}}
     /// What the window sent and no hub gets any more, because the connection moves. Files that went with a message still did: they are not above that hub's boxes.
     fn dropped(&mut self,queued:&mut VecDeque<Command>) {for c in queued.drain(..) {if let Command::Went(paths)=c {self.ends.went(&paths);}}}
     /// `left`, kept for the hub at `hub` when this is its view: a third hub picked during a move finds the address of the second already, with the first one's view.
@@ -304,6 +304,13 @@ impl View {
     fn reset_connection(&mut self) {
         self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.left=None;self.again=None;self.asked_again=0;self.greeting=Value::Null;self.paging=None;self.want_pages.clear();self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();self.draft_reqs.clear();self.as_drawn.clear();
         self.follow.lost(std::time::Instant::now());forget_watch(&mut self.session);self.ends.lost(&self.session);
+    }
+    /// Whether something unanswered is lost with this connection: anything but a message of the unsent list (it goes again under its own id) and a request
+    /// for the view or with a draft (made anew on the next one). And a press that waits for the view to open: `presses::broke` gives those up too.
+    fn would_lose(&self)->bool {
+        use crate::screens::unsent::{is_room_tag,TAG};
+        !self.rpcs.is_empty()||!self.outgoing.is_empty()||self.waits.iter().any(|c|!presses::keeps(c))||self.asks.values().any(|t|*t!=TAG&&!is_room_tag(*t))
+            ||self.pending.iter().any(|(id,(_,_,m))|m=="view.action"&&!self.draft_reqs.contains(id))
     }
     /// The hub said "not now" (PRESENTER_UNAVAILABLE) for the view wanted: true when it will be asked for again (`again`), with nothing said to the person. The
     /// waits grow, and end; not for the view on show when the hub is one that says "gone" by another word (`kind`), and not for the list, the last thing left.
@@ -1226,6 +1233,88 @@ impl View {
             loop { match tokio::time::timeout(Duration::from_secs(3), next()).await.unwrap() { None => break, Some(s) => assert!(s < 9) } }
         });
     }
+    /// Beside a connection gone silent a second one is opened. The old one speaks before that is through the door: it goes on and the second is dropped. It
+    /// stays silent: the session goes on with the second, and only then the old one is closed.
+    type Ws = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+    fn hello() -> Message { Message::Text(json!({"t":"view","version":1,"renderer":"mobile","generation":"1","epoch":"e1","busy":1}).to_string().into()) }
+    /// Answers all the window asks, until it asks for nothing more.
+    async fn settle(ws: &mut Ws, srv_hub: &str) {
+        while let Ok(Some(req)) = tokio::time::timeout(Duration::from_millis(800), next_req(ws)).await {
+            let view = req["m"].as_str().is_some_and(|m| m.starts_with("view."));
+            let r = if view { view_reply(&req, srv_hub, json!({})) } else { Message::Text(json!({"t":"reply","id":req["id"],"ok":true,"result":{}}).to_string().into()) };
+            ws.send(r).await.unwrap();
+        }
+    }
+    /// A window on a stand-in hub that looks far away, with nothing unanswered.
+    async fn far_window(name: &str) -> (TempToken, tokio::net::TcpListener, String, mpsc::Sender<Command>, Ws) {
+        let tok = TempToken::new(name); let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // i18n-ok: test
+        // (127.1 is this computer by a name the window takes for another machine's: beside its own hub it opens none)
+        let mut cfg = test_config(); cfg.hub = format!("ws://127.1:{}", listener.local_addr().unwrap().port()); cfg.token_file = tok.0.clone(); // i18n-ok: test
+        let srv_hub = cfg.hub.replacen("ws", "http", 1); let (tx, rx) = connect(cfg); tokio::spawn(async move { while rx.recv().await.is_ok() {} });
+        let (tcp, _) = listener.accept().await.unwrap(); let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        old.send(hello()).await.unwrap(); settle(&mut old, &srv_hub).await;
+        (tok, listener, srv_hub, tx, old)
+    }
+    async fn second_try(l: &tokio::net::TcpListener) -> tokio::net::TcpStream { tokio::time::timeout(Duration::from_secs(25), l.accept()).await.expect("no second connection").unwrap().0 }
+    /// The window ends this connection within `secs`.
+    async fn ends(ws: &mut Ws, secs: u64) { tokio::time::timeout(Duration::from_secs(secs), async { while let Some(Ok(_)) = ws.next().await {} }).await.expect("not closed"); }
+    fn message() -> Command { Command::Ask("turn.start".into(), json!({}), crate::screens::unsent::TAG) }
+    #[test] fn a_second_connection_takes_over_only_from_one_that_stays_silent() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async {
+            let (_tok, listener, srv_hub, tx, mut old) = far_window("second").await; // i18n-ok: test
+            // the hub is heard on the old one while the second is opened: that one is dropped
+            tx.send(message()).await.unwrap(); let mut tcp = second_try(&listener).await;
+            old.send(Message::Text(json!({"t":"hb"}).to_string().into())).await.unwrap();
+            use tokio::io::AsyncReadExt; let mut all = vec![];
+            let _ = tokio::time::timeout(Duration::from_secs(3), tcp.read_to_end(&mut all)).await.expect("the second one is not dropped"); // i18n-ok: test
+            settle(&mut old, &srv_hub).await;
+            // it stays silent, and the second is greeted: the session goes on there
+            tx.send(message()).await.unwrap(); let mut new = tokio_tungstenite::accept_async(second_try(&listener).await).await.unwrap(); new.send(hello()).await.unwrap();
+            assert_eq!(next_req(&mut new).await.unwrap()["m"], "view.open", "the session goes on with the second"); // i18n-ok: test
+            ends(&mut old, 3).await;
+        });
+    }
+    #[test] fn a_second_connection_without_a_hubs_greeting_takes_nothing_over() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        rt.block_on(async {
+            let (_tok, listener, srv_hub, tx, mut old) = far_window("ungreeted").await; // i18n-ok: test
+            tx.send(message()).await.unwrap();
+            // a proxy with no hub behind it: the socket opens and nothing is said
+            let mut mute = tokio_tungstenite::accept_async(second_try(&listener).await).await.unwrap(); let opened = std::time::Instant::now();
+            ends(&mut mute, 8).await; assert!(opened.elapsed() >= Duration::from_secs(4), "given up after its five seconds: {:?}", opened.elapsed()); // i18n-ok: test
+            // something that is no view's greeting
+            let mut wrong = tokio_tungstenite::accept_async(second_try(&listener).await).await.unwrap();
+            wrong.send(Message::Text(json!({"t":"view","version":2,"renderer":"mobile","generation":"1","epoch":"e1"}).to_string().into())).await.unwrap(); ends(&mut wrong, 3).await;
+            // the first is still the session's: the message is on it, and what is asked next goes there
+            assert_eq!(next_req(&mut old).await.unwrap()["m"], "turn.start");
+            settle(&mut old, &srv_hub).await; tx.send(Command::Select("t2".into())).await.unwrap();
+            let req = next_req(&mut old).await.unwrap(); assert_eq!((&req["m"], &req["p"]["target"]["id"]), (&json!("view.open"), &json!("t2")));
+        });
+    }
+    #[test] fn a_press_is_never_given_up_for_a_second_connection() {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        // None: no try within 24 s (longer than the wait for an older hub, shorter than the 35 s after which the old one is given up)
+        async fn tried(name: &str, presses: Vec<Command>, first: bool) -> Option<f64> {
+            use tokio::io::AsyncReadExt;
+            let (_tok, listener, _, tx, _old) = far_window(name).await; let asked = tokio::time::Instant::now();
+            if first {
+                tx.send(message()).await.unwrap(); let mut tcp = second_try(&listener).await; let mut all = vec![];
+                for p in presses { tx.send(p).await.unwrap(); }
+                let _ = tokio::time::timeout(Duration::from_secs(3), tcp.read_to_end(&mut all)).await.expect("the try that ran is not dropped"); // i18n-ok: test
+            } else { for p in presses { tx.send(p).await.unwrap(); } }
+            tokio::time::timeout_at(asked + Duration::from_secs(24), listener.accept()).await.ok().map(|_| asked.elapsed().as_secs_f64())
+        }
+        rt.block_on(async {
+            let allow = || Command::Rpc("approval.cards.act".into(), crate::screens::settings::Secret(json!({})), "tag"); // i18n-ok: test
+            let stop = || Command::Action("stop".into(), String::new());
+            let (word, action, rpc, meanwhile, unopened) = tokio::join!(tried("w-message", vec![message()], false), tried("w-action", vec![stop()], false), // i18n-ok: test
+                tried("w-rpc", vec![allow()], false), tried("w-meanwhile", vec![allow()], true), // i18n-ok: test
+                tried("w-unopened", vec![Command::Select("t2".into()), stop()], false)); // i18n-ok: test
+            assert!(word.is_some_and(|s| (7.5..12.0).contains(&s)), "{word:?}");
+            assert_eq!((action, rpc, meanwhile, unopened), (None, None, None, None));
+        });
+    }
     /// How a line of the stand-in hub ends: before its greeting (503, still starting), before it answered the view, after so many presses were read, or once all is still.
     #[derive(Clone, Copy)] enum Ends { Starting, Early, After(usize), Quiet }
     /// The hub goes away with t1 open, `presses` are made, then it comes back for these `lines`. What it was asked on each, and what the person was told.
@@ -1905,7 +1994,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                 let began=tokio::time::Instant::now();
                 let back=on_home.as_ref().map(|_|crate::pairing::http_of(&config.hub));
                 let r=session(&cfg,&mut commands,&mut queued,&events,&mut view,back).await;
-                let greeted=view.greeted.take();waits.ended(greeted,std::time::Instant::now());
+                view.second.stop();let greeted=view.greeted.take();waits.ended(greeted,std::time::Instant::now());
                 if r.is_err() {down=Some(down_since(down,greeted.map(|_|began),tokio::time::Instant::now()));}
                 if let Err(error)=&r { if let Some(next)=failover(&config,&cfg,on_home.as_deref(),down.map_or(Duration::ZERO,|d|d.elapsed()),format!("{error:#}")=="home:back"||(on_home.is_some()&&refused(true,error))).await {
                     let from=cfg.hub.clone();
@@ -1947,7 +2036,7 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                         // promptly instead of sleeping ten seconds past a completed boot.
                         let starting = matches!(error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
                             Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 503 && r.headers().contains_key("retry-after"));
-                        let wait = if starting { waits.starting() } else { waits.next(crate::reconnect::chance()) };
+                        let wait = if view.second.next.is_some() { Duration::ZERO } else if starting { waits.starting() } else { waits.next(crate::reconnect::chance()) };
                         if starting {
                             let _ = events.send(Event::Status("Hub is opening its log…".into())).await; // i18n-ok: protocol status
                         } else {
@@ -2037,13 +2126,34 @@ fn ws_request(hub:&str,token:&str,plain:bool)->Result<tokio_tungstenite::tungste
 /// written by this one.
 struct Files {path:PathBuf,rest:Vec<(String,Vec<String>)>,told:Value,kept:Value}
 fn files_of(config:&Config)->PathBuf {crate::screens::place::beside_credential(&config.token_file,crate::screens::waiting_files::NAME)}
-async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
-    let token=std::fs::read_to_string(&config.token_file)?;
+/// Connect to the hub: at most five seconds, its answer at the door included.
+async fn open(hub:String,token_file:PathBuf)->Result<crate::second::Open> {
+    let token=std::fs::read_to_string(&token_file)?;
     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(token.trim().chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'),"invalid token file");
-    let req=ws_request(&config.hub,&token,beside(&config.hub,&config.token_file))?;
+    let req=ws_request(&hub,&token,beside(&hub,&token_file))?;
     let limits=WebSocketConfig::default().max_message_size(Some(64<<20)).max_frame_size(Some(64<<20));
     let (socket,heard)=tokio::time::timeout(Duration::from_secs(5),crate::silence::connect(req,limits)).await??;
-    let (sink,mut source)=socket.split();let mut sink=wire::Requests::new(sink);sink.heard=Some(heard.clone());let mut last=tokio::time::Instant::now();let mut inflater:Option<wire::Inflater>=None;
+    Ok(crate::second::Open{hub,socket,heard,greeting:None})
+}
+/// Whether this is a hub's greeting to a view.
+fn greets(x:&Value)->bool {x["version"]==1&&x["renderer"]=="mobile"&&x["generation"].is_string()&&x["epoch"].is_string()}
+/// `open`, and the hub's greeting read and found good, all in the same five seconds: what the connection there is may be given up for.
+async fn open_greeted(hub:String,token_file:PathBuf)->Result<crate::second::Open> {
+    tokio::time::timeout(Duration::from_secs(5),async {
+        let mut new=open(hub,token_file).await?;
+        loop {
+            /* i18n-ok: connection errors, logged */ let frame=new.socket.next().await.context("hub closed")??;
+            /* i18n-ok: connection errors, logged */ let x:Value=match &frame {Message::Ping(_)|Message::Pong(_)=>continue,Message::Binary(b)=>wire::decode(b)?,Message::Text(t)=>serde_json::from_str(t)?,_=>anyhow::bail!("closed")};
+            /* i18n-ok: connection errors, logged */ ensure!(x["t"]=="view"&&greets(&x),"unsupported hub greeting");
+            new.greeting=Some(frame);return Ok(new);
+        }
+    }).await?
+}
+/// It begins on the connection opened beside the last one (`second.next`), when that one took over.
+async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
+    let crate::second::Open{socket,heard,greeting,..}=match v.second.next.take() {Some(o) if o.hub==config.hub=>o,_=>open(config.hub.clone(),config.token_file.clone()).await?};
+    let far=!crate::hubs::is_loopback(&config.hub);
+    let (sink,source)=socket.split();let mut source=futures_util::stream::iter(greeting.map(Ok)).chain(source);let mut sink=wire::Requests::new(sink);sink.heard=Some(heard.clone());let mut last=tokio::time::Instant::now();let mut inflater:Option<wire::Inflater>=None;
     let mut heartbeat=tokio::time::interval(Duration::from_secs(10));
     let mut dock_watch: Option<(u64, Value)> = None;
     let mut announce = false;
@@ -2065,7 +2175,20 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
         let again = v.again;
         if let Some(silent)=sink.silence.news(tokio::time::Instant::now(),heard.at()) {let _=events.send(Event::Silent(silent)).await;}
         let look=sink.silence.look(heard.at());
+        let owed=sink.silence.owed(heard.at()).filter(|_|far);
+        let lost=v.would_lose()||!pdf_pages.is_empty()||!dock_probes.is_empty();
+        let after=if v.greeting["busy"]==1 {crate::second::TICKS} else {crate::second::OLDER};
+        let due=v.second.due(owed,(!lost).then_some(after));
         tokio::select! {
+        _=tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some()=>{eprintln!("GPUI_LOG {{\"second\":\"tried\"}}");v.second.trying=Some(tokio::spawn(open_greeted(config.hub.clone(),config.token_file.clone())));},
+        r=async {v.second.trying.as_mut().unwrap().await}, if v.second.trying.is_some()=>{
+            let now=tokio::time::Instant::now();
+            match r {
+                Ok(Ok(_)) if !v.second.wanted(sink.silence.owed(heard.at()))=>v.second.stop(), // the old one spoke in the same moment
+                /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ Ok(Ok(o))=>{v.second.takes_over(now,o);anyhow::bail!("silent: going on with a second connection");}
+                _=>v.second.failed(now),
+            }
+        },
         _=tokio::time::sleep_until(look.unwrap_or_else(tokio::time::Instant::now)), if look.is_some()=>{}, // (said at the top of the loop)
         command=async {
             if !v.view_id.is_empty() {
@@ -2151,7 +2274,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 // an agent opened a link for the person (the hub's files/openlink.rs)
                 "link.open"=>{let _=events.send(Event::Data("link-open",x)).await;continue;}
                 "enterprise"=>{let _=events.send(Event::Data("enterprise-changed",Value::Null)).await;continue;}
-                /* i18n-ok: connection errors, logged */ "view"=>{if x.get("version").is_none()&&x["thread"].is_string()&&x["kind"].is_string() {let g=|k:&str|x[k].as_str().unwrap_or("").to_string();let _=events.send(Event::ViewShow(g("thread"),g("kind"),g("path"),g("frame"),g("token"),x["asked"]==true)).await;continue;}ensure!(x["version"]==1&&x["renderer"]=="mobile"&&x["generation"].is_string()&&x["epoch"].is_string(),"unsupported hub greeting");if !sink.negotiate(&x) { continue; } inflater=(x["z"].as_str()==Some("deflate")).then(wire::Inflater::new);eprintln!("GPUI_LOG {}",json!({"hub_connected":{"cid":v.cid,"generation":x["generation"],"epoch":x["epoch"],"at_ms":millis()}}));v.greeting=x;v.greeted=Some(std::time::Instant::now());let _=events.send(Event::Hello).await;v.drawn=false;if v.target["kind"]!="recent"&&v.restored==Restore::None&&v.saved.is_none(){v.restored=Restore::First;}let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;
+                /* i18n-ok: connection errors, logged */ "view"=>{if x.get("version").is_none()&&x["thread"].is_string()&&x["kind"].is_string() {let g=|k:&str|x[k].as_str().unwrap_or("").to_string();let _=events.send(Event::ViewShow(g("thread"),g("kind"),g("path"),g("frame"),g("token"),x["asked"]==true)).await;continue;}ensure!(greets(&x),"unsupported hub greeting");if !sink.negotiate(&x) { continue; } inflater=(x["z"].as_str()==Some("deflate")).then(wire::Inflater::new);eprintln!("GPUI_LOG {}",json!({"hub_connected":{"cid":v.cid,"generation":x["generation"],"epoch":x["epoch"],"at_ms":millis()}}));v.greeting=x;v.greeted=Some(std::time::Instant::now());let _=events.send(Event::Hello).await;v.drawn=false;if v.target["kind"]!="recent"&&v.restored==Restore::None&&v.saved.is_none(){v.restored=Restore::First;}let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;
                     let _ = events.send(Event::Data("pdf-session", json!({"hub":v.hub, "generation":pdf_generation}))).await;
                     // the star suggestion, if it is still out (a reconnect shows it again until it is decided)
                     let id=rpc_id();v.rpcs.insert(id,"star");sink.send(Message::Binary(wire::encode(&json!({"id":id,"m":"star.offer","p":{}})).into())).await?;

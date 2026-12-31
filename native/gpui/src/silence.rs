@@ -44,14 +44,16 @@ pub async fn connect(req: Request, limits: WebSocketConfig) -> Result<(WebSocket
 impl Silence {
     /// Something went out at `now`: the wait counts from the first thing sent after the last byte that came.
     pub fn sent(&mut self, now: Instant, heard: Instant) { if self.owed.is_none_or(|at| at <= heard) { self.owed = Some(now); } }
+    /// Since when something is waited for: None once a byte came after it was sent.
+    pub fn owed(&self, heard: Instant) -> Option<Instant> { self.owed.filter(|at| *at > heard) }
     /// When to look next: None while nothing is waited for, and then nothing wakes the window.
     pub fn look(&self, heard: Instant) -> Option<Instant> {
-        let at = self.owed.filter(|at| *at > heard)?;
+        let at = self.owed(heard)?;
         Some(self.said.map_or(at + AFTER, |s| at + Duration::from_secs(s) + STEP))
     }
     /// What the window is to be told now, when that changed: Some(Some(6)) six seconds without a word, Some(None) the hub is heard again.
     pub fn news(&mut self, now: Instant, heard: Instant) -> Option<Option<u64>> {
-        let secs = self.owed.filter(|at| *at > heard).map(|at| now.saturating_duration_since(at)).filter(|d| *d >= AFTER).map(|d| d.as_secs());
+        let secs = self.owed(heard).map(|at| now.saturating_duration_since(at)).filter(|d| *d >= AFTER).map(|d| d.as_secs());
         (secs != self.said).then(|| { self.said = secs; secs })
     }
 }
