@@ -1,6 +1,6 @@
 # Nightly builds
 
-A build of main each night, for people who choose **Settings, Network and updates, Update channel: nightly**. Stable takes releases; beta takes releases and
+A build of main each night, for people who choose **Settings → About → Update channel → nightly**. Stable takes releases; beta takes releases and
 betas; nightly tracks nightly builds of `main` only (`native/host/src/update/rel.rs`: `channel`, `takes`, `wants`, `offer`, `pick`), so a stable hotfix
 or release branch never overwrites a patched nightly hub (older nightly hubs from 0.15.4–0.16.4 still accepted stable releases until they update to a
 newer nightly with this fix). This is alpha: nightly is for people who choose it.

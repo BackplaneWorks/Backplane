@@ -37,7 +37,7 @@ Designing a 4-layer USB-C 10 Gb/s to M.2 PCIe Gen3 x2 NVMe adapter (`JMS583` bri
   3. `test/agents/fixtures/mcp-tools.json` required both `path` and `type` on `kicad_ipc`, preventing offline/discovery calls without a document path.
 - **Wing 2 fix (`bp-kicad-core/src/kipc.rs` + `proto.rs` + `kedit/describe.rs` + `mcp-tools.json` + `harness_guide.rs`):**
   - `kicad_ipc {describe: "<query>"}` (with `path` and `type` optional for discovery) returns matching RPCs, request/response message fields, and enum values directly from compiled protobuf descriptors.
-  - `kicad_edit {describe: true | "<verb>" | "<verb>.<subtopic>"}` (offline, no KiCad or `path` needed) returns the live op registry generated from the same table that drives dispatch, plus fuzzy `did you mean` suggestions on unknown verbs/keys.
+  - `kicad_edit {ops: [{describe: true}]}` (or replace `true` with `"<verb>"` or `"<verb>.<subtopic>"`) (offline, no KiCad or `path` needed) returns the live op registry generated from the same table that drives dispatch, plus fuzzy `did you mean` suggestions on unknown verbs/keys.
 
 ---
 

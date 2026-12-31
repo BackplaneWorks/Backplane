@@ -1,6 +1,6 @@
 # Browser pairing proposal for 0.16.4
 
-Settings › Devices controls browser access. It starts off. When enabled, show the hub’s tailnet HTTPS address. Opening it displays a pairing page. The browser and the native Devices page display the same six digits. The person compares them and approves on the desktop or a paired phone. Devices lists the browser by name so the person can revoke it later.
+Settings › Machines controls browser access. It starts off. When enabled, show the hub’s tailnet HTTPS address. Opening it displays a pairing page. The browser and the native Devices page display the same six digits. The person compares them and approves on the desktop or a paired phone. Devices lists the browser by name so the person can revoke it later.
 
 ## Trust and transport
 

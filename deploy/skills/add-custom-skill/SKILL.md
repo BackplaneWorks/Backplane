@@ -5,7 +5,7 @@ description: "Use when authoring a SKILL.md or registering, scoping, updating, o
 
 # add-custom-skill
 
-Backplane maintains a unified Custom Skills registry (`skill_*` tools and Settings › Skills) that delivers enabled, in-scope skills to every provider it runs (Claude Code, Codex, Antigravity/`agy`, Grok, Muse, OpenCode, Pi, and Oh My Pi) via prompt discovery (`<available_skills>`) and `$skill` composer autocomplete.
+Backplane maintains a unified Custom Skills registry (`skill_*` tools and Settings › Agents › Skills) that delivers enabled, in-scope skills to every provider it runs (Claude Code, Codex, Antigravity/`agy`, Grok, Muse, OpenCode, Pi, and Oh My Pi) via prompt discovery (`<available_skills>`) and `$skill` composer autocomplete.
 
 > Designing a new skill from scratch, organizing `references/` / `scripts/` / `assets/`, or testing trigger and execution quality? Use the bundled `$skill-creator` skill for the full end-to-end authoring workflow; use this skill as a quick reference for registry operations.
 
@@ -52,4 +52,4 @@ Backplane maintains a unified Custom Skills registry (`skill_*` tools and Settin
    - Skills containing executable scripts (`.sh`, `.py`, `.js`, `.ts`, files under `scripts/` or `bin/`, shebangs, executable binaries, executable mode), frontmatter `hooks:`, or inline `` !`cmd` `` shell commands wait for a one-tap person confirmation (`custom_skill`) unless the project allows agents (`skills.agents.<project>`). End your turn when `status == "awaiting person"`.
    - Enabled in-scope skills are immediately indexed for `$skill` composer autocomplete and included in every provider's next turn (Claude also gets each in-scope custom skill folder via `--add-dir`).
    - To point the person to the UI:
-     [Open Settings › Skills](backplane://settings/skills)
+     [Open Settings › Agents › Skills](backplane://settings/skills)

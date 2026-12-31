@@ -98,7 +98,7 @@ Omit scope filters to register globally for **all providers, projects, and bots*
   - frontmatter `hooks:` in `SKILL.md`; or
   - inline `` !`cmd` `` shell commands outside fenced code blocks.
 - When `skill_add` or `skill_update` returns `status == "awaiting person"`, **summarize what scripts/hooks are included and end your turn** — Backplane wakes you once the person confirms or declines.
-- For UI management or manual review, link the person to [Open Settings › Skills](backplane://settings/skills).
+- For UI management or manual review, link the person to [Open Settings › Agents › Skills](backplane://settings/skills).
 
 ### Updating or Removing
 

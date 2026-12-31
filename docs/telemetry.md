@@ -54,7 +54,7 @@ Each event's keys are exactly `e`, `day`, `id`, `share` (always `true`),
 Telemetry is **opt-out**, but nothing leaves the hub before the person could
 have seen what is sent.
 
-- **New installs.** Setup's first step has a telemetry row that says exactly
+- **New installs.** Setup's first step has a **More options → Share anonymous usage** row that says exactly
   what is sent, with **On** preselected. Pressing **Off** there turns all
   telemetry off. Finishing setup with it on (Done, End setup or Open the
   uberbot) counts as the choice: the hub records `telemetry.notice = setup`
@@ -73,7 +73,7 @@ have seen what is sent.
   and setup. That covers `telemetry.share = off`, the expanded answer
   `telemetry.usage.asked = 0`, and an earlier setup decline
   `onboard.usage = off`. Only the person's own later **On** changes it, in
-  Settings, Privacy or setup's row, through the token-bound
+  Settings → About → Privacy or setup's row, through the token-bound
   `telemetry.choice`. An existing install with an Off never sees the notice
   and sends nothing.
 - **A 0.14 Off comes across.** The 0.14 import brings 0.14's choice
@@ -92,7 +92,7 @@ have seen what is sent.
   old id's queue, acknowledgements and counters are dropped and the new id
   registers again. It never enables telemetry or changes the choice.
 
-Settings, Privacy on every client has **Share anonymous usage** with these
+Settings → About → Privacy on every client has **Share anonymous usage** with these
 controls:
 
 - On and Off.

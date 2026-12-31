@@ -83,7 +83,7 @@ Three builds are kept. While the desktop is off nothing new is built, so nothing
 
 `boat-hub.sh cost --save` (run by `update` and `status`) measures from the desktop, which has the Boat login, and writes
 `~/.config/backplane/boat-hub/cost.json` here and on the box. Each hub reads it every 5 minutes (`update/boathub.rs`, info `boathub.cost`) and
-Settings, Network shows "Always-on hub: bp-hub (small)" with the rate, the month around the clock, hours so far and plan hours left
+Settings → About → Network shows "Always-on hub: bp-hub (small)" with the rate, the month around the clock, hours so far and plan hours left
 (`present::settings::boat_hub_rows`). It warns when the plan's hours left are under twice what the box needs to the end of the period (or a tenth
 of the plan), says "run out" under what it needs, and says when the measurement is over a day old. Nov 10: $0.018/h, $12.96 a month, 2,418 of
 2,778 plan hours left until Dec 3; the box needs about 280 of them to Dec 3.
@@ -189,7 +189,7 @@ the Boat with the vault; the desktop's copy is left unused rather than signed ou
    (`secrets/vault.json`, `vault.key`: Google tokens `hub.google.*` and the secrets), APNs (`~/.config/backplane/apns.env`, `apns/`, the
    `push.apns.*` settings), the webhook tokens and the ring's URL (now `https://boat-hub.<tailnet>.ts.net/...`), the other bots and rooms.
    On the desktop: Google signed out of the hub there (the box holds the refresh token), APNs config set aside, webhooks revoked.
-5. Phones: Add a hub with the box's pairing link (Settings, Devices on the box); push then comes from there. The desktop pairing can stay.
+5. Phones: Add a hub with the box's pairing link (Settings → Machines → Add a device on the box); push then comes from there. The desktop pairing can stay.
 6. Check: a reminder fires once, a push arrives, the ring's webhook lands on the box, Bub launches a desktop thread, and, with the desktop
    asleep, a held launch starts when it wakes.
 

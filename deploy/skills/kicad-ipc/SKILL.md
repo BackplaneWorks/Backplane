@@ -5,7 +5,7 @@ description: "Read only when kicad_edit lacks a required operation and raw KiCad
 
 # kicad-ipc
 
-- **Prefer `kicad_edit` first:** `kicad_edit` now covers physical stackup (`{stackup}`), library tables (`{lib_table}`), live plugin/stock library listing/inspection/save/import (`{lib_items}`, `{lib_item}`, `{lib_save}`, `{lib_import}`), and offline op discovery (`{describe: true | "<op>"}`). Drop down to `kicad_ipc` only when `kicad_edit` lacks a specific command.
+- **Prefer `kicad_edit` first:** `kicad_edit` now covers physical stackup (`{stackup}`), library tables (`{lib_table}`), live plugin/stock library listing/inspection/save/import (`{lib_items}`, `{lib_item}`, `{lib_save}`, `{lib_import}`), and offline op discovery (`kicad_edit {ops: [{describe: true}]}` or `kicad_edit {ops: [{describe: "<op>"}]}`). Drop down to `kicad_ipc` only when `kicad_edit` lacks a specific command.
 - **Zero-guesswork discovery (never run `strings` on KiCad binaries or guess protobuf fields):**
   - `kicad_ipc {describe: ""}` — list all available IPC commands.
   - `kicad_ipc {describe: "stackup"}` — search commands, messages, and enums by keyword.

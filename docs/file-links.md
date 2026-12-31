@@ -74,7 +74,7 @@ the person set one up, otherwise `http://<MagicDNS name>:<port>` when the hub li
 listener. `expires` is seconds or `30m`/`12h`/`7d`, default 1 day, at most 30 days. Shares are kept in `<home>/shares-v1.json` (0600). The file
 is checked again on every request, so a share of a file that has since become a secret or left its project stops working.
 
-**Settings.** Settings → Devices lists each live share (`Shared file · <name>`, its path and expiry, and its tailnet address) with **Revoke**
+**Settings.** Settings → Machines lists each live share (`Shared file · <name>`, its path and expiry, and its tailnet address) with **Revoke**
 (`device-share-revoke`). The phones' `devices.page` draws the same rows and its Revoke goes through `devices.page.act`. The desktop's
 protocol (`/ws`, CBOR) also answers `shares.list` → `{shares}` and `shares.revoke {id}` → `{shares}`; data/1 has no such methods.
 

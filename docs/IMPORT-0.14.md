@@ -45,7 +45,7 @@ What is in a 0.14 home:
 
 - **The mailroom's run threads and mail** (`run…`, `mailcoord-…`, MailPosted, RunSet, ConvSet, DecisionLogged, `mail.*`). They were bot mail's working state. A copy would start delivering again. On the person's machine these are 12,644 of 13,736 threads.
 - **Turn and queue state, asks, wakes, locks, usage meters, liveness, alerts, allowances** (TurnChanged, PendingChanged, TurnQueued, Queue…, AskOpened/Closed, WakeSet/Dropped, LockChanged, UsageSet, TurnUsage, WorkSet, ThreadWoke, BotWoke, Routine fired/slot/plan/done). They describe 0.14's running processes, and importing them would resume or wake things.
-- **Links to other machines** (PeerSet, `secrets/peers`). Link them again in Settings, Devices.
+- **Links to other machines** (PeerSet, `secrets/peers`). Link them again in Settings, Machines.
 - **0.14's self-deploys** (DeployAsked/DeployBuilt), its `machine.id`, time zone check and onboarding marks.
 - **Deleted threads, removed projects, deleted bots, rooms and routines.**
 - **Composer drafts** (`drafts/`) and `CtxNoted` lines: 0.15 keeps drafts per client, and `CtxNoted` has no meaning here.
@@ -62,8 +62,8 @@ What is in a 0.14 home:
 
 ## How it is started
 
-- **Setup:** the step "Bring your 0.14 projects across?" after "Where your data is kept". It appears only on a desktop that has 0.14 data. Count reads the old log, then Import, or Import with keys.
-- **Settings, Setup, Import from 0.14:** the same rows, at any time.
+- **Setup:** open More options in the first step and look for Backplane 0.14 below Data folder. It appears only on a desktop that has 0.14 data. Count reads the old log, then Import, or Import with keys.
+- **Settings → About → Setup & migration → Import from 0.14:** the same rows, at any time.
 - **RPC:** `import.v014` with `{op: "scan" | "run", secrets: bool}`. It answers at once, and progress and the result go to the hub info key `import.v014`, as JSON text. The last result is also the setting `import.v014.done`.
 - **HTTP**, with the home's token: `GET /import/0.14` returns what would come (or the last result), and `GET /import/0.14/run[?secrets=1]` imports and answers the result.
 - **Where it looks:** `BACKPLANE_IMPORT_FROM`, else each place in the table above that holds a 0.14 home, the one whose log was written last. A home under the temp folder (tests) looks only at the variable. A copy of a real log (`BACKPLANE_COPY=1`) imports nothing.

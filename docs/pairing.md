@@ -4,14 +4,14 @@
 
 An unpaired desktop client starts at **Connect to your Backplane hub**; a revoked
 one starts at **Re-pair this device**. On an already paired machine, open
-**Settings → Devices → Add a device** (Settings → Network has Add a device too).
+**Settings → Machines → Add a device**.
 It makes one invitation with three forms: a link, a QR code and an
 eight-character code to enter with the shown hub address.
 
 The desktop client takes the link, or the address and code. It does not scan: a
 QR code is for the phones, which scan it with their own camera. The phones take
 the link or the QR code. Device names start with the OS and are shown in
-Settings → Devices.
+Settings → Machines.
 
 An invitation expires after ten minutes and works once, whether redeemed by
 link, QR or code. Create a separate invitation for each device. Wrong, expired,
@@ -19,7 +19,7 @@ used, revoked and rate-limited codes have separate responses.
 
 The hub records every invitation it issues (hashes only, in `devices-v1.json`
 beside the devices): when it was issued, whether it was used, when and by which
-device, and whether it was revoked. **Settings → Devices** lists each one not
+device, and whether it was revoked. **Settings → Machines** lists each one not
 yet used, or used by a device that still has access, with its own Revoke (the
 finished ones stay in the registry but are not listed, nor are revoked devices). Revoking an unused link stops it from pairing
 anything; revoking a used one also revokes the device it paired and closes that
@@ -79,7 +79,7 @@ without a paired credential. It is plain HTTP on that network: the traffic is no
 encrypted (the page says so), so prefer Tailscale on a network you do not trust.
 The choice is kept in `<home>/lan-v1.json` and listened on again after a restart
 (an address the machine no longer has stays kept and is tried at the next start).
-**Stop answering here** under Settings → Devices closes that listener and its
+**Stop answering here** under Settings → Machines closes that listener and its
 connections and forgets it. A hub started with `--host 0.0.0.0` (or that address)
 already answers there and needs none; a hub on a copied log never opens one.
 `GET /auth/devices` lists the kept addresses as `lan` (`{ip, url, listening}`).
@@ -97,7 +97,7 @@ tries an invitation at each address it names, in order, and keeps the one that
 answered; a refusal is final (every guess counts against the hub's limit). A link
 whose every address is the hub's own computer (`localOnly`: the hub runs on
 127.0.0.1 without Tailscale) is refused on the phone with that reason, and
-Settings → Devices and Setup show a warning beside it; Setup does the same for a
+Settings → Machines and Setup show a warning beside it; Setup does the same for a
 machine invite that names 127.0.0.1. `test/mobile/hubs_cases.json` holds both
 phones to the same list and address rules (`HubListTest`,
 `scripts/mobile/ios-unit-tests.sh`, `test/mobile/hub_list_ref.py`).

@@ -1,6 +1,6 @@
 # Streamer mode (desktop client)
 
-While on, the desktop client draws no identifier of the person: for screen recordings and streams. Settings → Privacy, under This device, the
+While on, the desktop client draws no identifier of the person: for screen recordings and streams. Settings → General → Streaming → Streamer mode, the
 palette ("Streamer mode"), and the top bar's mark (a click turns it off) switch it.
 
 ## What is hidden
@@ -36,7 +36,7 @@ Turned off by hand while auto-detect sees a capture, it stays off until that cap
 
 ## Phones
 
-Use Settings → General → Streamer mode. The badge turns it off. The two phones share
+Use Settings → General → Streaming → Streamer mode. The badge turns it off. The two phones share
 the hub's `privacy.streamer` setting. Desktop and web retain their local switches.
 
 The data/1 hello includes a boolean `streamer`. A native phone calls `streamer.set`
