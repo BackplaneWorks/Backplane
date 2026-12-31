@@ -1,5 +1,5 @@
 // A Backplane reference in a message (`t1798070661-…`, `backplane://thread/…`): the hub names it once (an entry's `links`, docs/links.md) and every
-// client draws that name, never the id. A reference the hub has not named yet (a reply still being written) is its kind in a word.
+// client draws that name, never the id. A draft can reuse a name from the same machine. Without one it shows the kind in a word.
 import { trs } from "./i18n";
 import { pillKindWord } from "./skill-pill-view";
 
@@ -34,18 +34,19 @@ function keyOf(uri: string): string {
 }
 
 /** Notes what the hub calls these, so the next draft of a reply that repeats one shows its name at once. */
-export function learnLinks(links: MessageLink[] | undefined): void {
+export function learnLinks(machine: string, links: MessageLink[] | undefined): void {
   for (const l of links ?? []) {
     if (typeof l?.ref !== "string" || typeof l.text !== "string") continue;
-    known.delete(l.ref);
-    known.set(l.ref, l);
+    const key = machine + "\0" + l.ref;
+    known.delete(key);
+    known.set(key, l);
     if (known.size > KNOWN_MAX) known.delete(known.keys().next().value!);
   }
 }
 
-export function linkFor(uri: string, links?: MessageLink[]): MessageLink | undefined {
+export function linkFor(uri: string, links?: MessageLink[], machine?: string): MessageLink | undefined {
   const key = keyOf(uri);
-  return links?.find((l) => l.ref === key) ?? known.get(key);
+  return links?.find((l) => l.ref === key) ?? (machine === undefined ? undefined : known.get(machine + "\0" + key));
 }
 
 function rawWords(s: string): boolean {
@@ -80,10 +81,17 @@ export function linkWords(uri: string, label: string, link?: MessageLink): strin
   return link.state === "missing" ? trs(link.text) : link.text;
 }
 
-/** The pill itself: an anchor, so it is reached and pressed as a link; copying it takes the address, which opens anywhere. */
-export function linkPill(uri: string, label: string, links: MessageLink[] | undefined, open?: (href: string) => void): HTMLAnchorElement {
-  const link = linkFor(uri, links);
+/** A known message link is an anchor. Outside chat, use the address as written. */
+export function linkPill(uri: string, label: string, links: MessageLink[] | undefined, open?: (href: string) => void, machine?: string): HTMLElement {
+  const link = linkFor(uri, links, machine);
   const words = linkWords(uri, label, link);
+  // An address in a message of another machine, not answered yet: here it may be another thread, so it is not a link until then.
+  if (machine && !link) {
+    const pending = document.createElement("span");
+    pending.className = "bp-md-ref bp-ref-chip bp-ref-pill bp-link-pill";
+    part(pending, "span", "bp-ref-label", words);
+    return pending;
+  }
   const missing = link?.state === "missing";
   const hash = uri.indexOf("#");
   const to = link?.open ? link.open + (hash >= 0 ? uri.slice(hash) : "") : uri;
@@ -138,13 +146,13 @@ export function appendAddresses(parent: Node, text: string, rest: (parent: Node,
 const REF_RE = /(?<![A-Za-z0-9_\/~.-])(?:backplane:\/\/[a-z]+[/?][^\s<>)"'`]+|(?:[A-Za-z0-9._-]+~)?[tr]\d{10,}-\d+)(?![A-Za-z0-9_-])/g;
 
 /** Plain text (a person's own message) with a pill for each reference in it. */
-export function linkedText(text: string, links?: MessageLink[], open?: (href: string) => void): Node {
+export function linkedText(text: string, links?: MessageLink[], open?: (href: string) => void, machine?: string): Node {
   const out = document.createDocumentFragment();
-  appendAddresses(out, text, (to, part) => appendRefs(to, part, links, open));
+  appendAddresses(out, text, (to, part) => appendRefs(to, part, links, open, machine));
   return out;
 }
 
-function appendRefs(out: Node, text: string, links?: MessageLink[], open?: (href: string) => void): void {
+function appendRefs(out: Node, text: string, links?: MessageLink[], open?: (href: string) => void, machine?: string): void {
   let at = 0;
   for (const m of text.matchAll(REF_RE)) {
     const raw = m[0].replace(/[.,;:!?\]]+$/, "");
@@ -152,7 +160,7 @@ function appendRefs(out: Node, text: string, links?: MessageLink[], open?: (href
     const uri = raw.startsWith("backplane://") ? raw : bare ? `backplane://${bare[1] === "t" ? "thread" : "room"}/${raw}` : "";
     if (!pillKind(uri)) continue;
     if (m.index > at) out.appendChild(document.createTextNode(text.slice(at, m.index)));
-    out.appendChild(linkPill(uri, "", links, open));
+    out.appendChild(linkPill(uri, "", links, open, machine));
     at = m.index + raw.length;
   }
   if (at < text.length) out.appendChild(document.createTextNode(text.slice(at)));

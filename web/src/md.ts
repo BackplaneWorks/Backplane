@@ -27,6 +27,8 @@ export interface RenderMarkdownOptions {
   files?: MarkdownFileLink[];
   /** What the hub calls the Backplane references of the text (an entry's `links`). */
   links?: MessageLink[];
+  /** Source of a chat message. Empty for this machine, absent outside chat. */
+  linkMachine?: string;
   /** Whether bare relative paths (e.g. `mech/case_top.stl`) are auto-linkified. False in bot / unbound conversations. */
   allowRelativePaths?: boolean;
   /** Run in terminal: the chat's terminal opens with the command typed in, not run. Default: the `bp-run-in-terminal` window event. */
@@ -266,7 +268,7 @@ function appendPaths(parent: HTMLElement, text: string, opts?: RenderMarkdownOpt
     }
     const bpRef = parseBackplaneId(path) ?? (pillKind(path) ? path : null);
     if (bpRef) {
-      parent.appendChild(linkPill(bpRef, "", opts?.links, opts?.onOpenLink));
+      parent.appendChild(linkPill(bpRef, "", opts?.links, opts?.onOpenLink, opts?.linkMachine));
       if (path.length < raw.length) {
         parent.appendChild(document.createTextNode(raw.slice(path.length)));
       }
@@ -543,7 +545,7 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
           ? (parseBackplaneId(codeText) ?? (/^backplane:\/\/[^\s<>"'`\0]+$/.test(codeText) ? codeText : null))
           : null;
         if (bpRef && pillKind(bpRef)) {
-          parent.appendChild(linkPill(bpRef, "", opts?.links, opts?.onOpenLink));
+          parent.appendChild(linkPill(bpRef, "", opts?.links, opts?.onOpenLink, opts?.linkMachine));
           i = e + 1;
           last = i;
           continue;
@@ -698,7 +700,7 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
             appendInline(a, m.label || shareRoute, opts, true);
             parent.appendChild(a);
           } else if (isBp && pillKind(dest)) {
-            parent.appendChild(linkPill(dest, m.label, opts?.links, opts?.onOpenLink));
+            parent.appendChild(linkPill(dest, m.label, opts?.links, opts?.onOpenLink, opts?.linkMachine));
           } else if (hubPath) {
             const target = local ? withLineAnchor(local, dest) : fileUrl ?? normalizeHubTarget(dest);
             const matched = matchFileLink(target, opts?.files);

@@ -368,11 +368,17 @@ function formatDuration(deltaMs: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
-function renderUserBody(text: string, refs: MessageRef[] | undefined, links: MessageLink[] | undefined, openLink: ((href: string) => void) | undefined, opts: SkillPillOptions): DocumentFragment {
+function machineOf(thread: ThreadItem | null): string {
+  const id = thread?.id ?? "";
+  const i = id.indexOf("~");
+  return i < 0 ? "" : id.slice(0, i);
+}
+
+function renderUserBody(machine: string, text: string, refs: MessageRef[] | undefined, links: MessageLink[] | undefined, openLink: ((href: string) => void) | undefined, opts: SkillPillOptions): DocumentFragment {
   const frag = document.createDocumentFragment();
   for (const seg of splitUserRefs(text, refs)) {
     // a reference word (`@bot >thread %project #room &model ~machine $skill`): a pill in its place (its card says what it is and opens it)
-    frag.appendChild(seg.kind === "text" ? linkedText(seg.text, links, openLink) : makeRefPill(seg.word, seg.ref, opts));
+    frag.appendChild(seg.kind === "text" ? linkedText(seg.text, links, openLink, machine) : makeRefPill(seg.word, seg.ref, opts));
   }
   return frag;
 }
@@ -633,7 +639,7 @@ export class ChatView {
   private taskPreDispatch: PreDispatchView | null = null;
   private busyTaskActionId: string | null = null;
   private grantNoticeHost: HTMLElement;
-  private live = new LiveParas((text) => renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
+  private live = new LiveParas((text) => renderMarkdown(text, { linkMachine: machineOf(this.thread), onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths() }));
   private grantNotice: { threadId: string; text: string; stale?: boolean } | null = null;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
@@ -1835,7 +1841,7 @@ export class ChatView {
       e.at,
       row.prevUserAt ?? 0,
       e.images?.length ?? 0,
-      e.links?.map((l) => l.text).join("|") ?? "",
+      e.links ? JSON.stringify(e.links) : "",
       e.attachments?.length ?? 0,
       e.attached?.length ?? 0,
       e.files?.length ?? 0,
@@ -2651,15 +2657,16 @@ export class ChatView {
     if (hasBody) {
       const body = document.createElement("div");
       body.className = "bp-entry-body";
+      const machine = machineOf(this.thread);
+      learnLinks(machine, entry.links);
       if (entry.kind === "user") {
-        body.appendChild(renderUserBody(entry.text || "", entry.refs, entry.links, this.cb.onOpenLink, {
+        body.appendChild(renderUserBody(machine, entry.text || "", entry.refs, entry.links, this.cb.onOpenLink, {
           onOpen: this.cb.onOpenLink ? (path) => this.cb.onOpenLink?.(path) : undefined,
           canOpenRef: this.cb.canOpenRef,
           onOpenRef: this.cb.onOpenRef,
         }));
       } else {
-        learnLinks(entry.links);
-        body.appendChild(renderMarkdown(entry.kind === "note" && entry.tone === "warn" ? trs(entry.text || "") : entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, links: entry.links, allowRelativePaths: this.allowsRelativePaths() }));
+        body.appendChild(renderMarkdown(entry.kind === "note" && entry.tone === "warn" ? trs(entry.text || "") : entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, links: entry.links, linkMachine: machine, allowRelativePaths: this.allowsRelativePaths() }));
       }
       row.appendChild(body);
     }
@@ -3235,7 +3242,7 @@ export class ChatView {
       this.renderEntries(false);
     };
     const md = (text: string): DocumentFragment =>
-      renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, links: entry.links, allowRelativePaths: false });
+      renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, links: entry.links, linkMachine: machineOf(this.thread), allowRelativePaths: false });
     /** A field's Markdown, or its plain words from a hub that sends none. */
     const rich = (cls: string, mdText: string | undefined, plain: string | undefined): HTMLElement => {
       const box = el("div", cls);

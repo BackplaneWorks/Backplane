@@ -156,6 +156,74 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     return { chat, container, scrollEl, listEl, getLoadOlderCalls: () => loadOlderCalls };
   }
 
+  const named = (host: string, bare = "t1798640000-101") => ({
+    ref: "backplane://thread/" + bare, text: "Review", kind: "thread", open: "backplane://thread/" + host + "~" + bare,
+  });
+  for (const [first, second, bare] of [["lab", "desk", "t1798640000-102"], ["desk", "lab", "t1798640000-103"]]) {
+    test(`a live paragraph on ${second} never borrows a link from ${first}`, () => {
+      const { chat, listEl, scrollEl } = mountChat();
+      const opened: string[] = [];
+      (chat as any).cb.onOpenLink = (href: string) => opened.push(href);
+      const teach = (host: string) => {
+        const link = named(host, bare);
+        chat.setThread({ id: host + "~t1" } as any, [{ id: "reply", kind: "assistant", at: 1, text: bare, links: [link] }], false, null, null);
+        expect(listEl.querySelector(".bp-link-pill").getAttribute("data-bp-link")).toBe(link.open);
+      };
+      const draft = (host: string) => {
+        chat.setThread({ id: host + "~t2" } as any, [], false, null, null);
+        chat.setParas([{ id: "p1", text: bare }]);
+        return scrollEl.querySelector(".bp-live-paras").querySelector(".bp-link-pill");
+      };
+      teach(first);
+      chat.setThread({ id: second + "~t1" } as any, [{ id: "m", kind: "user", at: 1, text: bare }], false, null, null);
+      expect(listEl.querySelector(".bp-link-pill").getAttribute("data-bp-link")).toBeNull();
+      const unknown = draft(second);
+      expect(unknown.textContent).toBe("thread");
+      expect(unknown.getAttribute("data-bp-link")).toBeNull();
+      expect(unknown.tagName).toBe("SPAN");
+      teach(second);
+      for (const host of [first, second]) {
+        const live = draft(host);
+        expect(live.textContent).toBe("Review");
+        live.dispatchEvent({ type: "click", preventDefault() {} });
+        expect(opened.pop()).toBe(named(host, bare).open);
+      }
+    });
+  }
+
+  test("the same label can change destination or become missing", () => {
+    const { chat, listEl } = mountChat();
+    const draw = (host: string, state = "ok") => {
+      chat.setThread({ id: "t1" } as any, [{ id: "m", kind: "assistant", at: 1, text: named(host).ref + "#m2",
+        links: [{ ...named(host), state }] }], false, null, null);
+      return listEl.querySelector(".bp-link-pill");
+    };
+    expect(draw("lab").getAttribute("data-bp-link")).toBe(named("lab").open + "#m2");
+    expect(draw("desk").getAttribute("data-bp-link")).toBe(named("desk").open + "#m2");
+    expect(draw("desk", "missing").classList.contains("is-missing")).toBe(true);
+  });
+
+  test("the 65th name and a local draft remember the local answer even after a remote one", () => {
+    const { chat, listEl, scrollEl } = mountChat();
+    const bare = "t1798640000-104";
+    const local = named("lab", bare); // a local message can name a destination on another machine
+    for (const [id, answer] of [["t1", local], ["desk~t1", named("desk", bare)]] as const) {
+      chat.setThread({ id } as any, [{ id: "a", kind: "assistant", at: 1, text: bare, links: [answer] }], false, null, null);
+    }
+    const ids = Array.from({ length: 64 }, (_, i) => "t1798640000-" + i);
+    const links = ids.map(id => ({ ref: "backplane://thread/" + id, text: "Other", kind: "thread" }));
+    chat.setThread({ id: "t2" } as any, [
+      { id: "b", kind: "assistant", at: 2, text: [...ids, bare].join(" "), links },
+    ], false, null, null);
+    const pills = listEl.querySelectorAll(".bp-link-pill");
+    expect(pills.length).toBe(65);
+    expect(pills[64].getAttribute("data-bp-link")).toBe(local.open);
+    chat.setParas([{ id: "p1", text: local.ref + "#m3" }]);
+    const live = scrollEl.querySelector(".bp-live-paras").querySelector(".bp-link-pill");
+    expect(live.textContent).toBe(local.text);
+    expect(live.getAttribute("data-bp-link")).toBe(local.open + "#m3");
+  });
+
   const thought = (id: string, text = "Checking **status**"): EntryItem =>
     ({ id, kind: "note", label: "thinking", tone: "thinking", folds: true, text, at: 1 });
   const call = (id: string): EntryItem => ({ id, kind: "tool", tool: { name: "Bash" }, text: "pwd", at: 2 });
