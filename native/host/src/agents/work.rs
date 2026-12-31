@@ -351,7 +351,14 @@ impl Agents {
                             me.work_end(&th, &id, if stopping.is_some() { "gone" } else { &status }, &detail).await; return
                         }
                     }
-                } else if if kind == "pid" { target.parse::<i32>().map_or(true, |p| p <= 0 || !crate::plat::proc::exists(p as u32)) } else { has_token_since(&target, &id, &mut scanned) } {
+                } else if if kind == "pid" { target.parse::<i32>().map_or(true, |p| p <= 0 || !crate::plat::proc::exists(p as u32)) } else {
+                    let (file, token) = (target.clone(), id.clone());
+                    let Ok((found, next)) = super::proc::file_work(move || {
+                        (has_token_since(&file, &token, &mut scanned), scanned)
+                    }).await else { return };
+                    scanned = next;
+                    found
+                } {
                     me.work_end(&th, &id, if kind == "file" { "found" } else { "gone" }, "").await; return
                 }
                 if !noted && now_s() >= dl { noted = true; me.work_end(&th, &id, "timeout", &if kind == "run" { tail(&out) } else { String::new() }).await }
@@ -440,21 +447,99 @@ fn tail(p: &std::path::Path) -> String {
 /// How long a file must have been left alone before "same size, same time" is taken to mean "same bytes": a write in the same tick of a coarse clock
 /// (1 s on some filesystems, 2 s on FAT) as the last read would otherwise never be seen.
 const SCAN_SETTLED: Duration = Duration::from_secs(3);
-/// `has_token` for a watch that asks every second: a file with the size and time of the last read that did not find the token is not read again
-/// (a stat instead of up to 1 MiB read and searched each second for every file watch). `seen` is that last read, kept only once the file had settled.
-fn has_token_since(p: &str, token: &str, seen: &mut Option<(u64, std::time::SystemTime)>) -> bool {
+#[derive(Clone, Copy)]
+struct Scan {
+    id: (u64, u64),
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+// Scan a snapshot of the length, so even a faster writer cannot keep a poll
+// running forever. Revisit one marker at each boundary, including between polls.
+fn has_token_since(p: &str, token: &str, seen: &mut Option<Scan>) -> bool {
+    scan_marker(p, token, seen, |_| {})
+}
+
+fn scan_marker(p: &str, token: &str, seen: &mut Option<Scan>, mut read: impl FnMut(usize)) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    if seen.is_some() {
-        let Ok(m) = std::fs::metadata(p) else { *seen = None; return false };
-        if m.modified().ok().map(|t| (m.len(), t)) == *seen { return false }
+    let old = seen.take();
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let Ok(m) = f.metadata() else { return false };
+    if !m.is_file() { return false }
+    #[cfg(unix)]
+    let id = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) };
+    #[cfg(windows)]
+    let id = { use std::os::windows::fs::MetadataExt; (m.creation_time(), 0) };
+    let now = Scan { id, len: m.len(), modified: m.modified().ok() };
+    // Bound discovery (including replacement and truncation). Appends resume
+    // from the previous end even when more than this limit has arrived.
+    let mut pos = now.len.saturating_sub(256 << 20);
+    if let Some(prev) = old.filter(|s| s.id == id) {
+        if prev.len == now.len && prev.modified.is_some() && prev.modified == now.modified {
+            *seen = Some(now);
+            return false
+        }
+        if prev.len == now.len { pos = now.len.saturating_sub(1 << 20); }
+        if prev.len < now.len { pos = prev.len.saturating_sub(token.len() as u64); }
     }
-    let Ok(mut f) = std::fs::File::open(p) else { *seen = None; return false }; let meta = f.metadata().ok();
-    let len = meta.as_ref().map_or(0, |m| m.len()); let at = meta.and_then(|m| m.modified().ok()).map(|t| (len, t));
-    if at.is_some() && at == *seen { return false }
-    let _ = f.seek(SeekFrom::Start(len.saturating_sub(1 << 20))); let mut b = Vec::with_capacity(len.min(1 << 20) as usize); let _ = f.take(1 << 20).read_to_end(&mut b);
-    let found = String::from_utf8_lossy(&b).contains(token);
-    *seen = at.filter(|(_, t)| !found && t.elapsed().map_or(false, |d| d >= SCAN_SETTLED));
-    found
+    if f.seek(SeekFrom::Start(pos)).is_err() { return false }
+    let mut buf = vec![0; 65536 + token.len()];
+    let mut carry = 0;
+    while pos < now.len {
+        let size = (now.len - pos).min(65536) as usize;
+        let end = carry + size;
+        if f.read_exact(&mut buf[carry..end]).is_err() { return false }
+        read(size);
+        if String::from_utf8_lossy(&buf[..end]).contains(token) { return true }
+        carry = token.len().min(end);
+        buf.copy_within(end - carry..end, 0);
+        pos += size as u64;
+    }
+    // On coarse clocks a fresh same-size rewrite can still have the same timestamp.
+    let settled = now.modified.is_some_and(|t| t.elapsed().is_ok_and(|d| d >= SCAN_SETTLED));
+    *seen = Some(Scan { modified: now.modified.filter(|_| settled), ..now });
+    false
+}
+
+#[test]
+fn r96_file_marker_before_the_tail_and_across_writes() {
+    use std::io::Write;
+    let dir = crate::plat::tmp::dir("watch-marker");
+    let file = dir.join("log");
+    let mut seen = None;
+    let mut found = || has_token_since(file.to_str().unwrap(), "marker", &mut seen);
+    std::fs::write(&file, format!("{}marker{}", "x".repeat(65534), "x".repeat(1<<20))).unwrap();
+    assert!(found());
+    std::fs::write(&file, "mar").unwrap();
+    assert!(!found());
+    std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"ker").unwrap();
+    assert!(found());
+    std::fs::write(&file, "x".repeat(500)).unwrap();
+    assert!(!found());
+    std::fs::write(&file, "marker").unwrap();
+    assert!(found());
+    std::fs::write(&file, "x".repeat(500)).unwrap();
+    assert!(!found());
+    std::fs::rename(&file,dir.join("previous")).unwrap();
+    std::fs::write(&file, format!("marker{}", "x".repeat(700))).unwrap();
+    assert!(found());
+
+    let big = dir.join("sparse");
+    let f = std::fs::File::create(&big).unwrap();
+    f.set_len(300 << 20).unwrap();
+    let mut seen = None;
+    for expected in [256 << 20, 1 << 20, 1 << 20] {
+        let mut bytes = 0;
+        assert!(!scan_marker(big.to_str().unwrap(), "marker", &mut seen, |n| bytes += n));
+        assert_eq!(bytes, expected);
+        // Force the next same-size check even on a slow test machine.
+        seen.as_mut().unwrap().modified = None;
+    }
+    let mut bytes = 0;
+    std::fs::OpenOptions::new().append(true).open(&big).unwrap().write_all(b"marker").unwrap();
+    assert!(scan_marker(big.to_str().unwrap(), "marker", &mut seen, |n| bytes += n));
+    assert_eq!(bytes, 12); // appended marker and one marker of overlap
+
 }
 
 #[cfg(test)] #[test] fn ps_says_the_start_as_before_and_a_zombie_is_no_process() {
