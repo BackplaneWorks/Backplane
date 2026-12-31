@@ -546,9 +546,10 @@ impl Mcp {
                 .map(|t| (t.provider.clone(), t.model.clone(), t.hardware_intent, t.title.clone()))
                 .unwrap_or_default();
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
-            let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
+            let kept = w.setting(&super::pick::key(thread)).to_string();
+            let tier = super::tier::ModelTier::classify(&prov, super::pick::Pick::read(&kept).runs(&prov, &model), &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
             let is_bot = !w.bot(thread).is_empty();
-            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude", w.setting(&super::pick::key(thread)).to_string(), t.is_some_and(|t| !t.session.is_empty()))
+            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude", kept, t.is_some_and(|t| !t.session.is_empty()))
         };
         // the folder is never looked at here: this runs before every tool, and most of them need nothing of it
         let folder = if cwd.is_empty() { Folder::default() } else { let d = cwd.clone(); crate::files::reach::known("tools", &cwd, most, move || Folder::look(&d)).await.unwrap_or(Folder::UNSEEN) };
@@ -566,7 +567,7 @@ impl Mcp {
         };
         // what the thread's session began with (agents/pick.rs): in a plain code project the intent file loads no schema up front; every tool stays listed as it was
         let own_words = th_hw || super::prompt::has_hardware_intent(&th_title);
-        let pick = super::pick::Pick::now(&kept, begun, || super::pick::Pick { code: folder.code, hw: false });
+        let pick = super::pick::Pick::now(&kept, begun, || super::pick::Pick { code: folder.code, ..Default::default() });
         let hw_intent = hw_intent || pick.hw; let mail = crate::state::is_mail_run_id(thread); let up_front = !mail && (!pick.code || own_words || has_ki || has_alt || has_mech);
         let hardware_active = has_ki || has_alt || has_mech || greenfield || hw_intent;
         let kicad_active = has_ki || (!has_alt && hardware_active);

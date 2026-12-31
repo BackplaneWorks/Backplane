@@ -419,7 +419,7 @@ impl Agents {
                 !w.setting(&format!("buy.{th}")).is_empty(),
             )
         };
-        let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
+        let tier = tier::ModelTier::classify(provider, &self.model_that_runs(th, cwd, provider, model, isolated).await, &tier_ov, &tier_extra);
         let mail = crate::state::is_mail_run_id(th);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
         let (machines, tasks) = if fresh { Default::default() } else { self.dynamic_context(th).await };
@@ -2556,7 +2556,7 @@ impl Actor {
         let text = if fresh { self.ag.recall_turn(&th, text).await } else { text.to_string() };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let t_ctx = Instant::now();
-        self.ag.pick_at_start(&th, cwd, &session).await;
+        self.ag.pick_at_start(&th, cwd, &session, (&t.provider, &model), "", self.person || !acct_env.is_empty()).await;
         // Resumed standalone `agy` CLI turns do not send `a.prompt` (`agy_cli::input` only prepends instructions when session is empty).
         let skip_prompt = standalone_agy && !session.is_empty();
         let (prompt, mcp_launch) = tokio::join!(
@@ -3209,7 +3209,7 @@ impl Actor {
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let isolated_ctx = self.person || !acct_env.is_empty();
-        self.ag.pick_at_start(&th, cwd, &session).await;
+        self.ag.pick_at_start(&th, cwd, &session, ("claude", &model), &routed_id, isolated_ctx).await;
         let (prompt, mcp, suggest) = tokio::join!(
             async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text, fresh).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),
