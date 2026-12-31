@@ -658,6 +658,46 @@ done
     ag.shutdown();
 }
 
+/// How often `last_object` looked at `name`'s repository (the lock is let go before anything is asserted: a failed test must not take others with it).
+fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|r| r.contains(name) || name.contains(r.as_str())).count() }
+
+/// `last_object` costs a few hundred looks at the disk: a turn whose snapshot is quick, as nearly every one is, does without.
+#[tokio::test(flavor = "multi_thread")] async fn a_quick_snapshot_does_not_look_at_gits_objects() {
+    let bin = dir("sg-turn-quick-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-turn-quick", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap();
+        git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+    hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":"240000","at":1700000002})).await.unwrap(); // (looks after 5 s)
+    let ev = turn(&hub, "please edit the notes").await; assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}");
+    let name = work.to_string_lossy().into_owned(); assert_eq!(looked_at(&name), 0);
+    ag.shutdown();
+}
+
+/// The first snapshot of many new files takes longer than the limit on a slow disk, and git writes all the while: the turn waits for it.
+#[tokio::test(flavor = "multi_thread")] async fn a_slow_pre_turn_snapshot_that_gets_on_is_waited_for() {
+    let bin = dir("sg-turn-slow-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-turn-slow", |w| {
+        std::fs::write(w.join("a.txt"), "one\n").unwrap();
+        git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+    hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":"600","at":1700000002})).await.unwrap();
+    let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
+    let lock = sn::repo_lock(&top).await; let objects = work.join(".git/objects");
+    // as `git add` does: an object every 50 ms, for four limits
+    let git = tokio::spawn(async move {
+        for i in 0..48 { std::fs::create_dir_all(objects.join(format!("{:02x}", i % 7))).unwrap(); std::fs::write(objects.join(format!("{:02x}/made{i}", i % 7)), "x").unwrap(); tokio::time::sleep(Duration::from_millis(50)).await }
+        drop(lock);
+    });
+    let ev = turn(&hub, "please edit the notes").await; git.await.unwrap();
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}"); assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "agent\n");
+    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Still taking the snapshot after"))), "the person hears that it goes on: {ev:?}");
+    let name = work.to_string_lossy().into_owned(); assert!(looked_at(&name) > 0, "the count the quick one's test relies on");
+    ag.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")] async fn interrupt_cancels_waiting_pre_turn_snapshot_without_timing_out() {
     let bin = dir("sg-turn-int-bin"); script(&bin, "claude", DOER);
     let (hub, ag, _home, work) = start("sg-turn-int", |w| {

@@ -32,6 +32,8 @@ pub fn is_guard_event(e: &Value) -> bool {
 pub const GIT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// Timeout for the pre-turn snapshot inside `turn_guard_start` so a stalled git/repo_lock never leaves a thread stuck at "running" forever.
 pub const TURN_SNAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// ... and for one that gets on, in such limits: ten minutes, with a word in the thread after each.
+const SNAP_LIMITS: u32 = 5;
 /// Timeout for the pre-write snapshot inside `write_guard` so a stalled git/repo_lock never hangs BeginCommit for 300s.
 pub const WRITE_SNAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -50,6 +52,8 @@ pub(super) fn fmt_limit(limit: std::time::Duration) -> String {
     let secs = limit.as_secs_f64();
     if secs >= 1.0 && secs.fract() == 0.0 { format!("{} s", secs as u64) } else { format!("{secs:.2} s") }
 }
+
+fn fmt_wait(t: std::time::Duration) -> String { if t.as_secs() >= 60 { format!("{} minutes", t.as_secs() / 60) } else { fmt_limit(t) } }
 
 /// Probe whether git runs here (Windows: one installed since this hub started is put on its PATH first).
 /// Returns cached `GitProbe::Ok` immediately once git has succeeded in this session and still exists on PATH;
@@ -193,16 +197,30 @@ impl Agents {
         let _say = AbortOnDrop(say);
         // Detached so a timeout or Stop never drops `repo_lock` while a non-abortable write git child is still finishing,
         // and a late-finishing snapshot never overwrites a newer turn's guard.
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
         let (me, th_s, cwd_s, text_s) = (self.clone(), th.to_string(), cwd.to_string(), text.map(str::to_string));
         tokio::spawn(async move {
             let g = me.compute_guard(&th_s, &cwd_s, text_s.as_deref(), true, false).await;
             let _ = tx.send(g);
         });
+        let mut waited = limit;
         let res = tokio::select! {
             biased;
             _ = ends.stopped_since(stop_gen) => return Ok(false),
-            r = tokio::time::timeout(limit, rx) => r,
+            r = async {
+                // the limit is for a git that hangs: one that wrote objects meanwhile is at work (many new files on a slow disk), and is waited for
+                // (nearly every one is done long before: git's folder is looked at only once it takes seconds, and beside the wait)
+                let early = (limit / 4).min(std::time::Duration::from_secs(5));
+                if let Ok(r) = tokio::time::timeout(early, &mut rx).await { return Ok(r) }
+                let mut last = tokio::select! { r = &mut rx => return Ok(r), o = sn::last_object(&root) => o };
+                for n in 1.. {
+                    let r = tokio::time::timeout(if n == 1 { limit - early } else { limit }, &mut rx).await; waited = limit * n;
+                    if r.is_ok() || n >= SNAP_LIMITS { return r }
+                    let now = sn::last_object(&root).await; if now <= last { return r } last = now;
+                    self.guard_say(th, "info", format!("Still taking the snapshot after {}: git is at work on many new files. The agent starts when it is done; Stop ends the wait.", fmt_wait(waited))).await;
+                }
+                unreachable!()
+            } => r,
         };
         drop(_say);
         match res {
@@ -212,7 +230,7 @@ impl Agents {
             }
             Ok(Err(_)) => Err("Pre-turn git snapshot failed unexpectedly. Retry the turn.".into()),
             Err(_) => {
-                let secs_str = fmt_limit(limit);
+                let secs_str = if waited > limit { fmt_wait(waited) } else { fmt_limit(limit) };
                 Err(format!("Could not snapshot the project before starting: pre-turn git snapshot timed out after {secs_str} (git or the project repository lock did not finish). Retry once git is idle."))
             }
         }
