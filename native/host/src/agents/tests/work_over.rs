@@ -34,13 +34,15 @@ async fn quiet(ag: &Arc<Agents>) { let end = Instant::now() + Duration::from_sec
 #[tokio::test(flavor = "multi_thread")] async fn what_ended_while_no_hub_ran_is_told_by_its_own_file_and_never_by_a_guess() {
     let dead = "4000000:1"; let ended = |w: &str| format!("{}{w}", bg::ENDED); let r = |id: &str, state: &str, ident: &str| work::row(id, state, &format!("job {id}"), "run", "make", ident, 1700000030);
     let log = rows(&[r("w-ok", "watching", dead), r("w-bad", "watching", dead), r("w-none", "watching", dead), r("w-other", "watching", dead), r("w-torn", "watching", dead), r("w-late", &ended("unknown"), dead),
-        r("w-known", &ended("exit 5"), dead), r("w-stop", "cancelling", dead), r("w-new", "launching", "-")]);
+        r("w-known", &ended("exit 5"), dead), r("w-stop", "cancelling", dead), r("w-new", "launching", "-"), r("w-may", "launching", "-"), r("w-never", "launching", "-")]);
     let jobs = [("w-ok", "w-ok 0\n", "all built\n"), ("w-bad", "w-bad 3\n", "it broke\n"), ("w-none", "", "half way\n"), ("w-other", "w-ok 0\n", ""), ("w-torn", "w-torn 0", ""), ("w-late", "w-late 4\n", "slow\n"),
-        ("w-known", "", "five\n"), ("w-stop", "w-stop 0\n", ""), ("w-new", "w-new 6\n", "quick\n")];
+        ("w-known", "", "five\n"), ("w-stop", "w-stop 0\n", ""), ("w-new", "w-new 6\n", "quick\n"), ("w-may", "", "")];
     let (hub, ag, _sd, home) = on("wo-dead", &log, &jobs).await; quiet(&ag).await; let ev = log_from(&hub, 0).await;
     let unknown = "it ended, outcome unknown (not known to have succeeded)\nit was not running when Backplane started again";
     for (id, want) in [("w-ok", "exit 0\nall built".to_string()), ("w-bad", "exit 3\nit broke".into()), ("w-none", format!("{unknown}\nhalf way")), ("w-other", unknown.into()), ("w-torn", unknown.into()), ("w-late", "exit 4\nslow".into()),
-        ("w-known", "exit 5\nfive".into()), ("w-stop", "cancelled".into()), ("w-new", "exit 6\nquick".into())] {
+        ("w-known", "exit 5\nfive".into()), ("w-stop", "cancelled".into()), ("w-new", "exit 6\nquick".into()),
+        ("w-may", "it ended, outcome unknown (not known to have succeeded)\nBackplane ended as this was being started: it may never have begun".into()),
+        ("w-never", "it was not started\nBackplane ended before it could start this. Run it again if it is still wanted.".into())] {
         assert_eq!(said(&ev, &format!("job {id}")), [want], "{id}"); assert!(!home.join("work").join(id).join("exit").exists() , "{id}: told, so its file is gone");
     }
     assert!(hub.setting(&format!("{LAST}{T1}")).await.unwrap_or_default().is_empty(), "their turn is over"); ag.shutdown();
