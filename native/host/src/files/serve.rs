@@ -5,7 +5,7 @@
 //! is a 206 of the first piece with its Content-Range (valid HTTP), until the API streams bodies.
 use crate::api::HttpReply;
 use std::io::{Read, Seek, SeekFrom};
-use crate::plat::fs::OpenOptionsExt;
+#[cfg(unix)] use crate::plat::fs::OpenOptionsExt;
 
 pub const PIECE: u64 = 32 << 20;
 
@@ -38,7 +38,10 @@ fn fail(status: &'static str, msg: &str, extra: &str) -> HttpReply { head(status
 /// `path` is already decoded, viewable-checked and `~/`-expanded.
 pub fn send(path: &str, ctype: &str, range_header: &str) -> HttpReply {
     if path.contains('\0') || ctype.contains(['\r', '\n']) { return fail("400 Bad Request", "invalid preview request", "") }
+    #[cfg(unix)]
     let f = std::fs::OpenOptions::new().read(true).custom_flags(crate::plat::fs::O_NONBLOCK | crate::plat::fs::O_NOFOLLOW).open(path);
+    #[cfg(windows)]
+    let f = crate::plat::fs::open_no_link(path.as_ref(), std::fs::OpenOptions::new().read(true));
     let mut f = match f { Ok(f) => f, Err(e) => return match e.kind() {
         std::io::ErrorKind::NotFound => fail("404 Not Found", "not found", ""),
         std::io::ErrorKind::PermissionDenied if cfg!(windows) && std::path::Path::new(path).is_dir() => fail("404 Not Found", "not a regular file", ""), // Windows opens no folder as a file
@@ -82,6 +85,33 @@ mod tests {
         for ignored in ["bytes=-", "bytes=a-b", "bytes=0-1,3-4", "items=0-1", "bytes=0", "bytes= 0-1"] { assert_eq!(range(ignored, 10), Ok(None), "{ignored}") }
     }
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("srv-{n}")) }
+    #[cfg(windows)]
+    #[test]
+    fn compressed_preview_and_file_operations() {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{FileAttributeTagInfo, GetFileInformationByHandleEx,
+            FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_OPEN_REPARSE_POINT};
+        let d = tmp("compressed");
+        let p = d.join("original.txt");
+        let bytes = b"compressible text\n".repeat(16384);
+        std::fs::write(&p, &bytes).unwrap();
+        // compact and WOF are optional. The platform tests exercise the
+        // tagged reopen independently on volumes that hide the tag.
+        let compressed = std::process::Command::new("compact.exe").args(["/c", "/exe:xpress4k"]).arg(&p).output();
+        let f = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&p).unwrap();
+        let mut tag: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+        assert_ne!(unsafe { GetFileInformationByHandleEx(f.as_raw_handle() as _, FileAttributeTagInfo,
+            (&mut tag as *mut FILE_ATTRIBUTE_TAG_INFO).cast(), std::mem::size_of_val(&tag) as u32) }, 0);
+        eprintln!("compact success={} attributes={:#x} tag={:#x}", compressed.is_ok_and(|o| o.status.success()), tag.FileAttributes, tag.ReparseTag);
+        drop(f);
+        let reply = send(p.to_str().unwrap(), "text/plain", "");
+        assert_eq!(reply.status, "200 OK");
+        assert!(reply.body == bytes);
+        crate::files::ops::rename(&d, "original.txt", "moved.txt").unwrap();
+        assert!(std::fs::read(d.join("moved.txt")).unwrap() == bytes);
+        crate::files::ops::delete(&d, "moved.txt").unwrap();
+        assert!(!d.join("moved.txt").exists());
+    }
     #[test] fn serves_ranges_and_refuses_non_files_and_links() {
         let d = tmp("s"); let f = d.join("a.png"); std::fs::write(&f, b"0123456789").unwrap();
         let r = send(f.to_str().unwrap(), "image/png", ""); assert_eq!((r.status, r.body.as_slice()), ("200 OK", &b"0123456789"[..]));
