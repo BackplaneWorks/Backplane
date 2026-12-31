@@ -590,15 +590,23 @@ async fn work_tree_with_status(
     if !keep { let _ = std::fs::remove_file(&idx); }
     Ok((tree.map_err(fail)?, mode))
 }
+/// Build a NUL-separated pathspec payload for `git --pathspec-from-file=- --pathspec-file-nul`.
+fn nul_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in paths {
+        out.extend_from_slice(p.as_bytes());
+        out.push(0);
+    }
+    out
+}
 async fn run_full_add(top: &str, idx: &str, big: &[String]) -> Result<(), String> {
     if big.is_empty() {
         ok(g(top, Some(idx), &["add", "-A", "--", "."]).await, "add")?;
     } else {
+        // Pipe `.` and `:(top,literal,exclude)<p>` over stdin so many large files never exceed Windows' 32 KB argv limit (os error 206).
         let excl: Vec<String> = big.iter().map(|p| format!(":(top,literal,exclude){p}")).collect();
-        let mut args: Vec<&str> = Vec::with_capacity(4 + excl.len());
-        args.extend(["add", "-A", "--", "."]);
-        args.extend(excl.iter().map(String::as_str));
-        ok(g(top, Some(idx), &args).await, "add")?;
+        let stdin = nul_paths(std::iter::once(".").chain(excl.iter().map(String::as_str)));
+        ok(g_in(top, Some(idx), &["add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], &stdin).await, "add")?;
     }
     Ok(())
 }
@@ -1107,13 +1115,34 @@ pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>), Str
 
 /// git as the repository's own identity (`mine`), else as Backplane; the safe environment either way.
 async fn as_who(top: &str, mine: bool, args: &[&str]) -> Ran { if mine { git::run(top, args).await } else { g(top, None, args).await } }
+/// `as_who` with raw bytes piped on stdin (e.g. `commit-tree` message without argv length limits).
+async fn as_who_in(top: &str, mine: bool, args: &[&str], stdin: &[u8]) -> Ran { if mine { git::run_env_in(top, args, &[], stdin).await } else { g_in(top, None, args, stdin).await } }
 /// Whether `f` is not on disk. One in a folder that cannot be looked into is not known to be gone.
 fn is_gone(top: &str, f: &str) -> bool { use std::io::ErrorKind::{NotADirectory, NotFound}; Path::new(top).join(f).symlink_metadata().is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory)) }
-/// The files of the index `idx` that fit `specs` and are gone from disk; git's failure when it does.
-async fn deleted_in(top: &str, idx: &str, specs: &[String]) -> Result<Vec<String>, Ran> {
-    let mut a = vec!["ls-files", "-z", "--deleted", "--"]; a.extend(specs.iter().map(String::as_str)); let r = git::run_idx(top, idx, &a).await; if r.code != 0 { return Err(r) }
+/// Whether a repo-relative path matches Backplane's temp-file naming (`**/.*.bp-tmp-*`).
+fn is_bp_tmp_path(p: &str) -> bool {
+    p.rsplit('/').next().is_some_and(|n| n.starts_with('.') && n.contains(".bp-tmp-"))
+}
+/// The files of the index `idx` that are in `gone` (or are `.bp-tmp-*` files) and are gone from disk; git's failure when it does.
+/// Runs `git ls-files -z --deleted` with no pathspec argv so hundreds of deleted paths never hit Windows' 32 KB argv limit.
+async fn deleted_in(top: &str, idx: &str, gone: &[&str]) -> Result<Vec<String>, Ran> {
+    let r = git::run_idx(top, idx, &["ls-files", "-z", "--deleted"]).await;
+    if r.code != 0 { return Err(r) }
+    let wanted: std::collections::HashSet<&str> = gone.iter().copied().collect();
     // every name ends in a NUL; what git says besides (a folder it cannot look into) stands behind the last
-    Ok(r.out.rsplit_once('\0').map_or("", |x| x.0).split('\0').filter(|f| !f.is_empty() && is_gone(top, f)).map(str::to_string).collect())
+    Ok(r.out.rsplit_once('\0').map_or("", |x| x.0).split('\0')
+        .filter(|f| !f.is_empty() && (wanted.contains(*f) || is_bp_tmp_path(f)) && is_gone(top, f))
+        .map(str::to_string).collect())
+}
+/// Paths among `candidates` that match `.gitignore` / exclude rules and are NOT already tracked in `idx`.
+/// Passing ignored untracked paths to `git add -A` causes git to refuse the whole add; filtering them keeps the commit alive.
+async fn ignored_untracked_in(top: &str, idx: &str, candidates: &[&str]) -> std::collections::HashSet<String> {
+    if candidates.is_empty() { return Default::default() }
+    let stdin = nul_paths(candidates.iter().copied());
+    // check-ignore omits tracked paths. Consult the design ref's index,
+    // which may track a different set of files from the person's branch.
+    let ci = git::run_idx_in(top, idx, &["check-ignore", "-z", "--stdin"], &stdin).await;
+    ci.raw().split('\0').filter(|p| !p.is_empty()).map(str::to_owned).collect()
 }
 /// A design commit kept off the person's branch (`off_branch`, #1188): `files` (repo-relative) as the work tree has them, on top of the
 /// last such commit, as a commit on `reference` (`design_ref`); the branch, the real index and the work tree are not touched. The chain
@@ -1137,14 +1166,23 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let seeded = if base.is_empty() { g(top, Some(&idx), &["read-tree", "--empty"]).await } else { g(top, Some(&idx), &["read-tree", &base]).await };
     // A file that is gone from disk is named only while this index has it: the branch keeps one that an earlier of these commits took out, so
     // `git status` names it again, and git refuses the whole `add` for one name it finds nowhere. A temp file that one of them took in is in no status: asked for here.
-    let (gone, here): (Vec<&str>, Vec<&str>) = files.iter().map(String::as_str).partition(|f| is_gone(top, f));
-    let ask: Vec<String> = gone.iter().map(|f| format!(":(top,literal){f}")).chain([":(top,glob)**/.*.bp-tmp-*".to_string()]).collect();
-    let has = if seeded.code == 0 { deleted_in(top, &idx, &ask).await } else { Ok(vec![]) };
+    let (gone, mut here): (Vec<&str>, Vec<&str>) = files.iter().map(String::as_str).partition(|f| is_gone(top, f));
+    let has = if seeded.code == 0 { deleted_in(top, &idx, &gone).await } else { Ok(vec![]) };
+    if seeded.code == 0 && !here.is_empty() {
+        let ignored = ignored_untracked_in(top, &idx, &here).await;
+        if !ignored.is_empty() {
+            here.retain(|p| !ignored.contains(*p));
+        }
+    }
     let added = match has {
         _ if seeded.code != 0 => seeded,
         Err(r) => r,
         Ok(has) if here.is_empty() && has.is_empty() => { let _ = std::fs::remove_file(&idx); return Ok(None) } // nothing it does not have already (and `add -A` with no name takes everything)
-        Ok(has) => { let mut add = vec!["add", "-A", "--"]; add.extend(here); add.extend(has.iter().map(String::as_str)); g(top, Some(&idx), &add).await }
+        Ok(has) => {
+            // Stream paths over stdin so hundreds/thousands of dirty design files never exceed Windows' 32 KB argv limit (os error 206).
+            let stdin = nul_paths(here.into_iter().chain(has.iter().map(String::as_str)));
+            g_in(top, Some(&idx), &["--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul"], &stdin).await
+        }
     };
     let tree = if added.code == 0 { tree_ok(g(top, Some(&idx), &["write-tree"]).await) } else { ok(added, "add") };
     let _ = std::fs::remove_file(&idx); drop(own);
@@ -1153,12 +1191,14 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let d = if base.is_empty() { git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", &tree]).await } else { git::run_ro(top, &["diff-tree", "-r", "-z", "--name-only", &base, &tree]).await };
     let changed: Vec<String> = d.raw().split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect();
     let msg = msg(base.clone(), changed.clone()).await; let msg = msg.as_str();
-    let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
+    let mut a = vec!["commit-tree", "--no-gpg-sign", tree.as_str()];
     if !base.is_empty() { a.extend(["-p", base.as_str()]) }
     if !on_tip && !tip.is_empty() { a.extend(["-p", tip.as_str()]) }
     let mine = git::check_commit_identity(top).await.is_ok();
-    let c = ok(as_who(top, mine, &a).await, "commit-tree")?;
-    let mut u = vec!["update-ref", "--create-reflog", "-m", msg.lines().next().unwrap_or(msg), reference, c.as_str()]; if !tip.is_empty() { u.push(tip.as_str()) }
+    let c = ok(as_who_in(top, mine, &a, msg.as_bytes()).await, "commit-tree")?;
+    // Bound the reflog argument even for a long single-line message.
+    let subject: String = msg.lines().next().unwrap_or(msg).chars().take(512).collect();
+    let mut u = vec!["update-ref", "--create-reflog", "-m", &subject, reference, c.as_str()]; if !tip.is_empty() { u.push(tip.as_str()) }
     ok(as_who(top, mine, &u).await, "update-ref")?;
     Ok(Some((short(top, &c).await, changed)))
 }
@@ -1597,5 +1637,61 @@ pub(super) mod tests {
             }
             let t = tree_now(&top, "review").await.unwrap(); holds_no_temps(&run_git(&d, &["ls-tree", "-r", "--name-only", &t]), EVERYWHERE, &format!("{what}, the tree now"));
         } }
+    }
+
+    #[tokio::test] async fn record_on_ref_handles_many_paths_and_ignored_files_via_stdin() {
+        let d = crate::plat::tmp::dir("snap-record-stdin");
+        let top = d.to_string_lossy().into_owned();
+        ok(g(&top, None, &["init", "-q", "-b", "main"]).await, "init").unwrap();
+        std::fs::write(d.join(".gitignore"), "_build/\n").unwrap();
+        std::fs::write(d.join("base.kicad_pcb"), "(pcb v1)\n").unwrap();
+        ok(g(&top, None, &["add", "-A"]).await, "add").unwrap();
+        ok(g(&top, None, &["commit", "-qm", "init"]).await, "commit").unwrap();
+
+        // Create 600 design paths whose combined length exceeds Windows' 32 KB CreateProcessW argv limit,
+        // plus an ignored path under _build/ to verify gitignore-matched untracked files never abort the commit.
+        let mut files = Vec::with_capacity(602);
+        let dir = d.join("hardware/long_board_name_subdir/mfg/gerbers");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..600 {
+            let rel = format!("hardware/long_board_name_subdir/mfg/gerbers/layer_export_file_{i:04}.gbr");
+            std::fs::write(d.join(&rel), format!("G04 {i}*\nM02*\n")).unwrap();
+            files.push(rel);
+        }
+        std::fs::create_dir_all(d.join("_build")).unwrap();
+        std::fs::write(d.join("_build/scratch.gbr"), "G04 ignored*\n").unwrap();
+        files.push("_build/scratch.gbr".to_string());
+        let total_chars: usize = files.iter().map(|p| p.len() + 1).sum();
+        assert!(total_chars > 35_000, "test must exceed Windows 32 KB argv limit, got {total_chars}");
+
+        let long_body = "x".repeat(40_000);
+        let rec = record_on_ref(&top, "refs/backplane/design/main", &files, |_, _| {
+            let b = long_body.clone();
+            async move { format!("design: bulk export {b}") }
+        }).await.unwrap().expect("commit recorded");
+        assert_eq!(rec.1.len(), 600, "all 600 unignored design files recorded, ignored file skipped");
+        assert!(!rec.1.iter().any(|p| p.starts_with("_build/")));
+        // Only the private design ref tracks this now-ignored path.
+        std::fs::write(d.join(".gitignore"), "*.gbr\n").unwrap();
+        std::fs::write(d.join(&files[0]), "G04 changed*\n").unwrap();
+        let next = record_on_ref(&top, "refs/backplane/design/main", &files[..1], |_, _| async {
+            "design: update".to_string()
+        }).await.unwrap().expect("tracked update");
+        assert_eq!(next.1, files[..1]);
+    }
+
+    #[tokio::test] async fn run_full_add_excludes_big_files_via_stdin() {
+        let d = crate::plat::tmp::dir("snap-full-add-stdin");
+        let top = d.to_string_lossy().into_owned();
+        ok(g(&top, None, &["init", "-q", "-b", "main"]).await, "init").unwrap();
+        std::fs::write(d.join("keep.txt"), "ok\n").unwrap();
+        std::fs::write(d.join("huge.bin"), "pretend huge\n").unwrap();
+        let gd = git_dir_fast(&top).await.unwrap();
+        let idx = format!("{gd}/test-full-add.index");
+        run_full_add(&top, &idx, &["huge.bin".to_string()]).await.unwrap();
+        let tree = tree_ok(g(&top, Some(&idx), &["write-tree"]).await).unwrap();
+        let listed = g_ro(&top, &["ls-tree", "-r", "--name-only", &tree]).await.out;
+        assert!(listed.contains("keep.txt") && !listed.contains("huge.bin"), "{listed}");
+        let _ = std::fs::remove_file(&idx);
     }
 }
