@@ -76,6 +76,8 @@ impl Agents {
             w.threads.iter().filter(|(th, t)| t.project == project && (held.contains(th) || !t.settled && !t.archived && !t.deleted)).map(|(th, _)| th.clone()).collect() };
         for th in ths { self.delete_work(&th).await }
     }
+    /// Its project was removed and the person has not taken the thread up since: the hub starts nothing in it by itself (`T.off`).
+    pub(crate) async fn rests(&self, th: &str) -> bool { self.world().await.threads.get(th).is_some_and(|t| t.off) }
     /// A hub that ended between Delete, manual Settle or Remove project and the end of what the thread owned: this start finishes it. First, before `recover` carries a cut turn on, the
     /// tasks that thread had delegated and that were still at work.
     pub(super) async fn left_tasks(self: &Arc<Self>) {

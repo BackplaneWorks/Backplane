@@ -101,7 +101,7 @@ pub struct T {
     #[serde(default)] pub settled: bool,
     /// Only a manual settle (including Archive) orders the thread's commands and delegated tasks to stop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub manual_settle: bool,
-    /// its project was removed while it was there (ProjectRemoved): nothing the hub does by itself starts it, until the person writes to it, the project is added again or
+    /// its project was removed while it was there (ProjectRemoved): nothing the hub does by itself starts it, until the person writes to it or a button of theirs starts a turn (`USED`), the project is added again or
     /// it moves to another. Never a bot's own thread, nor one made after the removal
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub off: bool,
     /// its worktree job found no repository to branch (WorktreeSkipped): it runs in the project folder, an improvement thread too
@@ -173,6 +173,9 @@ pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): 
 
 const KEYS: &[&str] = &["words.", "sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "restart.retry.", "provider.resume.", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "ask.last.", "work.last.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
+
+/// `thread.used.<th>`: a turn began in a thread that rested since its project was removed (`T.off`), with no new message of the person's: a button started it (`Actor::commit`).
+pub const USED: &str = "thread.used.";
 
 pub const CARRY_TEXT: &str = "Backplane restarted while you were working. Continue where you left off.";
 
@@ -773,6 +776,7 @@ impl World {
             } },
             "SettingSet" => {
                 let k = s("key");
+                if let Some(t) = k.strip_prefix(USED).and_then(|th| self.threads.get_mut(th)) { t.off = false }
                 if tracked(k) {
                     let val = s("value");
                     if let Some(th) = k.strip_prefix("bg.") {
