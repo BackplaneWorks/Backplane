@@ -403,7 +403,7 @@ pub fn plan_placement(prev: Option<nc::R>, next: Option<nc::R>, over: &[nc::R]) 
 }
 
 /// What the not-installed screen says it would install: the hub's offer (info `solidcraft.runtime`), its version and its size in the words and
-/// the number Settings, CAD and setup use ("about 218 MB": MiB, rounded); with no size known, no number.
+/// the number Settings, CAD and setup use (rounded MiB). Omit the number when the size is unknown.
 pub fn install_words(runtime: &Value) -> String {
     let offer = &runtime["offer"];
     match offer["size"].as_u64().filter(|b| *b > 0) {
@@ -3023,6 +3023,14 @@ impl Backplane {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn install_uses_offered_release_and_rounded_archive_size() {
+        let runtime = json!({"version":"older", "offer":{"version":"0.79.0", "size":261_771_341}});
+        let words = install_words(&runtime);
+        assert!(words.contains("0.79.0") && words.contains("250"), "{words}");
+        assert!(!words.contains("older"));
+    }
 
     #[test]
     fn ready_without_an_adopted_frame() {

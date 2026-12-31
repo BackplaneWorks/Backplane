@@ -24,12 +24,15 @@ live on the machine running the hub, even when you use a browser or phone.
 
 The supported model formats are `.sc`, `.solidcraft`, `.step`, `.stp`, `.stpz`, `.stepz`, `.step.gz`, `.stp.gz`, `.stpx`, `.osd`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj` and `.glb`. On Linux and Windows desktop, Backplane embeds SolidCraft directly in the **Mech** tab; on macOS, web and phones, the hub uses `solidcraft-cli` (to convert `.sc`/`.solidcraft` designs) and the configured STEP mesher (`backplane-step2glb`) for 3D viewing. Legacy FreeCAD documents (`.FCStd`) are not displayed directly — export or convert them to a supported format first.
 
-**Shared designs.** Viewing and closing an unchanged `.sc` preserves the original file. SolidCraft 0.78 writes format 108 in the usual ZIP container, up from 107 in 0.77. Older versions may open the file with a warning and omit newer data. Update everyone who edits the design before saving it. Keep the original revision in version control.
+**Shared designs.** Viewing and closing an unchanged `.sc` preserves the original file. SolidCraft 0.79 writes design format 109 and drawing format 39 in the usual ZIP container. Version 0.78 wrote 108 and 38. Older versions may open the file with a warning and omit newer data. Update everyone who edits the design before saving it. Keep the original revision in version control.
 
+- If a design from 0.76 or earlier was resaved in 0.77 or 0.78, check fillets and chamfers after a Stitch made from a multi-loop 3D Patch. Changing an earlier size can silently move them to a different edge. Compare with the original revision. Also check features that depend on repaired STEP imports.
 - Check mass and material on older designs. Feature Pattern and Mirror copies now inherit the source material and colour. The weight can change even when the shape stays the same.
 - Check weld sizes after reopening. Beads rebuild around notches and tight corners. Some fillets, chamfers, shells and sweeps now fail stricter checks. If SolidCraft retains a saved body, compare the dimensions and volume before accepting a rebuild.
 - A line, circle or arc tangent to a spline, conic or ellipse can move on rebuild as the solver now uses the exact curve. Check the reported shift, dimensions and volume before saving. The desktop can keep the saved body. Undo cannot restore the old position of a standalone sketch.
-- For designs with 400 or more features and a late split into three or more pieces, a 0.75 or 0.76 resave may have broken references. Open the original 0.74 or earlier revision in 0.78 if available. Avoid **Use Rebuilt Body** on an affected resave. It can apply later operations to the wrong piece ([release notes](https://github.com/tangency-labs/solidcraft/releases/tag/v0.78.0)).
+- For designs with 400 or more features and a late split into three or more pieces, a 0.75 or 0.76 resave may have broken references. Open the original 0.74 or earlier revision in 0.79 if available. Avoid **Use Rebuilt Body** on an affected resave. It can apply later operations to the wrong piece ([release notes](https://github.com/tangency-labs/solidcraft/releases/tag/v0.79.0)).
+
+**Assistant permissions.** SolidCraft 0.79 gives locally installed agents in its own Assistant access to files across your account. Its Allowed folders list no longer limits their SolidCraft tools. Backplane seeds **Ask first** on new setups and preserves existing settings. Check **Preferences → Assistant** before using installed agents, especially if an earlier Backplane setup selected **All permissions**. Backplane's own CAD sessions still pass explicit folders to MCP.
 
 A model can also stay elsewhere in the project. Open it from **Files** or **Project Home**,
 or ask the agent:
@@ -48,7 +51,7 @@ tab is for the KiCad board; standalone models belong on **Mech**.
 
 ## Model a part with an agent
 
-Install **SolidCraft** (`v0.78.0`) from onboarding or **Settings → Editors** (one-click download), or use one you already have (below); you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+Install **SolidCraft** (`v0.79.0`) from onboarding or **Settings → Editors** (one-click download), or use one you already have (below); you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
 
 Backplane looks for SolidCraft in this order, and **Settings → Editors** says what it found:
 

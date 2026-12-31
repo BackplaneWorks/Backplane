@@ -118,7 +118,10 @@ impl Cad {
     async fn learn(&self) {
         if self.defs.lock().unwrap().is_some() { return }
         let Some(program) = (self.seam.cli)() else { return };
-        let spawn = client::Spawn { program, mode: client::Mode::Headless, allow: vec![], env: self.env() };
+        // Discovery has no project. Give it a dedicated folder, never unrestricted file access.
+        let catalog = self.hub.cfg.home.join("solidcraft").join("catalog");
+        if std::fs::create_dir_all(&catalog).is_err() { return }
+        let spawn = client::Spawn { program, mode: client::Mode::Headless, allow: vec![catalog], env: self.env() };
         let Ok(c) = client::Client::start(&spawn, Duration::from_secs(30)).await else { return };
         if let Ok(tools) = c.tools(Duration::from_secs(30)).await {
             if (self.seam.cli)().as_ref() == Some(&spawn.program) { self.learned(&tools) }

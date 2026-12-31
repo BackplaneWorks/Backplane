@@ -46,7 +46,9 @@ pub fn class(tool: &str, args: &Value) -> Class {
             if matches!(c, "doc.open" | "doc.new" | "file.new" | "document.activate" | "doc.recover" | "file.revert_saved") { Class::Replace }
             else if c == "file.export_parts" && args["params"]["dry_run"] == true { Class::Read }
             else if matches!(c, "file.export_parts" | "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
-            else if matches!(c, "canvas.check_dimensions" | "annotation.check.audit" | "annotation.graphics.read" | "measurement.list" | "frame.profile_file.inspect" | "annotation.zone.check") || READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
+            else if matches!(c, "annotation.check.compare" | "annotation.datum_system.list" | "drawing.dimension.compare" |
+                "motion.motor_check" | "timeline.inspect_pick" | "tolerance.study.evaluate" | "tolerance.study.simulate" |
+                "canvas.check_dimensions" | "annotation.check.audit" | "annotation.graphics.read" | "measurement.list" | "frame.profile_file.inspect" | "annotation.zone.check") || READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
         _ => Class::Edit, // batch, set_parameter, undo, redo, plugin tools: assume the design changes
     }
 }
@@ -292,6 +294,17 @@ pub fn prune(ids: &[u64]) -> Vec<u64> { if ids.len() > KEEP { ids[..ids.len() - 
 mod tests {
     use super::*;
 
+    #[test]
+    fn solidcraft_079_queries_do_not_checkpoint_or_autosave() {
+        for id in ["annotation.check.compare", "annotation.datum_system.list", "drawing.dimension.compare",
+            "inspect.section.curves", "motion.motor_check", "timeline.inspect_pick", "tolerance.study.evaluate", "tolerance.study.simulate"] {
+            assert_eq!(class("execute", &json!({"command":id})), Class::Read, "{id}");
+            assert_eq!(class("call_command", &json!({"id":id})), Class::Read, "{id}");
+        }
+        for id in ["browser.name_order", "route.guide"] {
+            assert_eq!(class("execute", &json!({"command":id})), Class::Edit, "{id}");
+        }
+    }
     #[test]
     fn relative_paths_are_from_the_design_folder() {
         use crate::plat::tmp::sl;
