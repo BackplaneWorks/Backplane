@@ -115,12 +115,12 @@ impl Google {
                 Ok(t.access)
             }
             None if oauth::dead_grant(&r.code, &r.text()) => {
-                let mut b = a.clone(); b.state = "expired".into(); b.why = oauth::api_error(&r.text()); let _ = store::put(&b);
+                let mut b = a.clone(); b.state = "expired".into(); b.why = r.token_error(); let _ = store::put(&b);
                 self.access.lock().unwrap().remove(&a.id);
                 self.hub.push_all(&json!({"t":"google"}));
                 Err(expired_text(&a.email))
             }
-            None => Err(format!("{} (could not refresh Google access)", r.fail())),
+            None => Err(format!("{} (could not refresh Google access)", r.token_error())),
         }
     }
     /// The access token was refused (401): forget it, so the next call refreshes.
@@ -184,7 +184,7 @@ impl Google {
     async fn trade(&self, a: &Attempt, code: &str) -> Result<String, String> {
         let now = now_s();
         let r = net::send(&self.home(), net::Req::form(self.ends.token(), oauth::code_body(&a.client.id, &a.client.secret, code, &a.verifier, &a.redirect))).await;
-        let Some(t) = oauth::tokens(&r.text(), now).filter(|_| r.ok()) else { return Err(r.fail()) };
+        let Some(t) = oauth::tokens(&r.text(), now).filter(|_| r.ok()) else { return Err(r.token_error()) };
         let mut email = t.email.clone();
         if email.is_empty() { let p = net::send(&self.home(), net::Req::get(self.ends.api("/gmail/v1/users/me/profile"), &t.access)).await; email = p.json()["emailAddress"].as_str().unwrap_or("").to_string(); }
         if email.is_empty() { return Err("Google did not say which account signed in".into()) }

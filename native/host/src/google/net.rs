@@ -23,6 +23,27 @@ impl Resp {
     pub fn ok(&self) -> bool { self.code.starts_with('2') }
     pub fn text(&self) -> String { String::from_utf8_lossy(&self.body).into_owned() }
     pub fn json(&self) -> serde_json::Value { serde_json::from_slice(&self.body).unwrap_or(serde_json::Value::Null) }
+    /// The token endpoint can send credentials even in an unusable answer.
+    /// Never use the generic API error's excerpt here.
+    pub fn token_error(&self) -> String {
+        if self.code == "000" || self.code.is_empty() {
+            return if self.err.is_empty() { "Google did not answer. Try again.".into() } else { self.err.clone() }
+        }
+        if self.ok() { return "Google sent an incomplete or unreadable sign-in reply. Try again.".into() }
+        let reply = self.json();
+        let code = reply["error"].as_str().filter(|s|
+            (1..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        );
+        let reason = match code {
+            Some("invalid_grant") => "The Google sign-in is no longer valid. Sign in again.",
+            Some("invalid_client" | "unauthorized_client") => "Google refused the sign-in client.",
+            _ => "Google could not complete sign-in. Try again.",
+        };
+        match code {
+            Some(word) => format!("{reason} [{word}] (HTTP {})", self.code),
+            None => format!("{reason} (HTTP {})", self.code),
+        }
+    }
     /// Gc.fail: an unsuccessful answer as text for the agent
     pub fn fail(&self) -> String {
         if self.code == "000" { return format!("could not reach Google: {}", if self.err.is_empty() { "no answer" } else { &self.err }) }
@@ -65,6 +86,16 @@ fn send_blocking(home: &Path, sub: &str, method: &str, url: &str, headers: &[Str
         if let Some(b) = body { w(&inp, b).map_err(|e| e.to_string())? }
         w(&cfg, c.as_bytes()).map_err(|e| e.to_string())?;
         let o = crate::proc::std_cmd(crate::proc::Kind::Net, "curl").args(["-sS", "--max-redirs", "0", "-K"]).arg(&cfg).current_dir(&d).output().map_err(|e| e.to_string())?;
+        // curl can print 200 even if the token transfer stopped early. Even a
+        // parseable prefix must not replace the account's saved refresh token.
+        if sub == "google" && url.ends_with("/token") && !o.status.success() {
+            return Err(match o.status.code() {
+                Some(6) => "The Google server name could not be resolved.".into(),
+                Some(18 | 56) => "Google sign-in was interrupted. Try again.".into(),
+                Some(28) => "Google sign-in timed out. Try again.".into(),
+                _ => format!("Google sign-in failed (curl {})", o.status.code().unwrap_or(-1)),
+            })
+        }
         let said = String::from_utf8_lossy(&o.stdout).trim().to_string();
         let code: String = said.chars().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
         Ok(Resp { code: if code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()) { code } else { "000".into() }, body: std::fs::read(&out).unwrap_or_default(), err: String::from_utf8_lossy(&o.stderr).trim().chars().take(300).collect() })
