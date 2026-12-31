@@ -22,6 +22,7 @@ import { workspacePhase } from "./workspace";
 import { SnapshotCache } from "./snapshot-cache";
 import { parseIds, parseParas } from "./live-paras";
 import { FocusView } from "./focus";
+import { goToEntry as wayToEntry } from "./go-to-entry";
 import { PicturePending } from "./picture-state";
 import { ChatView, pushLinkTarget, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
@@ -1781,7 +1782,8 @@ function mountApp(): void {
         openProjectHome(act.id);
         break;
       case "thread":
-        void openThread(act.id);
+        if (act.msg) void openThreadAt(act.id, act.msg);
+        else void openThread(act.id);
         break;
       case "rail":
         if (!selectedThreadId && act.id !== "terminal") break;
@@ -2749,6 +2751,7 @@ function mountApp(): void {
       const res = await hub.rpc<{
         kind?: string;
         thread?: string;
+        msg?: string;
         project?: string;
         room?: string;
         swarm?: boolean;
@@ -2764,7 +2767,7 @@ function mountApp(): void {
       });
       switch (res.kind) {
         case "thread":
-          if (res.thread) void openThread(res.thread);
+          if (res.thread) void openThreadAt(res.thread, res.msg ?? "");
           break;
         case "project":
           if (res.project) openProjectHome(res.project);
@@ -3510,6 +3513,7 @@ function mountApp(): void {
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;
     olderInFlightCursor = null;
+    olderInFlight = null;
     seenOlderCursors.clear();
     try { localStorage.setItem("bp.lastThread", threadId); } catch { /* ignore */ }
     sidebar.setSelected(threadId);
@@ -3735,19 +3739,33 @@ function mountApp(): void {
     else mgmt.clear();
   }
 
-  /** Go to a message (a reply's quote or strip): older pages are read until it is loaded (at most 25), for this thread only. */
+  let goings = 0;
+  /** Go to a message of the thread on show (go-to-entry.ts); another one asked for, or another thread, ends it. */
   async function goToEntry(id: string): Promise<void> {
-    const gen = threadGen;
-    for (let i = 0; i < 25 && gen === threadGen; i++) {
-      if (chat.goTo(id)) return;
-      if (!olderCursor) return;
-      const before = olderCursor;
-      await loadOlderEntries();
-      if (olderCursor === before) return; // nothing more came
-    }
+    const gen = threadGen, going = ++goings;
+    await wayToEntry(id, {
+      wanted: () => gen === threadGen && going === goings,
+      show: (m) => chat.goTo(m),
+      cursor: () => olderCursor,
+      older: loadOlderEntries,
+      gone: () => composer.showError(t("android.message.gone", "That message is no longer in this thread.")),
+    });
+  }
+  /** Open a thread at one of its messages (a search result, a link to a message). */
+  async function openThreadAt(threadId: string, msg: string): Promise<void> {
+    const opened = openThread(threadId), gen = threadGen;
+    await opened;
+    if (msg && gen === threadGen && selectedThreadId === threadId) await goToEntry(msg);
   }
 
-  async function loadOlderEntries(): Promise<void> {
+  let olderInFlight: Promise<void> | null = null;
+  /** The next older page, one at a time: who asks while one is on its way waits for that one. */
+  function loadOlderEntries(until = ""): Promise<void> {
+    if (olderInFlight) return olderInFlight;
+    const read = readOlderEntries(until).finally(() => { if (olderInFlight === read) olderInFlight = null; });
+    return (olderInFlight = read);
+  }
+  async function readOlderEntries(until: string): Promise<void> {
     if (!selectedThreadId || !olderCursor) {
       chat.clearLoadingOlder();
       return;
@@ -3767,6 +3785,7 @@ function mountApp(): void {
         thread: threadId,
         limit: 40,
         before: cursor,
+        ...(until ? { until } : {}),
       });
       if (gen !== threadGen || selectedThreadId !== threadId) return;
       seenOlderCursors.add(cursor);

@@ -54,7 +54,7 @@ Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, ref
 ```
 ## Reads
 `projects.list {limit?=50, before?}` → `{projects, next}` (recent first) · `threads.list {project?, limit?=50, before?, archived?=false, settled?}` → `{threads, next}` ·
-`thread.entries {thread, limit?=40, before?}` → `{thread, entries (oldest→newest within the page; newest page first), next}`.
+`thread.entries {thread, limit?=40, before?, until?}` → `{thread, entries (oldest→newest within the page; newest page first), next}`. `until` (with `before`): a message to go to; the answer holds every page back to the one it is on, at most 32 pages (then go on from `next`). An older hub answers one page.
 `dirs.list {path?}` → `{path, parent, dirs:[name]}` (browse the hub's folders to choose a project; default = home) — for `project.add`.
 ## Writes
 `project.add {path, title?}` → `{project}` · `thread.create {project, title?, text?, provider?, model?, effort?, runtime?, permission?:"ask"|"auto", clientId?}` → `{thread}` (with `text` also sends it; the same clientId again, whatever else differs, answers the thread already made with `text`: what its first message says, "" when it has none; nothing is posted twice, so a client keeps words that differ from `text`; a hub that does this lists `startOnce`, and the phones repeat a Start by themselves only there, for half an hour; default

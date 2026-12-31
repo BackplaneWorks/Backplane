@@ -143,6 +143,23 @@ fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
     }
 }
 
+/// Going to a message far back: one request reads the pages up to it, the same rows as page after page, and no more than its share at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_message_far_back_is_read_in_one_request() {
+    let (hub, port) = up("entries-until").await;
+    let lines: Vec<Value> = (0..2_000).map(|i| json!({"$":"MessagePosted","thread":"t1","msg":format!("far{i}"),"role":"assistant","text":format!("line {i}"),"at":1700000000 + i})).collect();
+    hub.commit_many(&lines).await.unwrap();
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let ids = |r: &Value| r["result"]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let newest = ask(&mut ws, 1, "thread.entries", json!({"thread":"t1"})).await; let cursor = newest["result"]["next"].clone();
+    let far = ask(&mut ws, 2, "thread.entries", json!({"thread":"t1","before":cursor,"until":"far1700"})).await; let got = ids(&far);
+    let (mut paged, mut at, mut n) = (vec![], cursor.clone(), 2);
+    while !paged.contains(&"far1700".to_string()) { n += 1; let r = ask(&mut ws, n, "thread.entries", json!({"thread":"t1","before":at})).await; paged.splice(0..0, ids(&r)); at = r["result"]["next"].clone(); }
+    assert_eq!(got, paged); assert_eq!(far["result"]["next"], at, "and it goes on from the same place"); assert!(got.len() < 340, "no further than its page: {}", got.len());
+    let r = ask(&mut ws, 90, "thread.entries", json!({"thread":"t1","before":cursor,"until":"far1"})).await; assert_eq!(ids(&r).len(), 32 * 32, "a share of a long way");
+    let r = ask(&mut ws, 91, "thread.entries", json!({"thread":"t1","before":r["result"]["next"],"until":"far1"})).await; assert!(ids(&r).contains(&"far1".to_string()));
+    let r = ask(&mut ws, 92, "thread.entries", json!({"thread":"t1","before":"40","until":"nowhere"})).await; assert!(r["result"]["next"].is_null(), "not there: to the beginning");
+    assert_eq!(ids(&ask(&mut ws, 93, "thread.entries", json!({"thread":"t1","until":"far1"})).await), ids(&newest), "the newest page is one page");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_entries_newest_page_first_with_asks_but_no_partial_reply() {
     let (hub, port) = up("entries").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let r = ask(&mut ws, 1, "thread.entries", json!({"thread":"t1","limit":2})).await; let e = r["result"]["entries"].as_array().unwrap();
