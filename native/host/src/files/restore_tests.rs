@@ -518,3 +518,83 @@ async fn random_part(seeds: std::ops::Range<u64>, steps: usize, revert: bool) {
     }
     println!("KILL {} steps of a revert, {half} half way", n - 1); assert!(n > 15 && half > 5);
 }
+
+#[tokio::test]
+async fn r126_commit_does_not_finish_a_conflicted_merge() {
+    let d = crate::plat::tmp::dir("merge-busy");
+    git(&d, &["init", "-qb", "main"]);
+    git(&d, &["config", "user.name", "Test"]); git(&d, &["config", "user.email", "test@example.com"]);
+    put(&d, "file", "original"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "base"]);
+    git(&d, &["checkout", "-qb", "side"]); put(&d, "file", "side"); git(&d, &["commit", "-qam", "side"]);
+    git(&d, &["checkout", "-q", "main"]); put(&d, "file", "main"); git(&d, &["commit", "-qam", "main"]);
+    assert!(!try_git(&d, &["merge", "side"]));
+    let top = d.to_str().unwrap();
+    let state = || (git(&d, &["rev-parse", "HEAD"]), git(&d, &["ls-files", "-u"]), disk(&d));
+    let before = state(); assert!(!before.1.is_empty());
+    let result = git::act(top, "commit", "mine", "", "").await;
+    assert!(git::failed(&result) && result.contains("git merge --abort"), "{result}");
+    assert_eq!(state(), before); assert!(d.join(".git/MERGE_HEAD").exists());
+}
+
+
+#[tokio::test]
+async fn r126_only_a_solved_merge_can_be_committed() {
+    for keep_ours in [true, false] {
+        let d = crate::plat::tmp::dir("merge-solved");
+        git(&d, &["init", "-qb", "main"]);
+        git(&d, &["config", "user.name", "Test"]); git(&d, &["config", "user.email", "test@example.com"]);
+        put(&d, "file", "original\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "base"]);
+        git(&d, &["checkout", "-qb", "side"]); put(&d, "file", "side\n"); git(&d, &["commit", "-qam", "side"]);
+        git(&d, &["checkout", "-q", "main"]); put(&d, "file", "main\n"); git(&d, &["commit", "-qam", "main"]);
+        assert!(!try_git(&d, &["merge", "side"]));
+        let top = d.to_str().unwrap();
+        git(&d, &["add", "file"]);
+        let result = git::act(top, "commit", "mine", "", "").await;
+        assert!(git::failed(&result) && result.contains("git merge --abort"), "{result}");
+        put(&d, "file", if keep_ours { "main\n" } else { "both\n" }); git(&d, &["add", "file"]);
+        let result = git::act(top, "commit", "mine", "", "").await;
+        assert!(!git::failed(&result), "{result}");
+        assert_eq!(git(&d, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2);
+        assert!(!d.join(".git/MERGE_HEAD").exists());
+    }
+}
+
+#[tokio::test]
+async fn r126_commit_leaves_paused_operations_unstaged() {
+    let d = crate::plat::tmp::dir("commit-paused");
+    git(&d, &["init", "-qb", "main"]);
+    put(&d, "file", "base"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "base"]);
+    put(&d, "file", "changes");
+    for (marker, hint) in [("rebase-merge", "git rebase --continue"), ("rebase-apply", "git rebase --continue"),
+        ("CHERRY_PICK_HEAD", "git cherry-pick --continue"), ("REVERT_HEAD", "git revert --continue"), ("BISECT_START", "git bisect")] {
+        let p = d.join(".git").join(marker);
+        fs::write(&p, "state").unwrap();
+        let result = git::act(d.to_str().unwrap(), "commit", "mine", "", "").await;
+        assert!(git::failed(&result) && result.contains(hint) && result.contains(&hint.replace("--continue", "--abort")), "{marker}: {result}");
+        fs::remove_file(p).unwrap();
+        assert_eq!(git(&d, &["diff", "--cached", "--name-only"]), "");
+    }
+}
+
+#[tokio::test]
+async fn r126_merge_ignores_attribute_whitespace_and_names_only_five_files() {
+    let d = crate::plat::tmp::dir("merge-space");
+    git(&d, &["init", "-qb", "main"]);
+    git(&d, &["config", "user.name", "Test"]); git(&d, &["config", "user.email", "test@example.com"]);
+    put(&d, ".gitattributes", "* whitespace=trailing-space\n");
+    git(&d, &["add", "."]); git(&d, &["commit", "-qm", "base"]);
+    git(&d, &["checkout", "-qb", "side"]); put(&d, "side", "side\n");
+    git(&d, &["add", "."]); git(&d, &["commit", "-qm", "side"]);
+    git(&d, &["checkout", "-q", "main"]); git(&d, &["merge", "--no-ff", "--no-commit", "side"]);
+    put(&d, "blank", "trailing \n");
+    for i in 1..=6 { put(&d, &format!("file{i}"), "<<<<<<< HEAD\n=======\n>>>>>>> side\n"); }
+    git(&d, &["add", "."]);
+    let top = d.to_str().unwrap();
+    let result = git::act(top, "commit", "mine", "", "").await;
+    assert!(git::failed(&result) && result.contains("file1, file2, file3, file4, file5"), "{result}");
+    assert!(!result.contains("file6") && !result.contains("blank"), "{result}");
+    for i in 1..=6 { put(&d, &format!("file{i}"), "resolved\n"); }
+    let result = git::act(top, "commit", "mine", "", "").await;
+    assert!(!git::failed(&result), "{result}");
+    assert_eq!(git(&d, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2);
+}

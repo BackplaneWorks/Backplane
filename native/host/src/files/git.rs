@@ -1309,13 +1309,52 @@ pub fn no_identity(out: &str) -> Option<&'static str> {
     ["Please tell me who you are", "empty ident name", "unable to auto-detect email address", "auto-detection is disabled"].iter().any(|m| out.contains(m))
         .then_some("git does not know your name and email on this machine yet, so nothing was committed. Set them once (git config --global user.name \"Your Name\" and git config --global user.email you@example.com), then press it again.")
 }
+/// Check the worktree's own Git directory before changing its index or files.
+/// The one operation Commit can finish is a merge whose conflicts are resolved.
+pub(super) async fn check_operation(cwd: &str, gd: &str, commit: bool) -> Result<bool, String> {
+    let present = |name: &str| Path::new(gd).join(name).try_exists().map_err(|e| format!("cannot check Git's {name}: {e}"));
+    for (name, what) in [
+        ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
+    ] {
+        if present(name)? {
+            return Err(format!("A Git {what} is in progress. Finish it (git {what} --continue) or give it up (git {what} --abort), then try again."))
+        }
+    }
+    if present("BISECT_START")? {
+        return Err("A Git bisect is in progress. End it with git bisect reset, then try again.".into())
+    }
+    if !present("MERGE_HEAD")? { return Ok(false) }
+    let merge = |why: &str| format!("A Git merge is in progress. {why}Finish it (git merge --continue) or give it up (git merge --abort), then try again.");
+    let unmerged = run_ro(cwd, &["ls-files", "--unmerged", "--", ":/"]).await;
+    if unmerged.code != 0 { return Err(merge("Git could not check the unmerged files. ")) }
+    if !unmerged.out.is_empty() { return Err(merge("Resolve the conflicts and stage the resolved files. ")) }
+    // Staging the markers clears the unmerged entries. Exit 2 also covers
+    // whitespace warnings configured by .gitattributes, which are not conflicts.
+    let check = run_ro_env(cwd, &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--check", "HEAD", "--", ":/"], &[("LC_ALL", "C")]).await;
+    if !matches!(check.code, 0 | 2) { return Err(merge("Git could not check for conflict markers. ")) }
+    let mut files = Vec::new();
+    for line in check.out.lines() {
+        let Some((file, number)) = line.strip_suffix(": leftover conflict marker").and_then(|s| s.rsplit_once(':')) else { continue };
+        if number.parse::<usize>().is_ok() && !files.contains(&file) { files.push(file); }
+        if files.len() == 5 { break }
+    }
+    if !files.is_empty() {
+        return Err(merge(&format!("Remove conflict markers and stage the resolved files, including {}. ", files.join(", "))))
+    }
+    if !commit { return Err(merge("")) }
+    Ok(true)
+}
+
 async fn step_commit(cwd: &str, msg: &str) -> Result<String, String> {
     let msg = if msg.trim().is_empty() { "Update from Backplane" } else { msg };
     label("commit", with_safe_if_needed(cwd, async {
-        super::syncsafe::keep_out_of_git(&own_git_dir(cwd).await?);
+        let gd = own_git_dir(cwd).await?;
+        let merging = check_operation(cwd, &gd, true).await?;
+        super::syncsafe::keep_out_of_git(&gd);
         seq(run(cwd, &["add", "-A"]).await, false)?;
         let q = run(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet"]).await;
-        if q.code == 0 { return Ok("commit: nothing to commit".into()) }
+        if !merging && q.code == 0 { return Ok("commit: nothing to commit".into()) }
         seq(run(cwd, &["commit", "-m", msg]).await, false).map_err(|e| no_identity(&e).map_or(e, |plain| format!("error: {plain}")))?;
         Ok(format!("commit: {}", seq(run(cwd, &["log", "-1", "--format=%h %s"]).await, false)?))
     }).await)
