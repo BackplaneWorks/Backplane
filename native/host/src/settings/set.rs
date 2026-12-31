@@ -91,6 +91,7 @@ impl RpcHandler for SettingSet {
             }
             // a write to either fallback setting closes the open settings proposals in the same batch (Proposal.invalidate)
             if let Some(a) = &self.agents { let open: Vec<(String, String)> = a.world().await.asks.iter().filter(|(_, k)| k.tool == super::proposal::TOOL).map(|(i, k)| (i.clone(), k.options.clone())).collect(); let extra = super::proposal::invalidate(&batch.clone(), &open, at); batch.extend(extra); batch = super::proposal::with_pending(a, batch, at).await; }
+            crate::net::settings_sync::stamp_choices(hub, &mut batch);
             match hub.commit_many(&batch).await {
                 Ok(_) => {
                     if key == "eda.backend" { crate::files::kicad::project::set_backend(value); hub.bump_views(); }
@@ -132,7 +133,9 @@ impl RpcHandler for ModelsFavoriteRpc {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"invalid models.favorites"})];
             }
             let at = now_ms() / 1000;
-            match hub.commit_many(&[json!({"$":"SettingSet","key":super::models::FAVORITES_KEY,"value":next,"at":at})]).await {
+            let mut batch = [json!({"$":"SettingSet","key":super::models::FAVORITES_KEY,"value":next,"at":at})];
+            crate::net::settings_sync::stamp_choices(hub, &mut batch);
+            match hub.commit_many(&batch).await {
                 Ok(_) => {
                     crate::net::settings_sync::push_now(hub.clone());
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"starred":starred,"favorites":keys}})]
