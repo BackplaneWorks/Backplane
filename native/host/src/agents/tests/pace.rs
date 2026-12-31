@@ -312,3 +312,52 @@ async fn retry88_a_late_end_lets_go_of_the_answer_the_turn_had_read() {
     drop(w);
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owed_end_timer_keeps_the_unmarked_end() {
+    let sd = dir("timer-bin");
+    let (hub, ag, _h, _w) = start("timer-end", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let mut actor = Actor::new(ag.clone(), T1.into());
+    hub.commit(&json!({"$":"TurnChanged","thread":T1,"state":"running","at":now_s()})).await.unwrap();
+    actor.cx.running = true;
+    actor.cmds.mode = 1;
+    actor.heard = Instant::now() - Duration::from_secs(400);
+    let from = len(&hub).await;
+    hub.fail_writes.store(true, Relaxed);
+    actor.beat().await;
+    hub.fail_writes.store(false, Relaxed);
+    assert!(!actor.cx.running);
+    assert!(!actor.output_owed.rows.iter().any(|e| e["_end"] == true));
+    assert!(actor.stop_said().await);
+    assert!(actor.stop_said().await);
+    assert_eq!(seen(&log_from(&hub, from).await), ["end completed"]);
+    assert!(!ag.world().await.running(T1));
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owed_end_shutdown_tries_once() {
+    for writable in [true, false] {
+        let sd = dir("shutdown-bin");
+        let (hub, ag, _h, _w) = start("shutdown-end", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+        let mut actor = Actor::new(ag.clone(), T1.into());
+        let from = len(&hub).await;
+        hub.fail_writes.store(true, Relaxed);
+        let reply = json!({"$":"MessagePosted","thread":T1,"msg":"m1","role":"assistant","text":"done","at":now_s()});
+        let end = json!({"$":"TurnChanged","thread":T1,"state":"completed","at":now_s(),"_end":true});
+        assert!(!actor.write_events(vec![reply, end], true).await);
+        let errors = ag.stats.commit_errors.load(Relaxed);
+        let (tx, rx) = tokio::sync::mpsc::channel(2);
+        ag.actors.lock().unwrap().insert(T1.into(), tx);
+        // Keep the immediate first tick away from the ordinary five-second retry.
+        while now_s() % 5 == 0 { tokio::time::sleep(Duration::from_millis(50)).await }
+        hub.fail_writes.store(!writable, Relaxed);
+        ag.shutdown();
+        actor.run(rx).await;
+        if writable {
+            assert_eq!(seen(&log_from(&hub, from).await), ["text done", "end completed"]);
+        } else {
+            assert_eq!(ag.stats.commit_errors.load(Relaxed), errors + 1);
+        }
+    }
+}

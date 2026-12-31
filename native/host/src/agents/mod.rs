@@ -132,6 +132,8 @@ pub struct Agents { /** projects being removed right now: the hub starts nothing
     idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64,
     /// how long another thread's message waits for a running tool call (toolwait.rs)
     tool_wait_ms: AtomicU64,
+    /// One extra reference per actor with a failed write still to retry.
+    pub(crate) draining: Arc<()>,
     /// the pause between reads of streamed text (lines::PACE_MS; tests make it long)
     pace_ms: AtomicU64,
     /// from which write time on finished rows wait out that pause (lines::SLOW_WRITE_US; tests set it)
@@ -215,6 +217,7 @@ impl Agents {
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), mail: Default::default(), restored: Default::default(), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), launch_link_mu: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)),
+            draining: Arc::new(()),
             tool_wait_ms: AtomicU64::new(toolwait::THREAD_MAX_MS),
             pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US), hung_start_ms: AtomicU64::new(hungstart::limit().as_millis() as u64), halt_wait: Default::default() });
         let _ = hub.agents.set(Arc::downgrade(&ag));
@@ -1456,6 +1459,7 @@ struct Actor {
     /// what a Stop wrote and the log did not take (`stop_said`)
     stop_owed: Vec<Value>,
     output_owed: UnsavedOutput,
+    drain: Option<Arc<()>>,
     /// Set when the live Claude process reported that Backplane's own MCP server (`backplane`) failed or
     /// disconnected (e.g. `failedMcpServers` / `deferred_tools_delta` / disconnected tool error). Because Claude
     /// Code does not rediscover a failed HTTP MCP server inside the same process (claude-code#101280), the turn is
@@ -1696,7 +1700,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), drain: None, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1769,6 +1773,7 @@ impl Actor {
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if self.drain.is_some() && self.ag.is_stopped() { break }
             self.stops_then = self.hist_ends.stop_gen();
             if self.can_reap_idle() {
                 if self.idle_since.is_none() { self.idle_since = Some(Instant::now()); }
@@ -1799,8 +1804,12 @@ impl Actor {
                 _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
                 _ = tokio::time::sleep_until(mode.unwrap_or_else(Instant::now).into()), if mode.is_some() => { self.mode_silent(Instant::now()).await }
                 _ = tokio::time::sleep_until(held.unwrap_or_else(Instant::now).into()), if held.is_some() => { self.held_go().await }
-                _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() || !self.stop_owed.is_empty() || !self.output_owed.rows.is_empty() => { if now_s() % 5 == 0 { self.stop_said().await; } self.beat().await }
+                _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() || !self.stop_owed.is_empty() || !self.output_owed.rows.is_empty() => { if self.drain.is_some() && self.ag.is_stopped() { break } if now_s() % 5 == 0 { self.stop_said().await; } self.beat().await }
             }
+        }
+        if self.ag.is_stopped() && self.drain.is_some() {
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.stop_said()).await;
+            self.drain = None;
         }
         self.stop().await;
     }
@@ -1958,9 +1967,11 @@ impl Actor {
             self.work_last |= last;
             if prior > 0 { self.output_owed.rows.extend(ev.drain(..prior)); }
             if agent_output { self.output_owed.keep(ev.into_iter(), &self.th, &self.ag); }
+            if !self.output_owed.rows.is_empty() { self.drain = Some(self.ag.draining.clone()); }
             return false
         }
         if prior > 0 { self.output_owed = UnsavedOutput::default(); }
+        if self.stop_owed.is_empty() { self.drain = None }
         true
     }
     /// What a message changes here before it is stored.
@@ -3350,7 +3361,7 @@ impl Actor {
             ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("u", now, self.ag.seq()),"tone":"error","kind":"stop","summary":say,"at":now}));
         }
         self.live_close().await; let kept = self.commit(ev.clone()).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
-        if !kept { self.stop_owed = ev }
+        if !kept { self.stop_owed = ev; self.drain = Some(self.ag.draining.clone()) }
         if let (Some(d), Some(p)) = (self.driver.as_mut(), self.live_proc.as_ref()) { for s in d.on_stop() { let _ = p.input.try_send(s); } }
         if self.codex { self.queue_stop(); self.lines = None; self.exit = None; self.next_ride = false; self.codex_next().await } // AgentStop ends the process (awaited before next codex_run without delaying Interrupt reply); mail waiting starts the next turn (ride_interrupted_starts)
         else if let Some(p) = &self.live_proc { self.interrupt_deadline = Some((p.pid, Instant::now() + interrupt_grace())); }
@@ -3359,7 +3370,7 @@ impl Actor {
     /// Retry the previous output and Stop on the timer and before a new message.
     async fn stop_said(&mut self) -> bool {
         if self.stop_owed.is_empty() && self.output_owed.rows.is_empty() { return true }
-        let ev = self.stop_owed.clone(); if !self.commit(ev).await { return false } self.stop_owed.clear(); true
+        let ev = self.stop_owed.clone(); if !self.commit(ev).await { return false } self.stop_owed.clear(); self.drain = None; true
     }
 
     /// The wait of a task's own stop is over: one that ended (or left the list) is forgotten; one still at work is marked and the thread says so.
@@ -3634,16 +3645,25 @@ impl Actor {
             let rows = self.driver.as_mut().map(|d| d.beat(self.heard.elapsed())).unwrap_or_default();
             for v in rows { for e in self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at).events { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } ev.push(e) } }
         }
+        let mut timer_end = None;
         let after = std::env::var("BACKPLANE_STUCK_S").ok().and_then(|s| s.parse().ok()).unwrap_or(120u64);
         let code = self.cmds.stuck(self.cx.running, 0, self.heard.elapsed().as_secs(), self.cx.bg.len(), after);
         if code != 0 && self.asked.is_empty() && !self.ag.world().await.asks.values().any(|a| a.thread == self.th) {
             let code = if self.mcp_disconnected && code == 3 { 4 } else { code };
             self.cmds = self.cmds.cleared();
             ev.push(json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("x", at, self.ag.seq()),"tone":"info","kind":"stuck","summary":"Its agent finished its last command but its turn never ended: ended now","at":at}));
-            let text = String::new(); ev.extend(self.cx.end(code, &text, at)); if code == 4 && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), at)) }
+            // Keep this synthetic end unmarked. An agent result's _end would also
+            // advance the summary clock and produce alerts on a successful write.
+            let rows = self.cx.end(code, "", at);
+            timer_end = rows.iter().find(|e| e["$"] == "TurnChanged").cloned();
+            ev.extend(rows);
+            if code == 4 && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), at)) }
             self.live_close().await;
         }
-        self.write_events(ev, true).await;
+        if !self.write_events(ev, true).await && timer_end.is_some() && turn_end(&self.output_owed.rows).is_none() {
+            self.output_owed.rows.extend(timer_end);
+            self.drain = Some(self.ag.draining.clone());
+        }
         if self.mcp_disconnected && !self.cx.running && !self.cmds.open("") {
             self.recycle_mcp_disconnected(at).await;
         }
