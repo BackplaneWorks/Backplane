@@ -7370,6 +7370,8 @@ menu.remove.confirm.runs	Click again to stop its agents and commands and remove 
 modes.next.turn	Applies from the next turn. Stop this turn to apply it now.	次のターンから適用されます。今すぐ適用するには、このターンを停止してください。	Se aplica desde el próximo turno. Detén este turno para aplicarlo ahora.
 modes.now	Applies now.	今すぐ適用されます。	Se aplica ahora.
 modes.now.refused	Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.	今すぐ適用されます。このターンが終わるまで、承認が必要な操作は拒否されます。次のターンからはエージェントが確認します。	Se aplica ahora. Hasta que termine este turno, se rechaza lo que necesite tu aprobación; desde el próximo turno el agente pregunta.
+gpui.ctx.delete.terms	{n, plural, one {1 terminal in it is closed too.} other {{n, number} terminals in it are closed too.}}	開いているターミナル{n, number}個も閉じます。	{n, plural, one {También se cierra 1 terminal abierta en él.} other {También se cierran {n, number} terminales abiertas en él.}}
+thread.delete.terms	Terminals open in it are closed too.	開いているターミナルも閉じます。	También se cierran las terminales abiertas en él.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11661,4 +11663,7 @@ modes.now.refused	Applies now. Until this turn ends, what needs your approval is
 
     /// gpui.browser.signin.ready = Signed in to {site}. You can open the page now.
     static func gpui_browser_signin_ready(site: String) -> String { f("gpui.browser.signin.ready", ["site": site]) }
+
+    /// gpui.ctx.delete.terms = {n, plural, one {1 terminal in it is closed too.} other {{n, number} terminals in it are closed too.}}
+    static func gpui_ctx_delete_terms(n: Int) -> String { f("gpui.ctx.delete.terms", ["n": String(n)]) }
 }

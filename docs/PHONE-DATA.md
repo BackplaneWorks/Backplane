@@ -422,6 +422,8 @@ Persistent threads started outside any project (`project: "chats"`), stored in `
 - In `sidebar.sections`, unsettled quick chats (plus the selected one) appear in the `chats` section (`kind: "threads"`, after `snoozed` and before `pinned`); `jump` includes settled quick chats too with `place: "Chats"` and `chat: true`. `viewer.rail` omits design/diff/review tools for quick chats.
 
 ## Terminals (feature `terms`; `native/host/src/data/term.rs`, `term/stream.rs`)
+With feature `deleteTerms`, deleting a thread closes the terminals open in it; the question before it says so.
+
 The hub's own terminals: the chat terminals a thread opens (an agent's `terminal_open`), the threads' floating shells, and shells a phone opens itself. The screen is the hub's emulator's; a phone runs the same VT rules on the bytes (or draws the snapshot). A data/1 socket holds the hub's token or a paired device's (full access), so it types into them as the desktop does.
 - Entry `{id, kind:"term", text:<title>, at, term:{key, id, title, cols, rows, cmd}}`: a chat terminal in a thread's entries (paging and `entry` pushes alike). Draw it as a card a few rows tall; its screen comes from `term.read`/`term.watch` under `key`. A thread's card stays after the terminal ends: its last screen is on the hub's disk, so it reads back after a restart (a terminal that was running when the hub stopped reads back `stopped`).
 - A terminal's stream: each run of it has a name `g` (a new process, a restart, or a screen read back from disk is a new run) and counts the bytes it printed, `o`. The hub keeps the newest 128 KB of them.

@@ -2190,7 +2190,8 @@ impl Recent {
             }
             owned_info = info;
             Some(&owned_info)
-        } else if shows_thread(params) || shows_swarm_models(params) || !text(&params["session"]["drafts"], "@ppage").is_empty() || text(&params["target"], "kind") == "room" {
+        } else if shows_thread(params) || shows_swarm_models(params) || !text(&params["session"]["drafts"], "@ppage").is_empty() || text(&params["target"], "kind") == "room"
+            || matches!(text(params,"action"),"row-delete"|"delete") || !text(&params["session"]["drafts"], "@del").is_empty() { // Delete asks with the terminals open in the thread
             shared_info = _hub.info_arc();
             Some(shared_info.as_ref())
         } else {
@@ -3459,7 +3460,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // New group… / New folder… ask the new name in the same bar
     let renaming=if ren.is_empty() || text(&session["drafts"],"@ren.inline")=="1" { Value::Null }else{json!({"id":format!("{hub}|{ren}"),"kind":ren_kind,"title":match ren_kind { "project"=>"Rename project", "group"=>"Rename group", "group-new"=>"New group", "folder"=>"Rename folder", "folder-new"=>"New folder", "room"=>"Rename room", _=>"Rename thread" },"text":text(&session["drafts"],"@f.title"),"yes":if matches!(ren_kind,"group-new"|"folder-new") { "Create" } else { "Rename" },"no":"Cancel"})};
     let del=text(&session["drafts"],"@del");
-    let deleting=if del.is_empty() { Value::Null }else{json!({"id":if del.contains('|'){del.to_string()}else{format!("{hub}|{del}")},"title":"Delete thread","body":st.threads.get(del.strip_prefix(&format!("{hub}|" )).unwrap_or(del)).map(|t|t.title.as_str()).unwrap_or(""),"yes":"Delete","no":"Cancel"})};
+    let mut deleting=if del.is_empty() { Value::Null }else{json!({"id":if del.contains('|'){del.to_string()}else{format!("{hub}|{del}")},"title":"Delete thread","body":st.threads.get(del.strip_prefix(&format!("{hub}|" )).unwrap_or(del)).map(|t|t.title.as_str()).unwrap_or(""),"yes":"Delete","no":"Cancel"})};
+    // the terminals open in it are closed with it, and the question says how many
+    let n=if del.is_empty() { 0 }else{crate::term::open_in(hub_info,del.strip_prefix(&format!("{hub}|")).unwrap_or(del))}; if n>0 { deleting["terms"]=json!(n); }
 
     // Tier 3 (SidebarSnapCache): when world state, sidebar inputs (including `@ppage`, `@look`, `@runon.*`),
     // and `now_s` are identical and no `native-sidebar-page` action is active, reuse the entire

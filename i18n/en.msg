@@ -7562,3 +7562,5 @@ menu.remove.confirm.runs = Click again to stop its agents and commands and remov
 modes.next.turn = Applies from the next turn. Stop this turn to apply it now.
 modes.now = Applies now.
 modes.now.refused = Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.
+gpui.ctx.delete.terms = {n, plural, one {1 terminal in it is closed too.} other {{n, number} terminals in it are closed too.}}
+thread.delete.terms = Terminals open in it are closed too.

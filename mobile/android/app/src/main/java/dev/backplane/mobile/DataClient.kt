@@ -1990,6 +1990,8 @@ object DataClient {
         if (r.optString("kind") == "btw") btw = btw + (tid to Btw(r.optString("q"), r.optString("a").ifEmpty { Msg.android_thinking }))
         return r
     }
+    /** Delete also closes the terminals open in the thread (feature `deleteTerms`); an older computer leaves them running. */
+    fun deleteClosesTerms() = has("deleteTerms")
     /** Whether this command takes what is attached along: `/spawn`, on a hub that knows it. */
     fun takesFiles(word: Word?) = word?.word == "/spawn" && has("spawnAttachments")
     /** The draft's pictures by the keys they went up under, else inside the request. Refused, they are the draft's again. */

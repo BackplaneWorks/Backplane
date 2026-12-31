@@ -443,6 +443,13 @@ pub fn shown_armed_label(it: &Item) -> String {
     match it.action.as_str() { "row-delete" | "proj-remove" => crate::i18n::trs(&armed_label(it)), _ => crate::i18n::tf("gpui.ctx.click.again.to", &[("what", crate::i18n::trs(&it.label).to_lowercase().into())]) }
 }
 
+/// A thread's Delete with terminals open in it (this machine's: a linked one's are not known here): how many are closed with it.
+fn with_terms(it: &Item, data: &Value) -> Item {
+    let (mut it, n) = (it.clone(), data["deleting"]["terms"].as_u64().unwrap_or(0));
+    if it.action == "row-delete" && n > 0 && raw_id(&string(&data["deleting"], "id")) == raw_id(&it.value) { it.note = crate::i18n::tf("gpui.ctx.delete.terms", &[("n", n.into())]) }
+    it
+}
+
 /// Where a menu of `n` entries opens from a control: its left edge under the control, or above it when below there is not room for all of it
 /// (an entry is about 22 px scaled by text size, the border and padding 10 px; 4 px of air).
 pub fn anchored(from: Bounds<Pixels>, window_h: Pixels, n: usize) -> Point<Pixels> {
@@ -453,13 +460,13 @@ pub fn anchored(from: Bounds<Pixels>, window_h: Pixels, n: usize) -> Point<Pixel
 }
 
 /// The menu over everything, with a backdrop that closes it; never past the window's edge.
-pub fn render(cx: &mut Context<Backplane>, window: &Window, light: bool, m: &Menu) -> AnyElement {
+pub fn render(cx: &mut Context<Backplane>, window: &Window, light: bool, m: &Menu, data: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let max_h = (window.viewport_size().height - px(8.)).max(px(64.));
     let mut list = div().id("ctx-menu-list").track_scroll(&m.scroll).min_w(px(190.)).max_h(max_h).overflow_y_scroll().flex().flex_col().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).occlude();
     for (i, it) in m.items.iter().enumerate() {
         let (armed, lit) = (m.armed == Some(i), m.cur == Some(i));
-        let label = if armed { shown_armed_label(it) } else if it.action == LOCAL_SUB { format!("{} \u{203a}", crate::i18n::trs(&it.label)) } else if it.action == LOCAL_QUOTE { crate::i18n::t("menu.quote") } else { crate::i18n::trs(&it.label) };
+        let label = if armed { shown_armed_label(&with_terms(it, data)) } else if it.action == LOCAL_SUB { format!("{} \u{203a}", crate::i18n::trs(&it.label)) } else if it.action == LOCAL_QUOTE { crate::i18n::t("menu.quote") } else { crate::i18n::trs(&it.label) };
         let danger = it.confirm;
         list = list.child(crate::ui::with_rect(div().id(SharedString::from(format!("ctx-{i}"))), { let (l, pr) = (it.label.clone(), m.probe); move || format!("{pr}:{l}") }).px_3().py_1().cursor_pointer().text_color(if armed || danger { c("bad") } else { c("text") })
             .when(armed, |d| d.font_weight(FontWeight::BOLD)).when(armed || lit, |d| d.bg(c("raise"))).child(label)
@@ -500,6 +507,8 @@ mod tests {
         let s1 = press(&mut m, del, &Value::Null);
         assert_eq!(sent(&s1.send), Some(("row-delete".into(), "http://h:1|t7".into())), "the first click arms the hub's confirm"); assert!(!s1.close && m.armed == Some(del));
         assert_eq!(armed_label(&m.items[del]), "Click again to delete");
+        // the terminals open in it are named, for this thread only
+        for (d, want) in [(r#"{"deleting":{"id":"http://h:1|t7","terms":2}}"#, "2 terminals in it are closed too. Click again to delete"), (r#"{"deleting":{"id":"http://h:1|t7","terms":1}}"#, "1 terminal in it is closed too. Click again to delete"), (r#"{"deleting":{"id":"http://h:1|t7","terms":0}}"#, "Click again to delete"), (r#"{"deleting":{"id":"http://h:1|t8","terms":2}}"#, "Click again to delete"), ("{}", "Click again to delete")] { assert_eq!(shown_armed_label(&with_terms(&m.items[del], &j(d))), want) }
         let armed = j(r#"{"deleting":{"id":"http://h:1|t7"}}"#);
         let s2 = press(&mut m, del, &armed); assert_eq!(sent(&s2.send), Some(("row-delete".into(), "http://h:1|t7".into()))); assert!(s2.close, "the second click deletes and shuts the menu");
         // the hub forgot the armed delete in between (a sidebar page): the click arms it again, the menu stays
