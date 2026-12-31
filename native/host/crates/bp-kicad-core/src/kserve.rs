@@ -145,8 +145,33 @@ fn items(msg: &Value) -> &[Value] { msg.get("items").and_then(Value::as_array).m
 fn sym_library_only(it: &Value) -> bool { // KS.sym.library_only
     tyof(it).ends_with(SYM_TYPE) && defined(it.get("definition").and_then(|d| d.get("id"))) && items(it.get("definition").unwrap_or(&Value::Null)).is_empty()
 }
+/// A schematic and its model files supply input even when the request is just .op.
+/// Only the runtime can validate the complete deck before the solver sees it.
+pub const SIM_REQUIREMENT: &str = "Safe SPICE simulation requires Backplane-eCAD 10.99.0-bp.18.4+ with sim-run and sim-safe-deck. Select it in Settings > Labs and reopen the project.";
+pub fn safe_sim(caps: &[String]) -> bool { has(caps, "sim-run") && has(caps, "sim-safe-deck") }
+
+/// Run, collect and stop touch the solver. Setup writes can reload an open simulator.
+/// Allow only known model operations, netlist export and setup reads on older runtimes.
+pub fn needs_safe_sim(ty: &str, msg: &Value) -> bool {
+    let name = last(ty, '.');
+    // Opening the Simulator initializes ngspice. Check both wire forms of FrameKind.
+    if name == "ShowFrame" {
+        return msg["kind"] == "FK_SIMULATOR" || msg["kind"].as_f64() == Some(8.0)
+    }
+    if name == "RunAction" {
+        // Match the protobuf encoder's conversion of the action field to text.
+        let action = super::proto::js_string(&msg["action"]);
+        return action == "eeschema.EditorControl.showSimulator"
+            || action.starts_with("eeschema.Simulation.") || action.starts_with("eeschema.Simulator.")
+    }
+    matches!(name, "RunSimulation" | "GetSimulationResult" | "StopSimulation" | "SetSimulationSetup")
+        || (ty.trim_start_matches('.').starts_with("kiapi.backplane.sim.")
+            && !matches!(name, "GetSimulationModels" | "AssignSimulationModel" | "GetSimulationNetlist" | "GetSimulationSetup"))
+}
+
 /// KS.guard: why the hub refuses a command at once ("" when it goes through): bp.3 runtimes wipe a footprint updated without its definition and make hollow symbols from a library id.
 pub fn guard(ty: &str, msg: &Value, caps: &[String]) -> String {
+    if needs_safe_sim(ty, msg) && !safe_sim(caps) { return SIM_REQUIREMENT.into() }
     if ty == "kiapi.common.commands.UpdateItems" && !has(caps, FP_CAP) && items(msg).iter().any(|it| bare(it, FP_TYPE)) { return FP_REFUSAL.into() }
     if ty == "kiapi.common.commands.CreateItems" && !has(caps, SYM_CAP) && items(msg).iter().any(|it| bare(it, SYM_TYPE) || sym_library_only(it)) { return SYM_REFUSAL.into() }
     String::new()

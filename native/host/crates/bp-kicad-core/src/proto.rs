@@ -291,6 +291,16 @@ pub fn encode_message(t: &MessageDescriptor, message: &Value) -> Result<Vec<u8>,
 pub enum Reply { Ok { ty: String, message: Value, token: String }, Err { status: String, error: String, token: String } }
 impl Reply { pub fn token(&self) -> &str { match self { Reply::Ok { token, .. } | Reply::Err { token, .. } => token } } }
 
+#[cfg(test)]
+pub(crate) fn capabilities_reply(caps: &[&str]) -> Vec<u8> {
+    let ty = "kiapi.backplane.GetCapabilitiesResponse";
+    let value = encode_message(&builtin().message(ty).unwrap(), &json!({"capabilities": caps})).unwrap();
+    ApiResponse {
+        header: None, status: Some(ResStatus { status: 1, error_message: String::new() }),
+        message: Some(Any { type_url: format!("{PREFIX}{ty}"), value }),
+    }.encode_to_vec()
+}
+
 /// An `ApiResponse`'s bytes (decodeResponse): anything but AS_OK is that status and KiCad's words; a message of a type the
 /// schema lacks is `{"@type", "bytes": base64}` (Ping's `google.protobuf.Empty` is one: the set does not hold it).
 pub fn decode_response(s: &Schema, bytes: &[u8]) -> Result<Reply, String> {
@@ -478,7 +488,7 @@ fn long(v: &Value, unsigned: bool) -> Result<u64, String> {
     }
 }
 /// String(x).
-fn js_string(v: &Value) -> String {
+pub(crate) fn js_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(), Value::Null => "null".into(), Value::Bool(b) => b.to_string(),
         Value::Number(n) => match n.as_i64() { Some(i) => i.to_string(), None => { let x = number(v); if x.fract() == 0.0 && x.abs() < 1e21 { format!("{x:.0}") } else { x.to_string() } } },

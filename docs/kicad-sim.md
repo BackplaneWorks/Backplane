@@ -5,9 +5,21 @@
 step. The driver is `native/host/src/kicad/ksim.rs`, the MCP glue `ksim_tool.rs`; measurements and compaction are
 `ksim_wave.rs`, values, the tune search, model files and failure lines `ksim_parts.rs`, the log `ksim_log.rs`.
 
-It needs a Backplane KiCad with the capability `sim-run` (bp.13.2, the fork's `kiapi.backplane.sim`). On an older
-KiCad the tool is not listed and the prompt does not mention it, so it costs an agent nothing; a call made anyway
-answers "this KiCad has no simulation (it is 10.99.0-bp.12.1): kicad_sim needs Backplane KiCad bp.13.2 or newer".
+Every call requires **both `sim-run` and `sim-safe-deck`**. Select Backplane-eCAD 10.99.0-bp.18.4+ in Settings > Labs
+and reopen the project. The hub checks capabilities, never the version number. Regular KiCad bp.17.4 and bp.17.6
+lack `sim-safe-deck`. The hub omits the tool and prompt hint for an unsupported runtime and refuses direct calls.
+Even a plain `.op` can use SPICE text from the schematic and files it includes. Checking request directives or
+scanning an exported netlist cannot validate the entire deck.
+
+The GUI and headless IPC routes enforce the same rule for `RunSimulation`, including raw `kicad_ipc`.
+Immediately before dispatch the hub asks the connected process for its capabilities on the same socket.
+This also covers `GetSimulationResult` and `StopSimulation`, which can operate on the solver, and
+`SetSimulationSetup`, which can reload a workbook in an open simulator. Older runtimes retain raw model
+queries and assignments, setup reads and netlist export. These operations do not start the solver.
+
+Opening KiCad's Simulator initializes ngspice. The hub therefore checks simulation actions and requests to open
+the Simulator frame too. The [Simulation tab](embedded-editors.md) additionally needs `sim-frame`. A runtime can
+support `kicad_sim` without providing this window.
 
 The hub:
 
@@ -112,7 +124,7 @@ the netlist, `log: true` ngspice's console. With the person's KiCad holding the 
 Simulator tab (`show: false` leaves it); the runs of a sweep or a tune never are.
 
 Each `directives` entry holds one data line such as `.options`, `.ic`, `.nodeset`, `.model` or `.param`.
-File directives (`.inc`, `.include`, `.lib`) require a runtime advertising `sim-safe-deck` to validate local models.
+The runtime validates local models referenced by `.inc`, `.include` and `.lib`, including files referenced by the schematic.
 The `options` field accepts KiCad's netlist options (`{save_all_currents: false}` for a vendor model whose internals have no branch currents).
 
 A transient that does not converge is run again (`ksim::RETRY`), each attempt on its own, the cheap ones first:
@@ -259,7 +271,7 @@ or asks `stats`.
 against a stand-in KiCad that solves an RC and a divider in closed form. Against a real headless KiCad:
 
 ```sh
-bun test/kipc_bench/hub.mjs <backplane-hub> <runtime with sim-run> <port> WORK &
+bun test/kipc_bench/hub.mjs <backplane-hub> <runtime with sim-run and sim-safe-deck> <port> WORK &
 python3 test/kipc_bench/sim_e2e.py run WORK      # then: touch WORK/stop
 ```
 

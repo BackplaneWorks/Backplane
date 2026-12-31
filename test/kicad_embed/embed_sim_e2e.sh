@@ -1,5 +1,5 @@
 #!/bin/bash
-# KiCad's Simulator as the pane's "Simulation" tab (bp.13.2, capability sim-frame; docs/embedded-editors.md "Simulation"). Fork only.
+# KiCad's Simulator as the pane's "Simulation" tab (sim-frame, sim-run and sim-safe-deck; docs/embedded-editors.md "Simulation"). Fork only.
 #   S1  the rail has Simulation for a project with a schematic; pressed, the pane's KiCad opens on the Simulator
 #   S2  its frame is a child of the pane, at the pane's rectangle, painted; the strip lists its tab
 #   S3  a click gives it the keyboard; Backplane's own chord (Ctrl+K: the palette) still works from it, and the keys go back after
@@ -9,7 +9,7 @@
 #   S5  Ctrl+W in the Simulator closes it: the pane is back on View (Edit offered); the rail's Simulation opens it again
 #   SIM_OLD=1: a runtime without sim-frame (SIM_OLD_KICAD, else the newest one installed here; none is a failure): no Simulation on the rail, no tab in the strip,
 #   Ctrl+Tab never goes to it, the editors work as before
-# XTest as a person types and clicks. A runtime without sim-frame skips S1-S5 (they need bp.13.2).
+# XTest as a person types and clicks. A runtime missing any required capability runs O1-O7 instead of S1-S5.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib/env_xvfb.sh"
@@ -31,19 +31,23 @@ if [ "$OLD" = 1 ]; then
   export KICAD_BIN
 fi
 discover_bins; discover_kicad; init_isolated_dirs
-caps_of() { "$1" api-server --describe 2>/dev/null | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin).get("capabilities", [])))' 2>/dev/null || true; }
 RT=$(cd "$(dirname "$KICAD_BIN")/.." && pwd)
-HAS=$(caps_of "$KICAD_CLI" | tr ' ' '\n' | grep -cx sim-frame || true)
-echo "RUNTIME $("$KICAD_CLI" --version 2>/dev/null | tail -1) at $RT; sim-frame: $([ "$HAS" = 1 ] && echo yes || echo no)"
-if [ "$OLD" = 1 ] && [ "$HAS" = 1 ]; then echo "FAIL the old runtime asked for ($RT) says sim-frame"; exit 1; fi
-if [ "$OLD" != 1 ] && [ "$HAS" != 1 ]; then echo "embed_sim_e2e: $RT has no sim-frame (needs Backplane KiCad bp.13.2): skipped"; exit 0; fi
-# a development runtime whose manifest.json is older than its programs (it lacks sim-frame, which its kicad-cli says): the hub reads the
-# manifest, as it does a released package's, so the run uses a view of the runtime with the manifest its kicad-cli describes
-if [ "$OLD" != 1 ] && ! python3 -c 'import json,sys; sys.exit(0 if "sim-frame" in json.load(open(sys.argv[1])).get("capabilities", []) else 1)' "$RT/manifest.json" 2>/dev/null; then
+has_simulator() {
+  python3 -c 'import json,sys; sys.exit(0 if {"sim-frame","sim-run","sim-safe-deck"} <= set(json.load(sys.stdin).get("capabilities", [])) else 1)'
+}
+CAPS=$("$KICAD_CLI" api-server --describe)
+if has_simulator <<<"$CAPS"; then
+  if [ "$OLD" = 1 ]; then echo "FAIL the old runtime asked for ($RT) supports safe embedded simulation"; exit 1; fi
+else
+  echo "Testing the absence of Simulation on $RT (requires sim-frame, sim-run and sim-safe-deck)"
+  OLD=1
+fi
+# Use the CLI description for a development build with a stale manifest.
+if [ "$OLD" != 1 ] && ! has_simulator <"$RT/manifest.json"; then
   mkdir -p "$OUT/rt"
   for e in "$RT"/*; do [ "$(basename "$e")" = manifest.json ] || ln -sfn "$e" "$OUT/rt/$(basename "$e")"; done
   "$KICAD_CLI" api-server --describe >"$OUT/rt/manifest.json"
-  echo "ENV the runtime's manifest.json lacks sim-frame (stale beside newer programs): running through $OUT/rt with the manifest its kicad-cli describes"
+  echo "ENV the runtime's manifest.json lacks the simulator capabilities (stale beside newer programs): running through $OUT/rt with the manifest its kicad-cli describes"
   KICAD_BIN="$OUT/rt/bin/kicad"; KICAD_CLI="$OUT/rt/bin/kicad-cli"; export KICAD_BIN KICAD_CLI
 fi
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
@@ -103,7 +107,7 @@ if [ "$OLD" = 1 ]; then
   TABS=$(tail -n +"$N" "$OUT/client.log" | grep -o '"kicad_tab":{[^}]*' | grep -o '"to":"[A-Z_0-9]*"' | tr '\n' ' ')
   check "O4 Ctrl+Tab goes round the editors and never to a Simulator this KiCad has not" "$([ -n "$TABS" ] && ! echo "$TABS" | grep -q SIMULATOR && echo 1 || echo 0)" "$TABS"
   check "O7 after the rounds of Ctrl+Tab the drawn rail still never had Simulation" "$(grep '"event":"rail"' "$OUT/client.log" | grep -q Simulation && echo 0 || echo 1)" "lit $(rail lit)"
-  check "O5 nothing was refused or failed" "$(grep -q 'no simulation\|"state":"failed"' "$OUT/client.log" "$OUT/hub.log" && echo 0 || echo 1)"
+  check "O5 nothing was refused or failed" "$(grep -q 'no simulation\|Safe SPICE simulation requires\|"state":"failed"' "$OUT/client.log" "$OUT/hub.log" && echo 0 || echo 1)"
   shot old-runtime
   kill "$CP" 2>/dev/null || true; wait "$CP" 2>/dev/null || true
   finish_suite "embed_sim_e2e old runtime ($EMBED_MODE)"; exit $?
@@ -111,7 +115,7 @@ fi
 
 # S1
 wait_for_log "$OUT/client.log" '"name":"page","event":"mark"' 240 || { echo "FAIL the thread's page never came"; exit 1; }
-check "S1 the rail has Simulation beside Board and Schematic (the hub's word: this KiCad has sim-frame, the project a schematic)" "$([ -n "$(ctl_at rail:Simulation)" ] && echo 1 || echo 0)" "at $(ctl_at rail:Simulation)"
+check "S1 the rail has Simulation beside Board and Schematic (the hub's word: this KiCad supports safe embedded simulation, the project has a schematic)" "$([ -n "$(ctl_at rail:Simulation)" ] && echo 1 || echo 0)" "at $(ctl_at rail:Simulation)"
 wait_for_log "$OUT/client.log" '"name":"sim","event":"mark"' 480 || { echo "FAIL the Simulator never opened in the pane"; tail -5 "$OUT/hub.log"; exit 1; }
 R=$(last_kicad_report "$OUT/client.log" sim)
 SOCK=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("sock",""))' "$R"); KP=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("pid",0))' "$R")

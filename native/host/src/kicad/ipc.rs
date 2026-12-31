@@ -2235,6 +2235,37 @@ mod tests {
             assert!(!is_read(&ty) && copy_ipc_refused(true, &ty).is_some());
         }
     }
+    #[test]
+    fn simulation_requires_a_safe_runtime_on_both_ipc_routes() {
+        let pro = "/p/a.kicad_pro";
+        let old = ["sim-run".into()];
+        let safe = ["sim-run".into(), "sim-safe-deck".into()];
+        let show = "kiapi.backplane.embed.ShowFrame";
+        let action = "kiapi.common.commands.RunAction";
+        for (ty, msg) in [
+            (show, json!({"kind":"FK_SIMULATOR"})), (show, json!({"kind":8,"prewarm":true})),
+            (action, json!({"action":"eeschema.EditorControl.showSimulator"})),
+            (action, json!({"action":"eeschema.Simulation.runSimulation"})),
+            (action, json!({"action":"eeschema.Simulation.probe"})),
+        ] {
+            assert_eq!(check_gui(ty, pro, pro, &msg, &old), ks::SIM_REQUIREMENT);
+            assert_eq!(check_gui(ty, pro, pro, &msg, &safe), "");
+        }
+        assert_eq!(check_gui(show, pro, pro, &json!({"kind":"FK_SCH"}), &old), "");
+        assert_eq!(check_gui(action, pro, pro, &json!({"action":"common.Control.zoomFitScreen"}), &old), "");
+        for route in [check, check_gui] {
+            let refusal = |ty: &str, caps: &[String]| route(ty, "/p/a.kicad_sch", pro, &json!({"command":".op"}), caps);
+            for ty in ["RunSimulation", "kiapi.backplane.sim.RunSimulation", ".kiapi.backplane.sim.RunSimulation",
+                       "kiapi.backplane.sim.GetSimulationResult", "kiapi.backplane.sim.StopSimulation",
+                       "kiapi.backplane.sim.SetSimulationSetup", "kiapi.backplane.sim.Unknown"] {
+                assert_eq!(refusal(ty, &old), ks::SIM_REQUIREMENT, "{ty}");
+                assert_eq!(refusal(ty, &safe), "", "{ty}");
+            }
+            for name in ["GetSimulationModels", "AssignSimulationModel", "GetSimulationSetup", "GetSimulationNetlist"] {
+                assert_eq!(refusal(&format!("kiapi.backplane.sim.{name}"), &old), "", "{name}");
+            }
+        }
+    }
     #[test] fn check_orders_like_kipc_check() {
         assert!(check("", "/p/a.kicad_pro", "/p/a.kicad_pro", &json!({}), &[]).starts_with("type is required"));
         assert!(check("kiapi.board.commands.GetItems", "rel.kicad_pro", "x", &json!({}), &[]).starts_with("path must be the absolute path"));

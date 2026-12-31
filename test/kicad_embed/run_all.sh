@@ -61,7 +61,7 @@ SUITES=(
   "embed_lend_e2e.sh:lend"
   # KiCad's own Close (Ctrl+W) in the editor: the pane follows it back to View; Cancel in KiCad's save prompt keeps the editor (fork)
   "embed_close_e2e.sh:close"
-  # KiCad's Simulator as the pane's Simulation tab (bp.13.2 sim-frame; skips itself on a runtime without it), and an older runtime
+  # KiCad's Simulator as the pane's Simulation tab (sim-frame, sim-run and sim-safe-deck, otherwise tests absence), and an older runtime
   # (SIM_OLD_KICAD, else one installed here; none fails: it never passes without checking) has no Simulation entry (fork)
   "embed_sim_e2e.sh:sim"
   "embed_sim_e2e.sh:sim-old:SIM_OLD=1"

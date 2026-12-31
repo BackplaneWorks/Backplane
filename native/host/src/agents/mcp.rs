@@ -582,7 +582,7 @@ impl Mcp {
         // a thread of a project with a board/schematic, or a greenfield/hardware-intent thread, gets `kicad_edit` and `viewer_render` eagerly
         if !mail && (has_design || greenfield || hw_intent && up_front) { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render"); }
         if has_design {
-            // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
+            // and `kicad_sim` (kicad/ksim.rs) when the runtime validates the full SPICE deck
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
         // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
         if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools, most, up_front).await }

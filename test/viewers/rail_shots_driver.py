@@ -324,7 +324,7 @@ def build_script(kind: str, early_ms: int = 300, settle_timeout_ms: int = 15000,
             {"wait_settled": "", "tag": "extra-missing-end-idle", "timeout_ms": min(settle_timeout_ms, 3000)},
         ])
 
-    # Rule B1 under --embed: Simulation (available when a schematic is present)
+    # Rule B1 under --embed: Simulation (the harness requires safe embedded simulation and the project needs a schematic)
     if embed and "schematic" in avail:
         steps.extend([
             {"mark": "b1:sim-press-open"},

@@ -8,7 +8,7 @@
 //! the next dials again, and the token KiCad hands out is kept per socket. The `lib` field is ignored: there is no libnng.
 //! NOTHING HERE SENDS A SIGNAL TO ANY PROCESS: a child is only ever `wait`ed for, and `kill_on_drop` stays off. Servers end
 //! themselves (`--parent-pid`, `--idle-exit`, `kiapi.backplane.Shutdown`). Unix only, like the hub (the helper also did Windows' paths).
-use super::{nng, proto::{self, Reply, Schema}};
+use super::{kserve, nng, proto::{self, Reply, Schema}};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, VecDeque}, path::Path, process::Stdio, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncRead, BufReader}, sync::{mpsc, oneshot}};
@@ -184,6 +184,27 @@ async fn worker(sock: String, mut rx: mpsc::UnboundedReceiver<Job>, mut down: on
 }
 /// One request. The codec runs off the runtime's threads: a big board's reply takes a while, and a panic there must answer this request, not lose it.
 async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut String, client: &str) -> Value {
+    if kserve::needs_safe_sim(&job.ty, &job.message) {
+        // A pooled process can outlive a runtime selection. Ask the peer on this very
+        // connection, in the same queue slot and deadline, including after a redial.
+        let probe = Job {
+            id: job.id.clone(), schema: proto::builtin(), ty: "kiapi.backplane.GetCapabilities".into(),
+            message: json!({}), timeout: job.timeout, deadline: job.deadline, client: job.client.clone(),
+        };
+        let mut reply = exchange(sock, probe, conn, token, client).await;
+        if reply["ok"] != true {
+            reply["error"] = json!(format!("{} Could not verify capabilities. {}", kserve::SIM_REQUIREMENT, reply["error"].as_str().unwrap_or("")));
+            return reply
+        }
+        let caps = serde_json::from_value::<Vec<String>>(reply["message"]["capabilities"].take()).unwrap_or_default();
+        if reply["type"] != "kiapi.backplane.GetCapabilitiesResponse" || !kserve::safe_sim(&caps) {
+            return fail(job.id, kserve::SIM_REQUIREMENT, None)
+        }
+    }
+    exchange(sock, job, conn, token, client).await
+}
+
+async fn exchange(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut String, client: &str) -> Value {
     let Job { id, schema, ty, message, timeout, deadline, client: actor } = job;
     let (s, t, tok, cl) = (schema.clone(), ty.clone(), token.clone(), if actor.is_empty() { client.to_string() } else { actor });
     let bytes = match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || proto::encode_request(&s, &t, &message, &tok, &cl))).await {
@@ -374,6 +395,43 @@ mod tests {
     fn hex_of(s: &str) -> Vec<u8> { (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect() }
     /// The real server's answer to GetVersion (read off the wire, bp.4) under the token "tk".
     fn version_reply() -> Vec<u8> { hex_of("0a040a02746b120208011a5c0a3c747970652e676f6f676c65617069732e636f6d2f6b696170692e636f6d6d6f6e2e636f6d6d616e64732e47657456657273696f6e526573706f6e7365121c0a1a080a1063221431302e39392e302d756e6b6e6f776e2d62702e34") }
+
+    #[tokio::test]
+    async fn simulation_checks_the_live_peer_before_each_dispatch() {
+        use prost::Message;
+        use prost_reflect::prost_types::{DescriptorProto, FileDescriptorProto, FileDescriptorSet};
+        let desc = FileDescriptorSet { file: vec![FileDescriptorProto {
+            name: Some("sim.proto".into()), package: Some("kiapi.backplane.sim".into()),
+            message_type: vec![DescriptorProto { name: Some("RunSimulation".into()), ..Default::default() }],
+            ..Default::default()
+        }] };
+        let schema = Arc::new(proto::from_bytes(&desc.encode_to_vec()).unwrap());
+        let (sock, listener, _dir) = stand_in::sock("sim");
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = stand_in::accept(&listener).await;
+            for (expected, response) in [
+                ("GetCapabilities", proto::capabilities_reply(&["sim-run", "sim-safe-deck"])),
+                ("RunSimulation", version_reply()),
+                ("GetCapabilities", proto::capabilities_reply(&["sim-run"])),
+                ("GetCapabilities", version_reply()),
+            ] {
+                let (id, bytes) = stand_in::read_req(&mut stream).await.unwrap();
+                assert!(bytes.ends_with(expected.as_bytes()), "{expected}");
+                stand_in::write_rep(&mut stream, id, &response).await;
+            }
+            assert!(stand_in::read_req(&mut stream).await.is_none());
+        });
+        let (mut conn, mut token) = (None, String::new());
+        for allowed in [true, false, false] {
+            let job = Job { id: json!(1), schema: schema.clone(), ty: "kiapi.backplane.sim.RunSimulation".into(),
+                timeout: 5000, deadline: tokio::time::Instant::now() + Duration::from_secs(5), message: json!({}), client: String::new() };
+            let reply = one(&sock, job, &mut conn, &mut token, "test").await;
+            assert_eq!(reply["ok"], allowed, "{reply}");
+            if !allowed { assert_eq!(reply["error"], kserve::SIM_REQUIREMENT) }
+        }
+        drop(conn);
+        srv.await.unwrap();
+    }
 
     #[tokio::test] async fn request_and_token_through_a_stand_in() {
         let (path, l, _d) = stand_in::sock("native");

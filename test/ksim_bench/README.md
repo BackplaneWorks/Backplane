@@ -9,6 +9,10 @@ fresh copy and token count (loaded from that file, not copied).
 Real model turns: the real `claude` (Fable 5.2, medium effort) on a hub with a temp home, on fresh copies of generated
 fixtures. Only with the person's go (AGENTS.md).
 
+For the hub runs, both the raw `RunSimulation` oracles and `kicad_sim` require a runtime advertising
+`sim-run` and `sim-safe-deck` (Backplane-eCAD 10.99.0-bp.18.4+). The standalone reference calculations
+use separate KiCad export and libngspice tools.
+
 ## Pieces
 
 - `mkfix.py RUNTIME OUT`: the fixtures, written by `schgen.py` from the runtime's own symbol libraries and upgraded by

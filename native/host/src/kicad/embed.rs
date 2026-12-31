@@ -651,7 +651,8 @@ const EM_SIM_FRAME: &str = "em-sim-frame";
 /// The solver APIs can be available even when their windows cannot be embedded.
 pub fn frame_refused(kind: &str, caps: &[String]) -> Option<&'static str> {
     match canon_frame(kind) {
-        "SIMULATOR" if !caps.iter().any(|c| c == SIM_FRAME) => Some("this KiCad has no simulation; needs Backplane KiCad bp.13.2"),
+        "SIMULATOR" if !ks::safe_sim(caps) => Some(ks::SIM_REQUIREMENT),
+        "SIMULATOR" if !caps.iter().any(|c| c == SIM_FRAME) => Some("this runtime supports safe SPICE runs but cannot embed the Simulator window (missing sim-frame)"),
         "EM_SIMULATOR" if !caps.iter().any(|c| c == EM_SIM_FRAME) => Some("this KiCad cannot embed the openEMS simulator"),
         "OTHER" => Some("KiCad cannot show an unidentified frame"),
         _ => None,
@@ -666,7 +667,7 @@ static SIM_FRAME_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// The selected runtime's capabilities as last read (each attach, warm and restart reads its manifest): what the presenter gates the
 /// rail's Simulation entry on. True when they changed (the views are drawn again).
 pub fn note_runtime(env: &Env) -> bool {
-    SIM_FRAME_CAP.store(env.caps.iter().any(|c| c == SIM_FRAME), std::sync::atomic::Ordering::Relaxed);
+    SIM_FRAME_CAP.store(frame_refused("SIMULATOR", &env.caps).is_none(), std::sync::atomic::Ordering::Relaxed);
     note_runtime_in(runtime_caps_cell(), env)
 }
 /// `note_runtime` on `cell`: the process's one (`runtime_caps_cell`, a hub's) or a test's own. Tests share the process, and every one that
@@ -5625,6 +5626,15 @@ pub fn register_stand_in_route(pro: &str) -> (StandInRouteGuard, mpsc::Unbounded
 
 #[cfg(test)]
 mod tests {
+    #[test] fn simulator_frame_requires_safe_simulation_and_an_embeddable_window() {
+        let old = ["sim-frame".into(), "sim-run".into()];
+        assert_eq!(frame_refused("FK_SIMULATOR", &old), Some(ks::SIM_REQUIREMENT));
+        assert_eq!(frame_refused("SCH", &old), None);
+        let mut safe = vec!["sim-run".into(), "sim-safe-deck".into()];
+        assert!(frame_refused("SIMULATOR", &safe).unwrap().contains("sim-frame"));
+        safe.push("sim-frame".into());
+        assert_eq!(frame_refused("SIMULATOR", &safe), None);
+    }
     #[test] fn an_editor_in_its_own_window_is_never_hidden() {
         let fr = |kind: &str, xid: u64, shown: bool| super::Frame { kind: kind.into(), doc: String::new(), title: String::new(), modified: false, shown, realized: true, xid, min_w: 0, min_h: 0 };
         let all = [fr("SCH", 1, true), fr("PCB", 2, true), fr("3D", 3, true), fr("CVPCB", 4, false)];

@@ -189,7 +189,7 @@ pub fn pending_for(hub_active: Option<&str>, kind: &str) -> Option<String> { (hu
 pub fn library_editor(info: &Value, window: u64) -> bool {
     info["frames"].as_array().into_iter().flatten().any(|f| f["xid"].as_u64() == Some(window) && matches!(f["kind"].as_str(), Some("SYMBOL_EDITOR" | "FOOTPRINT_EDITOR"))) // i18n-ok: wire frame kind enum names
 }
-/// KiCad's Simulator frame (bp.13.2, capability `sim-frame`): the rail's Simulation entry opens the pane on it.
+/// The hub offers KiCad's Simulator frame only with `sim-frame`, `sim-run` and `sim-safe-deck`.
 pub const SIM: &str = "SIMULATOR"; // i18n-ok: wire frame kind
 /// The frame the rail's Simulation entry opens, from the hub's viewer (`simFrame`: its KiCad embeds the Simulator and the project has a
 /// schematic), where this window can hold KiCad; None: no entry.
