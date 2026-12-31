@@ -1032,6 +1032,16 @@ pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedStri
         ..Default::default()
     }
 }
+/// `window_options` for Backplane's own window. On macOS its top bar is the title bar (screens/shell.rs `top`, ui.rs): the system's is see-through
+/// over it and its three buttons stand in the bar, in the room `screens::shell::lights` keeps. A window with KiCad, SolidCraft or a page of its own
+/// keeps the system's title bar: their content starts at the window's top edge.
+pub(crate) fn main_window_options(bounds: Bounds<Pixels>, title: impl Into<SharedString>) -> WindowOptions {
+    let mut o = window_options(bounds, title);
+    if cfg!(target_os = "macos") { if let Some(t) = o.titlebar.as_mut() { t.appears_transparent = true; t.traffic_light_position = Some(LIGHTS_AT); } }
+    o
+}
+/// Where macOS puts the window's buttons (their frames' corner, 16 px tall): the middle of the 36 px bar, and within a pixel of it in Studio's of 34.
+pub(crate) const LIGHTS_AT: Point<Pixels> = point(px(12.), px(10.));
 
 #[derive(Default)]
 struct ThreadCache(Vec<(String, Value, usize)>);
@@ -1422,7 +1432,9 @@ fn main()->anyhow::Result<()> {
         let (ww,wh)=std::env::var("BACKPLANE_GPUI_SIZE").ok().and_then(|v|{let (w,h)=v.split_once('x')?;Some((w.trim().parse::<f32>().ok()?,h.trim().parse::<f32>().ok()?))}).unwrap_or((1400.,900.));
         let fit=std::env::var_os("BACKPLANE_GPUI_SIZE").is_none();let bounds=centered_window(size(px(ww),px(wh)),fit,cx);
         // i18n-ok: the start's window title, until the hub says where the window is (screens/detach.rs main_title); Linux keeps it, its e2e scripts and dev-reload.sh find the window by it
-        let opts=window_options(bounds,if cfg!(target_os="linux") {"Backplane GPUI · experimental"} else {"Backplane"});
+        let title=if cfg!(target_os="linux") {"Backplane GPUI · experimental"} else {"Backplane"};
+        // (the 3D page alone has no bar of ours to be its title bar)
+        let opts=if config.solid_demo.is_some() {window_options(bounds,title)} else {main_window_options(bounds,title)};
         if let Some(spec)=config.solid_demo.clone() { // --solid-demo TRIS|FILE[,STEPS]: the 3D page alone on a synthetic model or a frame file (measurement, check mode)
             let mut it=spec.split(',');let source=it.next().unwrap_or("100000").to_string();let steps=it.next().and_then(|t|t.parse().ok()).unwrap_or(200);
             cx.open_window(opts,move|_,cx|cx.new(|cx|viewers::demo::Demo::new(cx,&source,steps,started))).unwrap_or_else(window_failed);
@@ -1510,6 +1522,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_main_window_has_its_buttons_in_our_bar() {
+        use gpui::{point, px, size, Bounds};
+        let b = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let (main, other) = (crate::main_window_options(b, "Backplane"), crate::window_options(b, "KiCad"));
+        let (main, other) = (main.titlebar.unwrap(), other.titlebar.unwrap());
+        assert_eq!((main.title.unwrap().to_string(), other.title.unwrap().to_string()), ("Backplane".to_string(), "KiCad".to_string()));
+        assert_eq!(main.appears_transparent, cfg!(target_os = "macos"));
+        assert_eq!(main.traffic_light_position, cfg!(target_os = "macos").then_some(crate::LIGHTS_AT));
+        assert!(!other.appears_transparent && other.traffic_light_position.is_none());
+        // the middle of the Classic bar (ui.rs, 36 px), one pixel under it at most in Studio's (shell.rs, 34 px)
+        let middle = f32::from(crate::LIGHTS_AT.y) + 8.;
+        assert_eq!(middle, 18.); assert!((middle - 17.).abs() <= 1.);
+    }
     #[test]
     fn every_window_options_goes_through_window_options_helper() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

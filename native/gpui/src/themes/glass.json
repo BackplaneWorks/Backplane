@@ -1,0 +1,31 @@
+{
+  "name": "Glass",
+  "kit": "glass",
+  "light": false,
+  "depth": 1,
+  "corners": 4,
+  "gap": 6,
+  "density": 1,
+  "edge": 0,
+  "tabs": "underline",
+  "board": "studio",
+  "font": "Roboto",
+  "heads": "DINish",
+  "colors": {
+    "bg": "#010307",
+    "panel": "#080d18",
+    "raise": "#121b2e",
+    "line": "#24324c",
+    "rule": "#111a2c",
+    "rail-rule": "#1e2a42",
+    "text": "#e9f0fa",
+    "dim": "#a3b4d0",
+    "faint": "#8496b6",
+    "accent": "#ff7a18",
+    "on-accent": "#1c0900",
+    "ok": "#5fd3a2",
+    "warn": "#f0c04c",
+    "bad": "#ff6e72",
+    "view": "#03060d"
+  }
+}

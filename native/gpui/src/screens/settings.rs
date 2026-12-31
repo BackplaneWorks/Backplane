@@ -1990,8 +1990,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // Left navigation rail on elevated `#13161b` panel surface
     let mut nav = div().id("settings-nav").flex().flex_col().gap(px(2.)).px_3().py_3().w(px(fit.nav)).flex_shrink_0().min_h_0().overflow_y_scroll().overflow_x_hidden().bg(c("panel")).border_r_1().border_color(c("line"));
     if let Some(input) = &ui.search {
-        let bx = div().h(crate::scale::tpx(32.)).flex().items_center().gap_2().px_2().mb_2().bg(c("bg")).border_1()
-            .border_color(c(if ui.q.is_empty() { "line" } else { "accent" }))
+        let bx = super::kit::well(light, div().h(crate::scale::tpx(32.)).flex().items_center().gap_2().px_2().mb_2()).when(!ui.q.is_empty(), |d| d.border_color(c("accent")))
             .hover(|s| s.border_color(c(if ui.q.is_empty() { "dim" } else { "accent" })));
         let bx = if crate::art::rects_on() { bx.relative().child(crate::art::probe_rect("set-search".into())).child(canvas(|_, _, _| (), |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report("set-search", r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { bx };
         let kbd_hint = ui.q.is_empty().then(|| div().flex_none().px(px(4.)).py(px(1.)).bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(if crate::keys::mac() { "⌘F" } else { "Ctrl+F" })); // i18n-ok: keyboard shortcut

@@ -41,7 +41,7 @@ fn choice(l: &Look, key: &'static str, name: &str, now: &str, of: &[(&str, &str)
     let mut row = div().flex_1().min_w_0().flex().flex_wrap().gap(px(4.)).py(px(2.));
     for (v, label) in of {
         let on = *v == now; let (v, tag) = (v.to_string(), format!("theme:{key}:{v}"));
-        row = row.child(l.key(with_rect(div().id(SharedString::from(tag.clone())), move || tag), on).h(l.h(24.)).px(px(9.)).flex().items_center().cursor_pointer().text_size(tpx(12.)).text_color(l.c(if on { "text" } else { "dim" })).child(one_line(trs(label)).relative())
+        row = row.child(kit::choice(l.light, with_rect(div().id(SharedString::from(tag.clone())), move || tag), on).h(l.h(24.)).px(px(9.)).flex().items_center().cursor_pointer().text_size(tpx(12.)).child(one_line(trs(label)).relative())
             .on_click(cx.listener(move |this, _, _, cx| put(this, key, &v, cx))));
     }
     row_of(l, name).child(row)
@@ -69,7 +69,7 @@ pub fn panel(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyE
     for (k, name) in DIAL_NAMES {
         let Some((_, lo, hi, _)) = theme::DIALS.iter().find(|d| d.0 == k).copied() else { continue }; let v = theme::dial(k);
         let shown = match k { "corners" | "gap" => format!("{v:.0} px"), "surface" => format!("{:+.0}%", v * 100.), _ => format!("{:.0}%", v * 100.) }; // i18n-ok: numbers
-        col = col.child(slider(l, app, k.into(), name, (v - lo) / (hi - lo), shown, l.on(), cx));
+        col = col.child(slider(l, app, k.into(), name, (v - lo) / (hi - lo), shown, l.part(), cx));
     }
     let word = |k: &str, d: &str| Some(theme::word(k)).filter(|w| !w.is_empty()).unwrap_or(d.into());
     col = col.child(choice(l, "tabs", "Tabs", &word("tabs", "raised"), &[("raised", "Raised"), ("underline", "Underlined")], cx)); // i18n-ok: drawn through trs
@@ -90,7 +90,7 @@ pub fn panel(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyE
     let changed = tweaks(app); let picked = app.screens.shell.picked;
     for (token, name) in theme::EDITABLE {
         let c = theme::color(l.light, token); let open = picked.is_some_and(|p| p.0 == token); let light = l.light; let mine = changed.colors.contains_key(token);
-        col = col.child(with_rect(div().id(SharedString::from(format!("theme-c-{token}"))), move || format!("theme:color:{token}")).flex_none().h(l.h(26.)).px(px(12.)).flex().items_center().gap(px(9.)).cursor_pointer().when(open, |d| d.bg(l.on())).when(!open, |d| d.hover(|s| s.bg(l.shade("panel", 0.06))))
+        col = col.child(with_rect(div().id(SharedString::from(format!("theme-c-{token}"))), move || format!("theme:color:{token}")).flex_none().h(l.h(26.)).px(px(12.)).flex().items_center().gap(px(9.)).cursor_pointer().when(open, |d| d.relative().bg(l.row()).children(l.row_bar())).when(!open, |d| d.hover(|s| s.bg(l.shade("panel", 0.06))))
             .child(div().size(tpx(14.)).flex_none().rounded(l.r(2.)).bg(c).border_1().border_color(l.c("line"))).child(one_line(trs(name)).flex_1()).when(mine, |d| d.child(div().size(px(5.)).rounded_full().bg(l.c("accent"))))
             .child(div().flex_none().font(crate::art::mono_font()).text_size(tpx(11.)).text_color(l.c("dim")).child(theme::code(c)))
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| { let s = &mut this.screens.shell; if e.click_count() == 2 { s.picked = None; put(this, &format!("color:{token}"), "", cx); return } s.picked = if s.picked.is_some_and(|p| p.0 == token) { None } else { Some((token, hsl(light, token))) }; cx.notify(); }))); // i18n-ok: a setting's name

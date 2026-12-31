@@ -358,7 +358,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
         }
         row
     });
-    top = top.child(sevs).child(div().flex_1().min_w(px(80.)).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.checks.with(|u| u.filter.clone())));
+    top = top.child(sevs).child(div().flex_1().min_w(px(80.)).px_2().py(px(2.)).map(|d| super::kit::well(light, d)).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.checks.with(|u| u.filter.clone())));
 
     // the list: groups (a heading, its rows, "n more"), or the search's rows
     // the list: only the rows in view are built (a board's hundreds of findings scroll at the frame rate); every item is one row high

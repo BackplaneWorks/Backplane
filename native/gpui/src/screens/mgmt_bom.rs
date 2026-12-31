@@ -599,7 +599,7 @@ pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut
         .children(cost_text(d).map(|t| div().min_w_0().max_w_full().text_color(c("dim")).child(t)))
         // the parts search asked to slow down: the lookups wait, quietly
         .when(d["paused"] == true, |r| r.child(div().id("bom-paused").min_w_0().max_w_full().text_color(c("faint")).tooltip(crate::keys::tip(&trs("The parts search asked Backplane to slow down; the lookups go on by themselves shortly."), "", light)).child(trs("Stock check paused"))))
-        .child(div().flex_1().min_w(crate::scale::tpx(72.)).max_w_full().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.filter.clone()));
+        .child(div().flex_1().min_w(crate::scale::tpx(72.)).max_w_full().px_2().py(px(2.)).map(|d| super::kit::well(light, d)).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.filter.clone()));
     // the columns this width shows (MPN first in priority), the same gutter between every two
     let width = if app.screens.mgmt.panel_w > 0. { app.screens.mgmt.panel_w } else { 240. };
     // (the columns are sized for 100% text: at a larger size they are wider, and the panel takes fewer of them)
@@ -806,7 +806,7 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
                     cx.observe(&f, |_, _, cx| cx.notify()).detach();
                     app.screens.mgmt.bom.alt_filter = Some(f);
                 }
-                rows = rows.child(div().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("bg")).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.alt_filter.clone()));
+                rows = rows.child(div().px_2().py(px(2.)).map(|d| super::kit::well(light, d)).text_size(crate::scale::tpx(12.)).children(app.screens.mgmt.bom.alt_filter.clone()));
                 let alt_q = alt_filter_text(app, cx);
                 let shown: Vec<Value> = list.iter().filter(|x| alt_matches(x, &alt_q)).cloned().collect();
                 if shown.is_empty() {

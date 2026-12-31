@@ -23,15 +23,47 @@ pub struct Skin {
     /// the primitives: how much relief they have (0: flat with a line round them), the radius of their corners and the space between panels in
     /// px, how tall rows are, and how brightly a panel's own edge is lit
     #[serde(skip_serializing_if = "Option::is_none")] pub depth: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub corners: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub gap: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub density: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub edge: Option<f32>, // i18n-ok: serde
+    /// the same relief one place at a time, over `depth`: any of FINE by its name
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")] pub relief: BTreeMap<String, f32>, // i18n-ok: serde
     /// "raised" or "underline"
     #[serde(skip_serializing_if = "Option::is_none")] pub tabs: Option<String>, // i18n-ok: serde
+    /// who draws the primitives: one of KITS (screens/kit.rs; "": the plain bevel)
+    #[serde(skip_serializing_if = "Option::is_none")] pub kit: Option<String>, // i18n-ok: serde
     /// the typefaces of the text and of bars, tabs and headings ("": the font chosen in Settings; the text's own)
     #[serde(skip_serializing_if = "Option::is_none")] pub font: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub heads: Option<String>, // i18n-ok: serde
     /// the colours KiCad draws a dark board in: "studio" or "classic"
     #[serde(skip_serializing_if = "Option::is_none")] pub board: Option<String>, // i18n-ok: serde
 }
+/// The painters there are beside the plain one, each a file in screens/kit/.
+pub const KITS: [&str; 5] = ["keycap", "glass", "wire", "soft", "ink"]; // i18n-ok: ids
 /// The numbers of a Skin: name, least, most, and what it is when no theme says.
 pub const DIALS: [(&str, f32, f32, f32); 7] = [("contrast", 0.6, 1.6, 1.), ("surface", -0.08, 0.2, 0.), ("depth", 0., 1.5, 0.), ("corners", 0., 9., 0.), ("gap", 1., 10., 1.), ("density", 0.85, 1.3, 1.), ("edge", 0., 1., 0.)];
+macro_rules! fine { ($($(#[$m:meta])* $f:ident = $d:expr),* $(,)?) => {
+    /// Where the light falls, place by place. `_top` and `_low`: the two ends of a surface, in steps of lightness from the panel's (the same
+    /// twice: no gradient). Those of what is on say how much accent is in it. What a theme leaves out is as Workbench has it.
+    #[derive(Clone, Copy, Debug, PartialEq)] pub struct Fine { $($(#[$m])* pub $f: f32),* }
+    impl Default for Fine { fn default() -> Fine { Fine { $($f: $d),* } } }
+    pub const FINE: &[&str] = &[$(stringify!($f)),*];
+    impl Fine { fn of(m: &BTreeMap<String, f32>) -> Fine { let d = Fine::default(); Fine { $($f: m.get(stringify!($f)).copied().filter(|v| v.is_finite()).unwrap_or(d.$f).clamp(-1., 12.)),* } } }
+} }
+fine! {
+    bar_top = 0.037, bar_low = -0.016, tools_top = 0.044, tools_low = 0.044, strip_top = 0.056, strip_low = 0.022, sect_top = 0.036, sect_low = 0.036,
+    /// the tab on show: its face, its line of accent (px thick, px in from the sides, 1: along its foot), its subtle accent wash (0 to 1), and its corners in px
+    tab_top = 0.105, tab_low = 0., tab_line = 2., tab_inset = 0., tab_foot = 0., tab_glow = 0., tab_round = 0.,
+    /// a line between tabs, 0 to 1
+    tab_part = 0.,
+    key_top = 0.125, key_low = 0.066, key_lit = 0.19, call_top = 0.07, call_low = -0.03, call_lit = 0.2,
+    /// what is on, on a button; `on_rise`: how far its own ground stands over the window's; `on_ink`: its words in the accent, 0 to 1
+    on_top = 0.46, on_low = 0.31, on_lit = 0.75, on_edge = 0., on_rise = 0., on_ink = 0.,
+    /// the same for a chosen row, with a bar of accent at its left in px
+    row_top = 0.46, row_low = 0.31, row_bar = 0., row_rise = 0.,
+    /// how far a slider is
+    fill_top = 0.46, fill_low = 0.31,
+    /// a field: how much darker its top is than its foot; the line round things to press, from the theme's own line to black; the shadow under them
+    well_dip = 0., seam = 1., drop = 0.,
+    /// what shows between panels, from the divider's colour to black, and a line round each panel
+    gutter = 1., frame = 0.,
+}
 /// The colours the Theme panel offers, by what they are for.
 pub const EDITABLE: [(&str, &str); 14] = [("bg", "Window"), ("panel", "Panels"), ("raise", "Raised"), ("view", "Fields"), ("line", "Lines"), ("rule", "Dividers"), ("text", "Text"), ("dim", "Quiet text"), ("faint", "Faint text"), ("accent", "Accent"), ("on-accent", "Text on accent"), ("ok", "Good"), ("warn", "Warning"), ("bad", "Error")]; // i18n-ok: drawn through trs
 const SURFACES: [&str; 7] = ["bg", "panel", "raise", "line", "rule", "rail-rule", "view"];
@@ -42,11 +74,11 @@ impl Skin {
     /// This one with everything `top` says over it.
     fn under(mut self, top: &Skin) -> Skin {
         macro_rules! over { ($($f:ident)*) => { $( if top.$f.is_some() { self.$f = top.$f.clone(); } )* } }
-        over!(light contrast surface depth corners gap density edge tabs font heads board);
+        over!(light contrast surface depth corners gap density edge tabs kit font heads board);
         if !top.name.is_empty() { self.name = top.name.clone(); } self.base = top.base.clone();
         // another accent has its own lettering, unless it is said too
         if top.colors.contains_key("accent") && !top.colors.contains_key("on-accent") { self.colors.remove("on-accent"); if let Some(a) = top.colors.get("accent").and_then(|a| hex(a)) { self.colors.insert("on-accent".into(), text_of(on(a))); } }
-        self.colors.extend(top.colors.iter().map(|(k, v)| (k.clone(), v.clone()))); self
+        self.relief.extend(top.relief.iter().map(|(k, v)| (k.clone(), *v))); self.colors.extend(top.colors.iter().map(|(k, v)| (k.clone(), v.clone()))); self
     }
     /// One thing changed, by name ("" takes it back to the theme's). False for a name or value there is not.
     pub fn put(&mut self, key: &str, value: &str) -> bool {
@@ -62,6 +94,7 @@ impl Skin {
         let v = (!value.is_empty()).then(|| value.to_string());
         match key {
             "tabs" if matches!(value, "" | "raised" | "underline") => self.tabs = v, "board" if matches!(value, "" | "studio" | "classic") => self.board = v,
+            "kit" if value.is_empty() || KITS.contains(&value) => self.kit = v,
             "font" if value.is_empty() || crate::local::FONTS.iter().any(|(k, _)| *k == value) => self.font = v,
             // "text": as the text is
             "heads" if value == "text" => self.heads = Some(String::new()), "heads" if value.is_empty() || crate::local::FONTS.iter().any(|(k, _)| *k == value) => self.heads = v,
@@ -84,7 +117,7 @@ fn on(accent: u32) -> u32 { let dark = back(Hsla { l: 0.05, ..hsl(accent) }); if
 
 // The themes there are -----------------------------------------------------------------------------------------------------------
 
-const BUILTIN: [(&str, &str); 10] = [("hub", include_str!("themes/hub.json")), ("cockpit", include_str!("themes/cockpit.json")), ("dark", include_str!("themes/dark.json")), ("light", include_str!("themes/light.json")), ("night", include_str!("themes/night.json")), ("daylight", include_str!("themes/daylight.json")), ("warm", include_str!("themes/warm.json")), ("graphite", include_str!("themes/graphite.json")), ("neon", include_str!("themes/neon.json")), ("contrast", include_str!("themes/contrast.json"))];
+const BUILTIN: [(&str, &str); 18] = [("hub", include_str!("themes/hub.json")), ("cockpit", include_str!("themes/cockpit.json")), ("matte", include_str!("themes/matte.json")), ("chassis", include_str!("themes/chassis.json")), ("steel", include_str!("themes/steel.json")), ("dark", include_str!("themes/dark.json")), ("light", include_str!("themes/light.json")), ("night", include_str!("themes/night.json")), ("daylight", include_str!("themes/daylight.json")), ("warm", include_str!("themes/warm.json")), ("graphite", include_str!("themes/graphite.json")), ("neon", include_str!("themes/neon.json")), ("contrast", include_str!("themes/contrast.json")), ("keycap", include_str!("themes/keycap.json")), ("glass", include_str!("themes/glass.json")), ("wire", include_str!("themes/wire.json")), ("soft", include_str!("themes/soft.json")), ("ink", include_str!("themes/ink.json"))];
 static BUILT: LazyLock<Vec<(&'static str, Skin)>> = LazyLock::new(|| BUILTIN.iter().map(|(k, t)| (*k, serde_json::from_str(t).unwrap_or_default())).collect());
 /// The person's own, by file name without its end; one that cannot be read says why.
 #[derive(Default)]
@@ -124,7 +157,7 @@ pub fn polarity(id: &str) -> Option<bool> { static P: LazyLock<BTreeMap<&str, Op
 
 /// How the primitives are drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Style { pub depth: f32, pub corners: f32, pub gap: f32, pub density: f32, pub edge: f32, pub underline: bool, pub studio_board: bool }
+pub struct Style { pub depth: f32, pub corners: f32, pub gap: f32, pub density: f32, pub edge: f32, pub underline: bool, pub studio_board: bool, pub kit: &'static str, pub fine: Fine }
 #[derive(Debug, Default)]
 struct Theme { dark: Vec<(&'static str, u32)>, light: Vec<(&'static str, u32)>, style: Style, font: SharedString, heads: SharedString, skin: Skin }
 static NOW: LazyLock<RwLock<Arc<Theme>>> = LazyLock::new(|| RwLock::new(Arc::new(resolve(whole("hub")))));
@@ -143,6 +176,8 @@ fn palette(s: &Skin, light: bool) -> Vec<(&'static str, u32)> {
         if SURFACES.contains(k) { h.l = (base + away * by).clamp(0., 1.); } else if matches!(*k, "text" | "dim" | "faint") { h.l = if by >= 1. { h.l + ((if light { 0. } else { 1. }) - h.l) * (by - 1.) } else { base + away * by }; } else { continue }
         *c = back(h);
     }
+    // a ground lifted so far that neither white nor black words read on it goes back until they do
+    for k in ["panel", "bg", "raise"] { if let Some((_, c)) = v.iter_mut().find(|x| x.0 == k) { let mut h = hsl(*c); while ratio(if light { 0 } else { 0xffffff }, *c) < 4.6 && h.l > 0.02 && h.l < 0.98 { h.l += if light { 0.01 } else { -0.01 }; *c = back(h); } } }
     let grounds = [get(&v, "panel"), get(&v, "bg"), get(&v, "raise")];
     for (k, least) in [("text", 4.5), ("dim", 3.), ("faint", 2.)] { if let Some((_, c)) = v.iter_mut().find(|x| x.0 == k) { *c = readable(*c, &grounds, least); } }
     v
@@ -153,7 +188,7 @@ fn readable(c: u32, on: &[u32], least: f64) -> u32 {
     let up = worst(0xffffff) >= worst(0); let mut h = hsl(c); for _ in 0..50 { h.l = (h.l + if up { 0.02 } else { -0.02 }).clamp(0., 1.); if worst(back(h)) >= least { break } } back(h)
 }
 fn resolve(s: Skin) -> Theme {
-    let style = Style { depth: s.dial("depth"), corners: s.dial("corners"), gap: s.dial("gap").round(), density: s.dial("density"), edge: s.dial("edge"), underline: s.tabs.as_deref() == Some("underline"), studio_board: s.board.as_deref() == Some("studio") };
+    let style = Style { depth: s.dial("depth"), corners: s.dial("corners"), gap: s.dial("gap").round(), density: s.dial("density"), edge: s.dial("edge"), underline: s.tabs.as_deref() == Some("underline"), studio_board: s.board.as_deref() == Some("studio"), kit: KITS.iter().find(|k| s.kit.as_deref() == Some(**k)).copied().unwrap_or(""), fine: Fine::of(&s.relief) };
     let face = |f: &Option<String>| f.as_ref().map(|f| f.trim().chars().take(80).collect::<String>()).unwrap_or_default().into();
     Theme { dark: palette(&s, false), light: palette(&s, true), style, font: face(&s.font), heads: face(&s.heads), skin: s }
 }
@@ -171,7 +206,7 @@ pub fn ground() -> &'static str { if style().depth < 0.1 { "bg" } else { "panel"
 pub fn chip() -> &'static str { if style().depth < 0.1 { "panel" } else { "raise" } }
 /// What the Theme panel shows as it is now: one number, one word.
 pub fn dial(k: &str) -> f32 { now().skin.dial(k) }
-pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs" => s.tabs.clone(), "board" => s.board.clone(), "font" => s.font.clone(), "heads" => s.heads.clone(), _ => None }.unwrap_or_default() }
+pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs" => s.tabs.clone(), "kit" => s.kit.clone(), "board" => s.board.clone(), "font" => s.font.clone(), "heads" => s.heads.clone(), _ => None }.unwrap_or_default() }
 
 pub fn color(light: bool, name: &str) -> Rgba {
     let t = NOW.read().unwrap_or_else(|e| e.into_inner()); let v = if light { &t.light } else { &t.dark };
@@ -208,6 +243,7 @@ pub fn tokens(light: bool) -> Vec<(&'static str, u32)> {
             let s: Skin = serde_json::from_str(text).unwrap_or_else(|e| panic!("{id}: {e}")); assert!(!s.name.is_empty(), "{id}"); // i18n-ok: a test
             let v: serde_json::Value = serde_json::from_str(text).unwrap(); let again = serde_json::to_value(&s).unwrap(); assert_eq!(v.as_object().unwrap().len(), again.as_object().unwrap().len(), "{id}: every key is one there is"); // i18n-ok: a test
             for (k, c) in &s.colors { assert!(DARK.iter().any(|(n, _)| n == k) && hex(c).is_some(), "{id} {k}"); } // i18n-ok: a test
+            for k in s.relief.keys() { assert!(FINE.contains(&k.as_str()), "{id} {k}"); } // i18n-ok: a test
             let s = whole(id); for l in [false, true] { if s.light.is_some_and(|x| x != l) { continue } let p = palette(&s, l);
                 for g in ["bg", "panel", "raise"] { for (t, least) in [("text", 7.), ("dim", 4.5)] { assert!(ratio(at(&p, t), at(&p, g)) >= least || (id == "hub" || id == "light" || id == "dark"), "{id} {t} on {g}"); } } // i18n-ok: a test
                 assert!(ratio(at(&p, "on-accent"), at(&p, "accent")) >= 4.5, "{id}"); } // i18n-ok: a test

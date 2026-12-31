@@ -613,7 +613,7 @@ impl Backplane {
     }
     /// Ctrl+J, a backtick, the rail's Terminal button.
     pub(crate) fn term_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screens.shell.on && self.screens.term.remote.is_none() {
+        if self.screens.shell.on && self.screens.shell.page_up && self.screens.term.remote.is_none() {
             let focused = self.screens.term.open && self.screens.term.focused(window);
             if crate::screens::shell::terminal(self, focused, cx) { self.term_show(window, cx); } else { self.kicad_return(cx); }
             return

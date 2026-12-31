@@ -1,0 +1,31 @@
+{
+  "name": "Soft",
+  "kit": "soft",
+  "light": false,
+  "depth": 0.1,
+  "corners": 6,
+  "gap": 8,
+  "density": 1,
+  "edge": 0,
+  "tabs": "raised",
+  "board": "studio",
+  "font": "Roboto",
+  "heads": "Roboto",
+  "colors": {
+    "bg": "#141011",
+    "panel": "#2b2527",
+    "raise": "#3d3538",
+    "line": "#362e31",
+    "rule": "#2b2527",
+    "rail-rule": "#2b2527",
+    "text": "#f7efeb",
+    "dim": "#cbbcb7",
+    "faint": "#a99a95",
+    "accent": "#ff8232",
+    "on-accent": "#2b0f06",
+    "ok": "#8ed69a",
+    "warn": "#f4c36c",
+    "bad": "#ff8a82",
+    "view": "#1a1517"
+  }
+}

@@ -470,9 +470,10 @@ pub fn render(cx: &mut Context<Backplane>, window: &Window, light: bool, m: &Men
             }))
             .on_click(cx.listener(move |this, _, window, cx| this.ctx_click(i, window, cx))));
     }
-    div().id("ctx-backdrop").absolute().inset_0().occlude()
-        .on_click(cx.listener(|this, _, _, cx| { this.ctx_close(cx); }))
-        .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.ctx_close(cx); }))
+    div().absolute().inset_0()
+        .child(div().id("ctx-backdrop").absolute().inset_0()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.ctx_close(cx); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.ctx_close(cx); })))
         // at the pointer, flipped above or to its left when it would go past the window's edge (a right click near the bottom: a field's menu)
         .child(gpui::anchored().position(m.at).child(list)).into_any_element()
 }
