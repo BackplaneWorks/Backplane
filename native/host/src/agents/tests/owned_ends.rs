@@ -49,19 +49,28 @@ fn turns(ev: &[Value], th: &str) -> usize { ev.iter().filter(|e| turn_is(e, "run
 
 /// The log of a hub that ended right after it logged the delete: the command still runs, the task it gave away was at work.
 #[tokio::test(flavor = "multi_thread")] async fn a_hub_that_ended_in_the_middle_of_a_delete_finishes_it_at_the_next_start() {
+    interrupted_retirement(false).await;
+}
+#[tokio::test(flavor = "multi_thread")] async fn a_cut_archive_cancels_its_command_and_task_but_an_automatic_settle_does_not() {
+    interrupted_retirement(true).await;
+}
+async fn interrupted_retirement(archive: bool) {
     let mut sd = dir("oe2-bin"); perf_standin(&sd, 1); let home = dir("oe2-home"); let wk = dir("oe2-work"); let mut mine = Mine::new();
     let (own, _a) = work_over::left(&home, "w-own", "sleep 120", None); let (elses, _b) = work_over::left(&home, "w-else", "sleep 120", None);
     let r = |id: &str, ident: &str| [work::row(id, "watching", &format!("job {id}"), "run", "make", ident, 0)];
     let log = base_log(&wk, 2, &other(&wk)) + &rows_ev(T1, &r("w-own", &own)) + &rows_ev(OTHER, &r("w-else", &elses))
         + &[json!({"$":"TaskDelegated","task":"k1","parent":T1,"child":CHILD,"depth":1,"provider":"claude","model":"","at":1700000050}), json!({"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":1700000050}),
             json!({"$":"MessagePosted","thread":CHILD,"msg":"m1","role":"user","text":"zq the task","at":1700000051}), json!({"$":"TurnChanged","thread":CHILD,"state":"running","at":1700000051}), json!({"$":"SessionSet","id":CHILD,"session":"s-1","at":1700000051}),
-            json!({"$":"ThreadDeleted","id":T1,"at":1700000060})].iter().map(|e| format!("{e}\n")).collect::<String>();
+            json!({"$":"ThreadSettled","id":OTHER,"manual":false,"at":1700000052}),
+            if archive { json!({"$":"ThreadSettled","id":T1,"manual":true,"at":1700000060}) }
+            else { json!({"$":"ThreadDeleted","id":T1,"at":1700000060}) }].iter().map(|e| format!("{e}\n")).collect::<String>();
     let from = log.lines().count(); std::fs::write(home.join("events.jsonl"), log).unwrap();
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
     let ag = Agents::start_with(hub.clone(), Cli::standin(&sd)).await.unwrap();
-    gone(&own, "the deleted thread's command").await; no_rows(&ag, T1).await; tokio::time::sleep(Duration::from_secs(2)).await;
+    gone(&own, "the retired thread's command").await; no_rows(&ag, T1).await; tokio::time::sleep(Duration::from_secs(2)).await;
     let ev = log_from(&hub, from).await; assert_eq!((turns(&ev, T1), turns(&ev, CHILD)), (0, 0), "nothing of it carries on: {ev:?}");
-    assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == "k1" && e["state"] == "cancelled")); assert!(!ev.iter().any(|e| is(e, "MessagePosted") && e["thread"] == T1));
+    assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == "k1" && e["state"] == "cancelled"));
+    if !archive { assert!(!ev.iter().any(|e| is(e, "MessagePosted") && e["thread"] == T1)); }
     assert!(work::ident_alive(&elses) && mine.runs()); assert_eq!(ag.rows_of(OTHER).await.len(), 1);
     let _ = ag.tool_work_cancel(OTHER, &json!({"id":"w-else"})).await; gone(&elses, "the clean-up").await; ag.shutdown(); sd.keep(home); sd.keep(wk);
 }

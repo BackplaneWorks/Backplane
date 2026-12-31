@@ -99,6 +99,8 @@ pub struct T {
     #[serde(default)] pub running_at: u64,
     /// settled and not woken since: nothing the hub does by itself (a report, a wake, a restart) starts it again
     #[serde(default)] pub settled: bool,
+    /// Only a manual settle (including Archive) orders the thread's commands and delegated tasks to stop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub manual_settle: bool,
     /// its project was removed while it was there (ProjectRemoved): nothing the hub does by itself starts it, until the person writes to it, the project is added again or
     /// it moves to another. Never a bot's own thread, nor one made after the removal
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub off: bool,
@@ -615,9 +617,9 @@ impl World {
             // an archive is read as a manual settle (state/mod.rs says why); what the thread held goes as before, until it is brought back
             "ThreadArchived" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); self.failed_threads.remove(id); } else if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } self.sync_thread_slug(id); self.sync_project_resting(id, was_resting); } },
             "ThreadDeleted" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.deleted = true; x.last_assistant = String::new(); self.failed_threads.remove(id); self.sync_thread_slug(id); self.sync_project_resting(id, was_resting); } },
-            "ThreadSettled" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.settled = true; x.last_assistant = String::new(); self.sync_project_resting(id, was_resting); } },
-            "ThreadUnsettled" | "ThreadWoke" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.settled = false; x.archived = false; if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } self.sync_project_resting(id, was_resting); } },
-            "TurnChanged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) { let st = s("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th.to_string()); } else { self.running_threads.remove(th); } if st == "failed" && !x.archived && !x.deleted { self.failed_threads.insert(th.to_string()); } else { self.failed_threads.remove(th); } x.turn = st.to_string() } },
+            "ThreadSettled" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.settled = true; x.manual_settle = v["manual"] == true; x.last_assistant = String::new(); self.sync_project_resting(id, was_resting); } },
+            "ThreadUnsettled" | "ThreadWoke" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.settled = false; x.manual_settle = false; x.archived = false; if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } self.sync_project_resting(id, was_resting); } },
+            "TurnChanged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) { let st = s("state"); if st == "running" && x.turn != "running" { x.manual_settle = false; x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th.to_string()); } else { self.running_threads.remove(th); } if st == "failed" && !x.archived && !x.deleted { self.failed_threads.insert(th.to_string()); } else { self.failed_threads.remove(th); } x.turn = st.to_string() } },
             "MessagePosted" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) {
                 let msg = s("msg");
                 let role = s("role");
@@ -765,6 +767,17 @@ impl World {
 mod tests {
     use super::*;
     fn th(turn: &str) -> T { T { turn: turn.into(), provider: "claude".into(), ..Default::default() } }
+    #[test] fn a_new_turn_or_wake_retires_the_manual_stop() {
+        let mut w = World::default();
+        w.threads.insert("t".into(), th("idle"));
+        for next in [r#"{"$":"ThreadWoke","id":"t"}"#, r#"{"$":"ThreadUnsettled","id":"t"}"#,
+                     r#"{"$":"TurnChanged","thread":"t","state":"running"}"#] {
+            w.apply(r#"{"$":"ThreadSettled","id":"t","manual":true}"#);
+            assert!(w.threads["t"].manual_settle);
+            w.apply(next);
+            assert!(!w.threads["t"].manual_settle);
+        }
+    }
     // the GPUI "send is dropped" report: a hand-written log (json.dumps puts a space after the colon) must fold like a compact one, as Model does
     #[test] fn a_spaced_log_line_folds_like_a_compact_one() {
         let mut w = World::default();
