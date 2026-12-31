@@ -130,8 +130,9 @@ async fn ready(hub: &Arc<Hub>, fold: Option<&Arc<tokio::sync::Mutex<super::fold:
         let mut f = fold.lock().await; let _ = f.sync(&hub.store);
         let now_provider = f.threads.get(th).map(|t| t.provider.clone()).unwrap_or_default();
         let now_binding = f.setting(&format!("account.thread.{th}.{now_provider}")).to_string();
-        // Wt.start: the thread's waiting messages start unless held, running, or only handed-over context waits
-        let go = f.setting(&format!("thread.config.hold.{th}")) != "on" && f.threads.get(th).map_or(false, |t| t.turn != "running") && f.queue(th).iter().any(|(m, _)| !m.starts_with("handoff:"));
+        // Wt.start: the thread's waiting messages start unless held, running, or only handed-over context waits, or the project was removed meanwhile: then it rests, and they wait for the person
+        let gone = f.threads.get(th).and_then(|t| f.projects.get(&t.project)).is_some_and(|p| p.removed);
+        let go = !gone && f.setting(&format!("thread.config.hold.{th}")) != "on" && f.threads.get(th).map_or(false, |t| t.turn != "running") && f.queue(th).iter().any(|(m, _)| !m.starts_with("handoff:"));
         (now_provider == provider && now_binding == binding, !f.setting(&format!("wt.again.{th}")).is_empty(), go.then(|| f.queue_text(th)))
     };
     let mut ev = vec![change];
