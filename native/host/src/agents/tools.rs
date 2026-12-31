@@ -271,7 +271,7 @@ impl Agents {
             let active = if want_settled {
                 None
             } else {
-                Some(w.active_ids_for_page(proj.as_deref(), |id| thread.is_empty() && crate::state::is_mail_run_id(id)))
+                Some(w.active_ids_for_page(proj.as_deref()))
             };
             (proj, active)
         };
@@ -291,7 +291,7 @@ impl Agents {
         caller: &str,
         project: Option<&str>,
         args: &Value,
-        preloaded_active: Option<(bool, std::collections::HashSet<String>)>,
+        preloaded_active: Option<(bool, std::sync::Arc<std::collections::HashSet<String>>)>,
     ) -> (bool, Value) {
         let page = mcp::page::Page::new(args);
         let query = sv(args, "query").trim().to_lowercase();
@@ -335,13 +335,13 @@ impl Agents {
         // Read before the model: the two locks are never held together.
         // Invert the snapshot when `settled` is false: collect only the small active/non-resting
         // project set (~hundreds) via `World::active_ids_for_page` instead of scanning 14k+ threads.
-        let (has_resting, active_ids): (bool, std::collections::HashSet<String>) = if want_settled {
+        let (has_resting, active_ids): (bool, std::sync::Arc<std::collections::HashSet<String>>) = if want_settled {
             (false, Default::default())
         } else if let Some(pre) = preloaded_active {
             pre
         } else {
             let w = self.world().await;
-            w.active_ids_for_page(project, |id| caller.is_empty() && crate::state::is_mail_run_id(id))
+            w.active_ids_for_page(project)
         };
         let (total, hidden, rows) = loop {
             let mut private_check: Vec<String> = Vec::new();

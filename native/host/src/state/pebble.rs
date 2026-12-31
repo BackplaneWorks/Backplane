@@ -173,6 +173,17 @@ pub enum BitSync<'a> {
     Secret { old: Option<String>, new: Option<String> },
 }
 
+/// Pre-parsed `wake.<id>` entry cached incrementally in `PebbleIndex` so `autosettle::index`
+/// never runs `serde_json::from_str` per tick.
+#[derive(Clone, Debug)]
+pub struct ParsedWakeEntry {
+    pub kind: String,
+    pub target: String,
+    pub by: String,
+    /// `u64::MAX` when `"created"` is absent or invalid.
+    pub created: u64,
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct PebbleIndex {
     // --- O(1) secondary indexes for tasks, asks, bots, projects ---
@@ -186,6 +197,8 @@ pub struct PebbleIndex {
     task_parents_by_child: HashMap<String, HashMap<String, String>>,
     /// task_id -> (parent, child, terminal) for exact incremental delta on TaskDelegated/TaskStateSet
     task_meta: HashMap<String, (String, String, bool)>,
+    /// task_id -> (parent, child) for tasks that are NOT `(terminal && delivered)` (for O(undelivered) `autosettle::index`)
+    undelivered_tasks: FastMap<String, (String, String)>,
     /// parent_thread -> sorted set of active (non-terminal) task_ids (for O(active) `panels::task_rows`)
     active_task_ids_by_parent: HashMap<String, BTreeSet<String>>,
 
@@ -246,6 +259,12 @@ pub struct PebbleIndex {
     settle_cands: HashSet<String>,
     /// Thread IDs with non-empty `wakes.by.<th >` settings (BTreeSet preserves exact key order).
     wakes_by_nonempty: BTreeSet<String>,
+    /// `wake.<id>` -> pre-parsed fields so `autosettle::index` does zero JSON parsing per tick.
+    parsed_wakes: FastMap<String, ParsedWakeEntry>,
+    /// `told.<id>` -> parsed `at` timestamp (for O(log N) update/removal in `told_by_age`).
+    told_at: FastMap<String, u64>,
+    /// `(Reverse(at), key)` matching `turnend::told_prune_with_due` sort order (`b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0))`).
+    told_by_age: BTreeSet<(Reverse<u64>, String)>,
     /// Thread IDs with non-empty `launch.input.<th >` / `fallback.input.<th >` settings (BTreeSet preserves exact key order).
     launch_inputs: BTreeSet<String>,
     fallback_inputs: BTreeSet<String>,
@@ -427,6 +446,8 @@ impl PebbleIndex {
             "launch.",
             "fallback.input.",
             "wakes.by.",
+            "wake.",
+            "told.",
             "provider.resume.",
             "carry.wait.",
             "sidebar.cut.",
@@ -514,7 +535,7 @@ impl PebbleIndex {
             }
         }
         for (tid, (parent, child, terminal, _)) in &st.tasks {
-            idx.on_task(tid, parent, child, *terminal);
+            idx.on_task(tid, parent, child, *terminal, st.ext.delivered.contains(tid));
         }
         for (id, q) in &st.queue { idx.sync_queue(id, q); }
         for (aid, (th, open)) in &st.asks {
@@ -898,7 +919,14 @@ impl PebbleIndex {
         }
     }
 
-    pub fn on_task(&mut self, task_id: &str, parent: &str, child: &str, terminal: bool) -> Option<(String, String)> {
+    pub fn on_task(
+        &mut self,
+        task_id: &str,
+        parent: &str,
+        child: &str,
+        terminal: bool,
+        delivered: bool,
+    ) -> Option<(String, String)> {
         let mut old_pair: Option<(String, String)> = None;
         if let Some((old_p, old_c, old_term)) = self.task_meta.remove(task_id) {
             if let Some((tot, act)) = self.tasks_by_parent.get_mut(&old_p) {
@@ -953,6 +981,11 @@ impl PebbleIndex {
             old_pair = Some((old_p, old_c));
         }
         self.task_meta.insert(task_id.to_string(), (parent.to_string(), child.to_string(), terminal));
+        if !(terminal && delivered) {
+            self.undelivered_tasks.insert(task_id.to_string(), (parent.to_string(), child.to_string()));
+        } else {
+            self.undelivered_tasks.remove(task_id);
+        }
         if !parent.is_empty() {
             let e = self.tasks_by_parent.entry(parent.to_string()).or_insert((0, 0));
             e.0 += 1;
@@ -977,6 +1010,12 @@ impl PebbleIndex {
                 .insert(task_id.to_string(), parent.to_string());
         }
         old_pair
+    }
+
+    pub fn on_task_delivered(&mut self, task_id: &str) {
+        if self.task_meta.get(task_id).is_some_and(|(_, _, terminal)| *terminal) {
+            self.undelivered_tasks.remove(task_id);
+        }
     }
 
     pub fn on_ask_opened(&mut self, ask_id: &str, thread: &str) -> Option<String> {
@@ -1085,6 +1124,35 @@ impl PebbleIndex {
                 self.wakes_by_nonempty.remove(th);
             } else {
                 self.wakes_by_nonempty.insert(th.to_string());
+            }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("wake.") {
+            if v.is_empty() {
+                self.parsed_wakes.remove(id);
+            } else {
+                let o = super::fam::json::parse_or_null(v);
+                self.parsed_wakes.insert(
+                    id.to_string(),
+                    ParsedWakeEntry {
+                        kind: super::fam::json::gstr(&o, "kind", "").to_string(),
+                        target: super::fam::json::gstr(&o, "target", "").to_string(),
+                        by: super::fam::json::gstr(&o, "by", "").to_string(),
+                        created: super::fam::json::gnat(&o, "created", u64::MAX),
+                    },
+                );
+            }
+            return BitSync::None;
+        }
+        if let Some(id) = k.strip_prefix("told.") {
+            if let Some(old_at) = self.told_at.remove(k) {
+                self.told_by_age.remove(&(Reverse(old_at), k.to_string()));
+            }
+            if !v.is_empty() {
+                let at = super::fam::turnend::told_stamp(id)
+                    .unwrap_or_else(|| super::fam::json::gnat(&super::fam::json::parse_or_null(v), "at", 0));
+                self.told_at.insert(k.to_string(), at);
+                self.told_by_age.insert((Reverse(at), k.to_string()));
             }
             return BitSync::None;
         }
@@ -1823,6 +1891,22 @@ impl PebbleIndex {
         if self.task_parents_by_child.is_empty() { None } else { self.task_parents_by_child.get(child) }
     }
 
+    #[inline]
+    pub fn task_parent_of_child(&self, child: &str) -> Option<&str> {
+        if self.task_parents_by_child.is_empty() {
+            return None;
+        }
+        self.task_parents_by_child
+            .get(child)
+            .and_then(|m| m.values().next())
+            .map(String::as_str)
+    }
+
+    #[inline]
+    pub fn undelivered_tasks(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.undelivered_tasks.values().map(|(p, c)| (p.as_str(), c.as_str()))
+    }
+
     /// True if `child` has at least one task whose parent exists in `st.threads` and is not a bot thread.
     #[inline]
     pub fn has_non_bot_task_parent(&self, child: &str, st: &State) -> bool {
@@ -1970,6 +2054,20 @@ impl PebbleIndex {
     pub fn has_any_wakes_by(&self) -> bool { !self.wakes_by_nonempty.is_empty() }
     #[inline]
     pub fn wakes_by_nonempty(&self) -> impl Iterator<Item = &str> { self.wakes_by_nonempty.iter().map(String::as_str) }
+    #[inline]
+    pub fn parsed_wake(&self, id: &str) -> Option<&ParsedWakeEntry> {
+        if self.parsed_wakes.is_empty() { None } else { self.parsed_wakes.get(id) }
+    }
+    #[inline]
+    pub fn told_len(&self) -> usize { self.told_by_age.len() }
+    #[inline]
+    pub fn told_oldest_at(&self) -> Option<u64> {
+        self.told_by_age.last().map(|(Reverse(at), _)| *at)
+    }
+    #[inline]
+    pub fn told_oldest_first(&self) -> impl Iterator<Item = (u64, &str)> {
+        self.told_by_age.iter().rev().map(|(Reverse(at), k)| (*at, k.as_str()))
+    }
     #[inline]
     pub fn has_any_turn_inputs(&self) -> bool { !self.launch_inputs.is_empty() || !self.fallback_inputs.is_empty() }
     #[inline]

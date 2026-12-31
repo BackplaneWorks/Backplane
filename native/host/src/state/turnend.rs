@@ -46,33 +46,31 @@ pub const TOLD_MAX: usize = 2000;
 /// Told.prune: a record older than 30 days, and the oldest ones beyond the newest 2000, are blanked. Reads only the keys (a record's time is in
 /// its id; a record written by hand with another id is read from its value's "at"), newest first.
 /// Also returns the earliest `now` at which an entry will expire if nothing changes (`u64::MAX` if empty).
+/// Uses `PebbleIndex`'s incremental `told_by_age` BTreeSet: O(1) when clean, O(k) when pruning `k` entries.
 pub fn told_prune_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
-    let mut count = 0usize;
-    let mut min_at = u64::MAX;
-    let mut any_expired = false;
-    for (k, v) in st.settings_prefix("told.") {
-        let Some(id) = k.strip_prefix("told.") else { continue };
-        let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
-        count += 1;
-        if at < min_at { min_at = at; }
-        if at.saturating_add(TOLD_KEEP_S) < now { any_expired = true; }
+    let count = st.pebble.told_len();
+    let Some(min_at) = st.pebble.told_oldest_at() else {
+        return (Vec::new(), u64::MAX);
+    };
+    if count <= TOLD_MAX && min_at.saturating_add(TOLD_KEEP_S) >= now {
+        let next_due = min_at.saturating_add(TOLD_KEEP_S).saturating_add(1);
+        return (Vec::new(), next_due);
     }
-    if count <= TOLD_MAX && !any_expired {
-        let next_due = if min_at == u64::MAX {
-            u64::MAX
+    let overflow = count.saturating_sub(TOLD_MAX);
+    let mut pruned: Vec<&str> = Vec::with_capacity(overflow.max(1));
+    for (rev_idx, (at, k)) in st.pebble.told_oldest_first().enumerate() {
+        if rev_idx < overflow || at.saturating_add(TOLD_KEEP_S) < now {
+            pruned.push(k);
         } else {
-            min_at.saturating_add(TOLD_KEEP_S).saturating_add(1)
-        };
-        return (vec![], next_due);
+            break;
+        }
     }
-    let mut ks: Vec<(&str, u64)> = st.settings_prefix("told.").filter_map(|(k, v)| {
-        let id = k.strip_prefix("told.")?;
-        let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
-        Some((k.as_str(), at))
-    }).collect();
-    ks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    let ev = ks.into_iter().enumerate().filter(|(i, (_, at))| *i >= TOLD_MAX || at.saturating_add(TOLD_KEEP_S) < now)
-        .map(|(_, (k, _))| json!({"$": "SettingSet", "key": k, "value": "", "at": now})).collect();
+    // Reverse so emitted events match the original newest-first, ascending-key sort order.
+    pruned.reverse();
+    let ev = pruned
+        .into_iter()
+        .map(|k| json!({"$": "SettingSet", "key": k, "value": "", "at": now}))
+        .collect();
     (ev, now)
 }
 
@@ -348,5 +346,136 @@ mod tests {
         for state in ["completed", "failed"] {
             assert!(policy_end(&st, 1, 9, "t1", state).is_empty(), "peer turns never alert, even with Everything on");
         }
+    }
+
+    fn ref_told_prune_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
+        let mut count = 0usize;
+        let mut min_at = u64::MAX;
+        let mut any_expired = false;
+        for (k, v) in st.settings_prefix("told.") {
+            let Some(id) = k.strip_prefix("told.") else { continue };
+            let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
+            count += 1;
+            if at < min_at { min_at = at; }
+            if at.saturating_add(TOLD_KEEP_S) < now { any_expired = true; }
+        }
+        if count <= TOLD_MAX && !any_expired {
+            let next_due = if min_at == u64::MAX {
+                u64::MAX
+            } else {
+                min_at.saturating_add(TOLD_KEEP_S).saturating_add(1)
+            };
+            return (vec![], next_due);
+        }
+        let mut ks: Vec<(&str, u64)> = st.settings_prefix("told.").filter_map(|(k, v)| {
+            let id = k.strip_prefix("told.")?;
+            let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
+            Some((k.as_str(), at))
+        }).collect();
+        ks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let ev = ks.into_iter().enumerate().filter(|(i, (_, at))| *i >= TOLD_MAX || at.saturating_add(TOLD_KEEP_S) < now)
+            .map(|(_, (k, _))| json!({"$": "SettingSet", "key": k, "value": "", "at": now})).collect();
+        (ev, now)
+    }
+
+    #[test]
+    fn told_prune_parity_ties_expiry_overwrite_clear_and_rebuild() {
+        let mut st = State::new();
+        let now = 20_000_000u64;
+        assert_eq!(told_prune_with_due(&st, now), ref_told_prune_with_due(&st, now));
+        assert_eq!(told_prune_with_due(&st, now).1, u64::MAX);
+
+        // Insert 1,996 entries with distinct timestamps, plus 6 entries tied at the exact same oldest `at`
+        // to exercise exact tie-breaking (`b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0))`) across TOLD_MAX=2000.
+        for i in 0..1996u64 {
+            st.apply_line(&format!(
+                r#"{{"$":"SettingSet","key":"told.k{}-{i:04}","value":"x","at":1}}"#,
+                now - 10 - i
+            ));
+        }
+        let tie_at = now - 5000;
+        for name in ["zeta", "alpha", "mu", "beta", "gamma", "delta"] {
+            st.apply_line(&format!(
+                r#"{{"$":"SettingSet","key":"told.tie-{name}","value":"{{\"at\":{tie_at}}}","at":1}}"#
+            ));
+        }
+        // 2002 entries total -> 2 overflow among the 6 tied entries ("told.tie-mu" and "told.tie-zeta" must be pruned in exact order!)
+        let opt = told_prune_with_due(&st, now);
+        let rf = ref_told_prune_with_due(&st, now);
+        assert_eq!(opt, rf, "exact tie-breaking and event order mismatch");
+        assert_eq!(opt.0.len(), 2);
+        assert_eq!(opt.0[0]["key"], "told.tie-mu");
+        assert_eq!(opt.0[1]["key"], "told.tie-zeta");
+
+        // Overwrite a hand-written entry to make it expired, then clear another.
+        st.apply_line(&format!(
+            r#"{{"$":"SettingSet","key":"told.tie-alpha","value":"{{\"at\":{}}}","at":2}}"#,
+            now - TOLD_KEEP_S - 10
+        ));
+        st.apply_line(r#"{"$":"SettingSet","key":"told.tie-beta","value":"","at":3}"#);
+        assert_eq!(told_prune_with_due(&st, now), ref_told_prune_with_due(&st, now));
+
+        // Apply all prune events so count <= TOLD_MAX and none expired; check `next_due`.
+        for ev in told_prune_with_due(&st, now).0 {
+            st.apply(&ev);
+        }
+        let clean_opt = told_prune_with_due(&st, now);
+        let clean_rf = ref_told_prune_with_due(&st, now);
+        assert_eq!(clean_opt, clean_rf);
+        assert!(clean_opt.0.is_empty());
+        assert_eq!(clean_opt.1, tie_at + TOLD_KEEP_S + 1);
+
+        // Serde round-trip + rebuild_pebble_index parity
+        let raw = serde_json::to_string(&st).unwrap();
+        let mut st2: State = serde_json::from_str(&raw).unwrap();
+        st2.rebuild_pebble_index();
+        assert_eq!(told_prune_with_due(&st2, now), ref_told_prune_with_due(&st2, now));
+        // Advance now past expiry
+        let later = tie_at + TOLD_KEEP_S + 1;
+        assert_eq!(told_prune_with_due(&st2, later), ref_told_prune_with_due(&st2, later));
+        assert!(!told_prune_with_due(&st2, later).0.is_empty());
+    }
+
+    #[test]
+    #[ignore = "production-scale microbenchmark"]
+    fn bench_told_prune_cap_scale() {
+        let mut st = State::new();
+        let now = 20_000_000u64;
+        // Pad settings map to realistic 319k-entry scale
+        for i in 0..317_000u64 {
+            st.settings.insert(format!("tok.pad.{i:06}"), "1".into());
+        }
+        for i in 0..2001u64 {
+            st.apply_line(&format!(
+                r#"{{"$":"SettingSet","key":"told.k{}-{i}","value":"x","at":1}}"#,
+                now - 10 - i
+            ));
+        }
+        st.rebuild_pebble_index();
+        assert_eq!(st.pebble.told_len(), 2001);
+
+        let iters = 200;
+        let t0 = std::time::Instant::now();
+        let mut ref_n = 0usize;
+        for _ in 0..iters {
+            ref_n += ref_told_prune_with_due(&st, now).0.len();
+        }
+        let d_ref = t0.elapsed();
+
+        let t1 = std::time::Instant::now();
+        let mut opt_n = 0usize;
+        for _ in 0..iters {
+            opt_n += told_prune_with_due(&st, now).0.len();
+        }
+        let d_opt = t1.elapsed();
+        assert_eq!(ref_n, iters);
+        assert_eq!(opt_n, iters);
+
+        eprintln!(
+            "BENCH told_prune_with_due (319k settings, 2001 told.* at cap): ref={:.2}us/op opt={:.2}us/op speedup={:.1}x",
+            d_ref.as_secs_f64() * 1e6 / iters as f64,
+            d_opt.as_secs_f64() * 1e6 / iters as f64,
+            d_ref.as_secs_f64() / d_opt.as_secs_f64().max(1e-9),
+        );
     }
 }

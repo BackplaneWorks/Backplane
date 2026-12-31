@@ -127,12 +127,107 @@ impl Span {
 }
 const _: () = assert!(std::mem::size_of::<Span>() == 12);
 
+const TAIL_CHUNK: usize = 4096;
+
+/// Chunked append-only storage for hot-log `Span`s so `Store::append_many` never triggers a
+/// large power-of-2 `Vec` reallocation + memcpy under `store.idx.write`.
+/// Invariant: every chunk before the last has exact length `TAIL_CHUNK` (48 KiB), so random
+/// access is O(1) via `chunks[i / TAIL_CHUNK][i % TAIL_CHUNK]`.
+#[derive(Clone, Default)]
+struct TailSpans {
+    chunks: Vec<Vec<Span>>,
+    len: usize,
+}
+
+impl TailSpans {
+    #[inline]
+    fn len(&self) -> usize { self.len }
+    #[inline]
+    #[allow(dead_code)]
+    fn is_empty(&self) -> bool { self.len == 0 }
+    #[inline]
+    fn get(&self, i: usize) -> Option<Span> {
+        if i >= self.len { return None; }
+        Some(self.chunks[i / TAIL_CHUNK][i % TAIL_CHUNK])
+    }
+    #[inline]
+    fn push(&mut self, s: Span) {
+        if self.chunks.last().map_or(true, |c| c.len() == TAIL_CHUNK) {
+            self.chunks.push(Vec::with_capacity(TAIL_CHUNK));
+        }
+        self.chunks.last_mut().unwrap().push(s);
+        self.len += 1;
+    }
+    fn extend_from_iter(&mut self, iter: impl IntoIterator<Item = Span>) {
+        for s in iter {
+            self.push(s);
+        }
+    }
+    fn clear(&mut self) {
+        self.chunks.clear();
+        self.len = 0;
+    }
+    fn push_range(&self, a: usize, b: usize, out: &mut Vec<(u64, u32)>) {
+        let b = b.min(self.len);
+        if a >= b { return; }
+        out.reserve(b - a);
+        let mut cur = a;
+        while cur < b {
+            let ci = cur / TAIL_CHUNK;
+            let off = cur % TAIL_CHUNK;
+            let chunk = &self.chunks[ci];
+            let take = (b - cur).min(chunk.len() - off);
+            out.extend(chunk[off..off + take].iter().copied().map(Span::pair));
+            cur += take;
+        }
+    }
+    fn iter(&self) -> impl Iterator<Item = Span> + '_ {
+        self.chunks.iter().flat_map(|c| c.iter().copied())
+    }
+    /// Drop the first `n` spans (used by `save_index` after promoting a prefix to `DiskIdx`).
+    fn drain_prefix(&mut self, n: usize) {
+        let consumed = n.min(self.len);
+        if consumed == 0 { return; }
+        if consumed == self.len {
+            self.clear();
+            return;
+        }
+        let mut next = TailSpans::default();
+        let mut cur = consumed;
+        while cur < self.len {
+            let ci = cur / TAIL_CHUNK;
+            let off = cur % TAIL_CHUNK;
+            let chunk = &self.chunks[ci];
+            let take = (self.len - cur).min(chunk.len() - off);
+            for &s in &chunk[off..off + take] {
+                next.push(s);
+            }
+            cur += take;
+        }
+        *self = next;
+    }
+}
+
+impl FromIterator<Span> for TailSpans {
+    fn from_iter<T: IntoIterator<Item = Span>>(iter: T) -> Self {
+        let mut out = Self::default();
+        out.extend_from_iter(iter);
+        out
+    }
+}
+
+impl From<Vec<Span>> for TailSpans {
+    fn from(v: Vec<Span>) -> Self {
+        v.into_iter().collect()
+    }
+}
+
 struct IdxStore {
     gen: u64,
     archive: Arc<archive::Archive>,
     hot_read: Option<Arc<File>>,
     disk: Option<Arc<DiskIdx>>,
-    tail: Vec<Span>,
+    tail: TailSpans,
     // Readers following commits repeatedly ask for the same few lines. Keep a
     // contiguous suffix by global line number, independent of hot-log rotation.
     recent: std::collections::VecDeque<Arc<str>>,
@@ -145,7 +240,7 @@ impl IdxStore {
     fn len(&self) -> usize { self.archived_lines() + self.hot_len() }
     fn hot_get(&self, i: usize) -> Option<(u64, u32)> {
         let dlines = self.disk.as_ref().map_or(0, |d| d.lines);
-        if i < dlines { self.disk.as_ref()?.get(i).ok() } else { self.tail.get(i - dlines).copied().map(Span::pair) }
+        if i < dlines { self.disk.as_ref()?.get(i).ok() } else { self.tail.get(i - dlines).map(Span::pair) }
     }
     fn hot_range(&self, a: usize, b: usize) -> Option<Vec<(u64, u32)>> {
         let total = self.hot_len();
@@ -157,7 +252,7 @@ impl IdxStore {
             self.disk.as_ref()?.get_range(a, b.min(dlines), &mut out).ok()?;
         }
         if b > dlines {
-            out.extend(self.tail[a.saturating_sub(dlines)..b - dlines].iter().copied().map(Span::pair));
+            self.tail.push_range(a.saturating_sub(dlines), b - dlines, &mut out);
         }
         Some(out)
     }
@@ -296,7 +391,7 @@ impl Store {
         let held = held_lines(path);
         let seen = Seen { from: end - len as u64, len, sum: Seen::sum(&hot, end - len as u64, len)?, held: held.len(), hot: hot.clone() };
         let bad = archive.archived_bad() + scan.bad;
-        let idx = IdxStore { gen: 0, archive: Arc::new(archive), hot_read: Some(hot), disk, tail: scan.tail, recent: Default::default() };
+        let idx = IdxStore { gen: 0, archive: Arc::new(archive), hot_read: Some(hot), disk, tail: TailSpans::from(scan.tail), recent: Default::default() };
         Ok(Some(Self::of(path, W { rollback: false, file: None, size: scan.size, torn: scan.torn > 0, hot_bad: scan.bad }, idx, held, scan.torn, bad, Some(seen))))
     }
     /// A read-only store ends here from now on, never past the line it was opened at.
@@ -329,7 +424,7 @@ impl Store {
         let held = held_lines(path);
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
         let bad = arch_bad + hot_bad;
-        let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail, recent: Default::default() };
+        let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail: TailSpans::from(tail), recent: Default::default() };
         Ok(Self::of(path, W { rollback: false, file: Some(file), size, torn: torn_bytes > 0, hot_bad }, idx_store, held, torn_bytes, bad, None))
     }
     fn of(path: &Path, w: W, idx_store: IdxStore, held: std::collections::HashSet<usize>, torn_bytes: usize, bad: usize, only: Option<Seen>) -> Store {
@@ -484,13 +579,13 @@ impl Store {
             let mut pos = old_offs_off;
             while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; fnv_feed(&buf[..n]); pos += n as u64; rem -= n as u64; }
         }
-        for &Span(o, _) in &tail_snap { fnv_feed(&o.to_le_bytes()); }
+        for Span(o, _) in tail_snap.iter() { fnv_feed(&o.to_le_bytes()); }
         if let Some(ref f) = old_disk {
             let mut rem = (disk_lines as u64) * 4;
             let mut pos = old_lens_off;
             while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; fnv_feed(&buf[..n]); pos += n as u64; rem -= n as u64; }
         }
-        for &Span(_, l) in &tail_snap { fnv_feed(&l.to_le_bytes()); }
+        for Span(_, l) in tail_snap.iter() { fnv_feed(&l.to_le_bytes()); }
 
         let header = format!(
             "{{\"v\":{},\"archived_lines\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n",
@@ -505,13 +600,13 @@ impl Store {
                 let mut pos = old_offs_off;
                 while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
             }
-            for &Span(o, _) in &tail_snap { out.write_all(&o.to_le_bytes())?; }
+            for Span(o, _) in tail_snap.iter() { out.write_all(&o.to_le_bytes())?; }
             if let Some(ref f) = old_disk {
                 let mut rem = (disk_lines as u64) * 4;
                 let mut pos = old_lens_off;
                 while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
             }
-            for &Span(_, l) in &tail_snap { out.write_all(&l.to_le_bytes())?; }
+            for Span(_, l) in tail_snap.iter() { out.write_all(&l.to_le_bytes())?; }
             out.flush()?;
             out.into_inner()?.sync_all()
         })();
@@ -540,9 +635,7 @@ impl Store {
             let offs_off = header.len() as u64;
             let lens_off = offs_off + (total as u64) * 8;
             idx.disk = Some(Arc::new(DiskIdx { file: new_file, lines: total, offs_off, lens_off }));
-            let consumed = tail_snap.len().min(idx.tail.len());
-            idx.tail.drain(..consumed);
-            idx.tail.shrink_to_fit();
+            idx.tail.drain_prefix(tail_snap.len());
         }
         Ok(arch_lines + total)
     }
@@ -593,7 +686,7 @@ impl Store {
                         let disk = idx.disk.clone().ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
                         Loc::HotDisk(read, disk, hot_i)
                     } else {
-                        let Span(off, len) = *idx.tail.get(hot_i - dlines).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                        let Span(off, len) = idx.tail.get(hot_i - dlines).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
                         Loc::Hot(read, off, len)
                     }
                 }
@@ -661,7 +754,7 @@ impl Store {
                     if hot_i < dlines {
                         disk_reqs.push((hot_i, pos));
                     } else {
-                        let Span(o, l) = *idx.tail.get(hot_i - dlines)
+                        let Span(o, l) = idx.tail.get(hot_i - dlines)
                             .ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
                         hot_spans.push((pos, o, l));
                     }
@@ -820,11 +913,10 @@ impl Store {
                 } else {
                     None
                 };
-                let tail_spans: Vec<(u64, u32)> = if hb > dlines {
-                    idx.tail[ha.saturating_sub(dlines)..hb - dlines].iter().copied().map(Span::pair).collect()
-                } else {
-                    Vec::new()
-                };
+                let mut tail_spans: Vec<(u64, u32)> = Vec::new();
+                if hb > dlines {
+                    idx.tail.push_range(ha.saturating_sub(dlines), hb - dlines, &mut tail_spans);
+                }
                 let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
                 Some((read, disk_part, tail_spans))
             } else {
@@ -947,7 +1039,7 @@ impl Store {
             .take_while(|l| l.len() <= RECENT_LINE_BYTES).map(|l| Arc::from(*l)).collect();
         let mut idx = prof_lock!("store.idx.write", self.inner.idx.write().unwrap());
         let first = idx.len();
-        idx.tail.extend(spans.into_iter().map(|(o,l)| Span(o,l)));
+        idx.tail.extend_from_iter(spans.into_iter().map(|(o,l)| Span(o,l)));
         let keep = if suffix.len() == lines.len() { RECENT_LINES - suffix.len() } else { 0 };
         let discard = idx.recent.len().saturating_sub(keep);
         idx.recent.drain(..discard);
@@ -1936,6 +2028,110 @@ mod tests {
         // Out-of-bounds must still return `no line {i}` error.
         let err = s.get_many(&[0, 3600, 1]).unwrap_err();
         assert!(err.to_string().contains("no line 3600"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn tail_spans_chunk_boundaries_ranges_and_drain() {
+        let mut ts = TailSpans::default();
+        assert!(ts.is_empty());
+        assert_eq!(ts.len(), 0);
+        assert!(ts.get(0).is_none());
+
+        let n = TAIL_CHUNK * 3 + 17;
+        ts.extend_from_iter((0..n).map(|i| Span(i as u64 * 100, i as u32 + 1)));
+        assert_eq!(ts.len(), n);
+        assert!(!ts.is_empty());
+        assert!(ts.get(n).is_none());
+
+        // Check every boundary index + random spots
+        for i in [0, 1, TAIL_CHUNK - 1, TAIL_CHUNK, TAIL_CHUNK + 1, TAIL_CHUNK * 2 - 1, TAIL_CHUNK * 2, n - 1] {
+            let Span(o, l) = ts.get(i).unwrap();
+            assert_eq!((o, l), (i as u64 * 100, i as u32 + 1));
+        }
+
+        // Check push_range across empty, single, intra-chunk, exact-boundary, and multi-chunk spans
+        for (a, b) in [
+            (0, 0),
+            (5, 5),
+            (0, 1),
+            (TAIL_CHUNK - 1, TAIL_CHUNK + 1),
+            (TAIL_CHUNK, TAIL_CHUNK * 2),
+            (TAIL_CHUNK - 3, TAIL_CHUNK * 2 + 5),
+            (0, n),
+            (n - 5, n + 100),
+        ] {
+            let mut out = Vec::new();
+            ts.push_range(a, b, &mut out);
+            let exp: Vec<(u64, u32)> = (a..b.min(n)).map(|i| (i as u64 * 100, i as u32 + 1)).collect();
+            assert_eq!(out, exp, "range {a}..{b}");
+        }
+
+        // Check drain_prefix: 0, partial within chunk, across chunk boundary, all
+        ts.drain_prefix(0);
+        assert_eq!(ts.len(), n);
+        ts.drain_prefix(10);
+        assert_eq!(ts.len(), n - 10);
+        assert_eq!(ts.get(0).unwrap().pair(), (1000, 11));
+        ts.drain_prefix(TAIL_CHUNK + 5);
+        assert_eq!(ts.len(), n - 10 - (TAIL_CHUNK + 5));
+        let base = 10 + TAIL_CHUNK + 5;
+        assert_eq!(ts.get(0).unwrap().pair(), (base as u64 * 100, base as u32 + 1));
+        ts.drain_prefix(ts.len());
+        assert!(ts.is_empty());
+
+        // Clear
+        ts.push(Span(42, 7));
+        assert_eq!(ts.len(), 1);
+        ts.clear();
+        assert!(ts.is_empty());
+    }
+
+    #[test]
+    #[ignore = "production-scale microbenchmark"]
+    fn bench_tail_spans_append_500k() {
+        let total = 524_290usize; // crosses 2^19 = 524,288 boundary
+        let batch = 4usize;
+
+        let mut flat: Vec<Span> = Vec::new();
+        let mut flat_max_ns = 0u128;
+        let t0 = std::time::Instant::now();
+        let mut i = 0usize;
+        while i < total {
+            let end = (i + batch).min(total);
+            let s = std::time::Instant::now();
+            flat.extend((i..end).map(|k| Span(k as u64 * 64, 60)));
+            let dt = s.elapsed().as_nanos();
+            if dt > flat_max_ns { flat_max_ns = dt; }
+            i = end;
+        }
+        let d_flat = t0.elapsed();
+
+        let mut chunked = TailSpans::default();
+        let mut chunked_max_ns = 0u128;
+        let t1 = std::time::Instant::now();
+        let mut j = 0usize;
+        while j < total {
+            let end = (j + batch).min(total);
+            let s = std::time::Instant::now();
+            chunked.extend_from_iter((j..end).map(|k| Span(k as u64 * 64, 60)));
+            let dt = s.elapsed().as_nanos();
+            if dt > chunked_max_ns { chunked_max_ns = dt; }
+            j = end;
+        }
+        let d_chunked = t1.elapsed();
+
+        assert_eq!(flat.len(), total);
+        assert_eq!(chunked.len(), total);
+        assert_eq!(flat[total - 1].pair(), chunked.get(total - 1).unwrap().pair());
+
+        eprintln!(
+            "BENCH TailSpans append (524k spans, batch=4): flat max_spike={:.2}us (total {:.2}ms) | chunked max_spike={:.2}us (total {:.2}ms) | max_spike_speedup={:.1}x",
+            flat_max_ns as f64 / 1e3,
+            d_flat.as_secs_f64() * 1e3,
+            chunked_max_ns as f64 / 1e3,
+            d_chunked.as_secs_f64() * 1e3,
+            flat_max_ns as f64 / chunked_max_ns.max(1) as f64,
+        );
     }
 
 }
