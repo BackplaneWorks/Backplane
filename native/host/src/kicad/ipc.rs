@@ -2257,12 +2257,36 @@ mod tests {
             let refusal = |ty: &str, caps: &[String]| route(ty, "/p/a.kicad_sch", pro, &json!({"command":".op"}), caps);
             for ty in ["RunSimulation", "kiapi.backplane.sim.RunSimulation", ".kiapi.backplane.sim.RunSimulation",
                        "kiapi.backplane.sim.GetSimulationResult", "kiapi.backplane.sim.StopSimulation",
-                       "kiapi.backplane.sim.SetSimulationSetup", "kiapi.backplane.sim.Unknown"] {
+                       "kiapi.backplane.sim.SetSimulationSetup", "kiapi.backplane.sim.Unknown",
+                       "kiapi.backplane.sim.GetSimulationModels", "kiapi.backplane.sim.GetSimulationNetlist",
+                       "GetSimulationModels", "GetSimulationNetlist"] {
                 assert_eq!(refusal(ty, &old), ks::SIM_REQUIREMENT, "{ty}");
                 assert_eq!(refusal(ty, &safe), "", "{ty}");
             }
-            for name in ["GetSimulationModels", "AssignSimulationModel", "GetSimulationSetup", "GetSimulationNetlist"] {
+            for name in ["AssignSimulationModel", "GetSimulationSetup"] {
                 assert_eq!(refusal(&format!("kiapi.backplane.sim.{name}"), &old), "", "{name}");
+            }
+        }
+    }
+    #[test]
+    fn simulation_export_exempts_only_known_non_spice_formats() {
+        let ty = "kiapi.schematic.jobs.RunSchematicJobExportNetlist";
+        let pro = "/p/a.kicad_pro";
+        let old = ["sim-run".into()];
+        let safe = ["sim-run".into(), "sim-safe-deck".into()];
+        for route in [check, check_gui] {
+            for format in [json!(5), json!(6), json!("SNF_SPICE"), json!("SNF_SPICE_MODEL"), json!(0),
+                           json!(9), json!("SNF_UNKNOWN"), json!(null)] {
+                let msg = json!({"format": format});
+                assert_eq!(route(ty, pro, pro, &msg, &old), ks::SIM_REQUIREMENT);
+                assert_eq!(route(ty, pro, pro, &msg, &safe), "");
+            }
+            assert_eq!(route(ty, pro, pro, &json!({}), &[]), ks::SIM_REQUIREMENT);
+            for (id, name) in [(1, "SNF_KICAD_XML"), (2, "SNF_KICAD_SEXPR"), (3, "SNF_ORCAD_PCB2"),
+                               (4, "SNF_CADSTAR"), (7, "SNF_PADS"), (8, "SNF_ALLEGRO")] {
+                for format in [json!(id), json!(name)] {
+                    assert_eq!(route(ty, pro, pro, &json!({"format":format}), &old), "");
+                }
             }
         }
     }
