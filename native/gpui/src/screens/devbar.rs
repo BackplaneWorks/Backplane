@@ -81,6 +81,7 @@ pub fn strip(cx: &mut Context<Backplane>, bar: &Bar, light: bool, confirming: bo
 impl Backplane {
     /// The bar's Restart now: the first click asks to be sure, the second (within CONFIRM) requests the relaunch.
     pub(crate) fn devbar_click(&mut self, cx: &mut Context<Self>) {
+        if self.screens.devbar_confirm.is_some_and(super::confirm::early) { return }
         match self.screens.devbar_confirm.take() { Some(t) if t.elapsed() <= CONFIRM => request_restart(), _ => self.screens.devbar_confirm = Some(std::time::Instant::now()) }
         cx.notify();
     }

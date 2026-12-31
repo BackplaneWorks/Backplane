@@ -1195,6 +1195,7 @@ impl SolidCraftPane {
 
     pub fn reload_remote(&mut self, cx: &mut Context<Self>) {
         let Some(ref r) = self.remote else { return };
+        if !crate::screens::confirm::accept(cx, format!("reload:{r}")) { return }
         self.rpc("solidcraft.remote.reload", json!({"remote": r, "force": true}));
         cx.notify();
     }
@@ -2275,22 +2276,6 @@ impl Render for SolidCraftPane {
                                 .gap_2()
                                 .child(
                                     crate::ui::with_rect(
-                                        div().id("solidcraft-conflict-reload"),
-                                        || "solidcraft:conflict_reload".to_string(),
-                                    )
-                                    .px_2()
-                                    .py(px(2.))
-                                    .border_1()
-                                    .border_color(c("bad"))
-                                    .bg(c("raise"))
-                                    .text_color(c("bad"))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c("panel")))
-                                    .child("Discard & Reload") // i18n-ok: solidcraft remote conflict action
-                                    .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
-                                )
-                                .child(
-                                    crate::ui::with_rect(
                                         div().id("solidcraft-conflict-copy"),
                                         || "solidcraft:conflict_copy".to_string(),
                                     )
@@ -2304,6 +2289,22 @@ impl Render for SolidCraftPane {
                                     .hover(|s| s.bg(c("panel")))
                                     .child(t("gpui.c.kicad.keep.yours"))
                                     .on_click(cx.listener(|this, _, _, cx| this.save_remote_copy(cx))),
+                                )
+                                .child(
+                                    crate::ui::with_rect(
+                                        div().id("solidcraft-conflict-reload"),
+                                        || "solidcraft:conflict_reload".to_string(),
+                                    )
+                                    .px_2()
+                                    .py(px(2.))
+                                    .border_1()
+                                    .border_color(c("bad"))
+                                    .bg(c("raise"))
+                                    .text_color(c("bad"))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c("panel")))
+                                    .child(crate::screens::confirm::label(cx, &format!("reload:{}", self.remote.as_deref().unwrap_or_default()), t("gpui.c.kicad.reload.lose.your.edits")))
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
                                 ),
                         )
                         .into_any_element(),

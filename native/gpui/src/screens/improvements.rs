@@ -671,6 +671,7 @@ pub fn act(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
             /* i18n-ok: drawn through tr */ if !p.is_empty() { match open_target(&p) { Ok(()) => { this.screens.imp.draft.rec_reviewed = true; this.screens.imp.note = "Playing the recording. Select it when you have reviewed the whole clip.".into(); } Err(e) => this.screens.imp.note = e } }
         }
         "rec-discard" if !locked && this.screens.imp.draft.thread.is_empty() => {
+            if !super::confirm::accept(cx, format!("discard:{}", this.screens.imp.draft.recording)) { return }
             let _ = std::fs::remove_file(this.screens.imp.file("recording.webm"));
             let d = &mut this.screens.imp.draft; d.recording.clear(); d.inc_rec = false; d.rec_reviewed = false; d.forget_report(); this.screens.imp.review_open = false;
         }
@@ -841,7 +842,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, imp: &Imp) -> Option<AnyEl
             col = col.child(div().flex().flex_col().flex_shrink_0().gap_2().child(button(cx, light, "record", &trs("Record screen"), !locked && d.thread.is_empty(), false, false))
                 .child(para(light, &trs("Video of this window only, no audio. Up to 2 minutes and 9 MiB. Private copies expire after 24 hours. A recording may show private messages, credentials or other private information; it cannot be redacted.")))
                 .children((!d.recording.is_empty()).then(|| div().flex().flex_col().gap_2().child(div().text_size(crate::scale::tpx(12.)).child(tf("gpui.imp.rec.saved", &[("secs", (d.recording_ms / 1000).into())])))
-                    .child(div().flex().gap_2().child(button(cx, light, "rec-play", &trs("Play recording"), true, false, false)).child(button(cx, light, "rec-discard", &trs("Discard recording"), !locked && d.thread.is_empty(), false, false)))
+                    .child(div().flex().gap_2().child(button(cx, light, "rec-play", &trs("Play recording"), true, false, false)).child(button(cx, light, "rec-discard", &super::confirm::label(cx, &format!("discard:{}", d.recording), trs("Discard recording")), !locked && d.thread.is_empty(), false, false)))
                     .child(check(cx, light, "chk-rec", &if public { trs("Select this recording for the public report and agent. Play it first.") } else { trs("Attach this recording to the local agent thread. Play it first.") }, d.inc_rec, !locked && d.rec_reviewed)))));
         }
     }
@@ -964,3 +965,10 @@ mod owner_tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_recording, |a, cx, _| {
+    a.screens.imp.draft.recording = "recording.webm".into();
+    act(a, "rec-discard", cx);
+    assert!(!a.screens.imp.draft.recording.is_empty());
+});

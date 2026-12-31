@@ -18,6 +18,7 @@ pub struct Google {
     pub view: Value,
     /// The account whose Remove was pressed once (the second press removes).
     pub armed: String,
+    pub armed_at: Option<std::time::Instant>,
     pub notice: String,
     /// The sign-in attempt whose link was opened (once each).
     pub opened: String,
@@ -206,11 +207,11 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
         /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ row = row.child(button(cx, light, format!("g-again-{i}"), "Sign in again", false, false, move |this, cx| start_signin(this, Some(aid.clone()), cx)));
         if armed {
             let rid = id.clone();
-            /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ row = row.child(button(cx, light, format!("g-remove-{i}"), "Confirm remove", false, true, move |this, _| { this.screens.acct.google.armed.clear(); ask(this, json!({"op": "remove", "account": rid})) }))
+            /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ row = row.child(button(cx, light, format!("g-remove-{i}"), "Confirm remove", false, true, move |this, _| { if this.screens.acct.google.armed_at.is_some_and(super::confirm::early) { return } this.screens.acct.google.armed.clear(); ask(this, json!({"op": "remove", "account": rid})) }))
                 /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ .child(button(cx, light, format!("g-keep-{i}"), "Keep", false, false, |this, _| this.screens.acct.google.armed.clear()));
         } else {
             let rid = id.clone();
-            /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ row = row.child(button(cx, light, format!("g-delete-{i}"), "Remove", false, true, move |this, _| this.screens.acct.google.armed = rid.clone()));
+            /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ row = row.child(button(cx, light, format!("g-delete-{i}"), "Remove", false, true, move |this, _| { this.screens.acct.google.armed_at = Some(std::time::Instant::now()); this.screens.acct.google.armed = rid.clone(); }));
         }
         inner.push(div().flex().flex_col().p_3().border_1().border_color(c("line")).bg(c("bg")).child(head).child(row).into_any_element());
     }

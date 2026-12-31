@@ -205,6 +205,7 @@ impl Backplane {
     /// The first click asks to be sure; the second, within CONFIRM, does it. The palette's commands come through here too.
     pub(crate) fn hub_click(&mut self, action: &str, cx: &mut Context<Self>) {
         let b = &mut self.screens.hubbar;
+        if b.confirm.as_ref().is_some_and(|(a,t)| a == action && super::confirm::early(*t)) { return }
         match b.confirm.take() {
             Some((a, t)) if a == action && t.elapsed() <= CONFIRM => {
                 let (t, g, a) = (b.target.clone(), b.guard.clone(), a.clone());

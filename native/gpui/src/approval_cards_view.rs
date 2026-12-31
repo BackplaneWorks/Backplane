@@ -14,7 +14,7 @@ use std::{cell::RefCell, collections::HashMap};
 
 thread_local! {
     static LIVE_GRANTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
-    static ARMED_REVOKE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static ARMED_REVOKE: RefCell<Option<(String, std::time::Instant)>> = const { RefCell::new(None) };
     static LIVE_CARDS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
     static STALE_BANNER: RefCell<bool> = const { RefCell::new(false) };
     /// What the hub said when it refused a press, by what was pressed (`card:<id>`, `grant:<id>`, `task:<id>`, `push:<action>`; `grant:` is the list itself).
@@ -566,7 +566,7 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
         let Some(m) = grant_row_model(g) else {
             continue;
         };
-        let is_armed = armed.as_deref() == Some(m.id.as_str());
+        let is_armed = armed.as_ref().is_some_and(|(id, _)| id == &m.id);
         let title = m.scope_title.clone();
         let mut row = div()
             .id(SharedString::from(format!("perm-grant-{idx}")))
@@ -635,19 +635,7 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
                 .hover(|s| s.bg(c("panel")))
                 .child(btn_lbl)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let already = ARMED_REVOKE.with(|a| a.borrow().as_deref() == Some(gid.as_str()));
-                    if already {
-                        ARMED_REVOKE.with(|a| *a.borrow_mut() = None);
-                        clear_refusal(&format!("grant:{gid}"));
-                        let _ = this.tx.try_send(Command::Rpc(
-                            "approval.grants.revoke".into(),
-                            Secret(json!({"id": gid})),
-                            "approval-grant-revoke",
-                        ));
-                    } else {
-                        ARMED_REVOKE.with(|a| *a.borrow_mut() = Some(gid.clone()));
-                    }
-                    cx.notify();
+                    press_revoke(this, &gid, cx);
                 }));
             if crate::art::rects_on() {
                 btn = btn.relative().child(crate::art::probe_rect(rect_name));
@@ -717,3 +705,28 @@ mod tests {
     }
 
 }
+
+fn press_revoke(this: &mut Backplane, gid: &str, cx: &mut Context<Backplane>) {
+    let armed = ARMED_REVOKE.with(|a| a.borrow().as_ref().filter(|(id, _)| id == gid).map(|(_, at)| *at));
+    if let Some(at) = armed {
+        if crate::screens::confirm::early(at) { return }
+
+        ARMED_REVOKE.with(|a| *a.borrow_mut() = None);
+        clear_refusal(&format!("grant:{gid}"));
+        let _ = this.tx.try_send(Command::Rpc(
+            "approval.grants.revoke".into(),
+            Secret(json!({"id": gid})),
+            "approval-grant-revoke",
+        ));
+    } else {
+        ARMED_REVOKE.with(|a| *a.borrow_mut() = Some((gid.to_string(), std::time::Instant::now())));
+    }
+    cx.notify();
+}
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_settings_grant, |a, cx, rx| {
+    press_revoke(a, "grant", cx);
+    press_revoke(a, "grant", cx);
+    assert!(rx.try_recv().is_err());
+});

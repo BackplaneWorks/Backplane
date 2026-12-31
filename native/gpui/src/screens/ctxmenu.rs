@@ -10,10 +10,10 @@ use serde_json::Value;
 pub struct Item { pub label: String, pub action: String, pub value: String, pub confirm: bool, /** what an armed item says it does, the hub's words (a bot's Delete bot: what goes with it); "" for none */ pub note: String }
 #[derive(Clone, Debug)]
 pub struct Menu { pub at: Point<Pixels>, pub items: Vec<Item>, /// the item whose confirming click is awaited
-    pub armed: Option<usize>, /// the probe ids of its entries are `<probe>:<label>` ("ctx" unless the opener names its own, e.g. "run-on")
+    pub armed: Option<usize>, pub armed_at: Option<std::time::Instant>, /// the probe ids of its entries are `<probe>:<label>` ("ctx" unless the opener names its own, e.g. "run-on")
     pub probe: &'static str, /// the highlighted row: Up/Down/Home/End move it, the pointer over a row puts it there, Enter or Space takes it
     pub cur: Option<usize>, pub scroll: ScrollHandle }
-impl Menu { pub fn new(at: Point<Pixels>, items: Vec<Item>, probe: &'static str) -> Self { Menu { at, items, armed: None, probe, cur: None, scroll: ScrollHandle::new() } } }
+impl Menu { pub fn new(at: Point<Pixels>, items: Vec<Item>, probe: &'static str) -> Self { Menu { at, items, armed: None, armed_at: None, probe, cur: None, scroll: ScrollHandle::new() } } }
 
 /// A key that moves a menu's highlight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -420,8 +420,10 @@ pub fn press(m: &mut Menu, i: usize, data: &Value) -> Step {
     let send = Some(Command::Action(it.action.clone(), it.value.clone()));
     if it.confirm && m.armed != Some(i) {
         m.armed = Some(i);
+        m.armed_at = Some(std::time::Instant::now());
         return Step { send: if it.action == "row-delete" { send } else { None }, close: false };
     }
+    if it.confirm && m.armed_at.is_some_and(super::confirm::early) { return Step { send: None, close: false } }
     if it.action == "row-delete" && raw_id(&string(&data["deleting"], "id")) != raw_id(&it.value) { return Step { send, close: false } }
     Step { send, close: true }
 }
@@ -510,6 +512,7 @@ mod tests {
         // the terminals open in it are named, for this thread only
         for (d, want) in [(r#"{"deleting":{"id":"http://h:1|t7","terms":2}}"#, "2 terminals in it are closed too. Click again to delete"), (r#"{"deleting":{"id":"http://h:1|t7","terms":1}}"#, "1 terminal in it is closed too. Click again to delete"), (r#"{"deleting":{"id":"http://h:1|t7","terms":0}}"#, "Click again to delete"), (r#"{"deleting":{"id":"http://h:1|t8","terms":2}}"#, "Click again to delete"), ("{}", "Click again to delete")] { assert_eq!(shown_armed_label(&with_terms(&m.items[del], &j(d))), want) }
         let armed = j(r#"{"deleting":{"id":"http://h:1|t7"}}"#);
+        m.armed_at = None;
         let s2 = press(&mut m, del, &armed); assert_eq!(sent(&s2.send), Some(("row-delete".into(), "http://h:1|t7".into()))); assert!(s2.close, "the second click deletes and shuts the menu");
         // the hub forgot the armed delete in between (a sidebar page): the click arms it again, the menu stays
         let mut m2 = Menu { armed: Some(del), ..Menu::new(Point::default(), thread_items(&t, "p1"), "ctx") };
@@ -519,6 +522,7 @@ mod tests {
         // a project's Remove asks in the menu, the hub hears only the second click
         let mut p = Menu::new(Point::default(), project_items_on("p1", &Value::Null), "ctx");
         let s = press(&mut p, 5, &Value::Null); assert!(s.send.is_none() && !s.close); assert_eq!(armed_label(&p.items[5]), "Click again to remove"); p.items[5].note = RUNS.into(); assert_eq!(shown_armed_label(&p.items[5]), "Click again to remove it and stop its agents and their commands"); assert!(disarm(&p).is_none());
+        p.armed_at = None;
         let s = press(&mut p, 5, &Value::Null); assert_eq!(sent(&s.send), Some(("proj-remove".into(), "p1".into()))); assert!(s.close);
         // any other item does what it says at once
         let mut m3 = Menu::new(Point::default(), thread_items(&t, "p1"), "ctx"); let s = press(&mut m3, 0, &Value::Null); assert!(s.close && sent(&s.send).unwrap().0 == "row-pin");
@@ -535,4 +539,12 @@ mod tests {
         assert!(parent_choices(&d, "p1", "zz").is_empty() && parent_choices(&d, "p9", "a").is_empty());
         let it = thread_items(&j(r#"{"id":"h|b","depth":1}"#), "p1"); let m = it.iter().find(|i| i.action == LOCAL_MOVE).unwrap(); assert_eq!(m.value, "b|p1");
     }
+}
+
+#[core::prelude::v1::test]
+fn r154_double_click() {
+    let mut menu = Menu::new(Point::default(), project_items_on("p1", &Value::Null), "ctx");
+    let i = menu.items.iter().position(|v| v.action == "proj-remove").unwrap();
+    assert!(press(&mut menu, i, &Value::Null).send.is_none());
+    assert!(press(&mut menu, i, &Value::Null).send.is_none());
 }
