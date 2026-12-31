@@ -1163,7 +1163,7 @@ fn design_desktop(local: bool, client: &Value, id: u64) -> Option<u64> {
 
 const HUB_OWNED_KEYS: &[&str] = &[
     "designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage",
-    "subLog", "subView", "liveText", "liveParas", "incoming", "memory", "noOverlay",
+    "subLog", "subView", "liveText", "liveParas", "incoming", "compacting", "memory", "noOverlay",
 ];
 
 #[cfg(test)]
@@ -1449,6 +1449,8 @@ impl Hub {
         // the person's messages the hub took and the thread's agent has not logged yet, on the newest page only (present/thread.rs)
         if let (Some(th), true, 0) = (shown.as_deref(), has_page, before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
+        // its agent compacts the conversation: the Working row's word
+        if let (Some(th), true, Some(o)) = (shown.as_deref(), has_page, params.as_object_mut()) { if self.is_compacting(th) { o.insert("compacting".into(), json!(true)); } }
         if let (true, Some(o)) = (has_page && !paras.is_empty(), params.as_object_mut()) { o.insert("liveParas".into(), paras.iter().map(|(id, text)| json!({"id": id, "text": text})).collect()); }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
         let has_sub_log = sub_log_ready.is_some();

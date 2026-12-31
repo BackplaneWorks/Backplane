@@ -1415,9 +1415,10 @@ fn paras_entry(id: &str, text: &str, blocks: Vec<Value>) -> Value {
     json!({"id": id, "kind": "assistant", "text": text, "blocks": blocks, "images": [], "stamp": "", "partial": true})
 }
 
-fn working_entry_for(thread: &str) -> Value {
-    static WORKING_BLOCKS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Array(md_blocks("Working")));
-    json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": WORKING_BLOCKS.clone(), "images": [], "stamp": ""})
+/// `compacting`: the agent sums up its conversation, which can take minutes. The window draws the word, in its language, where it is another than "Working".
+fn working_entry_for(thread: &str, compacting: bool) -> Value {
+    static BLOCKS: std::sync::LazyLock<[Value; 2]> = std::sync::LazyLock::new(|| ["Working", "Compacting"].map(|w| Value::Array(md_blocks(w))));
+    json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": if compacting { "Compacting" } else { "Working" }, "blocks": BLOCKS[usize::from(compacting)].clone(), "images": [], "stamp": ""})
 }
 
 /// Fast single-pass 128-bit hash of a byte slice (word-at-a-time mixer, matching `fingerprint_rows`).
@@ -2383,6 +2384,7 @@ pub(super) fn thread_with_projects(
         }
     };
 
+    let compacting = params["compacting"] == true;
     let has_incoming = params["incoming"].as_array().is_some_and(|a| !a.is_empty());
     let cache_lookup = if !has_incoming {
         let rows_fp = match precomputed_fp {
@@ -2507,7 +2509,7 @@ pub(super) fn thread_with_projects(
         let mut tail = Vec::with_capacity(cached.tail_entries.len() + paras.len() + usize::from(running));
         tail.extend(cached.tail_entries.iter().cloned());
         tail.extend(paras);
-        if running { tail.push(std::sync::Arc::new(working_entry_for(thread))); }
+        if running { tail.push(std::sync::Arc::new(working_entry_for(thread, compacting))); }
         let entries = DeferredEntries { base_id: cached.entries_id, base: cached.entries.clone(), tail };
         if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
     };
@@ -2879,7 +2881,7 @@ pub(super) fn thread_with_projects(
                 entries.splice(at..at, paras(backend).into_iter().map(std::sync::Arc::unwrap_or_clone));
                 // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
                 if running {
-                    entries.push(working_entry_for(thread));
+                    entries.push(working_entry_for(thread, compacting));
                 }
                 (Value::Array(entries), None, push_summary, why, newest_id)
             }
@@ -3266,6 +3268,26 @@ mod tests {
         params["incoming"] = json!([{"id":"queued","text":"follow up","at":10}]);
         let ids: Vec<String> = entries(&params).iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
         assert_eq!(ids[ids.len() - 3..], ["@paras:t:1".to_string(), "queued".into(), format!("@working:{th}")]);
+    }
+    /// The agent compacts its conversation: the Working row says so on every path, every other row stays, and the word leaves with the compaction.
+    #[test] fn a_compaction_is_named_in_the_working_row_alone() {
+        let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
+        let mut st = State::new();
+        for l in std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap().lines() { st.apply_line(l); }
+        let entries = |st: &State, params: &Value| thread_object(st, "h", th, params, "").unwrap()["entries"].as_array().unwrap().clone();
+        let mut params = p["params"].clone(); params["compacting"] = json!(true);
+        assert_eq!(entries(&st, &params), entries(&st, &p["params"]), "no turn runs: no row to say it");
+        st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{th}","state":"running","at":9}}"#));
+        for incoming in [json!([]), json!([{"id":"queued","text":"follow up","at":10}])] { // the kept timeline, and the one made anew
+            let mut usual = p["params"].clone(); usual["incoming"] = incoming.clone(); params["incoming"] = incoming;
+            clear_timeline_cache_for_test();
+            for _ in 0..2 {
+                let (was, now) = (entries(&st, &usual), entries(&st, &params)); let n = was.len() - 1;
+                assert_eq!((was.len(), &was[..n]), (now.len(), &now[..n]));
+                assert_eq!((&was[n]["text"], &now[n]["text"], &was[n]["id"]), (&json!("Working"), &json!("Compacting"), &now[n]["id"]));
+                assert!(now[n]["blocks"].to_string().contains("Compacting"));
+            }
+        }
     }
     /// In a bot's chat the reply to the hub's own input is hidden once posted: its paragraphs never show.
     #[test] fn a_bots_reply_to_the_hub_shows_no_paragraphs() {
@@ -4031,7 +4053,7 @@ mod tests {
             entries_w_with_blocks_deduped(&es, None, true, false, "", &|_| false, 3000_000, Some(&utc), &|_| 0, 0, &|t, _| md_blocks(t)).unwrap()
         };
         let mut expected_running = full_running;
-        expected_running.push(working_entry_for("t-intra"));
+        expected_running.push(working_entry_for("t-intra", false));
         assert_eq!(cached_running_json, serde_json::to_string(&Value::Array(expected_running)).unwrap(), "intra-turn running split must be byte-identical to full build");
 
         // Transition to completed -> MUST still reuse intra-turn prefix base_id and match full build byte-for-byte!

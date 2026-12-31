@@ -67,6 +67,8 @@ pub struct Hub {
     /// The person's messages on their way into a thread (agents/mod.rs `deliver_k`): taken by the hub, not yet logged by the thread's agent, which
     /// logs a message only when it takes it (after an account check, behind a turn). Shown at the end of the thread meanwhile (present/thread.rs).
     incoming: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String, u64)>>>,
+    /// The threads whose agent compacts its conversation now: their "Working" row says so. Memory only, and never past the turn or the process.
+    compacts: std::sync::Mutex<std::collections::HashSet<String>>,
     pub window_bin: std::sync::OnceLock<PathBuf>,
     /// The hub's one account manager (settings/accounts_hub.rs `manager`): opened by whichever needs it first, the agents' recovery or settings::start, so neither waits on the other.
     pub voice_service: std::sync::OnceLock<Arc<crate::voice::session::Voice>>,
@@ -352,6 +354,7 @@ impl Hub {
         let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
             paras: Default::default(), news: Default::default(),
+            compacts: Default::default(),
             quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub)); crate::data::posted::Posted::open(&hub);
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
@@ -725,7 +728,7 @@ impl Hub {
             }).await;
             match wrote {
                 Ok((lines, Ok(first_idx))) => {
-                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); let mut seq = first_idx as u64 + 1; for c in &batch { hub.paras.committed(seq, &c.events); seq += c.events.len() as u64 } }
+                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); let mut seq = first_idx as u64 + 1; for c in &batch { hub.paras.committed(seq, &c.events); seq += c.events.len() as u64; hub.compacts_committed(&c.events) } }
                     let mut all: Vec<Value> = Vec::with_capacity(total_events);
                     let mut waiters: Vec<(usize, tokio::sync::oneshot::Sender<Result<u64>>)> = Vec::with_capacity(batch.len());
                     for c in batch {
@@ -1210,6 +1213,17 @@ impl Hub {
         drop(m); self.bump_views();
     }
     pub fn incoming(&self, thread: &str) -> Vec<(String, String, u64)> { lock_or_recover(&self.incoming).get(thread).cloned().unwrap_or_default() }
+    /// `thread`'s agent began or ended a compaction.
+    pub fn compacting(&self, thread: &str, on: bool) {
+        let changed = { let mut g = lock_or_recover(&self.compacts); if on { g.insert(thread.to_string()) } else { g.remove(thread) } };
+        if changed { self.bump_views() }
+    }
+    pub fn is_compacting(&self, thread: &str) -> bool { lock_or_recover(&self.compacts).contains(thread) }
+    /// A turn that is over compacts nothing. Its own line wakes the views.
+    fn compacts_committed(&self, events: &[Value]) {
+        let mut g = lock_or_recover(&self.compacts); if g.is_empty() { return }
+        for e in events { if e["$"] == "TurnChanged" && e["state"] != "running" { g.remove(e["thread"].as_str().unwrap_or("")); } }
+    }
     pub fn live_snapshot(&self) -> Vec<(String, String)> { lock_or_recover(&self.live).iter().map(|(a, b)| (a.clone(), b.clone())).collect() }
     /// The `live` frame a joining client gets: every streaming thread's text so far.
     pub fn live_frame(&self) -> Value {
