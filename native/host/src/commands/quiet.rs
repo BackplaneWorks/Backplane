@@ -77,11 +77,17 @@ fn files(root: &str, branch: &str, wt: &str, young: Duration) -> Option<u64> {
     if there {
         let (own, theirs) = s.checkout(Path::new(wt))?;
         s.config(&own.join("config.worktree"))?;
-        if theirs != common { s.repository(&theirs)?; }
+        // A linked checkout's commondir is canonical (on Windows it can have the verbatim prefix).
+        let shared = theirs == common || std::fs::canonicalize(&common).is_ok_and(|p| p == theirs);
+        if !shared { s.repository(&theirs)?; }
         let head = s.small(&own.join("HEAD"))??;
         match head.trim_end().strip_prefix("ref: ") {
             // its reflog too: git shows that one for a HEAD that has none of its own
-            Some(r) => { let b = r.strip_prefix("refs/heads/")?; s.branch(&theirs, b)?; s.lines(&theirs.join("logs/refs/heads").join(b))? }
+            Some(r) => {
+                let b = r.strip_prefix("refs/heads/")?;
+                // The assigned branch and its reflog were read above. A switch makes both branches matter.
+                if !shared || b != branch { s.branch(&theirs, b)?; s.lines(&theirs.join("logs/refs/heads").join(b))? }
+            }
             None => oid(&head)?,
         }
         s.lines(&own.join("logs/HEAD"))?;
@@ -103,6 +109,7 @@ impl Files {
     fn settled(&self, t: SystemTime) -> Option<()> { (t <= self.old).then_some(()) }
     /// The file's times, size and number; false when it is not there. None: too young, not a file, or an error.
     fn stat(&mut self, p: &Path) -> Option<bool> {
+        #[cfg(test)] tests::LOOKS.with(|v| { if let Some(paths) = v.borrow_mut().as_mut() { paths.push(p.to_owned()); } });
         use std::io::ErrorKind::{NotADirectory, NotFound};
         let gone = |e: &std::io::Error| matches!(e.kind(), NotFound | NotADirectory);
         let m = match std::fs::metadata(p) {
@@ -179,6 +186,23 @@ mod tests {
         let d = crate::plat::tmp::dir(&format!("quiet-{name}"));
         sh(&d, &["init", "-q", "-b", "main"]); commit(&d, "f", "a");
         let wt = format!("{}/.backplane/worktrees/w1", d.display()); sh(&d, &["worktree", "add", "-q", "-b", "w1", &wt]); commit(Path::new(&wt), "b", "b"); (d, wt)
+    }
+    thread_local! { pub(super) static LOOKS: std::cell::RefCell<Option<Vec<PathBuf>>> = const { std::cell::RefCell::new(None) }; }
+    #[test]
+    fn one_look_per_branch_and_reflog() {
+        let (d, wt) = repo("once");
+        for switched in [false, true] {
+            if switched { sh(Path::new(&wt), &["switch", "-c", "other"]) }
+            LOOKS.set(Some(vec![]));
+            let got = files(d.to_str().unwrap(), "w1", &wt, Duration::ZERO);
+            let paths = LOOKS.take().unwrap();
+            assert!(got.is_some());
+            for dir in [".git/refs/heads", ".git/logs/refs/heads"] {
+                let count = |b: &str| paths.iter().filter(|p| p.ends_with(Path::new(dir).join(b))).count();
+                assert_eq!(count("w1"), 1, "{dir}");
+                assert_eq!(count("other"), usize::from(switched), "{dir}");
+            }
+        }
     }
     fn at_once() -> Quiet { Quiet::at_once() }
     fn programs(r: &str, wt: &str) -> usize { git::started(r).len() + git::started(wt).len() }
