@@ -3,6 +3,7 @@
 // All dynamic text uses textContent (never innerHTML).
 
 import type { ViewerHostApi } from "../app";
+import { isImeEvent } from "../dom";
 import { t } from "../i18n";
 
 export interface PaneHandle {
@@ -140,7 +141,7 @@ export function mountReviewPane(
   const list = el("div");
   list.style.display = "contents";
   input.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || ev.isComposing) return;
+    if (ev.key !== "Escape" || isImeEvent(ev)) return;
     ev.stopPropagation();
     ev.preventDefault();
     input.value = "";

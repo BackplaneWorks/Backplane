@@ -1,4 +1,5 @@
 import { imageTokens, lostImages } from "./image-tokens";
+import { isImeEvent } from "./dom";
 // Reference pills in the message box (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, `$skill`). The box stays a textarea and its text stays `$name` (so typing, the input method,
 // undo, copy, cut and paste are the browser's own); while the draft has a pill, a layer behind the box draws the same text
 // with the pills' boxes and colours and the box's own text is transparent. The rules (which word is a pill, the word being
@@ -175,7 +176,7 @@ export class ComposerPills {
 
   /** Left and Right cross a pill in one step. */
   private keydown(e: KeyboardEvent): void {
-    if (this.composing || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (this.composing || isImeEvent(e) || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     const t = this.textarea;
     const start = t.selectionStart ?? 0;

@@ -2,10 +2,10 @@ import { sidebarDesign, designFiles, type DesignFiles, type DesignPaths } from "
 import { PressOnce } from "./press-once";
 import { closeOutside } from "./backdrop";
 import type { Params, Plain, Sent } from "./methods";
-import { pathIcon } from "./dom";
+import { isImeEvent, pathIcon, safeSlice } from "./dom";
 import { openEditor, opensProgram } from "./editor";
 import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
-import {connectKeys,matchesKey,refreshKeys,shortcut} from "./keybinds";
+import {connectKeys,isAltGr,matchesKey,refreshKeys,shortcut,shortcutKey} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
 // Unified top bar (breadcrumb, STATE dot+word, Pin/Settle with icons, command box, gear),
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
@@ -133,7 +133,7 @@ export { renderCloudCostCard } from "./cloud-cost-card";
 export { CHANGE_EVENT, isStreamerOn, setStreamer } from "./streamer";
 export { clampNotifyVolume } from "./notify-sound";
 export { formatArgValue } from "./bot-tasks";
-export { el } from "./dom";
+export { el, isAltGr, isImeEvent, isMac, shortcutKey } from "./dom";
 export { formatCloudProgress, isSafeAuthUrl, parseLocalePref, parseThemePref, resolveTheme } from "./prefs-model";
 export { makeProviderMarkSvg, makeToolLogo, providerBadge } from "./provider-mark";
 export { shieldIcon } from "./sandbox";
@@ -1237,7 +1237,7 @@ function mountApp(): void {
     onReplyEntry: (entry) => {
       // feature `reply`: the hub keeps the desktop's <in_reply_to> block (docs/PHONE-DATA.md); an older hub: the first line quoted in the draft
       if (!hub.hasFeature("reply")) {
-        const firstLine = (entry.text || "").split("\n")[0]?.slice(0, 100) ?? "";
+        const firstLine = safeSlice((entry.text || "").split("\n")[0] ?? "", 100);
         if (firstLine) composer.prependDraft(`> ${firstLine}\n`);
         return;
       }
@@ -3636,7 +3636,7 @@ function mountApp(): void {
   /** Reply on a message (feature `reply`): the message the composer's strip answers, for the selected thread only. */
   let replying: { id: string; text: string; role: "user" | "assistant" } | null = null;
   function replyLine(t0: string): string {
-    return (t0.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "").slice(0, 200);
+    return safeSlice(t0.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "", 200);
   }
   function startReply(r: { id: string; text: string; role: "user" | "assistant" } | null): void {
     replying = r;
@@ -3658,12 +3658,16 @@ function mountApp(): void {
   const sentOnce = new SentOnce(typeof window !== "undefined" ? window.localStorage : null, page);
   void claimLeft(sentOnce, page, navigator.locks, window.sessionStorage).then((left) => {
     for (const u of left) {
-      const here = u.thread === selectedThreadId;
-      const text = draftWithEdit(here ? composer.getDraft() : draftStore.get(u.thread), u.text);
-      draftStore.set(u.thread, text);
-      if (here) composer.setDraft(text, false, false);
-      // the thread may have been drawn already, with the message in it
-      seenByHub(u.thread, threadCache.get(u.thread)?.entries ?? []);
+      const apply = () => {
+        const here = u.thread === selectedThreadId;
+        const text = draftWithEdit(here ? composer.getDraft() : draftStore.get(u.thread), u.text);
+        draftStore.set(u.thread, text);
+        if (here) composer.setDraft(text, false, false);
+        // the thread may have been drawn already, with the message in it
+        seenByHub(u.thread, threadCache.get(u.thread)?.entries ?? []);
+      };
+      if (u.thread === selectedThreadId) composer.afterComposition(apply);
+      else apply();
     }
   }, () => { /* the words stay where they are, for the next page */ });
   const outgoing = new Outgoing();
@@ -3784,18 +3788,23 @@ function mountApp(): void {
       const here = threadId === selectedThreadId;
       if (outgoing.remove(s.clientId) && here) chat.removeEntry(`local-${s.clientId}`);
       if (here) composer.clearError();
-      if (here ? composer.holds(s.text, s.parts) : draftStore.get(threadId).trim() === s.text && holdsParts(draftStore.getAttachments(threadId), s.parts)) {
-        draftStore.clear(threadId);
-        if (!here) continue;
-        composer.setAttachments([]);
-        composer.setDraft("", false);
-        if (replying?.id === s.reply) startReply(null);
-        continue;
-      }
-      const rest = withoutLeft(here ? composer.getDraft() : draftStore.get(threadId), s);
-      if (rest === null) continue;
-      draftStore.set(threadId, rest);
-      if (here) composer.setDraft(rest, false);
+      const reconcileDraft = () => {
+        const nowHere = threadId === selectedThreadId;
+        if (nowHere ? composer.holds(s.text, s.parts) : draftStore.get(threadId).trim() === s.text && holdsParts(draftStore.getAttachments(threadId), s.parts)) {
+          draftStore.clear(threadId);
+          if (!nowHere) return;
+          composer.setAttachments([]);
+          composer.setDraft("", false);
+          if (replying?.id === s.reply) startReply(null);
+          return;
+        }
+        const rest = withoutLeft(nowHere ? composer.getDraft() : draftStore.get(threadId), s);
+        if (rest === null) return;
+        draftStore.set(threadId, rest);
+        if (nowHere) composer.setDraft(rest, false);
+      };
+      if (here) composer.afterComposition(reconcileDraft);
+      else reconcileDraft();
     }
   }
 
@@ -4362,8 +4371,8 @@ function mountApp(): void {
   });
 
   window.addEventListener("keydown", (e) => {
-    const key = e.key.toLowerCase();
-    if(e.defaultPrevented||e.isComposing)return;
+    const key = shortcutKey(e);
+    if(e.defaultPrevented||isImeEvent(e)||isAltGr(e))return;
     if(!settings.isOpen()&&!palette.isOpen()&&!(e.target instanceof Element&&e.target.closest(".cm-editor,.xterm"))){
       if (matchesKey(e, "new-project", "secondary-alt-p")) {
         e.preventDefault();

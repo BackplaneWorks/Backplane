@@ -6,6 +6,7 @@
 // - Crew tab: Uberbot (Bub), full Bots list with status words, Rooms list with `+` in each small head
 // - Foot Crew dock: 1-row Bub cat + name + status word + named/worded crew summary above Connected footer
 import { t, trs } from "./i18n";
+import { isImeEvent } from "./dom";
 import { MachineSwitch } from "./machine-switch";
 import { needPress, parseNeed, type NeedAction } from "./swarm-need";
 import type { FleetInfo, HomeInfo, PresenceArg, PresenceInfo } from "./ws";
@@ -1261,7 +1262,7 @@ export class SidebarView {
       if (this.crewOpen && !this.crewEl.contains(e.target as Node)) { this.crewOpen = false; this.renderCrewTop(); }
     });
     window.addEventListener("keydown", (e) => {
-      if (this.crewOpen && e.key === "Escape") { this.crewOpen = false; this.renderCrewTop(); }
+      if (this.crewOpen && !isImeEvent(e) && e.key === "Escape") { this.crewOpen = false; this.renderCrewTop(); }
     });
 
     const footer = document.createElement("div");
@@ -2006,7 +2007,7 @@ export class SidebarView {
       if (!pop.contains(ev.target as Node)) this.closeCrewMenu();
     };
     const onKey = (ev: KeyboardEvent): void => {
-      if (ev.key === "Escape") this.closeCrewMenu();
+      if (!isImeEvent(ev) && ev.key === "Escape") this.closeCrewMenu();
     };
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);
@@ -3436,6 +3437,7 @@ export class SidebarView {
                     else this.render();
                   };
                   inp.addEventListener("keydown", (ev) => {
+                    if (isImeEvent(ev)) return;
                     if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
                     else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
                   });
@@ -3466,6 +3468,7 @@ export class SidebarView {
                       else this.render();
                     };
                     inp.addEventListener("keydown", (ev) => {
+                      if (isImeEvent(ev)) return;
                       if (ev.key === "Enter") { ev.preventDefault(); finish(true); }
                       else if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
                     });
@@ -3723,7 +3726,7 @@ export class SidebarView {
       };
       head.addEventListener("click", () => toggleFold());
       head.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleFold(); }
+        if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggleFold(); }
       });
 
       // Vertical drag-and-drop reordering of the 3 stacked pane headers

@@ -4,6 +4,7 @@
 // - mountPopoutWindow: the popped-out window itself: one viewer pane filling the window, on its own hub connection.
 
 import { t } from "./i18n";
+import { shortcutKey } from "./dom";
 import { CHANGE_EVENT, STORAGE_KEY, isStreamerOn } from "./streamer";
 import type { HubClient } from "./ws";
 import {
@@ -439,7 +440,7 @@ export function runPopoutWindow(
   });
   window.addEventListener("keydown", (e) => {
     // Ctrl/Cmd+W closes the window anyway; Escape is the viewer's own (probe, menus)
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "D" || e.key === "d")) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && shortcutKey(e) === "d") {
       e.preventDefault();
       if (ownerAlive) {
         ending = true;

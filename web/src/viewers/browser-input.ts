@@ -1,3 +1,5 @@
+import { isAltGr, isMac, shortcutKey } from "../dom";
+
 // Pure coordinate mapping and input-serialization helpers for the web Browser pane.
 // Mirrors mobile/ios/Backplane/DataViewer.swift (0..1000 click mapping on object-fit:contain
 // frame + scroll scaling + serialized op queue).
@@ -174,21 +176,14 @@ export function parseBrowserTabs(raw: string): { url: string; tabs: BrowserTabIt
 
 export function mapKeyToBrowserOp(e: {
   key: string;
+  code?: string;
   ctrlKey?: boolean;
   metaKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
-}): { op: "type"; text: string } | { op: "press"; key: string } | null {
+  getModifierState?: (k: string) => boolean;
+}, onMac = isMac): { op: "type"; text: string } | { op: "press"; key: string } | null {
   const mod = Boolean(e.ctrlKey || e.metaKey);
-  if (mod && !e.altKey) {
-    const k = e.key.toLowerCase();
-    if (k === "a") return { op: "press", key: "ControlOrMeta+a" };
-    if (k === "c") return { op: "press", key: "ControlOrMeta+c" };
-    if (k === "x") return { op: "press", key: "ControlOrMeta+x" };
-    if (k === "z") return { op: "press", key: e.shiftKey ? "Shift+ControlOrMeta+z" : "ControlOrMeta+z" };
-    if (k === "y") return { op: "press", key: "ControlOrMeta+y" };
-    return null;
-  }
   const named = new Set([
     "Enter",
     "Backspace",
@@ -204,8 +199,22 @@ export function mapKeyToBrowserOp(e: {
     "PageUp",
     "PageDown",
   ]);
+  const printable = e.key.length > 0 && !named.has(e.key) && Array.from(e.key).length === 1;
+  // AltGr types @ { [ ] } \ | € ~ on many layouts, and Option does on a Mac. Alt with a letter elsewhere is the browser's own menu key: not typed.
+  if (printable && (isAltGr(e, onMac) || (!mod && e.altKey && onMac))) {
+    return { op: "type", text: e.key };
+  }
+  if (mod && !e.altKey) {
+    const k = shortcutKey(e);
+    if (k === "a") return { op: "press", key: "ControlOrMeta+a" };
+    if (k === "c") return { op: "press", key: "ControlOrMeta+c" };
+    if (k === "x") return { op: "press", key: "ControlOrMeta+x" };
+    if (k === "z") return { op: "press", key: e.shiftKey ? "Shift+ControlOrMeta+z" : "ControlOrMeta+z" };
+    if (k === "y") return { op: "press", key: "ControlOrMeta+y" };
+    return null;
+  }
   if (named.has(e.key)) return { op: "press", key: e.key };
-  if (!mod && !e.altKey && e.key.length === 1) {
+  if (!mod && !e.altKey && printable) {
     return { op: "type", text: e.key };
   }
   return null;

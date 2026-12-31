@@ -3,6 +3,7 @@
 // All tab order, badges, counts, and rows come from the hub's `mgmt.*` and `kicad.checks.*`
 // info frames; clicking a tab calls `mgmt.panel { project, toggle }` and opens the panel.
 import type { Family } from "./methods";
+import { isImeEvent } from "./dom";
 import { t, trs } from "./i18n";
 import { kicadIcon, kicadLabel, type KicadIconName } from "./viewers/kicad-icons";
 import {
@@ -749,7 +750,7 @@ export class MgmtStrip {
       if (!menu.contains(e.target as Node)) this.closeBomContextMenu();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") this.closeBomContextMenu();
+      if (!isImeEvent(e) && e.key === "Escape") this.closeBomContextMenu();
     };
     window.addEventListener("mousedown", onDown, true);
     window.addEventListener("keydown", onKey, true);

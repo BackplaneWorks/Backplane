@@ -2,6 +2,7 @@
 // Plain text messages persist in localStorage with a stable `clientId` idempotency key so a
 // hub restart, socket drop, or thread switch never silently loses a message or leaves a fake-sent bubble.
 import { HubRpcError } from "./ws";
+import { safeSlice } from "./dom";
 import type { EntryItem } from "./chat";
 
 export interface OutboxReply {
@@ -34,7 +35,7 @@ export function isTransientSendError(err: unknown): boolean {
 function firstLine(text: string): string {
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
-    if (trimmed) return trimmed.slice(0, 200);
+    if (trimmed) return safeSlice(trimmed, 200);
   }
   return "";
 }

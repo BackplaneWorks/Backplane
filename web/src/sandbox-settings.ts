@@ -1,5 +1,6 @@
 // Settings → Agents → Sandbox (moved to its own module so app.js keeps only SandboxBadge).
 import { sandboxFolds } from "./sandbox-folds";
+import { isImeEvent } from "./dom";
 import { trs } from "./i18n";
 import { shieldIcon, type SandboxAct, type SandboxButton, type SandboxPage, type SandboxRow } from "./sandbox";
 
@@ -139,7 +140,7 @@ export class SandboxSettings {
       input.setAttribute("data-sbx-field", f.name);
       input.setAttribute("data-testid", "sandbox-field-" + f.name);
       input.addEventListener("input", () => { this.typed[f.name] = input.value; });
-      input.addEventListener("keydown", (e) => { if (e.key === "Enter" && r.buttons?.[0]) { e.preventDefault(); void this.press(r.buttons[0], r); } });
+      input.addEventListener("keydown", (e) => { if (!isImeEvent(e) && e.key === "Enter" && r.buttons?.[0]) { e.preventDefault(); void this.press(r.buttons[0], r); } });
       info.appendChild(input);
     }
     row.appendChild(info);

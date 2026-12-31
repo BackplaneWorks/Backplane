@@ -1,4 +1,6 @@
 import type { Family } from "./methods";
+import { isAltGr, isImeEvent, isMac as mac, shortcutKey } from "./dom";
+export { isAltGr, shortcutKey };
 export interface Binding {
   id: string;
   title: string;
@@ -32,7 +34,6 @@ interface Snapshot {
 type Rpc = (method: Family<"keybinds">, params: object) => Promise<unknown>;
 let rpc: Rpc;
 let state: Snapshot = { rows: [], status: {}, at: 0 };
-const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 function parts(s: string) {
   if (s === "-") return ["-"];
   return s.endsWith("--") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
@@ -63,11 +64,7 @@ function chord(s: string) {
     .sort()
     .join("-");
 }
-function pressed(e: KeyboardEvent) {
-  // Option+P can arrive as π on macOS. Use the letter for modified
-  // commands only, never for characters typed with Option or AltGr.
-  const physical = e.metaKey && e.altKey && /^Key[A-Z]$/.test(e.code);
-  const key = (physical ? e.code.slice(3) : e.key).toLowerCase().replace("arrow", "").replace(" ", "space");
+function pressedWithKey(e: KeyboardEvent, key: string) {
   return [
     e.metaKey && "super",
     e.ctrlKey && "ctrl",
@@ -78,11 +75,20 @@ function pressed(e: KeyboardEvent) {
     .filter(Boolean)
     .join("-");
 }
+
+function pressed(e: KeyboardEvent) {
+  return pressedWithKey(e, shortcutKey(e));
+}
 export function matchesKey(e: KeyboardEvent, id: string, fallback: string) {
-  return (
-    chord(pressed(e)) ===
-    chord(state.rows.find((r) => r.id === id)?.key ?? fallback)
-  );
+  if (isAltGr(e)) return false;
+  const target = chord(state.rows.find((r) => r.id === id)?.key ?? fallback);
+  if (chord(pressed(e)) === target) return true;
+  // Digit row fallback (e.g. French AZERTY unshifted & é " ' ( - è _ ç à): typed key wins first, digit also matches.
+  const code = e.code ?? "";
+  if (/^Digit[0-9]$/.test(code) && e.key !== code.slice(5)) {
+    return chord(pressedWithKey(e, code.slice(5))) === target;
+  }
+  return false;
 }
 export function shortcut(id: string, fallback?: string) {
   const row = state.rows.find((r) => r.id === id);
@@ -487,6 +493,7 @@ export function keybindPage(translate: (label: string) => string) {
     }
     search.oninput = filter;
     search.onkeydown = (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "ArrowDown" || e.key === "Enter") {
         e.preventDefault();
         focusRow(0);
@@ -504,7 +511,7 @@ export function keybindPage(translate: (label: string) => string) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!rec || !root.isConnected) return;
+      if (!rec || !root.isConnected || isImeEvent(e)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       if (e.key === "Escape") {
@@ -516,7 +523,7 @@ export function keybindPage(translate: (label: string) => string) {
           ?.focus({ preventScroll: true });
         return;
       }
-      if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) {
+      if (["Meta", "Control", "Alt", "Shift", "AltGraph"].includes(e.key)) {
         taken = undefined;
         error = "";
         held = display(pressed(e).split("-").slice(0, -1).join("-")) + " + …";

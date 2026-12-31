@@ -1,4 +1,5 @@
 import { mediaCopyButton } from "../media-copy";
+import { isImeEvent } from "../dom";
 // One player for video and audio, inline in the chat and in the Files viewer: play/pause, a scrub bar with the buffered span,
 // elapsed / total, mute and volume, loop, speed, picture-in-picture, fullscreen and "open in the viewer". The element is the
 // browser's own <video>/<audio> (the hub answers ranges, so a seek fetches only what it needs); only the controls are ours.
@@ -314,7 +315,7 @@ export function mountMediaPlayer(o: MediaPlayerOptions): MediaPlayerHandle {
   if (o.kind === "video") stage.addEventListener("dblclick", fullscreen);
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (isImeEvent(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     const tgt = e.target as HTMLElement | null;
     // the sliders keep their own arrows; a button keeps Space/Enter
     if (tgt instanceof HTMLInputElement && e.key.startsWith("Arrow")) return;

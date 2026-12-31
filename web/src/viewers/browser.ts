@@ -3,6 +3,7 @@
 // `{"t":"shot","bot":<thread>,"n":N}` pushes, and drives the page via the hub's `browser` RPC.
 
 import { refusedLine, t } from "../i18n";
+import { isImeEvent } from "../dom";
 import type { ViewerHostApi } from "../app";
 import type { PaneHandle } from "./panes";
 import {
@@ -122,6 +123,7 @@ export function mountBrowserPane(
     urlInput.select();
   });
   urlInput.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (e.key === "Escape") {
       e.stopPropagation();
       urlInput.blur();
@@ -160,6 +162,7 @@ export function mountBrowserPane(
   document.addEventListener("pointerdown", dismiss);
   document.addEventListener("focusin", dismiss);
   navBar.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (!more.hidden && e.key === "Escape") {
       e.stopPropagation();
       setMore(false);
@@ -446,7 +449,7 @@ export function mountBrowserPane(
 
   sendTextBtn.addEventListener("click", flushTypedText);
   keysInput.addEventListener("keydown", (e) => {
-    if (offline || (!driving && !keyTakesOver(e.key))) return;
+    if (isImeEvent(e) || offline || (!driving && !keyTakesOver(e.key))) return;
     // Tab sends a remote Tab. Shift+Tab leaves this field for the other controls.
     if (e.key === "Tab" && e.shiftKey) return;
     if (e.key === "Enter") {

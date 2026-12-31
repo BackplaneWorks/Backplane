@@ -1,6 +1,7 @@
 // The OS sandbox on the web: Settings → Agents → Sandbox (the hub's rows, `sandbox.page`) and a thread's shield badge with
 // its inspection popover (`sandbox.thread`). The hub decides every word and every state; this file only draws them.
 import { trs } from "./i18n";
+import { isImeEvent } from "./dom";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SHIELD = "M 20 13 C 20 18 16.5 20.5 12.34 21.95 A 1 1 0 0 1 11.67 21.94 C 7.5 20.5 4 18 4 13 L 4 6 A 1 1 0 0 1 5 5 C 7 5 9.5 3.8 11.24 2.28 A 1.17 1.17 0 0 1 12.76 2.28 C 14.51 3.81 17 5 19 5 A 1 1 0 0 1 20 6 Z";
@@ -102,7 +103,7 @@ export class SandboxBadge {
     });
     this.pop.addEventListener("click", (e) => e.stopPropagation());
     document.addEventListener("click", () => this.close());
-    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && this.isOpen()) { this.close(); this.btn.focus(); } });
+    document.addEventListener("keydown", (e) => { if (!isImeEvent(e) && e.key === "Escape" && this.isOpen()) { this.close(); this.btn.focus(); } });
   }
 
   isOpen(): boolean { return !this.pop.classList.contains("bp-hidden"); }

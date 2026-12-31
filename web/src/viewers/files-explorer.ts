@@ -1,4 +1,5 @@
 import { mediaCopyButton } from "../media-copy";
+import { isImeEvent, shortcutKey } from "../dom";
 import { editorButton, openEditor, opensProgram } from "../editor";
 // The Files page: a side explorer (tree, git badges, fuzzy filter, keys, context menu, drag-out) beside the file it opened, in the
 // viewer that suits it: code and text in CodeMirror (lazy /assets/editor.js) with Save, Find/Replace and a git Diff; Markdown rendered;
@@ -329,6 +330,7 @@ export function mountFilesExplorer(
     inp.addEventListener("input", check);
     inp.addEventListener("keydown", (e) => {
       e.stopPropagation();
+      if (isImeEvent(e)) return;
       if (e.key === "Enter") { if (!check()) commit(inp.value.trim()); }
       else if (e.key === "Escape") { editing = null; drawTree(); tree.focus(); }
     });
@@ -366,7 +368,7 @@ export function mountFilesExplorer(
 
   // ---------------------------------------------------------------- keys
   tree.addEventListener("keydown", (e) => {
-    if (editing) return;
+    if (editing || isImeEvent(e)) return;
     const i = flat.findIndex((f) => f.path === sel);
     const row = flat[i];
     const go = (j: number) => { const r = flat[Math.max(0, Math.min(flat.length - 1, j))]; if (r) select(r.path); };
@@ -426,6 +428,7 @@ export function mountFilesExplorer(
     }, 60);
   });
   filterIn.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (e.key === "Escape") { filterIn.value = ""; filter = ""; drawTree(); tree.focus(); }
     else if (e.key === "ArrowDown") { e.preventDefault(); tree.focus(); if (flat[0]) select(flat[0].path); }
     else if (e.key === "Enter") { e.preventDefault(); const r = flat.find((f) => f.path === sel) ?? flat[0]; if (r && !r.dir) void open(r.path, 0, false).then(() => { if (r.path && filter) void reveal(r.path); }); }
@@ -458,6 +461,7 @@ export function mountFilesExplorer(
     menu.style.top = `${Math.max(4, Math.min(y - box.top, box.height - mh - 6))}px`;
     buttons.find((b) => !b.disabled)?.focus();
     menu.onkeydown = (e) => {
+      if (isImeEvent(e)) return;
       const live = buttons.filter((b) => !b.disabled);
       const k = live.indexOf(document.activeElement as HTMLButtonElement);
       if (e.key === "ArrowDown") { live[(k + 1) % live.length]?.focus(); e.preventDefault(); }
@@ -572,7 +576,7 @@ export function mountFilesExplorer(
     const row = el("div", "bp-fx-cacts"); row.append(no, yes);
     confirmBox.append(msg, row);
     confirmBox.hidden = false;
-    confirmBox.onkeydown = (e) => { if (e.key === "Escape") no.click(); };
+    confirmBox.onkeydown = (e) => { if (!isImeEvent(e) && e.key === "Escape") no.click(); };
     yes.focus();
   }
 
@@ -1140,10 +1144,11 @@ export function mountFilesExplorer(
     if (e.target instanceof Element && e.target.closest(".cm-editor, input, textarea, [contenteditable=true]")) {
       e.stopPropagation();
     }
-    if (e.defaultPrevented || e.isComposing || e.shiftKey || e.altKey) return;
+    if (e.defaultPrevented || isImeEvent(e) || e.shiftKey || e.altKey) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
-    if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); const d = docs[active]; if (d && editor) void saveDoc(d); }
-    if (mod && e.key.toLowerCase() === "w" && docs[active]) { e.preventDefault(); closeDoc(active); }
+    const k = shortcutKey(e);
+    if (mod && k === "s") { e.preventDefault(); const d = docs[active]; if (d && editor) void saveDoc(d); }
+    if (mod && k === "w" && docs[active]) { e.preventDefault(); closeDoc(active); }
   };
   root.addEventListener("keydown", onKey);
   const beforeUnload = (e: BeforeUnloadEvent) => { if (docs.some((d) => d.dirty) && !opensProgram()) { e.preventDefault(); e.returnValue = ""; } };

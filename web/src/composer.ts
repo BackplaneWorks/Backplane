@@ -1,4 +1,4 @@
-import { pathIcon } from "./dom";
+import { isImeEvent, pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { preparePicture } from "./image-upload";
 import { pictureKey, type PictureUpload } from "./picture-uploads";
@@ -182,6 +182,9 @@ export class ComposerView {
   private planBarEl: HTMLElement;
   private fileInput: HTMLInputElement;
   private textarea: HTMLTextAreaElement;
+  private composing = false;
+  private afterCompose: (() => void)[] = [];
+  private composeTimer: number | null = null;
   private pills: ComposerPills;
   private memoryEl: HTMLElement;
   private memoryFill: HTMLElement;
@@ -335,6 +338,7 @@ export class ComposerView {
       this.renderModelPicker();
     });
     this.modelSearchInput.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -485,6 +489,7 @@ export class ComposerView {
       }
     };
     this.onDocKeyDown = (e: KeyboardEvent) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Escape" && this.usagePopoverOpen) {
         e.preventDefault();
         this.closeUsagePopover();
@@ -536,11 +541,26 @@ export class ComposerView {
       }
     });
 
+    this.textarea.addEventListener("compositionstart", () => {
+      this.composing = true;
+      if (this.composeTimer !== null) {
+        window.clearTimeout(this.composeTimer);
+        this.composeTimer = null;
+      }
+    });
+
+    const endCompose = () => {
+      this.composing = false;
+      this.flushAfterComposition();
+    };
+    this.textarea.addEventListener("compositionend", endCompose);
+    this.textarea.addEventListener("blur", endCompose);
+
     this.textarea.addEventListener("keydown", (e) => this.onKey(e));
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (e.isComposing || e.keyCode === 229) return;
+    if (isImeEvent(e)) return;
     if (e.key === "Escape" && (this.mentionItems.length || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
       e.preventDefault();
       this.dismissPopup();
@@ -866,7 +886,11 @@ export class ComposerView {
     this.attachBtn.disabled = !enabled;
     this.voiceBtn.disabled = !enabled;
     this.modelBtn.disabled = !enabled;
-    if (!enabled) this.closeModelPicker();
+    if (!enabled) {
+      this.closeModelPicker();
+      this.composing = false;
+      this.flushAfterComposition();
+    }
     this.planChipBtn.disabled = !enabled;
     this.planBarEl.querySelectorAll<HTMLButtonElement>(".bp-plan-scope-btn").forEach((b) => { b.disabled = !enabled; });
     this.stopBtn.classList.toggle("bp-hidden", !running);
@@ -875,6 +899,15 @@ export class ComposerView {
   public destroy(): void {
     this.trayObserver?.disconnect();
     window.clearTimeout(this.resetTimer);
+    if (this.composeTimer != null) {
+      window.clearTimeout(this.composeTimer);
+      this.composeTimer = null;
+    }
+    this.composing = false;
+    if (this.afterCompose?.length) {
+      const steps = this.afterCompose.splice(0);
+      for (const fn of steps) fn();
+    }
     document.removeEventListener("mousedown", this.onDocMouseDown);
   }
 
@@ -1254,12 +1287,42 @@ export class ComposerView {
     }
   }
 
+  private isComposingActive(): boolean {
+    if (!this.composing || this.textarea.disabled || this.textarea.hidden) return false;
+    if (typeof this.textarea.closest === "function" && this.textarea.closest(".bp-hidden")) return false;
+    return true;
+  }
+
+  private flushAfterComposition(): void {
+    if (!this.afterCompose?.length || this.composeTimer != null) return;
+    // Defer to the next task because Firefox fires the final `input` event after `compositionend`.
+    this.composeTimer = window.setTimeout(() => {
+      this.composeTimer = null;
+      if (this.isComposingActive()) return;
+      const steps = this.afterCompose.splice(0);
+      for (const fn of steps) fn();
+    }, 0);
+  }
+
+  /** Run a background draft arrival immediately unless an IME composition is active; if composing,
+   *  wait until compositionend (next task) so the step re-reads the committed text and selected thread. */
+  public afterComposition(fn: () => void): void {
+    if (!this.isComposingActive()) {
+      fn();
+      return;
+    }
+    if (!this.afterCompose) this.afterCompose = [];
+    this.afterCompose.push(fn);
+  }
+
   public setDraft(text: string, focus = true, notify = true): void {
+    this.composing = false;
     this.closePopup();
     this.textarea.value = text;
     this.autoGrow();
     if (notify) this.cb.onDraftChange?.(this.textarea.value);
     if (focus) this.textarea.focus();
+    this.flushAfterComposition();
   }
 
   public applyIntentEdit(text: string): void { this.restoreDraftIfEmpty(text); }

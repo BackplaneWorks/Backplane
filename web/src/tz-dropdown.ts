@@ -1,3 +1,5 @@
+import { isImeEvent } from "./dom";
+
 // Searchable IANA Time zone dropdown (pure ranking/formatting model + DOM widget).
 // Matches Desktop GPUI's screens/dropdown.rs and host present/tz.rs behavior.
 
@@ -169,26 +171,31 @@ export function offsetTokens(offset: string): string[] {
   return out;
 }
 
+/** Fold diacritics and full-width letters for time zone search (`Zürich` -> `zurich`, `São Paulo` -> `sao paulo`). */
+function foldTz(s: string): string {
+  return s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 /** Normalize an IANA name for human-friendly matching (`America/New_York` -> `america new york`). */
 export function normWords(s: string): string {
-  return s.replace(/[/_\-]/g, " ").toLowerCase();
+  return foldTz(s).replace(/[/_\-]/g, " ");
 }
 
 /** Rank how well `opt` matches query `q` (0 = no match, higher = better match). */
 export function rankTzOption(opt: TzOption, q: string): number {
   const trimmed = q.trim();
   if (!trimmed) return 1;
-  const qLow = trimmed.toLowerCase();
+  const qLow = foldTz(trimmed);
   const qNorm = normWords(trimmed);
   const terms = qLow.split(/\s+/).filter(Boolean);
   if (terms.length === 0) return 1;
 
-  const valLow = opt.value.toLowerCase();
+  const valLow = foldTz(opt.value);
   const valNorm = normWords(opt.value);
   const slash = opt.value.lastIndexOf("/");
   const cityRaw = slash >= 0 ? opt.value.slice(slash + 1) : opt.value;
   const cityNorm = normWords(cityRaw);
-  const abbrLow = opt.abbr.toLowerCase();
+  const abbrLow = foldTz(opt.abbr);
   const abbrWords = abbrLow ? abbrLow.split(/\s+/).filter(Boolean) : [];
   const offToks = offsetTokens(opt.offset);
 
@@ -555,6 +562,7 @@ export function createTzDropdown(props: TzDropdownProps): HTMLElement {
   });
 
   trigger.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       openMenu();
@@ -568,6 +576,7 @@ export function createTzDropdown(props: TzDropdownProps): HTMLElement {
   });
 
   searchInput.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

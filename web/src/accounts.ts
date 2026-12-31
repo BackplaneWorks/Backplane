@@ -1,6 +1,7 @@
 // Settings → AI providers → Accounts in the browser: sign the connected hub in to Claude, Codex and Google with one press each.
 // The hub runs the sign-in and keeps the credential (accounts-model.ts says what each answer means); this draws it.
 import { t, trs } from "./i18n";
+import { isImeEvent } from "./dom";
 import { assetUrl } from "./asset-url";
 import {
   POLL_MS,
@@ -378,7 +379,7 @@ export class AccountsPanel {
       input.value = "";
       if (req) void this.press(req, b);
     });
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send.click(); } });
+    input.addEventListener("keydown", (e) => { if (!isImeEvent(e) && e.key === "Enter") { e.preventDefault(); send.click(); } });
     rowEl.append(input, send);
     return rowEl;
   }

@@ -1,5 +1,5 @@
 import { ChatFeed } from "./chat-feed";
-import { pathIcon } from "./dom";
+import { isImeEvent, pathIcon } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { originalPicture, showSmallPicture } from "./small-picture";
 import { editorButton } from "./editor";
@@ -2373,7 +2373,7 @@ export class ChatView {
         top.appendChild(dismiss);
         // Escape inside the card dismisses it too, but never throws typed words away: with some, it only gives the keyboard back
         card.addEventListener("keydown", (e) => {
-          if (e.key !== "Escape" || e.isComposing) return;
+          if (e.key !== "Escape" || isImeEvent(e)) return;
           e.preventDefault();
           e.stopPropagation();
           const typed = card.querySelector<HTMLInputElement>(".bp-ask-other input")?.value.trim();
@@ -2588,6 +2588,7 @@ export class ChatView {
             inp.value = this.cb.askWords?.get(ask.id) ?? "";
             inp.addEventListener("input", () => this.cb.askWords?.set(ask.id, inp.value));
             inp.addEventListener("keydown", (e) => {
+              if (isImeEvent(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 if (isMulti) submitMulti();
@@ -2638,7 +2639,7 @@ export class ChatView {
       rq.setAttribute("data-testid", "entry-reply-quote");
       const go = () => { if (this.cb.onGoToEntry) this.cb.onGoToEntry(to); else this.goTo(to); };
       rq.addEventListener("click", go);
-      rq.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+      rq.addEventListener("keydown", (e) => { if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } });
       row.appendChild(rq);
     }
 
@@ -2807,7 +2808,7 @@ export class ChatView {
     img.setAttribute("role", "button");
     img.title = t("viewer.open.in.viewer", "Open in the viewer");
     img.addEventListener("click", () => open(path));
-    img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(path); } });
+    img.addEventListener("keydown", (e) => { if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(path); } });
   }
 
   private renderFoldRun({ run, firstId, summary }: Extract<DisplayRow, { kind: "fold" }>, existing?: HTMLElement): HTMLElement {
@@ -3104,6 +3105,7 @@ export class ChatView {
         };
 
         drawer.addEventListener("keydown", (e) => {
+          if (isImeEvent(e)) return;
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
@@ -3115,6 +3117,7 @@ export class ChatView {
           sendBtn.disabled = inp.value.trim().length === 0;
         });
         inp.addEventListener("keydown", (e) => {
+          if (isImeEvent(e)) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             submitRevision();
@@ -3293,7 +3296,7 @@ export class ChatView {
       rcpt.tabIndex = 0;
       const open = () => { this.expandedPush.add(ackKey); this.renderEntries(false); };
       rcpt.addEventListener("click", open);
-      rcpt.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+      rcpt.addEventListener("keydown", (e) => { if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); open(); } });
       const ok = el("span", "bp-push-receipt-ok");
       ok.appendChild(makeTinyIcon(["M20 6 9 17l-5-5"]));
       rcpt.append(
@@ -3447,7 +3450,7 @@ export class ChatView {
           if ((ev.target as HTMLElement).closest("a, button") || (window.getSelection()?.toString() ?? "") !== "") return;
           toggle(rowKey);
         });
-        row.addEventListener("keydown", (e) => { if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(rowKey); } });
+        row.addEventListener("keydown", (e) => { if (!isImeEvent(e) && e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(rowKey); } });
       }
       const top = el("div", "bp-push-row-top");
       top.append(kind(item.tone, item.badge || "UPDATE", !acked), ...projectLabel(item));

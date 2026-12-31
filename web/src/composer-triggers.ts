@@ -9,11 +9,11 @@ const SIGILS = new Set(["@", ">", "%", "#", "&", "~", "$"]);
 const BOUNDARY_CHARS = new Set(["(", "[", "{", "\"", "'", "`", ",", ";"]);
 
 function isWhitespace(ch: string): boolean {
-  return ch === " " || ch === "\n" || ch === "\t" || ch === "\r";
+  return ch === " " || ch === "\n" || ch === "\t" || ch === "\r" || ch === "\u3000" || /\s/.test(ch);
 }
 
 function isQueryChar(sigil: string, ch: string): boolean {
-  if (/^[a-zA-Z0-9_-]$/.test(ch)) return true;
+  if (/^[\p{L}\p{N}_-]$/u.test(ch)) return true;
   if (sigil === "~") return ch === ".";
   if (sigil === "&") return ch === "/" || ch === "." || ch === ":" || ch === "+" || ch === "[" || ch === "]";
   if (sigil === "$") return ch === ":";

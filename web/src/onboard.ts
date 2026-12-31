@@ -2,6 +2,7 @@
 // 1:1 visual, copy, and state parity with native/gpui/src/screens/onboard.rs.
 // Driven exclusively by the hub presenter (`onboard.view` / `onboard.act` with `{ web: true }`).
 import type { Family } from "./methods";
+import { isImeEvent } from "./dom";
 import { catPicker } from "./cat-picker";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import { getLocale, t, trs } from "./i18n";
@@ -524,7 +525,7 @@ function renderStandardRow(
       inp.autocomplete = "off";
       inp.addEventListener("input", () => cb.onFieldChange(f.name, inp.value));
       inp.addEventListener("keydown", (ev) => {
-        if (ev.key !== "Enter") return;
+        if (isImeEvent(ev) || ev.key !== "Enter") return;
         ev.preventDefault();
         // the last step's own boxes launch (the assistant's name too, while it is not inside the cat control, whose Enter is its own)
         if ((f.name === "obproject" || f.name === "obfirst" || f.name === "obubername") && tourId === "start") {
@@ -732,7 +733,7 @@ function labelledField(f: OnboardField & { label: string }, cb: OnboardCallbacks
   inp.spellcheck = false;
   inp.addEventListener("input", () => cb.onFieldChange(f.name, inp.value));
   inp.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Enter") return;
+    if (isImeEvent(ev) || ev.key !== "Enter") return;
     ev.preventDefault();
     cb.onAction("ob-next", "");
   });
@@ -1005,6 +1006,7 @@ export function renderOnboardTour(
         tokInp.autocomplete = "off";
         tokInp.addEventListener("input", () => cb.onFieldChange("obcloudtoken", tokInp.value));
         tokInp.addEventListener("keydown", (ev) => {
+          if (isImeEvent(ev)) return;
           if (ev.key === "Enter") {
             ev.preventDefault();
             cb.onAction("ob-cloud-token", "");
@@ -1264,7 +1266,7 @@ export class OnboardOverlay {
   }
 
   private onKeyDown(ev: KeyboardEvent): void {
-    if (!this.tour) return;
+    if (!this.tour || this.composing || isImeEvent(ev)) return;
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const tag = (ev.target as HTMLElement | null)?.tagName || "";
     // a focused button or link keeps Enter for itself: a star or Install pressed by keyboard must not also leave the step

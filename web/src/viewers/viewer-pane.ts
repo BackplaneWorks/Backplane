@@ -4,6 +4,7 @@
 // Shared empty/loading/error states honor the hub's `retryable` flag and send `force: true` on Retry.
 
 import { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "../i18n";
+import { isImeEvent } from "../dom";
 import { assetUrl } from "../asset-url";
 import { loadTerminalChunk } from "./viewer-lazy";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
@@ -676,6 +677,7 @@ export function mountViewerPane(
     }
   });
   document.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (e.key === "Escape") {
       if (compareMenuOpen) {
         compareMenuOpen = false;
@@ -2536,6 +2538,7 @@ export function mountViewerPane(
     if (page) renderHeader();
   });
   const onKeyDown = (ev: KeyboardEvent): void => {
+    if (isImeEvent(ev)) return;
     if (ev.key === "Escape" && page && !infoEl.hidden) {
       clearProbe();
     }
