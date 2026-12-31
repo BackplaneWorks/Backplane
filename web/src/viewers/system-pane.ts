@@ -71,16 +71,24 @@ export function linkEnds(s: BoardSystem, l: SystemLink): { from: End; to: End; c
   return { from: { ...a, right }, to: { ...z, right: column || !right }, column };
 }
 
-/** A connection's corners, or null when a block or connector it names is not there. Those between the same columns keep apart. */
+/** Count only earlier connections with two known ends and the same routing direction. */
+function routes(s: BoardSystem) {
+  const blocks = s.blocks || [];
+  let along = 0, across = 0;
+  return (s.links || []).map((link) => {
+    const e = linkEnds(s, link);
+    if (!e) return null;
+    const a = portAt(blocks[e.from.block], e.from.entry, e.from.right), z = portAt(blocks[e.to.block], e.to.entry, e.to.right);
+    const before = e.column ? along++ : across++;
+    // the editor keeps these gaps in pixels; here they are what they come to at its usual zoom (3.8 pixels a millimetre)
+    const mid = e.column ? Math.max(a[0], z[0]) + 9.5 + 3.2 * before : (a[0] + z[0]) / 2 + (before - 1) * 3.2;
+    const points: [number, number][] = [a, [mid, a[1]], [mid, z[1]], z];
+    return { points, column: e.column };
+  });
+}
+
 export function linkPath(s: BoardSystem, index: number): [number, number][] | null {
-  const links = s.links || [];
-  const e = linkEnds(s, links[index]);
-  if (!e) return null;
-  const a = portAt(s.blocks![e.from.block], e.from.entry, e.from.right), z = portAt(s.blocks![e.to.block], e.to.entry, e.to.right);
-  const before = links.slice(0, index).filter((l) => linkEnds(s, l)?.column === e.column).length;
-  // the editor keeps these gaps in pixels; here they are what they come to at its usual zoom (3.8 pixels a millimetre)
-  const mid = e.column ? Math.max(a[0], z[0]) + 9.5 + 3.2 * before : (a[0] + z[0]) / 2 + (before - 1) * 3.2;
-  return [a, [mid, a[1]], [mid, z[1]], z];
+  return routes(s)[index]?.points ?? null;
 }
 
 const svg = (tag: string, attrs: Record<string, string | number>, text?: string): SVGElement => {
@@ -94,10 +102,14 @@ const svg = (tag: string, attrs: Record<string, string | number>, text?: string)
 export function drawSystem(s: BoardSystem): SVGElement | null {
   const blocks = s.blocks || [], links = s.links || [];
   if (!blocks.length) return null;
-  const ends = links.map((l) => linkEnds(s, l));
-  const beside = ends.some((e) => e?.column) ? BESIDE : 0;
+  const paths = routes(s);
+  const beside = paths.some((p) => p?.column) ? BESIDE : 0;
   const x0 = Math.min(...blocks.map((b) => b.at[0])) - 6, y0 = Math.min(...blocks.map((b) => b.at[1])) - 6;
-  const x1 = Math.max(...blocks.map((b) => b.at[0] + b.size[0])) + 6 + beside, y1 = Math.max(...blocks.map((b) => b.at[1] + blockHeight(b))) + 6;
+  let x1 = Math.max(...blocks.map((b) => b.at[0] + b.size[0])) + 6 + beside;
+  const y1 = Math.max(...blocks.map((b) => b.at[1] + blockHeight(b))) + 6;
+  for (const p of paths) {
+    if (p) x1 = Math.max(x1, p.points[1][0] + (p.column ? BESIDE - 10 : 6));
+  }
   const root = svg("svg", { class: "bp-system-draw", viewBox: `${x0} ${y0} ${x1 - x0} ${y1 - y0}`, role: "img", "aria-label": s.title });
   const clip = (text: string, mm: number, size: number) => { const n = Math.max(1, Math.floor(mm / (size * 0.56))); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
   for (const b of blocks) {
@@ -117,9 +129,9 @@ export function drawSystem(s: BoardSystem): SVGElement | null {
     root.append(g);
   }
   links.forEach((l, i) => {
-    const at = linkPath(s, i);
-    if (!at) return;
-    const column = ends[i]!.column;
+    const route = paths[i];
+    if (!route) return;
+    const { points: at, column } = route;
     const g = svg("g", { class: "bp-system-link" });
     g.append(svg("title", {}, [l.label || l.id, ...l.pins.map(([from, to, net]) => `${from} → ${to}${net ? `  ${net}` : ""}`)].join("\n")));
     g.append(svg("polyline", { points: at.map((p) => p.join(",")).join(" ") }));

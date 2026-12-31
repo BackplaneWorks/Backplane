@@ -30,3 +30,36 @@ test("connectors and connections lie where the editor draws them", () => {
   expect([linkPath(s, 2), linkPath(s, 3)]).toEqual([null, null]);
   expect([blockHeight(s.blocks[0]), blockHeight(s.blocks[1])]).toEqual([40, 54]);
 });
+
+test("a column of connectors keeps its last wire in the drawing and resolves each connection once", async () => {
+  const { drawSystem } = await import("../src/viewers/system-pane");
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const xs: number[] = [];
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    createElementNS: () => ({
+      attrs: {} as Record<string, string>,
+      setAttribute(k: string, v: string) {
+        if (k === "points") xs.push(Number(v.split(" ")[1].split(",")[0]));
+        this.attrs[k] = v;
+      },
+      getAttribute(k: string) { return this.attrs[k]; },
+      append() {},
+    }),
+  } });
+  try {
+    for (const count of [2, 15, 200]) {
+      const entries = Array.from({ length: count }, (_, i) => ({ ref: "J" + i, value: "", pins: 1 }));
+      const blocks = ["a", "b"].map((id, i) => ({ id, title: id, at: [0, i * (30 + 15 * count)] as [number, number], size: [60, 40] as [number, number], entries }));
+      let reads = 0;
+      const links = entries.map(({ ref }) => ({ id: ref, label: ref, kind: "direct", get from(): [string, string] { reads++; return ["a", ref]; }, to: ["b", ref] as [string, string], pins: [] }));
+      const svg = drawSystem({ title: "", sch: "", asm: "", links, blocks })!;
+      const [x, , width] = svg.getAttribute("viewBox")!.split(" ").map(Number);
+      if (count === 2) expect(x + width).toBe(114);
+      expect(xs.at(-1)!).toBeLessThan(x + width);
+      expect(reads).toBe(count);
+    }
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "document", prior);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
