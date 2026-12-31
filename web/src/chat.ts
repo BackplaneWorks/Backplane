@@ -663,6 +663,7 @@ export class ChatView {
   private foldRevision = 0;
   private rowHeights = new Map<string, number>();
   private rowCache = new Map<string, CachedRow>();
+  private askSelected = new Map<string, Set<string>>();
   private lastWindow: VirtualWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
   private scrollRafId = 0;
   // Coordinates in scroll content space survive native momentum between frames.
@@ -2426,7 +2427,11 @@ export class ChatView {
         const hasOptions = Boolean(ask.options && ask.options.length > 0);
         const isMulti = Boolean(ask.multi && hasOptions);
         const showOther = !hasOptions || ask.allowOther === true;
-        const selected = new Set<string>();
+        let selected = this.askSelected.get(ask.id);
+        if (!selected) {
+          selected = new Set<string>();
+          if (isMulti) this.askSelected.set(ask.id, selected);
+        }
         let otherInput: HTMLInputElement | null = null;
         let longerMenu: HTMLElement | null = null;
 
@@ -2554,7 +2559,8 @@ export class ChatView {
             btn.className = "bp-ask-opt-btn";
             const lbl = document.createElement("span");
             lbl.className = "bp-ask-opt-label";
-            lbl.textContent = isMulti ? `○ ${opt.label}` : opt.label;
+            const isOn = isMulti && selected.has(opt.id);
+            lbl.textContent = isMulti ? `${isOn ? "✓" : "○"} ${opt.label}` : opt.label;
             btn.appendChild(lbl);
             if (opt.primary) {
               btn.classList.add("primary");
@@ -2566,7 +2572,8 @@ export class ChatView {
               btn.appendChild(desc);
             }
             if (isMulti) {
-              btn.setAttribute("aria-pressed", "false");
+              if (isOn) btn.classList.add("selected");
+              btn.setAttribute("aria-pressed", isOn ? "true" : "false");
               btn.addEventListener("click", () => {
                 if (selected.has(opt.id)) {
                   selected.delete(opt.id);
@@ -2640,6 +2647,7 @@ export class ChatView {
           card.appendChild(otherRow);
         }
       } else {
+        this.askSelected.delete(ask.id);
         const ans = document.createElement("div");
         ans.className = "bp-ask-answered" + (ask.kind !== "approval" && !(ask.answered ?? "").trim() ? " is-dismissed" : "");
         ans.textContent = formatAnsweredAsk(ask);
