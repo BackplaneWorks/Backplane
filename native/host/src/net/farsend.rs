@@ -335,10 +335,19 @@ fn write<T: serde::Serialize>(p: &std::path::Path, v: &[T]) -> Result<(), &'stat
 }
 /// `link` was removed: what waited for it goes nowhere any more. The person's texts are listed on the Machines page, and a thread here that sent
 /// something or was to move there is told so.
-pub async fn unlinked(hub: &Arc<crate::hub::Hub>, out: &Outbox, link: &str, name: &str) {
+pub async fn unlinked(hub: &Arc<crate::hub::Hub>, out: &Arc<Outbox>, link: &str, name: &str) {
+    // (read now: the machine's threads leave this hub with it)
+    let titles: Titles = out.items().into_iter().filter(|h| h.link == link).map(|h| { let t = hub.mirrors().title(link, &h.thread); (h.thread, t) }).collect();
     super::threadmove::unlinked(hub, out, link, name).await;
-    let mirrors = hub.mirrors();
-    let gone = match out.give_back(link, name, &|th| mirrors.title(link, th)) { Ok(v) => v, Err(e) => { eprintln!("outbox: {e}"); return } };
+    if take_back(hub, out, link, name, &titles).await { return }
+    // one is being sent this moment: it is over within seconds, and comes back then
+    let (hub, out, link, name) = (hub.clone(), out.clone(), link.to_string(), name.to_string());
+    tokio::spawn(async move { for _ in 0..120 { tokio::time::sleep(std::time::Duration::from_secs(1)).await; if take_back(&hub, &out, &link, &name, &titles).await { return } } });
+}
+type Titles = std::collections::HashMap<String, String>;
+/// One pass of `unlinked`. Whether nothing is left to come back for (what could not be saved is tried again by `unlinked_all`).
+async fn take_back(hub: &Arc<crate::hub::Hub>, out: &Outbox, link: &str, name: &str, titles: &Titles) -> bool {
+    let gone = match out.give_back(link, name, &|th| titles.get(th).cloned().unwrap_or_default()) { Ok(v) => v, Err(e) => { eprintln!("outbox: {e}"); return true } };
     let at = now_ms() / 1000;
     for (n, h) in gone.iter().enumerate() {
         let (thread, summary) = match h.m.as_str() {
@@ -353,6 +362,7 @@ pub async fn unlinked(hub: &Arc<crate::hub::Hub>, out: &Outbox, link: &str, name
         let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("ul{at}-{n}-{}", h.msg),"tone":"warn","kind":"handoff","summary":summary,"at":at})).await;
     }
     if !gone.is_empty() { eprintln!("outbox: {} waiting for a machine no longer linked, taken out", gone.len()); hub.bump_views() }
+    !out.items().iter().any(|h| h.link == link)
 }
 /// The same for every link that is over by another road (an invitation taken back, a deleted Cloud VM), or was before this hub started.
 pub async fn unlinked_all(hub: &Arc<crate::hub::Hub>, table: &super::peers::PeerTable) {
