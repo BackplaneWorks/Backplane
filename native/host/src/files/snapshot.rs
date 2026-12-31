@@ -582,8 +582,8 @@ async fn work_tree_with_status(
         let has_head = !st.head.is_empty();
         for p in big {
             let in_head = has_head && g_ro(top, &["cat-file", "-e", &format!("HEAD:{p}")]).await.code == 0;
-            if in_head { let _ = g(top, Some(&idx), &["reset", "-q", "HEAD", "--", p]).await; }
-            else { let _ = g(top, Some(&idx), &["rm", "-q", "--cached", "--ignore-unmatch", "--", p]).await; }
+            if in_head { let _ = g(top, Some(&idx), &["--literal-pathspecs", "reset", "-q", "HEAD", "--", p]).await; }
+            else { let _ = g(top, Some(&idx), &["--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", p]).await; }
         }
     }
     let tree = tree_ok(g(top, Some(&idx), &["write-tree"]).await);
@@ -628,8 +628,8 @@ async fn work_tree(top: &str, tag: &str) -> Result<(String, Vec<String>), String
         let has_head = g_ro(top, &["rev-parse", "-q", "--verify", "HEAD"]).await.code == 0;
         for p in &big {
             let in_head = has_head && g_ro(top, &["cat-file", "-e", &format!("HEAD:{p}")]).await.code == 0;
-            if in_head { let _ = g(top, Some(&idx), &["reset", "-q", "HEAD", "--", p]).await; }
-            else { let _ = g(top, Some(&idx), &["rm", "-q", "--cached", "--ignore-unmatch", "--", p]).await; }
+            if in_head { let _ = g(top, Some(&idx), &["--literal-pathspecs", "reset", "-q", "HEAD", "--", p]).await; }
+            else { let _ = g(top, Some(&idx), &["--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", p]).await; }
         }
     }
     let tree = tree_ok(g(top, Some(&idx), &["write-tree"]).await);
@@ -1399,6 +1399,24 @@ pub(super) mod tests {
         assert_eq!(g_ro(&top, &["show", &format!("{}:a.txt", snap_ref("t1", 2))]).await.out, "two\n");
         assert_eq!(g_ro(&top, &["show", &format!("{}:tracked.bin", snap_ref("t1", 2))]).await.out, "small\n", "tracked >BIG file keeps HEAD version");
         assert!(!files_of(&top, &snap_ref("t1", 2)).await.unwrap().contains("huge_untracked.bin"));
+    }
+    /// A big file's name is a name: as a pattern `part [1].step` took `part 1.step` out of the snapshot, and a restore left the agent's text there.
+    #[cfg(not(windows))] // `*` is in no name there
+    #[tokio::test] async fn a_big_file_named_like_a_pattern_takes_no_other_file_out_of_the_snapshot() {
+        for (tracked, big) in [(false, "part [1].step"), (true, "part [1].step"), (false, "[a-z]*"), (true, "[a-z]*")] {
+            let d = crate::plat::tmp::dir("snap-big-pattern"); let top = d.to_string_lossy().into_owned();
+            for f in ["part 1.step", "notes.txt"] { std::fs::write(d.join(f), "committed\n").unwrap() }
+            if tracked { std::fs::write(d.join(big), "small\n").unwrap() }
+            for a in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "init"]] { ok(g(&top, None, a).await, a[0]).unwrap(); }
+            for f in ["part 1.step", "notes.txt", "part 1.new"] { std::fs::write(d.join(f), "the person's\n").unwrap() }
+            std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(d.join(big)).unwrap().set_len(BIG + 1).unwrap();
+            let s = snapshot(&top, "t1", &snap_ref("t1", 1), "turn 1", false).await.unwrap(); assert_eq!(s.skipped, [big]);
+            let now = tree_now(&top, "review").await.unwrap();
+            for at in [snap_ref("t1", 1), now] { for f in ["part 1.step", "notes.txt", "part 1.new"] {
+                assert_eq!(g_ro(&top, &["show", &format!("{at}:{f}")]).await.out, "the person's\n", "{big} tracked {tracked}: {f} in {at}");
+            } }
+            let r = g_ro(&top, &["cat-file", "-p", &format!("{}:{big}", snap_ref("t1", 1))]).await; if tracked { assert_eq!(r.out, "small\n") } else { assert_ne!(r.code, 0, "{big} is in it") }
+        }
     }
     #[tokio::test] async fn a_lock_a_killed_hub_left_does_not_end_a_threads_undo() {
         let d = crate::plat::tmp::dir("undo-left-lock"); let root = d.to_string_lossy().into_owned();
