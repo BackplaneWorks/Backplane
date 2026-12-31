@@ -1,6 +1,7 @@
 // Executive Focus & Chief-of-Staff modal/view for the Backplane Web client.
 // Hidden cleanly when `focus.enabled` is OFF (default). Driven 100% by hub `focus.*` RPCs.
 import { closeOutside } from "./backdrop";
+import { trapDialog } from "./dom";
 import type { Family } from "./methods";
 import { trs } from "./i18n";
 import { HeldReply } from "./held-reply";
@@ -172,6 +173,7 @@ export class FocusView {
   private askedAt = -Infinity;
   private onStateChange: (snap: FocusSnapshot) => void;
   private backdrop: HTMLElement | null = null;
+  private releaseTrap: (() => void) | null = null;
   private snap: FocusSnapshot = { enabled: false, soloCalendar: false, rhythm: "adaptive", pendingCount: 0 };
   private briefTab: "morning" | "eod" = "morning";
   private errorText = "";
@@ -238,11 +240,14 @@ export class FocusView {
       closeOutside(bd, () => this.close());
       document.body.appendChild(bd);
       this.backdrop = bd;
+      this.releaseTrap = trapDialog(bd, { onEscape: () => this.close(), label: trs("Executive Focus") });
     }
     this.render();
   }
 
   close(): void {
+    this.releaseTrap?.();
+    this.releaseTrap = null;
     if (this.backdrop) {
       this.backdrop.remove();
       this.backdrop = null;

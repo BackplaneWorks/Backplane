@@ -1,5 +1,5 @@
 import { closeOutside } from "./backdrop";
-import { isImeEvent } from "./dom";
+import { isImeEvent, trapDialog } from "./dom";
 import { editorTarget } from "./editor";
 import { SandboxSettings } from "./sandbox-settings";
 import type { SandboxAct, SandboxPage } from "./sandbox";
@@ -507,6 +507,8 @@ export class SettingsModal {
   private q5hError = "";
   private qwkDraft: string | null = null;
   private qwkError = "";
+  private panelEl: HTMLElement;
+  private releaseTrap: (() => void) | null = null;
 
   constructor(root: HTMLElement, cb: SettingsCallbacks) {
     this.cb = cb;
@@ -515,6 +517,7 @@ export class SettingsModal {
     this.backdrop.setAttribute("data-testid", "settings-modal");
 
     const panel = mkEl("div", "bp-modal bp-settings-modal");
+    this.panelEl = panel;
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "bp-settings-title");
@@ -652,6 +655,8 @@ export class SettingsModal {
 
   public async open(page?: SettingsPageId | string, row?: string): Promise<void> {
     this.openState = true;
+    this.releaseTrap?.();
+    this.releaseTrap = trapDialog(this.panelEl, { initialFocus: this.searchInput, keepTextFocus: true });
     this.cb.onOpenChange?.(true);
     if (page) this.activePage = canonSettingsPage(page);
     if (row) this.pendingScrollRow = row;
@@ -694,6 +699,8 @@ export class SettingsModal {
   public close(): void {
     this.closeLounge();
     this.openState = false;
+    this.releaseTrap?.();
+    this.releaseTrap = null;
     this.stopBloodRefresh();
     this.stopMcpPoll();
     this.resetMachineSetup();

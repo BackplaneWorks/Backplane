@@ -2,6 +2,7 @@
 // Permissions grants, Timezone dropdown) live in their own lazy chunk (/assets/settings.js), prefetched after
 // the first picture is up and idle so opening Settings waits for nothing while keeping cold start lean.
 import { closeOutside } from "./backdrop";
+import { trapDialog } from "./dom";
 import type { SettingsCallbacks, SettingsModal } from "./settings";
 import type { AccountsPanel } from "./accounts";
 import type { FleetUpdateSnapshot } from "./fleet-update";
@@ -50,6 +51,7 @@ export class LazySettingsModal {
   /** The chunk came but does not fit this page (it wants a name app.js does not give): the hub was updated since the page was loaded. */
   private mismatch = false;
   private backdrop: HTMLElement | null = null;
+  private releaseTrap: (() => void) | null = null;
   private loading = false;
 
   constructor(
@@ -71,6 +73,8 @@ export class LazySettingsModal {
   }
 
   private hidePlaceholder(): void {
+    this.releaseTrap?.();
+    this.releaseTrap = null;
     if (this.backdrop) {
       this.backdrop.remove();
       this.backdrop = null;
@@ -124,6 +128,7 @@ export class LazySettingsModal {
       closeOutside(backdrop, () => this.close());
       this.backdrop = backdrop;
       this.root.append(backdrop);
+      this.releaseTrap = trapDialog(panel, { onEscape: () => this.close(), label: t("palette.settings", "Settings") });
     }
   }
 

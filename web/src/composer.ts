@@ -1,4 +1,4 @@
-import { isImeEvent, pathIcon } from "./dom";
+import { isImeEvent, pathIcon, trapDialog } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { preparePicture } from "./image-upload";
 import { pictureKey, type PictureUpload } from "./picture-uploads";
@@ -204,6 +204,8 @@ export class ComposerView {
   private modelPickerEffortsEl: HTMLElement;
   private modelPickerPermissionsEl: HTMLElement;
   private modelPickerOpen = false;
+  private releaseModelTrap: (() => void) | null = null;
+  private releaseUsageTrap: (() => void) | null = null;
   private modelPickerLoading = false;
   private modelPickerSnap: PickerSnapshot | null = null;
   private modelPickerContext = "";
@@ -329,6 +331,7 @@ export class ComposerView {
     this.modelPickerEl.className = "bp-model-picker bp-hidden";
     this.modelPickerEl.setAttribute("data-testid", "model-picker");
     this.modelPickerEl.setAttribute("role", "dialog");
+    this.modelPickerEl.setAttribute("aria-label", t("model.choose", "Choose model"));
     const mpHead = document.createElement("div");
     mpHead.className = "bp-mp-search-wrap";
     this.modelSearchInput = document.createElement("input");
@@ -712,6 +715,8 @@ export class ComposerView {
   public closeUsagePopover(): void {
     if (!this.usagePopoverOpen) return;
     this.usagePopoverOpen = false;
+    this.releaseUsageTrap?.();
+    this.releaseUsageTrap = null;
     this.usagePopoverEl.classList.add("bp-hidden");
     this.usageBtn.setAttribute("aria-expanded", "false");
   }
@@ -731,6 +736,8 @@ export class ComposerView {
     this.usagePopoverOpen = true;
     this.usageBtn.setAttribute("aria-expanded", "true");
     this.usagePopoverEl.classList.remove("bp-hidden");
+    this.releaseUsageTrap?.();
+    this.releaseUsageTrap = trapDialog(this.usagePopoverEl, { modal: false, label: t("usage.title", "Usage"), onEscape: () => this.closeUsagePopover() });
     this.usagePopoverEl.replaceChildren();
     const loading = document.createElement("div");
     loading.className = "bp-usage-sect bp-usage-empty";
@@ -933,6 +940,8 @@ export class ComposerView {
   public closeModelPicker(): void {
     if (!this.modelPickerOpen) return;
     this.modelPickerOpen = false;
+    this.releaseModelTrap?.();
+    this.releaseModelTrap = null;
     this.modelPickerFocusIdx = -1;
     this.modelPickerEl.classList.add("bp-hidden");
     this.modelBtn.classList.remove("is-open");
@@ -999,6 +1008,8 @@ export class ComposerView {
     this.modelPickerFocusIdx = -1;
     this.modelSearchInput.value = "";
     this.modelPickerEl.classList.remove("bp-hidden");
+    this.releaseModelTrap?.();
+    this.releaseModelTrap = trapDialog(this.modelPickerEl, { modal: false, initialFocus: this.modelSearchInput, keepTextFocus: true });
     this.fitModelPicker();
     this.modelBtn.classList.add("is-open");
     this.modelBtn.setAttribute("aria-expanded", "true");

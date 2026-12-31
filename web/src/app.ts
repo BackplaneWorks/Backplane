@@ -3,7 +3,7 @@ import { sidebarDesign, designFiles, type DesignFiles, type DesignPaths } from "
 import { PressOnce } from "./press-once";
 import { closeOutside } from "./backdrop";
 import type { Params, Plain, Sent } from "./methods";
-import { isImeEvent, pathIcon, safeSlice } from "./dom";
+import { isImeEvent, pathIcon, safeSlice, trapDialog } from "./dom";
 import { openEditor, opensProgram } from "./editor";
 import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
 import {connectKeys,isAltGr,matchesKey,refreshKeys,shortcut,shortcutKey} from "./keybinds";
@@ -146,7 +146,7 @@ export { renderCloudCostCard } from "./cloud-cost-card";
 export { CHANGE_EVENT, isStreamerOn, setStreamer } from "./streamer";
 export { clampNotifyVolume } from "./notify-sound";
 export { formatArgValue } from "./bot-tasks";
-export { el, isAltGr, isImeEvent, isMac, shortcutKey } from "./dom";
+export { el, isAltGr, isImeEvent, isMac, shortcutKey, trapDialog } from "./dom";
 export { formatCloudProgress, isSafeAuthUrl, parseLocalePref, parseThemePref, resolveTheme } from "./prefs-model";
 export { makeProviderMarkSvg, makeToolLogo, providerBadge } from "./provider-mark";
 export { shieldIcon } from "./sandbox";
@@ -2305,15 +2305,18 @@ function mountApp(): void {
     closeBtn.className = "icon";
     closeBtn.textContent = "×";
     closeBtn.setAttribute("aria-label", t("common.close", "Close"));
-    closeBtn.addEventListener("click", () => backdrop.remove());
+    let releaseTrap: (() => void) | null = null;
+    const closeModal = () => { releaseTrap?.(); releaseTrap = null; backdrop.remove(); };
+    closeBtn.addEventListener("click", closeModal);
     head.append(h2, closeBtn);
     const bodyEl = document.createElement("div");
     bodyEl.className = "bp-modal-body";
     bodyEl.textContent = "Loading…";
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
-    closeOutside(backdrop, () => backdrop.remove());
+    closeOutside(backdrop, closeModal);
     root?.appendChild(backdrop);
+    releaseTrap = trapDialog(modal, { onEscape: closeModal, label: h2.textContent || "" });
 
     try {
       const res = await hub.rpc<{ project?: string; projects?: Array<{ id: string; title?: string; name?: string }> }>("improvements.projects", {});
@@ -2335,7 +2338,7 @@ function mountApp(): void {
         btn.textContent = p.id === res.project ? "Active" : "Select";
         btn.addEventListener("click", () => {
           void hub.rpc("improvements.project", { project: p.id })
-            .then(() => backdrop.remove())
+            .then(closeModal)
             .catch(() => {});
         });
         row.append(info, btn);
@@ -2364,7 +2367,9 @@ function mountApp(): void {
     closeBtn.className = "icon";
     closeBtn.textContent = "×";
     closeBtn.setAttribute("aria-label", t("common.close", "Close"));
-    closeBtn.addEventListener("click", () => backdrop.remove());
+    let releaseTrap: (() => void) | null = null;
+    const closeModal = () => { releaseTrap?.(); releaseTrap = null; backdrop.remove(); };
+    closeBtn.addEventListener("click", closeModal);
     head.append(h2, closeBtn);
     const bodyEl = document.createElement("div");
     bodyEl.className = "bp-modal-body";
@@ -2395,7 +2400,7 @@ function mountApp(): void {
             updateHeader();
             void refreshSections();
       void focusView.refresh();
-            backdrop.remove();
+            closeModal();
           })
           .catch((e) => { err.textContent = e instanceof Error ? e.message : "Could not move the chat"; });
       });
@@ -2404,8 +2409,9 @@ function mountApp(): void {
     bodyEl.appendChild(err);
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
-    closeOutside(backdrop, () => backdrop.remove());
+    closeOutside(backdrop, closeModal);
     root?.appendChild(backdrop);
+    releaseTrap = trapDialog(modal, { onEscape: closeModal, label: h2.textContent || "" });
   }
 
   /** Move to machine…: move or continue a thread on another paired machine (`thread.move_machine`). */
@@ -2428,7 +2434,9 @@ function mountApp(): void {
     closeBtn.className = "bp-modal-close";
     closeBtn.textContent = "×";
     closeBtn.setAttribute("aria-label", t("common.close", "Close"));
-    closeBtn.addEventListener("click", () => backdrop.remove());
+    let releaseTrap: (() => void) | null = null;
+    const closeModal = () => { releaseTrap?.(); releaseTrap = null; backdrop.remove(); };
+    closeBtn.addEventListener("click", closeModal);
     head.append(h2, closeBtn);
 
     const bodyEl = document.createElement("div");
@@ -2465,7 +2473,7 @@ function mountApp(): void {
           queue_if_away: true,
         })
           .then((res) => {
-            backdrop.remove();
+            closeModal();
             void refreshSections();
       void focusView.refresh();
             if (res.state === "moved" && res.thread) {
@@ -2483,8 +2491,9 @@ function mountApp(): void {
     bodyEl.appendChild(err);
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
-    closeOutside(backdrop, () => backdrop.remove());
+    closeOutside(backdrop, closeModal);
     root?.appendChild(backdrop);
+    releaseTrap = trapDialog(modal, { onEscape: closeModal, label: h2.textContent || "" });
   }
 
   focusBtn.addEventListener("click", () => { void focusView.open(); });
