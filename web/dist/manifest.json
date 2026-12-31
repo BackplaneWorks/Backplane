@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 993523,
+  "totalAssetGzipBytes": 993524,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1241,7 +1241,7 @@
     "web/src/browser-mode/ai-bridge.ts": "9c3aacda92680403ee04613c5fae38c00ece2f8cf7971e3dec704ddd4220ab97",
     "web/src/browser-mode/opfs.ts": "5f017be8a4b12be2a4da01043f9054428391a64ff69cee29791c33384c628b68",
     "web/src/browser-mode/pcbjam-bridge.ts": "55063037d222dfe2b9228241a9b73bf6611edb6544f342c7e05306e4625bb0ed",
-    "web/src/browser-mode/solidcraft-wasm.ts": "f77b0d22d43aca13310cc7a4d16df26b6a0cc656eca7b9fa6cd11a33cbb7fea4",
+    "web/src/browser-mode/solidcraft-wasm.ts": "23ecc16a370db7a8c5873a4e93541a8efc53a01ff80aa10036e4cef63de804e9",
     "web/src/browser-mode/step-xml.d.ts": "cc851e742d56c463c7985e495b72c6b696be41cab4f2bfcf363351f7fe911ed9",
     "web/src/browser-mode/step-xml.js": "cf8af743dad1cdcb37089dda014d868f26e503f4a28e553a248b10abe6399c6c",
     "web/src/browser-mode/wasm-core.ts": "c84baecef20489bf234e68e3a5a2bdf3e43d00914d4092aade883276715351af",
@@ -1574,8 +1574,8 @@
     },
     "assets/wasm.js": {
       "bytes": 155247,
-      "gzipBytes": 48019,
-      "sha256": "590e81b5b5d0551ea269a45f99b860393e52a9754f82d3e0d705e3d37359f935"
+      "gzipBytes": 48020,
+      "sha256": "8f0e57fe75ee6e7521f4d7d1945998583895ed06000c4d0e7870fcb28ef7d695"
     },
     "assets/xterm.css": {
       "bytes": 5559,

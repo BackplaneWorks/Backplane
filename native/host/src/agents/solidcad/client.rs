@@ -21,6 +21,8 @@ pub fn args(s: &Spawn) -> Vec<String> {
     let mut a = vec!["mcp".to_string()];
     match &s.mode { Mode::Headless => a.push("--headless".into()), Mode::Bridged { port, .. } => { a.push("--connect".into()); a.push(format!("127.0.0.1:{port}")) } }
     a.push("--compact".into());
+    // Since 0.79 an unscoped server can access every folder the user can.
+    a.push("--require-allow-path".into());
     for p in &s.allow { a.push("--allow-path".into()); a.push(p.to_string_lossy().into_owned()) }
     a
 }

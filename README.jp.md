@@ -58,7 +58,7 @@
 | **Android** | Android端末 | [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) をインストールし、**Settings → Devices** からペアリング |
 | **iOS** | Xcode（ソースビルド） | ソースからビルド（[iOSビルドガイド](docs/ios-build.md)）。公開TestFlightはApp Store審査待ち |
 
-**初回起動：** オンボーディングがインストール済みのエージェントCLIを自動検出（未導入の場合はインストール・接続を案内）し、**Backplane KiCad**を自動ダウンロードします。**SolidCraft**（`v0.78.0`）と**FreeCAD**もオンボーディングまたは **Settings → CAD** からワンクリックで導入できます。初回起動時には匿名の利用カウントに関する確認ダイアログが表示されます（既定でオン、**Settings** からいつでもオフにできます。[テレメトリ](docs/telemetry.md)）。
+**初回起動：** オンボーディングがインストール済みのエージェントCLIを自動検出（未導入の場合はインストール・接続を案内）し、**Backplane KiCad**を自動ダウンロードします。**SolidCraft**（`v0.79.0`）と**FreeCAD**もオンボーディングまたは **Settings → CAD** からワンクリックで導入できます。初回起動時には匿名の利用カウントに関する確認ダイアログが表示されます（既定でオン、**Settings** からいつでもオフにできます。[テレメトリ](docs/telemetry.md)）。
 
 <details>
 <summary>プラットフォーム別の補足：macOS Gatekeeperと権限、Windows導入、ヘッドレスサーバー、アンインストール</summary>
@@ -90,7 +90,7 @@
 
 - **Board・Schematic・3D。** 階層回路図、KiCadと同じ順序・名前のレイヤー操作、Splitビューでのクロスプロービング、設計履歴をまたいだネットカラー追跡。
 - **Backplane-eCAD.** 標準では通常版の Backplane KiCad を使います。実験版の内蔵エディター（KiCad の基板・回路図エンジンを Blood に移植した KiCad ファイル互換エディター）を試すには、**Settings → Labs → Backplane-eCAD → Install** を選んで確認します。通常版と並べてインストールされます。同じ画面で **Go back to** を選ぶと通常版に戻せます。
-- **Mech（SolidCraft・FreeCAD）。** デスクトップに埋め込まれた**SolidCraft**パラメトリックCAD（オンボーディングまたは **Settings → CAD** から固定版 `v0.78.0` をワンクリック導入）と、`backplane-step2glb` によるデスクトップ・Web・スマートフォンでのSTEP/GLB表示。エージェントは `solidcraft_*` MCPツールで `.sc`/`.solidcraft` 部品を編集します（`.FCStd` 向けにFreeCADも併用可能）。機械設計のみのフォルダではKiCadプロジェクト不要です（[機械設計クイックスタート](docs/mechanical.md)）。
+- **Mech（SolidCraft・FreeCAD）。** デスクトップに埋め込まれた**SolidCraft**パラメトリックCAD（オンボーディングまたは **Settings → CAD** から固定版 `v0.79.0` をワンクリック導入）と、`backplane-step2glb` によるデスクトップ・Web・スマートフォンでのSTEP/GLB表示。エージェントは `solidcraft_*` MCPツールで `.sc`/`.solidcraft` 部品を編集します（`.FCStd` 向けにFreeCADも併用可能）。機械設計のみのフォルダではKiCadプロジェクト不要です（[機械設計クイックスタート](docs/mechanical.md)）。
 - **履歴とレビュー。** シート・レイヤーごとの版比較、基板や回路図上へのコメント固定、**Review**タブでのBOM・ERC・DRCチェックとガーバー対ネットリスト検証。
 - **スキル。** 回路図、レイアウト、フットプリント、BOM、製造出力向けの[KiStack](https://github.com/BackplaneWorks/kistack) KiCadスキルを同梱。
 - **発注。** 製造仕様ファイルがあれば、**Buy it** で在庫・製造準備状況の確認から見積もり取得まで行うスレッドを開きます（[発注ガイド](docs/order.md)）。

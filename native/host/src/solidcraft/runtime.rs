@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock}};
 
 /// The release this Backplane is tested with.
-pub const VERSION: &str = "0.78.0";
+pub const VERSION: &str = "0.79.0";
 /// Where the releases are (said in the consent note, and the download's base).
 pub const FROM: &str = "github.com/tangency-labs/solidcraft";
 
@@ -24,12 +24,12 @@ pub const FROM: &str = "github.com/tangency-labs/solidcraft";
 #[derive(Debug, PartialEq)]
 pub struct Pin { pub platform: &'static str, pub asset: &'static str, pub root: &'static str, pub sha256: &'static str, pub format: &'static str, pub gui: &'static str, pub cli: &'static str, pub size: u64 }
 
-pub const LINUX_X64: Pin = Pin { platform: "linux-x86_64", asset: "solidcraft-0.78.0-linux-x86_64.tar.gz", root: "solidcraft-0.78.0-linux-x86_64", sha256: "0ded1f164e9d3a89dc7bcd7da0dc09bd7d9410940d75a57e1f73f355d8d3477c", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 257898443 };
-pub const LINUX_ARM64: Pin = Pin { platform: "linux-arm64", asset: "solidcraft-0.78.0-linux-aarch64.tar.gz", root: "solidcraft-0.78.0-linux-aarch64", sha256: "843d43602fb37f57c9bed2c99c301fbac008f88c037a80fc12d96f9febec5c3f", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 237095227 };
-pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraft-0.78.0-windows-x64-portable.zip", root: "solidcraft-0.78.0-windows-x64-portable", sha256: "37472579d5b420fda8c3d3e1e2ad25f6217faca33926dc566b4d5430f6ccb1d1", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 258347548 };
-pub const WINDOWS_ARM64: Pin = Pin { platform: "windows-arm64", asset: "solidcraft-0.78.0-windows-arm64-portable.zip", root: "solidcraft-0.78.0-windows-arm64-portable", sha256: "ad77f4b2cbb81fa4e9d0456577c64515cd8979ee48802f5ef712b804c302c4f1", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 234317865 };
-pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.78.0-macos-aarch64.zip", root: "solidcraft-cli-0.78.0-macos-aarch64", sha256: "ea731c621435aae32cdb4b828e375488e3720a940249e279c7c251255b9ef6e3", format: "zip", gui: "", cli: "solidcraft-cli", size: 173717119 };
-pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.78.0-macos-x86_64.zip", root: "solidcraft-cli-0.78.0-macos-x86_64", sha256: "4b16291c1e74dfda45abece3da1629983af54254d64526e2f05951ed01b475f8", format: "zip", gui: "", cli: "solidcraft-cli", size: 194391698 };
+pub const LINUX_X64: Pin = Pin { platform: "linux-x86_64", asset: "solidcraft-0.79.0-linux-x86_64.tar.gz", root: "solidcraft-0.79.0-linux-x86_64", sha256: "a08888aa481dc64e441e58652f1e8b3567e52d9bfb33948bb35da7e7e82e3731", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 261771341 };
+pub const LINUX_ARM64: Pin = Pin { platform: "linux-arm64", asset: "solidcraft-0.79.0-linux-aarch64.tar.gz", root: "solidcraft-0.79.0-linux-aarch64", sha256: "756bb6929b294b6b69644253d1c0cfac51d339c710aad50c7a4b3024d8c1742b", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 240856152 };
+pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraft-0.79.0-windows-x64-portable.zip", root: "solidcraft-0.79.0-windows-x64-portable", sha256: "30ee61dcd182dc0c7a1e9e35a00a242bc275f248f1adb5e786a5689f95238207", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 262249588 };
+pub const WINDOWS_ARM64: Pin = Pin { platform: "windows-arm64", asset: "solidcraft-0.79.0-windows-arm64-portable.zip", root: "solidcraft-0.79.0-windows-arm64-portable", sha256: "936379248df7cc67d1eb23676eb41d29892e1b6267ba4560dea0b81ac802e089", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 238149015 };
+pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.79.0-macos-aarch64.zip", root: "solidcraft-cli-0.79.0-macos-aarch64", sha256: "0819322b95c7ba921c8305ce9294bb16d8e6e1c9ba6ba274b1b7c38c2a49f0d1", format: "zip", gui: "", cli: "solidcraft-cli", size: 175942330 };
+pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.79.0-macos-x86_64.zip", root: "solidcraft-cli-0.79.0-macos-x86_64", sha256: "fac5e4b6d4f52c2535ca58a4f14e69c8c36b6633e90a7c548e81bece63c30fea", format: "zip", gui: "", cli: "solidcraft-cli", size: 197128275 };
 
 /// The asset for an OS and architecture (Rust's names or uname's); None where upstream publishes none the hub can unpack.
 pub fn pick(os: &str, arch: &str) -> Option<&'static Pin> {
@@ -94,7 +94,7 @@ fn exe(name: &str, windows: bool) -> String { if windows { format!("{name}.exe")
 fn in_dir(dir: &Path, name: &str, windows: bool) -> Option<PathBuf> {
     [dir.join("bin").join(exe(name, windows)), dir.join(exe(name, windows))].into_iter().find(|f| f.is_file())
 }
-/// Numeric version tuple for ordering ("0.78.0" > "0.56.0" > "0.50.0" > "0.9.0").
+/// Numeric version tuple for ordering ("0.79.0" > "0.56.0" > "0.50.0" > "0.9.0").
 pub fn version_key(n: &str) -> Option<Vec<u64>> {
     if n.is_empty() { return None }
     n.split(['.', '-']).map(|x| x.parse::<u64>().ok()).collect()
@@ -107,7 +107,7 @@ pub fn version_older(have: &str, want: &str) -> bool {
 pub fn needs_upgrade(found: &Runtime, target: &str) -> bool {
     found.source == "managed" && version_older(&found.version, target)
 }
-/// Version folder names, newest first ("0.78.0" over "0.50.0" over "0.9.0"; names that are not versions last, by name).
+/// Version folder names, newest first ("0.79.0" over "0.50.0" over "0.9.0"; names that are not versions last, by name).
 pub fn newest_first(mut names: Vec<String>) -> Vec<String> {
     names.sort_by(|a, b| match (version_key(a), version_key(b)) { (Some(x), Some(y)) => y.cmp(&x), (Some(_), None) => std::cmp::Ordering::Less, (None, Some(_)) => std::cmp::Ordering::Greater, _ => a.cmp(b) });
     names
