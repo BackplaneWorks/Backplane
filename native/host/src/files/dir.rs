@@ -29,6 +29,23 @@ pub fn stat(p: &Path) -> std::io::Result<std::fs::Metadata> {
     std::fs::symlink_metadata(p)
 }
 
+/// A name as the listing shows it, and whether that is its name to the letter: a line break, a tab or a byte that is no text would break the
+/// listing's lines and is written `\n`, `\t`, `\xff`. The backslash in it is why no path made from what is shown reaches another file:
+/// `fm::files_safe` refuses it in every request.
+pub fn said(name: &std::ffi::OsStr) -> (String, bool) {
+    if let Some(n) = name.to_str().filter(|n| !n.contains(['\n', '\t', '\r'])) { return (n.to_string(), true) }
+    let mut s = String::new();
+    for part in name.as_encoded_bytes().utf8_chunks() {
+        for c in part.valid().chars() { match c { '\n' => s.push_str("\\n"), '\t' => s.push_str("\\t"), '\r' => s.push_str("\\r"), c => s.push(c) } }
+        for b in part.invalid() { s.push_str(&format!("\\x{b:02x}")) }
+    }
+    (s, false)
+}
+/// Why a listed name cannot be opened here ("" when it can).
+pub fn unopenable(rel: &str) -> &'static str {
+    if fm::files_safe(rel) { "" } else if rel.contains('\\') { "Cannot be opened here: a backslash, a line break or an unreadable character in its name" } else { "Cannot be opened here: a colon in its name" }
+}
+
 /// The listing text, or the shell's one-line error ("no such folder").
 pub fn list(root: &Path, rel: &str) -> Result<String, &'static str> { read(&fm::contained(root, rel).ok_or(UNAVAILABLE)?).map(|s| s.text()) }
 
@@ -36,22 +53,23 @@ pub fn list(root: &Path, rel: &str) -> Result<String, &'static str> { read(&fm::
 pub fn read(dir: &Path) -> Result<Shown, &'static str> {
     #[cfg(test)] tests::READS.with(|n| n.set(n.get() + 1));
     let rd = std::fs::read_dir(dir).map_err(|_| UNAVAILABLE)?;
-    let mut names: Vec<(String, Option<std::fs::FileType>)> = rd.filter_map(|e| {
+    let mut names: Vec<(String, Option<std::ffi::OsString>, Option<std::fs::FileType>)> = rd.filter_map(|e| {
         let e = e.ok()?;
-        let name = e.file_name().into_string().ok()?;
-        // `*` skips dotfiles; KiCad writes `~<name>.lck` temporary lock files beside open documents;
-        // a name holding a newline, tab, CR or backslash would break the listing format: left out
-        if name.starts_with('.') || (name.starts_with('~') && name.ends_with(".lck")) || name.contains(['\n', '\t', '\r', '\\']) { return None }
-        Some((name, e.file_type().ok()))
+        let real = e.file_name(); let (name, exact) = said(&real);
+        // `*` skips dotfiles; KiCad writes `~<name>.lck` temporary lock files beside open documents
+        if name.starts_with('.') || (name.starts_with('~') && name.ends_with(".lck")) { return None }
+        Some((name, (!exact).then_some(real), e.file_type().ok()))
     }).collect();
-    names.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16())); // JS string order (UTF-16 code units)
+    names.sort_by(|(a, ..), (b, ..)| a.encode_utf16().cmp(b.encode_utf16())); // JS string order (UTF-16 code units)
     let mut s = Shown::default();
-    for (name, kind) in names {
+    for (name, real, kind) in names {
         let full = (s.dirs.len() >= MAX, s.files.len() >= MAX);
         if full == (true, true) { break }
         // symlinks and non-regular entries are never exposed (a link to a file is not listed either)
         if kind.is_some_and(|k| if k.is_dir() { full.0 } else { !k.is_file() || full.1 }) { continue }
-        let Ok(m) = stat(&dir.join(&name)) else { s.unsure = true; continue };
+        // (what is kept of a folder is looked at again by the names shown, which this one is not)
+        s.unsure |= real.is_some();
+        let Ok(m) = stat(&match &real { Some(r) => dir.join(r), None => dir.join(&name) }) else { s.unsure = true; continue };
         if m.is_dir() { if !full.0 { s.dirs.push(name) } }
         else if m.is_file() && !full.1 { s.files.push((name, m.len())) }
     }
@@ -63,6 +81,25 @@ pub mod tests {
     use super::*; use crate::plat::fs::symlink;
     thread_local! { pub static STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; pub static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("dir-{n}")) }
+    #[cfg(unix)]
+    #[test] fn a_name_that_cannot_be_opened_is_listed_and_reaches_no_other_file() {
+        use std::os::unix::ffi::OsStrExt;
+        let b = tmp("odd");
+        for n in ["ok.txt", "x\ny", "back\\s", "a:12.txt"] { std::fs::write(b.join(n), "1").unwrap(); }
+        std::fs::create_dir(b.join("t\tab")).unwrap();
+        let mut want = vec!["d\t0\tt\\tab", "f\t1\ta:12.txt", "f\t1\tback\\s", "f\t1\tok.txt"];
+        // (a Mac's disk takes no name that is no text)
+        if std::fs::write(b.join(std::ffi::OsStr::from_bytes(b"u\xff")), "1").is_ok() { want.push("f\t1\tu\\xff"); }
+        want.push("f\t1\tx\\ny");
+        let text = list(&b, "").unwrap(); assert_eq!(text.lines().collect::<Vec<_>>(), want);
+        for r in crate::present::viewer::rows_of(&text, "t1", "") {
+            let (n, ok) = (r["label"].as_str().unwrap(), r["label"] == "ok.txt");
+            assert_eq!(fm::files_safe(r["value"].as_str().unwrap()), ok, "{n}");
+            assert_eq!((r["down"] != "", r["action"] != "", r["detail"].as_str().unwrap().starts_with("Cannot be opened here")), (ok, ok, !ok), "{n}");
+        }
+        // in a folder the colon stands elsewhere in the path, and the file opens
+        assert_eq!(unopenable("d/a:12.txt"), "");
+    }
     #[test] fn escapes_are_no_such_folder() {
         let b = tmp("e"); let r = b.join("r"); std::fs::create_dir_all(&r).unwrap(); symlink("/etc", r.join("etc")).unwrap();
         for p in ["..", "etc", "/etc", "x/../..", "missing", "a\0b"] { assert_eq!(list(&r, p), Err(UNAVAILABLE), "{p}") }

@@ -19,7 +19,8 @@ import {
 import { mountMediaPlayer, type MediaPlayerHandle } from "./media-player";
 import { mountArchiveView, mountFontView, mountHexView, mountHtmlView, mountJsonView, rangeSource, type RichView } from "./rich-views";
 
-interface Entry { dir: boolean; size: number; name: string }
+/** `why`: the hub lists it, and says why it cannot be opened. */
+interface Entry { dir: boolean; size: number; name: string; why?: string }
 interface Doc {
   path: string;
   kind: ViewerKind;
@@ -110,7 +111,7 @@ export function mountFilesExplorer(
   /** The byte or media viewer on show (hex, archive, JSON tree, font, player): torn down before the next draw. */
   let rich: RichView | MediaPlayerHandle | null = null;
   let editing: { kind: "rename" | "new-file" | "new-folder"; path: string; dir: string } | null = null;
-  let flat: { path: string; dir: boolean; depth: number; size: number; hits?: number[] }[] = [];
+  let flat: { path: string; dir: boolean; depth: number; size: number; hits?: number[]; why?: string }[] = [];
   let sideW = Math.max(200, Math.min(520, Number(localStorage.getItem("bp.fx.side") || 270)));
   let bodyGen = 0;
 
@@ -229,7 +230,7 @@ export function mountFilesExplorer(
     const walk = (dir: string, depth: number) => {
       for (const e of listings.get(dir) ?? []) {
         const p = joinPath(dir, e.name);
-        flat.push({ path: p, dir: e.dir, depth, size: e.size });
+        flat.push({ path: p, dir: e.dir, depth, size: e.size, why: e.why });
         if (e.dir && expanded.has(p)) {
           if (editing && editing.kind !== "rename" && editing.dir === p) flat.push({ path: "\0new", dir: editing.kind === "new-folder", depth: depth + 1, size: 0 });
           walk(p, depth + 1);
@@ -258,7 +259,7 @@ export function mountFilesExplorer(
     sideFoot.textContent = far ? `${n} · on a linked machine` : n;
   }
 
-  function drawRow(row: { path: string; dir: boolean; depth: number; size: number; hits?: number[] }): HTMLElement {
+  function drawRow(row: { path: string; dir: boolean; depth: number; size: number; hits?: number[]; why?: string }): HTMLElement {
     if (row.path === "\0new" && editing) return nameInput(row.depth, row.dir, "", (name) => commitNew(name));
     const r = el("div", "bp-fx-row" + (row.dir ? " is-dir" : "") + (row.path === sel ? " is-sel" : "") + (docs[active]?.path === row.path ? " is-open" : ""));
     r.setAttribute("role", "treeitem");
@@ -287,9 +288,10 @@ export function mountFilesExplorer(
       label.append(part(nameAt, row.path.length, "bp-fx-n"));
       if (nameAt > 0) label.append(part(0, nameAt - 1, "bp-fx-dirpart"));
     } else label.textContent = name;
-    r.title = row.path + (row.size > 0 ? ` · ${formatSize(row.size)}` : "");
+    if (row.why) label.append(el("span", "bp-fx-dirpart", row.why));
+    r.title = row.path + (row.why ? ` · ${row.why}` : "") + (row.size > 0 ? ` · ${formatSize(row.size)}` : "");
     r.append(icon, label);
-    if (!far) r.append(editorButton(() => void openEditor(api.hub, threadId, row.path, 1), true));
+    if (!far && !row.why) r.append(editorButton(() => void openEditor(api.hub, threadId, row.path, 1), true));
     const doc = docs.find((d) => d.path === row.path);
     if (doc?.dirty) r.append(el("span", "bp-fx-dot", "●"));
     const b = badgeOf(badges, row.path);
@@ -308,7 +310,7 @@ export function mountFilesExplorer(
       note(`Drop anywhere outside Backplane to save “${name}${row.dir ? ".zip" : ""}”`);
     });
     r.addEventListener("dragend", () => r.classList.remove("is-dragging"));
-    r.addEventListener("click", (e) => { select(row.path); if (row.dir) toggle(row.path); else void open(row.path, 0, e.altKey); });
+    r.addEventListener("click", (e) => { select(row.path); if (row.why) return; if (row.dir) toggle(row.path); else void open(row.path, 0, e.altKey); });
     r.addEventListener("dblclick", (e) => { if (!row.dir && viewerOf(row.path) === "markdown") { e.preventDefault(); void open(row.path, 0, true); } });
     r.addEventListener("contextmenu", (e) => { e.preventDefault(); select(row.path); showMenu(row.path, row.dir, e.clientX, e.clientY); });
     return r;
