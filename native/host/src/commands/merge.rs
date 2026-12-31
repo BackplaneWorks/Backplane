@@ -191,7 +191,13 @@ async fn clean_up(root: &str, th: &str, branch: &str, wt: &str) -> bool {
         }
         let n = git::checkpoint_count(wt, th).await;
         if git::checkpoint_capture(wt, th, n).await.is_err() { return false }
-        if git::run(root, &["worktree", "remove", wt]).await.code != 0 { return false }
+        let of = std::path::PathBuf::from(wt); let entry = std::fs::read_to_string(&present).ok().and_then(|t| Some(of.join(t.strip_prefix("gitdir:")?.trim())));
+        if git::run(root, &["worktree", "remove", wt]).await.code != 0 {
+            // git takes the worktree off its list also when it could not remove a file in it (a container's, ignored): there is no worktree any more then,
+            // only a folder no git works in, and nothing later would clear it or its branch. What can go goes; the container's files stay
+            if entry.is_none_or(|e| e.exists()) { return false }
+            let _ = tokio::task::spawn_blocking(move || { for e in std::fs::read_dir(&of).into_iter().flatten().flatten() { let p = e.path(); let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; } let _ = std::fs::remove_dir(&of); }).await;
+        }
     }
     let _ = git::worktree_prune(root).await;
     // landed was checked against main just before: -D, since a branch main contains (by patch-id too) but HEAD does not trips -d; one
@@ -274,6 +280,16 @@ mod tests {
     fn mk(d: &Path, name: &str) -> String { let wt = format!("{}/.backplane/worktrees/{name}", d.display()); sh(d, &["worktree", "add", "-q", "-b", name, &wt]); wt }
     fn commit(wt: &str, file: &str, text: &str, msg: &str) { std::fs::write(Path::new(wt).join(file), text).unwrap(); sh(Path::new(wt), &["add", file]); sh(Path::new(wt), &["commit", "-q", "-m", msg]); }
 
+    /// A container wrote into the worktree as another user, into a folder git ignores: git removes the rest and gives up, but the worktree is off its list.
+    #[cfg(unix)] #[tokio::test] async fn a_landed_worktree_with_files_that_cannot_be_removed_is_cleared_all_the_same() {
+        use std::os::unix::fs::PermissionsExt; let mode = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        let d = repo("wt-container"); let r = d.to_str().unwrap(); std::fs::write(d.join(".gitignore"), "data/\n").unwrap(); sh(&d, &["add", ".gitignore"]); sh(&d, &["commit", "-q", "-m", "ignore"]);
+        let wt = mk(&d, "w1"); commit(&wt, "g", "g\n", "g"); sh(&d, &["merge", "-q", "--ff-only", "w1"]);
+        let data = Path::new(&wt).join("data"); std::fs::create_dir(&data).unwrap(); std::fs::write(data.join("db"), "x").unwrap(); mode(&data, 0o555);
+        if std::fs::write(data.join("probe"), "").is_ok() { return } // root writes everywhere
+        let went = clean_up(r, "t1", "w1", &wt).await; let there: Vec<_> = std::fs::read_dir(&wt).unwrap().flatten().map(|e| e.file_name()).collect(); mode(&data, 0o755);
+        assert!(went, "it is no worktree any more"); assert_eq!(there, ["data"], "the container's files stay, the rest goes"); assert_eq!(git::run_ro(r, &["rev-parse", "--verify", "-q", "refs/heads/w1"]).await.code, 1);
+    }
     #[tokio::test] async fn r120_a_landed_checkout_does_not_clear_the_previous_branch() {
         let d = repo("switched"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
         commit(&wt, "private", "only here", "unmerged");
