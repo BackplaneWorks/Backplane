@@ -1136,6 +1136,13 @@ impl RpcHandler for Rpc {
         })
     }
 }
+/// Claude's own tools that the company's policy takes away now (none without a policy).
+fn policy_denies(pol: &crate::enterprise::policy::PolicyState) -> Vec<String> {
+    use crate::enterprise::policy::Capability::*;
+    if !pol.is_enforced() { return vec![] }
+    let tools: [(_, &[&str]); 4] = [(ToolsShellExec, &["Bash"]), (ToolsFilesWrite, &["Write", "Edit", "MultiEdit", "NotebookEdit"]), (ToolsWebSearch, &["WebSearch"]), (ToolsWebFetch, &["WebFetch"])];
+    tools.into_iter().filter(|(cap, _)| pol.check_capability(*cap).is_err()).flat_map(|(_, names)| names.iter().map(|n| n.to_string())).collect()
+}
 impl Agents {
     /// `turn.start` for a thread of this hub: the person's message (counted by the star nudge, mentions told), or the hub's own.
     async fn turn_start(self: &Arc<Self>, who: &Caller, th: &str, p: &Value) -> Result<(), String> {
@@ -2827,9 +2834,19 @@ impl Actor {
         let base_info = speed::info_now_arc();
         let eff_info = crate::present::keys::info_for_profile("claude", &active_acct, &inv, &base_info);
         let tier = speed::effective(&eff_info, "claude", &model, &want);
+        // the company's policy as it is now, for every new turn: a routine's, a bot's and a queued message come here without `turn.start`, and a live process was started
+        // under the policy of its day. A message into a running turn goes on its input as ever.
+        let ent_pol = crate::enterprise::policy::wait_for_initial_sync(&self.ag.hub.cfg.home, crate::enterprise::policy::INITIAL_SYNC_WAIT).await;
+        if ent_pol.is_enforced() && !self.cmds.open("") {
+            let effort = { let w = self.ag.world().await; self.dial(&w, "effort") };
+            if let Err(denial) = ent_pol.check_llm("claude", &model, None, &effort) { self.fail(denial.message, "policy", &format!("policy-{now}")).await; return }
+        }
         let key_head = rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think);
         let key_tail = format!("|mcp:{}|skills:{}{}|cli:{}", crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, format!("{}{}", if self.ag.in_review(&th).await { "|review" } else { "" }, sandbox::key_for(&self.ag, &th).await), // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
             if self.person { self.person_prog("claude").map(|p| proc::path_stamp(&p)).unwrap_or_default() } else { self.ag.cli.cli_stamp("claude") }); // a CLI updated while the hub runs starts again at its next turn
+        // tools the policy takes away (or gives back) start Claude again at its next turn, on the same session; no policy: the key is as it was
+        let denied = policy_denies(&ent_pol);
+        let key_tail = if denied.is_empty() { key_tail } else { format!("{key_tail}|policy:{}", denied.join(",")) };
         // turned off: a process that was started asking for the next prompt starts again without it
         let key_tail = if crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { key_tail } else { key_tail + "|nosuggest" };
         let key = format!("{key_head}|speed:{tier}{key_tail}");
@@ -3147,22 +3164,7 @@ impl Actor {
         let speed = speed::effective(&eff_info, "claude", &model, &want);
         let key = format!("{key_head}|speed:{speed}{key_tail}");
         let mut disallowed = mcp.disallowed.clone(); if self.ag.in_review(&th).await { disallowed.extend(snapguard::CLAUDE_DENY.iter().map(|x| x.to_string())) } // a review's design files are read-only to Claude's own tools too
-        if ent_pol.is_enforced() {
-            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsShellExec).is_err() {
-                disallowed.push("Bash".into());
-            }
-            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsFilesWrite).is_err() {
-                for tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"] {
-                    disallowed.push(tool.into());
-                }
-            }
-            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsWebSearch).is_err() {
-                disallowed.push("WebSearch".into());
-            }
-            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsWebFetch).is_err() {
-                disallowed.push("WebFetch".into());
-            }
-        }
+        disallowed.extend(policy_denies(&ent_pol));
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed, suggest });
         let args_ask = args.iter().any(|a| a == "--permission-prompt-tool");
         // the MCP config holds the thread's key, and the system prompt can be ~30 KB: on every platform both go in
