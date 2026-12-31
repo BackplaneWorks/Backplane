@@ -230,7 +230,8 @@ impl Bots {
             json!({"q": q, "total": all.len(), "found": f.len(), "notes": f.iter().take(40).map(|n| ringbox::summary(n, &base, &key)).collect::<Vec<_>>()}) }).await.unwrap_or(Value::Null);
         let busy = self.hub.info_now()["ring.busy"].as_str().unwrap_or("").to_string();
         let w = self.world_read().await; let z = super::clock::Zones { settings: &w.settings }; let rule = z.rule_of("person");
-        let when = |t: u64| rule.as_ref().map_or_else(|| format!("{t}"), |r| r.show(t));
+        let now_s = crate::hub::now_ms() / 1000;
+        let when = |t: u64| rule.as_ref().map_or_else(|| format!("{t}"), |r| r.show_at(t, now_s));
         crate::voice::ringpage::rows(&setup, &notes, &busy, q_typed, &when, true)
     }
 }

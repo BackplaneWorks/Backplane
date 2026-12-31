@@ -226,10 +226,15 @@ impl TzRule {
     pub fn offset_text(o: &TzOff) -> String { let s = o.off.unsigned_abs(); format!("{}{:02}:{:02}", if o.off >= 0 { "+" } else { "-" }, s / 3600, s % 3600 / 60) }
     pub fn abbr(o: &TzOff) -> String { if o.abbr.is_empty() { TzRule::offset_text(o) } else { o.abbr.clone() } }
     /// Tz.show: "Tue 14 Oct 09:30 EEST"
-    pub fn show(&self, t: u64) -> String {
+    pub fn show(&self, t: u64) -> String { self.show_at(t, 0) }
+    /// Like [`show`], adding the year when `t` and `now` are in different years in this zone.
+    pub fn show_at(&self, t: u64, now: u64) -> String {
         const W: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]; const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let w = self.wall(t); let (_, m, d) = civil(w / 86400);
-        format!("{} {} {} {:02}:{:02} {}", W[wday(w / 86400) as usize], d, M[(m - 1) as usize], w % 86400 / 3600, w % 3600 / 60, TzRule::abbr(&self.off(t)))
+        let w = self.wall(t); let (y, m, d) = civil(w / 86400);
+        let (yn, _, _) = civil(self.wall(now) / 86400);
+        let (dow, mon, hh, mm, ab) = (W[wday(w / 86400) as usize], M[(m - 1) as usize], w % 86400 / 3600, w % 3600 / 60, TzRule::abbr(&self.off(t)));
+        if now > 0 && y != yn { format!("{dow} {d} {mon} {y} {hh:02}:{mm:02} {ab}") }
+        else { format!("{dow} {d} {mon} {hh:02}:{mm:02} {ab}") }
     }
     /// Tz.iso: "2026-10-14T09:30:00+03:00"
     pub fn iso(&self, t: u64) -> String { let w = self.wall(t); let (y, m, d) = civil(w / 86400); format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}{}", w % 86400 / 3600, w % 3600 / 60, w % 60, TzRule::offset_text(&self.off(t))) }
@@ -641,6 +646,17 @@ mod tests {
         let s = || mk("r1", "30 3 * * *", "person", 0, "", 1774699200);
         assert!(!due(&s(), "r1", 1774745999)); assert!(due(&s(), "r1", 1774746000));
         assert!(!due(&fire(&s(), "r1", 1774746000), "r1", 1774747800));
+    }
+
+    #[test] fn show_at_includes_year_only_when_different_in_viewers_zone() {
+        let ny = TzRule::parse(NY).unwrap();
+        let now_ny_2026 = 1_798_777_800u64; // 2026-12-31 23:30 EST (already 2027 in UTC)
+        let dec30_2026 = 1_798_657_500u64;  // 2026-12-30 14:05 EST
+        let jan01_2027 = 1_798_781_400u64;  // 2027-01-01 00:30 EST
+        assert_eq!(ny.show_at(dec30_2026, now_ny_2026), "Wed 30 Dec 14:05 EST");
+        assert_eq!(ny.show_at(jan01_2027, now_ny_2026), "Fri 1 Jan 2027 00:30 EST");
+        assert_eq!(TzRule::utc0().show_at(dec30_2026, now_ny_2026), "Wed 30 Dec 2026 19:05 UTC");
+        assert_eq!(TzRule::utc0().show_at(jan01_2027, now_ny_2026), "Fri 1 Jan 05:30 UTC");
     }
 
     // ---- the property laws, over a grid of samples ----

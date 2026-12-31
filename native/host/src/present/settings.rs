@@ -1812,7 +1812,8 @@ fn usage_uncached(st: &State, today_day: &str) -> Vec<Value> {
 fn ring(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     let parsed = |k: &str| info[k].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or(Value::Null);
     let zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc);
-    crate::voice::ringpage::rows(&parsed("ring.setup"), &parsed("ring.notes"), s(info, "ring.busy"), draft(session, "@f.ringq"), &|t| super::thread::clock(t, 0, &zone), false)
+    let now_s = crate::hub::now_ms() / 1000;
+    crate::voice::ringpage::rows(&parsed("ring.setup"), &parsed("ring.notes"), s(info, "ring.busy"), draft(session, "@f.ringq"), &|t| super::thread::clock_day(t, now_s, &zone), false)
 }
 
 /// Settings > MCP (mcpx/page.rs): the hub's rows from `info["mcp"]`, the page's state in `@mcp.*` drafts and what is typed in `@f.m*`.

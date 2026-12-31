@@ -123,16 +123,26 @@ pub fn told(a: &Value) -> bool { a.get("_notify").and_then(Value::as_bool).unwra
 pub fn nothing(a: &Value) -> bool { patch_body(a).as_object().map_or(true, |o| o.is_empty()) }
 
 // ---- what the person reads ----
-fn day(t: &str) -> String {
+fn day(t: &str, with_year: bool) -> String {
     const DOW: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]; const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let z = days(num(t, 0, 4), num(t, 5, 2), num(t, 8, 2));
-    format!("{} {} {}", DOW[((z + 4).rem_euclid(7)) as usize], num(t, 8, 2), MON[((num(t, 5, 2) - 1).clamp(0, 11)) as usize])
+    let y = num(t, 0, 4);
+    let z = days(y, num(t, 5, 2), num(t, 8, 2));
+    let dow = DOW[((z + 4).rem_euclid(7)) as usize];
+    let mon = MON[((num(t, 5, 2) - 1).clamp(0, 11)) as usize];
+    if with_year { format!("{dow} {} {mon} {y:04}", num(t, 8, 2)) } else { format!("{dow} {} {mon}", num(t, 8, 2)) }
 }
 fn hm(t: &str) -> String { t.get(11..16).unwrap_or("").into() }
-/// Cal.nice: "Tue 14 Oct 09:00 -> 10:00"; a date alone is an all-day event
-pub fn nice(st: &str, en: &str) -> String {
-    if st.len() <= 10 { let e10: String = en.chars().take(10).collect(); return format!("{}{} (all day)", day(st), if e10 == plus_days(st, 1) { String::new() } else { format!(" -> {}", day(&plus_days(&e10, -1))) }) }
-    format!("{} {} -> {}{}", day(st), hm(st), if st.get(..10) == en.get(..10) { String::new() } else { format!("{} ", day(en)) }, hm(en))
+/// Cal.nice: "Tue 14 Oct 09:00 -> 10:00"; includes the year when start and end cross a year boundary.
+pub fn nice(st: &str, en: &str) -> String { nice_yr(st, en, false) }
+fn nice_yr(st: &str, en: &str, force_year: bool) -> String {
+    if st.len() <= 10 {
+        let e10: String = en.chars().take(10).collect();
+        let last = plus_days(&e10, -1);
+        let wy = force_year || (e10 != plus_days(st, 1) && st.get(..4) != last.get(..4));
+        return format!("{}{} (all day)", day(st, wy), if e10 == plus_days(st, 1) { String::new() } else { format!(" -> {}", day(&last, wy)) });
+    }
+    let wy = force_year || st.get(..4) != en.get(..4);
+    format!("{} {} -> {}{}", day(st, wy), hm(st), if st.get(..10) == en.get(..10) { String::new() } else { format!("{} ", day(en, wy)) }, hm(en))
 }
 fn event_when(e: &Value) -> String { nice(&when(&e["start"]), &when(&e["end"])) }
 fn unit(n: u64, u: &str) -> String { format!("{n} {u}{}", if n == 1 { "" } else { "s" }) }
@@ -154,9 +164,12 @@ pub fn change_detail(old: &Value, a: &Value) -> String {
     let all = a.get("all_day").and_then(Value::as_bool).unwrap_or(false); let (st, en) = (s(a, "start").trim(), s(a, "end").trim());
     let ns = if st.is_empty() { when(&old["start"]) } else if all { st.chars().take(10).collect() } else { st.into() };
     let ne = if all && !st.is_empty() { end_of(true, &st.chars().take(10).collect::<String>(), en) } else if en.is_empty() { when(&old["end"]) } else { en.into() };
+    let cross_year = when(&old["start"]).get(..4) != ns.get(..4);
+    let old_when = nice_yr(&when(&old["start"]), &when(&old["end"]), cross_year);
+    let new_when = nice_yr(&ns, &ne, cross_year);
     let has = |k: &str| a.get(k).is_some();
-    join(vec![format!("Change \"{}\" ({})", title(old), event_when(old)),
-        diff(has("start") || has("end"), "Time", &event_when(old), &nice(&ns, &ne)),
+    join(vec![format!("Change \"{}\" ({old_when})", title(old)),
+        diff(has("start") || has("end"), "Time", &old_when, &new_when),
         diff(has("summary"), "Title", &title(old), &if s(a, "summary").is_empty() { "(no title)".into() } else { s(a, "summary").to_string() }),
         diff(has("location"), "Where", &or_none(s(old, "location").into()), &or_none(s(a, "location").into())),
         diff(has("description"), "Details", &or_none(cap200(s(old, "description"))), &or_none(cap200(s(a, "description")))),
@@ -185,5 +198,8 @@ mod tests {
         assert_eq!(patch_body(&a), json!({"start":{"dateTime":"2026-10-15T10:00:00-07:00"},"end":{"dateTime":"2026-10-15T10:30:00-07:00"},"reminders":{"useDefault":false,"overrides":[{"method":"popup","minutes":15}]}}));
         assert!(nothing(&json!({"id":"e1"}))); assert_eq!(delete_detail(&old), "Delete \"Standup\" (Wed 14 Oct 09:00 -> 09:30)\n1 guest will be told."); assert_eq!(nice("2026-10-14", "2026-10-17"), "Wed 14 Oct -> Fri 16 Oct (all day)");
         assert!(!id_ok("a/b") && !id_ok("a b") && id_ok("abc_20261014T090000Z"));
+        assert_eq!(nice("2026-12-31T23:00:00-05:00", "2027-01-01T01:00:00-05:00"), "Thu 31 Dec 2026 23:00 -> Fri 1 Jan 2027 01:00");
+        let moved = resolve(&old, &json!({"id":"e1","start":"2027-01-03T10:00:00-07:00"}));
+        assert!(change_detail(&old, &moved).contains("Wed 14 Oct 2026 09:00 -> 09:30  =>  Sun 3 Jan 2027 10:00 -> 10:30"));
     }
 }
