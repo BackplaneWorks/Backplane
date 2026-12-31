@@ -1978,7 +1978,8 @@ impl Actor {
             }
             Cmd::Say { text, reply } => {
                 let (now, th) = (now_s(), self.th.clone()); let msg = hub_id("say", now, self.ag.seq());
-                self.commit(vec![json!({"$":"MessagePosted","thread":th,"msg":msg,"role":"assistant","text":text,"at":now})]).await; let _ = reply.send(Ok(msg));
+                let stored = self.commit(vec![json!({"$":"MessagePosted","thread":th,"msg":msg,"role":"assistant","text":text,"at":now})]).await;
+                let _ = reply.send(if stored { Ok(msg) } else { Err(format!("{NOT_STORED}. The person has not seen it: say it again later, or in your answer")) });
             }
             Cmd::Answer { ask, answer } => {
                 if let Some(req) = self.asked.remove(&ask) {
