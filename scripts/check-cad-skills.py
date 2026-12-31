@@ -31,6 +31,13 @@ BASE = {
     "sexcrandr": (4097, 1021),
     "solidcraft-cad": (11477, 2869),
 }
+# Only these skills already had separate Markdown references at the baseline.
+ENTRY_BASE = {
+    **BASE,
+    "altium": (17774, 4444),
+    "kicad-schematic-capture": (11973, 2994),
+    "mechanical-cad": (14744, 3682),
+}
 NON_CAD = {"add-custom-skill", "add-mcp-server", "skill-creator", "backplane-buy"}
 
 
@@ -71,7 +78,7 @@ def targets(text, doc, folder):
             yield doc.parent / ref
 
 
-def check(root, limits):
+def check(root, limits, *, entry_only=False):
     skills = root / "deploy/skills"
     manifest = (root / "native/host/crates/bp-bundled/src/lib.rs").read_text()
     bundled = set(re.findall(r'"skills/([^"]+)"', manifest))
@@ -94,8 +101,9 @@ def check(root, limits):
                 errors.append(f"{rel}: missing from bp-bundled")
             raw = doc.read_bytes()
             text = raw.decode("utf-8")
-            size += len(raw)
-            chars += len(text)
+            if not entry_only or doc == folder / "SKILL.md":
+                size += len(raw)
+                chars += len(text)
             if doc == folder / "SKILL.md":
                 error = header_error(text, name)
                 if error:
@@ -120,10 +128,15 @@ def main():
     parser.add_argument("--root", type=Path, default=ROOT, help="checkout to measure")
     parser.add_argument("--min-savings", type=int, default=0, metavar="PERCENT",
                         help="require this percentage saved across all bytes and estimated tokens")
+    parser.add_argument("--entry-only", action="store_true",
+                        help="measure SKILL.md alone but still validate reference files")
     args = parser.parse_args()
     if not 0 <= args.min_savings <= 100:
         parser.error("--min-savings must be between 0 and 100")
-    sizes, errors = check(args.root.resolve(), BASE)
+    baseline = ENTRY_BASE if args.entry_only else BASE
+    sizes, errors = check(args.root.resolve(), baseline, entry_only=args.entry_only)
+    print("SKILL.md only" if args.entry_only else "All Markdown including references")
+    print()
     print("Skill | Original bytes | Current bytes | Saved | Original ~tokens | Current ~tokens")
     print("---|---:|---:|---:|---:|---:")
 
@@ -132,9 +145,9 @@ def main():
         n, u = after
         print(f"{name} | {b} | {n} | {1 - n / b:.1%} | {t} | {u}")
 
-    for name, before in BASE.items():
+    for name, before in baseline.items():
         row(name, before, sizes[name])
-    original = tuple(map(sum, zip(*BASE.values())))
+    original = tuple(map(sum, zip(*baseline.values())))
     current = tuple(map(sum, zip(*sizes.values())))
     row("Total", original, current)
     for unit, old, new in zip(("bytes", "estimated tokens"), original, current):
