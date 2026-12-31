@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 996437,
+  "totalAssetGzipBytes": 996547,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1247,7 +1247,7 @@
     "web/src/browser-mode/step-xml.d.ts": "cc851e742d56c463c7985e495b72c6b696be41cab4f2bfcf363351f7fe911ed9",
     "web/src/browser-mode/step-xml.js": "cf8af743dad1cdcb37089dda014d868f26e503f4a28e553a248b10abe6399c6c",
     "web/src/browser-mode/wasm-core.ts": "c84baecef20489bf234e68e3a5a2bdf3e43d00914d4092aade883276715351af",
-    "web/src/browser-mode/wasm.css": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44",
+    "web/src/browser-mode/wasm.css": "e4a5d3f01fe1091639cb812c3da28d0cbc33da8d55a2528add37c5419e28348e",
     "web/src/browser-reveal.ts": "cbe02bb897fe82bf810c6a5ce79005df7a6f4aaa667f3a24e10b67236cf872f1",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
     "web/src/cat-lounge-model.ts": "a28a99ced13f96e2d656f45e3bd31319eae1cc02505979cf445d3477040a3350",
@@ -1339,7 +1339,7 @@
     "web/src/settings-lazy.ts": "f1e188a2d5e2f9cb1f02ae5dcb9d24983c4a652110ff63b9a7cb322621d37ec8",
     "web/src/settings-model.ts": "102c7943270e8740fe0da8bea708246c0c9c3d309fbcd3a1924e68dd4bb4c4d1",
     "web/src/settings.ts": "da42adb78593d7a724c3f59138f5b86cda9da06607ef6f3cef12b362155a14c6",
-    "web/src/shell.css": "15b246d83470119432d559417ce630e008c31911dcaee39941b35c6161a2fea5",
+    "web/src/shell.css": "c599b04cd8bd901470dd663028a32caa73af6b2b1a68b70cef318834b1dbc2a7",
     "web/src/sidebar-design.ts": "31c6f45bd78df62df94b116678aa677ef889409c133c610c0794525960d0a17c",
     "web/src/sidebar-lifecycle.css": "511aeb208cfc44a8ef6b1e1983c2251a548caab4c229449cdb9c22c1d73ddd40",
     "web/src/sidebar-save.ts": "4f0e628b1e60f5bb8f745537916c7a1e56e0d074f206dc6f8d3872bab8608ba9",
@@ -1385,7 +1385,7 @@
     "web/src/viewers/kicad-icons.ts": "472a313cdf92f1fadb718bdca7ef1206d9cedac2f4f3d7aca1c07ea9ce64ea58",
     "web/src/viewers/kicad-path.ts": "ee7e125561c078dd6d0255ff88c0b0d71f3236a679910db5791dcfb6b8bd043c",
     "web/src/viewers/mech-picker.ts": "a37d31f1e2772ab8fb85c96edb2576e4f26c6ce8f39c60bc1084ced381f18232",
-    "web/src/viewers/media-player.css": "25e95bbb67ca3dd492050e4973126c4bb7344327522e60ec323ac86510a522f8",
+    "web/src/viewers/media-player.css": "f1746335ba4ae66cc2a4e9d9ffad659ebb189e25382e8e82a5fa176437799b35",
     "web/src/viewers/media-player.ts": "056039a25cc26a49d82918bbbd955df7d8c7641337927f598160cd20e78530bc",
     "web/src/viewers/mesh-worker.ts": "e916046c0a369c12c7c18c64cdf014ba19e0e3bbd43ee1fc921db2df6788a8f0",
     "web/src/viewers/panes.ts": "25c384689e5d6e4e0e2b460698ca109660f614ab733238a9bd14783d0aca2a93",
@@ -1522,9 +1522,9 @@
       "sha256": "1e9464075585f3565c2e2191a1e747660e9eb00c1dab1b1afb534a5e9d870b6f"
     },
     "assets/style.css": {
-      "bytes": 254172,
-      "gzipBytes": 42881,
-      "sha256": "d221e746266214cfa5511f4c0a45d34d9014ee7553b513fbbaafea78fca0053c"
+      "bytes": 254420,
+      "gzipBytes": 42946,
+      "sha256": "40e6509fee042bc727424b61b0beb28a82736ee3b6194be61d4e3675c6443087"
     },
     "assets/swarm.js": {
       "bytes": 26778,
@@ -1577,9 +1577,9 @@
       "sha256": "2484ba4bc0d6774ade79174250c373215af9857e2faec402f1c326b43f092af6"
     },
     "assets/wasm.css": {
-      "bytes": 15137,
-      "gzipBytes": 3080,
-      "sha256": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44"
+      "bytes": 15242,
+      "gzipBytes": 3125,
+      "sha256": "e4a5d3f01fe1091639cb812c3da28d0cbc33da8d55a2528add37c5419e28348e"
     },
     "assets/wasm.js": {
       "bytes": 155247,
