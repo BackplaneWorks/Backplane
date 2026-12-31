@@ -50,6 +50,12 @@ fn budget(n: usize) -> usize { n * 4 + 96 }
 /// Et.all: a frame for every client.
 pub const ALL: u64 = u64::MAX;
 
+/// How long a terminal keeps one size before its older lines go out again (`Terms::whole`). Two windows that each take their own size back would get them
+/// each time on a slow line: the time doubles with each going out, up to REST_MOST, until the size was left alone for CALM.
+const REST: std::time::Duration = std::time::Duration::from_millis(150);
+const REST_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+const CALM: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct Shell { pid: i32, pty: Arc<pty::Pty> }
 /// A shell's folder answers, or the words that it does not (files/reach.rs): a start in one that does not would hold a hub worker.
 async fn there(cwd: &str) -> Result<(), String> { if cwd.is_empty() { return Ok(()) } crate::files::reach::ask(cwd).await.map(|_| ()).map_err(|s| s.to_string()) }
@@ -57,10 +63,12 @@ async fn there(cwd: &str) -> Result<(), String> { if cwd.is_empty() { return Ok(
 /// bytes it printed in this run, `ring` the newest of them (at most RING), so a client that held up to an offset takes only what came after (stream.rs).
 struct Screen { title: String, vt: Vt, seen: bool, state: String, pid: i32, gen: u64, off: u64, ring: std::collections::VecDeque<u8>, dirty: bool, cwd: String, at: u64,
     /// when it printed last
-    said: u64 }
+    said: u64,
+    /// The clients have the screen without the lines above it: how often its size changed, when it did last, and how long it must rest before they go out.
+    owes: bool, sized: u64, sized_at: Option<std::time::Instant>, rest: std::time::Duration }
 impl Screen {
     fn new(title: &str, vt: Vt, seen: bool, state: &str, pid: i32, cwd: &str) -> Screen {
-        Screen { title: title.into(), vt, seen, state: state.into(), pid, gen: stream::gen(), off: 0, ring: Default::default(), dirty: false, cwd: cwd.into(), at: now_s(), said: 0 }
+        Screen { title: title.into(), vt, seen, state: state.into(), pid, gen: stream::gen(), off: 0, ring: Default::default(), dirty: false, cwd: cwd.into(), at: now_s(), said: 0, owes: false, sized: 0, sized_at: None, rest: REST }
     }
     fn took(&mut self, bs: &[u8]) { self.said = now_s(); self.off += bs.len() as u64; stream::keep(&mut self.ring, bs); self.dirty = true; }
 }
@@ -359,7 +367,8 @@ impl Terms {
         let emb = emb::is_key(key);
         let (replies, mut f, moved) = match g.screens.get_mut(key) {
             Some(sc) if sc.pid == pid => {
-                let o = sc.off; sc.vt.feed(bs); sc.took(bs);
+                let (o, full) = (sc.off, sc.vt.alt()); sc.vt.feed(bs); sc.took(bs);
+                if full && !sc.vt.alt() && sc.owes { self.whole(key, sc) }
                 let r = sc.vt.replies().to_vec(); sc.vt.drain();
                 let was = sc.state.clone();
                 let r = if emb { sc.seen = emb::stays(sc.seen, &sc.state); sc.state = emb::after(&sc.state, bs); r } else { vec![] };
@@ -477,11 +486,26 @@ impl Terms {
         // a new size is news for every client that shows it: the screen as it now is, at that size (the program redraws after)
         let mut f = None;
         if let Some(sc) = g.screens.get_mut(key) { if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
-            sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
+            sc.vt.resize(cols as usize, rows as usize);
+            if sc.sized_at.replace(std::time::Instant::now()).is_none_or(|t| t.elapsed() > CALM) { sc.rest = REST }
+            sc.sized += 1; sc.owes = true; self.whole(key, sc);
+            f = Some(sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
         let recipient = Self::recipient(&g, key);
         // sent before the table is let go, as output is (`fed`): output that came in between would be wiped by this older screen
         if let (Some(recipient), Some(f)) = (recipient, f) { self.send_to(recipient, f) }
         drop(g);
+    }
+    /// The older lines, which a snapshot at a new size leaves out (a dragged edge makes many): once, as soon as the size rests. Under a full-screen program they
+    /// wait for its end.
+    fn whole(&self, key: &str, sc: &Screen) {
+        let Some(me) = get(&self.hub) else { return }; let (key, at, rest) = (key.to_string(), (sc.gen, sc.sized), sc.rest);
+        tokio::spawn(async move { tokio::time::sleep(rest).await;
+            let mut g = me.inner.lock().await; let recipient = Self::recipient(&g, &key);
+            let Some(sc) = g.screens.get_mut(&key).filter(|sc| (sc.gen, sc.sized) == at && sc.owes && !sc.vt.alt()) else { return };
+            sc.owes = false; sc.rest = (sc.rest * 2).min(REST_MOST);
+            let f = sframe(&key, sc, None, &emb::whole(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off);
+            if let Some(c) = recipient { me.send_to(c, f) } // in its turn, as in `resize`
+        });
     }
     /// A chat terminal's command on a pty of its own (TRun); `again` hangs up the one running first.
     pub async fn run(self: &Arc<Self>, key: &str, title: &str, cwd: &str, cmd: &str, cols: u32, rows: u32, again: bool) { self.run_with(crate::copy::on(), key, title, cwd, cmd, cols, rows, again).await }
@@ -509,7 +533,7 @@ impl Terms {
     pub async fn snap(&self, client: u64, key: &str) {
         if quiet(key) { return }
         let mut g = self.inner.lock().await; self.load(&mut g, key);
-        let f = match g.screens.get(key) { Some(sc) => { let mut f = sframe(key, sc, None, &emb::live(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f.set("state", json!(sc.state)); f }
+        let f = match g.screens.get_mut(key) { Some(sc) => { sc.owes |= sc.vt.alt(); let mut f = sframe(key, sc, None, &emb::whole(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off); f.set("state", json!(sc.state)); f }
             None => frame(key, None, &[], Some((emb::cols(0) as usize, emb::rows(0) as usize))) };
         self.send_to(client, f); drop(g); // in its turn, as in `resize`
     }
@@ -562,11 +586,11 @@ impl Terms {
     }
     async fn stream_read_inner(&self, key: &str, g: u64, from: Option<u64>) -> Option<Value> {
         let mut gd = self.inner.lock().await; self.load(&mut gd, key);
-        let sc = gd.screens.get(key)?; let running = gd.shells.contains_key(key);
+        let running = gd.shells.contains_key(key); let sc = gd.screens.get_mut(key)?;
         let mut o = json!({"key":key,"g":sc.gen,"o":sc.off,"state":sc.state,"cols":sc.vt.cols(),"rows":sc.vt.rows(),"title":view_title(sc),"running":running});
         match stream::since(sc.gen, sc.off, &sc.ring, g, from) {
             Some(b) => { o["from"] = json!(from.unwrap_or(0)); o["b"] = json!(b64(&b)); }
-            None => { o["reset"] = json!([sc.vt.cols(), sc.vt.rows()]); o["b"] = json!(b64(&emb::live(&sc.vt))); }
+            None => { o["reset"] = json!([sc.vt.cols(), sc.vt.rows()]); o["b"] = json!(b64(&emb::whole(&sc.vt))); sc.owes |= sc.vt.alt(); }
         }
         Some(o)
     }
