@@ -702,12 +702,9 @@ fn load_latest_grants(home: &Path) -> Vec<PersonalApprovalGrant> {
     };
     let mut latest_by_id: std::collections::HashMap<String, PersonalApprovalGrant> =
         std::collections::HashMap::new();
-    for line in BufReader::new(f).lines().map_while(Result::ok) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(g) = serde_json::from_str::<PersonalApprovalGrant>(trimmed) {
+    // A split UTF-8 character in one record must not hide a later revocation.
+    for line in BufReader::new(f).split(b'\n').map_while(Result::ok) {
+        if let Ok(g) = serde_json::from_slice::<PersonalApprovalGrant>(&line) {
             latest_by_id.insert(g.id.clone(), g);
         }
     }
@@ -793,22 +790,13 @@ pub fn approval_grants_path(home: &Path) -> PathBuf {
 
 /// Persist a personal approval grant with durable `sync_data()`.
 pub fn save_timebox_grant(home: &Path, grant: &PersonalApprovalGrant) -> std::io::Result<()> {
-    use std::io::Write;
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let path = approval_grants_path(home);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut line = serde_json::to_string(grant)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    line.push('\n');
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
-    f.write_all(line.as_bytes())?;
-    f.flush()?;
-    f.sync_data()?;
-    Ok(())
+    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
+    crate::store::append_record(&path, grant)
 }
 
 /// Check whether an active (non-revoked, non-expired) personal time-boxed or project grant covers
@@ -831,12 +819,9 @@ pub fn has_active_timebox_grant(
     };
     let mut latest_by_id: std::collections::HashMap<String, PersonalApprovalGrant> =
         std::collections::HashMap::new();
-    for line in BufReader::new(f).lines().map_while(Result::ok) {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(g) = serde_json::from_str::<PersonalApprovalGrant>(trimmed) {
+    // A split UTF-8 character in one record must not hide a later revocation.
+    for line in BufReader::new(f).split(b'\n').map_while(Result::ok) {
+        if let Ok(g) = serde_json::from_slice::<PersonalApprovalGrant>(&line) {
             latest_by_id.insert(g.id.clone(), g);
         }
     }
@@ -1493,6 +1478,34 @@ pub fn install_rpcs(hub: &Arc<Hub>) {
 mod tests {
     use super::*;
     use crate::bots::action::{ActionKey, ActionReason, ActionStore};
+
+    #[cfg(unix)]
+    #[test]
+    fn short_write_keeps_the_next_change_to_a_grant() {
+        use crate::store::short_write;
+        if !short_write::child() { return }
+        let home = crate::plat::tmp::dir("grants-full");
+        let grant = PersonalApprovalGrant {
+            id: "one".into(), thread: "t".into(), tool: "sample".into(), project: None,
+            scope: ApprovalScopeKind::UntilTime, created_at_ms: 1, expires_at_ms: Some(100),
+            revoked: false, revoked_at_ms: None,
+        };
+        save_timebox_grant(&home, &grant).unwrap();
+        let file = approval_grants_path(&home);
+        let cap = short_write::limit(std::fs::metadata(file).unwrap().len() + 14);
+        assert!(revoke_timebox_grant(&home, "one", 2).is_err());
+        drop(cap);
+        revoke_timebox_grant(&home, "one", 3).unwrap();
+        assert_eq!(load_latest_grants(&home)[0].revoked_at_ms, Some(3));
+        // A fragment left by an older writer, ending inside a character.
+        use std::io::Write;
+        save_timebox_grant(&home, &grant).unwrap();
+        std::fs::OpenOptions::new().append(true).open(approval_grants_path(&home))
+            .unwrap().write_all(b"{\"tool\":\"\xc3").unwrap();
+        revoke_timebox_grant(&home, "one", 4).unwrap();
+        assert_eq!(load_latest_grants(&home)[0].revoked_at_ms, Some(4));
+        assert!(!has_active_timebox_grant(&home, "t", None, "sample", 5));
+    }
 
     fn sample_machine() -> ActionMachineRef {
         ActionMachineRef {
