@@ -33,4 +33,4 @@ for config in Debug Release; do
   LIMIT_KB=640 SECS=6 bounded 600 sh "$root/scripts/mobile/ios-stack-check.sh" \
     "$dd/Build/Products/$config-iphonesimulator/Backplane.app" "iPhone 17 Pro" "iPhone Duo"
 done
-bounded 900 sh "$root/scripts/mobile/ios-ui-check.sh" "$dd/Build/Products/Debug-iphonesimulator/Backplane.app"
+bounded 900 sh "$root/scripts/mobile/ios-ui-check.sh" "$dd"
