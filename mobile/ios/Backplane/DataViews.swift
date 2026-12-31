@@ -4928,6 +4928,7 @@ struct DataAskCard: View {
                         .contentShape(RoundedRectangle(cornerRadius: DRadius.control))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(isMulti && isOn ? .isSelected : [])
                     .accessibilityIdentifier("data.ask." + o.id)
                 } }
             }

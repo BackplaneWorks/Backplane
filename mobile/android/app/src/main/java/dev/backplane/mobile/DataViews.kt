@@ -35,6 +35,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -3027,7 +3029,8 @@ private fun AskCard(tid: String, e: DEntry) {
                         val isOn = selected.contains(o.id)
                         val lbl = if (isMulti) "${if (isOn) "✓" else "○"} ${Tr.t(o.label)}" else Tr.t(o.label)
                         val fullLbl = if (o.description.isNotEmpty()) "$lbl — ${o.description}" else lbl
-                        DBtn(fullLbl, if (isMulti) isOn else (o.id == "accept" || o.id == "implement"), true, Modifier.fillMaxWidth().testTag("ask.opt.${o.id}"), lines = Int.MAX_VALUE, danger = !isMulti && (o.id == "deny" || o.id == "decline")) {
+                        DBtn(fullLbl, if (isMulti) isOn else (o.id == "accept" || o.id == "implement"), true, Modifier.fillMaxWidth().testTag("ask.opt.${o.id}")
+                            .semantics { if (isMulti) this.selected = isOn }, lines = Int.MAX_VALUE, danger = !isMulti && (o.id == "deny" || o.id == "decline")) {
                             if (isMulti) {
                                 selected = if (isOn) selected - o.id else selected + o.id
                             } else {

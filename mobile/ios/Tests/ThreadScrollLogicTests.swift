@@ -482,6 +482,11 @@ check(
 )
 if let viewsPath = CommandLine.arguments.dropFirst().first {
     let views = try String(contentsOfFile: viewsPath, encoding: .utf8)
+    // The SwiftUI view is not linked into these command-line tests.
+    let option = views.components(separatedBy: "ForEach(ask.options)").dropFirst()
+        .first?.components(separatedBy: ".accessibilityIdentifier(\"data.ask.\" + o.id)").first
+    check(option?.contains(".accessibilityAddTraits(isMulti && isOn ? .isSelected : [])") == true,
+          "only checked choices on a multiple-answer card have the selected trait")
     if let range = views.range(of: "struct ChatFeed<") {
         var depth = 0, seenBrace = false, end = views.endIndex
         var idx = range.lowerBound
