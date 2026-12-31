@@ -7610,3 +7610,5 @@ viewer.live.open = エージェントの作業場所を表示
 viewer.live.recenter = 中央に戻す
 viewer.live.follow = エージェントを追従
 viewer.live.watch = 見る
+
+routine.zone.unknown = タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。

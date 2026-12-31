@@ -148,7 +148,7 @@ pub enum StepEnd {
     RoomReply { thread: String, room: String, line: usize },
 }
 /// the settings the bots lane reads: the new bot's provider and model, the mail switch, the uberbot
-pub const SETTINGS: [&str; 9] = ["agent.provider", "agent.model", "mail.on", "uber.bot", "uber.uid", "person.tz", "person.tz.device", "tz.machine", "limits.budgets"];
+pub const SETTINGS: [&str; 10] = ["lang", "agent.provider", "agent.model", "mail.on", "uber.bot", "uber.uid", "person.tz", "person.tz.device", "tz.machine", "limits.budgets"];
 fn uber_setting(k: &str) -> bool { k == "machine.id" || k == "uber.offer" || k.starts_with("uber.link.") }
 /// whether a setting key is held: the list above and the zone rules the hub resolved (`tz.rule.<name>`)
 /// plus the families the mailroom's routing reads (run.*, triage.*, owner.mail.id.*, mail.private.*, the task board, told.*, the text model).

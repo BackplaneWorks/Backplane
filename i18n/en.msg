@@ -7587,3 +7587,5 @@ viewer.live.open = Show where the agent works
 viewer.live.recenter = Re-center
 viewer.live.follow = Follow the agent
 viewer.live.watch = Watch
+
+routine.zone.unknown = Unknown time zone “{zone}”. Choose a different time zone.

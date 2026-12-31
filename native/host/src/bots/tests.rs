@@ -1669,3 +1669,23 @@ async fn r96_changed_plan_starts_at_edit_but_wording_keeps_the_pending_run() {
         }
     }
 }
+
+#[tokio::test]
+async fn r96_zone_distinguishes_a_typo_from_a_cold_rule() {
+    let (hub,bots,_) = start("routine-zone", "").await;
+    let ada = bot(&hub, "ada").await;
+    let thread = bots.world().await.bot(&ada).unwrap().thread.clone();
+    let bad = "America/New_Yrok";
+    let p = json!({"bot":ada,"schedule":"hourly","prompt":"go","tz":bad});
+    let reply = rpc(&hub,"bots.routine",p.clone()).await;
+    assert!(reply["error"].as_str().is_some_and(|e| e.contains(bad)));
+    let reply = bots.tool_call(&thread,"routine_set",&p).await;
+    assert!(!reply.0 && reply.1.to_string().contains(bad));
+    assert_eq!(rpc(&hub,"bots.routine",json!({"bot":ada,"schedule":"hourly","tz":"Asia/Tokyo"})).await["ok"],true);
+    for e in [json!({"$":"RoutineSet","id":"bad","bot":ada,"on":true,"cron":"0 * * * *","at":1}),
+        json!({"$":"RoutinePlan","id":"bad","tz":bad,"at":1})] { hub.commit(&e).await.unwrap(); }
+    let w = bots.world().await;
+    let z = clock::Zones { settings:&w.settings };
+    assert!(z.rule("Asia/Tokyo").is_some());
+    assert!(sched_text::row(&z,&w.routines["bad"],now_s()).when.contains(bad));
+}

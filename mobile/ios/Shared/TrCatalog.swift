@@ -7393,6 +7393,7 @@ viewer.live.open	Show where the agent works	エージェントの作業場所を
 viewer.live.recenter	Re-center	中央に戻す	Recentrar
 viewer.live.follow	Follow the agent	エージェントを追従	Seguir al agente
 viewer.live.watch	Watch	見る	Ver
+routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11687,4 +11688,7 @@ viewer.live.watch	Watch	見る	Ver
 
     /// gpui.ctx.delete.terms = {n, plural, one {1 terminal in it is closed too.} other {{n, number} terminals in it are closed too.}}
     static func gpui_ctx_delete_terms(n: Int) -> String { f("gpui.ctx.delete.terms", ["n": String(n)]) }
+
+    /// routine.zone.unknown = Unknown time zone “{zone}”. Choose a different time zone.
+    static func routine_zone_unknown(zone: String) -> String { f("routine.zone.unknown", ["zone": zone]) }
 }
