@@ -3014,6 +3014,15 @@ pub fn state_for(home: &Path) -> PolicyState {
     }
 }
 
+/// For tests: `home` is signed in to a company whose policy allows everything but `deny`.
+#[cfg(test)]
+pub(crate) fn set_for_test(home: &Path, deny: &[Capability]) {
+    if !super::has_secrets_cached(home) { super::write_secrets(home, &serde_json::from_value(serde_json::json!({"url":"https://example.com","token":"t"})).unwrap()).unwrap(); }
+    let mut p = resolve_policy(None, None, 1000);
+    for c in &mut p.effective.capabilities { c.allowed = !deny.contains(&c.id); c.org_hard_denied = false; c.seat_tier_blocked = false; }
+    set_active(home, p);
+}
+
 /// Convenience wrappers against `state_for(home)`.
 pub fn check_capability(home: &Path, cap: Capability) -> Result<(), PolicyDenial> {
     state_for(home).check_capability(cap)
