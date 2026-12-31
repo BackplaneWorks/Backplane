@@ -207,6 +207,175 @@ struct ThreadPageQueryResult {
 /// (`threads_by_project`, `active_turns`, `pending_threads`, `non_deleted_non_mail_project_count`,
 /// `non_deleted_mailcoord_project_threads`) to avoid O(|threads|) scans under `model.read()`.
 /// Returns `Err(private_check)` when `mailcoord-*` candidates need off-lock mailroom resolution.
+/// Count non-deleted visible project threads in O(1 + |deny_extra| + |deny_shared| + |allow_runs|)
+/// using `Model`'s precomputed non-mail project thread counts.
+fn count_visible_non_deleted_project_threads(
+    m: &crate::model::Model,
+    f: &crate::agents::mailroom::VisibilityFilter,
+    caller: &str,
+    proj_non_empty: Option<&str>,
+) -> usize {
+    let project_matches = |t: &crate::model::ThreadMeta| match proj_non_empty {
+        Some(p) => t.project == p,
+        None => !t.project.is_empty(),
+    };
+    let mut matched = match proj_non_empty {
+        Some(p) => m.project_non_deleted_non_mail_count.get(p).copied().unwrap_or(0),
+        None => m.non_deleted_non_mail_project_count,
+    };
+    for id in &f.deny_extra {
+        if f.allow_runs.contains(id) { continue }
+        if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && project_matches(t) && !crate::state::is_mail_run_id(id)) {
+            matched = matched.saturating_sub(1);
+        }
+    }
+    if let Some(ref shared) = f.deny_shared {
+        for id in shared.iter() {
+            if f.allow_runs.contains(id) || f.deny_extra.contains(id) { continue }
+            if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && project_matches(t) && !crate::state::is_mail_run_id(id)) {
+                matched = matched.saturating_sub(1);
+            }
+        }
+    }
+    if !caller.is_empty() {
+        for id in &f.allow_runs {
+            if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && project_matches(t) && crate::state::is_mail_run_id(id)) {
+                matched += 1;
+            }
+        }
+    }
+    matched
+}
+
+fn collect_private_mailcoord_checks(
+    m: &crate::model::Model,
+    f: &crate::agents::mailroom::VisibilityFilter,
+    caller: &str,
+    proj_non_empty: Option<&str>,
+) -> Vec<String> {
+    let mut private_check = Vec::new();
+    if !caller.is_empty() {
+        for id in &m.non_deleted_mailcoord_project_threads {
+            if let Some(p) = proj_non_empty {
+                if !m.threads.get(id.as_str()).is_some_and(|t| t.project == p) {
+                    continue;
+                }
+            }
+            if f.needs_private_check(id) {
+                private_check.push(id.clone());
+            }
+        }
+    }
+    private_check
+}
+
+/// Chunk size for bounded `model.read` scans during `thread_list` `query` / `turn` filtering.
+const THREAD_PAGE_SCAN_CHUNK: usize = 512;
+
+/// One bounded `<= THREAD_PAGE_SCAN_CHUNK`-entry step over `Model`'s descending-activity BTreeSet.
+/// Returns `Ok(Some(next_cursor))` while more entries remain, `Ok(None)` when exhausted, or `Err(private_check)`.
+#[allow(clippy::too_many_arguments)]
+fn thread_page_scan_chunk(
+    m: &crate::model::Model,
+    vis: &PageVis,
+    caller: &str,
+    proj_non_empty: Option<&str>,
+    turn: &str,
+    query: &str,
+    has_resting: bool,
+    active_ids: &std::collections::HashSet<String>,
+    offset: usize,
+    limit: usize,
+    cursor: Option<&(std::cmp::Reverse<u64>, String)>,
+    matched: &mut usize,
+    total: &mut usize,
+    rows: &mut Vec<ListRow>,
+) -> Result<Option<(std::cmp::Reverse<u64>, String)>, Vec<String>> {
+    use std::ops::Bound;
+    let is_first = cursor.is_none();
+    if is_first {
+        if let PageVis::Filter(f) = vis {
+            let mut private_check = Vec::new();
+            if !caller.is_empty() {
+                for id in &m.non_deleted_mailcoord_project_threads {
+                    let Some((k, t)) = m.threads.get_key_value(id.as_str()) else { continue };
+                    if t.deleted { continue }
+                    if let Some(p) = proj_non_empty {
+                        if t.project != p { continue }
+                    }
+                    if !(turn.is_empty() || turn == t.turn) { continue }
+                    if !(query.is_empty() || contains_ci(k, query) || contains_ci(&t.title, query)) { continue }
+                    if f.needs_private_check(k) {
+                        private_check.push(k.clone());
+                    }
+                }
+            }
+            if !private_check.is_empty() {
+                return Err(private_check);
+            }
+        }
+    }
+    let mut processed = 0usize;
+    let mut last_key: Option<(std::cmp::Reverse<u64>, String)> = None;
+    let mut visit = |entry: &(std::cmp::Reverse<u64>, String)| -> Result<bool, Vec<String>> {
+        processed += 1;
+        let id = entry.1.as_str();
+        if let Some((k, t)) = m.threads.get_key_value(id) {
+            let pass_base = !t.deleted
+                && proj_non_empty.map_or(!t.project.is_empty(), |p| t.project == p)
+                && (!caller.is_empty() || !crate::state::is_mail_run_id(k))
+                && (turn.is_empty() || turn == t.turn)
+                && (query.is_empty() || contains_ci(k, query) || contains_ci(&t.title, query));
+            if pass_base {
+                let visible = match vis {
+                    PageVis::Filter(f) => {
+                        if f.needs_private_check(k) {
+                            return Err(vec![k.clone()]);
+                        }
+                        f.is_visible(k)
+                    }
+                    PageVis::NoMailroom => !crate::state::is_mail_run_id(k),
+                    PageVis::Ids(_) => false,
+                };
+                if visible {
+                    *matched += 1;
+                    if !has_resting || t.turn == "running" || t.pending > 0 || active_ids.contains(k.as_str()) {
+                        if *total >= offset && rows.len() < limit {
+                            rows.push(ListRow::from_meta(k, t));
+                        }
+                        *total += 1;
+                    }
+                }
+            }
+        }
+        if processed >= THREAD_PAGE_SCAN_CHUNK {
+            last_key = Some(entry.clone());
+            return Ok(false);
+        }
+        Ok(true)
+    };
+    if let Some(p) = proj_non_empty {
+        if let Some(bucket) = m.threads_by_project.get(p) {
+            for entry in bucket.range_by_activity_after(cursor) {
+                if !visit(entry)? {
+                    break;
+                }
+            }
+        }
+    } else {
+        let iter = match cursor {
+            Some(c) => m.non_deleted_project_activity.range((Bound::Excluded(c.clone()), Bound::Unbounded)),
+            None => m.non_deleted_project_activity.range(..),
+        };
+        for entry in iter {
+            if !visit(entry)? {
+                break;
+            }
+        }
+    }
+    Ok(last_key)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn thread_page_query(
     m: &crate::model::Model,
@@ -232,10 +401,6 @@ fn thread_page_query(
     };
     let proj_non_empty = project.filter(|p| !p.is_empty());
     let scoped_ok = project.is_none() || proj_non_empty.is_some();
-    let project_matches = |t: &crate::model::ThreadMeta| match proj_non_empty {
-        Some(p) => t.project == p,
-        None => !t.project.is_empty(),
-    };
     let mut private_check: Vec<String> = Vec::new();
     let (matched, mut hits): (usize, Vec<(&String, &crate::model::ThreadMeta)>) = match vis {
         PageVis::Ids(ids) => {
@@ -267,45 +432,49 @@ fn thread_page_query(
                     v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
                 }
                 (matched, v)
-            } else if scoped_ok && !want_settled && has_resting && query.is_empty() && turn.is_empty() {
-                if !caller.is_empty() {
-                    for id in &m.non_deleted_mailcoord_project_threads {
-                        if let Some(p) = proj_non_empty {
-                            if !m.threads.get(id.as_str()).is_some_and(|t| t.project == p) {
-                                continue;
+            } else if scoped_ok && !has_resting && query.is_empty() && turn.is_empty() {
+                let pcheck = collect_private_mailcoord_checks(m, f, caller, proj_non_empty);
+                if !pcheck.is_empty() { return Err(pcheck) }
+                let total = count_visible_non_deleted_project_threads(m, f, caller, proj_non_empty);
+                let mut rows = Vec::with_capacity(limit.min(total.saturating_sub(offset)));
+                if limit > 0 && offset < total {
+                    let mut skipped = 0usize;
+                    let mut push_id = |id: &str| -> bool {
+                        if caller.is_empty() && crate::state::is_mail_run_id(id) {
+                            return false;
+                        }
+                        if !f.is_visible(id) {
+                            return false;
+                        }
+                        if skipped < offset {
+                            skipped += 1;
+                            return false;
+                        }
+                        if let Some((k, t)) = m.threads.get_key_value(id) {
+                            rows.push(ListRow::from_meta(k, t));
+                            if rows.len() >= limit {
+                                return true;
                             }
                         }
-                        if f.needs_private_check(id) {
-                            private_check.push(id.clone());
+                        false
+                    };
+                    if let Some(p) = proj_non_empty {
+                        if let Some(bucket) = m.threads_by_project.get(p) {
+                            for (_, id) in bucket.iter_by_activity() {
+                                if push_id(id.as_str()) { break }
+                            }
+                        }
+                    } else {
+                        for (_, id) in &m.non_deleted_project_activity {
+                            if push_id(id.as_str()) { break }
                         }
                     }
                 }
-                if !private_check.is_empty() { return Err(private_check) }
-                let mut matched = match proj_non_empty {
-                    Some(p) => m.project_non_deleted_non_mail_count.get(p).copied().unwrap_or(0),
-                    None => m.non_deleted_non_mail_project_count,
-                };
-                for id in &f.deny_extra {
-                    if f.allow_runs.contains(id) { continue }
-                    if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && project_matches(t) && !crate::state::is_mail_run_id(id)) {
-                        matched = matched.saturating_sub(1);
-                    }
-                }
-                if let Some(ref shared) = f.deny_shared {
-                    for id in shared.iter() {
-                        if f.allow_runs.contains(id) || f.deny_extra.contains(id) { continue }
-                        if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && project_matches(t) && !crate::state::is_mail_run_id(id)) {
-                            matched = matched.saturating_sub(1);
-                        }
-                    }
-                }
-                if !caller.is_empty() {
-                    for id in &f.allow_runs {
-                        if m.threads.get(id.as_str()).is_some_and(|t| !t.deleted && project_matches(t) && crate::state::is_mail_run_id(id)) {
-                            matched += 1;
-                        }
-                    }
-                }
+                return Ok(ThreadPageQueryResult { total, hidden: 0, rows });
+            } else if scoped_ok && !want_settled && has_resting && query.is_empty() && turn.is_empty() {
+                let pcheck = collect_private_mailcoord_checks(m, f, caller, proj_non_empty);
+                if !pcheck.is_empty() { return Err(pcheck) }
+                let matched = count_visible_non_deleted_project_threads(m, f, caller, proj_non_empty);
                 let mut seen: crate::state::FastSet<&str> = Default::default();
                 let mut v = Vec::new();
                 for id_str in active_ids.iter().map(String::as_str)
@@ -372,6 +541,43 @@ fn thread_page_query(
                     v.retain(|(id, t)| t.turn == "running" || t.pending > 0 || active_ids.contains(id.as_str()));
                 }
                 (matched, v)
+            } else if scoped_ok && !has_resting && query.is_empty() && turn.is_empty() {
+                let total = match proj_non_empty {
+                    Some(p) => m.project_non_deleted_non_mail_count.get(p).copied().unwrap_or(0),
+                    None => m.non_deleted_non_mail_project_count,
+                };
+                let mut rows = Vec::with_capacity(limit.min(total.saturating_sub(offset)));
+                if limit > 0 && offset < total {
+                    let mut skipped = 0usize;
+                    let mut push_id = |id: &str| -> bool {
+                        if crate::state::is_mail_run_id(id) {
+                            return false;
+                        }
+                        if skipped < offset {
+                            skipped += 1;
+                            return false;
+                        }
+                        if let Some((k, t)) = m.threads.get_key_value(id) {
+                            rows.push(ListRow::from_meta(k, t));
+                            if rows.len() >= limit {
+                                return true;
+                            }
+                        }
+                        false
+                    };
+                    if let Some(p) = proj_non_empty {
+                        if let Some(bucket) = m.threads_by_project.get(p) {
+                            for (_, id) in bucket.iter_by_activity() {
+                                if push_id(id.as_str()) { break }
+                            }
+                        }
+                    } else {
+                        for (_, id) in &m.non_deleted_project_activity {
+                            if push_id(id.as_str()) { break }
+                        }
+                    }
+                }
+                return Ok(ThreadPageQueryResult { total, hidden: 0, rows });
             } else if scoped_ok && !want_settled && has_resting && query.is_empty() && turn.is_empty() {
                 let matched = match proj_non_empty {
                     Some(p) => m.project_non_deleted_non_mail_count.get(p).copied().unwrap_or(0),
@@ -607,8 +813,56 @@ impl Agents {
             let w = self.world().await;
             w.active_ids_for_page(project)
         };
+        let proj_non_empty = project.filter(|p| !p.is_empty());
+        let scoped_ok = project.is_none() || proj_non_empty.is_some();
+        let use_chunked_scan = scoped_ok
+            && !matches!(vis, PageVis::Ids(_))
+            && (!query.is_empty() || (!turn.is_empty() && turn != "running" && turn != "failed"));
         let (total, hidden, rows) = loop {
-            let res = {
+            let res = if use_chunked_scan {
+                let mut cursor: Option<(std::cmp::Reverse<u64>, String)> = None;
+                let mut matched = 0usize;
+                let mut total = 0usize;
+                let mut rows = Vec::with_capacity(page.limit);
+                let mut chunk_err: Option<Vec<String>> = None;
+                loop {
+                    let step = {
+                        let m = self.hub.model().await;
+                        thread_page_scan_chunk(
+                            &m,
+                            &vis,
+                            caller,
+                            proj_non_empty,
+                            turn,
+                            &query,
+                            has_resting,
+                            &active_ids,
+                            page.offset,
+                            page.limit,
+                            cursor.as_ref(),
+                            &mut matched,
+                            &mut total,
+                            &mut rows,
+                        )
+                    };
+                    match step {
+                        Ok(Some(next)) => cursor = Some(next),
+                        Ok(None) => break,
+                        Err(pcheck) => {
+                            chunk_err = Some(pcheck);
+                            break;
+                        }
+                    }
+                }
+                match chunk_err {
+                    Some(pcheck) => Err(pcheck),
+                    None => Ok(ThreadPageQueryResult {
+                        total,
+                        hidden: matched.saturating_sub(total),
+                        rows,
+                    }),
+                }
+            } else {
                 let m = self.hub.model().await;
                 thread_page_query(
                     &m,
@@ -1591,15 +1845,132 @@ mod threads_json_tests {
         }
         let c3_new = t5.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
+        // Case 4: cross-project settled=true (`project = None, want_settled = true, has_resting = false`)
+        let t6 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(ref_thread_page_query(&m, &vis, "caller", None, "", "", false, &active_ids, 0, 50).unwrap().total);
+        }
+        let c4_old = t6.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t7 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(thread_page_query(&m, &vis, "caller", None, "", "", true, false, &active_ids, 0, 50).unwrap().total);
+        }
+        let c4_new = t7.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Case 5: 10k-thread project settled=true (`project = Some("p-000"), want_settled = true, has_resting = false`)
+        let t8 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(ref_thread_page_query(&m, &vis, "caller", Some(big_proj), "", "", false, &active_ids, 0, 50).unwrap().total);
+        }
+        let c5_old = t8.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t9 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(thread_page_query(&m, &vis, "caller", Some(big_proj), "", "", true, false, &active_ids, 0, 50).unwrap().total);
+        }
+        let c5_new = t9.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
         eprintln!(
             "BENCH thread_page_query (16,265 threads, 10k in p-000):\n\
-             - Case 1 (project=Some(10k) active):  {c1_old:.3} ms -> {c1_new:.4} ms ({:.1}x faster)\n\
-             - Case 2 (project=Some(10k) running): {c2_old:.3} ms -> {c2_new:.4} ms ({:.1}x faster)\n\
-             - Case 3 (project=None active):       {c3_old:.3} ms -> {c3_new:.4} ms ({:.1}x faster)",
+             - Case 1 (project=Some(10k) active):   {c1_old:.3} ms -> {c1_new:.4} ms ({:.1}x faster)\n\
+             - Case 2 (project=Some(10k) running):  {c2_old:.3} ms -> {c2_new:.4} ms ({:.1}x faster)\n\
+             - Case 3 (project=None active):        {c3_old:.3} ms -> {c3_new:.4} ms ({:.1}x faster)\n\
+             - Case 4 (project=None settled=true):  {c4_old:.3} ms -> {c4_new:.4} ms ({:.1}x faster)\n\
+             - Case 5 (project=Some(10k) settled):  {c5_old:.3} ms -> {c5_new:.4} ms ({:.1}x faster)",
             c1_old / c1_new.max(0.0001),
             c2_old / c2_new.max(0.0001),
             c3_old / c3_new.max(0.0001),
+            c4_old / c4_new.max(0.0001),
+            c5_old / c5_new.max(0.0001),
         );
+    }
+
+    #[test]
+    fn thread_page_scan_chunk_matches_reference_across_all_filters_and_offsets() {
+        let mut m = crate::model::Model::default();
+        for i in 0..1200u64 {
+            let id = if i % 150 == 1 {
+                format!("mailcoord-c{i:04}")
+            } else if i % 150 == 2 {
+                format!("run-r{i:04}")
+            } else {
+                format!("t-{i:04}")
+            };
+            let proj = match i % 3 {
+                0 => "p1",
+                1 => "p2",
+                _ => "p3",
+            };
+            let turn = match i % 4 {
+                0 => "running",
+                1 => "completed",
+                2 => "failed",
+                _ => "idle",
+            };
+            m.threads.insert(id, crate::model::ThreadMeta {
+                project: proj.into(),
+                title: if i % 7 == 0 { format!("Alpha needle #{i}") } else { format!("Beta item #{i}") },
+                turn: turn.into(),
+                pending: if i % 50 == 0 { 1 } else { 0 },
+                // Intentional equal-activity ties every 5 threads
+                activity: 2_000_000 - (i / 5) * 10,
+                deleted: i % 200 == 199,
+                ..Default::default()
+            });
+        }
+        m.rebuild_secondary_indexes();
+        m.assert_secondary_indexes_consistent();
+
+        let active_ids: std::collections::HashSet<String> = (0..100).map(|i| format!("t-{i:04}")).collect();
+        let mut f = crate::agents::mailroom::VisibilityFilter::default();
+        f.deny_extra.insert("t-0007".into());
+        f.allow_runs.insert("mailcoord-c0001".into());
+        f.allow_runs.insert("mailcoord-c0151".into());
+        f.allow_runs.insert("mailcoord-c0301".into());
+        f.allow_runs.insert("mailcoord-c0451".into());
+        f.allow_runs.insert("mailcoord-c0601".into());
+        f.allow_runs.insert("mailcoord-c0751".into());
+        f.allow_runs.insert("mailcoord-c0901".into());
+        f.allow_runs.insert("mailcoord-c1051".into());
+        let vis_cases = [("filter", PageVis::Filter(f)), ("nomailroom", PageVis::NoMailroom)];
+        for (vname, vis) in &vis_cases {
+            for caller in ["", "caller"] {
+                for project in [None, Some("p1"), Some("p2")] {
+                    for turn in ["", "completed", "idle"] {
+                        for query in ["", "alpha"] {
+                            for has_resting in [false, true] {
+                                for offset in [0usize, 10, 45] {
+                                    let mut cursor = None;
+                                    let mut matched = 0usize;
+                                    let mut total = 0usize;
+                                    let mut rows = Vec::new();
+                                    let mut chunks = 0usize;
+                                    loop {
+                                        chunks += 1;
+                                        match thread_page_scan_chunk(
+                                            &m, vis, caller, project, turn, query,
+                                            has_resting, &active_ids, offset, 25,
+                                            cursor.as_ref(), &mut matched, &mut total, &mut rows,
+                                        ).unwrap() {
+                                            Some(next) => cursor = Some(next),
+                                            None => break,
+                                        }
+                                    }
+                                    assert!(chunks >= 1);
+                                    let exp = ref_thread_page_query(&m, vis, caller, project, turn, query, has_resting, &active_ids, offset, 25).unwrap();
+                                    let g_rows: Vec<_> = rows.iter().map(|r| (&r.id, &r.project, &r.turn, r.activity, r.pending)).collect();
+                                    let e_rows: Vec<_> = exp.rows.iter().map(|r| (&r.id, &r.project, &r.turn, r.activity, r.pending)).collect();
+                                    assert_eq!(
+                                        (total, matched.saturating_sub(total), g_rows),
+                                        (exp.total, exp.hidden, e_rows),
+                                        "chunked scan mismatch: vis={vname} caller={caller:?} project={project:?} turn={turn:?} query={query:?} resting={has_resting} offset={offset}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

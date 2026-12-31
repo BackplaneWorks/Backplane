@@ -322,9 +322,9 @@ impl TrayStateSummary {
     }
 }
 
-/// Derive the state-dependent portion of `TraySnapshot` in O(active + recent_since_looked)
-/// using `PebbleIndex` sparse sets and `by_activity_slots()` (bounded by `looked_since`),
-/// avoiding an O(15,000+) full `st.threads` scan under `state.read()`.
+/// Derive the state-dependent portion of `TraySnapshot` in O(active + abnormal_since_looked)
+/// using `PebbleIndex` sparse sets (`carry_wait_threads`, `active_task_parents`, `abnormal_non_settled_since`),
+/// avoiding O(all tasks), BTreeMap prefix scans, and O(16k) `by_activity_slots` scans under `state.read()`.
 pub fn state_summary(st: &State) -> TrayStateSummary {
     let mut working_count = 0usize;
     let mut needs: Vec<NeedsYouItem> = Vec::new();
@@ -340,12 +340,8 @@ pub fn state_summary(st: &State) -> TrayStateSummary {
     for id in st.pebble.busy_turn_threads() {
         cands.insert(id);
     }
-    for (k, v) in st.settings_prefix("carry.wait.") {
-        if !v.is_empty() {
-            if let Some(id) = k.strip_prefix("carry.wait.") {
-                cands.insert(id);
-            }
-        }
+    for id in st.pebble.carry_wait_threads() {
+        cands.insert(id);
     }
     for id in st.pebble.nonempty_bg_threads() {
         cands.insert(id);
@@ -356,20 +352,12 @@ pub fn state_summary(st: &State) -> TrayStateSummary {
     for id in st.pebble.order_waits() {
         cands.insert(id);
     }
-    for (parent, _, terminal, _) in st.tasks.values() {
-        if !*terminal {
-            cands.insert(parent.as_str());
-        }
+    for parent in st.pebble.active_task_parents() {
+        cands.insert(parent);
     }
     let since = st.pebble.looked_since();
-    for slot in st.pebble.by_activity_slots() {
-        if since > 0 && slot.order_at < since {
-            break;
-        }
-        if slot.archived {
-            continue;
-        }
-        cands.insert(slot.id.as_str());
+    for id in st.pebble.abnormal_non_settled_since(since) {
+        cands.insert(id);
     }
 
     for id in cands {
@@ -696,20 +684,48 @@ mod perf_parity_tests {
         st.apply(&json!({"$":"AskClosed","id":"a1","at":60_050}));
         assert_eq!(state_summary(&st), state_summary_full_scan_oracle(&st), "parity after ask close");
 
-        // Microbenchmark at 15,000 threads
+        // Also test `sidebar.looked.since == 0` with thousands of settled historical threads and terminal tasks,
+        // plus PebbleIndex rebuild parity.
+        let mut st2 = State::new();
+        st2.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/r","at":100}));
+        for i in 0..15_000u64 {
+            let id = format!("hist-{i:05}");
+            let at = 1000 + i;
+            st2.apply(&json!({"$":"ThreadCreated","id":id,"project":"p1","title":format!("H {i}"),"at":at}));
+            if i % 10 == 0 {
+                st2.apply(&json!({"$":"TurnChanged","thread":id,"state":"failed","at":at + 1}));
+                st2.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":at + 2}));
+            } else {
+                st2.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":at + 1}));
+            }
+            if i < 5_000 {
+                let tid = format!("tk-{i:05}");
+                st2.apply(&json!({"$":"TaskDelegated","task":tid,"parent":id,"child":format!("c-{i:05}"),"at":at + 3}));
+                st2.apply(&json!({"$":"TaskStateSet","task":tid,"state":"done","at":at + 4}));
+            }
+        }
+        st2.apply(&json!({"$":"ThreadCreated","id":"open-fail","project":"p1","title":"Open Fail","at":50_000}));
+        st2.apply(&json!({"$":"TurnChanged","thread":"open-fail","state":"failed","at":50_001}));
+        st2.apply(&json!({"$":"ThreadCreated","id":"open-int","project":"p1","title":"Open Int","at":50_002}));
+        st2.apply(&json!({"$":"TurnChanged","thread":"open-int","state":"interrupted","at":50_003}));
+        assert_eq!(state_summary(&st2), state_summary_full_scan_oracle(&st2), "parity with looked_since=0 and 5k terminal tasks");
+        st2.pebble = crate::state::pebble::PebbleIndex::rebuild_from(&st2);
+        assert_eq!(state_summary(&st2), state_summary_full_scan_oracle(&st2), "parity after PebbleIndex::rebuild_from");
+
+        // Microbenchmark at 15,000 threads + 5,000 terminal tasks with looked_since=0
         let iters = 200usize;
         let t0 = std::time::Instant::now();
         for _ in 0..iters {
-            std::hint::black_box(state_summary_full_scan_oracle(&st));
+            std::hint::black_box(state_summary_full_scan_oracle(&st2));
         }
         let full_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
         let t1 = std::time::Instant::now();
         for _ in 0..iters {
-            std::hint::black_box(state_summary(&st));
+            std::hint::black_box(state_summary(&st2));
         }
         let fast_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
         eprintln!(
-            "BENCH Target #3 tray::state_summary (15,000 threads, {iters} iters): full_scan={full_us:.1}us indexed={fast_us:.1}us speedup={:.1}x",
+            "BENCH Target #3 tray::state_summary (15,000 threads, 5k terminal tasks, looked_since=0, {iters} iters): full_scan={full_us:.1}us indexed={fast_us:.1}us speedup={:.1}x",
             full_us / fast_us.max(0.01)
         );
     }
