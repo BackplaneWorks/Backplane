@@ -190,7 +190,10 @@ impl Editor {
     /// marked while composing. `sel` is relative to the replaced text's start.
     pub fn ime(&mut self, range: Option<Range<usize>>, text: &str, mark: bool, sel: Option<Range<usize>>) {
         let r = range.or_else(|| self.marked.clone()).map(|r| { let (a, b) = (self.clamp(r.start), self.clamp(r.end)); a.min(b)..a.max(b) }).unwrap_or_else(|| self.selection());
-        self.record(Kind::Other);
+        // real keys come in here too, one letter at a time: they go back word by word; a composition and the word chosen for it are one step
+        let kind = if !mark && self.marked.is_none() && r.is_empty() && r.start == self.head && text.len() <= 4 && !text.contains('\n') { Kind::Type } else { Kind::Other };
+        if kind == Kind::Type && !text.starts_with(char::is_whitespace) && self.text[..r.start].ends_with(char::is_whitespace) { self.last = Kind::Other; }
+        if self.marked.is_none() { self.record(kind); } else { self.redo.clear(); self.last = kind; }
         self.text.replace_range(r.clone(), text);
         self.marked = if mark && !text.is_empty() { Some(r.start..r.start + text.len()) } else { None };
         let (a, h) = match sel { Some(s) => (r.start + s.start.min(text.len()), r.start + s.end.min(text.len())), None => (r.start + text.len(), r.start + text.len()) };
@@ -243,6 +246,21 @@ mod tests {
     #[test] fn ime_composition_is_replaced_by_the_commit() {
         let mut e = typed("x"); e.insert("に"); e.marked = Some(1..1 + "に".len());
         e.insert("日本"); assert_eq!(e.text(), "x日本"); assert!(e.marked.is_none());
+    }
+    #[test] fn keys_from_the_window_go_back_word_by_word() {
+        let keys = |e: &mut Editor, s: &str| for c in s.chars() { e.ime(None, &c.to_string(), false, None) };
+        let back = |e: &mut Editor| { assert!(e.undo()); e.text().to_string() };
+        let mut e = Editor::default(); keys(&mut e, "hello wide  world"); e.newline(); keys(&mut e, "ab");
+        assert_eq!([(); 5].map(|_| back(&mut e)), ["hello wide  world\n", "hello wide  world", "hello wide  ", "hello ", ""]); assert!(!e.undo());
+        for want in ["hello ", "hello wide  ", "hello wide  world"] { assert!(e.redo()); assert_eq!(e.text(), want); }
+        // the caret moved, a selection typed over, a deletion: steps of their own
+        e.place(0, false); keys(&mut e, "x"); e.set_selection(0..6); keys(&mut e, "J"); e.backspace(false);
+        assert_eq!([(); 3].map(|_| back(&mut e)), ["J wide  world", "xhello wide  world", "hello wide  world"]);
+        // more than the history's 200 letters come back
+        let mut e = Editor::new("start "); keys(&mut e, &"word ".repeat(150)); for _ in 0..150 { e.undo(); } assert_eq!(e.text(), "start ");
+        // a composition: every update and the word chosen are one step, given up it leaves nothing
+        let mut e = Editor::default(); keys(&mut e, "a "); for w in ["n", "ni", "に"] { e.ime(None, w, true, None); } e.ime(None, "日本", false, None); keys(&mut e, "b");
+        assert_eq!(e.text(), "a 日本b"); assert_eq!([(); 3].map(|_| back(&mut e)), ["a 日本", "a ", ""]);
     }
     #[test] fn editing_during_composition_clears_the_mark_and_a_stale_range_is_clamped() {
         let mut e = typed("ab"); e.ime(None, "ni", true, None); assert!(e.marked.is_some());
