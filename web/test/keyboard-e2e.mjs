@@ -135,6 +135,19 @@ try {
   await press("Enter");
   assert.deepEqual(await page.evaluate(() => presses), ["review", "split files", "split files"]);
   console.log("Review keeps focus and the split action is independent");
+
+  await page.addStyleTag({ path: resolve(root, "web/dist/assets/wasm.css") });
+  await page.evaluate(() => {
+    document.body.innerHTML = '<div class="bp-ap-bar indeterminate"><div class="bp-ap-bar-fill"></div></div>' +
+      '<button class="bp-btn-busy"></button><div class="bp-mp-spin"></div><div class="bpw-progress-bar"></div>';
+  });
+  const animations = () => page.evaluate(() => document.getAnimations().map(a => a.animationName).sort());
+  const ordinary = ["bp-ap-slide", "bp-btn-spin", "bp-mp-spin", "bpw-indeterminate"];
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  assert.deepEqual(await animations(), ordinary);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.deepEqual(await animations(), []);
+  console.log("The four progress indicators move only with ordinary motion");
 } finally {
   await browser.close();
 }
