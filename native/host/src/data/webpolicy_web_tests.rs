@@ -32,6 +32,7 @@ const PATHS: &[(&str, &str, &str)] = &[
     ("/assets/tool-", "GET", "/assets/tool-kicad.svg"),
     ("/assets/usage-chart.js", "GET", "/assets/usage-chart.js"),
     ("/assets/viewer-pane.js", "GET", "/assets/viewer-pane.js"),
+    ("/assets/viewer-pane.css", "GET", "/assets/viewer-pane.css"),
     ("/assets/xterm.css", "GET", "/assets/xterm.css"),
     ("/attach", "POST", "/attach?thread=t1&key=k&name=a.png"),
     ("/auth/web/info", "GET", "/auth/web/info"),

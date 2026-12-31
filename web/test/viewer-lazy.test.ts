@@ -175,6 +175,32 @@ describe("the viewer pane's chunk", () => {
     expect(pane).not.toContain("web.clone.retry");
     expect(pane).not.toContain("terminal.js");
     expect(pane.length).toBeLessThan(300_000);
+    const style = readFileSync(join(dist, "style.css"), "utf8");
+    const paneCss = readFileSync(join(dist, "viewer-pane.css"), "utf8");
+    expect(style).not.toContain(".bp-diff-fold");
+    expect(paneCss).toContain(".bp-diff-fold");
+    expect(style).not.toContain(".bp-fx-tree");
+    expect(paneCss).toContain(".bp-fx-tree");
+    expect(style).toContain(".bp-mp");
+    expect(style).toContain(".bp-entry-media");
+    // Every class used by app.js must have its rules in style.css, never only in viewer-pane.css.
+    const cssClasses = (css: string): Set<string> => {
+      let s = css.replace(/url\([^)]*\)/g, "").replace(/"[^"]*"|'[^']*'/g, "");
+      for (;;) {
+        const next = s.replace(/\{[^{}]*\}/g, " ");
+        if (next === s) break;
+        s = next;
+      }
+      const out = new Set<string>();
+      for (const m of s.matchAll(/\.([a-zA-Z_-][a-zA-Z0-9_-]*)/g)) {
+        if (m[1].length >= 2) out.add(m[1]);
+      }
+      return out;
+    };
+    const styleClasses = cssClasses(style);
+    const paneOnly = [...cssClasses(paneCss)].filter((c) => !styleClasses.has(c));
+    const missingFromStart = paneOnly.filter((c) => new RegExp(`(?<![a-zA-Z0-9_-])${c}(?![a-zA-Z0-9_-])`).test(app));
+    expect(missingFromStart).toEqual([]);
   });
 
   test("opening Terminal before viewer-pane loads starts terminal.js in parallel; if early load fails, pane's first try uses a new attempt name and works", async () => {
@@ -259,5 +285,70 @@ describe("the viewer pane's chunk", () => {
     expect([s2, r2]).toEqual([0, 0]);
     g2.markBasePrefetched();
     expect([s2, r2]).toEqual([1, 1]);
+  });
+
+  test("pane waits for viewer-pane.css before mounting, removes a failed link, and retries under a new attempt", async () => {
+    type FakeLink = El & { id: string; rel: string; href: string; onload: (() => void) | null; onerror: (() => void) | null; remove: () => void };
+    const links: FakeLink[] = [];
+    const headNodes: FakeLink[] = [];
+    const prevDoc = own.document;
+    own.document = {
+      createElement: (t: string) => {
+        const el = new El(t) as FakeLink;
+        el.id = "";
+        el.rel = "";
+        el.href = "";
+        el.onload = null;
+        el.onerror = null;
+        el.remove = () => {
+          const idx = headNodes.indexOf(el);
+          if (idx >= 0) headNodes.splice(idx, 1);
+        };
+        return el;
+      },
+      head: {
+        appendChild: (node: FakeLink) => {
+          headNodes.push(node);
+          links.push(node);
+          return node;
+        },
+      },
+      getElementById: (id: string) => headNodes.find((n) => n.id === id) ?? null,
+    };
+    try {
+      const fresh = await rig();
+      const pane = fresh.mount();
+      pane.open("files", "t1");
+      expect(fresh.tries.length).toBe(1);
+      expect(links.length).toBe(1);
+      expect(links[0].id).toBe("bp-viewer-pane-css");
+      expect(links[0].href).toEndWith("/assets/viewer-pane.css");
+
+      // JS finishes first, but CSS has not loaded yet: pane must stay loading.
+      fresh.tries[0].ok();
+      await turn();
+      expect(fresh.el.has("viewer-pane-loading")).toBe(true);
+      expect(fresh.did).toEqual([]);
+
+      // CSS fails: failed <link> is removed from <head> and Retry is shown.
+      links[0].onerror?.();
+      await turn();
+      expect(headNodes.length).toBe(0);
+      expect(fresh.el.has("viewer-pane-failed")).toBe(true);
+      const retryBtn = fresh.el.button("Retry");
+      expect(retryBtn).toBeDefined();
+
+      // Pressing Retry re-fetches CSS under a new attempt (#1) without re-fetching JS, then mounts once CSS loads.
+      retryBtn!.press[0]();
+      expect(fresh.tries.length).toBe(1);
+      expect(links.length).toBe(2);
+      expect(links[1].href).toEndWith("/assets/viewer-pane.css#1");
+      links[1].onload?.();
+      await turn();
+      expect(fresh.did).toEqual(["ready", 'open "files" "t1" -', "header"]);
+      expect(fresh.el.kids[0].tag).toBe("real");
+    } finally {
+      own.document = prevDoc;
+    }
   });
 });
