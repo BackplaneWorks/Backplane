@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1000223,
+  "totalAssetGzipBytes": 1000275,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1409,7 +1409,7 @@
     "web/src/viewers/solid3d.ts": "a7b7b96abd9e8aac8392cc6ed59438badebc145958568501a563999acb53ac57",
     "web/src/viewers/solidcraft-web.ts": "bbbaedc3b68576bb5f62ea846392985ce4fe3a23320e0dcbc7558fbe7a8f0ce7",
     "web/src/viewers/studio-live.ts": "a4091aed3f9fddcc66fbddeaaf70d28fb9d7842ee24c661cb43116345403560a",
-    "web/src/viewers/system-pane.ts": "ef08afab9910b52aa92e73115d706475b8bc2601ec8f749717e46e290b430a13",
+    "web/src/viewers/system-pane.ts": "3b693345edfe8bc1e6deda2aa464414ce22037bf0922041b06822522faf8d8b4",
     "web/src/viewers/terminal-caret.ts": "f3fde3aa9a760c35663e25dc2662c46d1c3ad54fdc9f449dae18aa5851edc785",
     "web/src/viewers/terminal-keys.ts": "75c87af07614661b3c315cd325109a5d1f0ca7e35cc3755707174076af723878",
     "web/src/viewers/terminal-line.ts": "1e75f2b1b46b7eece16ab7960c55fbf5341cb3cb116b09acd7fb737dc4aa5184",
@@ -1582,9 +1582,9 @@
       "sha256": "526842f2eb55e816c63ef136544276184ffb31b4b45bb4e40bad868e0b0172fd"
     },
     "assets/viewer-pane.js": {
-      "bytes": 251714,
-      "gzipBytes": 85423,
-      "sha256": "86401a64a2097e748c473d053d3cc891add911d13443150fad5b345bda97149d"
+      "bytes": 251784,
+      "gzipBytes": 85475,
+      "sha256": "ecc1d8cc86349fd4a19eace38c22783bbf14472ff0d7cf352d57892e10a41f7b"
     },
     "assets/wasm.css": {
       "bytes": 15242,
