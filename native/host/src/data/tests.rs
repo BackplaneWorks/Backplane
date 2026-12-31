@@ -204,6 +204,15 @@ fn entries_response_preserves_wire_bytes_and_reuses_buffers() {
     let r = ask(&mut ws, 10, "thread.entries", json!({"thread":"t1"})).await; assert!(r["result"]["entries"].as_array().unwrap().iter().all(|x| x["kind"] != "ask"), "an answered ask is no longer open");
     let _ = hub;
 }
+/// A title is found by its words wherever they stand, once, and a phrase in quotes only as it stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_title_is_found_by_words_that_stand_apart() {
+    let (hub, port) = up("title-words").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    hub.commit(&json!({"$":"ThreadCreated","id":"tw","project":"p1","title":"Charger board for the bench","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000050})).await.unwrap();
+    for (q, n) in [("charger board", 1), ("charger bench", 1), ("bench charger", 1), ("\"charger board\"", 1), ("\"charger bench\"", 0), ("charger lattice", 0)] {
+        let r = ask(&mut ws, 1, "search", json!({"q":q})).await;
+        assert_eq!(r["result"]["threads"].as_array().unwrap().iter().filter(|t| t["id"] == "tw").count(), n, "{q}: {r}");
+    }
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_reply_is_the_same_on_send_push_and_reopen() {
     let (hub, port) = up("reply-live").await;
     let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
