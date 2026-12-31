@@ -387,6 +387,22 @@ pub fn lock_for(root: &str, file: &str) -> String {
     format!("file-{:016x}", crate::ckpt::fnv(key.as_bytes()))
 }
 
+/// The board as `room_read` gives it to an agent, which reads it again with every later request: without what says nothing or stands beside it already.
+/// A member's `member` is its thread, its `label` its name (`name@machine` for one elsewhere, kept), its title the one made of its name and the room's; no
+/// `machine` is this one. Colors are the clients'.
+pub(crate) fn for_agents(board: &mut Value) {
+    let room = gs(&board["room"], "name").to_string();
+    let empty = |v: &Value| v.is_null() || v == "" || v.as_array().is_some_and(Vec::is_empty);
+    for list in ["members", "claims"] {
+        for row in board[list].as_array_mut().into_iter().flatten() {
+            let twice: Vec<&str> = [("color", true), ("member", gs(row, "member").strip_prefix(THREAD) == Some(gs(row, "thread"))), ("label", gs(row, "label") == gs(row, "name")),
+                ("title", gs(row, "title") == member_title(gs(row, "name"), &room))].into_iter().filter(|x| x.1).map(|x| x.0).collect();
+            if let Some(o) = row.as_object_mut() { o.retain(|k, v| !twice.contains(&k.as_str()) && !empty(v)) }
+        }
+    }
+    if let Some(o) = board["room"].as_object_mut() { o.retain(|_, v| !empty(v)) }
+}
+
 /// The brief every member starts with (its first message, with the seed after it).
 /// A member's thread title: its name (its role) first, then the swarm's topic. In the sidebar's narrow row the topic, the same for every
 /// member, came first and the part that tells them apart was cut ("Review the amp · l…"). Older members keep the title they were made with.
@@ -1894,7 +1910,8 @@ impl Bots {
         // a swarm that spans machines (absent for one that does not): which, whether each answers, what waits (bots/xswarm.rs `x_board`)
         if !sync.is_null() { self.x_spans(); out["room"]["sync"] = sync }
         // where a member may be added (absent with no machine linked): on a copy, here or on the swarm's home; each says whether it answers
-        if !r.ended() && !matches!(mode, BoardMode::Agent) {
+        if for_agent { for_agents(&mut out) }
+        if !r.ended() && !for_agent {
             let ms: Vec<Value> = self.x_machines(now_x).into_iter().filter(|m| home.as_deref().map_or(true, |h| m["link"] == h)).collect();
             if !ms.is_empty() { out["room"]["places"] = json!(xswarm::places(&ms)); out["room"]["machines"] = json!(ms) }
         }
