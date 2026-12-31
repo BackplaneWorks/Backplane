@@ -106,9 +106,9 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value)
     if !TOPICS.contains(&topic.as_str()) {
         return (false, json!({"error": format!("unknown topic '{topic}'; valid topics: {}", TOPICS.join(", "))}));
     }
-    let (cwd, ipc_on) = {
+    let (cwd, ipc_on, project, bot) = {
         let w = ag.world().await;
-        (w.cwd(thread), w.setting("kicad.ipc") != "off")
+        (w.cwd(thread), w.setting("kicad.ipc") != "off", w.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default(), w.bot(thread).to_string())
     };
     let main = if cwd.is_empty() { String::new() } else { crate::files::kicad::canonical::main_of(&cwd) };
     let kistack = ag.host.kistack.as_deref().map(super::kistack::describe);
@@ -194,7 +194,7 @@ Tools: `fab_profile`, `plan_get`, `plan_propose`, `plan_update`, `plan_approve`,
             let discovered = match crate::files::reach::apart(&dir, move || async move { super::skills::index(&env, &d) }).await { Ok(v) => v, Err(s) => return (false, json!({"error": s.to_string()})) };
             let lines: Vec<String> = discovered
                 .iter()
-                .filter(|s| s.enabled && s.model)
+                .filter(|s| s.enabled && s.model && super::skills::for_project(s, &project, &bot))
                 .map(|s| format!("- {}: {} (`{}`)", s.name, s.description.chars().take(120).collect::<String>().trim(), s.path))
                 .collect();
             if lines.is_empty() {

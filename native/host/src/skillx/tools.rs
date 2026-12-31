@@ -101,6 +101,7 @@ pub async fn list(s: &Arc<Skillx>, thread: &str) -> (bool, Value) {
     let env = crate::agents::skills::env_from(&s.user_home.to_string_lossy(), &s.home, s.agents().and_then(|ag| ag.host.kistack.clone()).as_deref());
     let discovered: Vec<Value> = crate::agents::skills::index(&env, &cwd)
         .iter()
+        .filter(|f| crate::agents::skills::for_project(f, &project, &bot))
         .map(|f| json!({
             "name": f.name,
             "group": f.group,

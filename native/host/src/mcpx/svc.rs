@@ -61,7 +61,7 @@ pub fn which(cmd: &str) -> Option<PathBuf> {
 }
 fn path_env() -> Option<(String, String)> { std::env::join_paths(crate::agents::proc::search_dirs()).ok().map(|j| ("PATH".to_string(), j.to_string_lossy().into_owned())) }
 
-pub(super) fn service(hub: &Arc<Hub>, ag: Weak<Agents>, user_home: PathBuf) -> Arc<Mcpx> {
+pub(crate) fn service(hub: &Arc<Hub>, ag: Weak<Agents>, user_home: PathBuf) -> Arc<Mcpx> {
     let home = hub.cfg.home.clone();
     let st: HashMap<String, St> = std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let oauth = OAuthManager::new(home.clone(), hub.clone());
