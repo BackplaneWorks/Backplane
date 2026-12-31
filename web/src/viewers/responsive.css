@@ -492,7 +492,7 @@ html.light .bp-v-overlay {
   overflow: hidden;
 }
 
-.bp-term-pane, .bp-inline-term { position: relative; }
+.bp-inline-term { position: relative; }
 .bp-term-line {
   position: absolute;
   z-index: 5;
