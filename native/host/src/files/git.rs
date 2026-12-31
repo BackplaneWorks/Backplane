@@ -1299,9 +1299,16 @@ async fn step_pr(cwd: &str, title: &str, body: &str) -> Result<String, String> {
         drop(push_lock(cwd).await?); // behind the pushes before it; `gh` has no time limit, and no push waits for it
         let b = branch(cwd).await?;
         let args: Vec<&str> = if title.trim().is_empty() { vec!["pr", "create", "--fill", "--head", &b] } else { vec!["pr", "create", "--title", title, "--body", body, "--head", &b] };
-        let out = seq(plain(cwd, "gh", &args).await, false)?;
+        let r = plain(cwd, "gh", &args).await;
+        if r.code != 0 { if let Some(url) = open_already(&r.out) { return Ok(format!("pr: it was open already, with the title and text it has\npr: {url}")) } }
+        let out = seq(r, false)?;
         Ok(format!("pr: {}", last_line(&out)))
     }.await)
+}
+/// `gh pr create` for a branch that has its pull request: its address. An earlier press opened it, and its answer was lost with the hub.
+fn open_already(out: &str) -> Option<&str> {
+    let (_, after) = out.split_once("a pull request for branch ")?.1.split_once("already exists:")?;
+    after.split_whitespace().next().filter(|u| u.starts_with("https://") && u.contains("/pull/"))
 }
 async fn step_init(cwd: &str) -> Result<String, String> {
     let out = seq(proc("sh", &["-c", INIT], cwd, &[]).await, false)?;
@@ -1952,6 +1959,10 @@ mod tests {
             ("Timeout, server example.com not responding.\r\nfatal: Could not read from remote repository.", "stopped answering"),
             ("ssh: connect to host example.com port 22: Connection timed out\nfatal: Could not read from remote repository.", "could not be reached")] { assert!(no_answer(out).is_some_and(|s| s.contains(plain)), "{out}") }
         for out in ["! [rejected] main -> main (fetch first)", "remote: error: hook timed out", "git@example.com: Permission denied (publickey).", ""] { assert_eq!(no_answer(out), None, "{out}") }
+    }
+    #[test] fn a_pull_request_that_is_open_already_is_the_answer_and_no_failure() {
+        assert_eq!(open_already("a pull request for branch \"fix/a\" into branch \"main\" already exists:\nhttps://example.invalid/o/r/pull/7\n"), Some("https://example.invalid/o/r/pull/7"));
+        for no in ["", "pull request create failed: GraphQL: No commits between main and fix/a (createPullRequest)", "a pull request for branch \"x\" into branch \"main\" already exists:", "error: label already exists: https://example.invalid/o/r/pull/7"] { assert_eq!(open_already(no), None, "{no}") }
     }
     #[tokio::test] async fn stacked_actions_pr_probe() {
         let Ok(d) = std::env::var("BP_STACKED_PR_DIR") else { return };
