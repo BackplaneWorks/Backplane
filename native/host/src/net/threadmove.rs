@@ -157,9 +157,9 @@ async fn as_text(root: &Path, plain: Vec<u8>) -> Option<String> {
     if starts.len() != names.len() { return None }
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // for this one git: every file is binary (a file's own `diff` attribute in the repository goes before this)
-    let attrs = std::env::temp_dir().join(format!("bp-move-{}-{}.attributes", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    std::fs::write(&attrs, "* -diff\n").ok()?;
-    let set = format!("core.attributesFile={}", attrs.to_string_lossy());
+    let attrs = Gone(crate::plat::tmp::base().join(format!("bp-move-{}-{}.attributes", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed))));
+    std::fs::write(&attrs.0, "* -diff\n").ok()?;
+    let set = format!("core.attributesFile={}", attrs.0.to_string_lossy());
     let mut text = Some(String::new());
     for (i, name) in names.iter().enumerate() {
         let piece = &bytes[starts[i]..starts.get(i + 1).copied().unwrap_or(bytes.len())];
@@ -172,9 +172,11 @@ async fn as_text(root: &Path, plain: Vec<u8>) -> Option<String> {
         };
         match (&mut text, piece) { (Some(t), Some(p)) => t.push_str(&p), _ => { text = None; break } }
     }
-    let _ = std::fs::remove_file(&attrs);
     text
 }
+/// A file that is removed with this, also when the move is cut off half way.
+struct Gone(PathBuf);
+impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
 async fn diff_out_with(root: &Path, set: &str, spec: &str) -> Option<Vec<u8>> {
     let o = git_out(root, &[&["-c", set][..], DIFF, &["--binary", "HEAD", "--", spec]].concat()).await?;
     o.status.success().then_some(o.stdout)
