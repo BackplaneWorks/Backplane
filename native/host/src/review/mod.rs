@@ -111,19 +111,36 @@ fn place_symbols(fs: &mut [Finding], root: &str) {
         if let Some((u, s)) = at.get(&a.reference) { a.uuid = u.clone(); if a.sheet.is_empty() { a.sheet = s.clone() } }
     }
 }
-/// The newest output set in mfg/ (a folder with Gerbers), its files and drill texts, and its placement file.
-pub fn newest_outputs(root: &Path) -> (Option<checks::Outputs>, Option<(String, String)>) {
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = vec![];
-    fn walk(d: &Path, depth: usize, out: &mut Vec<(std::time::SystemTime, PathBuf)>) {
-        let Ok(rd) = std::fs::read_dir(d) else { return };
-        let mut gerb = false;
-        for e in rd.flatten() { let p = e.path(); if p.is_dir() && depth < 3 { walk(&p, depth + 1, out) } else if p.extension().map_or(false, |x| { let x = x.to_string_lossy().to_ascii_lowercase(); x == "gtl" || x == "gbr" || x == "gbl" }) { gerb = true } }
-        if gerb { if let Ok(m) = std::fs::metadata(d).and_then(|m| m.modified()) { out.push((m, d.to_path_buf())) } }
+/// Select the target board’s own mfg/ outputs first, then its exports
+/// under the project mfg/. Recency only breaks ties within a location.
+fn newest_outputs_for(root: &Path, pcb: Option<&str>) -> (Option<checks::Outputs>, Option<(String, String)>) {
+    use crate::files::kicad::gerber::names::{BoardIndex, canon_in};
+    let Ok(bound) = crate::plat::fs::canonicalize(root) else { return (None, None) };
+    let target = pcb.and_then(|p| canon_in(Path::new(p), &bound));
+    if pcb.is_some() && target.is_none() { return (None, None) }
+    let mut dirs = vec![];
+    fn walk(d: &Path, bound: &Path, depth: usize, out: &mut Vec<(std::time::SystemTime, PathBuf)>) {
+        let Some(dir) = canon_in(d, bound) else { return };
+        let Ok(rd) = std::fs::read_dir(&dir) else { return };
+        let mut newest = None;
+        for e in rd.flatten() {
+            let Ok(kind) = e.file_type() else { continue };
+            if kind.is_dir() && depth > 0 { walk(&e.path(), bound, depth - 1, out) }
+            if kind.is_file() && e.path().extension().is_some_and(|x| matches!(x.to_string_lossy().to_ascii_lowercase().as_str(), "gtl" | "gbr" | "gbl")) {
+                newest = newest.max(e.metadata().and_then(|m| m.modified()).ok());
+            }
+        }
+        if let Some(t) = newest { out.push((t, dir)) }
     }
-    walk(&root.join("mfg"), 0, &mut dirs);
-    dirs.sort_by(|a, b| b.0.cmp(&a.0));
-    let Some((_, d)) = dirs.into_iter().next() else { return (None, None) };
-    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).to_string_lossy().into_owned();
+    let local = target.as_deref().and_then(Path::parent).filter(|d| *d != bound);
+    if let Some(dir) = local { walk(&dir.join("mfg"), &bound, 3, &mut dirs); }
+    walk(&bound.join("mfg"), &bound, 3, &mut dirs);
+    let mut index = BoardIndex::default();
+    let chosen = dirs.into_iter()
+        .filter(|(_, d)| target.as_ref().is_none_or(|p| index.resolve(d, Some(&bound)).as_ref() == Some(p)))
+        .max_by_key(|(time, d)| (local.is_some_and(|dir| d.starts_with(dir)), *time, d.clone()));
+    let Some((_, d)) = chosen else { return (None, None) };
+    let rel = |p: &Path| p.strip_prefix(&bound).unwrap_or(p).to_string_lossy().replace('\\', "/");
     let names: Vec<String> = std::fs::read_dir(&d).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     let drills = names.iter().filter(|n| n.ends_with(".drl") || n.ends_with(".xln")).map(|n| (n.clone(), std::fs::read_to_string(d.join(n)).unwrap_or_default())).collect();
     // the placement file: beside the Gerbers or one folder up (a CPL or -pos/-top-pos csv)
@@ -162,7 +179,7 @@ fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> 
             if let Some((dru, plan)) = fab::drc_plan(root, &p, &c) { let rel = dru.strip_prefix(root).unwrap_or(&dru).to_string_lossy().into_owned(); out.extend(checks::drc_section(&plan, &std::fs::read_to_string(&dru).unwrap_or_default(), &rel)) }
             match board_fab { Some((path, j)) => out.extend(checks::fab_checks(&p, &c, j, path, &u)), None => skipped.push("Fab options and board size: the board has no fab file (<name>.fab.json) to check".into()) }
             let sel = fab::model::select(&p, &c.kind, &c.opts());
-            let (o, pos) = newest_outputs(root);
+            let (o, pos) = newest_outputs_for(root, Some(&pcb_path));
             out.extend(checks::outputs(o.as_ref(), u.copper_layers, &sel));
             let assembled = c.kind == "pcb" && board_fab.map_or(false, |(_, j)| j["options"]["assemble"] != false);
             out.extend(checks::assembly(&u, pos.as_ref().map(|(n, t)| (n.as_str(), t.as_str())), assembled));
@@ -197,9 +214,13 @@ fn is_board(j: &Value) -> bool { fab::model::KINDS.contains(&j["kind"].as_str().
 /// them out of date. What could not be compared is said; before an order (`order`) it is a finding, since nobody knows then how old the
 /// files are.
 pub async fn outputs_fresh(hub: &Arc<Hub>, root: &Path, order: bool) -> (Vec<Finding>, Vec<String>) {
-    let (o, _) = { let r = root.to_path_buf(); tokio::task::spawn_blocking(move || newest_outputs(&r)).await.unwrap_or((None, None)) };
-    let Some(o) = o else { return (vec![], vec![]) };
     let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
+    let (o, _) = {
+        let r = root.to_path_buf();
+        let p = (!pcb.is_empty()).then(|| pcb.clone());
+        tokio::task::spawn_blocking(move || newest_outputs_for(&r, p.as_deref())).await.unwrap_or((None, None))
+    };
+    let Some(o) = o else { return (vec![], vec![]) };
     if pcb.is_empty() { return (vec![], vec!["Outputs against the board: no KiCad board to export from".into()]) }
     let cli = crate::files::kicad::ipc::runtime(hub).await.cli;
     let r = if cli.is_empty() { Err("there is no kicad-cli to export with".into()) } else {
@@ -385,18 +406,22 @@ async fn drc_erc(hub: &Arc<Hub>, pro: &str) -> Checked {
 /// in addition to copper/polarity/drill faults); otherwise checks copper against the Gerbers' own X2 net attributes.
 pub async fn outputs_iso(hub: &Arc<Hub>, root: &Path, use_schematic: bool) -> (Vec<Finding>, Vec<String>, Option<Value>) {
     use crate::files::kicad::gerber::{self, iso_verify};
+    let proj = crate::files::kicad::project::read(&root.to_string_lossy());
     let set_dir = {
         let r = root.to_path_buf();
+        let pcb = (!proj.pcb.is_empty()).then(|| proj.pcb.clone());
         tokio::task::spawn_blocking(move || {
-            let (o, _) = newest_outputs(&r);
-            o.map(|o| r.join(o.dir)).or_else(|| gerber::default_set(&r))
+            let (o, _) = newest_outputs_for(&r, pcb.as_deref());
+            let canon_pcb = pcb.as_deref().and_then(|p| crate::plat::fs::canonicalize(Path::new(p)).ok());
+            o.map(|o| r.join(o.dir))
+                .or_else(|| gerber::default_set(&r).filter(|d| pcb.is_none() || (canon_pcb.is_some() && gerber::names::board_of_in(d, Some(&r)) == canon_pcb)))
         }).await.unwrap_or(None)
     };
     let Some(set_dir) = set_dir else { return (vec![], vec![], None) };
     let set_rel = set_dir.strip_prefix(root).unwrap_or(&set_dir).to_string_lossy().replace('\\', "/");
     let mut skipped: Vec<String> = vec![];
     let mut sch_net: Option<(iso_verify::Netlist, &'static str)> = None;
-    let sch_path = crate::files::kicad::project::read(&root.to_string_lossy()).sch;
+    let sch_path = proj.sch;
     if use_schematic && !sch_path.is_empty() {
         match crate::files::kicad::checkrun::export_netlist(hub, &sch_path).await {
             Ok(tmp_net) => {
@@ -895,7 +920,7 @@ mod tests {
     #[test] fn a_renamed_layer_is_in_the_set_by_what_its_gerber_says() {
         let t = crate::plat::tmp::dir("review-layers"); let g = |f: &str| format!("%TF.GenerationSoftware,KiCad,Pcbnew,10*%\n%TF.FileFunction,{f}*%\n");
         for (n, f) in [("Top Layer", "Copper,L1,Top"), ("L2GND", "Copper,L2,Inr"), ("Bottom Layer", "Copper,L3,Bot"), ("Edge_Cuts", "Profile,NP"), ("Top Solder", "Soldermask,Top"), ("Bottom Solder", "Soldermask,Bot")] { put(t.join(format!("mfg/a/b-{n}.gbr")), &g(f)) }
-        let missing = |n| checks::outputs(newest_outputs(&t).0.as_ref(), n, &[]).into_iter().find(|f| f.rule == "outputs_layers").map(|f| f.title);
+        let missing = |n| checks::outputs(newest_outputs_for(&t, None).0.as_ref(), n, &[]).into_iter().find(|f| f.rule == "outputs_layers").map(|f| f.title);
         assert_eq!(missing(3), None);
         std::fs::remove_file(t.join("mfg/a/b-L2GND.gbr")).unwrap(); assert!(missing(3).unwrap().contains("In1.Cu"));
     }
@@ -927,5 +952,49 @@ mod tests {
         let kept = parsed["findings"].as_array().unwrap().len();
         assert!(kept > 0 && kept < 300);
         assert_eq!(parsed["counts"]["error"], 300);
+    }
+
+    #[test] fn shared_stems_and_mixed_sets_do_not_override_board_identity() {
+        let t = crate::plat::tmp::dir("review-shared-stem");
+        put(t.join("main.kicad_pcb"), "(kicad_pcb)");
+        let sub = t.join("sub/main.kicad_pcb");
+        put(sub.clone(), "(kicad_pcb)");
+        put(t.join("mfg/gerbers/main-F_Cu.gbr"), "G04*");
+        assert!(newest_outputs_for(&t, Some(&sub.to_string_lossy())).0.is_none());
+        put(t.join("mfg/gerbers/other-B_Cu.gbr"), "G04*");
+        assert!(newest_outputs_for(&t, Some(&t.join("main.kicad_pcb").to_string_lossy())).0.is_none());
+    }
+
+    #[test] fn newest_outputs_for_matches_target_board_and_never_picks_wrong_board_gerbers() {
+        let t = crate::plat::tmp::dir("review-multiboard-outputs");
+        let root: &Path = &t;
+        let g = "%TF.GenerationSoftware,KiCad,Pcbnew,10*%\n%TF.FileFunction,Copper,L1,Top*%\n";
+        // Parent board at root with its own mfg/gerbers
+        put(root.join("parent.kicad_pro"), "{}");
+        let parent_pcb = root.join("parent.kicad_pcb");
+        put(parent_pcb.clone(), "(kicad_pcb)");
+        put(root.join("mfg/gerbers/parent-F_Cu.gbr"), g);
+
+        // Sub-board in a nested folder without Gerbers yet: must NOT match parent's mfg/gerbers!
+        let sub_dir = root.join("sub/prog_board");
+        put(sub_dir.join("prog_board.kicad_pro"), "{}");
+        let sub_pcb = sub_dir.join("prog_board.kicad_pcb");
+        put(sub_pcb.clone(), "(kicad_pcb)");
+        let (none_for_sub, _) = newest_outputs_for(root, Some(&sub_pcb.to_string_lossy()));
+        assert!(none_for_sub.is_none(), "sub-board with no Gerbers must not fall back to parent board's mfg/gerbers: {:?}", none_for_sub.as_ref().map(|o| o.dir.as_str()));
+
+        // Once sub-board exports to sub/prog_board/mfg/gerbers, it matches its own folder
+        // even if parent's root mfg/gerbers is touched more recently.
+        put(sub_dir.join("mfg/gerbers/prog_board-F_Cu.gbr"), g);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        put(root.join("mfg/gerbers/parent-B_Cu.gbr"), g);
+        let (sub_out, _) = newest_outputs_for(root, Some(&sub_pcb.to_string_lossy()));
+        assert_eq!(sub_out.as_ref().map(|o| o.dir.as_str()), Some("sub/prog_board/mfg/gerbers"));
+
+        // Parent board with a newer sub-board export under root/mfg/prog_out still selects parent's mfg/gerbers!
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        put(root.join("mfg/prog_out/prog_board-F_Cu.gbr"), g);
+        let (parent_out, _) = newest_outputs_for(root, Some(&parent_pcb.to_string_lossy()));
+        assert_eq!(parent_out.as_ref().map(|o| o.dir.as_str()), Some("mfg/gerbers"));
     }
 }

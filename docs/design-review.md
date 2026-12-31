@@ -35,7 +35,9 @@ the tool's answer: "must change", "should", "note".
   tool's answer (`parts_not_checked`), and once in a buy thread when its gate passes. Rigid boards only, not one whose fab file says it comes
   bare, and nothing when the person turned the parts search off. It is no finding: verdict, counts, `not_run` and the order stay as they are.
   A kept order review with such lines is recorded again by asking for the parts alone; DRC, ERC and the rest of it stand.
-- `outputs`: the newest Gerber set in `mfg/`: every copper layer of the board, the outline, both masks, the drill files, and their smallest
+- `outputs` checks the newest matching Gerber set in the board’s own `mfg/`, then the project’s `mfg/`.
+  Job metadata or matching layer filenames identify the board. A custom prefix still works for a single board.
+  The checks cover every copper layer of the board, the outline, both masks, the drill files, and their smallest
   tools against the fab's smallest hole (laser files against the microvia minimum). A full or order review also exports the saved board
   again and compares it with the set (review/fresh.rs): copper, masks and outline layer by layer (dates left out; a layer is known by its
   Gerber's own words, so a renamed one counts too), and the holes by place, size and plating, whatever the drill files' units and however

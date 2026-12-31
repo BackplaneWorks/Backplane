@@ -1,5 +1,5 @@
-//! Which files and folders are fab output (Gerbers, drills, job files), and a project's newest set: by name and listing only, no reading,
-//! so the presenter and the Files tab can ask (kicad/gerber reads them).
+//! Which files and folders are fab output (Gerbers, drills, job files), and a project's newest set: by name and listing,
+//! so the presenter and the Files tab can ask. Companion lookup also checks small job files.
 use std::path::{Path, PathBuf};
 
 /// The fab output files by name: Gerbers (KiCad's .gbr and the Protel extensions), drills, the job file.
@@ -110,32 +110,143 @@ pub fn newest_set(root: &Path) -> Option<(PathBuf, std::time::SystemTime)> {
     best.and_then(|(time, cd)| cd.strip_prefix(&canon_root).ok().map(|rel| (rel.to_owned(), time)))
 }
 
-/// The board a set was made from: the .kicad_pcb beside the first .kicad_pro in the set's folder or up to four ancestors,
-/// never leaving `root` when provided. Returns the canonical path when `root` is provided.
-pub fn board_of_in(set: &Path, root: Option<&Path>) -> Option<std::path::PathBuf> {
-    let canon_root = match root {
-        Some(r) => Some(crate::plat::fs::canonicalize(r).ok()?),
-        None => None,
-    };
-    let start = match &canon_root {
-        Some(cr) => canon_in(set, cr)?,
-        None => set.to_path_buf(),
-    };
-    for d in start.ancestors().take(5) {
-        if let Some(cr) = &canon_root { if !d.starts_with(cr) { break } }
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().map_or(false, |x| x == "kicad_pro") {
-                let b = p.with_extension("kicad_pcb");
-                match &canon_root {
-                    Some(cr) => { if let Some(cb) = canon_in(&b, cr) { return Some(cb) } }
-                    None => { if b.is_file() { return Some(b) } }
-                }
+/// Extract the KiCad board stem that produced a Gerber/drill file name, if recognizable:
+/// e.g. `prog_board-F_Cu.gbr` -> `"prog_board"`, `prog_board-In2_Cu.gbr` -> `"prog_board"`,
+/// `prog_board-PTH.drl` -> `"prog_board"`, `prog_board.gtl` -> `"prog_board"`.
+fn fab_file_stem(name: &str) -> Option<String> {
+    let (base, ext) = name.rsplit_once('.')?;
+    let ext_low = ext.to_ascii_lowercase();
+    if ext_low == "gbrjob" {
+        let stem = base
+            .strip_suffix("-job")
+            .or_else(|| base.strip_suffix("_job"))
+            .or_else(|| base.strip_suffix("-JOB"))
+            .or_else(|| base.strip_suffix("_JOB"))
+            .unwrap_or(base)
+            .trim();
+        return (!stem.is_empty()).then(|| stem.to_string());
+    }
+    if !(is_gerber(name) || is_drill(name)) {
+        return None;
+    }
+    let low = base.to_ascii_lowercase();
+    // Standard KiCad layer and drill suffixes appended to `<board>-<suffix>.<ext>`.
+    const SUFFIXES: &[&str] = &[
+        "-f_cu", "-b_cu", "-f_mask", "-b_mask", "-f_silkscreen", "-b_silkscreen",
+        "-f_silks", "-b_silks", "-f_paste", "-b_paste", "-f_fab", "-b_fab",
+        "-f_crtyd", "-b_crtyd", "-edge_cuts", "-margin", "-dwgs_user", "-cmts_user",
+        "-eco1_user", "-eco2_user", "-f_adhes", "-b_adhes",
+        "-pth-drl_map", "-npth-drl_map", "-pth", "-npth", "-drl_map",
+    ];
+    for suf in SUFFIXES {
+        if low.ends_with(suf) {
+            let prefix = base[..base.len() - suf.len()].trim();
+            return (!prefix.is_empty()).then(|| prefix.to_string());
+        }
+    }
+    if let Some(pos) = low.rfind("-in") {
+        let tail = &low[pos + 3..];
+        if let Some(num) = tail.strip_suffix("_cu") {
+            if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+                let prefix = base[..pos].trim();
+                return (!prefix.is_empty()).then(|| prefix.to_string());
             }
         }
     }
+    // Protel-style extensions (e.g. `board.gtl`, `board.gbl`, `board.drl`) carry the board stem directly.
+    if matches!(
+        ext_low.as_str(),
+        "gtl" | "gbl" | "gts" | "gbs" | "gto" | "gbo" | "gtp" | "gbp" | "gm1" | "gko" | "drl" | "xln"
+    )
+    {
+        let prefix = base.trim();
+        return (!prefix.is_empty()).then(|| prefix.to_string());
+    }
     None
+}
+
+/// Conflicting jobs or file prefixes indicate a mixed set. Never use a
+/// single-board fallback for that case. A job identifies even renamed layers.
+fn set_board_stem(set: &Path, root: Option<&Path>) -> Result<Option<String>, ()> {
+    let files = set_files_in(set, root);
+    let mut stem: Option<String> = None;
+    for jobs in [true, false] {
+        for file in &files {
+            let Some(name) = file.file_name().and_then(|n| n.to_str()) else { continue };
+            if is_job(name) != jobs { continue }
+            let project = if jobs && file.metadata().is_ok_and(|m| m.len() <= 256 * 1024) {
+                std::fs::read(file).ok()
+                    .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+                    .and_then(|job| Some(job.pointer("/GeneralSpecs/ProjectId/Name")?.as_str()?.trim().to_owned()))
+                    .filter(|s| !s.is_empty())
+            } else { None };
+            let Some(candidate) = project.or_else(|| fab_file_stem(name)) else { continue };
+            if stem.as_ref().is_some_and(|prev| !prev.eq_ignore_ascii_case(&candidate)) { return Err(()) }
+            stem = Some(candidate);
+        }
+        if stem.is_some() { break }
+    }
+    Ok(stem)
+}
+
+/// Share the bounded project scan across all sets in one review. Standalone
+/// panel boards need not have a project file of their own.
+#[derive(Default)]
+pub struct BoardIndex {
+    boards: Option<Vec<PathBuf>>,
+}
+
+fn boards_under(root: &Path, depth: usize, budget: &mut usize, out: &mut Vec<PathBuf>) {
+    if *budget == 0 { return }
+    *budget -= 1;
+    let Ok(rd) = std::fs::read_dir(root) else { return };
+    let mut dirs = vec![];
+    for e in rd.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if kind.is_file() && name.ends_with(".kicad_pcb") && !name.starts_with('~') {
+            out.push(e.path());
+        } else if depth > 0 && kind.is_dir() && !name.starts_with('.') && !name.ends_with("-backups")
+            && !matches!(&*name, "target" | "node_modules" | "dist" | "build") {
+            dirs.push(e.path());
+        }
+    }
+    dirs.sort();
+    for d in dirs { boards_under(&d, depth - 1, budget, out); }
+}
+
+impl BoardIndex {
+    /// Resolve by name, preferring the nearest containing project. A custom
+    /// export prefix is safe only when there is just one possible board.
+    pub fn resolve(&mut self, set: &Path, root: Option<&Path>) -> Option<PathBuf> {
+        let root = root.map(crate::plat::fs::canonicalize).transpose().ok()?;
+        let start = match &root { Some(r) => canon_in(set, r)?, None => crate::plat::fs::canonicalize(set).ok()? };
+        let stem = set_board_stem(&start, root.as_deref()).ok()?;
+        let matches = |b: &Path| stem.as_ref().is_some_and(|s| b.file_stem().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(s)));
+        let mut local = vec![];
+        for d in start.ancestors().take(5) {
+            if root.as_ref().is_some_and(|r| !d.starts_with(r)) { break }
+            let mut nearby = vec![];
+            boards_under(d, 0, &mut 1, &mut nearby);
+            let mut exact = nearby.iter().filter(|b| matches(b));
+            if let Some(hit) = exact.next() { return exact.next().is_none().then(|| hit.clone()) }
+            local.extend(nearby);
+        }
+        let Some(root) = root else { return (local.len() == 1).then(|| local.remove(0)) };
+        let boards = self.boards.get_or_insert_with(|| {
+            let mut out = vec![];
+            boards_under(&root, 4, &mut 256, &mut out);
+            out
+        });
+        let mut exact = boards.iter().filter(|b| matches(b));
+        if let Some(hit) = exact.next() { return exact.next().is_none().then(|| hit.clone()) }
+        (boards.len() == 1).then(|| boards[0].clone())
+    }
+}
+
+pub fn board_of_in(set: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    BoardIndex::default().resolve(set, root)
 }
 
 /// The RPC watch validates operands against the registered spelling of the root.
@@ -215,5 +326,56 @@ mod tests {
         let sym_files = set_files_in(&sym_set, Some(&sym_root));
         assert_eq!(sym_files.len(), 1);
         assert_eq!(sym_files[0], crate::plat::fs::canonicalize(mfg.join("in-F_Cu.gbr")).unwrap(), "I/O paths returned are canonical");
+    }
+}
+
+#[cfg(test)]
+mod multi_board_tests {
+    use super::*;
+
+    #[test] fn board_of_in_matches_gerber_stem_in_multi_board_repos() {
+        let root = crate::plat::tmp::dir("gerber-multiboard");
+        // Root parent board + sibling panel board in the same directory
+        std::fs::write(root.join("alpha_main.kicad_pro"), "{}").unwrap();
+        std::fs::write(root.join("alpha_main.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(root.join("zeta_panel.kicad_pro"), "{}").unwrap();
+        std::fs::write(root.join("zeta_panel.kicad_pcb"), "(kicad_pcb)").unwrap();
+
+        // Sub-board in a nested directory
+        let sub = root.join("sub/prog_board");
+        std::fs::create_dir_all(sub.join("mfg/gerbers")).unwrap();
+        std::fs::write(sub.join("prog_board.kicad_pro"), "{}").unwrap();
+        std::fs::write(sub.join("prog_board.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(sub.join("mfg/gerbers/prog_board-F_Cu.gbr"), "G04*\nM02*\n").unwrap();
+
+        // 1. Two boards in the same folder: panel Gerbers match zeta_panel.kicad_pcb, not alphabetical alpha_main
+        let mfg_panel = root.join("mfg/panel");
+        std::fs::create_dir_all(&mfg_panel).unwrap();
+        std::fs::write(mfg_panel.join("zeta_panel-F_Cu.gbr"), "G04*\nM02*\n").unwrap();
+        std::fs::write(mfg_panel.join("renamed-job.gbrjob"), r#"{"GeneralSpecs":{"ProjectId":{"Name":"zeta_panel"}}}"#).unwrap();
+        assert_eq!(set_board_stem(&mfg_panel, Some(&root)).unwrap().as_deref(), Some("zeta_panel"));
+        assert_eq!(
+            board_of_in(&mfg_panel, Some(&root)).unwrap().file_name().unwrap(),
+            "zeta_panel.kicad_pcb",
+            "must match zeta_panel instead of picking alpha_main first"
+        );
+
+        // 2. Sub-board Gerbers under root/mfg/prog_board/ match sub/prog_board/prog_board.kicad_pcb,
+        //    NOT the parent board alpha_main.kicad_pcb sitting in the ancestor root directory!
+        let mfg_sub_at_root = root.join("mfg/prog_board");
+        std::fs::create_dir_all(&mfg_sub_at_root).unwrap();
+        std::fs::write(mfg_sub_at_root.join("prog_board-F_Cu.gbr"), "G04*\nM02*\n").unwrap();
+        std::fs::write(mfg_sub_at_root.join("prog_board-B_Cu.gbr"), "G04*\nM02*\n").unwrap();
+        assert_eq!(
+            board_of_in(&mfg_sub_at_root, Some(&root)).unwrap().file_name().unwrap(),
+            "prog_board.kicad_pcb",
+            "must match nested sub-board by stem rather than parent root board"
+        );
+
+        // 3. Sub-board's own mfg/gerbers matches its local prog_board.kicad_pcb
+        assert_eq!(
+            board_of_in(&sub.join("mfg/gerbers"), Some(&root)).unwrap().file_name().unwrap(),
+            "prog_board.kicad_pcb"
+        );
     }
 }
