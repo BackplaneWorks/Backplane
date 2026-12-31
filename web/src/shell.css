@@ -3089,6 +3089,18 @@ body.bp-resizing iframe {
   }
 }
 
+/* a narrow phone: New, the shield and the crew each keep their own place in the top bar */
+@media (max-width: 480px) {
+  .bp-brand { overflow: clip; overflow-clip-margin: 2px; }
+  .bp-logo { display: none; }
+  .bp-crew-top .bp-crew-create { gap: 0; padding: 0 7px; font-size: 0; }
+}
+@media (max-width: 374px) {
+  .bp-topbar.bp-topbar { gap: 4px; padding: 0 4px; }
+  .bp-create-top .bp-app-trigger { gap: 3px; padding: 0 5px; }
+  .bp-create-top .bp-app-trigger > span { font-size: 0; }
+}
+
 @media (max-width: 600px) {
   .bp-hide-phone { display: none !important; }
   .bp-topbar { gap: 8px; padding: 0 8px; }
