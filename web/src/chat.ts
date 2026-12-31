@@ -2687,7 +2687,7 @@ export class ChatView {
       const machine = machineOf(this.thread);
       learnLinks(machine, entry.links);
       if (entry.kind === "user") {
-        body.appendChild(renderUserBody(machine, entry.text || "", entry.refs, entry.links, this.cb.onOpenLink, {
+        body.appendChild(renderUserBody(machine, (entry.text || "").trimEnd(), entry.refs, entry.links, this.cb.onOpenLink, {
           onOpen: this.cb.onOpenLink ? (path) => this.cb.onOpenLink?.(path) : undefined,
           canOpenRef: this.cb.canOpenRef,
           onOpenRef: this.cb.onOpenRef,
