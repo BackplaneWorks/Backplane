@@ -511,6 +511,10 @@ async function buildInto(outDir: string): Promise<void> {
             `_addStyle(e,t){e.setAttribute("style",\`\${e.getAttribute("style")||""}\${t};\`)`,
             `_addStyle(e,t){const i=t.indexOf(":");if(i>0)e.style.setProperty(t.slice(0,i).trim(),t.slice(i+1).trim())`,
           ],
+          [
+            `this._screenDprMonitor=new a(this._window)`,
+            `this._screenDprMonitor=this.register(new a(this._window))`,
+          ],
         ];
         for (const [from, to] of replacements) {
           if (!src.includes(from)) {
