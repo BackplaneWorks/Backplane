@@ -18,6 +18,8 @@ pub(super) const CLAUDE_PROBE: &[&str] = &["-p", "--strict-mcp-config", "--input
 
 /// 0.14's Models.every(): the full detection's period.
 const EVERY: Duration = Duration::from_secs(900);
+/// How soon again when an agent's program ran out of time.
+const SOON: Duration = Duration::from_secs(120);
 
 // ---- the parsers (pure) ----
 
@@ -238,9 +240,20 @@ pub struct Found {
     pub claude: Option<(String, Vec<Value>)>, pub codex: Option<(String, String)>, pub grok: Option<(String, String)>, pub muse: Option<(String, Vec<Value>)>,
     pub opencode: Option<(String, String)>, pub pi: Option<(String, Vec<(String, bool)>)>, pub omp: Option<(String, Vec<Value>)>, pub agy: agy::Info,
     pub deepseek: Option<(String, Option<Vec<Value>>)>,
+    /// The agents whose program ran out of time: what is above for them is no answer (`keep_late`).
+    pub late: Vec<&'static str>,
 }
 /// Models.found: the `models` info (a JSON text) from what was found: None is an agent that is not installed.
-pub fn info_of(f: &Found) -> String {
+pub fn info_of(f: &Found) -> String { info_after(f, &Value::Null) }
+/// The same after `last`, the info before: nine programs asked at once on a small or just started computer miss their limits, and an empty list took the
+/// place of the good one. An agent that ran out of time keeps what it said last.
+fn keep_late(info: &mut Value, last: &Value, late: &[&str]) {
+    for p in late.iter().filter(|p| last["about"][**p]["cli"].as_str().is_some_and(|c| !c.is_empty())) {
+        info[*p] = last[*p].clone(); info["about"][*p] = last["about"][*p].clone();
+        if *p == "antigravity" { info["agy"] = last["agy"].clone() }
+    }
+}
+fn info_after(f: &Found, last: &Value) -> String {
     let base = super::models::about();
     let none = |p: &str| { let mut a = base[p].clone(); a["cli"] = json!(""); a };
     let (cl, cla) = match &f.claude { Some((v, xs)) => (claude_models(xs), claude_about(v, xs)), None => (super::models::CLAUDE.iter().map(|s| s.to_string()).collect(), none("claude")) };
@@ -253,6 +266,7 @@ pub fn info_of(f: &Found) -> String {
     let (ds, dsa) = match &f.deepseek { Some((v, xs)) => (deepseek::models(xs.as_deref().unwrap_or_default()), deepseek::about(v, xs.as_deref())), None => (vec![], none("deepseek")) };
     let mut info = json!({"claude": cl, "codex": cx, "grok": gk, "muse": ms, "antigravity": agy::info_models(&f.agy), "opencode": oc, "pi": pi, "omp": om, "deepseek": ds, "agy": agy::info_json(&f.agy), "probed": true,
         "about": {"claude": cla, "codex": cxa, "grok": gka, "muse": msa, "antigravity": agy::info_about(&f.agy), "opencode": oca, "pi": pia, "omp": oma, "deepseek": dsa}});
+    keep_late(&mut info, last, &f.late);
     super::agent_versions::mark(&mut info); // each found CLI's version against the supported ones
     info.to_string()
 }
@@ -265,6 +279,14 @@ pub fn cache_read(text: &str) -> Option<String> {
 }
 
 // ---- running the CLIs ----
+
+tokio::task_local! { static OVER: std::cell::Cell<bool>; }
+/// A program ran out of time (noted for the agent `asked` is about).
+fn over<E>(_: E) { let _ = OVER.try_with(|o| o.set(true)); }
+/// `f` asks the programs of `who`, which comes on `late` when one of them ran out of time.
+async fn asked<T>(late: &std::sync::Mutex<Vec<&'static str>>, who: &'static str, f: impl std::future::Future<Output = T>) -> T {
+    OVER.scope(std::cell::Cell::new(false), async { let r = f.await; if OVER.with(|o| o.get()) { late.lock().unwrap_or_else(|e| e.into_inner()).push(who) } r }).await
+}
 
 /// A program's exit code and stdout, None when it could not start or ran out of time (it is killed then).
 async fn run(cmd: &Path, args: &[&str], env: &[(&str, &str)], path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<(i32, String, String)> {
@@ -286,8 +308,8 @@ async fn run_unset(cmd: &Path, args: &[&str], env: &[(&str, &str)], unset: &[&st
     if let Some(p) = path { c.env("PATH", p); }
     for k in unset { c.env_remove(k); }
     c.args(&pre).args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    let child = tokio::time::timeout(limit, proc::spawn_off_worker(c)).await.ok()?.ok()?;
-    let out = tokio::time::timeout(limit, child.wait_with_output()).await.ok()?.ok()?;
+    let child = tokio::time::timeout(limit, proc::spawn_off_worker(c)).await.map_err(over).ok()?.ok()?;
+    let out = tokio::time::timeout(limit, child.wait_with_output()).await.map_err(over).ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 /// The CLI's version line. A CLI that was found but whose `--version` fails is still installed (Settings shows why): only a CLI not found is "not installed".
@@ -330,7 +352,7 @@ async fn ask(cmd: &Path, args: &[&str], lines: &[&str], done: fn(&str) -> bool, 
             out.push('\n');
             if hit { return }
         }
-    }).await;
+    }).await.map_err(over);
     proc::finish_or_kill_draining(child, reader, grace, Duration::from_secs(2)).await;
     out
 }
@@ -396,14 +418,24 @@ async fn detect_with(home: &Path, cli: &crate::agents::proc::Cli) -> Found {
             // the driver maps a thread's model and effort to agy's variant id from this list (kept only when agy listed something)
             if !i.cli_models.is_empty() { let _ = std::fs::create_dir_all(&root); let _ = std::fs::write(agy::bases_path(&home.to_string_lossy()), agy::bases_json(&agy::fold(&i.cli_models))); } } }
         i };
-    let (claude, codex, grok, muse, opencode, pi, omp, agy, deepseek) = tokio::join!(claude, codex, grok, muse, oc, pi, omp, ag, ds);
-    Found { claude, codex, grok, muse, opencode, pi, omp, agy, deepseek }
+    let late;
+    let (claude, codex, grok, muse, opencode, pi, omp, agy, deepseek) = {
+        let l = std::sync::Mutex::new(vec![]); let l = &l;
+        let r = tokio::join!(asked(l, "claude", claude), asked(l, "codex", codex), asked(l, "grok", grok), asked(l, "muse", muse), asked(l, "opencode", oc),
+            asked(l, "pi", pi), asked(l, "omp", omp), asked(l, "antigravity", ag), asked(l, "deepseek", ds));
+        late = std::mem::take(&mut *l.lock().unwrap_or_else(|e| e.into_inner())); r
+    };
+    Found { claude, codex, grok, muse, opencode, pi, omp, agy, deepseek, late }
 }
 
+/// Whether the last detection ran out of time for some agent.
+static LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// One detection: a list that differs from the one in force is cached, pushed to every client and every view is drawn again. Answers whether it changed.
 pub async fn refresh(hub: &Arc<Hub>) -> bool {
     super::tools_install::repair_codex_soon(hub);
-    let info = info_of(&detect(&hub.cfg.home).await);
+    let found = detect(&hub.cfg.home).await; LATE.store(!found.late.is_empty(), std::sync::atomic::Ordering::Relaxed);
+    if !found.late.is_empty() { eprintln!("models: out of time, what was known is kept: {}", found.late.join(", ")) }
+    let info = info_after(&found, &super::models::info_value());
     let first_scan = !super::models::probed_here();
     let changed = super::models::set_live(&info);
     // Mark live scan completed only after updating live models so callers never combine probed_here with stale cache data.
@@ -456,13 +488,30 @@ pub fn start(hub: Arc<Hub>) {
     super::models::set_detects();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        loop { let t = std::time::Instant::now(); let changed = refresh(&hub).await; eprintln!("models: detected in {} ms{}", t.elapsed().as_millis(), if changed { " (changed)" } else { "" }); tokio::time::sleep(EVERY).await; }
+        loop { let t = std::time::Instant::now(); let changed = refresh(&hub).await; eprintln!("models: detected in {} ms{}", t.elapsed().as_millis(), if changed { " (changed)" } else { "" }); tokio::time::sleep(if LATE.load(std::sync::atomic::Ordering::Relaxed) { SOON } else { EVERY }).await; }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A program that needs longer than its limit has said nothing: the list it gave last stays, also in the cache. One that answers with nothing has none.
+    #[cfg(unix)]
+    #[tokio::test] async fn an_agent_that_runs_out_of_time_keeps_its_models() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = crate::plat::tmp::dir("models-late"); let p = d.join("grok");
+        let put = |t: &str| { std::fs::write(&p, format!("#!/bin/sh\n{t}\n")).unwrap(); std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap() };
+        let look = |ms: u64| { let p = p.clone(); async move {
+            let late = std::sync::Mutex::new(vec![]);
+            let o = asked(&late, "grok", run(&p, &["models"], &[], None, Duration::from_millis(ms))).await.map_or(String::new(), |r| r.1);
+            Found { grok: Some(("grok 0.4.2".into(), o)), late: late.into_inner().unwrap(), ..Default::default() } } };
+        put("echo '  * grok-5 (default)'"); let first = look(20_000).await; assert!(first.late.is_empty());
+        let last: Value = serde_json::from_str(&info_of(&first)).unwrap(); assert_eq!(last["grok"], json!(["grok-5"]));
+        put("sleep 5; echo '  * grok-5 (default)'"); let slow = look(300).await; assert_eq!(slow.late, ["grok"]);
+        assert_eq!(info_after(&slow, &last), last.to_string(), "nothing changed, so nothing is written over the cache");
+        put("exit 0"); let none = look(20_000).await; assert!(none.late.is_empty());
+        assert_eq!(serde_json::from_str::<Value>(&info_after(&none, &last)).unwrap()["grok"], json!([]));
+    }
     #[test] fn a_claude_row_named_by_its_family_alone_says_its_version() {
         let row = |v: &str, r: &str, d: &str| json!({"value": v, "resolvedModel": r, "displayName": d, "description": "From gateway"});
         let xs = [
