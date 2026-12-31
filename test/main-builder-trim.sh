@@ -8,8 +8,16 @@ if [ "${1:-}" != --session ]; then exec setsid --wait bash "$0" --session; fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 . "$repo/scripts/lib-bptmp.sh"
 base=$(mktemp -d "$BP_TMP/main-trim.XXXXXX")
-trap 'rm -rf -- "$base"' EXIT
-export BP_DATA=$base MAIN_TARGET=$base/main-build GC_CTIME=0
+cache=$base
+trap 'rm -rf -- "$base" "$cache"' EXIT
+# Some filesystems report mtime for atime even after touch -a. Put just the
+# tiny cache and its hard link on tmpfs there. The fake checkout needs exec.
+touch -d '22 days ago' "$base/stamp"
+touch -a "$base/stamp"
+if [ "$(stat -c %X "$base/stamp")" = "$(stat -c %Y "$base/stamp")" ]; then
+  cache=$(mktemp -d /dev/shm/main-trim.XXXXXX)
+fi
+export BP_DATA=$cache MAIN_TARGET=$cache/main-build GC_CTIME=0
 profile=$MAIN_TARGET/host/fast
 inc=$profile/incremental
 mkdir -p "$inc"
@@ -33,7 +41,7 @@ make_group young 1 2
 make_group young 2 1
 make_group young 3 0
 for n in 4 5 6 7 9; do make_group first "$n" 22; done
-ln "$(group first 4)/$session/query-cache.bin" "$base/link"
+ln "$(group first 4)/$session/query-cache.bin" "$cache/link"
 ln -s "$base" "$(group first 5)/$session/linked"
 touch "$(group first 6)/.bp-keep"
 mkdir "$(group first 7)/s-abc-def-working"
@@ -105,7 +113,7 @@ done
 for n in 4 5 6 7 9; do test -d "$(group first "$n")"; done
 test -d "$(group young 1)"
 test -d "$(group young 8)"
-test -f "$base/link"
+test -f "$cache/link"
 test -L "$MAIN_TARGET/gpui"
 # Run the actual loop with a fake checkout and no network, builds, janitor or notifications.
 export MAIN_WT=$base/fake MAIN_NOTIFY=0 MAIN_MIN_FREE_GB=0
