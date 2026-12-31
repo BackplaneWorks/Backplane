@@ -98,6 +98,8 @@ export function mountFilesExplorer(
   let sel = "";
   let filter = "";
   let allPaths: string[] | null = null;
+  let listing: Promise<{ files?: string[]; more?: boolean }> | null = null;
+  function invalidatePaths(): void { allPaths = null; listing = null; }
   /** The project has more files than `allPaths`: the hub searches those, and `farther` are its matches for the text last typed. */
   let more = false;
   let farther: string[] = [];
@@ -212,7 +214,7 @@ export function mountFilesExplorer(
     const dirs = [...expanded].filter((d) => d === "" || listings.has(d));
     const changed = await Promise.all([...dirs.map(loadDir), loadGit()]);
     if (!alive) return;
-    if (force) allPaths = null;
+    if (force) invalidatePaths();
     if (force || changed.some(Boolean)) drawTree();
   }
 
@@ -388,7 +390,19 @@ export function mountFilesExplorer(
     clearTimeout(filterT);
     filterT = window.setTimeout(async () => {
       if (filter.trim() && allPaths === null && !far) {
-        try { const r = await rpc<{ files?: string[]; more?: boolean }>("files.find", {}); allPaths = Array.isArray(r?.files) ? r.files : []; more = r?.more === true; farther = []; } catch { allPaths = null; }
+        // The first callback uses the latest text when the list arrives. A refresh
+        // may have invalidated this request and started another one meanwhile.
+        if (listing) return;
+        const request = listing = rpc<{ files?: string[]; more?: boolean }>("files.find", {});
+        const r = await request.catch(() => null);
+        if (!alive || listing !== request) return;
+        listing = null;
+        if (r) {
+          clearTimeout(filterT);
+          allPaths = Array.isArray(r.files) ? r.files : [];
+          more = r.more === true;
+          farther = [];
+        }
       }
       if (alive) { drawTree(); if (flat[0]) select(flat[0].path); }
       // the matcher here ignores spaces, the hub's does not
@@ -1137,7 +1151,7 @@ export function mountFilesExplorer(
     const changed = (await Promise.all(dirs.map(loadDir))).some(Boolean);
     const gitChanged = ticks % 2 === 0 ? await loadGit() : false;
     if (!alive) return;
-    if ((changed || gitChanged) && !editing && menu.hidden) { if (changed) allPaths = null; drawTree(); }
+    if ((changed || gitChanged) && !editing && menu.hidden) { if (changed) invalidatePaths(); drawTree(); }
     const d = docs[active];
     if (d && d.loaded && !d.conflict && !d.saving && (isTextKind(d.kind) || d.mode === "edit")) {
       try {

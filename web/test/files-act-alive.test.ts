@@ -94,7 +94,7 @@ function makeFakeDom() {
 const flush = () => new Promise((r) => setTimeout(r, 10));
 
 describe("files-explorer: file operations after unmount (thread switch)", () => {
-  function setup() {
+  function setup(find?: (q?: string) => Promise<unknown>) {
     const dom = makeFakeDom();
     const saved = {
       document: (globalThis as any).document,
@@ -125,6 +125,7 @@ describe("files-explorer: file operations after unmount (thread switch)", () => 
     const hub: any = {
       rpc: async (m: string, p: any) => {
         rpcs.push({ m, p });
+        if (m === "files.find" && find) return find(p.q);
         if (m === "files.entries") return { entries: [{ name: "board.kicad_pcb", dir: false, size: 100 }] };
         if (m === "files.git") return { badges: {}, branch: "main" };
         if (m === "files.act" && p.op === "trash") {
@@ -165,6 +166,27 @@ describe("files-explorer: file operations after unmount (thread switch)", () => 
     expect(confirmBtns.length).toBeGreaterThan(0);
     confirmBtns[0].click();
   }
+
+  test("typing during a slow project listing shares it and searches only the latest text", async () => {
+    let finish!: (v: unknown) => void;
+    const list = new Promise(resolve => { finish = resolve; });
+    const env = setup(q => q ? Promise.resolve({ files: [], q }) : list);
+    try {
+      await flush();
+      const input = env.stage.querySelectorAll(".bp-fx-filter")[0];
+      const callbacks: (() => Promise<void>)[] = [];
+      (window as any).setTimeout = (cb: () => Promise<void>) => callbacks.push(cb);
+      const type = (text: string) => {
+        input.value = text;
+        input.listeners.get("input")![0]();
+        return callbacks.pop()!();
+      };
+      const a = type("f4"), b = type("f49"), c = type("f499");
+      finish({ files: [], more: true });
+      await Promise.all([a, b, c]);
+      expect(env.rpcs.filter(r => r.m === "files.find").map(r => r.p.q)).toEqual([undefined, "f499"]);
+    } finally { env.cleanup(); }
+  });
 
   test("unmounting while trash is in flight skips stale follow-up RPCs on resolve", async () => {
     const env = setup();
