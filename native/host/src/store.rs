@@ -1011,6 +1011,23 @@ impl Store {
     /// Durable before it returns; blocking (an fsync): call it from a blocking thread. Returns the index of the
     /// first line appended. One writer at a time; readers are not held up.
     pub fn append_many(&self, lines: &[&str]) -> Result<usize> {
+        self.append_checked(lines, || Ok(()))
+    }
+
+    /// Only for the mirror's private logs, under its writer lock. Sync items
+    /// before the derived events as usual, but keep the old item length until
+    /// both succeed. A crash between them still uses the ordinary rebuild.
+    pub(crate) fn append_mirror_batch(&self, items: &[&str], events: &Store, rows: &[&str]) -> Result<usize> {
+        anyhow::ensure!(!Arc::ptr_eq(&self.inner, &events.inner), "mirror logs must be distinct");
+        let mut first = 0;
+        self.append_checked(items, || {
+            if !rows.is_empty() { first = events.append_many(rows)?; }
+            Ok(())
+        })?;
+        Ok(first)
+    }
+
+    fn append_checked(&self, lines: &[&str], after_sync: impl FnOnce() -> Result<()>) -> Result<usize> {
         prof!("store.append");
         let mut w = prof_lock!("store.write", self.inner.w.lock().unwrap());
         if w.rollback {
@@ -1028,9 +1045,9 @@ impl Store {
             let file = w.file.as_mut().ok_or_else(|| anyhow::anyhow!("store write handle closed"))?;
             file.write_all(&buf).and_then(|_| file.sync_data())
         };
-        if let Err(e) = wrote {
+        if let Err(e) = wrote.map_err(anyhow::Error::from).and_then(|_| after_sync()) {
             w.rollback = w.cut_back().is_err();
-            return Err(e.into());
+            return Err(e);
         }
         w.size += buf.len() as u64; w.torn = false;
         // Only publish after successful sync_data. An oversized line breaks
