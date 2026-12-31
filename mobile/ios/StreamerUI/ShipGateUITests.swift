@@ -19,20 +19,30 @@ final class ShipGateUITests: XCTestCase {
     @MainActor private func layout(_ frame: CGRect) {
         let field = element("thread.composer")
         XCTAssertTrue(field.waitForExistence(timeout: 10))
-        func inside(_ id: String) {
+        func inside(_ id: String, above bottom: CGFloat? = nil) {
             let item = element(id)
             XCTAssertTrue(item.waitForExistence(timeout: 5), id)
             let box = item.frame
             XCTAssertGreaterThan(box.width, 0, id)
+            XCTAssertGreaterThan(box.height, 0, id)
+            if let bottom {
+                XCTAssertGreaterThanOrEqual(box.minY, frame.minY - 0.5, id)
+                XCTAssertLessThanOrEqual(box.maxY, bottom + 0.5, id)
+            }
             XCTAssertGreaterThanOrEqual(box.minX, frame.minX - 0.5, id)
             XCTAssertLessThanOrEqual(box.maxX, frame.maxX + 0.5, id)
         }
-        for id in ["data.entry.launched", "gate.composer", "thread.composer", "data.attach", "thread.send"] { inside(id) }
+        inside("data.entry.launched")
+        for id in ["gate.composer", "thread.composer", "data.attach", "thread.send"] { inside(id, above: frame.maxY) }
         field.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6), "Software keyboard required")
+        XCTAssertLessThanOrEqual(element("gate.composer").frame.height, 56, "Collapse when the keyboard opens")
         app.typeText("A")
         XCTAssertEqual(field.value as? String, "A")
-        for id in ["gate.composer", "thread.composer", "data.attach", "thread.send"] { inside(id) }
+        let keyboard = app.keyboards.firstMatch.frame
+        XCTAssertTrue(frame.intersects(keyboard))
+        inside("data.entry.launched")
+        for id in ["gate.composer", "thread.composer", "data.attach", "thread.send"] { inside(id, above: keyboard.minY) }
         XCTAssertLessThanOrEqual(element("gate.composer").frame.height, 56, "Only a single row fits")
         for id in ["data.attach", "thread.send"] {
             XCTAssertEqual(element(id).frame.midY, field.frame.midY, accuracy: 6, id)
@@ -50,8 +60,8 @@ final class ShipGateUITests: XCTestCase {
     // One large canvas holds each exact Duo viewport, independent of the host's hinge state.
     @MainActor func testDuoFrames() {
         for (width, height) in [(466, 678), (626, 890), (890, 626)] {
-            open(["BACKPLANE_DUO_FRAME": "\(width)x\(height)", "BACKPLANE_WIDE_THREAD": "1"])
-            let box = CGRect(x: app.frame.minX + 40, y: app.frame.minY + 40, width: CGFloat(width), height: CGFloat(height))
+            open(["BACKPLANE_DUO_FRAME": "\(width)x\(height)", "BP_GATE_SCENE": "width"])
+            let box = CGRect(x: app.frame.minX + 40, y: app.frame.maxY - CGFloat(height), width: CGFloat(width), height: CGFloat(height))
             XCTAssertTrue(app.frame.contains(box))
             layout(box)
         }
@@ -88,10 +98,14 @@ final class ShipGateUITests: XCTestCase {
         image.tap()
         XCTAssertTrue(element("reply.viewer.close").waitForExistence(timeout: 5))
         element("reply.viewer.close").tap()
+        let reads = element("gate.reads")
+        let before = Int(reads.label) ?? 0
+        XCTAssertGreaterThan(before, 0)
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
         app.activate()
         XCTAssertFalse(post.waitForNonExistence(timeout: 3.5), "Transient refresh failure erased the bot post")
+        XCTAssertGreaterThan(Int(reads.label) ?? 0, before, "Room did not refresh on resume")
         XCTAssertTrue(image.isHittable)
         let link = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "%Orchid")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 5))

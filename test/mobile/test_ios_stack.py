@@ -17,6 +17,12 @@ class StackPolicy(unittest.TestCase):
         self.assertFalse(list(policy["scan"](source % ("/*" + modifiers + "*/"))))
         self.assertFalse(list(policy["scan"](source.replace("some View", "AnyView") % modifiers)))
 
+    def test_conditional_chain_in_extension(self):
+        modifiers = ".padding()\n" * 10
+        for header in ["struct InboxScreen: View", "extension DataThreadView"]:
+            source = header + " { var body: some View { Text(title)\n" + modifiers + "#if DEBUG\n" + modifiers + "#endif\n} }"
+            self.assertTrue(list(policy["scan"](source)))
+
     def test_nested_containers(self):
         source = "struct Inbox: View { var body: some View { " + "VStack { " * 24 + "Text(title)" + " }" * 26
         self.assertTrue(list(policy["scan"](source)))

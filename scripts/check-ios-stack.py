@@ -13,6 +13,8 @@ STAGES = {
 }
 TRIVIA = re.compile(r'//[^\n]*|/\*.*?\*/|""".*?"""|"(?:\\.|[^"\\])*"', re.S)
 VIEW = re.compile(r'\bstruct\s+(\w+)[^{;]*?:[^{;]*?\bView\b[^{;]*\{')
+EXTENSION = re.compile(r'\bextension\s+(\w+)[^{;]*\{')
+DIRECTIVE = re.compile(r'^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*', re.M)
 MEMBER = re.compile(r'\b(?:var|func)\s+(\w+)\s*(?:\([^{}]*?\)\s*->|:)\s*(some\s+View|AnyView)\s*\{')
 # Count consecutive modifiers even when they have multi-line arguments or trailing closures.
 CHAIN = re.compile(r'(?:\s*\.\w+\s*@(?:\s*@)?)+')
@@ -21,16 +23,17 @@ PAIR = re.compile(r'\([^(){}]*\)|\{[^(){}]*\}')
 
 def scan(source):
     source = TRIVIA.sub(lambda m: ' ' if m[0].startswith('/') else '""', source)
+    source = DIRECTIVE.sub('', source)
     ends, stack = {}, []
     for token in re.finditer(r'[{}]', source):
         if token[0] == '{':
             stack.append(token.start())
         elif stack:
             ends[stack.pop()] = token.start()
-    for view in VIEW.finditer(source):
+    for view in (*VIEW.finditer(source), *EXTENSION.finditer(source)):
         name = view[1]
         body = source[view.end():ends.get(view.end()-1, len(source))]
-        for stage in STAGES.get(name, '').split():
+        for stage in STAGES.get(name, '').split() if view.re is VIEW else ():
             if not re.search(r'\bvar\s+' + stage + r'\s*:\s*AnyView\s*\{', body):
                 yield f'{name}.{stage} must keep its AnyView boundary'
         for member in MEMBER.finditer(body):

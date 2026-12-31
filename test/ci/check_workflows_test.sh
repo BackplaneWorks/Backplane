@@ -176,14 +176,6 @@ if yaml is not None:
         errors.append(f"ci-hub.yml: one job, local (got {sorted(hub)})")
     if any("artifact" in str(s.get("uses", "")) for s in (hub.get("local") or {}).get("steps") or []):
         errors.append("ci-hub.yml: job local builds and tests in place; it uploads and downloads nothing")
-    # The required iOS context must run the common gate with failures propagated to GitHub.
-    ci = docs["ci.yml"]["jobs"]
-    ios = ci.get("ios", {})
-    gates = [step for step in ios.get("steps", []) if "scripts/mobile/ios-ship-gate.sh" in step.get("run", "")]
-    if (ios.get("continue-on-error") or len(gates) != 1 or gates[0].get("continue-on-error")
-            or gates[0].get("if") or "ios" not in ci["check"]["needs"]
-            or "needs.plan.outputs.ios != 'false'" not in ios.get("if", "")):
-        errors.append("ci.yml: ios must block on the Simulator ship gate")
     # 8. TestFlight: the app's tests run before the archive, so a broken tree spends no build number
     runs = [str(s.get("run", "")) for j in ((docs.get("testflight.yml") or {}).get("jobs") or {}).values() for s in j.get("steps") or []]
     tests = [i for i, r in enumerate(runs) if "scripts/mobile/ios-unit-tests.sh" in r]

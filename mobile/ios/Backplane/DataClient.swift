@@ -2679,7 +2679,7 @@ final class DataClient {
     #if targetEnvironment(simulator)
     @ObservationIgnored weak var gatePosition: DPrependPosition?
     var gateInterrupted = false
-    @ObservationIgnored private var gateReads = 0
+    private(set) var gateReads = 0
 
     func previewGate(_ scene: String) {
         previewWideThread()
