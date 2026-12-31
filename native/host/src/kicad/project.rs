@@ -35,8 +35,14 @@ fn found_with_tcc(root: &Path, is_tcc: impl Fn(&Path) -> bool + Copy) -> Vec<Str
         }
     }
     let mut v = vec![]; walk(root, "", 1, &mut v, &is_tcc);
-    let key = |p: &String| { let parts: Vec<&str> = p.split('/').collect(); let c = parts[..parts.len() - 1].iter().any(|d| copies(&d.to_lowercase())); (c as u8, parts.len(), p.clone()) };
+    let second: std::collections::HashSet<String> = { let ns = v.iter().map(String::as_str).collect(); v.iter().filter(|p| is_second(&ns, p, ".kicad_pro")).cloned().collect() };
+    let key = |p: &String| { let parts: Vec<&str> = p.split('/').collect(); let c = parts[..parts.len() - 1].iter().any(|d| copies(&d.to_lowercase())); (c as u8, parts.len(), second.contains(p), p.clone()) };
     v.sort_by_key(key); v.truncate(50); v
+}
+/// Whether `n` is named as a copy of another of `ns`: a cloud folder that got two versions of `a.kicad_pcb` keeps one as `a 2.kicad_pcb` or
+/// `a (somebody's conflicted copy).kicad_pcb`, and either comes before `a.kicad_pcb` in the order of bytes.
+fn is_second(ns: &std::collections::HashSet<&str>, n: &str, ext: &str) -> bool {
+    n.strip_suffix(ext).is_some_and(|stem| { let from = stem.rfind('/').map_or(0, |i| i + 1); stem[from..].match_indices(' ').any(|(i, _)| i > 0 && ns.contains(format!("{}{ext}", &stem[..from + i]).as_str())) })
 }
 fn names(dir: &Path) -> Vec<String> { let mut v: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).collect()).unwrap_or_default(); v.sort(); v }
 fn dir_of(p: &str) -> &str { p.rsplit_once('/').map(|(d, _)| d).unwrap_or("") }
@@ -50,7 +56,10 @@ fn abs(root: &str, rel: &str) -> String {
         format!("{root}/{rel}")
     }
 }
-fn pick(ns: &[String], ext: &str) -> String { ns.iter().find(|n| n.ends_with(ext)).cloned().unwrap_or_default() }
+fn pick(ns: &[String], ext: &str) -> String {
+    let all: std::collections::HashSet<&str> = ns.iter().map(String::as_str).filter(|n| n.ends_with(ext)).collect();
+    ns.iter().filter(|n| n.ends_with(ext)).min_by_key(|n| is_second(&all, n, ext)).cloned().unwrap_or_default()
+}
 fn named(ns: &[String], stem: &str, ext: &str) -> String { let w = format!("{stem}{ext}"); if ns.contains(&w) { w } else { pick(ns, ext) } }
 fn in_dir(dir: &str, name: &str) -> String { if dir.is_empty() || name.is_empty() { name.into() } else { format!("{dir}/{name}") } }
 
@@ -492,5 +501,14 @@ mod tests {
         let p = tmp("tcc-proj");
         touch(p.join("library/sub.kicad_pro"));
         assert_eq!(found(&p), vec!["library/sub.kicad_pro"], "must keep legitimate project library/");
+    }
+    #[test] fn a_cloud_folders_second_copy_is_not_the_projects_board() {
+        for folder in ["", "board/"] {
+            let d = tmp("conflict"); for n in ["amp", "amp 2", "amp (somebody's conflicted copy 2026-12-31)"] { for e in ["kicad_pro", "kicad_pcb", "kicad_sch"] { touch(d.join(format!("{folder}{n}.{e}"))) } }
+            let f = read(&d.to_string_lossy()); for (p, e) in [(&f.pro, "pro"), (&f.pcb, "pcb"), (&f.sch, "sch")] { assert!(p.replace('\\', "/").ends_with(&format!("/{folder}amp.kicad_{e}")), "{p}") }
+            assert_eq!(f.all.len(), 3, "they are listed all the same");
+        }
+        // a name with a space alone is a name
+        let d = tmp("spaces"); for n in ["my amp", "psu"] { touch(d.join(format!("{n}.kicad_pro"))) } assert!(read(&d.to_string_lossy()).pro.ends_with("my amp.kicad_pro"));
     }
 }
