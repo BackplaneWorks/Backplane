@@ -240,6 +240,24 @@ async fn settled(h: &Arc<Hub>, n0: usize, want: usize) -> Vec<Value> {
     assert_eq!(ev[1]["$"], "WorktreeSkipped"); assert_eq!(ev[1]["id"], "tc");
     assert!(!repo.join(".backplane").exists(), "no worktree was made"); assert!(!repo.join(".git/info/exclude").to_str().map_or(false, |p| std::fs::read_to_string(p).unwrap_or_default().contains(".backplane")));
 }
+// A project removed while a thread's worktree is still being made: the worktree is recorded, the waiting message stays where it is. The end of the making is
+// held by the fold it reads (a slow checkout would need a filter, and the hub runs none of a repository's own)
+#[tokio::test] async fn a_worktree_that_is_ready_after_its_project_was_removed_starts_nothing() {
+    for removed in [false, true] {
+        let h = hub(&format!("wtgone{removed}")).await; let repo = git_repo("wtgone-repo"); let th = format!("tg{removed}");
+        h.commit(&json!({"$":"ProjectCreated","id":"pr","title":"r","root":repo.to_str().unwrap(),"at":9})).await.unwrap();
+        h.commit(&json!({"$":"ThreadCreated","id":th,"project":"pr","title":"x","env":"worktree","branch":"","worktree":"","provider":"claude","model":"","at":9})).await.unwrap();
+        h.commit(&json!({"$":"TurnQueued","thread":th,"msg":"m1","text":"the first message","at":9})).await.unwrap(); rec();
+        let fold = Arc::new(tokio::sync::Mutex::new(super::fold::Fold::default())); let n0 = h.store.len(); let held = fold.clone().lock_owned().await;
+        super::worktree::spawn_with(false, h.clone(), fold, th.clone(), repo.to_str().unwrap().into(), "auto".into(), String::new(), "claude".into(), String::new(), Default::default());
+        let made = || std::fs::read_dir(repo.join(".backplane/worktrees")).into_iter().flatten().flatten().any(|e| e.path().join("f").exists());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60); while !made() { assert!(std::time::Instant::now() < end, "the worktree is made"); tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+        if removed { h.commit(&json!({"$":"ProjectRemoved","id":"pr","at":10})).await.unwrap(); }
+        drop(held); let ev = settled(&h, n0, 2 + removed as usize).await; assert!(ev.iter().any(|e| e["$"] == "WorktreeSet"), "{ev:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(calls(&th), if removed { vec![] } else { vec![("start_queued", "the first message".to_string())] }, "removed {removed}");
+    }
+}
 // Hub.job.ready: the report lands, the waiting messages start through the agents seam, and a stale report (another provider now) does not start them
 #[tokio::test] async fn a_made_worktree_is_recorded_and_the_waiting_messages_start() {
     let h = hub("wtreal").await; let repo = git_repo("wtreal-repo");

@@ -210,3 +210,12 @@ async fn fork(w: &W) { for l in fork_of().lines() { w.hub.commit(&serde_json::fr
     assert_eq!((lines(&ev, "(20000 files, 1.9 GB); the agent starts when it is ready"), lines(&ev, "Making this thread's worktree"), w.ran().len()), (1, 0, 0));
     w.set().await; drop(job); w.wait(from, "completed").await; w.ag.shutdown();
 }
+
+/// The project is removed while the first message waits for the worktree: the message is kept in the thread, and no agent starts once the worktree is there.
+#[tokio::test(flavor = "multi_thread")] async fn a_project_removed_during_the_wait_starts_nothing_when_the_worktree_is_there() {
+    let w = w("fwt-gone", "claude", false, "").await; crate::commands::start_with(w.hub.clone(), Some(Arc::new(w.ag.clone()) as Arc<dyn crate::commands::seam::Seam>));
+    let job = Making::new(&w.hub, T1); let from = len(&w.hub).await; w.say("one").await; waits(&w, from).await;
+    assert_eq!(rpc(&w.hub, "project.remove", json!({"project":"p1"})).await["ok"], true);
+    w.set().await; drop(job); tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(w.ran(), Vec::<PathBuf>::new()); assert!(!w.ag.world().await.running(T1)); assert!(log_from(&w.hub, from).await.iter().any(|e| is(e, "MessagePosted") && e["text"] == "one")); w.ag.shutdown();
+}
