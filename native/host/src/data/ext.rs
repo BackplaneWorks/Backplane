@@ -155,6 +155,12 @@ pub fn queue_now(thread: &str) -> Value {
         json!({"rows":rows,"more":more})
     })).map(|mut q| { with_unsent(&mut q, thread); q }).unwrap_or_else(|| { let mut q = json!({"rows":[],"more":""}); with_unsent(&mut q, thread); q })
 }
+/// Authoritative text of a queued message from policy state (so `q-edit` never returns stale caller text).
+fn queued_text(hub: &Hub, thread: &str, msg: &str) -> Option<String> {
+    crate::statehost::policy_of(hub)
+        .and_then(|p| p.with_state(|st| st.queue.get(thread).and_then(|q| q.iter().find(|(m, _)| m == msg).map(|(_, t)| t.clone()))).flatten())
+        .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(|st| st.queue.get(thread).and_then(|q| q.iter().find(|(m, _)| m == msg).map(|(_, t)| t.clone()))).flatten()))
+}
 /// A thread elsewhere's messages that have not reached its machine go first (net/farsend.rs rows: Sending, Unsent, Refused; Edit and Remove are o-edit, o-remove).
 fn with_unsent(q: &mut Value, thread: &str) {
     if let Some(rows) = q["rows"].as_array_mut() { for (i, r) in crate::session::composer::unsent_rows(thread).into_iter().enumerate() { rows.insert(i, r) } }
@@ -619,7 +625,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "queue.act" => { let (th, v) = (s(p, "thread"), s(p, "value")); let (msg, rest) = v.split_once('\u{1f}').unwrap_or((v, "")); match s(p, "action") {
             "q-steer" => rpc(hub, c, "queue.steer", json!({"thread":th,"msg":msg})).await.map(|_| json!({})),
             "q-remove" => rpc(hub, c, "queue.remove", json!({"thread":th,"msg":msg})).await.map(|_| json!({})),
-            "q-edit" => rpc(hub, c, "queue.remove", json!({"thread":th,"msg":msg})).await.map(|_| json!({"text":rest})),
+            "q-edit" => {
+                let text = queued_text(hub, th, msg).unwrap_or_else(|| rest.to_string());
+                rpc(hub, c, "queue.remove", json!({"thread":th,"msg":msg})).await.map(|_| json!({"text":text}))
+            }
             "q-up" => match rest.parse::<u64>() { Ok(to) => rpc(hub, c, "queue.move", json!({"thread":th,"msg":msg,"to":to})).await.map(|_| json!({})), Err(_) => Err(err("q-up: <msg>\u{1f}<place>")) },
             "q-resume" => rpc(hub, c, "queue.resume", json!({"thread":th})).await.map(|_| json!({})),
             // a message that has not reached the thread's machine: out of the hub's outbox (o-edit answers its text for the draft)
