@@ -16,11 +16,24 @@ struct DataApp: App {
             } else if let pf = ProcessInfo.processInfo.environment["BACKPLANE_PLAN_PREVIEW"], let raw = try? Data(contentsOf: URL(fileURLWithPath: pf)) {
                 DataPlanFloorplannerView(client: DataClient.previewPlan(raw), fallbackProject: "/proj/ecc83-pp.kicad_pro")
                     .preferredColorScheme(ProcessInfo.processInfo.environment["BACKPLANE_THEME"] == "light" ? .light : .dark)
+            } else if let box = duoDebugFrame() {
+                Color.black.ignoresSafeArea().overlay(alignment: .topLeading) {
+                    DataRoot(client: client).frame(width: box.width, height: box.height).clipped().offset(x: 40, y: 40)
+                }.ignoresSafeArea()
             } else { DataRoot(client: client) }
             #else
             DataRoot(client: client)
             #endif
         }
     }
+
+    #if DEBUG
+    private func duoDebugFrame() -> CGSize? {
+        guard let raw = ProcessInfo.processInfo.environment["BACKPLANE_DUO_FRAME"] else { return nil }
+        let parts = raw.split(separator: "x").compactMap { Double($0) }
+        guard parts.count == 2, parts[0] >= 200, parts[1] >= 200 else { return nil }
+        return CGSize(width: parts[0], height: parts[1])
+    }
+    #endif
 }
 #endif
