@@ -8,15 +8,25 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
 - **Read:** `STEPCAFControl_Reader` with colours on, into an XCAF document. The reader's own shape healing runs one solid after another
   inside the transfer, and it was about 90% of a big file's transfer time (callgrind on the SOT-23 card). So the reader transfers without
   it, and each distinct solid is healed afterwards with the reader's own parameters (`XSAlgo_ShapeProcessor`, FixShape), several at once.
+- **A big solid on every core:** a solid of 192 faces or more is healed and meshed in runs of about 96 faces, each a copy of the topology
+  over the same geometry (`split`). Both sides of a cut mesh their shared edge from the same curve, the same limits and the whole solid's
+  size. The healer can lose faces of a run where more than two meet at an edge (touching solder balls), so a run that comes back
+  with a face missing or unmeshed is done again face by face. A solid with inconsistently oriented faces is healed whole, since only the
+  whole tells which way they go; one that is inside out is found by its volume. `--free-edges` keeps solids whole.
 - **Mesh:** each distinct solid (an instanced part once) is healed and meshed by `BRepMesh_IncrementalMesh` on its own thread, biggest
   first. With fewer solids than cores, each one's faces are meshed in parallel too. The detail is `stepglb::NORMAL`: 0.2 rad, which
   OCCT meshes as 5.7° a segment at most (a hole gets 63 or more segments), plus a linear deflection of 1/500 of each edge (OCCT's
   relative mode).
+- **Detail that can be seen:** OCCT's limits do not know the model's size, so a 0.3 mm ball on a board got as many segments as a bore as
+  wide as the board. With `--relative`, an arc, cylinder, sphere or torus takes a wider angle where its chord still stays within 1/10,000
+  of the model's diagonal of the curve (about a tenth of a pixel with the model filling a window), and free-form curves and surfaces get no segment
+  under 1/3,000 of it (`Limits`). Big curves are meshed as before. Zoomed in, `--fine` meshes the solids in view without
+  these limits. `--full` turns them off.
 - **Detail when zoomed:** at rest, a view that sees less than 35% of a STEP's size asks the hub to refine around the point it looks
   at (`kicad.refine`, `solid::refine_focus`). The hub snaps that region to a power-of-two box, so nearby views share one cached mesh,
   and re-meshes the solids meeting it at 0.1 rad, twice the segments on every curve (126 on a hole). Not finer: the wire carries
-  corners to 10 µm, and a 3 mm fillet at 0.05 rad (0.07 mm segments) shaded as ridges. Not coarser anywhere either: a floor on
-  segment length made small parts coarser than the default. The finer model replaces the one on show under the
+  corners to 10 µm, and a 3 mm fillet at 0.05 rad (0.07 mm segments) shaded as ridges. No floor on segment length here: one made
+  small parts coarser than the view at rest. The finer model replaces the one on show under the
   same key, and the camera stays where the person left it. Only the native mesher refines.
 - **No grid:** a STEP model is sent exactly as meshed, as long as it fits 600,000 triangles (`solid::fit`). The old `thin()` grid, a
   4000th of the model's size, was 0.5 mm on a 2 m assembly. It turned a 6 mm hole into a jagged 16-gon with a broken rim and a

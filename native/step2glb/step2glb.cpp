@@ -329,7 +329,7 @@ private:
       double a, b; Handle(Geom_Curve) c = BRep_Tool::Curve(e->GetEdge(), a, b);
       if (!c.IsNull()) {
         GeomAdaptor_Curve g(c);
-        if (g.GetType() == GeomAbs_Circle) p.Angle = angle_at(g.Circle().Radius(), p.Angle, lim.sag); else p.MinSize = std::max(p.MinSize, lim.least);
+        if (g.GetType() == GeomAbs_Circle) e->SetAngularDeflection(angle_at(g.Circle().Radius(), e->GetAngularDeflection(), lim.sag)); else p.MinSize = std::max(p.MinSize, lim.least);
       }
       Handle(IMeshTools_CurveTessellator) t;
       if (e->IsFree()) t = CreateEdgeTessellator(e, p);
