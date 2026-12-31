@@ -102,8 +102,8 @@ while :; do
   # checked out, so an old copy never keeps building main (an old one published builds without the embedded browser, the guard, voice and the browser helper)
   # (only into a copy that does this too: an older one takes its own pid for another builder and leaves)
   if [ -x "$WT/scripts/main-build.sh" ] && [ "$(sha256sum < "$WT/scripts/main-build.sh")" != "$SELF" ] && grep -q '^SELF=' "$WT/scripts/main-build.sh"; then say "main-build.sh changed at $(printf %s "$t" | cut -c1-10): restarting from it"; trap - INT TERM EXIT; exec "$WT/scripts/main-build.sh" "$@"; fi
-  # the iOS app follows main too (ios-testflight-auto.sh: a tip that changes mobile/ios or i18n goes to TestFlight from the Mac mini, one upload per burst of
-  # merges); detached, with the gate or without it, and never holds up this loop
+  # the iOS app follows main too (ios-testflight-auto.sh: a tip that changes mobile/ios or i18n goes to TestFlight from the Mac mini at once, one upload at a
+  # time); detached, with the gate or without it, and never holds up this loop
   [ -x "$WT/scripts/ios-testflight-auto.sh" ] && "$WT/scripts/ios-testflight-auto.sh" ensure
   # clear any previous commit's failure record so an abnormal exit (e.g. OOM SIGKILL) never reports a stale reason
   rm -f "$DEV/.last-failure" "$DEV/.last-failure.log"

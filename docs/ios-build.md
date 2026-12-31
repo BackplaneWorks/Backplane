@@ -51,11 +51,11 @@ From a Linux checkout, with the macOS build host (`MAC_HOST` / `~/.config/bp-ci/
   and minute, and always above every build Apple already holds.
 - `scripts/ios-testflight-auto.sh`: TestFlight by itself. `main-build.sh`
   starts it for every new tip of `origin/main`; when the tip differs from the
-  last uploaded commit under `mobile/ios` or `i18n`, it waits until main has
-  stood still for 10 minutes (one upload per burst of merges, one upload at a
-  time), uploads that tip with `ios-archive.sh upload` under `mac-heavy`, and
-  asks App Store Connect until Apple has processed the build. `status` shows
-  the commit and build uploaded last, `now` uploads main's tip at once,
+  last uploaded commit under `mobile/ios` or `i18n`, it uploads that tip at
+  once with `ios-archive.sh upload` under `mac-heavy`, and asks App Store
+  Connect until Apple has processed the build. One upload runs at a time;
+  merges that land meanwhile go up together in the next one. `status` shows
+  the commit and build uploaded last, `now` uploads main's tip, changed or not,
   `TESTFLIGHT_AUTO=0` in the builder's environment turns it off. Its log is
   `~/.backplane-gpui-dev/testflight.log`.
 
