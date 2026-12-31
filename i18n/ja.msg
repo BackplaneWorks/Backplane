@@ -7408,6 +7408,8 @@ settings.row.remove.waiting.many = {name}宛てのメッセージが{n}件待機
 settings.row.remove.working.one = {name}で1件のエージェントが作業中です。そこで作業を続け、ここからは止められなくなります。
 settings.row.remove.working.many = {name}で{n}件のエージェントが作業中です。そこで作業を続け、ここからは止められなくなります。
 settings.row.unsent = {name}に未送信
+settings.row.uberbot.stays = Uberbotは、移動するまで今動いている場所にとどまります。
+settings.row.hosting.forget = 「削除」はこのコンピュータからキーを消すだけです。Cloud VMは動き続け、料金もかかります。
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。

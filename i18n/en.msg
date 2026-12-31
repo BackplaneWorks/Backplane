@@ -7385,6 +7385,8 @@ settings.row.remove.waiting.many = {n} messages wait for {name}. They will not b
 settings.row.remove.working.one = 1 agent is working on {name}. It goes on there, and you cannot stop it from here any more.
 settings.row.remove.working.many = {n} agents are working on {name}. They go on there, and you cannot stop them from here any more.
 settings.row.unsent = Not sent to {name}
+settings.row.uberbot.stays = Uberbot stays where it runs until you move it.
+settings.row.hosting.forget = Forget removes only the key from this computer: a Cloud VM keeps running and costing.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
 thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.

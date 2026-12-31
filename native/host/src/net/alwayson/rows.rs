@@ -27,7 +27,7 @@ pub fn account_rows(v: &Value) -> Vec<Value> {
     if a.is_object() && !s(a, "email").is_empty() {
         let plan = if s(a, "plan").is_empty() { String::new() } else { format!("{} plan. ", s(a, "plan")) };
         let left = if a["hours"].as_f64().unwrap_or(0.0) > 0.0 { format!("{} of {} plan hours left until {}.", hours(a["hours_left"].as_f64().unwrap_or(0.0)), hours(a["hours"].as_f64().unwrap_or(0.0)), day(s(a, "period_end"))) } else { String::new() };
-        r.push(row(&format!("Hosting account: {}", s(a, "email")), &format!("{plan}{left} The hosting provider bills this account; Backplane does not."), vec![btn("Forget", "alwayson-forget", "", false)]));
+        r.push(row(&format!("Hosting account: {}", s(a, "email")), &format!("{plan}{left} The hosting provider bills this account; Backplane does not.\nForget removes only the key from this computer: a Cloud VM keeps running and costing."), vec![btn("Forget", "alwayson-forget", "", false)]));
         if a["can_start"] == false { r.push(tone(row("The hosting provider will not start a Cloud VM now", s(a, "blocked"), vec![btn("Open the provider's dashboard", "open-url", "https://boat.dev/dashboard?tab=billing", false)]), "warn")) }
         let lacks: Vec<&str> = a["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         if !lacks.is_empty() {
@@ -196,16 +196,19 @@ pub fn other_rows(picked: &Value, linked: &Value, fname: &dyn Fn(&str) -> String
     for l in linked.as_array().into_iter().flatten().filter(|l| s(l, "state") == "paired") {
         let on = s(l, "id") == chosen;
         let note = if !on { format!("{} · linked", s(l, "url")) } else if picked["server"] == true { "Always-on: it runs as a server.".into() } else if picked["asked"] == false { "It did not answer: it runs while that machine is on.".into() } else { "It runs while that machine is on.".into() };
+        let note = if on { format!("{note}\n{STAYS}") } else { note };
         r.push(row(s(l, "name"), &note, vec![btn(if on { "Chosen" } else { "Use this one" }, "alwayson-other-pick", s(l, "id"), on)]));
     }
     if !chosen.is_empty() { r.extend(after_rows_with(chosen, s(picked, "name"), &Value::Null)) }
     r
 }
 
+/// The choice and the switch are only words about a machine: neither moves the assistant.
+const STAYS: &str = "Uberbot stays where it runs until you move it.";
 /// This machine's own switch: it stays on (other machines then call it always-on).
 pub fn stays_on_row(on: bool, systemd: bool) -> Value {
     if systemd { return row("This machine stays on", "Hub runs as a system service; other machines can use it as always-on.", vec![]) }
-    row("This machine stays on", "Mark this computer as always-on so other machines can use it.", vec![btn("On", "alwayson-other-stayson", "on", on), btn("Off", "alwayson-other-stayson", "off", !on)])
+    row("This machine stays on", &format!("Mark this computer as always-on so other machines can use it.\n{STAYS}"), vec![btn("On", "alwayson-other-stayson", "on", on), btn("Off", "alwayson-other-stayson", "off", !on)])
 }
 
 /// Settings, Machines, "Your machines": the always-on Cloud VM this computer made (or is making): its progress, then how it is and what it

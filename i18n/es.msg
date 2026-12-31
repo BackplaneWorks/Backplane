@@ -7384,6 +7384,8 @@ settings.row.remove.waiting.many = {n} mensajes esperan a {name}. No se enviará
 settings.row.remove.working.one = 1 agente está trabajando en {name}. Sigue allí y ya no podrás detenerlo desde aquí.
 settings.row.remove.working.many = {n} agentes están trabajando en {name}. Siguen allí y ya no podrás detenerlos desde aquí.
 settings.row.unsent = No enviado a {name}
+settings.row.uberbot.stays = Uberbot sigue donde se ejecuta hasta que lo traslades.
+settings.row.hosting.forget = Olvidar solo quita la clave de este ordenador: una Cloud VM sigue en marcha y generando costes.
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
