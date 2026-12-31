@@ -1163,6 +1163,22 @@ async fn connect_outbound_with(
     Ok(())
 }
 
+/// Takes a session out of the list however it ends. Its own last lines do that too, but a task that is aborted, or breaks, never comes to them: its
+/// writer would hold the socket open, and both machines would show the other as connected for good and dial no new one.
+struct Listed { hub: Arc<Hub>, key: (PathBuf, String), handle: Arc<PeerHandle>, writer: Option<tokio::task::AbortHandle> }
+impl Drop for Listed {
+    fn drop(&mut self) {
+        if let Some(w) = &self.writer { w.abort() }
+        self.handle.life.end();
+        // (a lock another panic left behind is taken as it is: this may run while one unwinds)
+        let mut r = reg().lock().unwrap_or_else(|e| e.into_inner());
+        if !r.peers.get(&self.key).is_some_and(|p| Arc::ptr_eq(p, &self.handle)) { return }
+        r.peers.remove(&self.key);
+        drop(r);
+        let (hub, link) = (self.hub.clone(), self.key.1.clone());
+        if let Ok(rt) = tokio::runtime::Handle::try_current() { rt.spawn(async move { super::farview::peer_lost(&hub, &link).await; hub.far_peer_disconnected(&link); }); }
+    }
+}
 async fn run_session<S>(hub: Arc<Hub>, sync: Arc<FarSync>, link: String, ws: WebSocketStream<S>, life: Arc<Life>, ours: bool)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -1219,6 +1235,7 @@ where
         }
         prev.is_some()
     };
+    let mut listed = Listed { hub: hub.clone(), key: key.clone(), handle: handle.clone(), writer: None };
     super::farslow::of(&hub.cfg.home, &link).fresh();
     if replaced { super::farview::moved(&hub, &link).await; }
     hub.mirrors().set_away(&link, false);
@@ -1291,6 +1308,7 @@ where
         }
         let _ = writer_shutdown.send(true);
     });
+    listed.writer = Some(writer.abort_handle());
 
     // Apply incoming `TAG_FAR_DELTA` data batches in strict wire order so multi-page pipelined
     // streams never race on `tokio::spawn` and trigger spurious gap re-requests.
