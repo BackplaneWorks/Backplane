@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["sidebar", "palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["rail", "sidebar", "palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   plugins: [{
     name: "test-locale",
@@ -114,6 +114,27 @@ try {
   await page.getByTestId("thread-row-Filter").locator(".bp-thread-title").click();
   assert.equal(await page.locator(".bp-thread-title:focus:not(:focus-visible)").count(), 0);
   console.log("Both thread titles take a key and New thread names its project");
+
+  await page.evaluate(async () => {
+    const { RailView } = await import("/rail.js");
+    const host = document.createElement("div");
+    host.className = "bp-rail";
+    document.body.appendChild(host);
+    window.presses = [];
+    const rail = new RailView(host, id => { presses.push(id); rail.setActive(id); }, id => presses.push("split " + id));
+    rail.setItems([{ id: "review", label: "Review", icon: "review" }, { id: "files", label: "Files", icon: "files" }]);
+  });
+  await page.getByTestId("rail-review").focus();
+  await press("Enter");
+  assert.equal(await page.locator(":focus").getAttribute("data-rail-id", { timeout: 1000 }), "review");
+  await press("Tab");
+  await press("Tab");
+  assert.equal(await page.locator(":focus").getAttribute("data-testid", { timeout: 1000 }), "rail-split-files");
+  assert.equal(await page.getByRole("button", { name: "Split Files" }).count(), 1);
+  await press("Space");
+  await press("Enter");
+  assert.deepEqual(await page.evaluate(() => presses), ["review", "split files", "split files"]);
+  console.log("Review keeps focus and the split action is independent");
 } finally {
   await browser.close();
 }

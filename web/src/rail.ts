@@ -4,6 +4,7 @@
 // tools group separated by --rail-rule at bottom, layout entries (e.g. Split) omitted from the rail
 // and read by pane-header layout controls instead.
 import { trs } from "./i18n";
+import { isImeEvent } from "./dom";
 
 export type RailBadgeTone = "accent" | "bad" | "warn" | "ok" | "dim";
 
@@ -325,10 +326,18 @@ export class RailView {
       const plus = document.createElement("span");
       plus.className = "bp-rail-split-plus";
       plus.setAttribute("role", "button");
-      plus.setAttribute("tabindex", "-1");
+      plus.tabIndex = 0;
+      btn.setAttribute("aria-label", label);
       plus.setAttribute("data-testid", `rail-split-${item.id}`);
       plus.title = `${trs("Split")} ${label}`;
+      plus.setAttribute("aria-label", plus.title);
       plus.textContent = "+";
+      plus.addEventListener("keydown", (e) => {
+        if (isImeEvent(e)) return;
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        if (!e.repeat) plus.click();
+      });
       plus.addEventListener("click", (ev) => {
         ev.stopPropagation();
         ev.preventDefault();
@@ -341,6 +350,19 @@ export class RailView {
       btn.addEventListener("click", () => this.onPress(item.id));
     }
     return btn;
+  }
+
+  private replaceButtons(frag: DocumentFragment): void {
+    const active = document.activeElement;
+    const id = active?.matches(":focus-visible") && this.el.contains(active)
+      ? active.closest<HTMLElement>("[data-rail-id]")?.dataset.railId : null;
+    this.el.replaceChildren(frag);
+    if (!id) return;
+    const button = this.el.querySelector<HTMLElement>(`[data-rail-id="${CSS.escape(id)}"]`);
+    button?.focus({ preventScroll: true });
+    if (active?.classList.contains("bp-rail-split-plus")) {
+      button?.querySelector<HTMLElement>(".bp-rail-split-plus")?.focus({ preventScroll: true });
+    }
   }
 
   public render(): void {
@@ -484,7 +506,7 @@ export class RailView {
         frag.appendChild(toolsWrap);
       }
 
-      this.el.replaceChildren(frag);
+      this.replaceButtons(frag);
       syncFade();
       requestAnimationFrame(syncFade);
       return;
@@ -496,6 +518,6 @@ export class RailView {
       toolsWrap.appendChild(this.renderButton(item));
     }
     frag.appendChild(toolsWrap);
-    this.el.replaceChildren(frag);
+    this.replaceButtons(frag);
   }
 }

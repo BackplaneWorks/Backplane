@@ -2247,9 +2247,11 @@ body.bp-resizing iframe {
   border: 0;
   cursor: pointer;
 }
+.bp-rail.bp-rail-can-split .bp-rail-split-plus { display: inline-flex; opacity: 0; pointer-events: none; }
 .bp-rail.bp-rail-can-split .bp-rail-btn:hover:not(:disabled) .bp-rail-split-plus,
-.bp-rail.bp-rail-can-split .bp-rail-btn:focus-visible .bp-rail-split-plus {
-  display: inline-flex;
+.bp-rail.bp-rail-can-split .bp-rail-btn:focus-visible .bp-rail-split-plus,
+.bp-rail.bp-rail-can-split .bp-rail-split-plus:focus-visible {
+  opacity: 1; pointer-events: auto;
 }
 .bp-rail-split-plus:hover {
   color: var(--accent);
