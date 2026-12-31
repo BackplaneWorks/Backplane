@@ -341,7 +341,10 @@ impl RpcHandler for Commands {
             }
             ready(&mut f, hub);
             if let Some(root) = create_in {
-                let pl = plan::project_create(&f, now_s(), id, p, &root, restore_case_id.as_deref());
+                let mut pl = plan::project_create(&f, now_s(), id, p, &root, restore_case_id.as_deref());
+                // /project's first message, and a clone's: owed from the commit that makes the thread (agents/first.rs)
+                if let (true, Some(th)) = (pl.reply["ok"] == true, pl.reply["thread"].as_str()) { let first = if method == "project.new" { json!({"_first":{"pre":"np-","text":p["text"],"person":true}}) } else if who.client == 0 { p.clone() } else { Value::Null };
+                    if let Some(e) = crate::agents::first::asked(&first, th, now_s()) { pl.events.push(e) } }
                 if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})] }
                 if let Some((th, r, mode, src, op)) = pl.wt { let (pv, bd) = capture(&f, &th, &pl.events); worktree::spawn(hub.clone(), self.fold.clone(), th, r, mode, src, pv, bd, op) }
                 // #1163: every project is a git repository, its existing work committed before any agent can change it (files/snapshot.rs);
@@ -351,9 +354,9 @@ impl RpcHandler for Commands {
                 // /project's first message: the new project's first thread starts with it, as a page's Send does (its failure is the reply's)
                 let first = p["text"].as_str().map(str::trim).unwrap_or("");
                 if method == "project.new" && !first.is_empty() && pl.reply["ok"] == true { if let Some(th) = pl.reply["thread"].as_str() {
-                    let msg = format!("np-{}", th.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>());
+                    let msg = crate::agents::first::first_id("np-", th);
                     let r = match hub.rpc_for("turn.start") { Some(h) => h.call(hub, who, &json!(0), "turn.start", &json!({"thread": th, "text": first, "msg": msg})).await.into_iter().next().unwrap_or(Value::Null), None => json!({"ok": false, "error": "no agent module is running"}) };
-                    if r["ok"] != true {
+                    if r["ok"] != true { crate::agents::first::drop_words(hub, th, &msg).await;
                         if r["errorCode"].as_str().is_some_and(|c| c == crate::settings::provider_notice::SEND_GUARD_CODE || c == crate::settings::provider_notice::SEND_GUARD_REMOTE_CODE) {
                             let mut x = json!({"t":"reply","id":id,"ok":false,"error":r["error"].as_str().unwrap_or(crate::settings::provider_notice::SEND_GUARD_ERROR),"errorCode":r["errorCode"],"thread":th});
                             if let Some(m) = r.get("machine") { x["machine"] = m.clone(); }
@@ -369,6 +372,7 @@ impl RpcHandler for Commands {
                 if self.giving.lock().unwrap_or_else(|e| e.into_inner()).contains(&row) { return vec![json!({"t":"reply","id":id,"ok":false,"error":plan::NOT_WAITING})] }
             }
             let Some(mut pl) = plan(&f, now_s(), id, method, p, &cx) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})] };
+            if method == "thread.create" && who.client == 0 { if let Some(e) = pl.reply["thread"].as_str().filter(|_| !pl.events.is_empty()).and_then(|th| crate::agents::first::asked(p, th, now_s())) { pl.events.push(e) } } // the hub's own (/give to a project)
             // Retire.archive: a running turn is interrupted first (the stop logged as Stop logs it), then AgentStop every time so an idle
             // process goes too; the agents module owns both (`agents.stop` when it registers one)
             if let Some(th) = pl.stop.clone() {

@@ -219,7 +219,7 @@ impl Outbox {
 /// SignalRevision.affects: only activity lines and assistant/system messages leave the signal inputs alone; every other event,
 /// including one this hub does not know, counts.
 /// Setting.wire_blank: what clients get blank on the wire.
-pub fn wire_blank(key: &str) -> bool { key == crate::push::BOOK || key.starts_with("launch.input.") || key.starts_with("fallback.input.") || key.starts_with("ride.") }
+pub fn wire_blank(key: &str) -> bool { key == crate::push::BOOK || key.starts_with("launch.input.") || key.starts_with("fallback.input.") || key.starts_with("ride.") || key.starts_with(crate::agents::first::PREFIX) }
 
 pub fn signal_affects(e: &Value) -> bool {
     match e["$"].as_str() { Some("ActivityLogged") => false, Some("MessagePosted") => !matches!(e["role"].as_str(), Some("assistant") | Some("system")), _ => true }
@@ -1484,7 +1484,7 @@ mod tests {
         assert!(!w.to_string().contains(TOKEN));
     }
     #[test] fn input_wire_blank() {
-        for k in ["launch.input.t1", "fallback.input.t1"] {
+        for k in ["launch.input.t1", "fallback.input.t1", "words.t1.m1", "words.mail.m1"] {
             let w = Hub::wire_item(&format!("{{\"$\":\"SettingSet\",\"key\":\"{k}\",\"value\":\"a long prompt\",\"at\":5}}")).unwrap();
             assert_eq!(w, json!({"$":"SettingSet","key":k,"value":"","at":5}));
         }

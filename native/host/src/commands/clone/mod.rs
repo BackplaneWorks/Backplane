@@ -559,7 +559,7 @@ pub fn design(root: &Path, name: &str) -> Vec<String> {
 async fn add(hub: &Arc<Hub>, dest: &Path, thread: bool, text: &str) -> Result<(String, String, String), String> {
     let path = dest.to_string_lossy().into_owned();
     let mut c = crate::hub::Conn { local_view_socket: false, sent: vec![], client: 0, gen: String::new(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
-    let r = hub.request_here(&mut c, &json!({"id": 0, "m": "project.add", "p": {"path": path, "starter": thread}})).await.into_iter().find(|v| v["t"] == "reply").unwrap_or(Value::Null);
+    let r = hub.request_here(&mut c, &json!({"id": 0, "m": "project.add", "p": {"path": path, "starter": thread, "_first": if thread { json!({"pre": "cl-", "text": text, "person": true}) } else { Value::Null }}})).await.into_iter().find(|v| v["t"] == "reply").unwrap_or(Value::Null);
     let want = crate::plat::fs::canonicalize(&path).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| path.clone());
     let th = r["thread"].as_str().unwrap_or("").to_string();
     let find_in = |g: &crate::model::Model, th: &str| -> Option<String> {
@@ -596,10 +596,10 @@ async fn add(hub: &Arc<Hub>, dest: &Path, thread: bool, text: &str) -> Result<(S
     }
     let mut note = String::new();
     if !th.is_empty() && !text.trim().is_empty() {
-        let msg = format!("cl-{}", th.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>());
+        let msg = crate::agents::first::first_id("cl-", &th);
         let who = crate::api::Caller { gen: String::new(), client: 0 };
         let r = match hub.rpc_for("turn.start") { Some(h) => h.call(hub, &who, &json!(0), "turn.start", &json!({"thread": th, "text": text.trim(), "msg": msg})).await.into_iter().next().unwrap_or(Value::Null), None => json!({"ok": false, "error": "no agent module is running"}) };
-        if r["ok"] != true { note = format!("The first message didn't go: {}", r["error"].as_str().unwrap_or("send it again")); }
+        if r["ok"] != true { crate::agents::first::drop_words(hub, &th, &msg).await; note = format!("The first message didn't go: {}", r["error"].as_str().unwrap_or("send it again")); }
     }
     Ok((project, th, note))
 }

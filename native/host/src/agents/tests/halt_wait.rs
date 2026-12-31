@@ -88,7 +88,8 @@ fn waiting(t: &str, until: u64) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn a_kill_that_does_not_fit_or_may_not_go_on_leaves_the_card_alone() {
-    let task = json!({"$":"TaskDelegated","task":"k1","parent":"tp","child":T1,"depth":1,"provider":"claude","model":"","at":1700000050});
+    // a delegated child as it is in life: it was given its task (one that never was is reported failed at the start, and is nobody's child any more)
+    let task = json!([{"$":"MessagePosted","thread":T1,"msg":"td1","role":"user","text":"the task","at":1700000050}, {"$":"TaskDelegated","task":"k1","parent":"tp","child":T1,"depth":1,"provider":"claude","model":"","at":1700000050}]);
     let done = |s: u64| json!({"ago": s}); // resumed that long before its own case starts, however long those before it took
     let set_to = |k: &str, v: &str| json!({"$":"SettingSet","key":k,"value":v,"at":1700000050});
     for (name, r, line, why, goes) in [
@@ -96,8 +97,9 @@ fn waiting(t: &str, until: u64) -> String {
         ("hn-off", FULL, set_to(KEY, "off"), "full", false), ("hn-gone", FULL, set_to(KEY, ""), "full", false), ("hn-cont", FULL, set_to("restart.continue", "off"), "full", false), ("hn-task", FULL, task, "full", false),
         ("hn-soon", FULL, done(EVERY_S - 60), "full", false), ("hn-later", FULL, done(EVERY_S + 1), "full", true)] {
         let line = match line["ago"].as_u64() { Some(s) => set_to(&halt::wait_key(T1), &json!({"done": now_s() - s}).to_string()), None => line };
+        let lines: String = line.as_array().cloned().unwrap_or_else(|| vec![line]).iter().map(|l| format!("{l}\n")).collect();
         let sd = dir(&format!("{name}-bin")); script(&sd, "claude", MORTAL); std::fs::write(sd.join("claude.die"), "").unwrap();
-        let (hub, ag, _h, _w) = start(name, |w| base_log(w, 1, &(on() + &format!("{line}\n"))), |_| Cli::standin(&sd)).await; room(&ag, r); let from = len(&hub).await;
+        let (hub, ag, _h, _w) = start(name, |w| base_log(w, 1, &(on() + &lines)), |_| Cli::standin(&sd)).await; room(&ag, r); let from = len(&hub).await;
         rpc(&hub, "turn.start", json!({"thread":T1,"text":"go"})).await;
         let ev = until(&hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "failed"))).await;
         let row = ev.iter().find(|e| is(e, "ActivityLogged") && e["kind"] == "halt").unwrap_or_else(|| panic!("{name}: a halt row")); let act = row["act"].as_str().unwrap();
@@ -105,6 +107,7 @@ fn waiting(t: &str, until: u64) -> String {
         assert_eq!((card["why"].as_str().unwrap(), waits(&ag, T1).await == act), (why, goes), "{name}: {row}");
         assert_eq!(row["summary"].as_str().unwrap().contains("by itself"), goes, "{name}: {row}");
         room(&ag, FREE); ag.halt_tick().await; if !goes { assert_eq!(starts(&sd), 1, "{name}") }
+        if name == "hn-task" { let ev = log_from(&hub, 0).await; let first = ev.iter().find(|e| is(e, "TaskStateSet")).map(|e| e["summary"].as_str().unwrap_or("").to_string()); assert!(!first.is_some_and(|s| s.contains("before the task reached its agent")), "it was a child of a running task until it was killed"); }
         ag.shutdown();
     }
 }

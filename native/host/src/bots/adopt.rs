@@ -10,6 +10,7 @@
 //! short and has it with its next Backplane tool result or at its end.
 use super::{far::gs, rpc::{now_s, Bots}, swarm::{self, ThreadInfo}, world::{Room, World, THREAD}, xswarm};
 use crate::net::far as farid;
+use crate::agents::first::Words;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -113,10 +114,14 @@ impl Bots {
     pub(super) fn joining(self: &Arc<Self>, room: &str, thread: &str) -> Joining {
         let key = (room.to_string(), thread.to_string()); self.swarm.joining.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()); Joining { bots: self.clone(), key }
     }
+    /// Its brief's id and the event that owes it (agents/first.rs), for the commit that puts it into the room: the hub may end before it has it.
+    pub(super) fn brief_owed(&self, room: &str, thread: &str, prompt: &str, now: u64) -> (String, Value) {
+        let id = format!("room:{room}:join:{}", self.id("j", now)); let ev = Words { ride: true, ..Words::new(prompt) }.ev(thread, &id, now); (id, ev)
+    }
     /// Hands a thread that just joined its brief, then what the board said meanwhile.
-    pub(super) async fn onboard(self: &Arc<Self>, j: Joining, prompt: &str) -> Result<(), String> {
-        let (room, th) = j.key.clone(); let id = format!("room:{room}:join:{}", self.id("j", now_s()));
-        let r = self.inbox_defer(&th, &id, prompt).await; drop(j); r?;
+    pub(super) async fn onboard(self: &Arc<Self>, j: Joining, id: &str, prompt: &str) -> Result<(), String> {
+        let (room, th) = j.key.clone();
+        let r = self.inbox_defer(&th, id, prompt).await; drop(j); r?;
         let paused = { let w = self.world_read().await; w.room(&room).map_or(true, Room::paused) };
         if !paused { self.give_later(&room, std::slice::from_ref(&th), &[], now_s()).await }
         Ok(())

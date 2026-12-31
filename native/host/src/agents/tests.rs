@@ -2850,7 +2850,7 @@ mod halt_wait;
 mod human_waits;
 mod work_over;
 #[cfg(unix)] mod owned_ends;
-#[cfg(unix)] mod mode_now;
+#[cfg(unix)] mod mode_now; mod first;
 mod given_over;
 mod tool_wait;
 mod wake_gap;
