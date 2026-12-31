@@ -140,3 +140,13 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   bottom, and still follows its end. Only the client's plain room uses it.
 - `src/elements/list.rs`: the wheel handler passes each event's own movement to `scroll` (upstream: the sum since the last paint). `scroll` starts from the live place here, not from the painted
   one as upstream, so with the sum the second event of a frame counted twice and the third three times.
+- `src/elements/div.rs`: a style for hover, group hover or pressed is laid over the element's text style one property at a time (upstream: the whole text style is replaced, so a hover
+  that sets a colour also drops a size or typeface). `Interactivity::set_active_style` sets the pressed style of an element known only as an `InteractiveElement` (`src/screens/kit.rs`).
+- `src/window.rs`: `Window::tooltip_drawn_over` (the part of a hitbox the tooltip on show covers) and `Window::occluded_after` (something drawn later keeps the mouse from all
+  of it), read only, for KiCad's canvas drawn in our window on macOS (`src/viewers/kicad_pane.rs`).
+- `src/window.rs`: `Window::paint_clear` makes a rectangle of the window transparent again at its place in the order, so that a layer of another view behind gpui's own (KiCad's canvas on
+  macOS, the client's `src/viewers/layer_host.rs`) shows through and everything painted later blends over it. In `src/scene.rs` it is a primitive of its own (`Primitive::Clear`,
+  `PrimitiveBatch::Clears`), in `src/platform/mac/metal_renderer.rs` the quads' shaders with a pipeline whose four blend factors are `Zero`. These exist only with the Metal renderer:
+  elsewhere the function does nothing.
+- `src/platform/mac/metal_renderer.rs`: the destination's alpha factor of the pipelines that draw to the window is `OneMinusSourceAlpha` (upstream: `One`). `One` adds the alphas up, which
+  over a transparent place makes two soft shadows on each other too dark; over an opaque one both give 1.

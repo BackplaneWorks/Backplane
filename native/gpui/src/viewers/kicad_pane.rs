@@ -658,6 +658,114 @@ pub fn covers_pane(pane: (f32, f32), over: &[(f32, f32)]) -> bool {
     pane.0 > 0. && pane.1 > 0. && over.iter().any(|o| o.0 >= pane.0 - 1. && o.1 >= pane.1 - 1.)
 }
 
+/// macOS, KiCad's canvas in our window (kicad_link.rs): `r`, in pixels from the top left of something `tall` points high, as a layer in it
+/// counts: points, from the bottom unless the view is `flipped`. Both for the pane in the window and for what is seen of it in the pane.
+pub fn layer_rect(r: nc::R, scale: f64, tall: f64, flipped: bool) -> (f64, f64, f64, f64) {
+    let (x, y, w, h) = (r.x as f64 / scale, r.y as f64 / scale, r.w as f64 / scale, r.h as f64 / scale);
+    (x, if flipped { y } else { tall - y - h }, w, h)
+}
+#[derive(Clone, Copy, Debug, PartialEq)] pub enum LinkEvent { Down, Up, Drag, /** a move, the wheel, a pinch */ Other }
+#[derive(Clone, Copy, Debug, PartialEq)] pub enum Route { Ours, Kicad }
+/// macOS, KiCad's canvas in our window: whose a mouse event at `p` is, and whether the pointer is then KiCad's (`inside`) and a button is held
+/// that went down there (`held`). `block`: what of ours lies over the pane, backdrops too. A press belongs to where it went down until it
+/// ends: a drag from the canvas stays KiCad's outside it, and one of ours (a panel's edge, a selection) is never KiCad's over it. `buttons`:
+/// one is down now. A move with none down means the release went elsewhere (a menu of KiCad's took it); a drag or a release proves the
+/// button was down when it was made, however late it is read, so the release always reaches KiCad.
+pub fn link_route(p: (f64, f64), at: nc::R, block: &[nc::R], e: LinkEvent, buttons: bool, held: bool) -> (Route, bool, bool) {
+    let within = |r: &nc::R| p.0 >= r.x as f64 && p.1 >= r.y as f64 && p.0 < (r.x + r.w) as f64 && p.1 < (r.y + r.h) as f64;
+    let over = within(&at) && !block.iter().any(within);
+    let held = held && (buttons || e != LinkEvent::Other);
+    let kicad = match e { LinkEvent::Down | LinkEvent::Other => over || (held && e == LinkEvent::Other), LinkEvent::Up | LinkEvent::Drag => held };
+    if !kicad { return (Route::Ours, false, false) }
+    (Route::Kicad, true, match e { LinkEvent::Down => true, LinkEvent::Up => buttons, _ => held })
+}
+/// macOS, a right press on KiCad's canvas while a plain right click there is ours (kicad_link.rs, `set_tool_idle`): KiCad pans with a right
+/// drag, so the press is kept back until it has moved more than RIGHT_SLOP (then KiCad gets it late, and the drag after it) or ended (then it was a click).
+pub struct RightPress(Option<((f64, f64), String)>);
+/// How far, in points, a click may wander.
+pub const RIGHT_SLOP: f64 = 4.;
+#[derive(Clone, Copy, Debug, PartialEq)] pub enum RightEvent { /** `plain`: this click would be ours */ Down { plain: bool }, Drag, Up, /** a move with the right button up */ Free, Other }
+/// What to do with an event: `Pass` to KiCad, `Keep` it from KiCad for now, `PassBoth` the press kept back (where, packed) and then this one, or
+/// it was a `Click` (where it went down, its press packed): not KiCad's at all.
+#[derive(Debug, PartialEq)] pub enum RightDo { Pass, Keep, PassBoth((f64, f64), String), Click((f64, f64), String) }
+impl RightPress {
+    pub const fn new() -> Self { RightPress(None) }
+    pub fn step(&mut self, e: RightEvent, at: (f64, f64), pack: impl FnOnce() -> Option<String>) -> RightDo {
+        if let RightEvent::Down { plain } = e {
+            self.0 = if plain { pack().map(|p| (at, p)) } else { None };
+            return if self.0.is_some() { RightDo::Keep } else { RightDo::Pass }
+        }
+        let Some((from, _)) = &self.0 else { return RightDo::Pass };
+        let near = (at.0 - from.0).hypot(at.1 - from.1) <= RIGHT_SLOP;
+        if e == RightEvent::Drag && near { return RightDo::Keep }
+        let (from, down) = self.0.take().unwrap();
+        match e {
+            RightEvent::Up if near => RightDo::Click(from, down),
+            // its end went elsewhere: nothing to give KiCad, whose button would stay down
+            RightEvent::Free => RightDo::Pass,
+            _ => RightDo::PassBoth(from, down),
+        }
+    }
+}
+/// macOS: the KiCads joined to our window (kicad_link.rs), by process, the longest unused first; at most one is on show.
+pub struct LinkPool<T> { links: Vec<(u32, T)>, active: Option<u32> }
+impl<T> LinkPool<T> {
+    pub const fn new() -> Self { LinkPool { links: Vec::new(), active: None } }
+    pub fn has(&self, pid: u32) -> bool { self.links.iter().any(|l| l.0 == pid) }
+    pub fn get(&mut self, pid: u32) -> Option<&mut T> { self.links.iter_mut().find(|l| l.0 == pid).map(|l| &mut l.1) }
+    /// The one on show.
+    pub fn active(&self) -> Option<u32> { self.active }
+    pub fn now(&mut self) -> Option<&mut T> { self.active.and_then(|p| self.get(p)) }
+    /// Puts `to` on show, if it is here, or none. All stay.
+    pub fn switch(&mut self, to: Option<u32>) {
+        self.active = to.filter(|p| self.has(*p));
+        if let Some(i) = self.links.iter().position(|l| Some(l.0) == self.active) { let l = self.links.remove(i); self.links.push(l); }
+    }
+    /// One more, not yet on show. The longest unused goes for it when there are more than `most`, never the one on show.
+    pub fn add(&mut self, pid: u32, link: T, most: usize) -> Option<(u32, T)> {
+        self.remove(pid);
+        self.links.push((pid, link));
+        if self.links.len() <= most { return None }
+        let i = self.links.iter().position(|l| Some(l.0) != self.active && l.0 != pid)?;
+        Some(self.links.remove(i))
+    }
+    pub fn remove(&mut self, pid: u32) -> Option<T> {
+        if self.active == Some(pid) { self.active = None; }
+        let i = self.links.iter().position(|l| l.0 == pid)?;
+        Some(self.links.remove(i).1)
+    }
+    pub fn drain(&mut self) -> Vec<(u32, T)> { self.active = None; std::mem::take(&mut self.links) }
+}
+/// macOS: what becomes of KiCad's canvas in our window: this KiCad's is put there (`Join`); none is, and all stay joined (`Rest`: this KiCad is not
+/// known yet, or not ours); as it is (`Keep`); or every KiCad gets its own windows back (`Free`).
+#[derive(Clone, Copy, Debug, PartialEq)] pub enum LinkStep { Join, Rest, Keep, Free }
+/// On the page: in Backplane's own editor interface, unless KiCad keeps its own bars there (`plain`), never in another window. Off the page
+/// (3D, Files, another thread) nothing changes: a link let go of makes KiCad's own window a visible one again, over the page now on show.
+/// A project opened for the first time has no KiCad for some frames (`fork` false): that must not cost the other projects theirs.
+pub fn link_step(fork: bool, own_window: bool, in_page: bool, shell: bool, plain: bool) -> LinkStep {
+    if own_window { LinkStep::Free } else if !in_page { LinkStep::Keep } else if !shell || plain { LinkStep::Free } else if fork { LinkStep::Join } else { LinkStep::Rest }
+}
+/// KiCad is to start its frames without its own bars: the Studio interface draws them (`no_chrome` of `editor.kicad.attach`), never in a window of its own.
+fn no_chrome(toplevel: u64, home: u64) -> bool {
+    use crate::screens::viewer::{KICAD_POPPED, SHELL, SHELL_PLAIN};
+    use std::sync::atomic::Ordering::Relaxed;
+    toplevel == home && !KICAD_POPPED.load(Relaxed) && SHELL.load(Relaxed) && !SHELL_PLAIN.load(Relaxed)
+}
+/// macOS: gpui's own layer is cleared over the pane, and KiCad's canvas behind it shows: only while there is one (kicad_link.rs).
+fn canvas_behind(_top: u64) -> bool {
+    #[cfg(target_os = "macos")]
+    { crate::viewers::kicad_link::ready_in(_top) }
+    #[cfg(not(target_os = "macos"))]
+    { false }
+}
+/// macOS, KiCad's canvas in our window: whether a hand-in of the keyboard also needs KiCad's `show`. The link has given the frame the keys
+/// already; asked as well, KiCad was busy with it when the action pressed came ("KiCad is busy and cannot respond"). Only for a frame it does
+/// not have on show yet.
+pub fn hand_in_shows(linked: bool, active: Option<&str>, want: &str) -> bool { !linked || active != Some(want) }
+/// macOS: what a change of our window's frame (x, y, w, h, scale) is: only its place, so the pane's rect as last drawn still holds.
+pub fn only_moved(was: Option<(i32, i32, i32, i32, i32)>, now: Option<(i32, i32, i32, i32, i32)>) -> bool {
+    matches!((was, now), (Some(a), Some(b)) if (a.2, a.3, a.4) == (b.2, b.3, b.4))
+}
 pub fn order_plan(stack: &[Who]) -> OrderPlan {
     let (Some(u), Some(f)) = (stack.iter().position(|w| *w == Who::Ours), stack.iter().position(|w| *w == Who::Frame)) else { return OrderPlan::Idle };
     let between = &stack[u.min(f) + 1..u.max(f)];
@@ -946,6 +1054,8 @@ pub struct KicadPane {
     last_pane_px: Option<nc::R>,
     /// macOS: last observed `(x, y, w, h, scale_x100)` of our `NSWindow` frame for live drag/resize tracking.
     mac_win_frame: Option<(i32, i32, i32, i32, i32)>,
+    /// macOS: the pane was last painted with gpui cleared over it, for KiCad's canvas behind (`canvas_behind`)
+    cleared: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// The key an ask for the keyboard remembers: the trigger key only for an ask a key may have pressed (`by_key`). Pure.
@@ -1344,7 +1454,7 @@ impl KicadPane {
             #[cfg(feature = "kicad-blood")]
             blood: None,
             born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, pressed: 0, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, cleared: Default::default(), starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1885,8 +1995,14 @@ impl KicadPane {
         nc::focus(w);
         // macOS: consent, then ShowFrame{focus}, so KiCad's canvas has the keys (activating KiCad from here focused a toolbar field)
         #[cfg(target_os = "macos")]
-        { nc::yield_to(w); self.show_rpc(json!({"project": self.project, "frame": self.wanted_kind(), "focus": true})); }
+        self.mac_hand_in(w);
         self.keys = true; nc::grab_escape(self.toplevel, true); cx.notify();
+    }
+    /// macOS: the keyboard to KiCad's frame `w` (nc::yield_to), and KiCad's show of it with the focus where that is what gives it (`hand_in_shows`).
+    #[cfg(target_os = "macos")]
+    fn mac_hand_in(&mut self, w: u64) {
+        nc::yield_to(w);
+        if hand_in_shows(nc::linked(), self.info["active"].as_str(), self.wanted_kind()) { self.show_rpc(json!({"project": self.project, "frame": self.wanted_kind(), "focus": true})); }
     }
     /// BACKPLANE_KICAD_DEBUG: one line each time the pane places KiCad's native window (Linux and Windows; macOS says `kicad_host_push`):
     /// `kicad_place` the pane's rect (null: taken off screen), `visible`, `changed` (the rect differs from the last placement's; false: the
@@ -2358,6 +2474,7 @@ impl KicadPane {
         let kind = self.attach_kind();
         self.pending_show = Some(kind.to_string());
         let mut params = json!({"project": self.project, "container": c, "toplevel": top, "display": display, "frame": kind, "wait": false, "theme": if self.light { "light" } else { "dark" }});
+        if no_chrome(top, self.home) { params["no_chrome"] = json!(true); }
         if let Some(g) = self.generation { params["generation"] = json!(g); }
         // the Studio interface's own attach (nobody pressed Edit): the hub refuses it where KiCad is another window's or was closed
         if self.why == ShowBy::Automatic && crate::screens::viewer::SHELL.load(std::sync::atomic::Ordering::Relaxed) { params["shell"] = json!(true); }
@@ -2387,7 +2504,9 @@ impl KicadPane {
         let display = std::env::var("DISPLAY").unwrap_or_default();
         let kind = self.wanted_kind().to_string();
         self.pending_show = Some(kind.clone());
-        self.rpc("editor.kicad.attach", json!({"project": self.project, "container": c, "toplevel": self.toplevel, "display": display, "frame": kind, "wait": false, "theme": if self.light { "light" } else { "dark" }}));
+        let mut params = json!({"project": self.project, "container": c, "toplevel": self.toplevel, "display": display, "frame": kind, "wait": false, "theme": if self.light { "light" } else { "dark" }});
+        if no_chrome(self.toplevel, self.home) { params["no_chrome"] = json!(true); }
+        self.rpc("editor.kicad.attach", params);
         // the attach makes the hub take it as on screen again: a pane still off screen says its leave once more (after the attach, in order)
         if let Some(l) = self.leave.resend() { self.send_leave(l); }
     }
@@ -2409,11 +2528,16 @@ impl KicadPane {
         let at = seen.as_ref().filter(|_| !self.markup_open).and_then(|(b, _)| r(b));
         self.last_pane_px = at;
         let after = self.end_marker.lock().unwrap().and_then(|id| window.hitbox_drawn_after(id));
-        let mut over: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter(|b| f32::from(b.size.width) >= 12. && f32::from(b.size.height) >= 12.).filter_map(|b| r(b)).collect()).unwrap_or_default();
+        // (cut out of a picture in our own window, what hangs over the pane's edge by a few px shows too; a panel's edge, 3 px, does not)
+        #[cfg(target_os = "macos")] let linked = nc::linked();
+        #[cfg(not(target_os = "macos"))] let linked = false;
+        let least = if linked { 4. } else { 12. };
+        let mut over: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter(|b| f32::from(b.size.width) >= least && f32::from(b.size.height) >= least).filter_map(|b| r(b)).collect()).unwrap_or_default();
         // Centered modals (keysheet, improvements) draw a full-window dim backdrop plus a smaller card: cut out the card so the uncovered pane stays visible.
         if let Some(p) = after.as_ref().and_then(|(b, _)| r(b)).or(at) {
-            if over.iter().any(|o| *o != p) { over.retain(|o| *o != p); }
+            if over.iter().any(|o| *o != p) || (linked && !self.end_marker.lock().unwrap().is_some_and(|id| window.occluded_after(id))) { over.retain(|o| *o != p); }
         }
+        if linked { over.extend(self.end_marker.lock().unwrap().and_then(|id| window.tooltip_drawn_over(id)).and_then(|b| r(&b))); }
         // the pane asks about another KiCad's lock: no editor over the question (KiCad's frame, mapped in its container, covered the
         // pane's own buttons: a click on Open anyway went to KiCad, P3)
         let show = if self.markup_open || lock_asked(&self.info) { None } else { self.want() };
@@ -2422,6 +2546,16 @@ impl KicadPane {
         {
             let px = |b: &Bounds<Pixels>| (f32::from(b.size.width), f32::from(b.size.height));
             self.mac_covered = after.as_ref().is_some_and(|(e, o)| lc::mac_overlay_intersects(px(e), &o.iter().map(px).collect::<Vec<_>>()));
+            // KiCad's canvas in our own window (kicad_link.rs): the other way begins or ends with the frame's place told anew
+            // what takes the mouse from it is everything of ours drawn over the pane, a menu's backdrop and a panel's edge included
+            let block: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter_map(|b| r(b)).collect()).unwrap_or_default();
+            use crate::screens::viewer::{KICAD_POPPED, SHELL, SHELL_PLAIN}; use std::sync::atomic::Ordering::Relaxed;
+            let step = link_step(self.info["mode"] == "fork", self.toplevel != self.home || KICAD_POPPED.load(Relaxed), self.in_page, SHELL.load(Relaxed), SHELL_PLAIN.load(Relaxed));
+            let pid = self.info["pid"].as_u64().unwrap_or(0) as u32;
+            if nc::link(self.toplevel, at.filter(|_| self.in_page && self.fit), &over, &block, show, step, pid) { self.host_unsent = true; self.mac_buried = false; cx.notify(); }
+            // the canvas came or went since the pane was painted: once more, cleared over it or not (only a pane painted in this frame can be)
+            if at.is_none() { self.cleared.set(false); } else if self.cleared.get() != canvas_behind(self.toplevel) { cx.notify(); }
+            if nc::linked() { self.mac_covered = false; }
             if self.mac_host(at, at.is_some(), show) { cx.notify(); }
         }
         #[cfg(target_os = "macos")]
@@ -2533,7 +2667,7 @@ impl KicadPane {
                 nc::focus(w);
                 // macOS: consent, then ShowFrame{focus}: KiCad activates itself and puts the keyboard on its canvas (nc::yield_to)
                 #[cfg(target_os = "macos")]
-                { nc::yield_to(w); self.show_rpc(json!({"project": self.project, "frame": self.wanted_kind(), "focus": true})); }
+                self.mac_hand_in(w);
                 if cfg!(windows) { self.verify_handin = Some((w, std::time::Instant::now())); self.unexplained_reposted = false; cx.notify(); }
                 if cfg!(windows) && !nc::frame_visible(c, w) { self.refocus = Some((w, std::time::Instant::now())); cx.notify(); }
                 if self.want_keys && !self.keys { self.keys = true; nc::grab_escape(self.toplevel, true); self.grab_click(c, false); self.touched(); cx.notify(); }
@@ -2549,7 +2683,7 @@ impl KicadPane {
     /// (native_child_mac.rs); pushed when either changes. The order (KiCad's frame above our window) is `mac_order`'s.
     #[cfg(target_os = "macos")]
     fn mac_host(&mut self, at: Option<nc::R>, hitbox: bool, show: Option<u64>) -> bool {
-        let full = nc::host_full_screen(self.toplevel);
+        let full = nc::host_full_screen(self.toplevel) && !nc::linked();
         let redraw = full != self.mac_full;
         if redraw { self.mac_full = full; eprintln!("GPUI_LOG {}", json!({"kicad_mac_full_screen": full})); }
         let was = self.host_sent.is_some_and(|s| s.4);
@@ -2561,6 +2695,13 @@ impl KicadPane {
         let rect = at.and_then(|r| nc::screen_rect(self.toplevel, r)).or_else(|| self.mac_show_held.map(|(r, _)| r)).or_else(|| self.host_sent.map(|(x, y, w, h, _)| (x, y, w, h)));
         let now = rect.map(|(x, y, w, h)| (x, y, w, h, visible));
         let due = host_push_due(now, self.host_sent, self.host_unsent);
+        // the canvas is in our window: KiCad hears the rect by the link alone. The hub's push is for its visibility: with the rect too it
+        // resized KiCad's window to the pane, without what KiCad's own panels take, and the library put it right 60 ms later
+        if nc::linked() && was && visible && !self.host_unsent {
+            if let (true, Some(r)) = (due, rect) { crate::viewers::kicad_link::moved(r); self.host_sent = now; }
+            self.mac_settle = None;
+            return redraw;
+        }
         let settled = due && now.is_some_and(|n| show_settled(n, self.host_sent, &mut self.mac_show_held, at.is_some(), std::time::Instant::now()));
         if due && !settled {
             // a show at a rect not yet seen twice: held for the next frame's layout (show_settled); drawn again so that frame comes
@@ -2573,7 +2714,7 @@ impl KicadPane {
                 eprintln!("GPUI_LOG {}", json!({"kicad_host_push": [x, y, w, h], "visible": v, "raise": false, "changed": true, "pane_px": at.map(|r| [r.x, r.y, r.w, r.h]), "frame": show, "in_page": self.in_page, "covered": self.mac_covered, "hitbox": hitbox, "dialog": dialog, "at_ms": crate::screens::kcomment::epoch_ms() as u64}));
                 self.host_rpc(json!({"project": self.project, "x": x, "y": y, "width": w, "height": h, "visible": v, "raise": false}));
                 let ms = mac_settle_ms(std::env::var("BACKPLANE_KICAD_MAC_SETTLE_MS").ok().as_deref());
-                self.mac_settle = (ms > 0).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+                self.mac_settle = (ms > 0 && !nc::linked()).then(|| std::time::Instant::now() + std::time::Duration::from_millis(ms));
                 // the page let the editor go (#1199): the keyboard back to Backplane's window if KiCad had it, as detach does (a8bbdc74e);
                 // the frame stays parked in KiCad, shown again at the next frame that draws the pane, and the keys go to it on a click
                 // and whatever hid it (the hub closing the viewer too), a hand-in still waiting to fall back is void: KiCad is never
@@ -2607,6 +2748,7 @@ impl KicadPane {
     #[cfg(target_os = "macos")]
     fn mac_order(&mut self, show: Option<u64>, visible: bool, by: &'static str) -> bool {
         let was = self.mac_buried;
+        if nc::linked() { self.mac_raise = RaiseState::default(); self.mac_buried = false; return was }
         // our window became key or stopped being it, or another frame is on show: orders follow from both sides
         let seen = (nc::host_key(self.toplevel), show);
         if seen != self.mac_seen { self.mac_seen = seen; self.mac_heat(); }
@@ -2652,6 +2794,7 @@ impl KicadPane {
         // pane: a press on the resize corner of a window that could not grow): the button going down is seen here within a frame's time
         // the last push of a burst, once more when the burst is over: whatever order the pushes reached KiCad in, the last it applies is
         // the pane's rect and visibility now (mac_settle)
+        if nc::linked() { self.mac_settle = None; } // (kicad_link has KiCad's rect)
         if self.mac_settle.is_some_and(|t| t <= std::time::Instant::now()) {
             self.mac_settle = None;
             if let Some((x, y, w, h, v)) = self.host_sent {
@@ -2659,6 +2802,11 @@ impl KicadPane {
                 self.host_rpc(json!({"project": self.project, "x": x, "y": y, "width": w, "height": h, "visible": v, "raise": false}));
             }
         }
+        // a KiCad that has just started opens its side of the link a moment later: looked for from here (kicad_link::seeking says for how long)
+        if self.fit && self.info["mode"] == "fork" && crate::viewers::kicad_link::seeking() { cx.notify(); }
+        crate::viewers::kicad_link::let_go_again();
+        // KiCad's first picture comes with no frame of ours; a right click of ours waits for whoever draws the menu
+        if (self.at_px.is_some() && self.last_pane_px.is_some() && self.cleared.get() != canvas_behind(self.toplevel)) || (self.in_page && crate::viewers::kicad_link::context_click_waits()) { cx.notify(); }
         let pressed = nc::mouse_down();
         if pressed && !self.mac_pressed { self.mac_press = self.mac_press_target(true); }
         if !pressed && self.mac_pressed { self.mac_press_up(); }
@@ -2667,9 +2815,12 @@ impl KicadPane {
         // push the updated pane screen rect immediately without waiting for GPUI's next paint frame (zero drift).
         let wf = nc::window_frame_sig(self.toplevel);
         if wf != self.mac_win_frame {
+            let moved = only_moved(self.mac_win_frame, wf);
             self.mac_win_frame = wf;
             self.mac_heat();
-            if self.container.is_some() {
+            // the canvas in our window goes by the layout: at a new size the last pane is the old one's, and the frame about to be drawn has the new
+            if nc::linked() && !moved { cx.notify(); }
+            else if self.container.is_some() {
                 let show = if self.markup_open || lock_asked(&self.info) { None } else { self.want() };
                 let has_hb = self.at_px.is_some();
                 if let Some(at) = lc::mac_watch_live_rect(has_hb, self.last_pane_px) {
@@ -2793,6 +2944,9 @@ impl KicadPane {
         self.focused_dialog = None;
         self.press_focus = None;
         let (had_keys, dropped) = cancel_hand_in_on_click(&mut self.keys, &mut self.want_keys, &mut self.await_close);
+        // (a press on the canvas gave KiCad the keys at once; `keys` hears of it at the next tick)
+        #[cfg(target_os = "macos")]
+        let had_keys = had_keys || crate::viewers::kicad_link::has_keys();
         if dropped {
             self.edit_key = None;
             if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() {
@@ -2892,6 +3046,7 @@ impl Render for KicadPane {
         let marker = self.marker.clone(); let end_marker = self.end_marker.clone(); let focus = self.focus.clone();
         let pane = cx.entity().downgrade();
         let keys = self.keys;
+        let (top, cleared) = (self.toplevel, self.cleared.clone());
         // its rect as `kicad:pane` (an e2e judges KiCad's frame against the pane as it is drawn now: a panel, Full size, Full screen change it)
         crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().when(!handoff, |d| d.bg(rgb(0x001023))).track_focus(&focus)
             // the keyboard's outline: always 2 px, coloured only while KiCad has the keyboard, so the editor's container keeps one size
@@ -2905,7 +3060,12 @@ impl Render for KicadPane {
                     *marker.lock().unwrap() = Some(hb.id);
                     hb
                 },
-                move |_, hb, window, _| {
+                move |b, hb, window, _| {
+                    // KiCad's canvas is behind our window's own layer: seen where that is clear, with all that is drawn after this blended over it.
+                    // Without one the pane's ground stays.
+                    let behind = canvas_behind(top);
+                    if behind { window.paint_clear(b); }
+                    cleared.set(behind);
                     let pane = pane.clone();
                     let end_marker = end_marker.clone();
                     window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
@@ -2950,6 +3110,119 @@ impl Render for KicadPane {
 
 #[cfg(test)]
 mod tests {
+    // KiCad's canvas in our own window (macOS): a pane at (710, 272), 2882 x 1704 px, on a 2x screen
+    const PANE: super::nc::R = super::nc::R { x: 710, y: 272, w: 2882, h: 1704 };
+    /// Whether a point (px, from the window's top left) shows KiCad: through the same two conversions as layer_host.rs, back from its layer.
+    fn seen(over: &[super::nc::R], flipped: bool, x: f64, y: f64) -> bool {
+        let (k, tall) = (2., 1000.); let (ax, ay, aw, ah) = super::layer_rect(PANE, k, tall, flipped);
+        let (px, py) = (x / k - ax, if flipped { y / k } else { tall - y / k } - ay); // in the layer
+        px >= 0. && py >= 0. && px < aw && py < ah && super::nc::cut(PANE, over).iter().any(|r| { let (x, y, w, h) = super::layer_rect(*r, k, ah, flipped); px > x && py > y && px < x + w && py < y + h })
+    }
+    #[test] fn with_nothing_over_it_the_whole_canvas_shows() {
+        assert_eq!(super::nc::cut(PANE, &[]), vec![super::nc::R { x: 0, y: 0, w: 2882, h: 1704 }], "from the pane's own corner, not the window's");
+        for f in [false, true] {
+            assert_eq!(super::layer_rect(super::nc::cut(PANE, &[])[0], 2., 852., f), (0., 0., 1441., 852.));
+            assert!(seen(&[], f, 711., 273.) && seen(&[], f, 3591., 1975.) && !seen(&[], f, 700., 273.));
+        }
+    }
+    #[test] fn a_menu_over_the_panes_top_left_is_a_hole_just_there() {
+        let menu = super::nc::R { x: 600, y: 100, w: 500, h: 700 }; // hangs over the pane's corner: down to (1100, 800)
+        for f in [false, true] {
+            assert!(!seen(&[menu], f, 720., 280.) && !seen(&[menu], f, 1090., 790.), "the menu, flipped {f}");
+            assert!(seen(&[menu], f, 1110., 280.) && seen(&[menu], f, 720., 810.) && seen(&[menu], f, 3500., 1900.), "the canvas beside and below it, flipped {f}");
+        }
+        assert_eq!(super::layer_rect(super::nc::R { x: 0, y: 0, w: 390, h: 528 }, 2., 852., false), (0., 588., 195., 264.), "an unflipped layer counts from its bottom");
+        assert_eq!(super::layer_rect(super::nc::R { x: 0, y: 0, w: 390, h: 528 }, 2., 852., true), (0., 0., 195., 264.));
+    }
+    #[test] fn a_press_belongs_to_where_it_went_down() {
+        use super::{link_route as go, LinkEvent::*, Route::*};
+        let (on, off) = ((1000., 1000.), (10., 10.));
+        assert_eq!(go(on, PANE, &[], Down, true, false), (Kicad, true, true));
+        assert_eq!(go(off, PANE, &[], Drag, true, true), (Kicad, true, true), "a drag from the canvas stays KiCad's outside it");
+        assert_eq!(go(off, PANE, &[], Up, false, true), (Kicad, true, false), "and so does its end, though no button is down by then");
+        assert_eq!(go(off, PANE, &[], Drag, false, true), (Kicad, true, true), "a drag read after the release: the release is still to come");
+        assert_eq!(go(on, PANE, &[], Drag, true, false), (Ours, false, false), "a panel's edge dragged over the canvas");
+        assert_eq!(go(on, PANE, &[], Up, false, false), (Ours, false, false));
+        assert_eq!(go(on, PANE, &[], Other, false, false), (Kicad, true, false));
+        assert_eq!(go(on, PANE, &[], Up, true, true), (Kicad, true, true), "another button is still held");
+        // a release that a menu of KiCad's took: the next move lets go, and a press of ours is ours
+        assert_eq!(go(off, PANE, &[], Other, false, true), (Ours, false, false));
+        assert_eq!(go(off, PANE, &[], Down, true, true), (Ours, false, false));
+    }
+    #[test] fn a_backdrop_keeps_the_mouse_though_the_board_shows_through() {
+        use super::{link_route as go, LinkEvent::*, Route::*};
+        for e in [Down, Other] { assert_eq!(go((1000., 1000.), PANE, &[PANE], e, e == Down, false), (Ours, false, false)); }
+        assert_eq!(go((0., 0.), super::nc::R { x: 0, y: 0, w: 0, h: 0 }, &[], Down, true, false).0, Ours, "a pane with no size");
+    }
+    #[test] fn the_canvas_stays_linked_while_another_page_is_on_show() {
+        use super::{link_step as step, LinkStep::*};
+        assert_eq!(step(true, false, true, true, false), Join, "a board in the editor interface");
+        for (shell, plain) in [(true, false), (false, false), (true, true)] { for fork in [true, false] { assert_eq!(step(fork, false, false, shell, plain), Keep, "3D, Files, a thread with no design"); } }
+        assert_eq!(step(true, false, true, false, false), Free, "Classic");
+        assert_eq!(step(true, false, true, true, true), Free, "KiCad with its own bars");
+        assert_eq!((step(true, true, true, true, false), step(true, true, false, true, false)), (Free, Free), "popped out");
+        assert_eq!(step(false, false, true, true, false), Rest, "a project whose KiCad is not known yet: the others stay joined");
+    }
+    #[test] fn a_board_seen_before_is_still_joined() {
+        let mut p = super::LinkPool::new();
+        assert!(p.add(1, "a", 6).is_none()); p.switch(Some(1));
+        assert!(p.add(2, "b", 6).is_none()); assert_eq!(p.active(), Some(1), "joined is not yet on show"); p.switch(Some(2));
+        assert_eq!((p.active(), p.now().copied(), p.has(1)), (Some(2), Some("b"), true));
+        p.switch(Some(1)); assert_eq!(p.now().copied(), Some("a"), "back on A with the link it had");
+        p.switch(None); assert_eq!((p.active(), p.now().is_none(), p.has(1), p.has(2)), (None, true, true, true));
+        p.switch(Some(9)); assert_eq!(p.active(), None, "one that is not here");
+        assert_eq!(p.drain().iter().map(|l| l.0).collect::<Vec<_>>(), [2, 1]); assert!(!p.has(1));
+    }
+    #[test] fn the_longest_unused_board_goes_for_a_seventh() {
+        let mut p = super::LinkPool::new();
+        for i in 1..=6 { assert!(p.add(i, i, 6).is_none()); p.switch(Some(i)); }
+        p.switch(Some(1)); // used again
+        assert_eq!(p.add(7, 7, 6), Some((2, 2))); assert!(p.has(1) && p.has(7) && !p.has(2));
+        assert_eq!(p.active(), Some(1));
+        let mut one = super::LinkPool::new(); one.add(1, 1, 1); one.switch(Some(1));
+        assert_eq!(one.add(2, 2, 1), None, "never the one on show, nor the new one"); assert!(one.has(1) && one.has(2));
+    }
+    #[test] fn a_kicad_that_ended_is_not_on_show() {
+        let mut p = super::LinkPool::new(); p.add(1, "a", 6); p.add(2, "b", 6); p.switch(Some(1));
+        assert_eq!(p.remove(2), Some("b")); assert_eq!(p.active(), Some(1));
+        assert_eq!(p.remove(1), Some("a")); assert_eq!((p.active(), p.now().is_none(), p.remove(1)), (None, true, None));
+        p.add(1, "new", 6); p.switch(Some(1)); assert_eq!(p.add(1, "newer", 6), None); assert_eq!(p.active(), None, "a process number used again is another KiCad");
+    }
+    #[test] fn a_right_click_is_ours_and_a_right_drag_is_kicads() {
+        use super::{RightDo::*, RightEvent::*, RightPress};
+        let some = |s: &str| { let s = s.to_string(); move || Some(s) };
+        let mut r = RightPress::new();
+        assert_eq!(r.step(Down { plain: true }, (100., 50.), some("down")), Keep);
+        assert_eq!(r.step(Drag, (102., 52.), some("")), Keep, "a hand that shakes");
+        assert_eq!(r.step(Up, (103., 52.), some("up")), Click((100., 50.), "down".into()), "where it went down");
+        assert_eq!(r.step(Up, (103., 52.), some("up")), Pass, "once");
+        // a pan: KiCad gets the press where it was, and everything after it as it comes, back within the slop too
+        assert_eq!(r.step(Down { plain: true }, (100., 50.), some("down")), Keep);
+        assert_eq!(r.step(Drag, (104., 50.), some("")), Keep, "4 points are not more than 4");
+        assert_eq!(r.step(Drag, (104., 52.), some("")), PassBoth((100., 50.), "down".into()));
+        assert_eq!((r.step(Drag, (100., 50.), some("")), r.step(Up, (100., 50.), some(""))), (Pass, Pass));
+        // the release far off with no drag heard before it
+        r.step(Down { plain: true }, (0., 0.), some("down")); assert_eq!(r.step(Up, (30., 0.), some("up")), PassBoth((0., 0.), "down".into()));
+    }
+    #[test] fn a_right_press_that_is_not_plain_is_kicads_at_once() {
+        use super::{RightDo::*, RightEvent::*, RightPress};
+        let mut r = RightPress::new();
+        for e in [Down { plain: false }, Drag, Up, Free, Other] { assert_eq!(r.step(e, (1., 1.), || panic!("nothing to pack")), Pass, "{e:?}"); }
+        assert_eq!(r.step(Down { plain: true }, (1., 1.), || None), Pass, "an event that cannot be packed is not held back");
+        // the wheel or another button in the middle of it: KiCad gets the press first
+        r.step(Down { plain: true }, (1., 1.), || Some("d".into())); assert_eq!(r.step(Other, (1., 1.), || None), PassBoth((1., 1.), "d".into()));
+        // the release was lost (another app took it): no button left down in KiCad, and no click
+        r.step(Down { plain: true }, (1., 1.), || Some("d".into())); assert_eq!((r.step(Free, (1., 1.), || None), r.step(Up, (1., 1.), || None)), (Pass, Pass));
+    }
+    #[test] fn a_linked_hand_in_asks_kicad_only_for_a_frame_not_on_show() {
+        assert!(!super::hand_in_shows(true, Some("PCB"), "PCB"));
+        assert!(super::hand_in_shows(true, Some("PCB"), "SCH") && super::hand_in_shows(true, None, "PCB") && super::hand_in_shows(false, Some("PCB"), "PCB"));
+    }
+    #[test] fn a_window_made_larger_has_not_only_moved() {
+        let w = (100, 100, 1500, 900, 200);
+        assert!(super::only_moved(Some(w), Some((40, 60, 1500, 900, 200))));
+        assert!(!super::only_moved(Some(w), Some((0, 25, 1800, 1100, 200))) && !super::only_moved(Some(w), Some((100, 100, 1500, 900, 100))) && !super::only_moved(None, Some(w)));
+    }
     #[test] fn a_panel_that_went_is_followed_only_when_it_stays_away() {
         let i = |l| super::nc::Insets { l, t: 1, r: 234, b: 38 };
         assert_eq!(super::fit_rest(i(1), i(306)).as_millis(), 120);
