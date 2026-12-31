@@ -481,8 +481,18 @@ fn checkpoint_prev(thread: &str, n: u64) -> String { if n == 0 { "refs/backplane
 
 /// Inside a git work tree: the folders `dirs_of` keeps (no git once known), else `git rev-parse --is-inside-work-tree`.
 pub async fn is_repo(cwd: &str) -> Result<bool, Silent> {
-    if super::threadpath::absolute(cwd) { if !reach::ask(cwd).await? { return Ok(false) } if kept(cwd).await.is_some() { return Ok(true) } }
-    let r = run_ro(cwd, &["rev-parse", "--is-inside-work-tree"]).await; Ok(r.code == 0 && r.out.trim() == "true")
+    Ok(repo_probe(cwd).await?.0)
+}
+/// Keep Git's own instructions for a refused checkout. An ownership refusal
+/// must not offer to initialize the folder or imply there is nothing to review.
+pub(super) async fn repo_probe(cwd: &str) -> Result<(bool, Option<String>), Silent> {
+    if super::threadpath::absolute(cwd) {
+        if !reach::ask(cwd).await? { return Ok((false, None)) }
+        if kept(cwd).await.is_some() { return Ok((true, None)) }
+    }
+    let r = run_ro(cwd, &["rev-parse", "--is-inside-work-tree"]).await;
+    let refused = (r.code != 0 && r.err.contains("safe.directory")).then(|| r.err.trim().to_owned());
+    Ok((r.code == 0 && r.out.trim() == "true", refused))
 }
 /// Git.status: `git status --porcelain=v1 --branch -uall` text, or "error: ...".
 pub async fn status(cwd: &str) -> String { flat(seq(run_ro(cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "--branch", "-uall"]).await, true)) }

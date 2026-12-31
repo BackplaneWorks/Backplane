@@ -254,7 +254,14 @@ impl RpcHandler for GitRpc {
                 return vec![reply(true, json!({"thread":thread,"git":at(0),"top":at(1),"refs":ls.iter().skip(2).copied().collect::<Vec<_>>().join("\n"),"pcb":f.pcb,"sch":f.sch}))];
             }
             let init = method == "git.act" && s("action") == "init";
-            let repo = if init { true } else { match git::is_repo(&cwd).await { Ok(r) => r, Err(s) => return vec![s.reply(id, &thread)] } };
+            let repo = if init { true } else { match git::repo_probe(&cwd).await {
+                Ok((_, Some(e))) => {
+                    let mut result = json!({"thread":thread,"text":e});
+                    if method == "git.diff" { result["diff"] = json!(format!("error: {e}")); }
+                    return vec![json!({"t":"reply","id":id,"ok":false,"error":e,"result":result})]
+                }
+                Ok((r, None)) => r, Err(s) => return vec![s.reply(id, &thread)],
+            } };
             if !repo {
                 return vec![if method == "git.diff" { reply(true, json!({"diff":"","thread":thread,"nogit":cwd})) }
                     else if method == "git.review" { reply(true, json!({"review":no_repo_page(&cwd),"thread":thread,"nogit":cwd})) } else { reply(false, json!({"text":format!("not a git repository: {cwd}")})) }];
@@ -452,6 +459,30 @@ mod boundary_tests {
             json!({"$":"ThreadDeleted","id":"gone","at":3}), json!({"$":"ProjectRemoved","id":"p2","at":3})]).await.unwrap();
         (crate::hub::TestHub { hub, _tmp: home }, proj)
     }
+    #[tokio::test]
+    async fn r126_discovery_reports_gits_ownership_refusal() {
+        // Keep Git's test switch out of the other parallel tests.
+        if std::env::var_os("GIT_TEST_ASSUME_DIFFERENT_OWNER").is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["files::boundary_tests::r126_discovery_reports_gits_ownership_refusal", "--exact", "--nocapture"])
+                .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1").env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", crate::plat::tmp::dir("empty-config").join("missing")).output().unwrap();
+            assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stderr));
+            assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+            return
+        }
+        let (hub, root) = world().await;
+        assert!(std::process::Command::new("git").env_remove("GIT_TEST_ASSUME_DIFFERENT_OWNER")
+            .args(["init", "-q"]).current_dir(&*root).status().unwrap().success());
+        for m in ["git.status", "git.review", "git.diff", "git.act", "files.git"] {
+            let result = hub.hub.rpc_for(m).unwrap().call(&hub.hub, &Caller { gen: "g".into(), client: 1 },
+                &json!(5), m, &json!({"thread":"ok","action":"commit"})).await.remove(0);
+            assert_eq!(result["ok"], false, "{m}: {result}");
+            assert!(result["result"]["text"].as_str().unwrap_or("").contains("git config --global --add safe.directory"), "{m}: {result}");
+        }
+        assert!(!root.join(".git/index").exists());
+    }
+
     const ROUTES: &[&str] = &["files.dir", "files.op", "files.read", "files.list", "git.status", "git.diff", "git.act", "git.revert", "git.review", "git.hunk", "history.refs", "history.resolve", "kicad.components", "boards.list", "mech.list", "mech.render",
         "review.bom", "review.checks", "review.tick", "review.comment", "review.code", "review.release", "review.released", "kicad.export10", "pdf.page", "file.open"];
     #[tokio::test] async fn every_folder_route_refuses_what_does_not_resolve() {
@@ -651,7 +682,10 @@ async fn files_git_now(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     // what the folder is called (the GPUI trail's first crumb, present/viewer.rs files_root_crumb): the web's header says the same
     let title = hub.model().await.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default();
     let scope = crate::present::viewer::files_root_crumb(&cwd, &title);
-    let repo = match git::is_repo(&cwd).await { Ok(r) => r, Err(s) => return s.reply(id, thread) };
+    let repo = match git::repo_probe(&cwd).await {
+        Ok((_, Some(e))) => return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"thread":thread}}),
+        Ok((r, None)) => r, Err(s) => return s.reply(id, thread),
+    };
     if !repo { return json!({"t":"reply","id":id,"ok":true,"result":{"badges":{},"repo":false,"root":cwd,"head":null,"thread":thread,"scope":scope}}) }
     let r = git::run_ro_env(&cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"], &[("GIT_OPTIONAL_LOCKS", "0")]).await;
     if r.code != 0 { return json!({"t":"reply","id":id,"ok":false,"error":r.out.trim(),"result":{"text":r.out.trim(),"thread":thread}}) }
