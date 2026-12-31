@@ -11,7 +11,13 @@ struct DataApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-            if let f = ProcessInfo.processInfo.environment["BACKPLANE_MDPREVIEW"], let t = try? String(contentsOfFile: f, encoding: .utf8) {
+            if let scene = ProcessInfo.processInfo.environment["BP_GATE_SCENE"] {
+                #if targetEnvironment(simulator)
+                GatePreview(client: client, scene: scene)
+                #else
+                DataRoot(client: client)
+                #endif
+            } else if let f = ProcessInfo.processInfo.environment["BACKPLANE_MDPREVIEW"], let t = try? String(contentsOfFile: f, encoding: .utf8) {
                 DMdPreview(full: t, stream: ProcessInfo.processInfo.environment["BACKPLANE_MDSTREAM"] == "1").preferredColorScheme(AppSettings.shared.colorScheme)
             } else if let pf = ProcessInfo.processInfo.environment["BACKPLANE_PLAN_PREVIEW"], let raw = try? Data(contentsOf: URL(fileURLWithPath: pf)) {
                 DataPlanFloorplannerView(client: DataClient.previewPlan(raw), fallbackProject: "/proj/ecc83-pp.kicad_pro")
@@ -41,5 +47,35 @@ struct DataApp: App {
         return CGSize(width: parts[0], height: parts[1])
     }
     #endif
+}
+#endif
+
+#if DATA_APP && DEBUG && targetEnvironment(simulator)
+private struct GatePreview: View {
+    let client: DataClient
+    let scene: String
+    @State private var prepared = false
+    var body: some View {
+        NavigationStack {
+            if prepared {
+                if scene == "room" {
+                    let room = try! JSONDecoder().decode(DRoom.self, from: Data(#"{"id":"preview-room","name":"Garden"}"#.utf8))
+                    DataRoomView(client: client, room: room)
+                        .overlay(alignment: .top) {
+                            if !client.lastLink.isEmpty { Text(verbatim: client.lastLink).accessibilityIdentifier("gate.link") }
+                        }
+                } else {
+                    DataThreadView(client: client, id: "preview")
+                        .overlay(alignment: .top) {
+                            if client.gateInterrupted { Text(verbatim: "OK").accessibilityIdentifier("gate.interrupted") }
+                        }
+                }
+            }
+        }.onAppear {
+            guard !prepared else { return }
+            client.previewGate(scene)
+            prepared = true
+        }
+    }
 }
 #endif
