@@ -47,7 +47,7 @@ export interface PreDispatchView {
 
 const UNRESOLVED_PLACEHOLDER_RE = /\{[a-zA-Z0-9_.-]+\}/;
 
-export function formatArgValue(a: KeyedArg, locale = getLocale()): string | number {
+export function formatArgValue(a: KeyedArg, locale = getLocale(), nowMs = Date.now()): string | number {
   if (typeof a.v === "number") {
     if (a.as === "time") {
       const d = new Date(a.v);
@@ -55,8 +55,10 @@ export function formatArgValue(a: KeyedArg, locale = getLocale()): string | numb
     }
     if (a.as === "datetime") {
       const d = new Date(a.v);
+      const otherYear = d.getFullYear() !== new Date(nowMs).getFullYear();
       try {
         return new Intl.DateTimeFormat(locale, {
+          ...(otherYear ? { year: "numeric" } : {}),
           month: "short",
           day: "numeric",
           hour: "2-digit",
