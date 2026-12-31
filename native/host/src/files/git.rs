@@ -744,7 +744,8 @@ pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String
     if !listing.is_empty() {
         seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
     }
-    if !skip.is_empty() { seq(run_idx_in(cwd, idx, &SKIP_WORKTREE, &nul_list(&skip)).await, false)?; }
+    // (the names are from the top of the repository, and here git takes them from the folder it runs in)
+    if !skip.is_empty() { let d = dirs_of(cwd).await?; let top = d.as_ref().map_or(cwd, |d| d.top.as_str()); seq(run_idx_in(top, idx, &SKIP_WORKTREE, &nul_list(&skip)).await, false)?; }
     Ok(())
 }
 /// Marks the paths on its input (`nul_list`) skip-worktree: one git and one index write however many there are (it was one per 200 paths), and
@@ -1516,6 +1517,17 @@ mod tests {
         std::fs::write(&lock, "half").unwrap(); old(); assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&lock).exists());
         // many at once of one thread: each gets its tree, none fails on another's lock
         let want = plain("p3").await; for r in futures_util::future::join_all((0..8).map(|_| snapshot(d, "th"))).await { assert_eq!(r.unwrap(), want) }
+    }
+    /// A split index is read name by name. A project in a folder of the repository: the file left out of the checkout at the top (`z`) was marked as the
+    /// folder's own of that name, so the checkpoint had no edit of that one, and the one at the top was taken for deleted.
+    #[tokio::test] async fn a_project_in_a_folder_keeps_its_edit_beside_a_file_left_out_at_the_top() {
+        let d = tmp("sub-skip"); let d: &str = &d; g(d, &["init", "-q", "-b", "main"]).await; g(d, &["config", "core.autocrlf", "false"]).await; std::fs::create_dir(format!("{d}/s")).unwrap();
+        for f in ["z", "s/z"] { std::fs::write(format!("{d}/{f}"), "one\n").unwrap() } g(d, &["add", "."]).await; g(d, &["commit", "-qm", "i"]).await;
+        for a in [&["update-index", "--skip-worktree", "z"][..], &["update-index", "--split-index"]] { assert_eq!(g(d, a).await.code, 0) } assert!(split_index_in(&own_git_dir(d).await.unwrap()));
+        std::fs::remove_file(format!("{d}/z")).unwrap(); std::fs::write(format!("{d}/s/z"), "edited\n").unwrap(); let sub = format!("{d}/s");
+        let at = checkpoint_capture(&sub, "th", 0).await.unwrap(); let has = |f: &'static str| { let at = at.trim().to_string(); async move { g(d, &["show", &format!("{at}:{f}")]).await.out } };
+        assert_eq!((has("s/z").await.as_str(), has("z").await.as_str()), ("edited\n", "one\n"));
+        std::fs::write(format!("{d}/s/z"), "later\n").unwrap(); assert_eq!(checkpoint_revert(&sub, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/s/z")).unwrap(), "edited\n"); assert!(!Path::new(&format!("{d}/z")).exists());
     }
     #[tokio::test] async fn the_private_index_is_seeded_from_the_real_one_without_touching_it() {
         let d = tmp("seed"); g(&d, &["init", "-q"]).await; g(&d, &["config", "core.autocrlf", "false"]).await;
