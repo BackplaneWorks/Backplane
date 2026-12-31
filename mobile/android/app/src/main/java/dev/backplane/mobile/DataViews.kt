@@ -2086,7 +2086,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     Modifier.weight(1f).then(commandKeys).focusRequester(replyBox).onFocusChanged {
                         if (it.isFocused && finding) { finding = false; jumping?.cancel(); found = "" }
                     }.testTag("thread.composer"),
-                    if (chrome.tightIme) 1 else if (chrome.compactIme) 2 else 6,
+                    chrome.threadComposerMaxLines,
                     if (planActive) planTint else dcs.primary,
                 )
                 if (chrome.inlineComposer) {
@@ -3230,9 +3230,10 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                         }
                         .focusRequester(focus)
                         .testTag("new.text"),
-                    if (chrome.tightIme) 1 else if (chrome.compactIme) 2 else 8,
+                    chrome.newThreadMaxLines,
                     dcs.primary,
-                    single = chrome.tightIme,
+                    // Never toggle singleLine with imeUp: changing ImeOptions while focused restarts input and reopens the IME on Back.
+                    single = chrome.composerSingleLine,
                 )
                 if (chrome.inlineComposer) {
                     startOrEdit(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp))
