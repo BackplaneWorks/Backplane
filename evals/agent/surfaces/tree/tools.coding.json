@@ -19,15 +19,25 @@
  },
  {
   "name": "settings_inspect",
-  "description": "List the hub settings an agent may propose (theme, notifications and quiet hours, default provider/model, thinking, EDA backend, Mech tab, KiCad Code Mode (Beta), attachment limit, updates, provider fallback, budgets), each with its key, label, page, value now and the values it may take, and the installed models. Never returns credentials, accounts, folders or ports.",
+  "description": "List the settings of Backplane an agent may propose: every one a person has in Settings (general, budgets and failover, notifications, default models, sandbox, voice, the Web UI and its Tailscale forwarding, local network, program paths, labs, updates), each with its key, label, page, value now and what it takes. Also the installed models and how the Web UI stands (its address once it is up). Never credentials, accounts or the hub's own state.",
   "inputSchema": {
    "type": "object",
+   "properties": {
+    "find": {
+     "type": "string",
+     "description": "Only settings whose key, name or page has these words (e.g. tailscale). Keyboard shortcuts are listed only when looked for (e.g. shortcut terminal)."
+    },
+    "project": {
+     "type": "string",
+     "description": "A project's id or title: its own settings too (sandbox, EDA backend, tools without asking)."
+    }
+   },
    "required": []
   }
  },
  {
   "name": "settings_propose",
-  "description": "Suggest one setting or several for the person to review: they see each as current → proposed with your reason and accept all, some or none. This never applies anything itself. Only keys settings_inspect lists can be proposed; never credentials or secrets. Expires in ten minutes or when any named setting changes.",
+  "description": "Suggest one setting or several for the person to review: they see each as current → proposed with what it does and your reason, and accept all, some or none. This never applies anything itself; once accepted, the hub does what the same press in Settings does. Use it when a setting is what stands in the way, instead of telling the person where to press. To put the Web UI on the tailnet propose web.enabled on and web.forwarding on together. Only keys settings_inspect lists; never credentials or secrets. It has no time limit, but closes unanswered when a setting it names changes or Backplane restarts (you are told): then propose it again.",
   "inputSchema": {
    "type": "object",
    "properties": {

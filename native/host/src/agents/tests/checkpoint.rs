@@ -46,7 +46,7 @@ async fn a_turn_waiting_for_the_checkpoint_holds_back_nothing_else_and_starts_af
     let bin = dir("ckpt-hold-bin"); script(&bin, "claude", WRITER);
     let (hub, ag, _home, work) = start("ckpt-hold", |w| base_log(w, 2, ""), |_| Cli::standin(&bin)).await;
     let t2 = "t1700001001-1";
-    hub.register_rpc(Arc::new(crate::settings::set::SettingSet { agents: Some(ag.clone()) }));    // the settings handler of a real hub, which the agents' own tests do not register
+    hub.register_rpc(Arc::new(crate::settings::set::SettingSet));    // the settings handler of a real hub, which the agents' own tests do not register
     let held = ag.ends_of(T1); held.n.fetch_add(1, Relaxed);                                     // thread 1's earlier end capture is still running
     // The capture stays "running" until the test ends it below; a reply that waited for it would come only once the wait gives up, after HIST_JOB. So "answered at once" is: answered
     // within half of that while the capture is still held and the waiting turn has not started (not a wall-time bound, which a loaded machine stretches past a second).

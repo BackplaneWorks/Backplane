@@ -57,7 +57,10 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     // the name of the goal an edit began from (settings/fab.rs): the audit saves none, the text stands for itself
     pub mod fab { pub fn intent_base(intent: &str) -> String { intent.trim().into() } }
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
-    pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
+    pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None }
+        pub fn invalidate(_: &[serde_json::Value], _: &[(&str, &str)], _: &dyn Fn(&str) -> Option<String>, _: u64) -> Vec<serde_json::Value> { vec![] }
+        pub fn pending_after(_: &[(String, String)], _: &[serde_json::Value], _: u64) -> Vec<serde_json::Value> { vec![] } }
+    pub mod registry { pub fn now(_: &str, _: &dyn Fn(&str) -> Option<String>, _: &dyn Fn(&str) -> Option<String>) -> Option<String> { None } }
 }
 #[path="../present/suggest.rs"] #[allow(dead_code)] mod suggest;
 #[path="../present/thread.rs"] #[allow(dead_code)] pub mod thread;

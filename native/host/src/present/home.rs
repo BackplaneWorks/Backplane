@@ -109,7 +109,8 @@ fn ask_line(st: &State, id: &str) -> String {
     let Some((_, _, kind, tool, detail, options)) = st.ask_data.iter().rev().find(|a| a.1 == id) else { return String::new() };
     let said = first_line(detail);
     if kind == "approval" {
-        let tool = tool.trim();
+        // (suggested settings say themselves what they are: settings/proposal.rs `detail`)
+        let tool = if tool == crate::settings::proposal::TOOL && !said.is_empty() { "" } else { tool.trim() };
         return cut(&match (tool.is_empty(), said.is_empty()) { (false, false) => format!("{tool}: {said}"), (false, true) => tool.to_string(), _ => said }, LINE)
     }
     if !said.is_empty() { return cut(&said, LINE) }

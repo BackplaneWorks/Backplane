@@ -1,8 +1,8 @@
-//! Suggested settings: the card of a `settings_proposal` ask, in its thread with the other asks (asks.rs). An agent proposes one setting or several (the hub's allowlist decides which
-//! may be named; never a credential); the person reads each as current → proposed with its reason, unticks what they do not want, and accepts
+//! Suggested settings: the card of a `settings_proposal` ask, in its thread with the other asks (asks.rs). An agent proposes one setting or several (any that Settings has; never
+//! a credential); the person reads each as current → proposed with what it does and its reason, unticks what they do not want, and accepts
 //! the rest or declines the lot. Nothing is applied here: a press sends the ask's answer and the hub applies what is still current.
 //!
-//! The hub's ask carries `proposal: {reason, from, stale, items: [{key, label, page, current, proposed, reason}]}`, every text already
+//! The hub's ask carries `proposal: {reason, from, stale, items: [{key, label, page, current, proposed, effect, reason}]}`, every text already
 //! as a person reads it. Answers: `<id>|accept` (every item), `<id>|accept:<key>,<key>` (the ticked ones), `<id>|decline`.
 use crate::{i18n::{tf, trs}, string, theme, ui::with_rect, Backplane};
 use gpui::{prelude::*, *};
@@ -14,7 +14,7 @@ pub const MAX_ITEMS: usize = 24;
 
 /// One proposed setting: `key` answers for it, the rest is what the person reads.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Item { pub key: String, pub label: String, pub page: String, pub current: String, pub proposed: String, pub reason: String }
+pub struct Item { pub key: String, pub label: String, pub page: String, pub current: String, pub proposed: String, pub effect: String, pub reason: String }
 /// A proposal as the hub's ask carries it. `stale`: its settings changed, so it can only be closed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Proposal { pub ask: String, pub reason: String, pub from: String, pub stale: bool, pub items: Vec<Item> }
@@ -32,7 +32,7 @@ pub fn parse(ask: &Value) -> Option<Proposal> {
         let key = i["key"].as_str().filter(|k| key_ok(k))?;
         if !seen.insert(key) { return None }
         let label = string(i, "label");
-        Some(Item { key: key.to_string(), label: if label.is_empty() { key.to_string() } else { label }, page: string(i, "page"), current: string(i, "current"), proposed: string(i, "proposed"), reason: string(i, "reason") })
+        Some(Item { key: key.to_string(), label: if label.is_empty() { key.to_string() } else { label }, page: string(i, "page"), current: string(i, "current"), proposed: string(i, "proposed"), effect: string(i, "effect"), reason: string(i, "reason") })
     }).take(MAX_ITEMS).collect();
     if items.is_empty() { return None }
     Some(Proposal { ask: id.to_string(), reason: string(p, "reason"), from: string(p, "from"), stale: p["stale"] == true, items })
@@ -95,6 +95,8 @@ fn item_el(cx: &mut Context<Backplane>, light: bool, at: usize, p: &Proposal, it
     if !it.page.is_empty() { head = head.child(crate::ui::flex_label().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&it.page))); }
     words = words.child(head)
         .child(div().flex().flex_wrap().items_center().gap_2().child(plate(light, &it.current, false)).child(div().flex_shrink_0().child(crate::art::icon("chevron-right", 14., c("accent")))).child(plate(light, &it.proposed, true)));
+    // what it does beyond the value (it reaches the network, runs a program): in full ink, above the agent's own reason
+    if !it.effect.is_empty() { words = words.child(div().text_size(crate::scale::tpx(12.)).text_color(c("text")).child(trs(&it.effect))); }
     if !it.reason.is_empty() { words = words.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(it.reason.clone())); }
     let row = with_rect(div().id(SharedString::from(format!("ask-{at}-item-{i}"))), || format!("proposal:item:{i}")).flex().items_start().gap_3().py_2().when(i > 0, |d| d.border_t_1().border_color(c("line")));
     if !many || p.stale { return row.child(words).into_any_element() }
@@ -151,6 +153,10 @@ mod tests {
         st.toggle("s1", "quiet.on"); assert_eq!(accept_value(&p, &st), None, "nothing ticked: nothing to accept");
         st.toggle("s1", "theme"); st.toggle("s1", "quiet.on"); assert_eq!(accept_value(&p, &st).as_deref(), Some("s1|accept"));
         assert_eq!(decline_value(&p), "s1|decline");
+    }
+    #[test] fn what_a_setting_does_is_read_and_an_older_hub_says_none() {
+        let p = parse(&ask(json!([{"key": "web.forwarding", "effect": "Exposes the Web UI on your tailnet via Tailscale HTTPS."}, {"key": "ui.theme"}]))).unwrap();
+        assert_eq!((p.items[0].effect.as_str(), p.items[1].effect.as_str()), ("Exposes the Web UI on your tailnet via Tailscale HTTPS.", ""));
     }
     #[test] fn a_stale_proposal_can_only_be_closed() {
         let mut a = ask(json!([{"key": "theme"}])); a["proposal"]["stale"] = json!(true);

@@ -2600,6 +2600,78 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// What each button of the pages is, when it does not write a setting by `setting`: the registry's key it changes, or "" for an action (it opens, checks,
+    /// installs or edits a list) an assistant has no setting for. A new button that is in neither list fails below: name it here, and its setting in
+    /// settings/registry.rs.
+    const BUTTONS: &[(&str, &str)] = &[
+        ("browser-start", "browser.start"), ("task-budget", "task.budget.default_usd"), ("quota-stop-5h", "quota.stop.five_hour_pct"), ("quota-stop-weekly", "quota.stop.weekly_pct"),
+        ("notify-quiet", "notify.quiet"), ("tz-set", "person.tz"), ("tz-auto", "person.tz"), ("mcp-pcbparts", "mcp.pcbparts"), ("mcp-code-run", "harness.code_run"),
+        ("mcp-allow", "mcp.agents.p1"), ("skill-allow", "skills.agents.p1"), ("voice-phrases", "voice.cmd.send"), ("voice-always-ignore", "voice.always.ignore"), ("voice-jev-model", "voice.eot.model"),
+        ("device-web-access", "web.enabled"), ("device-web-setup", "web.forwarding"), ("sandbox-add-rw", "sandbox.rw"), ("sandbox-add-ro", "sandbox.ro"), ("sandbox-rm", "sandbox.rw"),
+        ("kicad-path", "kicad.path"), ("freecad-path", "freecad.path"), ("solidcraft-path", "solidcraft.path"), ("tscircuit-path", "tscircuit.path"), ("telemetry-on", "telemetry.share"),
+        // several settings at once, each of them registered
+        ("plan-guardrail", ""),
+        // credentials: never an assistant's
+        ("secret-save", ""), ("key-del", ""), ("hook-url", ""), ("hook-secret", ""),
+        // actions and lists
+        ("notify-sound-test", ""), ("sandbox-recheck", ""), ("skill-view", ""), ("mcp-view", ""), ("rule-add", ""), ("board-add", ""), ("voice-op", ""), ("voice-term", ""), ("ring-op", ""), ("ring-search", ""),
+        ("device-invite", ""), ("machine-pair", ""), ("machine-code", ""), ("kicad-install-ask", ""), ("freecad-install-ask", ""), ("blender-check", ""), ("blender-ask", ""),
+        ("fleet-update-start", ""), ("settings-page", ""), ("open-url", ""), ("open-licenses", ""), ("ob-replay", ""), ("dev-star", ""), ("copy", ""),
+    ];
+    /// Rows whose words are not the setting's own on the card: one row there carries several settings, or its words need their heading.
+    const OTHER_WORDS: &[&str] = &["sandbox.profile", "sandbox.net", "mouse.2d", "mouse.3d", "fallback.chain", "voice.always.words", "voice.always.ms", "voice.always.pause.lock", "voice.always.pause.call", "voice.always.pause.away",
+        "voice.always.ignore", "voice.cmd.scratch", "voice.cmd.newline", "voice.cmd.cancel", "voice.eot.model", "notify.quiet", "sandbox.rw", "sandbox.ro", "telemetry.reset", "mcp.agents.p1", "skills.agents.p1"];
+    #[test] fn every_setting_the_pages_draw_is_registered_or_excluded_with_a_reason() {
+        use crate::settings::registry as reg;
+        let info = json!({"web.status": json!({"canEnable":true,"command":"tailscale serve x"}).to_string(),
+            "mcp": json!({"projects":[["p1","One"]],"code_run_supported":true,"servers":[],"allow":{},"bots":[]}).to_string(), "skills": json!({"projects":[["p1","One"]],"skills":[]}).to_string()});
+        let on = [("focus.enabled", "on"), ("voice.always", "on"), ("web.enabled", "1"), ("notify.quiet", "22:00-07:00"), ("sandbox.profile", "strict")];
+        let (mut wrong, mut seen) = (vec![], std::collections::BTreeSet::new());
+        for kv in [&[][..], &on[..]] {
+            let state = st(kv);
+            for (page, title) in PAGES {
+                for r in rows_of_inner(&state, &json!({}), &info, page, true) {
+                    let row = r["label"].as_str().unwrap_or("");
+                    // (an option of a select is what the select's action is given)
+                    let sel = r["select"]["action"].as_str().unwrap_or("setting");
+                    let mut acts: Vec<(&str, &str, bool)> = r["buttons"].as_array().into_iter().flatten().map(|b| (b["action"].as_str().unwrap_or(""), b["value"].as_str().unwrap_or(""), b["on"] == true)).collect();
+                    acts.extend(r["select"]["options"].as_array().into_iter().flatten().map(|o| (sel, o["value"].as_str().unwrap_or(""), false)));
+                    if let Some(t) = r["toggle"].as_object() { acts.push((t["action"].as_str().unwrap_or(""), t["value"].as_str().unwrap_or(""), false)) }
+                    let slid = r["slider"].is_object().then(|| format!("{}=", r["slider"]["name"].as_str().unwrap_or("")));
+                    if let Some(s) = &slid { acts.push(("setting", s, false)) }
+                    for (action, value, lit) in acts {
+                        let (key, to) = if action == "setting" { match value.split_once('=') { Some((k, v)) => (k, Some(v)), None => { wrong.push(format!("{page}/{row}: {value:?} is no setting")); continue } } }
+                            else { match BUTTONS.iter().find(|b| b.0 == action) { Some(b) => (b.1, None), None => { wrong.push(format!("{page}/{row}: button {action:?} is in no list")); continue } } };
+                        if key.is_empty() || reg::why_not(key).is_some() { continue }
+                        let Some((s, id, _)) = reg::find(key) else { wrong.push(format!("{page}/{row}: {key} is neither in the registry nor excluded")); continue };
+                        seen.insert(s.key);
+                        if s.page != *title { wrong.push(format!("{key}: on {title}, the registry says {}", s.page)) }
+                        if s.label != row && !OTHER_WORDS.contains(&key) { wrong.push(format!("{key}: Settings calls it {row:?}, the registry {:?}", s.label)) }
+                        let Some(to) = to.filter(|_| slid.is_none() && id.is_empty()) else { continue };
+                        // every value Settings offers is one the registry takes, and the one that is lit is the one an unset setting behaves as
+                        let v = reg::effective(key, Some(to));
+                        let none = json!({"claude":["opus"],"codex":["gpt"],"antigravity":["g"],"grok":["g"]});
+                        if !reg::takes(key, &v, &reg::Ctx { caps: &none, provider: "claude", text_provider: "claude" }) && !(matches!(s.kind, reg::Kind::Switch(false)) && v == "on") { wrong.push(format!("{key}: Settings offers {to:?} ({v:?}), the registry does not take it")) }
+                        if lit && kv.is_empty() && !matches!(key, "mouse.2d" | "mouse.3d" | "fallback.chain") && v != s.default { wrong.push(format!("{key}: unset it is {v:?} in Settings, {:?} in the registry", s.default)) }
+                    }
+                }
+            }
+        }
+        wrong.sort(); wrong.dedup();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert!(seen.len() > 75, "the pages were drawn: {} settings", seen.len());
+        // and none of the registry's is forgotten by Settings: the ones drawn elsewhere, or only on a machine that can, with where
+        const ELSEWHERE: &[(&str, &str)] = &[
+            ("privacy.streamer", "the apps' own Streamer mode switch (`streamer.set`)"),
+            ("notify.mailroom", "the notification settings (push/page.rs)"), ("notify.turns", "the notification settings (push/page.rs)"), ("notify.swarm", "the notification settings (push/page.rs)"),
+            ("notify.system", "the notification settings (push/page.rs)"), ("notify.desk.timeout.s", "the notification settings (push/page.rs)"),
+            ("lan.listen", "Machines, while this computer has a local network (`device-lan-on`)"), ("machine.stays_on", "Machines, Always on (net/alwayson/rows.rs)"),
+            ("blender.runtime", "Editors, when there is a Blender to choose (`blender-select`)"), ("kicad.engine", "Editors, when both KiCads are installed (kicad/install.rs)"),
+            ("labs.kicad_code", "Labs, on a machine with the sandbox for it"), ("update.silent.peers", "the fleet's update settings (update/fleet.rs)"),
+        ];
+        let lost: Vec<&str> = reg::SPECS.iter().map(|s| s.key).filter(|k| !seen.contains(k) && !ELSEWHERE.iter().any(|(e, _)| e == k)).collect();
+        assert!(lost.is_empty(), "in the registry and on no page: {lost:?}");
+    }
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
     #[test] fn settings_menu_has_no_duplicate_pages_and_no_group_repeats_a_submenu_label() {
         let mut ids = std::collections::HashSet::new();

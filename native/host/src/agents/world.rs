@@ -77,7 +77,7 @@ pub fn has_hardware_intent(text: &str) -> bool {
 /// Tools that must NEVER be auto-approved by a session grant, timebox grant, mailroom charter,
 /// or `focus.enabled == off`: every invocation requires an explicit per-message human click.
 pub fn never_auto_approve(tool: &str) -> bool {
-    matches!(tool, "gmail_send" | "order_quote" | "order_ask" | "order_ask.typed" | "order_ask.pick" | "order_ask.stock")
+    matches!(tool, "settings_proposal" | "gmail_send" | "order_quote" | "order_ask" | "order_ask.typed" | "order_ask.pick" | "order_ask.stock")
         || tool.ends_with("__gmail_send")
         || tool.ends_with("gmail_send_email")
         || tool.ends_with("__order_quote")

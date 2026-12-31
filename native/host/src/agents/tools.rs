@@ -886,7 +886,7 @@ impl Agents {
             return Ok(());
         }
         if a.tool == crate::skillx::tools::TOOL { return crate::skillx::tools::answer(self, ask, &th, &a.options, answer).await } // Settings > Skills: a scripted skill change, confirmed or not
-        if a.tool == crate::settings::proposal::TOOL { return { let open: Vec<(String, String)> = self.world().await.asks.iter().filter(|(_, k)| k.tool == crate::settings::proposal::TOOL).map(|(i, k)| (i.clone(), k.options.clone())).collect(); crate::settings::proposal::answer_ask(self, ask, &th, &a.options, answer, now, &open).await } } // settings lane: Settings.answer
+        if a.tool == crate::settings::proposal::TOOL { return crate::settings::proposal::answer_ask(self, ask, &th, &a.options, answer, now).await }
         if a.tool == crate::settings::order::PICK_TOOL { // the list of what would be ordered: a tap flips an item and the card is drawn again; anything else answers it
             use crate::settings::order as od;
             let ans = answer.trim();

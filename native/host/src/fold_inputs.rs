@@ -42,6 +42,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("model.rs", "crate::state::is_mail_run_id", "maintains in-memory non_deleted_non_mail_project_count secondary index (rebuilt on Model::load); nothing from it is saved in the checkpoint"),
     ("commands/fold.rs", "crate::settings::fallback::hold_key", "the key prefix a query (holds_of) reads by, when asked; the fold stores each logged key as it came"),
     ("state/policy.rs", "crate::lockorder", "which locks this thread holds, judged in debug and test builds; it hands the guard on as it is"),
+    ("state/policy.rs", "crate::settings::proposal", "which open settings proposals a batch makes out of date, judged before the batch is logged (stale_proposals); the fold reads the AskClosed lines as they were logged"),
     ("state/host.rs", "crate::guard", "guard::Folding marks a fold in progress for /healthz; it reads nothing and decides nothing"),
     ("agents/world.rs", "super::first::key", "the key prefix a query (tasks_owed) reads by, when the repair at start asks it of the finished fold; the fold stores each logged key as it came"),
     ("agents/wake.rs", "crate::guard::carry_wait", "how long a start waits before it tells an owed end (Wakes::start); Book::apply reads only the log line"),

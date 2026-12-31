@@ -96,6 +96,8 @@ pub mod provider_notice;
 pub mod provider_usage;
 pub mod usage_history;
 pub mod proposal;
+pub mod registry;
+pub mod outside;
 pub mod secret;
 pub mod set;
 pub mod telemetry;
@@ -137,7 +139,7 @@ mod read_tests {
 
 /// The settings' calls that act on the agents, given them: at the start, or later when the agents' own start was late (`start` had none then).
 pub fn with_agents(hub: &Arc<Hub>, a: &Arc<crate::agents::Agents>) {
-    hub.register_rpc(Arc::new(set::SettingSet { agents: Some(a.clone()) }));
+    hub.register_rpc(Arc::new(set::SettingSet));
     hub.register_rpc(Arc::new(secret::SecretRpc { agents: Some(a.clone()) }));
     // the OS sandbox agents start in (agents/sandbox): its calls, and what this machine can enforce, asked once now so the first page and the first launch do not wait
     hub.register_rpc(Arc::new(crate::agents::sandbox::rpc::SandboxRpc { agents: a.clone() }));
@@ -177,7 +179,7 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
             tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         }
     });
-    match &agents { Some(a) => with_agents(&hub, a), None => { hub.register_rpc(Arc::new(set::SettingSet { agents: None })); hub.register_rpc(Arc::new(secret::SecretRpc { agents: None })) } }
+    match &agents { Some(a) => with_agents(&hub, a), None => { hub.register_rpc(Arc::new(set::SettingSet)); hub.register_rpc(Arc::new(secret::SecretRpc { agents: None })) } }
     hub.register_rpc(Arc::new(set::ModelsFavoriteRpc));
     hub.register_rpc(Arc::new(telemetry::TelemetryRpc));
     hub.register_rpc(Arc::new(autopush::AutoPushRpc));

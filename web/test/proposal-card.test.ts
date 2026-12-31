@@ -29,7 +29,7 @@ describe("settings proposal model", () => {
         { key: "" },
         { label: "No key" },
         { key: "x|y" },
-        { key: "ui.theme", label: "Theme", page: "Appearance", current: "Light", proposed: "Dark", reason: "Easier at night" },
+        { key: "ui.theme", label: "Theme", page: "Appearance", current: "Light", proposed: "Dark", reason: "Easier at night", effect: "Changes every client." },
         { key: "ui.theme", label: "Duplicate" },
         { key: "notify.quiet", current: "", proposed: "22:00-07:00" },
       ]),
@@ -37,6 +37,7 @@ describe("settings proposal model", () => {
     expect(p).not.toBeNull();
     expect(p.items).toHaveLength(2);
     expect(p.items[0].label).toBe("Theme");
+    expect(p.items.map((i) => i.effect)).toEqual(["Changes every client.", ""]);
     expect(p.items[1].label).toBe("notify.quiet");
 
     const many = Array.from({ length: 40 }, (_, i) => ({ key: `k${i}` }));

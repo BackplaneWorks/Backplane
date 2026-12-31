@@ -74,7 +74,7 @@ async fn order(s: &S, how: &str, bot: &str) { s.hub.commit(&json!({"$":"PushOrde
     // an order made by anything but the two sources, committed straight to the log
     for (how, b) in [("notify", ada.as_str()), ("notify", ""), ("turn", s.bub.as_str()), ("webhook", s.bub.as_str()), ("mailroom", s.bub.as_str()), ("reminder", ada.as_str()), ("", "")] { order(&s, how, b).await }
     // a client writing the book
-    let h = crate::settings::set::SettingSet { agents: None };
+    let h = crate::settings::set::SettingSet;
     let r = crate::api::RpcHandler::call(&h, &s.hub, &caller(), &json!(7), "setting.set", &json!({"key":push::BOOK,"value":"{}"})).await.remove(0); assert_eq!(r["ok"], false, "{r:?}");
     settle(&s).await; settle(&s).await;
     assert!(s.fake.sent.lock().unwrap().is_empty(), "nothing reached a phone: {:?}", s.fake.sent.lock().unwrap());

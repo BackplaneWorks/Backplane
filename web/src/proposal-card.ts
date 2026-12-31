@@ -8,6 +8,8 @@ export interface ProposalItem {
   page: string;
   current: string;
   proposed: string;
+  /** What it does beyond the value (reaches the network, runs a program); empty when the value says it all. */
+  effect: string;
   reason: string;
 }
 
@@ -55,6 +57,7 @@ export function parseProposal(ask: RawAskLike | null | undefined): Proposal | nu
       page: str(o.page),
       current: str(o.current),
       proposed: str(o.proposed),
+      effect: str(o.effect),
       reason: str(o.reason),
     });
     if (items.length >= MAX_PROPOSAL_ITEMS) break;
@@ -271,6 +274,12 @@ export class ProposalCards {
       vals.append(cur, arr, prop);
       words.appendChild(vals);
 
+      if (it.effect) {
+        const does = document.createElement("div");
+        does.className = "bp-proposal-item-effect";
+        does.textContent = trs(it.effect);
+        words.appendChild(does);
+      }
       if (it.reason) {
         const why = document.createElement("div");
         why.className = "bp-proposal-item-why";

@@ -1154,7 +1154,7 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
         // a settings proposal: the card's own picture (gpui screens/proposal_card.rs), each setting as current → proposed, and whether any moved since
         if tool == crate::settings::proposal::TOOL {
             let from = st.threads.get(thread).map(|t| t.title.clone()).unwrap_or_default();
-            if let Some(p) = crate::settings::proposal::card_of(options, &from, &|k| st.settings.get(k).cloned()) { card["proposal"] = p; card["head"] = json!("Suggested settings"); }
+            if let Some(p) = crate::settings::proposal::card_of(options, &from, &|k| crate::settings::registry::now(k, &|k| st.settings.get(k).cloned(), &|id| st.projects.get(id).filter(|p| !p.removed).map(|p| p.root.clone()))) { card["proposal"] = p; card["head"] = json!("Suggested settings"); }
         }
         out.push(card);
     }

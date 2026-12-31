@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 993737,
+  "totalAssetGzipBytes": 993787,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1316,8 +1316,8 @@
     "web/src/press-once.ts": "a282b6fbcf6d808f624cf3de788f2da95da4f0046c069216709b69bdc0e6c05f",
     "web/src/project-home-model.ts": "e189b72b4d26f9aea6b3dbe66e802166a6e9b859ee20948800ee8b2dc83c8567",
     "web/src/project-home.ts": "aa679116c535dfe326b60b8869fb1f9e1d52e482eae053c4f754036864458046",
-    "web/src/proposal-card.css": "edfb54617ffa410cc70596fb3f1d03de37b88a70c9700975b90c3eb828376dc4",
-    "web/src/proposal-card.ts": "4d20104e5d8fa16b8870d65edb15832024bc93bfeaa8816f6eddb1703d922b2a",
+    "web/src/proposal-card.css": "cf0387f6a1b8e804c13bccec3f914cc21ea833a8376525e302d207cca161f138",
+    "web/src/proposal-card.ts": "77faaad5cb53845f0133252b39022a2255ba3bc629485fdc502a8eb3663cce43",
     "web/src/provider-mark.ts": "4f83cf35cbc1911f079afe515b2079eda2143e4a77727a8f9a2e31a7c87aa7c6",
     "web/src/provider-notice.ts": "96efd0b9ce7981efadfdbba3e2eac7b7fa00cf18f3126f980b9d087022084e29",
     "web/src/qr.ts": "04b634557884b8f512a7b03ad9638c1c15a299ffaea0103d1bdeec6338d9b9d3",
@@ -1444,9 +1444,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 795820,
-      "gzipBytes": 241592,
-      "sha256": "c4064dfcff8d16e806925fe0cad68d9ba4384654687e0b6560b7ae8319295240"
+      "bytes": 795970,
+      "gzipBytes": 241622,
+      "sha256": "6129d98f1e1dba050c00915ff57ba8c0a8a70b498dbc830976a6a416753abc15"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1519,9 +1519,9 @@
       "sha256": "1e9464075585f3565c2e2191a1e747660e9eb00c1dab1b1afb534a5e9d870b6f"
     },
     "assets/style.css": {
-      "bytes": 253569,
-      "gzipBytes": 42795,
-      "sha256": "56065f2177f0e042590081654f4d602ddc7124bd73c7f21f3e7f6cf6b796667c"
+      "bytes": 253666,
+      "gzipBytes": 42815,
+      "sha256": "c48a57d2d7b2ccd81e4290a5fea36147e875b6c99e81d3e4c8286fcfc512d53f"
     },
     "assets/terminal.js": {
       "bytes": 317858,

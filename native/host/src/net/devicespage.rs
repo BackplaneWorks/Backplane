@@ -59,7 +59,15 @@ fn browser_rows(list: &Value, current_id: &str) -> Value {
     json!({"rows":rows})
 }
 
-async fn browser_action(hub: &Hub, action: &str, value: &str) -> Result<(), &'static str> {
+/// Browser access was turned off: who is waiting to pair is forgotten and every browser's connection closed (the forwarding goes with the setting:
+/// listener::webprovision).
+pub fn browsers_off(hub: &Hub) {
+    let Some(reg) = super::start::registry(&hub.cfg.home) else { return };
+    reg.browser_clear_pending();
+    hub.close_clients(&reg.browser_clients());
+}
+
+async fn browser_action(hub: &Arc<Hub>, action: &str, value: &str) -> Result<(), &'static str> {
     if action == "device-web-setup" {
         return super::listener::webprovision::request_setup(&hub.cfg.home, value);
     }
@@ -71,11 +79,10 @@ async fn browser_action(hub: &Hub, action: &str, value: &str) -> Result<(), &'st
     }
     if action == "device-web-access" {
         if !matches!(value, "0" | "1") { return Err("invalid access setting") }
-        hub.commit(&json!({"$":"SettingSet","key":"web.enabled","value":value,"at":crate::hub::now_ms()/1000})).await.map_err(|_| "could not save browser access")?;
-        if value == "0" {
-            reg.browser_clear_pending();
-            hub.close_clients(&reg.browser_clients());
-        }
+        let at = crate::hub::now_ms() / 1000;
+        let batch = crate::settings::set::prepare(hub, "web.enabled", value, at, &[]).await.map_err(|_| "invalid access setting")?;
+        hub.commit_many(&batch).await.map_err(|_| "could not save browser access")?;
+        crate::settings::set::applied(hub, &[("web.enabled".into(), value.into())]).await;
     } else if hub.setting("web.enabled").await.as_deref() != Some("1") || !reg.browser_decide(value, action == "device-web-approve") {
         return Err("browser request expired or already answered")
     }

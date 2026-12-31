@@ -58,7 +58,7 @@ try {
       { ...failed, id: "local-1", localWhy: "No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider." },
       { ...failed, id: "local-2", localWhy: token, text: token, attachments: [{ name: token + ".txt" }] },
       { id: "a", kind: "assistant", text: token },
-      { id: "p", kind: "ask", ask: { id: "p", kind: "approval", state: "open", question: "Suggested settings", proposal: { items: [{ key: "theme", label: token, page: token, proposed: token }] } } },
+      { id: "p", kind: "ask", ask: { id: "p", kind: "approval", state: "open", question: "Suggested settings", proposal: { items: [{ key: "theme", label: token, page: token, proposed: token, effect: token }] } } },
       { id: "q", kind: "ask", ask },
     ], false, null, null);
     chat.showProposalError("p", token);
@@ -246,7 +246,7 @@ try {
   // A question and a settings proposal are cards in the thread: nothing lies over the page and nothing takes the keyboard.
   await page.setViewportSize({ width: 900, height: 620 });
   await page.evaluate(() => {
-    const item = { key: "theme", label: "Theme", page: "Appearance", current: "Light", proposed: "Dark", reason: "Easier at night" };
+    const item = { key: "theme", label: "Theme", page: "Appearance", current: "Light", proposed: "Dark", effect: "Exposes the Web UI on your tailnet via Tailscale HTTPS. Only paired browsers get in.", reason: "Easier at night" };
     window.view.setThread({ id: "t2" }, [
       { id: "u", kind: "user", text: "Pick a connector and carry on." },
       { id: "old", kind: "ask", ask: { id: "old", kind: "input", state: "answered", question: "Which LDO?", answered: "" } },
