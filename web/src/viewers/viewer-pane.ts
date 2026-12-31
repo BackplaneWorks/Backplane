@@ -60,9 +60,12 @@ addWords(CATALOGS);
 
 // Lazy chunks: a runtime path keeps them out of app.js. A failed load is forgotten, so the next try fetches again.
 const lazyMods: Record<string, Promise<unknown> | undefined> = {};
+const lazyAttempts: Record<string, number> = {};
 function lazyMod<T>(name: string): Promise<T> {
-  return (lazyMods[name] ??= import(/* @vite-ignore */ assetUrl(name)).catch(e => {
+  const attempt = lazyAttempts[name] ?? 0;
+  return (lazyMods[name] ??= import(/* @vite-ignore */ assetUrl(name, attempt ? String(attempt) : "")).catch(e => {
     lazyMods[name] = undefined;
+    lazyAttempts[name] = attempt + 1;
     throw e;
   })) as Promise<T>;
 }
@@ -255,7 +258,11 @@ function isNonPlotPane(p: string): boolean {
   return p === "files" || p === "diff" || p === "review" || p === "browser" || p === "terminal" || p === "system";
 }
 
-export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
+export function mountViewerPane(
+  container: HTMLElement,
+  api: ViewerHostApi,
+  loadSolid: () => Promise<{ Solid3DViewer: typeof Solid3DViewer }> = loadSolid3dMod,
+): {
   open: (kind: string, threadId: string, target?: { path?: string; line?: number; files?: () => Promise<ViewerFilesReply> }) => void;
   close: () => void;
   reconcileHas: (has: RailHas) => void;
@@ -1946,10 +1953,17 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     const gen = ++watchGen;
     recovering.clear();
     forcedWatch = force;
-    const solidCtor = () => loadSolid3dMod().then(m => m.Solid3DViewer, e => {
-      if (gen === watchGen) setOverlay("error", String(e), true);
+    let solidP: Promise<{ ok: true; Ctor: typeof Solid3DViewer } | { ok: false; err: unknown }> | null = null;
+    const startSolid = () => loadSolid().then(
+      (m) => ({ ok: true as const, Ctor: m.Solid3DViewer }),
+      (err) => ({ ok: false as const, err }),
+    );
+    const solidCtor = async () => {
+      const res = await (solidP ?? startSolid());
+      if (res.ok) return res.Ctor;
+      if (gen === watchGen) setOverlay("error", String(res.err), true);
       return null;
-    });
+    };
     activeKeys.clear();
     heldChunks.clear();
     heldModel.clear();
@@ -2023,6 +2037,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
 
     setOverlay("loading", "Loading…");
+
+    // Start loading solid3d.js before awaiting viewer.files so both travel together.
+    if (page === "3d" || page === "mech" || page === "split") {
+      solidP = startSolid();
+    }
 
     // Fetch project viewer metadata once per thread. For board and schematic,
     // viewer.watch does not need filesInfo before starting, so ask for both at once.
