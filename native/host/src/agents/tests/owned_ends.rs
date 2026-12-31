@@ -152,3 +152,36 @@ fn swarm_ev() -> String { format!("{}\n", json!({"$":"RoomSet","id":"r1","name":
     assert_eq!(rpc(&hub2, "project.remove", json!({"project":"p1"})).await["ok"], true); assert!(off(&*ag2.world().await, T1));
     ag.shutdown(); ag2.shutdown(); sd.keep(home); sd.keep(home2); sd.keep(wk);
 }
+
+/// Taken up again by a button and not by a new message, a thread of a removed project is in use as well: a restart leaves its command alone.
+#[tokio::test(flavor = "multi_thread")] async fn a_thread_the_person_takes_up_again_with_a_button_after_the_removal_keeps_its_command_over_a_restart() {
+    let mut sd = dir("oe7-bin"); perf_standin(&sd, 1); let home = dir("oe7-home"); let wk = dir("oe7-work"); const HALTED: &str = "t1700001002-2"; const ASKED: &str = "t1700001003-3";
+    let seed = [json!({"$":"TurnQueued","thread":T1,"msg":"q1","text":"zq queued","at":1700000100}), json!({"$":"TurnQueued","thread":CHILD,"msg":"q2","text":"zq queued","at":1700000100}),
+        json!({"$":"SettingSet","key":crate::agents::halt::key(HALTED, "oom1-1"),"value":r#"{"cause":"memory","provider":"claude","why":"full","detail":""}"#,"at":1700000101}), json!({"$":"TurnChanged","thread":HALTED,"state":"failed","at":1700000101}),
+        json!({"$":"AskOpened","id":"a1","thread":ASKED,"kind":"input","tool":"ask_user","detail":"Which one?","options":"","wake":true,"at":1700000102}), json!({"$":"ProjectRemoved","id":"p1","at":1700000200})].iter().map(|e| format!("{e}\n")).collect::<String>();
+    std::fs::write(home.join("events.jsonl"), base_log(&wk, 5, "") + &seed).unwrap(); let (hub, ag, bots) = up(&home, &sd).await; const REST: &str = "t1700001004-4";
+    for th in [T1, CHILD, HALTED, ASKED, REST] { assert!(ag.world().await.threads[th].off, "{th} rests") }
+    // a press that starts no turn does not take the thread up
+    for (m, p) in [("thread.rename", json!({"thread":REST,"title":"Kept"})), ("thread.pin", json!({"thread":REST})), ("thread.settle", json!({"thread":REST})), ("thread.unsettle", json!({"thread":REST})), ("thread.archive", json!({"thread":REST})), ("thread.unarchive", json!({"thread":REST}))] {
+        assert_eq!(rpc(&hub, m, p).await["ok"], true, "{m}"); assert!(ag.world().await.threads[REST].off, "{m} does not take it up");
+    }
+    let mut own = vec![];
+    for (th, m, p) in [(T1, "queue.resume", json!({"thread":T1})), (CHILD, "queue.steer", json!({"thread":CHILD,"msg":"q2"})), (HALTED, "thread.halt", json!({"thread":HALTED,"act":"oom1-1","do":"resume"})), (ASKED, "ask.answer", json!({"id":"a1","answer":""}))] {
+        let from = len(&hub).await; let r = rpc(&hub, m, p).await; assert_eq!(r["ok"], true, "{m}: {r}"); until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == th)).await; own.push((m, th, runs(&ag, th, 0).await));
+    }
+    let log: String = hub.store.range(0, usize::MAX).unwrap().iter().map(|l| format!("{l}\n")).collect(); let home2 = dir("oe7-home2"); std::fs::write(home2.join("events.jsonl"), log).unwrap(); let (_hub2, ag2, bots2) = up(&home2, &sd).await;
+    tokio::time::sleep(Duration::from_secs(3)).await; let dead: Vec<&str> = own.iter().filter(|(_, _, (_, i))| !work::ident_alive(i)).map(|(m, _, _)| *m).collect(); let rests = ag2.world().await.threads[REST].off;
+    for (_, th, (id, i)) in &own { let _ = ag2.tool_work_cancel(th, &json!({"id":id})).await; gone(i, "the clean-up").await }
+    ag.shutdown(); ag2.shutdown(); drop((bots, bots2)); sd.keep(home); sd.keep(home2); sd.keep(wk);
+    assert_eq!(dead, Vec::<&str>::new(), "ended by the restart"); assert!(rests, "the thread nobody took up rests");
+}
+
+/// What a swarm posts to a member that rests since its project was removed is kept for the turn the person starts.
+#[tokio::test(flavor = "multi_thread")] async fn a_post_to_a_thread_of_a_removed_project_starts_no_turn_and_goes_with_the_persons_next() {
+    let sd = dir("oe8-bin"); perf_standin(&sd, 1); let gone = format!("{}\n", json!({"$":"ProjectRemoved","id":"p1","at":1700000200}));
+    let (hub, ag, _h, _w) = start("oe8", |w| base_log(w, 1, &gone), |_| Cli::standin(&sd)).await; let from = len(&hub).await;
+    ag.ride_defer(T1, "post-1", "zq a swarm's post").await.unwrap(); tokio::time::sleep(Duration::from_secs(1)).await; assert_eq!(turns(&log_from(&hub, from).await, T1), 0, "it rests");
+    assert!(ag.world().await.setting(&format!("ride.{T1}")).contains("a swarm's post"), "kept");
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"zq go on"})).await["ok"], true); until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == T1)).await;
+    assert!(ag.world().await.setting(&format!("ride.{T1}")).is_empty(), "it went with the turn"); ag.shutdown();
+}

@@ -675,6 +675,7 @@ impl Agents {
     /// next real turn (never restarting the process or triggering `codex_next` at turn end); an idle thread is NOT started.
     pub async fn ride_note(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, RideMode::Note).await }
     async fn ride_k(self: &Arc<Self>, thread: &str, id: &str, text: &str, mode: RideMode) -> Result<(), String> {
+        let mode = if self.rests(thread).await { RideMode::Note } else { mode }; // a swarm's post, a command's end: kept for the turn the person starts
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
         tx.try_send(Cmd::WakeRide { id: id.into(), text: text.into(), mode, epoch: None, closes: None, reply }.on_way(crate::commands::worktree::making(&self.hub, thread))).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into()))
     }
@@ -1903,6 +1904,9 @@ impl Actor {
         if ev.is_empty() && !retry { return true }
         let turn = ev.iter().rev().find(|e| e["$"] == "TurnChanged" && e["thread"] == self.th.as_str() && !(e["state"] == "interrupted" && e["failover"] == true)).and_then(|e| e["state"].as_str()).unwrap_or("").to_string();
         match turn.as_str() { "" => {} "running" => { self.given_load().await; self.given.begins() } st => self.given.over(st) }
+        // The hub starts nothing in a thread that rests since its project was removed, so what starts a turn there is the person: with a message, or a button that logs none
+        // (Resume, the queue, an answer). Said here, where every turn begins, and not button by button. A press that starts no turn (settle, archive, rename) leaves it at rest.
+        if turn == "running" && { let w = self.ag.world().await; w.threads.get(&self.th).is_some_and(|t| t.off && !self.ag.removing.lock().unwrap().contains(&t.project)) } { ev.insert(0, set(format!("{}{}", world::USED, self.th), "1".into(), now_s())) }
         // a batch torn by a power cut: a message is listed before it stands in the thread, and let go only after its turn is over
         let (said, last) = (self.given.said(), self.work_last);
         if let Some(v) = self.given.save() { let at = if matches!(turn.as_str(), "" | "running") { 0 } else { ev.len() }; ev.insert(at, set(given::key(&self.th), v, now_s())) }
