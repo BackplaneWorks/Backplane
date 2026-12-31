@@ -111,6 +111,10 @@ jobs:
         run: python3 test/ci/release_sexcrandr_test.py
       - name: Linux archive check regression tests
         run: sh test/ci/check_linux_archive_test.sh
+      - name: CI queue watchdog regression tests
+        run: python3 test/ci/ci_watchdog_test.py
+      - name: macOS DMG smoke helper regression tests
+        run: python3 test/update/mac_dmg_test.py
       - name: Every commit has an approved author and committer
         env:
           BEFORE: ${{ github.event.before }}
@@ -172,6 +176,9 @@ jobs:
     with:
       os: macos-latest
       runner: ${{ needs.plan.outputs.on_macos }}
+      # Two hosted shards keep macOS runner fan-out within GitHub's hosted macOS concurrency cap
+      # (each shard runs in ~10m, well under the 45m timeout) instead of queuing 4 tail shards.
+      shards: "[1, 2]"
 
   window:
     needs: plan

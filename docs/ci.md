@@ -120,6 +120,7 @@ What changed, and what it removes:
   name, and jobs can be split or resharded without touching repository settings.
 - **A superseded run stops, and main pushes collapse.** `cancel-in-progress` for pull requests only (a new push cancels the old run; closing a pull request cancels its run);
   never mid-flight on main, never for the nightly, a release or TestFlight. The push-triggered CI/E2E workflows (`ci.yml`, `browser-e2e.yml`, `windows-install.yml`, `studio-live-e2e.yml`) group by `github.ref` (never `github.sha`), so GitHub keeps at most one active and one pending run on main and cancels superseded queued intermediate pushes automatically.
+- **No single starved job can wedge main forever.** GitHub's job `timeout-minutes` only starts after a runner picks up the job, so a single queued job (for example a hosted macOS shard waiting behind runner contention) can otherwise hold `ci-refs/heads/main` for 24 hours while cancelling every newer pending push. Two guards prevent that: `hub-macos` caps hosted fan-out at two shards (`shards: "[1, 2]"`) to respect GitHub's hosted macOS concurrency cap, and `ci-watchdog.yml` runs every 20 minutes on `ubuntu-latest` (`schedule` / `workflow_dispatch` only, scoped to `BackplaneWorks/Backplane` on `refs/heads/main`, never touching `release.yml`, `nightly.yml` or `testflight.yml`) to query each watched `main` workflow directly, issue graceful `cancel` for any `main` run with a job queued past budget (90 min while a pending `main` run waits, 180 min idle) or active past its wall-clock cap (150 min blocking, 240 min idle), record accepted graceful cancellations per `(run_id, run_attempt)` in a 1-day `ci-watchdog-state` artifact so `force-cancel` only runs on a later tick after >= 15 minutes and live revalidation of the same attempt/eligibility, and reap orphaned `pull_request` runs whose PR is positively confirmed closed.
 - **No work twice.** The three copies of the hub build-and-shard jobs are one reusable workflow (`ci-hub.yml`); the toolchain, cache, nextest and
   Windows-linker steps that were repeated in seven jobs are one composite action. `ci.yml` went from 547 lines to 366, and with both new files the
   three are about what the one was. Every job has a timeout.
@@ -236,7 +237,9 @@ copies the hooks, which the runner reads at the start and end of each job.
 
 ```sh
 bash test/ci/check_workflows_test.sh            # YAML, the routing forms, the signing workflow's triggers; then the runner guards
-bash test/ci/check_workflows_mutation_test.sh   # 15 broken copies of .github, each must fail the check
+bash test/ci/check_workflows_mutation_test.sh   # broken copies of .github, each must fail the check
+python3 test/ci/ci_watchdog_test.py             # queue-starvation and closed-PR watchdog rules in ci-watchdog.yml
+python3 test/update/mac_dmg_test.py             # macOS DMG smoke test guard-exit wait and cleanup retry logic
 sh test/runner-guard.sh                         # 66 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed
 bash test/ci/ci_plan_test.sh                    # stacks and routing, forks and bots included
 bash test/ci/runner_setup_test.sh               # the three setup scripts' dry runs, the job-completed hook
