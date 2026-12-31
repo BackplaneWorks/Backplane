@@ -68,14 +68,16 @@ impl Peers {
 
 /// The shared table: replayed at start, then kept by `Observer`. A commit that lands while the replay runs is
 /// buffered and applied after it by seq, so none is lost and none is applied twice.
-pub struct PeerTable { st: Mutex<State> }
+pub struct PeerTable { st: Mutex<State>, /** moves with every change of the table: an open connection asks again whether its link stands */ moved: tokio::sync::watch::Sender<u64> }
 #[derive(Default)]
 struct State { peers: Peers, pending: Vec<(u32, Vec<Value>)> }
 const CHUNK: usize = 20_000;
 
 impl PeerTable {
-    pub fn new() -> Arc<PeerTable> { Arc::new(PeerTable { st: Mutex::new(State::default()) }) }
+    pub fn new() -> Arc<PeerTable> { Arc::new(PeerTable { st: Mutex::new(State::default()), moved: tokio::sync::watch::channel(0).0 }) }
     pub fn with<R>(&self, f: impl FnOnce(&Peers) -> R) -> R { f(&self.st.lock().unwrap().peers) }
+    /// Hears every change of the table (a link made, renamed or removed, by whatever road: they all end in the log).
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> { self.moved.subscribe() }
     /// The whole table from `lines` (1-based `first_seq`), for tests and small logs.
     #[cfg(test)]
     pub fn from_lines(&self, lines: &[String], first_seq: u32) {
@@ -88,6 +90,8 @@ impl PeerTable {
         let mut g = self.st.lock().unwrap();
         if !g.peers.replayed { g.pending.push((first_seq, events.to_vec())); return }
         apply(&mut g.peers, events, first_seq);
+        drop(g);
+        if events.iter().any(|e| e["$"] == "PeerSet" || e["$"] == "SettingSet" && e["key"].as_str().is_some_and(watched)) { self.moved.send_modify(|n| *n += 1) }
     }
     /// Swap the replayed table in and apply what was buffered past it, in one critical section: a commit that
     /// arrives meanwhile waits on the lock and is applied after the older batches, so `applied` never jumps ahead
@@ -98,6 +102,8 @@ impl PeerTable {
         let pending = std::mem::take(&mut g.pending);
         g.peers = local;
         for (first, evs) in pending { apply(&mut g.peers, &evs, first) }
+        drop(g);
+        self.moved.send_modify(|n| *n += 1);
         super::bump_enrich_state();
     }
     /// Register on the hub (so every later commit is seen), then read the log as it stands in chunks off the async
