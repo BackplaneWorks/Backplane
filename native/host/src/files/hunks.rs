@@ -456,7 +456,7 @@ pub async fn act(cwd: &str, thread: &str, scope: Scope, action: &str, ctx: u64, 
 async fn act_alone(cwd: &str, thread: &str, scope: Scope, action: &str, ctx: u64, t: &Target<'_>) -> Result<String, String> {
     if action == "undo" { return undo(cwd, thread).await }
     let Some((cached, reverse)) = plan(scope, action) else { return Err(format!("There is nothing to {action} in the {} changes.", scope.name())) };
-    if t.path.is_empty() || t.path.starts_with('-') || t.path.split('/').any(|p| p == "..") || t.path.starts_with('/') { return Err("That is not a file of this diff.".into()) }
+    if t.path.is_empty() || t.path.split('/').any(|p| p == "..") || t.path.starts_with('/') { return Err("That is not a file of this diff.".into()) }
     let verb = match action { "stage" => "Staged", "unstage" => "Unstaged", _ => "Discarded" };
     // a whole file's Stage and Unstage are git's own (a binary file, a mode change and a rename go with them)
     if t.hunk.is_empty() && cached {
@@ -594,6 +594,19 @@ mod tests {
         // an action a scope does not have, and a path outside the repository, are refused before git runs
         assert!(act(&d, thread, Scope::Staged, "discard", 3, &t("f.txt", &sids[0], None)).await.is_err());
         assert!(act(&d, thread, Scope::Unstaged, "stage", 3, &t("../x", "", None)).await.is_err());
+    }
+    /// Every git call here names a file as `:(top,literal)…` after `--`, so a dash in front is a letter like another.
+    #[tokio::test] async fn a_file_with_a_dash_in_front_is_staged_unstaged_and_discarded() {
+        let d = repo("dash").await; let thread = test_thread(&d);
+        put(&d, "-rf", "a\nb\n"); g(&d, &["add", "--", "-rf"]).await; g(&d, &["commit", "-q", "-m", "dash"]).await;
+        put(&d, "-rf", "a\nB\n"); let others = || (get(&d, "f.txt"), get(&d, "keep.txt")); let was = others();
+        act(&d, thread, Scope::Unstaged, "stage", 3, &t("-rf", "", None)).await.unwrap(); assert_eq!(idx(&d, "-rf").await, "a\nB\n");
+        act(&d, thread, Scope::Staged, "unstage", 3, &t("-rf", "", None)).await.unwrap(); assert_eq!(idx(&d, "-rf").await, "a\nb\n");
+        let (_, ids) = hunks_of(&d, Scope::Unstaged, "-rf").await;
+        act(&d, thread, Scope::Unstaged, "discard", 3, &t("-rf", &ids[0], None)).await.unwrap(); assert_eq!(get(&d, "-rf"), "a\nb\n");
+        act(&d, thread, Scope::Unstaged, "undo", 3, &t("", "", None)).await.unwrap(); assert_eq!(get(&d, "-rf"), "a\nB\n");
+        act(&d, thread, Scope::Unstaged, "discard", 3, &t("-rf", "", None)).await.unwrap(); assert_eq!(get(&d, "-rf"), "a\nb\n");
+        assert_eq!(others(), was, "no other file is touched");
     }
     #[tokio::test] async fn new_deleted_crlf_and_oddly_named_files() {
         let d = repo("edge").await;
