@@ -1408,6 +1408,9 @@ export class ComposerView {
     }
   }
 
+  /** Being worked on in a way another tab's text must not touch. */
+  public busy(): boolean { return this.isComposingActive() || this.attachments.length > 0; }
+
   private isComposingActive(): boolean {
     if (!this.composing || this.textarea.disabled || this.textarea.hidden) return false;
     if (typeof this.textarea.closest === "function" && this.textarea.closest(".bp-hidden")) return false;
