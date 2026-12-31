@@ -7587,3 +7587,5 @@ viewer.live.open = Mostrar dónde trabaja el agente
 viewer.live.recenter = Recentrar
 viewer.live.follow = Seguir al agente
 viewer.live.watch = Ver
+
+routine.zone.unknown = No se reconoce la zona horaria «{zone}». Elige otra zona horaria.

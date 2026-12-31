@@ -311,7 +311,10 @@ impl Bots {
                 let evs = { let w = self.world_read().await; w.also(now, vec![json!({"$":"SpacePageSet","bot":b.id,"html":html,"at":now})]) };
                 self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(if html.is_empty() { "your page is removed" } else { "your page is updated" }))
             }
-            "routine_set" => self.t_routine_set(&b, now, a).await,
+            "routine_set" => {
+                if let Err(e) = self.ensure_zone(gs(a, "tz")).await { return fail(&e) }
+                self.t_routine_set(&b, now, a).await
+            }
             "routine_delete" => {
                 let id = gs(a, "id");
                 let evs = {
@@ -323,6 +326,7 @@ impl Bots {
             }
             "bot_create" => self.t_spawn(&b, now, a).await,
             "remind_person" => {
+                if let Err(e) = self.ensure_zone(gs(a, "tz")).await { return fail(&e) }
                 let text = gs(a, "text").trim().to_string();
                 if text.is_empty() { return fail("say what to remind them of (text)") }
                 let (evs, note) = {

@@ -45,6 +45,11 @@ pub fn row(z: &Zones, r: &Routine, now: u64) -> Row {
     let (mo, me) = machine_off(z, now); let nx = plan_of(r).next(z, now, mo, me); let rule = person_rule(z, now);
     let k = kind(&r.kind, r.once); let done = r.done;
     let when = if r.once > 0 { rule.show(r.once) } else { when_cron(&r.cron) } + &if done || r.once == 0 || nx == 0 { String::new() } else { format!(" · {}", rel(now, nx)) };
+    let when = if r.once == 0 && !r.tz.is_empty() && r.tz != "person" && z.rule(&r.tz).is_none()
+        && crate::settings::zone::known(&r.tz).is_none() {
+        let lang = z.settings.get("lang").unwrap_or_default();
+        format!("{when} · {}", super::routines::unknown_zone(&r.tz, &lang))
+    } else { when };
     Row { kind: k, when, next_text: if done || r.once > 0 || nx == 0 { String::new() } else { rule.show(nx) }, rel: if done { String::new() } else { rel(now, nx) }, done, next: nx }
 }
 fn iso(rule: &TzRule, t: u64) -> String { if t == 0 { String::new() } else { rule.iso(t) } }

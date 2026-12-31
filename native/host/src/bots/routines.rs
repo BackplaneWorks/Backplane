@@ -73,9 +73,31 @@ impl Drop for WakeUp<'_> { fn drop(&mut self) { let mut g = self.set.lock().unwr
 /// A routine that fired: the wake to deliver, if it has one.
 type Fired<'a> = Option<(WakeUp<'a>, Wake)>;
 
+pub(super) fn unknown_zone(zone: &str, lang: &str) -> String {
+    crate::present::layout::catalog_text("routine.zone.unknown", lang).unwrap().replace("{zone}", zone)
+}
+
 impl Bots {
+    // A cold rule cache is not evidence of a typo. Resolve an explicit name
+    // before taking the world read lock, including aliases installed by the OS.
+    pub(super) async fn ensure_zone(&self, arg: &str) -> Result<(), String> {
+        let name = arg.trim();
+        if matches!(name, "" | "person" | "machine") || !Zones::valid(name) { return Ok(()) }
+        if (Zones { settings: &self.world_read().await.settings }).rule(name).is_some() { return Ok(()) }
+        let zone = name.to_owned();
+        let rule = tokio::task::spawn_blocking(move || crate::settings::zone::rule(&zone)).await.map_err(|e| e.to_string())?;
+        if TzRule::parse(&rule).is_none() {
+            return Err(unknown_zone(name, &self.hub.setting("lang").await.unwrap_or_default()));
+        }
+        self.hub.commit(&json!({"$":"SettingSet","key":format!("tz.rule.{name}"),"value":rule,"at":now_s()}))
+            .await.map(|_| ()).map_err(|e| e.to_string())
+    }
+
     /// bots.routine {bot, routine?, name, schedule|cron | at, tz?, prompt, on?, keep?}
     pub(super) async fn routine(&self, id: &Value, p: &Value) -> Vec<Value> {
+        if p["keep"] != true {
+            if let Err(e) = self.ensure_zone(gs(p, "tz")).await { return vec![err(id, &e)] }
+        }
         let bot = gs(p, "bot");
         let _tx = self.tx_lock().await;
         let evs = {
